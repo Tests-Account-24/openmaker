@@ -9,6 +9,7 @@ mod choice;
 mod containers;
 mod desktop;
 mod external;
+pub use external::ScriptFile;
 mod found;
 mod library;
 mod local;
@@ -283,8 +284,13 @@ pub struct NativeProvider {
     account_name: String,
     account_info: om_data::host::AccountInfo,
     peer_auth: Option<PeerAuth>,
-    desktop: std::sync::Arc<std::sync::Mutex<desktop::DesktopGlobals>>,
+    desktop: desktop::Shared,
     desktop_generation: u64,
+    /// As a related file's owner in the opened file (external.rs), which
+    /// file it is, as the opened file's import names it: it reads and
+    /// keeps that file's values in the family's `desktop`, where the opened
+    /// file holds them, and holds none itself (desktop.rs, #874).
+    desktop_owner: Option<om_data::file_refs::FileIdentity>,
     /// The files that refused this session's credentials (refusals.rs),
     /// shared with the peers it opens and their related-file loaders.
     login_refusals: refusals::Shared,
@@ -709,6 +715,7 @@ impl NativeProvider {
             peer_auth: None,
             desktop: Default::default(),
             desktop_generation: 0,
+            desktop_owner: None,
             login_refusals: Default::default(),
             login_refusal: None,
             ask_for_account: false,
@@ -1983,12 +1990,18 @@ impl NativeProvider {
     }
 
     /// The fields of related records `layout` shows that Browse may edit
-    /// (`RecordCapabilities::related`): for each occurrence one
-    /// relationship from the layout's whose fields the layout shows, in a
+    /// (`RecordCapabilities::related`): for each occurrence one or more
+    /// relationships from the layout's whose fields the layout shows, in a
     /// portal or not, the fields its table's own rules let a user edit
     /// (`RecordPlan::editable_fields`); for a table of another file, its
-    /// owner's (`routed_related_fields`). Occurrences further away, and
-    /// tables of files that are not open, are left out.
+    /// owner's (`routed_related_fields`). Occurrences the layout's does not
+    /// reach, and tables of files that are not open, are left out.
+    ///
+    /// Browse edits the record it shows: a portal row's, or outside
+    /// portals the first record the whole path relates
+    /// (`Evaluator::related_record`, the read a related field shows). It
+    /// offers no editor where a hop relates no record, and creates none
+    /// there.
     fn related_capabilities(
         &self,
         file: &om_data::host::CalcSchema,
@@ -2010,7 +2023,7 @@ impl NativeProvider {
         for occurrence in shown {
             if file
                 .path(own, occurrence)
-                .is_none_or(|path| path.len() != 1)
+                .is_none_or(|path| path.is_empty())
             {
                 continue;
             }
@@ -3145,7 +3158,8 @@ impl NativeProvider {
                     ),
                     None => external::ExternalFiles::for_connection(connection, self.keepalive),
                 }
-                .remembering(self.login_refusals.clone());
+                .remembering(self.login_refusals.clone())
+                .sharing_desktop(self.desktop.clone());
                 self.external.set_ca_scope(self.ca_scope.clone());
                 self.external.set_permits(self.permits.clone());
                 self.external.set_on_demand(self.related_on_demand);

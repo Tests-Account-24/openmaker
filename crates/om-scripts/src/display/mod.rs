@@ -34,10 +34,20 @@ use std::ops::Range;
 /// What a missing script, layout or table reference shows.
 pub const UNKNOWN: &str = "<unknown>";
 
+/// Whether step `id` performs a script another file's data source names,
+/// as the runtime reads a file reference under `20` with `kFileReference`:
+/// Perform Script (1) and Perform Script on Server (164) and with Callback
+/// (210). Install OnTimer Script (148) schedules a script of this file
+/// whatever `20` holds (`runtime/steps.rs`).
+pub(crate) fn performs_other_files_scripts(id: u16) -> bool {
+    matches!(id, 1 | 164 | 210)
+}
+
 /// The names a step's text needs: fields and table occurrences (through
 /// [`StepNames::calc_names`], which calculations print with too), layouts,
-/// scripts, base tables, data sources and menu sets. Each lookup is by the
-/// id FileMaker shows; the defaults know no names.
+/// scripts (this file's and other files'), base tables, data sources and
+/// menu sets. Each lookup is by the id FileMaker shows; the defaults know
+/// no names.
 pub trait StepNames {
     /// The names calculations and field references print with.
     fn calc_names(&self) -> &dyn Names;
@@ -55,6 +65,12 @@ pub trait StepNames {
     }
     /// A script's name (by its serial id).
     fn script_name(&self, _id: u64) -> Option<&str> {
+        None
+    }
+    /// The name of script `id` of the file data source `source` names: a
+    /// step performing another file's script stores that file's id for it
+    /// ([#1937](https://github.com/OpenMaker-Dev/openmaker/issues/1937)).
+    fn other_script_name(&self, _source: u64, _id: u64) -> Option<&str> {
         None
     }
     /// A base table's name (by its serial id).
@@ -76,6 +92,16 @@ pub trait StepNames {
     }
     /// The script named `name`, by its serial id.
     fn find_script(&self, _name: &str) -> Lookup {
+        Lookup::Missing
+    }
+    /// The script named `name` of the file data source `source` names, by
+    /// its serial id there; missing too when that file's scripts are not
+    /// known.
+    fn find_other_script(&self, _source: u64, _name: &str) -> Lookup {
+        Lookup::Missing
+    }
+    /// The external data source named `name`, by its serial id.
+    fn find_data_source(&self, _name: &str) -> Lookup {
         Lookup::Missing
     }
     /// The base table named `name`.

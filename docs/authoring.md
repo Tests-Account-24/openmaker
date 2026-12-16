@@ -393,19 +393,51 @@ back as `diagnostics` with the line each is on. Step XML is not read in
 this version. Limits: 8 MiB of text and 20,000 steps, as for a paste.
 
 A step that performs a script of another file shows the data source by
-this file's name for it and the script as `<unknown>`: `Perform Script [
-Specified: From list ; <unknown> from file: “Invoices” ; … ]`. The step
-stores the other file's script id, and `get_script` does not open that
-file to name it. Its `Stored …` options keep both ids, so the line
-unchanged keeps the step. An edit that still refers to the other file's
-script is refused
-([#1937](https://github.com/OpenMaker-Dev/openmaker/issues/1937)).
+this file's name for it and the script by that file's name for it:
+`Perform Script [ Specified: From list ; “Send” from file: “Invoices” ;
+… ]`. The step stores the other file's script id. To name it, the
+commands that show or read step text open the file the data source
+names, as they open a related file whose table a step reads (the same
+paths and account), whether or not an occurrence uses the data source,
+and read that file's script catalog index. Each file's index is read
+once per command, however many data sources name the file. A name
+longer than 1 KiB, or one that does not read, is not used: that script
+shows as `<unknown>`. A file whose names pass 4 MiB, or past 16 MiB of
+names in one command, names none of its scripts.
 
-For a Perform Script on Server with Callback line that you edit or paste,
-the callback chosen from the list must have a unique name in the open
-file. That name determines the script even if a `Stored …` option holds
-a different script id. An unknown callback or a stored reference to
-another file stops the edit
+A line typed as `“Script” from file: “Data source”` is read with the
+ids those names give, so a step can be pointed at another file's
+script, or its parameter changed, by name
+([#1937](https://github.com/OpenMaker-Dev/openmaker/issues/1937)). Only
+Perform Script and Perform Script on Server (with Callback) take
+another file's script; Install OnTimer Script, which schedules a script
+of the current file, refuses one. The name must be one script's: the
+index lists a separator as a script, so the script the name selects is
+read from that file to check it is one. Showing step text checks each
+named script the same way, since the text is read back to confirm it,
+so a command reads one script definition from that file for each
+distinct script of it that it shows. The edited line's `Stored` options
+cannot make the step perform another script than the one it names
+(another id, this file's script, or none): such a line is refused. A
+name that file does not give is refused too, even with a whole `Stored
+step`.
+
+When that file cannot be opened (the host does not have it, refuses the
+account, or cannot be reached), the script shows as `<unknown>`, and the
+line's `Stored key 20` and `Stored reference` keep the step's data
+source and script id. An edited line keeps that id only when the line
+names the data source its `Stored key 20` holds: the id is that file's,
+which no name of this file gives, so it is taken as the step's own. A
+line naming another data source, a line without the stored data source,
+and one naming no data source of this file are refused. What FileMaker
+shows for such a step is not measured.
+
+When you edit or paste a Perform Script on Server with Callback line,
+a callback chosen from the list must have a unique name in the specified
+file, or in the open file if the line names no data source. That name
+determines the script even when a `Stored slot 3` option holds another
+script id. An unknown callback, a conflicting stored data source or a
+stored change of callback mode stops the edit
 ([#2116](https://github.com/OpenMaker-Dev/openmaker/issues/2116)).
 
 ### New fields
@@ -1167,9 +1199,11 @@ It is one of:
 - `ref`, `id` and `name`: a script of this file chosen from the list
   (`name` is `null` when the file has no such script);
 - `id` and `data_source` (its `ref` and `name`, as `inspect` lists data
-  sources): a script of another file. The id is that file's, which
-  `get_layout` does not open; this file's script with the same id is not
-  it, and the text shows `<unknown> from file: “Data source”`;
+  sources): a script of another file. The id is that file's; this file's
+  script with the same id is not it. The `text` names the script as that
+  file does, opening the file as `get_script` does (Script source,
+  above), and shows `<unknown> from file: “Data source”` when it cannot
+  be opened;
 - `unread`: why the step names no script that reads: a script choice
   OpenMaker does not know, a file reference that does not read (with the
   `id` when the key reads), By name without a name calculation and no

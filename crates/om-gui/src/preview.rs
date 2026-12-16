@@ -715,12 +715,24 @@ pub(crate) fn paint(
                                 color(decoration_color),
                             );
                         }
-                        // One accessible label per physical line, without any
-                        // field editor or interaction in the read-only scene.
-                        // A checkbox set's lines are its items' labels, which
-                        // name the items below.
-                        if object.checks.is_empty() {
-                            let label: String = line.glyphs.iter().map(|g| g.2).collect();
+                    }
+                    // One accessible label per physical line, without any
+                    // field editor or interaction in the read-only scene. A
+                    // run that continues a line (a caption's value) reads on
+                    // from it as written, adding no separator; other objects
+                    // on the same baseline keep their own labels. A checkbox
+                    // set's lines are its items' labels, which name the
+                    // items below.
+                    if object.checks.is_empty() {
+                        let mut labels: Vec<String> = Vec::new();
+                        for line in &object.text {
+                            let text = line.glyphs.iter().map(|g| g.2);
+                            match labels.last_mut() {
+                                Some(label) if line.continues => label.extend(text),
+                                _ => labels.push(text.collect()),
+                            }
+                        }
+                        for label in labels {
                             let response = ui.allocate_rect(visible(r), Sense::hover());
                             response.widget_info(|| {
                                 egui::WidgetInfo::labeled(egui::Role::Label, true, &label)

@@ -304,6 +304,112 @@ fn a_key_with_find_operators_reads_the_index_not_the_table() {
     );
 }
 
+/// A write's lookup through a match field indexed in a language whose keys
+/// OpenMaker does not build (Swedish, 41) is refused with 3, on every
+/// write that fires it, and the stored value is kept
+/// ([#2100](https://github.com/OpenMaker-Dev/openmaker/issues/2100)).
+/// The index holds note 1's `Øre` under the key FileMaker Server writes in
+/// Swedish (index-key-vectors.tsv) and note 2's `Ore` under its own, which
+/// English shares with `Øre`. Probed in English, `Øre` finds no note and
+/// the blank no-match value clears `prior`; scanned in English, `Ore`
+/// relates note 1 first and copies its empty Payload over `prior`, where
+/// Swedish relates note 2.
+#[test]
+fn a_lookup_through_a_tailored_index_does_not_clear_the_stored_value() {
+    use om_data::field_options::{Lookup, NoMatch};
+    use om_data::ScriptWrite;
+    const COPIED: u64 = 21;
+    const PAYLOAD: u64 = 3;
+    let mut root = matching(NAME);
+    fixture::set_field_language(&mut root, NOTES, BODY, 41);
+    fixture::add_field(&mut root, NOTES, PAYLOAD, "Payload", 1, 1, 0, 0, 0);
+    let notes: om_hbam::RidList = (1..=2).collect();
+    put(&mut root, NOTES, 1, BODY, "Øre");
+    put(&mut root, NOTES, 2, BODY, "Ore");
+    put(&mut root, NOTES, 2, PAYLOAD, "correct");
+    root.put(&[&uint_segment(NOTES), &[0x0d]], notes.to_node(Vec::new()));
+    // The value index `[T, 01, F, 00, key]` and its counts, entries then
+    // distinct keys (query-program.md 7.1).
+    let (table, field) = (uint_segment(NOTES), uint_segment(BODY));
+    let swedish = [0x01, 0x14, 0xb0, 0x13, 0xda, 0x12, 0x6b];
+    let ore = om_collate::text_key("Ore");
+    assert_eq!(om_collate::text_key("Øre"), ore);
+    for (key, note) in [(&swedish[..], 1), (&ore[..], 2)] {
+        let ids: om_hbam::RidList = [note].into_iter().collect();
+        root.put(&[&table, &[1], &field, &[0], key], ids.to_node(Vec::new()));
+    }
+    let counts = [2u64.to_be_bytes(), 2u64.to_be_bytes()].concat();
+    root.put(
+        &[&table, &[1], &field, &[0x10]],
+        OwnedNode::leaf(Vec::new(), counts),
+    );
+    fixture::add_field(&mut root, TABLE, COPIED, "Copied", 1, 1, 0, 0x400, 0);
+    let lookup = Lookup {
+        from: OCCURRENCE,
+        to: NOTES_OCCURRENCE,
+        copied: PAYLOAD,
+        copy_empty: true,
+        no_match: NoMatch::Constant(String::new()),
+    };
+    let copied = uint_segment(COPIED);
+    root.put(
+        &[&uint_segment(TABLE), &[3], &[5], &copied, &[8]],
+        OwnedNode::leaf([], lookup.encode().unwrap()),
+    );
+    put(&mut root, TABLE, 1, NAME, "Øre");
+    put(&mut root, TABLE, 1, COPIED, "prior");
+    let host = Host::new("s4-tailored-lookup", vec![(FILE, root)]);
+    let refused = |path: &str, result: Result<(), om_data::DataError>| {
+        let error = result.expect_err(path);
+        assert_eq!(error.code, Some(3), "{path}: {}", error.message);
+        assert!(
+            error.message.contains("Notes::Body"),
+            "{path}: {}",
+            error.message
+        );
+    };
+    let mut p = host.open(FILE);
+    for name in ["Ore", "Øre"] {
+        refused(
+            "edit",
+            p.update_record(1, 1, changes("Name", name)).map(drop),
+        );
+    }
+    refused(
+        "New Record",
+        p.create_record(1, changes("Name", "Ore")).map(drop),
+    );
+    let cells: std::collections::BTreeMap<u64, Option<String>> =
+        [(NAME, Some("Ore".to_owned()))].into();
+    let write = ScriptWrite {
+        layout: 1,
+        table: None,
+        record: Some(1),
+        cells: cells.clone(),
+        fields: Default::default(),
+        typed: Default::default(),
+        skip_validation: false,
+        privilege_set: None,
+        record_number: None,
+        prepared: None,
+        single_field_step: false,
+        assignments: None,
+        assigned_history: None,
+    };
+    refused("Set Field", p.write_record(&write).map(drop));
+    refused(
+        "import",
+        p.import_record(1, Some(1), &cells, true).map(drop),
+    );
+    refused("Relookup", p.relookup(1, "Name", &[1], None));
+    let page = host.open(FILE).records(1, 0, 10).unwrap();
+    let at = |name: &str| page.fields.iter().position(|f| f.name == name).unwrap();
+    let task = page.records.iter().find(|r| r.id == 1).unwrap();
+    assert_eq!(task.values[at("Copied")].as_deref(), Some("prior"));
+    assert_eq!(task.values[at("Name")].as_deref(), Some("Øre"));
+    assert_eq!(page.records.len(), 2, "New Record created nothing");
+}
+
 /// An indexed relationship's related set is put in creation order, the
 /// record ids' order (file-metadata.md 4.3), by sorting what the index
 /// gives: neither one record's read nor a batch of records' reads the
