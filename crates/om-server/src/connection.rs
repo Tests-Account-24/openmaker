@@ -4974,7 +4974,8 @@ fn exception(request_id: u32, name: &str) -> Vec<u8> {
 /// timeout the server sets on a connection's socket (`server::CALL_POLL`).
 /// Silence is counted up to the end of a read that found nothing and never
 /// past it. Were the socket's timeout longer than this, silence would be
-/// counted short and the connection closed later, never sooner.
+/// counted short and the connection closed later; were it shorter, up to the
+/// difference of a thread's wait to run again could count as silence.
 const READ_POLL: Duration = Duration::from_millis(100);
 
 #[cfg(test)]

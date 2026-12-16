@@ -2819,8 +2819,9 @@ up the client's allowance. The silence counted ends where a read that found
 nothing gave up (at most one read poll, 100 ms, after it started), not when
 the connection's thread next looks at the clock. So a Tickle that arrives
 within the allowance is read even when that thread waits to run on a busy
-machine, and a silent connection closes within one poll of its limit. A
-message that arrives after the limit has passed may not be read. The limits
+machine, and a silent connection closes within one poll of its limit,
+plus any time the connection's thread then waits to run. A message that
+arrives after the limit has passed may not be read. The limits
 are OpenMaker's choice
 (`ConnectionLimits` in om-server):
 
