@@ -182,7 +182,7 @@ pub(crate) struct DocumentState {
     edit_preparations: BTreeMap<(u64, i64, String), CandidatePreparation>,
     next_edit_preparation: u64,
     held_edit_actions: Vec<Action>,
-    held_edit_focus: Option<(Option<Focused>, Option<Focused>, Vec<Focused>)>,
+    held_edit_focus: Option<HeldEditFocus>,
 
     /// The field auto-complete last completed the typing in (#870): the
     /// field shows the typed letters in their own case, and when its editor
@@ -260,6 +260,14 @@ pub(crate) struct DocumentState {
     /// frame, and what this frame saw (object triggers).
     pub active: Option<String>,
     pub active_object: Option<u64>,
+    /// `active` with the layout and record it was drawn on, as of the
+    /// last frame's field exit (`track_visit`). The exit of that field is
+    /// resolved against it, whatever record the window shows by then.
+    visit: Option<(u64, i64, String)>,
+    /// The layout's background took a click this frame while the record
+    /// had nothing to commit: a field the click left can still give it
+    /// a change on exit, its default (`take_background_click`).
+    background_click: bool,
     seen_active: Option<String>,
     seen_object: Option<u64>,
     /// When `active` is a related field object's: which, and its row.
@@ -584,6 +592,11 @@ struct FieldClickWait {
 /// (`None` in the generic views, which show no layout).
 pub(crate) type Focused = (String, Option<u64>);
 
+/// A field exit held for an edit's preparation: the field left, the one
+/// entered, the fields edited, and whether the left field's exit default
+/// changed its editor (so the exit validates and saves it, #1475).
+type HeldEditFocus = (Option<Focused>, Option<Focused>, Vec<Focused>, bool);
+
 /// A change the user made to a checkbox or radio button set
 /// (`options.rs`) that waits for the set to be entered: the exit triggers
 /// of the field the focus left (which can refuse it), the record made
@@ -778,6 +791,11 @@ struct FieldBuffer {
     /// Real UI input changed this buffer; worker-supplied drafts do not
     /// acquire a UI edit baseline until the user changes them.
     ui_edited: bool,
+    /// Real UI input returned the text to its original, which `refresh`
+    /// counts as no edit, and the field has not been left since. Leaving
+    /// it still runs the field-exit auto-entry: FileMaker Pro 26.1.1
+    /// restored a blank field's `Self` default after a clear (#1475).
+    typed_back: bool,
     /// This baseline is newer than the retained record page.
     refreshed: bool,
     retained_page: Option<PageKey>,
@@ -790,6 +808,7 @@ impl FieldBuffer {
             pending_override: false,
             value: value.into(),
             ui_edited: false,
+            typed_back: false,
             refreshed: false,
             retained_page: None,
             accepted_version: None,
@@ -824,6 +843,11 @@ impl FieldBuffer {
         self.refreshed = false;
         self.retained_page = None;
         if self.value == self.original || self.value == server {
+            // Typing that ends at the original is still input for the
+            // field exit, unless a different stored value replaces it.
+            self.typed_back = (self.ui_edited || self.typed_back)
+                && self.value == server
+                && self.original == server;
             self.original = server.into();
             self.value = server.into();
             self.ui_edited = false;
@@ -1094,6 +1118,7 @@ impl DocumentState {
         left: &mut Option<Focused>,
         entered: &mut Option<Focused>,
         modified: &mut Vec<Focused>,
+        defaulted: &mut bool,
         actions: &mut Vec<Action>,
     ) {
         let waiting = self.edit_preparations.iter().any(|(key, state)| {
@@ -1132,9 +1157,10 @@ impl DocumentState {
             self.held_edit_actions.append(&mut retained);
             let held = self
                 .held_edit_focus
-                .get_or_insert_with(|| (left.clone(), entered.clone(), Vec::new()));
+                .get_or_insert_with(|| (None, entered.clone(), Vec::new(), false));
             if held.0.is_none() {
                 held.0 = left.clone();
+                held.3 = *defaulted;
             }
             if entered.is_some() {
                 held.1 = entered.clone();
@@ -1146,10 +1172,12 @@ impl DocumentState {
             }
             *left = None;
             *entered = None;
+            *defaulted = false;
         } else {
-            if let Some((l, e, mut m)) = self.held_edit_focus.take() {
+            if let Some((l, e, mut m, d)) = self.held_edit_focus.take() {
                 if left.is_none() {
                     *left = l;
+                    *defaulted = d;
                 }
                 if entered.is_none() {
                     *entered = e;
@@ -1743,17 +1771,23 @@ impl DocumentState {
     /// `name`): the editor showing its record takes the focus back, in
     /// whichever row shows it now, as a held field does once its script
     /// ended (#1050). It is let go when no frame paints that portal.
-    pub(crate) fn refocus_related(&mut self, name: String, focus: RelatedFocus) {
+    pub(crate) fn refocus_related(
+        &mut self,
+        name: String,
+        focus: RelatedFocus,
+        deferred: Option<RelatedFocus>,
+    ) {
         // A redirect to another editor wins, or the exit could run again.
         if self.focus.is_some() || self.portal_focus.is_some_and(|r| !r.targets(focus)) {
             return;
         }
         // The field never lost the focus. Restoring its editor must
         // not start another exit and enter in the opposite direction.
-        if self
-            .active_related
-            .is_some_and(|active| active.portal == focus.portal)
-        {
+        // The deferred editor can be in a different portal. Its
+        // OnObjectEnter never ran, so it has no exit to run either.
+        if self.active_related.is_some_and(|active| {
+            active.portal == focus.portal || deferred.is_some_and(|next| next.same_editor(&active))
+        }) {
             self.active = Some(name.clone());
             self.active_object = Some(focus.object);
             self.painted_object = Some(focus.object);
@@ -1991,6 +2025,7 @@ impl DocumentState {
     /// A frame starts: focus and edits are seen again.
     pub fn begin_frame(&mut self) {
         self.row_clicked = false;
+        self.background_click = false;
         self.selected_record_gone = false;
         self.edit_preparations
             .retain(|key, _| self.buffers.contains_key(key));
@@ -2226,6 +2261,10 @@ impl DocumentState {
     }
 
     /// Apply an auto-entry to a typed draft, keeping its record version.
+    /// Text typed back to its original counts; a field only passed
+    /// through does not. Only the field's own visit counts: once the
+    /// window has moved to another layout or record, nothing is applied.
+    /// Whether the value changed.
     pub(crate) fn apply_typed_auto_entry(
         &mut self,
         layout: u32,
@@ -2233,20 +2272,48 @@ impl DocumentState {
         field: &str,
         transform: impl FnOnce(&str) -> Option<String>,
     ) -> bool {
-        let Some(buffer) = self
-            .buffers
-            .get_mut(&(u64::from(layout), record, field.to_owned()))
-        else {
-            return false;
-        };
-        if !buffer.ui_edited {
+        let key = (u64::from(layout), record, field.to_owned());
+        if self.visit.as_ref() != Some(&key) {
             return false;
         }
-        let Some(value) = transform(&buffer.value) else {
+        let Some(buffer) = self.buffers.get_mut(&key) else {
+            return false;
+        };
+        let typed_back = std::mem::take(&mut buffer.typed_back);
+        if !buffer.ui_edited && !typed_back {
+            return false;
+        }
+        let Some(value) = transform(&buffer.value).filter(|value| *value != buffer.value) else {
             return false;
         };
         buffer.value = value;
+        // The rule's value stands for the user's edit: it prepares the
+        // record and is retained as typing is.
+        buffer.ui_edited = true;
         true
+    }
+
+    /// This frame's field exit, if any, is resolved: the focus is now in
+    /// `active` on `current` (layout and record), or in no field. Text
+    /// typed back to its original anywhere else no longer waits for its
+    /// field's exit, as the visit it was typed in ended with the exit,
+    /// another record or layout, or another mode (#1475).
+    pub(crate) fn track_visit(&mut self, current: Option<(u32, i64)>) {
+        self.visit = current
+            .filter(|_| self.active_related.is_none())
+            .zip(self.active.clone())
+            .map(|((layout, record), field)| (u64::from(layout), record, field));
+        for (key, buffer) in &mut self.buffers {
+            if buffer.typed_back && Some(key) != self.visit.as_ref() {
+                buffer.typed_back = false;
+            }
+        }
+    }
+
+    /// Whether this frame's click on the layout's background found
+    /// nothing to commit (`background_click`).
+    pub(crate) fn take_background_click(&mut self) -> bool {
+        std::mem::take(&mut self.background_click)
     }
 
     /// What the editor of related field `field` holds, once it was drawn.
@@ -2298,6 +2365,7 @@ impl DocumentState {
                 original,
                 value,
                 ui_edited: false,
+                typed_back: false,
                 // The worker supplied this original; the retained page may
                 // still be loading or predate a targeted refresh.
                 refreshed: true,
@@ -3650,8 +3718,12 @@ fn show_document(
                 Sense::click(),
             );
             show_list(ui, session, document, state, calc, actions);
-            if background.clicked() && !state.pending && !state.changes(session).is_empty() {
-                actions.push(Action::CommitRecord);
+            if background.clicked() && !state.pending {
+                if state.changes(session).is_empty() {
+                    state.background_click = true;
+                } else {
+                    actions.push(Action::CommitRecord);
+                }
             }
         });
         return;
@@ -3784,12 +3856,14 @@ fn show_document(
                 if background.clicked() {
                     state.selected_row = None;
                 }
-                if background.clicked()
-                    && state.find.is_none()
-                    && !state.pending
-                    && (!state.changes(session).is_empty() || state.related_edited(session))
-                {
-                    actions.push(Action::CommitRecord);
+                if background.clicked() && state.find.is_none() && !state.pending {
+                    if !state.changes(session).is_empty() || state.related_edited(session) {
+                        actions.push(Action::CommitRecord);
+                    } else {
+                        // The field the click leaves can still take its
+                        // default on exit: the window commits that.
+                        state.background_click = true;
+                    }
                 }
             });
             frame.hold(ui);
@@ -10776,7 +10850,7 @@ mod tests {
             row: Some(1),
             repetition: 1,
         };
-        state.refocus_related("Notes::Body".into(), focus);
+        state.refocus_related("Notes::Body".into(), focus, None);
         state.begin_frame();
         state.visibility_undecided();
         state.end_frame();
@@ -10808,6 +10882,8 @@ mod tests {
         let mut left = Some(("Name".into(), Some(5)));
         let mut entered = None;
         let mut modified = Vec::new();
+        // The exit's field took its default on the way out (#1475).
+        let mut defaulted = true;
         let find = Action::SetMode(crate::Mode::Find);
         let command = Action::MenuFieldExit(Box::new(find.clone()));
         let mut actions = vec![find];
@@ -10817,14 +10893,27 @@ mod tests {
             let mut close = vec![Action::CloseFile];
             state.menu_leaves_field(ui, &mut close);
             assert_eq!(close, [Action::CloseFile]);
-            state.hold_candidate_actions(&mut None, &mut None, &mut Vec::new(), &mut close);
+            state.hold_candidate_actions(
+                &mut None,
+                &mut None,
+                &mut Vec::new(),
+                &mut false,
+                &mut close,
+            );
             assert_eq!(close, [Action::CloseFile]);
 
             state.menu_leaves_field(ui, &mut actions);
             assert_eq!(actions.as_slice(), std::slice::from_ref(&command));
-            state.hold_candidate_actions(&mut left, &mut entered, &mut modified, &mut actions);
+            state.hold_candidate_actions(
+                &mut left,
+                &mut entered,
+                &mut modified,
+                &mut defaulted,
+                &mut actions,
+            );
             assert!(actions.is_empty());
             assert!(left.is_none());
+            assert!(!defaulted);
 
             state.active = None;
             let mut second = vec![Action::Quit];
@@ -10843,8 +10932,15 @@ mod tests {
             .push_str(" paste IME");
         assert!(state.accept_edit_preparation(token, &request, true));
         assert_eq!(state.drafts()[&(3, 1)][0].value, "typed paste IME");
-        state.hold_candidate_actions(&mut left, &mut entered, &mut modified, &mut actions);
+        state.hold_candidate_actions(
+            &mut left,
+            &mut entered,
+            &mut modified,
+            &mut defaulted,
+            &mut actions,
+        );
         assert_eq!(left, Some(("Name".into(), Some(5))));
+        assert!(defaulted, "the held exit keeps its default's edit");
         assert_eq!(actions, [command]);
         state.clear_record(3, 1);
         let mut next = FieldBuffer::new("stored");
@@ -10875,10 +10971,22 @@ mod tests {
         );
         state.capabilities.prepare_edit = true;
         let mut actions = vec![Action::DismissAlert, Action::CommitRecord];
-        state.hold_candidate_actions(&mut None, &mut None, &mut Vec::new(), &mut actions);
+        state.hold_candidate_actions(
+            &mut None,
+            &mut None,
+            &mut Vec::new(),
+            &mut false,
+            &mut actions,
+        );
         assert!(matches!(actions.as_slice(), [Action::DismissAlert]));
         let mut actions = vec![Action::DiscardEntryCandidates];
-        state.hold_candidate_actions(&mut None, &mut None, &mut Vec::new(), &mut actions);
+        state.hold_candidate_actions(
+            &mut None,
+            &mut None,
+            &mut Vec::new(),
+            &mut false,
+            &mut actions,
+        );
         assert!(matches!(
             actions.as_slice(),
             [Action::DiscardEntryCandidates]

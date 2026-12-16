@@ -295,6 +295,85 @@ fn a_script_deletes_the_record_shown_after_another_client_deletes_one() {
     other.close();
 }
 
+/// On a file its host holds read only, a script's Set Field is refused
+/// with 6 before the record is locked, so the Commit Records after it has
+/// nothing to commit (0), and New Record and Delete Record are refused
+/// with 6, as FileMaker Pro 26.1.1 answered against FileMaker Server
+/// 26.0.3 (#921). Nothing opens a record session or locks, creates or
+/// deletes a record (op13, op14, op60, op70, op71).
+#[test]
+fn a_script_on_a_file_hosted_read_only_takes_no_lock() {
+    #[path = "../../om-provider/tests/common/related.rs"]
+    mod related;
+    let error = |name: &str| fixture::set_variable(name, "Get ( LastError )");
+    let mut delete = ScriptStep::new(9);
+    delete.set_flag(om_scripts::flag::NO_INTERACT, true);
+    // Show Custom Dialog ["Errors"; the four errors] with an OK button.
+    let mut show = ScriptStep::new(87);
+    show.set_calculation(0, Some(&fixture::calc("\"Errors\"")));
+    show.set_calculation(
+        1,
+        Some(&fixture::calc(
+            "\"errors \" & $set & \":\" & $commit & \":\" & $new & \":\" & $delete",
+        )),
+    );
+    show.set_text(0, Some("OK"));
+    let steps = vec![
+        fixture::on(86, true),
+        fixture::set_field(fixture::COUNT, "99"),
+        error("$set"),
+        ScriptStep::new(75),
+        error("$commit"),
+        ScriptStep::new(7),
+        error("$new"),
+        delete,
+        error("$delete"),
+        show,
+    ];
+    let mut tree = fixture::tree(&[fixture::script(1, "Edit read only", steps)], true);
+    // OpenMaker Server hosts a file with this work pending read only.
+    fixture::defer_undoable_work(&mut tree);
+    let host = related::Host::new("gui-read-only-script", vec![(fixture::FILE, tree)]);
+    let mut app = common::harness(Box::new(host.provider()));
+    common::click(&mut app, "Use saved FileMaker license");
+    common::fill(
+        &mut app,
+        "Path",
+        &format!("fmnet:/127.0.0.1:{}/{}", host.port, fixture::FILE),
+    );
+    common::fill(&mut app, "Account Name", ACCOUNT);
+    common::fill(&mut app, "Password", PASSWORD);
+    common::click(&mut app, "Open");
+    common::wait_until(&mut app, "the file", |app| {
+        assert!(app.state().error().is_none(), "{:?}", app.state().error());
+        app.state().is_settled()
+    });
+    common::open_menu(&mut app, "Scripts");
+    common::click(&mut app, "Edit read only");
+    let shown = |app: &common::App| {
+        app.query_all(egui_kittest::kittest::By::new().role(Role::Label))
+            .filter_map(|label| label.value())
+            .find(|text| text.starts_with("errors "))
+    };
+    common::wait_until(&mut app, "the errors", |app| shown(app).is_some());
+    assert_eq!(shown(&app).as_deref(), Some("errors 6:0:6:6"));
+    common::click(&mut app, "OK");
+    common::wait_until(&mut app, "the script to end", |app| {
+        !app.state().script_running()
+    });
+    assert!(app.state().error().is_none(), "{:?}", app.state().error());
+    let sent: Vec<u8> = host
+        .captures
+        .transactions()
+        .iter()
+        .filter_map(|(_, transaction)| transaction.first().copied())
+        .collect();
+    assert!(
+        !sent.iter().any(|op| [13, 14, 60, 70, 71].contains(op)),
+        "{sent:?}"
+    );
+}
+
 // Delay the delivery of one real native page after the backend has read it.
 // The native read, version bookkeeping, retain and write paths are unchanged.
 mod delayed_page_tests {

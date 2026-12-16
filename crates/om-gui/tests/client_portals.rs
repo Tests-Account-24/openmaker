@@ -275,11 +275,24 @@ fn portal_object(occurrence: u64, flags: u64, bounds: Vec<u8>) -> Vec<u8> {
 }
 
 /// The portal with the given number of visible rows and initial row.
-fn portal_object_rows(
+fn portal_object_rows(occurrence: u64, flags: u64, rows: (u32, u64), bounds: Vec<u8>) -> Vec<u8> {
+    portal_with_children(
+        PORTAL,
+        occurrence,
+        flags,
+        rows,
+        bounds,
+        &[PORTAL_BODY, PORTAL_EXTRA, ROW_BUTTON],
+    )
+}
+
+fn portal_with_children(
+    id: u64,
     occurrence: u64,
     flags: u64,
     (rows, initial): (u32, u64),
     bounds: Vec<u8>,
+    children: &[u64],
 ) -> Vec<u8> {
     let mut portal_obj = Vec::new();
     uint(2, alias(occurrence), &mut portal_obj);
@@ -290,11 +303,11 @@ fn portal_object_rows(
     double(6, f64::from(rows), &mut portal_obj);
     let mut portal = Vec::new();
     uint(1, 9, &mut portal);
-    uint(2, PORTAL, &mut portal);
+    uint(2, id, &mut portal);
     bytes(4, &bounds, &mut portal);
-    uint(6, PORTAL_BODY, &mut portal);
-    uint(6, PORTAL_EXTRA, &mut portal);
-    uint(6, ROW_BUTTON, &mut portal);
+    for &child in children {
+        uint(6, child, &mut portal);
+    }
     bytes(15, &portal_obj, &mut portal);
     portal
 }
@@ -1756,10 +1769,14 @@ fn host_configured(
     )
 }
 
+/// The window the tests open their file in: tall enough for the whole
+/// Scripts menu of the file's scripts below the menu bar, as
+/// [`run_script`] checks.
+const WINDOW: egui::Vec2 = egui::vec2(1060.0, 1500.0);
+
 /// Open the hosted file in the window.
 fn open(hosted: &hosted::Hosted) -> common::App {
-    // Tall enough for the whole Scripts menu of this file's scripts.
-    let mut app = common::harness_sized(Box::new(hosted.provider()), egui::vec2(1060.0, 1300.0));
+    let mut app = common::harness_sized(Box::new(hosted.provider()), WINDOW);
     hosted.fill_form(&mut app);
     common::click(&mut app, "Open");
     common::wait_until(&mut app, "hosted file", |app| {
@@ -1769,20 +1786,41 @@ fn open(hosted: &hosted::Hosted) -> common::App {
     app
 }
 
+/// Choose `script` in the root window's Scripts menu (the first, with
+/// several windows).
+///
+/// The menu lists the scripts once the worker has read them. In the frame
+/// they arrive the menu still stands where its "Loading Scripts…" row
+/// stood, and egui moves a menu taller than the room below the bar up the
+/// frame after, to keep it on screen. A click aimed in that first frame
+/// then chose the script one row further down
+/// ([#550](https://github.com/OpenMaker-Dev/openmaker/issues/550)). So the
+/// menu must fit below the bar, which is checked once the item has shown
+/// for a few frames.
+fn run_script(app: &mut common::App, script: &str) {
+    open_root_menu(app, "Scripts");
+    common::wait_for_label(app, script);
+    let bar = app
+        .query_all(
+            By::new()
+                .role(egui::accesskit::Role::Button)
+                .label("Scripts"),
+        )
+        .next()
+        .unwrap()
+        .rect();
+    let menu = app.get_by_label("Script Workspace...").rect();
+    assert!(
+        menu.top() >= bar.bottom(),
+        "the Scripts menu is taller than the room below the menu bar: make WINDOW taller"
+    );
+    common::click(app, script);
+}
+
 /// Run `script`, wait for its dialog, check that it shows `expected`, and
 /// close it.
 fn expect(app: &mut common::App, script: &str, expected: &str) {
-    // The root window's Scripts menu (the first, with several windows).
-    app.query_all(
-        By::new()
-            .role(egui::accesskit::Role::Button)
-            .label("Scripts"),
-    )
-    .next()
-    .unwrap()
-    .click();
-    app.run_steps(2);
-    common::click(app, script);
+    run_script(app, script);
     expect_shown(app, expected);
 }
 
@@ -2090,16 +2128,7 @@ fn set_field_creates_a_record_two_relationships_away() {
         let mut app = open(&hosted);
         expect(&mut app, "Two hops", "hops 0 101 0");
         if middle {
-            app.query_all(
-                By::new()
-                    .role(egui::accesskit::Role::Button)
-                    .label("Scripts"),
-            )
-            .next()
-            .unwrap()
-            .click();
-            app.run_steps(2);
-            common::click(&mut app, "Missing middle");
+            run_script(&mut app, "Missing middle");
             common::wait_until(&mut app, "the script to stop", |app| {
                 !app.state().script_running()
                     && app
@@ -2457,8 +2486,7 @@ fn set_field_refuses_an_uncommitted_middle_record_even_with_a_key() {
     );
     let hosted = host_note_tasks("draft-middle", &[script], allow_creation);
     let mut app = open(&hosted);
-    common::open_menu(&mut app, "Scripts");
-    common::click(&mut app, "Use draft as parent");
+    run_script(&mut app, "Use draft as parent");
     common::wait_for_label(&mut app, "middle 0");
     common::click(&mut app, "OK");
     common::wait_until(&mut app, "the unsupported related write", |app| {
@@ -3019,8 +3047,7 @@ fn script_writes_follow_a_scripts_rules() {
 fn window_transaction_runs_after_the_script_once_per_commit() {
     let hosted = host("transactions");
     let mut app = open(&hosted);
-    common::open_menu(&mut app, "Scripts");
-    common::click(&mut app, "Commits");
+    run_script(&mut app, "Commits");
     common::wait_until(&mut app, "the scripts to end", |app| {
         !app.state().script_running()
     });
@@ -3210,8 +3237,7 @@ fn follow_the_active_portal_row_to_its_related_item() {
         "items draft|//Write tests/?/?/2/0//103/none/none/401:101:101:Portals:1:2|\
          Ship/Ship/Write tests/Ship/?/2/1/Ship/103/none/Ship/0:0:0:Tasks:2:2|",
     );
-    common::open_menu(&mut app, "Scripts");
-    common::click(&mut app, "Create item");
+    run_script(&mut app, "Create item");
     common::wait_until(&mut app, "the unsupported item creation", |app| {
         !app.state().script_running()
             && app
@@ -4937,48 +4963,99 @@ fn a_tab_right_after_entering_a_row_starts_from_that_row() {
     assert!(typed[2..].iter().any(|v| v == "X"), "{typed:?}");
 }
 
-/// An exit can read the portal again before the next column's enter
-/// script starts. The key sent with Tab belongs to that column.
-#[test]
-fn typing_through_a_portal_exit_reaches_the_next_column() {
-    let hosted = host_with("tab-columns", |root| {
-        add_object_triggers(root, PORTAL_BODY, &[(TriggerEvent::ObjectExit, BODY_ENTER)]);
-        add_object_triggers(
-            root,
-            PORTAL_EXTRA,
-            &[(TriggerEvent::ObjectEnter, BODY_ENTER)],
-        );
-        tab_places(root, &[(PORTAL_BODY, 1), (PORTAL_EXTRA, 2)]);
-    });
-    let mut app = open(&hosted);
-    expect(&mut app, "Show portals", "on Portals");
-    let column = |label: &'static str| {
-        By::new()
-            .role(egui::accesskit::Role::TextInput)
-            .label(label)
-    };
-    app.query_all(column("Notes::Body")).next().unwrap().focus();
-    app.run_steps(2);
-    app.input_mut().events.extend([
-        egui::Event::Key {
-            key: egui::Key::Tab,
-            physical_key: None,
-            pressed: true,
-            repeat: false,
-            modifiers: egui::Modifiers::NONE,
-        },
-        egui::Event::Text("X".into()),
-    ]);
-    common::wait_until(&mut app, "typing in Extra", |app| {
-        app.query_all(column("Notes::Extra"))
-            .next()
-            .is_some_and(|node| node.is_focused() && node.value().as_deref() == Some("X"))
-    });
-    expect(
-        &mut app,
-        "Object triggers",
-        "objects [Body:1:first][Extra:1:]||",
+/// Put Body and Extra in separate one-row portals. Tab leaves the
+/// second record of the first portal for the first record of the next.
+fn separate_portals(root: &mut OwnedNode) {
+    let mut store = Vec::new();
+    for (id, child, field, top, initial) in [
+        (PORTAL, PORTAL_BODY, BODY, 20., 2),
+        (8, PORTAL_EXTRA, EXTRA, 90., 1),
+    ] {
+        let bounds = rect(top, 10., top + 30., 410.);
+        let portal = portal_with_children(id, NOTES_OCCURRENCE, 0, (1, initial), bounds, &[child]);
+        uint(1, id, &mut store);
+        bytes(2, &portal, &mut store);
+        let editor = field_object(child, NOTES_OCCURRENCE, field, rect(0., 0., 20., 300.));
+        bytes(2, &editor, &mut store);
+    }
+    root.put(
+        &[&[4], &[5], &uint_segment(PORTALS), &[7]],
+        OwnedNode::leaf(Vec::new(), store),
     );
+}
+
+/// An exit can read the portal again before the next editor's enter
+/// script starts. The key sent with Tab belongs to that next editor.
+#[test]
+fn typing_through_a_portal_exit_reaches_the_next_editor() {
+    for (separate, approve) in [(false, true), (true, true), (true, false)] {
+        let hosted = host_with("tab-columns", |root| {
+            if separate {
+                separate_portals(root);
+            }
+            let exit = if approve { BODY_ENTER } else { COMMIT_VETO };
+            add_object_triggers(root, PORTAL_BODY, &[(TriggerEvent::ObjectExit, exit)]);
+            add_object_triggers(
+                root,
+                PORTAL_EXTRA,
+                &[
+                    (TriggerEvent::ObjectEnter, BODY_ENTER),
+                    (TriggerEvent::ObjectExit, BODY_ENTER),
+                ],
+            );
+            tab_places(root, &[(PORTAL_BODY, 1), (PORTAL_EXTRA, 2)]);
+        });
+        let mut app = open(&hosted);
+        expect(&mut app, "Show portals", "on Portals");
+        let body = if separate { "second" } else { "first" };
+        select_first_body(&mut app, body);
+        app.run_steps(2);
+        let started = app.state().scripts_started().len();
+        let extra = By::new()
+            .role(egui::accesskit::Role::TextInput)
+            .label("Notes::Extra");
+        app.input_mut().events.extend([
+            egui::Event::Key {
+                key: egui::Key::Tab,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            },
+            egui::Event::Text("X".into()),
+        ]);
+        let target = if approve { extra } else { body_editor() };
+        common::wait_until(&mut app, "typing after Tab", |app| {
+            app.state().is_settled()
+                && app
+                    .query_all(target.clone())
+                    .next()
+                    .is_some_and(|node| node.is_focused() && node.value().as_deref() == Some("X"))
+        });
+        if !approve {
+            // Extra never took focus. Neither of its triggers should run.
+            assert_eq!(
+                &app.state().scripts_started()[started..],
+                [format!("ObjectExit {COMMIT_VETO}")]
+            );
+            continue;
+        }
+        assert_eq!(
+            app.query_all(body_editor())
+                .next()
+                .unwrap()
+                .value()
+                .as_deref(),
+            Some(body)
+        );
+        // Opening the Scripts menu leaves Extra with the typed value.
+        let trace = if separate {
+            "objects [Body:2:second][Extra:1:][Extra:1:X]||"
+        } else {
+            "objects [Body:1:first][Extra:1:][Extra:1:X]||"
+        };
+        expect(&mut app, "Object triggers", trace);
+    }
 }
 
 /// Type through two more rows while the first one's OnObjectEnter runs.
@@ -5885,7 +5962,7 @@ fn root_and_portal_attachment_inserts_reconnect_before_the_first_save() {
         "portal-attachment-before-save",
         vec![(fixture::FILE, root), ("Related Notes.fmp12", owner)],
     );
-    let mut app = common::harness_sized(Box::new(host.provider()), egui::vec2(1060.0, 1300.0));
+    let mut app = common::harness_sized(Box::new(host.provider()), WINDOW);
     common::click(&mut app, "Use saved FileMaker license");
     common::fill(
         &mut app,
@@ -7482,8 +7559,7 @@ fn add_commit_gate(root: &mut OwnedNode) {
 }
 
 fn run_without_dialog(app: &mut common::App, name: &str) {
-    common::open_menu(app, "Scripts");
-    common::click(app, name);
+    run_script(app, name);
     common::wait_until(app, "the script", |app| !app.state().script_running());
 }
 
@@ -7701,8 +7777,7 @@ fn two_portal_windows(tag: &str) -> (hosted::Hosted, common::App) {
         add_layout_trigger(root, TriggerEvent::RecordCommit, "commit")
     });
     let mut app = open(&hosted);
-    common::open_menu(&mut app, "Scripts");
-    common::click(&mut app, "Two portal windows");
+    run_script(&mut app, "Two portal windows");
     common::wait_until(
         &mut app,
         "both rendered windows and the pending edit",
@@ -8173,8 +8248,7 @@ fn close_file_keeps_a_frozen_window_s_edit() {
             app.get_by_role_and_label(egui::accesskit::Role::Button, "Close")
                 .click();
         } else {
-            open_root_menu(&mut app, "Scripts");
-            common::click(&mut app, "Freeze and close");
+            run_script(&mut app, "Freeze and close");
         }
         common::wait_until(&mut app, "the file to close", |app| {
             !app.state().is_open() && !app.state().script_running()
@@ -8191,32 +8265,14 @@ fn close_file_keeps_a_frozen_window_s_edit() {
 
 /// Run `script` and wait until it pauses.
 fn run_to_pause(app: &mut common::App, script: &str) {
-    app.query_all(
-        By::new()
-            .role(egui::accesskit::Role::Button)
-            .label("Scripts"),
-    )
-    .next()
-    .unwrap()
-    .click();
-    app.run_steps(2);
-    common::click(app, script);
+    run_script(app, script);
     common::wait_until(app, "the pause", |app| app.state().script_paused());
 }
 
 /// While a script is paused, run `script` on top of it and check its
 /// dialog shows `expected`; the paused script stays paused.
 fn expect_paused(app: &mut common::App, script: &str, expected: &str) {
-    app.query_all(
-        By::new()
-            .role(egui::accesskit::Role::Button)
-            .label("Scripts"),
-    )
-    .next()
-    .unwrap()
-    .click();
-    app.run_steps(2);
-    common::click(app, script);
+    run_script(app, script);
     let start = expected.split(' ').next().unwrap_or_default().to_owned() + " ";
     common::wait_until(app, "the dialog", |app| {
         app.query(By::new().label_contains(&start)).is_some()
@@ -8369,8 +8425,7 @@ fn exit_application_commits_every_window_before_quitting() {
     let hosted = host("exit-app");
     let mut app = open(&hosted);
     run_without_dialog(&mut app, "Dirty windows");
-    open_root_menu(&mut app, "Scripts");
-    common::click(&mut app, "Exit app");
+    run_script(&mut app, "Exit app");
     common::wait_until(&mut app, "every window to close", |app| {
         !app.state().is_open() && !app.state().script_running()
     });

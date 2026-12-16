@@ -905,13 +905,22 @@ impl NativeProvider {
 
     /// Refuse a change to a read-only file before anything is sent:
     /// FileMaker's error 6, "File is read-only".
-    fn require_writable(&self) -> Result<(), DataError> {
+    fn refuse_read_only(&self) -> Result<(), DataError> {
         if self.read_only() {
             Err(DataError::with_code(
                 6,
                 "This file is read-only: changes to it cannot be saved.",
             ))
-        } else if !self.records_allowed() {
+        } else {
+            Ok(())
+        }
+    }
+
+    /// [`Self::refuse_read_only`], then refuse a change the account's
+    /// privilege set does not allow.
+    fn require_writable(&self) -> Result<(), DataError> {
+        self.refuse_read_only()?;
+        if !self.records_allowed() {
             // FileMaker's 200, "Record access is denied" (the host refuses
             // the write with it too), with FileMaker Pro's alert text (#137).
             Err(DataError::with_code(200, PRIVILEGE_DENIED))
@@ -2260,9 +2269,10 @@ impl NativeProvider {
         let value = match date {
             Some(date) => date,
             None => om_data::rules::global_text_assignment(
+                &schema,
+                table,
                 definition,
                 options.as_ref(),
-                &schema.locale,
                 local,
                 text,
             )?
@@ -6321,11 +6331,30 @@ impl DataProvider for NativeProvider {
         }
         // The revision of the member this geometry was decoded from (the
         // layouts read when the file opened, or since a placement).
-        let revision = download_tree(&self.layout_downloads)?
+        let (revision, objects_revision) = download_tree(&self.layout_downloads)?
             .at(&[4, 5, u64::from(layout_id)])
-            .map(|member| om_protocol::authoring::layout_revision(&member.to_owned_node()));
+            .map(|member| {
+                let mut member = member.to_owned_node();
+                let revision = om_protocol::authoring::layout_revision(&member);
+                // Geometry alone misses another client's change to the text,
+                // script or other attributes of an object about to be deleted.
+                // Compare the store, attributes and indexes, including bytes
+                // the renderer does not interpret (layout-model.md 5).
+                member.children.retain(|node| {
+                    matches!(
+                        node.segment.as_slice(),
+                        [1] | [5] | [7] | [8] | [0x0a] | [0x0d] | [0x15]
+                    )
+                });
+                (
+                    Some(revision),
+                    Some(om_protocol::authoring::catalog_revision(&member)),
+                )
+            })
+            .unwrap_or_default();
         Ok(Some(LayoutGeometry {
             revision,
+            objects_revision,
             width: layout.width(),
             height: layout.height(),
             objects,

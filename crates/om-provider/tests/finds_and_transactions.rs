@@ -3026,12 +3026,32 @@ fn a_windows_record_session_holds_its_new_record_apart_until_commit_or_revert() 
     assert!(a.record_session_open());
     assert_eq!(ids_of(&all_records(&mut b, notes)), before);
     a.write_record(&write(Some(note.id), "kept")).unwrap();
+
+    // The edit passes validation, but the other rows staged for this
+    // save exceed one upload. Roll back just that attempt and try again.
+    a.mark_record_session();
+    let large = om_data::ScriptWrite {
+        layout: tasks,
+        cells: [(NAME, Some("x".repeat(62_000)))].into(),
+        ..Default::default()
+    };
+    for _ in 0..18 {
+        a.write_record(&large).unwrap();
+    }
+    let refused = a.commit_record_session(false).unwrap_err();
+    assert!(
+        refused.message.contains("larger than one request"),
+        "{refused}"
+    );
+    assert!(a.record_session_open());
+    assert_eq!(ids_of(&all_records(&mut b, notes)), before);
+    a.rollback_record_session();
     a.commit_record_session(false).unwrap();
     assert!(!a.record_session_open());
-    assert_eq!(
-        text(&all_records(&mut b, notes), note.id, "Body"),
-        Some("kept")
-    );
+    assert_eq!(all_records(&mut b, tasks).records.len(), 2);
+    let saved = all_records(&mut b, notes);
+    assert_eq!(saved.records.len(), before.len() + 1);
+    assert_eq!(text(&saved, note.id, "Body"), Some("kept"));
 
     // Revert, and a window closed while it holds one: nothing is written.
     let before = ids_of(&all_records(&mut b, notes));

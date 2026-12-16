@@ -2468,6 +2468,126 @@ fn part_setup_turns_on_the_bodys_page_break() {
     assert_eq!(parts[0].flags & PAGE_BREAK_BEFORE, PAGE_BREAK_BEFORE);
 }
 
+fn add_footer(other: &mut om_provider::NativeProvider) {
+    let shown = other.layout_member(fixture::LAYOUT).unwrap().unwrap();
+    other
+        .set_layout_parts(om_data::layout_placement::PartsChange {
+            layout: u32::try_from(fixture::LAYOUT).unwrap(),
+            expected: catalog_revision(&shown),
+            change: om_data::layout_placement::PartChange::Add {
+                part_type: 7,
+                size: 22.0,
+            },
+        })
+        .unwrap();
+}
+
+/// A conflict on the move must keep even the deletion that has not
+/// been sent yet. A second Save applies both without removing the Footer.
+#[test]
+fn a_layout_conflict_keeps_moves_and_deletions_for_retry() {
+    let file = form_file();
+    let hosted = hosted::host_file(
+        "move-delete-conflict",
+        Path::new(&file.0),
+        fixture::FILE,
+        (ACCOUNT, PASSWORD),
+    );
+    let mut other = hosted.opened();
+    let member = other.layout_member(fixture::LAYOUT).unwrap().unwrap();
+    let placed = other
+        .place_field(PlaceField {
+            layout: fixture::LAYOUT,
+            expected: catalog_revision(&member),
+            table: fixture::TABLE,
+            occurrence: OCCURRENCE,
+            field: NAME,
+            frame: [80.0, 110.0, 102.0, 230.0],
+            label: None,
+        })
+        .unwrap();
+    let mut app = open_window(&hosted);
+    common::click(&mut app, "Edit Layout");
+    let count = "Field: Count (object 1)";
+    let name = "Field: Name (object 2)";
+    common::wait_for_label(&mut app, name);
+    let center = app.get_by_label(count).rect().center();
+    drag(&mut app, center, center + egui::vec2(40.0, 30.0));
+    common::click(&mut app, name);
+    app.key_press(egui::Key::Delete);
+    app.run_steps(3);
+    let moved = [150.0, 50.0, 270.0, 72.0];
+    assert_eq!(canvas_frame(&app, count), moved);
+    assert!(app.query_by_label(name).is_none());
+
+    add_footer(&mut other);
+    other.close();
+    let refused = |app: &mut common::App, step: &str| {
+        save_layout(app);
+        common::wait_until(app, "the refusal", |app| app.state().error().is_some());
+        let error = app.state().error().unwrap().to_owned();
+        shot(app, &format!("{step}-conflict"), &error);
+        common::click(app, "OK");
+        common::wait_until(app, "the layout read again", |app| app.state().is_settled());
+        app.run_steps(2);
+        shot(
+            app,
+            &format!("{step}-drafts"),
+            "after dismissing the conflict",
+        );
+        assert!(app.state().layout_unsaved(), "{error}");
+        assert!(error.contains("are kept"), "{error}");
+    };
+    refused(&mut app, "move");
+    assert_eq!(canvas_frame(&app, count), moved);
+    assert!(app.query_by_label(name).is_none());
+
+    save_layout(&mut app);
+    common::wait_until(&mut app, "the retry saved both changes", |app| {
+        assert!(app.state().error().is_none(), "{:?}", app.state().error());
+        app.state().is_settled() && !app.state().layout_unsaved()
+    });
+    let mut reader = hosted.opened();
+    let saved = reader.layout_member(fixture::LAYOUT).unwrap().unwrap();
+    assert!(om_data::layout_objects::already_deleted(
+        &saved,
+        &[placed.field_object]
+    ));
+    assert!(om_data::layout_objects::already_framed(
+        &saved,
+        &[om_data::layout_objects::ObjectFrame {
+            object: 1,
+            frame: rect(150.0, 50.0, 120.0, 22.0),
+        }]
+    ));
+    assert!(om_data::layout_placement::parts(&saved)
+        .unwrap()
+        .iter()
+        .any(|p| p.part_type == 7));
+
+    // The other client now changes the very object we intend to delete.
+    // Even a second Save must refuse. Revert shows the other client's move.
+    common::click(&mut app, count);
+    app.key_press(egui::Key::Delete);
+    app.run_steps(3);
+    assert!(app.query_by_label(count).is_none());
+    reader
+        .set_object_frames(om_protocol::authoring::SetObjectFrames {
+            layout: fixture::LAYOUT,
+            expected: catalog_revision(&saved),
+            frames: vec![(1, [60.0, 160.0, 82.0, 280.0])],
+        })
+        .unwrap();
+    reader.close();
+    refused(&mut app, "deletion");
+    assert!(app.query_by_label(count).is_none());
+    refused(&mut app, "retry-deletion");
+    common::open_menu(&mut app, "Layouts");
+    common::click(&mut app, "Revert Layout");
+    assert!(!app.state().layout_unsaved());
+    assert_eq!(canvas_frame(&app, count), [160.0, 60.0, 280.0, 82.0]);
+}
+
 /// A retyped text whose Save Layout meets a layout another client changed
 /// (306) stays unsaved: the alert says it is kept, closing still waits for
 /// Save or Revert Layout, and Revert Layout discards it (#1048's re-check).
@@ -2502,17 +2622,7 @@ fn a_retyped_text_is_kept_when_save_layout_meets_a_changed_layout() {
     app.run_steps(2);
     // Another client adds a Footer: the layout's revision moves on.
     let mut other = hosted.opened();
-    let shown = other.layout_member(fixture::LAYOUT).unwrap().unwrap();
-    other
-        .set_layout_parts(om_data::layout_placement::PartsChange {
-            layout: u32::try_from(fixture::LAYOUT).unwrap(),
-            expected: catalog_revision(&shown),
-            change: om_data::layout_placement::PartChange::Add {
-                part_type: 7,
-                size: 22.0,
-            },
-        })
-        .unwrap();
+    add_footer(&mut other);
     other.close();
     save_layout(&mut app);
     common::wait_until(&mut app, "the refusal", |app| app.state().error().is_some());

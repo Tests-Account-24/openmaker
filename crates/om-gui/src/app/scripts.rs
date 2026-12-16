@@ -76,6 +76,16 @@ pub(super) struct RelatedExit {
     keys: Option<keystrokes::PortalNavigation>,
 }
 
+/// A trigger borrows the field being left while the next portal
+/// editor waits for permission to enter.
+#[derive(Clone, Copy, Debug)]
+struct PortalEntry {
+    window: u32,
+    /// Portal and field object of the editor the trigger borrowed.
+    from: Option<(u64, u64)>,
+    to: crate::document::RelatedFocus,
+}
+
 /// The click that caused a field to lose focus, run once the field's exit
 /// triggers let it go: a button's, or the layout background's commit of
 /// the record (#1066). A trigger can change the document before it ends;
@@ -227,7 +237,7 @@ pub(super) struct ScriptUi {
     queued: Vec<(u32, Start)>,
     /// The portal editor the user entered before the old field's exit
     /// trigger ran. Its enter trigger can be waiting behind that script.
-    entered_during_exit: Option<(u32, crate::document::RelatedFocus)>,
+    entered_during_exit: Option<PortalEntry>,
     /// The window whose record the worker saves or reverts for the user
     /// (`Start::Commit`, `Start::Revert`) until the job ends.
     saving: Option<u32>,
@@ -246,6 +256,8 @@ pub(super) struct ScriptUi {
     /// The file a script's own Close File closes once the script has ended
     /// (`close_after_script`).
     close_file: Option<u64>,
+    /// Layout editing stays off between approval and the worker's last close.
+    pub(super) closing_windows: Vec<u32>,
     /// The peer whose layout editing is held for an approved scripted close.
     pub(super) closing_peer: Option<u64>,
     /// What started each script sent to the worker, oldest first and at
@@ -2149,41 +2161,46 @@ impl OpenMakerApp {
         self.fire(ctx, TriggerEvent::RecordLoad, None, None, info());
     }
 
-    /// A typed field can show its measured auto-entry before the record saves.
-    pub(super) fn apply_auto_entry_on_field_exit(&mut self, ctx: &egui::Context, name: &str) {
+    /// A typed field can show its measured auto-entry before the record
+    /// saves. Whether that changed the field's value.
+    pub(super) fn apply_auto_entry_on_field_exit(
+        &mut self,
+        ctx: &egui::Context,
+        name: &str,
+    ) -> bool {
         if cfg!(any(target_os = "ios", target_os = "android"))
             || self.w.mode != Mode::Browse
             || self.w.document.left_related.is_some()
         {
-            return;
+            return false;
         }
         let Some(session) = self.w.session.as_ref() else {
-            return;
+            return false;
         };
         if !matches!(
             session.destination,
             Some(crate::file_history::SavedFile::Local { .. })
         ) {
-            return;
+            return false;
         }
         let (Some(layout), Some((_, record)), Some(schema)) = (
             session.layout,
             session.current_record(),
             self.w.calcs.schema(),
         ) else {
-            return;
+            return false;
         };
         let Some(table) = crate::calc::layout_occurrence(session).and_then(|o| schema.table_of(o))
         else {
-            return;
+            return false;
         };
         if schema.table_context(table.id).is_some() {
-            return;
+            return false;
         }
         let Some(field) = table.fields.values().find(|field| field.name == name) else {
-            return;
+            return false;
         };
-        if self
+        let changed = self
             .w
             .document
             .apply_typed_auto_entry(layout, record.id, name, |proposed| {
@@ -2197,10 +2214,11 @@ impl OpenMakerApp {
                 }
                 let today = om_data::host::session::today(om_provider::local_utc_offset());
                 om_data::rules::typed_date_self_clamp(field, proposed, &schema.locale, today)
-            })
-        {
+            });
+        if changed {
             ctx.request_repaint();
         }
+        changed
     }
 
     /// The field with the focus changed from `from` to `to` in the last
@@ -2243,7 +2261,7 @@ impl OpenMakerApp {
             let left = self.w.document.left_related.map(|left| {
                 let enter = self.w.document.active_related.filter(|next| {
                     left.portal.is_some()
-                        && left.portal == next.portal
+                        && next.portal.is_some()
                         && !left.same_editor(next)
                         && target == Some(next.object)
                         && self
@@ -2307,7 +2325,7 @@ impl OpenMakerApp {
         }
         if let Some(request) = doc.portal_focus {
             if request.targets(exit.left) {
-                doc.refocus_related(name, exit.left);
+                doc.refocus_related(name, exit.left, exit.enter);
                 return;
             }
             if !request.targets(next) {
@@ -2522,7 +2540,11 @@ impl OpenMakerApp {
             self.script.entered_during_exit = document
                 .active_related
                 .filter(|f| f.portal.is_some() && related.is_none_or(|left| !f.same_editor(&left)))
-                .map(|f| (self.w.id, f));
+                .map(|to| PortalEntry {
+                    window: self.w.id,
+                    from: related.and_then(|left| left.portal.map(|portal| (portal, left.object))),
+                    to,
+                });
         }
         fired
     }
@@ -2549,6 +2571,8 @@ impl OpenMakerApp {
         match event {
             ScriptEvent::FileOpened(_)
             | ScriptEvent::FileClosed(_)
+            | ScriptEvent::CheckCloseWindow { .. }
+            | ScriptEvent::WindowCloseDone
             | ScriptEvent::FileCloseRefused(_)
             | ScriptEvent::Globals { .. }
             | ScriptEvent::RequestPauseWindow { .. }
@@ -2732,6 +2756,7 @@ impl OpenMakerApp {
                 globals,
                 message,
             } => {
+                self.script.closing_windows.clear();
                 self.script.closing_peer = None;
                 self.script.running = false;
                 self.script.owner_file = None;
@@ -2860,6 +2885,7 @@ impl OpenMakerApp {
             ScriptEvent::Failed(message) => {
                 self.w.document.release_related_focus();
                 self.script.entered_during_exit = None;
+                self.script.closing_windows.clear();
                 self.script.closing_peer = None;
                 self.script.running = false;
                 self.script.owner_file = None;
@@ -3091,7 +3117,7 @@ impl OpenMakerApp {
                     if let Some(keys) = exit.keys {
                         app.undo_portal_navigation(keys);
                     }
-                    app.w.document.refocus_related(field, exit.left);
+                    app.w.document.refocus_related(field, exit.left, exit.enter);
                 } else if let Some(object) = object {
                     if let Some((layout, record)) =
                         app.w.session.as_ref().and_then(|session| {
@@ -3136,6 +3162,7 @@ impl OpenMakerApp {
         self.script.discarding = None;
         self.w.timer = None;
         self.script.queued.clear();
+        self.script.closing_windows.clear();
         self.script.entered_during_exit = None;
         self.script.held.clear();
         self.script.resumes.clear();
@@ -3200,13 +3227,16 @@ impl OpenMakerApp {
             RunMode::Preview => Mode::Preview,
             RunMode::Layout => Mode::Layout,
         };
-        // An exit runs with the old column active (as_active). Its window
-        // can still name that column while the next editor is waiting for
-        // OnObjectEnter. Keep that editor through the portal refresh.
-        let entered = self.w.document.active_related.filter(|active| {
-            self.script
-                .entered_during_exit
-                .is_some_and(|(window, entered)| window == self.w.id && entered.same_editor(active))
+        // An exit runs with the old editor active (as_active), even
+        // when the user has tabbed into a different portal. Only that
+        // source can stand in for the editor waiting for OnObjectEnter.
+        let entered = self.script.entered_during_exit.filter(|entry| {
+            entry.window == self.w.id
+                && self
+                    .w
+                    .document
+                    .active_related
+                    .is_some_and(|active| entry.to.same_editor(&active))
         });
         // The user's related field a trigger held stays held only while
         // the script leaves the focus, the mode, the layout and the record
@@ -3218,11 +3248,12 @@ impl OpenMakerApp {
                 && state.focus.is_none()
                 && !state.field_focus
                 && state.portal.is_some_and(|row| {
-                    row.field == Some(object)
-                        || (row.field.is_some()
-                            && entered.is_some_and(|editor| {
-                                editor.portal == Some(row.object) && editor.object == object
-                            }))
+                    row.field.is_some_and(|field| {
+                        field == object
+                            || entered.is_some_and(|entry| {
+                                entry.to.object == object && entry.from == Some((row.object, field))
+                            })
+                    })
                 });
             if !kept {
                 self.w.document.drop_related_hold();
@@ -3735,8 +3766,18 @@ impl OpenMakerApp {
             Some(id) => (id, Answer::PauseWindow(state)),
             None => (0, Answer::CancelPause(state)),
         };
-        // A different front window may have lost its connection.
-        // Route the reply to the paused window regardless.
+        self.answer_window(ctx, owner, prompt, answer);
+    }
+
+    /// A worker waiting for an answer must hear back even if another
+    /// file is in front and its window has lost its connection.
+    pub(super) fn answer_window(
+        &mut self,
+        ctx: &egui::Context,
+        owner: u32,
+        prompt: u64,
+        answer: Answer,
+    ) {
         let request = Request::Answer { prompt, answer };
         if let Err(err) = self.worker.send(ctx, self.epoch, owner, request) {
             self.fail(&err);
