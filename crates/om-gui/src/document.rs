@@ -1054,8 +1054,18 @@ impl DocumentState {
         self.edit_preparations
             .retain(|_, p| *p != CandidatePreparation::Failed);
         self.held_edit_actions.clear();
+        if self.holding_field_exit() {
+            self.selected_row = None;
+        }
         self.held_edit_focus = None;
         self.cancel_pending_focus();
+    }
+
+    /// Further clicks can arrive while the first edit waits for the provider.
+    pub(crate) fn holding_field_exit(&self) -> bool {
+        self.held_edit_focus
+            .as_ref()
+            .is_some_and(|held| held.0.is_some())
     }
 
     pub(crate) fn preparing_edit(&self) -> bool {

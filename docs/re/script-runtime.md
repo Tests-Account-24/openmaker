@@ -2561,8 +2561,16 @@ creating Attachments; its option word is 257.
   Set Field left 77 and 7. Both steps (Set Field and Revert) returned 0
   in all four copies. RecordOpenState was 0 at script start and after
   Revert. [U] A preceding commit or scripted move, a different display
-  order, a click while an edited field is leaving and activation by
-  assistive technology with an editor focused.
+  order and activation by assistive technology with an editor focused.
+- [O] FileMaker Pro 26.1.1 on macOS, two local copies. After Insert Text
+  edited a parent field, a click on the background of saved row 2 ran
+  the [parent's OnObjectExit](https://github.com/OpenMaker-Dev/openmaker/issues/1763).
+  It read active row 0 and related price 33 (the first record). When it
+  returned true, the next script read row 2 and price 7. When it returned
+  false, the next script read row 0 and price 33. Both readings in each
+  copy gave RecordOpenState 2. Revert Record returned 0 and restored
+  state 0. [I] OnObjectValidate and OnObjectSave precede selection too.
+  [U] An exit that changes focus, a paused trigger and hosted files.
 - [O] In [two local copies](https://github.com/OpenMaker-Dev/openmaker/issues/1537)
   in FileMaker Pro 26.1.1 on macOS, four scripts per copy read
   `Last ( Related::Value )` through an unsorted Text equality allowing
