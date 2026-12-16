@@ -55,19 +55,25 @@ provider ranges, failed reloads, missing calculation contexts, unsupported layou
 and calculation errors display an explicit unavailable state, inset from the
 window's edges as Browse's loading and empty states are. A page that cannot be
 drawn is named, and navigation stays usable while another page might draw.
-When none can (the layout's printed objects are refused, or every page was
-shown and failed), the report is unavailable: the toolbar, Records menu and
+When none can, the report is unavailable: the toolbar, Records menu and
 keyboard offer no pages until a page draws again, or another layout, found set,
 data generation or tab panel is shown
 ([#1368](https://github.com/OpenMaker-Dev/openmaker/issues/1368)). Scripts and
 Get(PageNumber) still see the page the window is on. Preview prepares only the
 page shown, never the others to find out whether they draw: that would read
-their records' values and stall the frame. So a report that fails on every page
-for a reason other than its printed objects, such as a field refused per record,
-shows each failure page by page until every page has been visited
-([#2073](https://github.com/OpenMaker-Dev/openmaker/issues/2073)). This
-presentation is OpenMaker's own; FileMaker Pro's for an equivalent report is
-unmeasured. Loading never keeps the previous page's scene on screen.
+their records' values and stall the frame. Once a page fails, it checks the
+layout against the schema without reading a record. No page can draw when the
+layout's printed objects are refused, or when every page prints, whole, a part
+with an object whose field bindings are refused whatever the record, such as a
+field showing more repetitions than its field has
+([#2073](https://github.com/OpenMaker-Dev/openmaker/issues/2073)). Otherwise
+the report is unavailable only once every page was shown and failed: a report
+that fails on every page for its records' values, or for an object some page
+may leave out (one a hide condition can hide, one in a portal's rows, or one in
+a part not every page places whole, such as a title header or a sub-summary),
+shows each failure page by page. This presentation is OpenMaker's own; FileMaker
+Pro's for an equivalent report is unmeasured. Loading never keeps the previous
+page's scene on screen.
 Get(PageNumber) in calculated report fields uses the physical page context in
 both Preview and PDF, including nested summary calculations. Exporting does not
 change the user's window mode or
@@ -138,11 +144,13 @@ Focused checks use the existing synthetic PDF fixture: nine shuffled records on
 three pages, repeated parts, per-record calculations, formatted currency and a
 page-number calculation. The headless GUI test shrinks the provider fetch window
 to two rows, renders first/last physical pages, navigates toolbar and Records menu,
-and preserves the Browse record. It then loads every record and shows a second
-layout whose field shows two repetitions of a one-repetition field: its pages
-fail one by one with the navigator usable, then the report is unavailable and
-offers no pages, while a script still reads page 3. A third layout refuses its
-default tab panel on every page; after Browse brings the other panel to the
+and preserves the Browse record. It then shows a second layout whose field
+shows two repetitions of a one-repetition field: the report is unavailable
+from its first page. A fourth layout hides that field by a condition that holds
+on no record; with every record loaded, its pages fail one by one with the
+navigator usable, then the report is unavailable and offers no pages, while a
+script still reads page 3. The third layout refuses its default tab panel on
+every page; after Browse brings the other panel to the
 front, only the first page fails. The first layout then draws again. Separate
 checks exercise script movement/loop exit and window/file isolation plus
 stale-range/reload-failure handling. A

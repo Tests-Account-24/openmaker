@@ -4466,6 +4466,25 @@ fn repeated_field(object: &LayoutObject) -> Option<&om_layout::FieldObject> {
         .filter(|field| object.kind() == ObjectKind::Field && field.shows_multiple_repetitions())
 }
 
+/// Bind `binding`, a copy of the object whose repeating field is `field`
+/// ([`repeated_field`]), to the repetition its cell `index` shows: the
+/// field's first displayed repetition plus `index`. [`report_object`]
+/// checked the range before layout.
+fn bind_cell(
+    binding: &mut LayoutObject,
+    field: &om_layout::FieldObject,
+    index: u32,
+) -> Result<(), ReportError> {
+    let first = field.field_spec.as_ref().map_or(1, |s| s.repetition.max(1));
+    let spec = binding
+        .field_obj
+        .as_mut()
+        .and_then(|f| f.field_spec.as_mut())
+        .ok_or_else(|| ReportError::unsupported("A report field has no binding"))?;
+    spec.repetition = first + index as i32;
+    Ok(())
+}
+
 /// A pair of horizontal repeating fields with a shared point of
 /// height (layout-model.md 5.4). The lower row may also be fixed.
 fn stacked_rows(upper: &LayoutObject, a: &Rect, lower: &LayoutObject, b: &Rect) -> bool {
@@ -4593,7 +4612,6 @@ fn layout_part(
                 ));
             }
             let mut binding = object.clone();
-            let first = field.field_spec.as_ref().map_or(1, |s| s.repetition.max(1));
             let rect = &part.rects[i];
             let base = text_box_style(layout, &binding, &[])?;
             // Slide the complete row by the space every cell can give up.
@@ -4602,13 +4620,7 @@ fn layout_part(
             }
             for index in 0..count {
                 let cell = cell_rect(rect, field.num_of_reps < 0, index, count);
-                let spec = binding
-                    .field_obj
-                    .as_mut()
-                    .and_then(|f| f.field_spec.as_mut())
-                    .ok_or_else(|| ReportError::unsupported("A report field has no binding"))?;
-                // report_object checked the range before layout.
-                spec.repetition = first + index as i32;
+                bind_cell(&mut binding, field, index)?;
                 let conditions = active_formats(content, &binding, context, true)?;
                 let style = if conditions.is_empty() {
                     base.clone()
@@ -5150,6 +5162,112 @@ pub(crate) fn objects_refusal(
     content: &mut impl ReportContent,
 ) -> Option<ReportError> {
     report_objects(layout, paper, &chosen_panels(layout, content)).err()
+}
+
+/// Why no page of `plan` can be prepared, known before any record is read:
+/// [`objects_refusal`], or an object that every page prints and whose field
+/// bindings [`binding_refusal`] refuses whatever the record. `origin` is the
+/// layout's occurrence, and `schema` the one its content reads fields in.
+/// What some page may leave out is left to the pages that read it: an
+/// object in a part some page does not place, or places only a piece of; in
+/// a portal's rows; or where a hide condition can leave it out.
+pub(crate) fn plan_refusal(
+    layout: &Layout,
+    plan: &ReportPlan,
+    origin: u64,
+    schema: &om_data::host::CalcSchema,
+    content: &mut impl ReportContent,
+) -> Option<ReportError> {
+    let objects = match report_objects(layout, &plan.paper, &chosen_panels(layout, content)) {
+        Ok(objects) => objects,
+        Err(error) => return Some(error),
+    };
+    if plan.pages.is_empty() {
+        return None;
+    }
+    // A body piece prints only the objects it reaches (`prepare_page`).
+    let whole_on_every_page: Vec<bool> = (0..layout.parts.len())
+        .map(|part| {
+            plan.pages.iter().all(|page| {
+                page.iter().any(|p| p.part == part)
+                    && page
+                        .iter()
+                        .all(|p| p.part != part || p.body_offset.is_none())
+            })
+        })
+        .collect();
+    for (object, _, part) in &objects {
+        if !whole_on_every_page[*part] || !read_where_placed(layout, object) {
+            continue;
+        }
+        let refused = part_group(&layout.parts[*part])
+            .and_then(|group| binding_refusal(object, origin, schema, group));
+        if let Err(error) = refused {
+            return Some(error);
+        }
+    }
+    None
+}
+
+/// Whether [`layout_part`] reads printed `object`'s text wherever its part
+/// is placed whole: a text, field or button object that shows its label,
+/// not in a portal's rows, and without a hide condition of its own or a
+/// container's. Containers are followed at most as many levels as the
+/// layout has objects, so a cycle ends.
+fn read_where_placed(layout: &Layout, object: &LayoutObject) -> bool {
+    if !matches!(
+        object.kind(),
+        ObjectKind::Text | ObjectKind::Field | ObjectKind::Button
+    ) || !object.shows_label()
+    {
+        return false;
+    }
+    let mut at = Some(object);
+    for _ in 0..=layout.objects.objects.len() {
+        let Some(object) = at else {
+            return true;
+        };
+        if object.calcs.hide.is_some() || object.kind() == ObjectKind::Portal {
+            return false;
+        }
+        at = object.parent.and_then(|id| layout.objects.get(id));
+    }
+    false
+}
+
+/// Why `object`'s text is refused on every record, whatever its values: the
+/// checks [`object_text`] makes, in each repetition cell of a field showing
+/// several, and for each field it shows the checks a report's content makes
+/// before reading its value: [`field_def`], and in sub-summary part
+/// `group` [`group_summary`].
+fn binding_refusal(
+    object: &LayoutObject,
+    origin: u64,
+    schema: &om_data::host::CalcSchema,
+    group: Option<BreakField>,
+) -> Result<(), ReportError> {
+    let check = |binding: &LayoutObject| {
+        object_text(binding, origin, schema, |piece| {
+            if let Piece::Field(field) = piece {
+                let def = field_def(schema, field, binding)?;
+                // A container prints its data, read apart.
+                if def.value_type != om_data::calc::ValueType::Container {
+                    group_summary(def, field, origin, group)?;
+                }
+            }
+            Ok(String::new())
+        })
+        .map(drop)
+    };
+    let Some(field) = repeated_field(object) else {
+        return check(object);
+    };
+    let mut binding = object.clone();
+    for index in 0..field.num_of_reps.unsigned_abs() {
+        bind_cell(&mut binding, field, index)?;
+        check(&binding)?;
+    }
+    Ok(())
 }
 
 /// Prepare only the selected physical page. The callback receives both the

@@ -121,13 +121,20 @@ pub(crate) fn show(
             return;
         }
         Err(Unshown::Refused(reason)) => {
-            // Whether any other page draws (#1368). A layout whose printed
-            // objects are refused draws none. Otherwise only the pages shown
-            // are known: trying the others would prepare them, and read
-            // their values, on this frame. Once every page failed, the
-            // report is unavailable and the navigator offers no pages.
+            // Whether any other page draws (#1368). None does when the
+            // layout's printed objects are refused, or when every page
+            // prints a field binding refused on every record
+            // ([#2073](https://github.com/OpenMaker-Dev/openmaker/issues/2073)).
+            // Otherwise only the pages shown are known: trying the others
+            // would prepare them, and read their values, on this frame. Once
+            // every page failed, the report is unavailable and the navigator
+            // offers no pages.
             let mut changed = session.note_preview_page(&plan, page, false);
-            if report::objects_refusal(layout, &plan.paper, &mut content).is_some() {
+            let refused = match calc {
+                Some(calc) => calc.report_refusal(layout, &plan, &mut content),
+                None => report::objects_refusal(layout, &plan.paper, &mut content),
+            };
+            if refused.is_some() {
                 changed |= session.note_preview_refused(&plan);
             }
             // The toolbar was drawn before this page was tried.
