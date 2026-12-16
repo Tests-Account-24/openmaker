@@ -1951,9 +1951,17 @@ cleared (re/script-runtime.md, Errors and dialogs;
 
 **Related records.** A field of a portal row's own occurrence, and a related
 field outside portals (it shows the first related record, in the
-relationship's order), take typing when the occurrence is one relationship
-from the layout's and the related table's own rules let a user edit the
-field (`RecordCapabilities::related`, from `RecordPlan::editable_fields`).
+relationship's order), take typing when the layout's occurrence reaches the
+occurrence through one or more relationships and the related table's own
+rules let a user edit the field (`RecordCapabilities::related`, from
+`RecordPlan::editable_fields`). Through several relationships the field
+shows, and Browse edits, the first record of the whole path's related set,
+in the last relationship's order (re/file-metadata.md 4.3, inferred). A hop
+that relates no record leaves the field without an editor: Browse creates no
+record there, whatever the relationships allow. FileMaker Pro's choice of
+record over several relationships
+([#2156](https://github.com/OpenMaker-Dev/openmaker/issues/2156)), and its
+entry, validation, commit and revert there, are unmeasured.
 A table of another file is that file's: its rules decide, its ordinary
 stored text, number, date, time and timestamp fields take typing, and the
 file writes the record (record-writes.md, "Related records of another
@@ -2205,10 +2213,9 @@ back. Whether FileMaker Pro's Browse deletion also waits for the commit is
 unmeasured. Not yet:
 - scripts do not see the selected row as the active portal row
   (`Get ( ActivePortalRowNumber )`);
-- occurrences further than one relationship, a field
-  of the layout's own occurrence or another occurrence in a portal row,
-  and the record the layout shows reached
-  through a self-join (a portal row of the record itself);
+- a field of the layout's own occurrence or another occurrence in a
+  portal row, and the record the layout shows reached through a self-join
+  (a portal row of the record itself);
 - of related field objects' triggers: OnObjectKeystroke; OnObjectModify for
   a choice in a related pop-up menu, set, list or calendar; and the active
   field in the scripts of a related field outside portals (they run, but see

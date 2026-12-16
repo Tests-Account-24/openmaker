@@ -2310,6 +2310,87 @@ fn add_follow_up_notes(root: &mut OwnedNode) {
     );
 }
 
+/// A field two relationships away placed outside portals
+/// ([#2140](https://github.com/OpenMaker-Dev/openmaker/issues/2140)): Tasks
+/// to Notes by relationship 1, then to Note tasks by relationship 5. Task 1
+/// ("Write tests") has one note, "Ship", which relates task 2 ("Ship"). The
+/// field shows task 2's Code, and Browse edits that record: the save writes
+/// it and nothing else, and Revert Record leaves it as saved. Task 2 has no
+/// note, so the middle hop relates nothing there and no editor is offered,
+/// although relationship 5 allows creation.
+#[test]
+fn a_field_two_relationships_away_edits_the_record_it_shows() {
+    const FAR_CODE: &str = "Note tasks::Code";
+    let mut root = fixture::tree(&[], true);
+    fixture::add_calculated(&mut root);
+    append_notes(&mut root, &[(2, "Ship")]);
+    add_note_tasks(&mut root);
+    add_portal_layout(&mut root);
+    root.put(
+        &[
+            &uint_segment(TABLE),
+            &[5],
+            &serial::encode(2),
+            &uint_segment(CODE),
+        ],
+        text_node(&[], "old"),
+    );
+    // Tasks::Name, and Note tasks::Code in Tasks::Code's place; no portal.
+    let mut store = Vec::new();
+    uint(1, TASK_NAME, &mut store);
+    uint(1, TASK_CODE, &mut store);
+    for (object, occurrence, field, top) in [
+        (TASK_NAME, OCCURRENCE, NAME, 20.0),
+        (TASK_CODE, NOTE_TASKS, CODE, 60.0),
+    ] {
+        let bounds = rect(top, 10.0, top + 20.0, 210.0);
+        bytes(
+            2,
+            &field_object(object, occurrence, field, bounds),
+            &mut store,
+        );
+    }
+    root.put(
+        &[&[4], &[5], &uint_segment(PORTALS), &[7]],
+        OwnedNode::leaf(Vec::new(), store),
+    );
+    let file = fixture::TempFile::from_tree("gui-portals-two-hop-field", &root);
+    let hosted = hosted::host_file_with(
+        "portals-two-hop-field",
+        Path::new(&file.0),
+        fixture::FILE,
+        (ACCOUNT, PASSWORD),
+        |server| server,
+    );
+    let codes = |hosted: &hosted::Hosted| stored(hosted, TABLE, &[(CODE, 1)]);
+    let saved = |code: &str| vec![(1, vec![String::new()]), (2, vec![code.to_owned()])];
+    let shows = |app: &common::App, code: &str| {
+        common::find_text_field(app, FAR_CODE).and_then(|f| f.value()) == Some(code.to_owned())
+    };
+    let mut app = open(&hosted);
+    common::select_layout(&mut app, "Portals");
+    common::wait_until(&mut app, "task 2's Code", |app| {
+        app.state().is_settled() && shows(app, "old")
+    });
+    common::replace(&mut app, FAR_CODE, "new");
+    common::save_edited_record(&mut app);
+    assert_eq!(codes(&hosted), saved("new"));
+    common::replace(&mut app, FAR_CODE, "temp");
+    common::wait_until(&mut app, "the edit registered", common::unsaved);
+    common::revert_record(&mut app);
+    wait_saved(&mut app);
+    common::wait_until(&mut app, "the saved Code", |app| shows(app, "new"));
+    assert_eq!(codes(&hosted), saved("new"));
+    common::click(&mut app, "Next");
+    common::wait_until(&mut app, "task 2", |app| {
+        app.state().is_settled()
+            && common::find_text_field(app, "Name").and_then(|f| f.value())
+                == Some("Ship".to_owned())
+    });
+    assert!(common::find_text_field(&app, FAR_CODE).is_none());
+    assert!(app.state().error().is_none(), "{:?}", app.state().error());
+}
+
 #[test]
 fn rolling_back_a_multi_hop_creation_clears_its_related_drafts() {
     for (tag, stage_child, revert, expected) in [

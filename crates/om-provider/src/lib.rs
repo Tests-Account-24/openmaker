@@ -1983,12 +1983,18 @@ impl NativeProvider {
     }
 
     /// The fields of related records `layout` shows that Browse may edit
-    /// (`RecordCapabilities::related`): for each occurrence one
-    /// relationship from the layout's whose fields the layout shows, in a
+    /// (`RecordCapabilities::related`): for each occurrence one or more
+    /// relationships from the layout's whose fields the layout shows, in a
     /// portal or not, the fields its table's own rules let a user edit
     /// (`RecordPlan::editable_fields`); for a table of another file, its
-    /// owner's (`routed_related_fields`). Occurrences further away, and
-    /// tables of files that are not open, are left out.
+    /// owner's (`routed_related_fields`). Occurrences the layout's does not
+    /// reach, and tables of files that are not open, are left out.
+    ///
+    /// Browse edits the record it shows: a portal row's, or outside
+    /// portals the first record the whole path relates
+    /// (`Evaluator::related_record`, the read a related field shows). It
+    /// offers no editor where a hop relates no record, and creates none
+    /// there.
     fn related_capabilities(
         &self,
         file: &om_data::host::CalcSchema,
@@ -2010,7 +2016,7 @@ impl NativeProvider {
         for occurrence in shown {
             if file
                 .path(own, occurrence)
-                .is_none_or(|path| path.len() != 1)
+                .is_none_or(|path| path.is_empty())
             {
                 continue;
             }
