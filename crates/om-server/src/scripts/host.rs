@@ -3353,7 +3353,10 @@ impl ServerHost {
     /// (no other session's changes are seen).
     /// The session's values of `table`'s global fields, laid out like a
     /// record: those a step set, the file's stored ones otherwise. A
-    /// container global carries its text only.
+    /// container global carries its text only. A stored value that does
+    /// not read as text (it does not decode, or has character styles)
+    /// reads as empty, and its field is listed unavailable, so that a
+    /// relationship does not match by it as empty ([`related`]).
     fn session_globals(&self, table: u64) -> Arc<RecordValues> {
         let mut values = RecordValues::default();
         let Some(def) = self.schema.catalog.table(table) else {
@@ -3385,8 +3388,18 @@ impl ServerHost {
             })
             .unwrap_or_default();
         let (globals, named) = stored;
+        let mut unreadable = BTreeSet::new();
         for f in def.fields.iter().filter(|f| ServerHost::is_global(f)) {
             for rep in 1..=ServerHost::repetitions(f).min(255) {
+                let cell = cell_id(f.id, rep)
+                    .and_then(|cell| globals.as_ref()?.child(&uint_segment(cell)));
+                if !self.globals.contains_key(&(table, f.id, rep))
+                    && cell.is_some_and(|c| {
+                        !matches!(om_hbam::Cell::from_owned(c).text(), Some(Ok(_)))
+                    })
+                {
+                    unreadable.insert(f.id);
+                }
                 let value = self.session_global(table, f, rep, globals.as_ref(), &named);
                 if f.data_type == DataType::Container {
                     if let Value::Container(c) = &value {
@@ -3403,6 +3416,9 @@ impl ServerHost {
                 }
                 values.set(f.id, rep, value);
             }
+        }
+        if !unreadable.is_empty() {
+            values.unavailable_fields = Some(Arc::new(unreadable));
         }
         Arc::new(values)
     }
