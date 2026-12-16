@@ -13,9 +13,12 @@
 use std::sync::Arc;
 
 use egui::{
-    Color32, CornerRadius, FontData, FontDefinitions, FontFamily, FontId, Margin, Shadow, Stroke,
-    Style, TextStyle, Theme, Vec2, Visuals,
+    Color32, CornerRadius, FontData, FontDefinitions, FontFamily, FontId, FontTweak, Margin,
+    Shadow, Stroke, Style, TextStyle, Theme, Vec2, Visuals,
 };
+
+/// The advance of every glyph in egui's monospace font, Hack, in ems.
+const MONOSPACE_CELL_EM: f32 = 1233.0 / 2048.0;
 
 // Surfaces. Region fills are measured from captures 10, 14 and 28.
 pub(crate) const TOOLBAR_BG: Color32 = Color32::from_rgb(0xF4, 0xF4, 0xF4);
@@ -237,12 +240,29 @@ fn fonts() -> FontDefinitions {
             "../assets/fonts/NotoSans-Replacement.ttf"
         ))),
     );
-    for family in [FontFamily::Proportional, FontFamily::Monospace] {
+    // Its glyph is 1 em wide, but monospace text is laid out in Hack's cells
+    // (1233/2048 em), and the script workspace counts cells to place clicks,
+    // hover and scrolling. Monospace gets a copy scaled to one cell, which
+    // scales its advance as well as its outline.
+    fonts.font_data.insert(
+        "NotoSans-Replacement-Mono".to_owned(),
+        Arc::new(
+            FontData::from_static(include_bytes!("../assets/fonts/NotoSans-Replacement.ttf"))
+                .tweak(FontTweak {
+                    scale: MONOSPACE_CELL_EM,
+                    ..FontTweak::default()
+                }),
+        ),
+    );
+    for (family, font) in [
+        (FontFamily::Proportional, "NotoSans-Replacement"),
+        (FontFamily::Monospace, "NotoSans-Replacement-Mono"),
+    ] {
         fonts
             .families
             .entry(family)
             .or_default()
-            .push("NotoSans-Replacement".to_owned());
+            .push(font.to_owned());
     }
     // Keep egui's symbol and emoji fonts, and the replacement character,
     // as fallbacks after Inter.
@@ -499,5 +519,28 @@ mod tests {
                 "{face:?}"
             );
         }
+    }
+
+    /// The script workspace places clicks by monospace cells, so the
+    /// replacement character must take one cell like every other glyph.
+    #[test]
+    fn the_replacement_character_takes_one_monospace_cell() {
+        let ctx = egui::Context::default();
+        super::install(&ctx);
+        ctx.run_ui(egui::RawInput::default(), |ui| {
+            ui.fonts_mut(|fonts| {
+                let font = egui::FontId::monospace(12.5);
+                let mut width = |text: &str| {
+                    fonts
+                        .layout_no_wrap(text.to_owned(), font.clone(), egui::Color32::BLACK)
+                        .size()
+                        .x
+                };
+                let cells = width("a\u{FFFD}\u{FFFD}a");
+                let plain = width("aaaa");
+                assert!((cells - plain).abs() < 0.1, "{cells} against {plain}");
+            });
+        })
+        .drop_without_applying_deltas();
     }
 }
