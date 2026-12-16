@@ -283,8 +283,13 @@ pub struct NativeProvider {
     account_name: String,
     account_info: om_data::host::AccountInfo,
     peer_auth: Option<PeerAuth>,
-    desktop: std::sync::Arc<std::sync::Mutex<desktop::DesktopGlobals>>,
+    desktop: desktop::Shared,
     desktop_generation: u64,
+    /// As a related file's owner in the opened file (external.rs), which
+    /// file it is, as the opened file's import names it: it reads and
+    /// keeps that file's values in the family's `desktop`, where the opened
+    /// file holds them, and holds none itself (desktop.rs, #874).
+    desktop_owner: Option<om_data::file_refs::FileIdentity>,
     /// The files that refused this session's credentials (refusals.rs),
     /// shared with the peers it opens and their related-file loaders.
     login_refusals: refusals::Shared,
@@ -709,6 +714,7 @@ impl NativeProvider {
             peer_auth: None,
             desktop: Default::default(),
             desktop_generation: 0,
+            desktop_owner: None,
             login_refusals: Default::default(),
             login_refusal: None,
             ask_for_account: false,
@@ -3145,7 +3151,8 @@ impl NativeProvider {
                     ),
                     None => external::ExternalFiles::for_connection(connection, self.keepalive),
                 }
-                .remembering(self.login_refusals.clone());
+                .remembering(self.login_refusals.clone())
+                .sharing_desktop(self.desktop.clone());
                 self.external.set_ca_scope(self.ca_scope.clone());
                 self.external.set_permits(self.permits.clone());
                 self.external.set_on_demand(self.related_on_demand);

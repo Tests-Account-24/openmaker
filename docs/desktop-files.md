@@ -106,8 +106,11 @@ Global-field overrides are keyed by owning file and native table, then
 mapped into each imported schema. A shared generation expires provider
 working sets after another desktop session changes those values. A file
 held by a relationship retains its overrides after its desktop window
-closes; closing the last holder clears them. Script/frame variables remain
-scoped by the runtime's file ids.
+closes; closing the last holder clears them. A related file's provider
+inside the file that relates to it reads and sets that file's overrides
+in the same store and holds none, so closing either the relating file or
+the related file's own window leaves the other's values. Script/frame
+variables remain scoped by the runtime's file ids.
 
 ## Ownership and execution
 

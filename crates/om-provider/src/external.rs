@@ -564,6 +564,10 @@ pub(crate) struct ExternalFiles {
     local: Option<LocalFiles>,
     /// The files that refused the session's credentials (refusals.rs).
     refusals: crate::refusals::Shared,
+    /// The session values of globals the opened file's family shares
+    /// (desktop.rs), which each related file's owner reads and keeps
+    /// ([`Self::sharing_desktop`]).
+    desktop: Option<crate::desktop::Shared>,
     /// The host and port a hosted file was opened from: its relative paths'
     /// host, and the one whose files are sent its account; `None` for a
     /// file on this computer, which follows no `fmnet` path. Kept after the
@@ -703,6 +707,24 @@ impl ExternalFiles {
     pub fn remembering(mut self, refusals: crate::refusals::Shared) -> Self {
         self.refusals = refusals;
         self
+    }
+
+    /// Sharing the session values of globals of the opened file's family:
+    /// each related file's owner reads and keeps its file's with them, as
+    /// that file's own window does (desktop.rs, #874).
+    pub(crate) fn sharing_desktop(mut self, desktop: crate::desktop::Shared) -> Self {
+        self.desktop = Some(desktop);
+        self
+    }
+
+    /// `file`'s owner reads and keeps its globals' session values with the
+    /// opened file's family ([`Self::sharing_desktop`]).
+    fn share_desktop(&self, file: &mut RelatedFile) {
+        if let Some(desktop) = &self.desktop {
+            file.owner
+                .get_mut()
+                .share_desktop_as_owner(desktop, &file.identity);
+        }
     }
 
     /// Ready to open the related files of the file at `path` (links
@@ -1313,6 +1335,7 @@ impl ExternalFiles {
         self.release(index);
         let mut file = file;
         self.name_hosted(&mut file, &target);
+        self.share_desktop(&mut file);
         self.files.push(file);
         // The credentials wait for the next schema; the handle does not keep
         // the connection meanwhile. Another host's go with that host only.
@@ -2073,6 +2096,7 @@ impl ExternalFiles {
                 match result {
                     Ok(mut opened) => {
                         self.name_hosted(&mut opened, &file);
+                        self.share_desktop(&mut opened);
                         self.unreachable.remove(&file.key);
                         // Another host admitted the account: its next files
                         // open with it, in this file's session there.

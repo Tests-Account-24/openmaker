@@ -1986,11 +1986,26 @@ fn a_related_files_globals_are_its_session_values() {
         shown(window.records(own, 0, 1).unwrap(), "Setting"),
         "typed"
     );
+    // What the window sets, the related file's rules read when Root writes
+    // its records (#874), also once that window has closed.
+    window.set_global(TABLE, SETTING, 1, "window").unwrap();
+    let created = provider.create_record(layout, Default::default()).unwrap();
+    assert_eq!(value(&created, "Entered"), "window|Related");
     window.close();
+    let created = provider.create_record(layout, Default::default()).unwrap();
+    assert_eq!(value(&created, "Entered"), "window|Related");
     assert_eq!(
         shown(provider.records(own, 0, 1).unwrap(), "Setting"),
         "root-global"
     );
+    // Closing Root, and its owner of Related, leaves another window's.
+    let mut window = provider.open_peer(RELATED).unwrap();
+    provider.close();
+    assert_eq!(
+        shown(window.records(own, 0, 1).unwrap(), "Setting"),
+        "window"
+    );
+    window.close();
     // Never sent to the host.
     assert_eq!(
         shown(host.open(RELATED).records(own, 0, 1).unwrap(), "Setting"),
