@@ -80,9 +80,9 @@ impl ExitFocus {
     }
 }
 
-/// OnObjectEnter in the next portal editor depends on the exit being
-/// approved. Keep it with that exit through every stage, including a
-/// pause, instead of starting it with the next queued job.
+/// The next portal editor and any queued typing wait for the exit
+/// decision through every stage, including a pause. A refusal must
+/// undo the move even when the destination has no OnObjectEnter.
 #[derive(Clone, Debug)]
 struct RelatedExit {
     left: crate::document::RelatedFocus,
@@ -2285,9 +2285,6 @@ impl OpenMakerApp {
                         && next.portal.is_some()
                         && !left.same_editor(next)
                         && target == Some(next.object)
-                        && self
-                            .trigger_record(TriggerEvent::ObjectEnter, target)
-                            .is_some_and(|trigger| trigger.script.is_some())
                 });
                 let keys = enter.and_then(|_| self.portal_navigation(ctx, left.object));
                 Box::new(RelatedExit { left, enter, keys })

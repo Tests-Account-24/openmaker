@@ -12,13 +12,15 @@
 //! without running the steps between, and [`Runtime::debug_stack`] lists
 //! the Call Stack. Halt is [`Runtime::halt`].
 //!
-//! Every stop belongs to its frame and step, and so does a failed step's
-//! error. Frames that come on top of a stopped one (a trigger) run under
-//! the same rules and may stop themselves; the lower stop holds again
-//! when its frame is back on top there, and is forgotten when its frame
-//! ends. Scripts queued to run after the running ones are not callers:
-//! they count neither for the first-step stop nor for Step Over and Step
-//! Out, and the Call Stack does not list them.
+//! Every stop belongs to its frame and step, and so do a failed step's
+//! error and the step a continue passes. Frames that come on top of a
+//! stopped one (a trigger) run under the same rules and may stop
+//! themselves; the lower stop holds again when its frame is back on top
+//! there, and is forgotten when its frame ends. Scripts queued to run
+//! after the running ones are not callers: they count neither for the
+//! first-step stop nor for Step Over and Step Out, and the Call Stack does
+//! not list them. One becomes the running script when the frames above it
+//! have ended.
 //!
 //! The debugger never stops in, or for an error of, a frame whose script
 //! the host does not let it show
@@ -87,16 +89,18 @@ pub(super) struct Debugging {
     /// The command running, and the depth ([`Runtime::debug_depth`]) it
     /// was given at.
     command: Option<(DebugCommand, usize)>,
-    /// A failed step's error, and the frame whose step it was.
-    error: Option<(ErrorCode, u64)>,
+    /// The failed steps' errors not yet stopped for, and the frames whose
+    /// steps they were: one per frame.
+    errors: Vec<(ErrorCode, u64)>,
     /// A frame started while no script ran: it stops before its first
     /// step that runs.
     starting: Option<u64>,
     /// The last frame it stopped for so: it does not stop for it again.
     started: Option<u64>,
-    /// The frame and step the scripts continued at: nothing stops there
-    /// again before a step has run.
-    resumed_at: Option<(u64, isize)>,
+    /// The frames continued, and the step each continued at: it does not
+    /// stop there again before it has run or skipped a step itself, also
+    /// when a frame on top runs first. One per frame.
+    resumed: Vec<(u64, isize)>,
 }
 
 impl Runtime {
@@ -170,9 +174,9 @@ impl Runtime {
             debugging
                 .stops
                 .retain(|&(_, frame, step)| (frame, step) != at);
+            debugging.resume(at);
         }
         debugging.command = Some((command, depth));
-        debugging.resumed_at = at;
         true
     }
 
@@ -207,7 +211,7 @@ impl Runtime {
                     stop.2 = target;
                 }
             }
-            debugging.resumed_at = Some((at.0, target));
+            debugging.resume((at.0, target));
         }
         true
     }
@@ -268,9 +272,8 @@ impl Runtime {
             let on_stack = |frame: u64| stack.iter().any(|f| f.id == frame);
             let debugging = self.debugger.as_mut()?;
             debugging.stops.retain(|&(_, frame, _)| on_stack(frame));
-            if debugging.error.is_some_and(|(_, frame)| !on_stack(frame)) {
-                debugging.error = None;
-            }
+            debugging.errors.retain(|&(_, frame)| on_stack(frame));
+            debugging.resumed.retain(|&(frame, _)| on_stack(frame));
             if let Some(&(stop, ..)) = debugging
                 .stops
                 .iter()
@@ -309,11 +312,12 @@ impl Runtime {
         // The error of a step of this frame; a failure of its last step
         // stops at its end.
         let error = debugging
-            .error
-            .filter(|&(_, owner)| owner == frame)
-            .map(|(error, _)| error);
+            .errors
+            .iter()
+            .find(|&&(_, owner)| owner == frame)
+            .map(|&(error, _)| error);
         let failed_last = in_range.is_none() && error.is_some();
-        if (step.is_none() && !failed_last) || !shown || debugging.resumed_at == Some((frame, next))
+        if (step.is_none() && !failed_last) || !shown || debugging.resumed.contains(&(frame, next))
         {
             return None;
         }
@@ -338,17 +342,17 @@ impl Runtime {
         debugging.stops.retain(|&(_, owner, _)| owner != frame);
         debugging.stops.push((stop, frame, next));
         debugging.command = None;
-        if error.is_some() {
-            debugging.error = None;
-        }
+        debugging.errors.retain(|&(_, owner)| owner != frame);
         debugging.starting = None;
         Some(stop)
     }
 
-    /// After the run loop ran or skipped a step.
-    pub(super) fn debug_stepped(&mut self) {
-        if let Some(debugging) = &mut self.debugger {
-            debugging.resumed_at = None;
+    /// After the run loop ran or skipped a step of `frame`, the frame that
+    /// was on top: a continue of that frame has passed its step. One of a
+    /// frame below holds until that frame's own step.
+    pub(super) fn debug_stepped(&mut self, frame: Option<u64>) {
+        if let (Some(debugging), Some(frame)) = (&mut self.debugger, frame) {
+            debugging.resumed.retain(|&(owner, _)| owner != frame);
         }
     }
 
@@ -361,7 +365,8 @@ impl Runtime {
             return;
         };
         if let Some(debugging) = self.debugger.as_mut().filter(|d| d.pause_on_error) {
-            debugging.error = Some((error, frame));
+            debugging.errors.retain(|&(_, owner)| owner != frame);
+            debugging.errors.push((error, frame));
         }
     }
 
@@ -374,5 +379,13 @@ impl Runtime {
                 ..Debugging::default()
             };
         }
+    }
+}
+
+impl Debugging {
+    /// The frame continues at the step: it passes that step once.
+    fn resume(&mut self, (frame, step): (u64, isize)) {
+        self.resumed.retain(|&(owner, _)| owner != frame);
+        self.resumed.push((frame, step));
     }
 }
