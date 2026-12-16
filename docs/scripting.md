@@ -1392,10 +1392,36 @@ Open items:
   ([#2120](https://github.com/OpenMaker-Dev/openmaker/issues/2120)). On
   the desktop, Sort Records without a stored order sorts by that kept
   order again, and the Sort Records dialog shows the stored order as it
-  was accepted, the entry left out included [I]. On OpenMaker Server, an
-  entry the sort used is not left out later on a layout whose occurrence
-  cannot reach it; reading it there fails with 103
-  ([#2149](https://github.com/OpenMaker-Dev/openmaker/issues/2149)). With
+  was accepted, the entry left out included [I]. OpenMaker Server's
+  window also keeps the occurrence it was sorted on, and summaries' break
+  fields and a grouped export's group keys read the order's entries
+  through it, on any layout the found set is carried to: an entry the sort used is not
+  left out later on a layout whose occurrence cannot reach it, and a
+  related entry is read through the relationships from that occurrence,
+  even where the new layout's occurrence reaches that table differently.
+  The window keeps the occurrence the sort started from, not the keys it
+  read: each read follows the relationships and values current then.
+  While they are unchanged the groups follow the order the records are
+  in. A peer's change to a join or a related value between the sort and
+  the read can reach another related record or value, and a relationship
+  removed since fails with 103. Leaving such an entry out of
+  the groups instead would group the records by fewer keys than ordered
+  them, so one group could gather records the order keeps apart. This is
+  OpenMaker's choice, following the rule that an entry is judged once;
+  what FileMaker does is unmeasured (script-steps.md 11.10)
+  ([#2149](https://github.com/OpenMaker-Dev/openmaker/issues/2149)). An
+  export reads the sort fields up to the last one it groups by this way,
+  as group keys and as columns; its other columns read from the current
+  layout's occurrence. Such a column of another occurrence of the
+  window's table is read from the record itself, as on the layout sorted
+  on, and keeps its repetitions. FMPXMLRESULT still names it with its
+  occurrence (`Linked tasks::Status`), as any column of another
+  occurrence than the layout's, so that an import matching names does
+  not take it for the layout's own field [I]. The export matches a sort
+  field to a group-by field only when both name the same occurrence, so
+  after a layout change it does not group by an entry named through the
+  earlier layout's occurrence, although summaries do
+  ([#2196](https://github.com/OpenMaker-Dev/openmaker/issues/2196)). With
   every entry left out the records keep their order and the window counts
   as sorted, by no field, on both hosts: summaries have no break field
   but read the found set as sorted (a fraction of total is 0 on an empty

@@ -689,6 +689,7 @@ impl ExportSource for GuiExport<'_, '_> {
                 .occurrence(occurrence)
                 .map_or_else(String::new, |o| o.name.clone()),
             related: occurrence != self.occurrence,
+            qualified: occurrence != self.occurrence,
             ty: field_type(def),
             kind: field_kind(def),
             repetitions: def.repetitions.max(1),

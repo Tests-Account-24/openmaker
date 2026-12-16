@@ -34,7 +34,7 @@ use om_data::summary::{Break, Found, Summary};
 use om_formula::{Expr, Names};
 use om_hbam::slot::uint_segment;
 use om_hbam::{Field, FieldKind};
-use om_scripts::specs::{SortEntry, SortSpec};
+use om_scripts::specs::SortEntry;
 
 use super::{values, ServerHost, Window};
 use crate::engine::{ReadError, View, NO_LIMIT};
@@ -416,28 +416,26 @@ impl ServerHost {
 
     /// Each record's group by `field` when the window's found set is
     /// sorted by it: records equal in every sort field up to that one share
-    /// a group; `None` when the sort does not include the field.
+    /// a group, each read through the occurrence the found set was sorted
+    /// on (#2149); `None` when the sort does not include the field.
     fn break_groups(
         &self,
         window: &Window,
         records: &[u64],
         field: FieldId,
     ) -> Result<Option<Vec<usize>>, CalcError> {
-        let Some(spec) = &window.sort else {
+        let Some(sort) = &window.sort else {
             return Ok(None);
         };
-        let Some(level) = spec
+        let Some(level) = sort
+            .spec
             .fields
             .iter()
             .position(|entry| self.sorts_by(window, entry, field))
         else {
             return Ok(None);
         };
-        let prefix = SortSpec {
-            fields: spec.fields[..=level].to_vec(),
-            ..spec.clone()
-        };
-        self.groups(window.occurrence, records, &prefix)
+        self.groups(sort, level + 1, records)
             .map(Some)
             .map_err(|e| CalcError::from_code(e.0 as u16).unwrap_or(CalcError::NOT_SUPPORTED))
     }

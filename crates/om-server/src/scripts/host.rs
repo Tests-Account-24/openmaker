@@ -459,9 +459,9 @@ struct Window {
     /// The current record when Find mode was entered, which a find
     /// without criteria returns to.
     browse_current: usize,
-    /// The sort order of the found set (Sort Records), until the found
-    /// set is replaced.
-    sort: Option<SortSpec>,
+    /// The sort order of the found set (Sort Records) and the occurrence
+    /// it was sorted on, until the found set is replaced.
+    sort: Option<sort::WindowSort>,
     /// The active portal row ([`portals`]).
     portal: Option<portals::ActiveRow>,
 }
@@ -491,7 +491,7 @@ struct Parked {
 fn window_data_bytes(window: Option<&Window>, requests: [&Vec<Request>; 2]) -> usize {
     let window_bytes = window.map_or(0, |window| {
         let sort = window.sort.as_ref().map_or(0, |sort| {
-            sort.fields.capacity() * size_of::<om_scripts::specs::SortEntry>()
+            sort.spec.fields.capacity() * size_of::<om_scripts::specs::SortEntry>()
         });
         let portal = window.portal.as_ref().map_or(0, |row| row.name.capacity());
         (window.found.capacity() * size_of::<u64>())

@@ -40,8 +40,14 @@ pub struct FieldInfo {
     pub name: String,
     /// The table occurrence's name (`Addresses` of `Addresses::City`).
     pub occurrence: String,
-    /// Through a relationship: not the layout's table occurrence.
+    /// Read through a relationship: one value per related record
+    /// ([`ExportSource::values`]).
     pub related: bool,
+    /// Of another occurrence than the layout's: FMPXMLRESULT names it with
+    /// its occurrence (`Addresses::City`). Usually `related` too; OpenMaker
+    /// Server reads a group key of another occurrence of the window's table
+    /// from the record itself and still names it so (#2149).
+    pub qualified: bool,
     pub ty: FieldType,
     pub kind: FieldKind,
     /// Maximum repetitions (1 for a field that does not repeat).
@@ -220,7 +226,7 @@ impl Column {
 
     /// The name FMPXMLRESULT writes (`Addresses::City`).
     pub fn xml_name(&self) -> String {
-        if self.info.related {
+        if self.info.qualified {
             format!("{}::{}", self.info.occurrence, self.info.name)
         } else {
             self.info.name.clone()
