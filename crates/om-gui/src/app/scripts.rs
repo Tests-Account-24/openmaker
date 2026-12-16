@@ -256,6 +256,8 @@ pub(super) struct ScriptUi {
     /// The file a script's own Close File closes once the script has ended
     /// (`close_after_script`).
     close_file: Option<u64>,
+    /// Layout editing stays off between approval and the worker's last close.
+    pub(super) closing_windows: Vec<u32>,
     /// The peer whose layout editing is held for an approved scripted close.
     pub(super) closing_peer: Option<u64>,
     /// What started each script sent to the worker, oldest first and at
@@ -2159,41 +2161,46 @@ impl OpenMakerApp {
         self.fire(ctx, TriggerEvent::RecordLoad, None, None, info());
     }
 
-    /// A typed field can show its measured auto-entry before the record saves.
-    pub(super) fn apply_auto_entry_on_field_exit(&mut self, ctx: &egui::Context, name: &str) {
+    /// A typed field can show its measured auto-entry before the record
+    /// saves. Whether that changed the field's value.
+    pub(super) fn apply_auto_entry_on_field_exit(
+        &mut self,
+        ctx: &egui::Context,
+        name: &str,
+    ) -> bool {
         if cfg!(any(target_os = "ios", target_os = "android"))
             || self.w.mode != Mode::Browse
             || self.w.document.left_related.is_some()
         {
-            return;
+            return false;
         }
         let Some(session) = self.w.session.as_ref() else {
-            return;
+            return false;
         };
         if !matches!(
             session.destination,
             Some(crate::file_history::SavedFile::Local { .. })
         ) {
-            return;
+            return false;
         }
         let (Some(layout), Some((_, record)), Some(schema)) = (
             session.layout,
             session.current_record(),
             self.w.calcs.schema(),
         ) else {
-            return;
+            return false;
         };
         let Some(table) = crate::calc::layout_occurrence(session).and_then(|o| schema.table_of(o))
         else {
-            return;
+            return false;
         };
         if schema.table_context(table.id).is_some() {
-            return;
+            return false;
         }
         let Some(field) = table.fields.values().find(|field| field.name == name) else {
-            return;
+            return false;
         };
-        if self
+        let changed = self
             .w
             .document
             .apply_typed_auto_entry(layout, record.id, name, |proposed| {
@@ -2207,10 +2214,11 @@ impl OpenMakerApp {
                 }
                 let today = om_data::host::session::today(om_provider::local_utc_offset());
                 om_data::rules::typed_date_self_clamp(field, proposed, &schema.locale, today)
-            })
-        {
+            });
+        if changed {
             ctx.request_repaint();
         }
+        changed
     }
 
     /// The field with the focus changed from `from` to `to` in the last
@@ -2563,6 +2571,8 @@ impl OpenMakerApp {
         match event {
             ScriptEvent::FileOpened(_)
             | ScriptEvent::FileClosed(_)
+            | ScriptEvent::CheckCloseWindow { .. }
+            | ScriptEvent::WindowCloseDone
             | ScriptEvent::FileCloseRefused(_)
             | ScriptEvent::Globals { .. }
             | ScriptEvent::RequestPauseWindow { .. }
@@ -2746,6 +2756,7 @@ impl OpenMakerApp {
                 globals,
                 message,
             } => {
+                self.script.closing_windows.clear();
                 self.script.closing_peer = None;
                 self.script.running = false;
                 self.script.owner_file = None;
@@ -2874,6 +2885,7 @@ impl OpenMakerApp {
             ScriptEvent::Failed(message) => {
                 self.w.document.release_related_focus();
                 self.script.entered_during_exit = None;
+                self.script.closing_windows.clear();
                 self.script.closing_peer = None;
                 self.script.running = false;
                 self.script.owner_file = None;
@@ -3150,6 +3162,7 @@ impl OpenMakerApp {
         self.script.discarding = None;
         self.w.timer = None;
         self.script.queued.clear();
+        self.script.closing_windows.clear();
         self.script.entered_during_exit = None;
         self.script.held.clear();
         self.script.resumes.clear();
@@ -3753,8 +3766,18 @@ impl OpenMakerApp {
             Some(id) => (id, Answer::PauseWindow(state)),
             None => (0, Answer::CancelPause(state)),
         };
-        // A different front window may have lost its connection.
-        // Route the reply to the paused window regardless.
+        self.answer_window(ctx, owner, prompt, answer);
+    }
+
+    /// A worker waiting for an answer must hear back even if another
+    /// file is in front and its window has lost its connection.
+    pub(super) fn answer_window(
+        &mut self,
+        ctx: &egui::Context,
+        owner: u32,
+        prompt: u64,
+        answer: Answer,
+    ) {
         let request = Request::Answer { prompt, answer };
         if let Err(err) = self.worker.send(ctx, self.epoch, owner, request) {
             self.fail(&err);

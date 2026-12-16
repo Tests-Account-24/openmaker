@@ -957,6 +957,11 @@ impl Window {
                 format!("The table has no field named {field:?}."),
             ));
         };
+        // A file that cannot be written takes no Set Field (6), not even
+        // one that opens no edit below because the field already holds
+        // the value; `prepare_edit` refuses a changed value the same way
+        // ([#2033](https://github.com/OpenMaker-Dev/openmaker/issues/2033)).
+        provider.refuse_read_only()?;
         let same_value = record
             .values
             .get(index)

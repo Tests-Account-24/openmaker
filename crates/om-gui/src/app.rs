@@ -2539,7 +2539,8 @@ impl OpenMakerApp {
                                 content::LayoutPanels {
                                     inspector: self.w.inspector,
                                     objects: self.w.objects,
-                                    closing: self.script.closing_peer == Some(self.w.file_id),
+                                    closing: self.script.closing_peer == Some(self.w.file_id)
+                                        || self.script.closing_windows.contains(&self.w.id),
                                 },
                                 (
                                     &placeable,
@@ -2697,21 +2698,54 @@ impl OpenMakerApp {
         self.w.document.renumber_clicked_row(&mut self.w.portal);
 
         // Field focus and edits, for object triggers.
-        if self.w.session.is_some() {
-            let existing = self.scroll_context().mode == om_data::runtime::Mode::Browse
+        let existing = self.w.session.is_some().then(|| {
+            self.scroll_context().mode == om_data::runtime::Mode::Browse
                 && !self
                     .w
                     .uncommitted
                     .as_ref()
-                    .is_some_and(|(_, _, open)| open.new);
+                    .is_some_and(|(_, _, open)| open.new)
+        });
+        if let Some(existing) = existing {
             self.prepare_record_edits(&ctx, existing);
         }
         let (mut left, mut entered, mut modified) = self.w.document.end_frame();
+        // The field the focus left takes its exit default before anything
+        // holds or runs that exit. A value the default put in is an edit
+        // like typing: prepared and held for here, then retained, before
+        // the field's triggers or a Commit read it (#1475).
+        let background_click = self.w.document.take_background_click();
+        // The default changed what the field was left with: an edit for
+        // the exit's validate and save triggers even when it put back the
+        // stored value, as a clear and Tab in one frame has. It stays with
+        // the exit while a preparation holds it.
+        let mut defaulted = false;
+        if let Some((field, _)) = &left {
+            if self.apply_auto_entry_on_field_exit(&ctx, field) {
+                defaulted = true;
+                // A click on the background commits what the record now
+                // has, as for a change made before the click.
+                if background_click && !actions.contains(&Action::CommitRecord) {
+                    actions.push(Action::CommitRecord);
+                }
+                if let Some(existing) = existing {
+                    self.prepare_record_edits(&ctx, existing);
+                }
+            }
+        }
+        let visit = self
+            .w
+            .session
+            .as_ref()
+            .filter(|_| self.w.mode == Mode::Browse)
+            .and_then(|session| Some((session.layout?, session.current_record()?.1.id)));
+        self.w.document.track_visit(visit);
         self.sync_portal_selection();
         self.w.document.hold_candidate_actions(
             &mut left,
             &mut entered,
             &mut modified,
+            &mut defaulted,
             &mut actions,
         );
         // Related records the user edited belong to the record before any
@@ -2722,7 +2756,8 @@ impl OpenMakerApp {
         self.retain_drafts(&ctx);
         if left.is_some() || entered.is_some() {
             let was_modified = left.as_ref().is_some_and(|(f, _)| {
-                modified.iter().any(|(m, _)| m == f)
+                defaulted
+                    || modified.iter().any(|(m, _)| m == f)
                     || match self.w.document.left_related {
                         // Edited, and not saved since (#1040).
                         Some(related) => {
@@ -2732,9 +2767,6 @@ impl OpenMakerApp {
                         None => self.w.document.edited(f),
                     }
             });
-            if let Some((field, _)) = &left {
-                self.apply_auto_entry_on_field_exit(&ctx, field);
-            }
             // The click that left the field: a menu command's, a button's,
             // else the layout background's, which commits the record
             // (#1066).
@@ -4324,7 +4356,9 @@ impl OpenMakerApp {
                 if input.consume_shortcut(&KeyboardShortcut::new(Modifiers::COMMAND, Key::D)) {
                     actions.push(Action::DuplicateRecord);
                 }
-                if input.consume_shortcut(&KeyboardShortcut::new(Modifiers::COMMAND, Key::E)) {
+                if input.consume_shortcut(&KeyboardShortcut::new(Modifiers::COMMAND, Key::E))
+                    && self.browse_commands().allows(steps::DELETE_RECORD)
+                {
                     actions.push(Action::DeleteRecord);
                 }
                 if input.consume_shortcut(&KeyboardShortcut::new(Modifiers::COMMAND, Key::Enter)) {
@@ -4823,6 +4857,7 @@ impl OpenMakerApp {
             paused: self.script_paused(),
             create: self.w.record_capabilities.create && !self.w.document.pending,
             delete: self.delete_enabled(),
+            current_record: self.current_layout_record().is_some(),
         }
     }
 
@@ -7415,6 +7450,7 @@ impl OpenMakerApp {
                 Err(PollError::Stopped) => {
                     if !self.worker_stopped {
                         self.worker_stopped = true;
+                        self.script.closing_windows.clear();
                         self.script.closing_peer = None;
                         // No answer will come for what waits on one.
                         self.part_setup = None;
@@ -9437,6 +9473,32 @@ mod tests {
     }
 
     #[test]
+    fn delete_record_needs_the_record_the_confirmation_will_name() {
+        let mut app = two_record_windows();
+        app.w.record_capabilities.delete = true;
+        // A script appended a second record. The old page still gives a
+        // positive found count while the new record is on its way.
+        let session = app.w.session.as_mut().unwrap();
+        session.current = 1;
+        let key = session.refresh().unwrap();
+        assert_eq!(session.total(), Some(1));
+        assert!(!app.browse_commands().allows(steps::DELETE_RECORD));
+        assert!(app.browse_commands().allows(steps::DELETE_ALL));
+
+        let session = app.w.session.as_mut().unwrap();
+        let mut page = session.page.as_ref().unwrap().data.clone();
+        page.records.push(om_data::Record {
+            id: 17,
+            values: vec![Some("New".into())],
+        });
+        page.total = 2;
+        session.accept_page(key, Ok(page)).unwrap();
+        assert!(app.browse_commands().allows(steps::DELETE_RECORD));
+        app.apply(&egui::Context::default(), Action::DeleteRecord);
+        assert_eq!(app.w.delete_record, Some((1, 17)));
+    }
+
+    #[test]
     fn preparing_field_entry_preserves_the_script_edit_on_another_record() {
         let ctx = egui::Context::default();
         for in_flight in [true, false] {
@@ -9811,9 +9873,7 @@ mod tests {
         }
     }
 
-    #[test]
-    fn layout_close_protects_drafts_in_affected_windows() {
-        let ctx = egui::Context::default();
+    fn layout_draft_behind() -> OpenMakerApp {
         let mut app = two_record_windows();
         app.w.file_id = 1;
         let draft = &mut app.windows[0];
@@ -9833,6 +9893,91 @@ mod tests {
                 revision: None,
             },
         );
+        app
+    }
+
+    #[test]
+    fn scripted_close_window_gets_its_answer_behind_a_disconnected_file() {
+        use crate::scripting::{Answer, ScriptEvent};
+        let ctx = egui::Context::default();
+        let mut app = two_record_windows();
+        let (worker, jobs) = worker::Worker::capture_jobs();
+        app.worker = worker;
+        app.w.file_id = 9;
+        app.w.connection_lost = Some("offline".into());
+        let epoch = app.epoch;
+        let response = |event| worker::Response {
+            epoch,
+            window: 2,
+            reply: Reply::Script(event),
+        };
+        app.on_response(
+            &ctx,
+            response(ScriptEvent::CheckCloseWindow {
+                id: 7,
+                windows: vec![2],
+            }),
+        );
+        assert_eq!(app.script.closing_windows, [2]);
+        let job = jobs.try_recv().expect("answer to Close Window");
+        assert_eq!(job.window, 2);
+        assert!(matches!(
+            job.request,
+            Request::Answer {
+                prompt: 7,
+                answer: Answer::CloseWindow(Ok(())),
+            }
+        ));
+        app.on_response(&ctx, response(ScriptEvent::WindowCloseDone));
+        assert!(app.script.closing_windows.is_empty());
+    }
+
+    #[test]
+    fn scripted_close_window_keeps_layout_drafts_and_pending_saves() {
+        use om_data::formula::{polish, Expr, Text};
+        use std::time::{Duration, Instant};
+        let ctx = egui::Context::default();
+        for saving in [false, true] {
+            let mut app = if saving {
+                two_record_windows()
+            } else {
+                layout_draft_behind()
+            };
+            let target = &mut app.windows[0];
+            target.title = Some("Design".into());
+            target.mode = Mode::Layout;
+            let mut step = om_data::ScriptStep::new(121);
+            step.value = 1;
+            step.flags |= om_data::scripts::flag::MENU_SELECTION;
+            let literal = polish::encode(&Expr::Text(Text::plain("Design")));
+            step.set_calculation(0, Some(&om_data::Calculation::new(None, literal)));
+            app.run_command(&ctx, step);
+            // The second case starts saving after the worker took its
+            // window snapshots but before the desktop answers the check.
+            app.windows[0].layout_workspace.saving = saving;
+            let deadline = Instant::now() + Duration::from_secs(15);
+            while app.script.running && app.script.prompt.is_none() {
+                app.poll_worker(&ctx);
+                assert!(Instant::now() < deadline, "waiting for Close Window");
+                std::thread::sleep(Duration::from_millis(2));
+            }
+            assert_eq!(app.window_ids(), [1, 2]);
+            assert!(app.windows[0].layout_unsaved());
+            assert_eq!(app.windows[0].layout_workspace.saving, saving);
+            assert!(
+                app.error()
+                    .is_some_and(|text| text.contains(LAYOUT_UNSAVED)),
+                "{:?}",
+                app.error()
+            );
+            assert!(app.script.closing_windows.is_empty());
+        }
+    }
+
+    #[test]
+    fn layout_close_protects_drafts_in_affected_windows() {
+        let ctx = egui::Context::default();
+        let mut app = layout_draft_behind();
         app.apply(&ctx, Action::CloseFile);
         assert_eq!(app.error.as_deref(), Some(LAYOUT_UNSAVED));
         assert_eq!(app.window_ids(), [1, 2]);

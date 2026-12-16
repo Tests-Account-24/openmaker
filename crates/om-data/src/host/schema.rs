@@ -18,6 +18,7 @@ use super::sql::SqlCatalog;
 use super::Privileges;
 
 mod import;
+pub(crate) use import::for_each_child;
 pub use import::{FileSchemaContext, ImportedFileMap};
 
 /// Field option bit: evaluate the calculation even when every field it

@@ -1410,7 +1410,11 @@ pub trait DataProvider: Send {
     /// replace. A record refused ends the step there, the records before it
     /// written. Records already gone when it reads them are skipped; one
     /// deleted after that ends the step (101). With no `ids` it checks the
-    /// target alone.
+    /// target alone. A local file may also name the stored calculation a
+    /// Text-to-Date lookup matches through (`RecordPlan::relookup_through`):
+    /// nothing is written to it, a record whose copies stay is not written,
+    /// a record not storing the key refuses the step before any write (3),
+    /// and inside a transaction it is refused (3).
     fn relookup(
         &mut self,
         _layout_id: u32,
@@ -1520,11 +1524,23 @@ pub trait DataProvider: Send {
     /// this result; providers without this operation leave it false.
     /// An unavailable proof preserves normal editing semantics. A genuine stale
     /// accepted version/lock failure is an error and the caller accepts no edit.
+    /// So is a file that cannot be written: 6, before any lock is sent.
     fn prepare_record_edit(
         &mut self,
         _request: &RecordEditRequest,
     ) -> Result<EditPreparation, DataError> {
         Ok(EditPreparation::Unavailable)
+    }
+
+    /// Refuse a change to the open file when it cannot be written:
+    /// FileMaker's 6, "File is read-only", before anything is sent. The
+    /// provider's own writes and `prepare_record_edit` refuse with it; a
+    /// script asks it where its Set Field opens no edit, for a value the
+    /// field already holds or one a related draft keeps until the commit
+    /// ([#2033](https://github.com/OpenMaker-Dev/openmaker/issues/2033)).
+    /// Providers whose files can always be written accept.
+    fn refuse_read_only(&self) -> Result<(), DataError> {
+        Ok(())
     }
 
     /// Commit a script's write ([`ScriptWrite`]); inside a transaction the

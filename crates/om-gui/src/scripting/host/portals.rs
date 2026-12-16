@@ -1873,6 +1873,11 @@ impl WorkerHost<'_> {
         self.p()
             .check_related_entry(table, cell)
             .map_err(data_error)?;
+        // The draft below is written only at the commit, which a file that
+        // cannot be written refuses: refuse the step instead (6), as
+        // `record.prepare_edit` refuses the current record's field
+        // ([#2033](https://github.com/OpenMaker-Dev/openmaker/issues/2033)).
+        self.p().refuse_read_only().map_err(data_error)?;
         let value = (!text.is_empty()).then_some(text);
         match target {
             Target::Draft(i) => {

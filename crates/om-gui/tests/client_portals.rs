@@ -1773,10 +1773,14 @@ fn host_configured(
     )
 }
 
+/// The window the tests open their file in: tall enough for the whole
+/// Scripts menu of the file's scripts below the menu bar, as
+/// [`run_script`] checks.
+const WINDOW: egui::Vec2 = egui::vec2(1060.0, 1500.0);
+
 /// Open the hosted file in the window.
 fn open(hosted: &hosted::Hosted) -> common::App {
-    // Tall enough for the whole Scripts menu of this file's scripts.
-    let mut app = common::harness_sized(Box::new(hosted.provider()), egui::vec2(1060.0, 1300.0));
+    let mut app = common::harness_sized(Box::new(hosted.provider()), WINDOW);
     hosted.fill_form(&mut app);
     common::click(&mut app, "Open");
     common::wait_until(&mut app, "hosted file", |app| {
@@ -1786,20 +1790,41 @@ fn open(hosted: &hosted::Hosted) -> common::App {
     app
 }
 
+/// Choose `script` in the root window's Scripts menu (the first, with
+/// several windows).
+///
+/// The menu lists the scripts once the worker has read them. In the frame
+/// they arrive the menu still stands where its "Loading Scripts…" row
+/// stood, and egui moves a menu taller than the room below the bar up the
+/// frame after, to keep it on screen. A click aimed in that first frame
+/// then chose the script one row further down
+/// ([#550](https://github.com/OpenMaker-Dev/openmaker/issues/550)). So the
+/// menu must fit below the bar, which is checked once the item has shown
+/// for a few frames.
+fn run_script(app: &mut common::App, script: &str) {
+    open_root_menu(app, "Scripts");
+    common::wait_for_label(app, script);
+    let bar = app
+        .query_all(
+            By::new()
+                .role(egui::accesskit::Role::Button)
+                .label("Scripts"),
+        )
+        .next()
+        .unwrap()
+        .rect();
+    let menu = app.get_by_label("Script Workspace...").rect();
+    assert!(
+        menu.top() >= bar.bottom(),
+        "the Scripts menu is taller than the room below the menu bar: make WINDOW taller"
+    );
+    common::click(app, script);
+}
+
 /// Run `script`, wait for its dialog, check that it shows `expected`, and
 /// close it.
 fn expect(app: &mut common::App, script: &str, expected: &str) {
-    // The root window's Scripts menu (the first, with several windows).
-    app.query_all(
-        By::new()
-            .role(egui::accesskit::Role::Button)
-            .label("Scripts"),
-    )
-    .next()
-    .unwrap()
-    .click();
-    app.run_steps(2);
-    common::click(app, script);
+    run_script(app, script);
     expect_shown(app, expected);
 }
 
@@ -2107,16 +2132,7 @@ fn set_field_creates_a_record_two_relationships_away() {
         let mut app = open(&hosted);
         expect(&mut app, "Two hops", "hops 0 101 0");
         if middle {
-            app.query_all(
-                By::new()
-                    .role(egui::accesskit::Role::Button)
-                    .label("Scripts"),
-            )
-            .next()
-            .unwrap()
-            .click();
-            app.run_steps(2);
-            common::click(&mut app, "Missing middle");
+            run_script(&mut app, "Missing middle");
             common::wait_until(&mut app, "the script to stop", |app| {
                 !app.state().script_running()
                     && app
@@ -2474,8 +2490,7 @@ fn set_field_refuses_an_uncommitted_middle_record_even_with_a_key() {
     );
     let hosted = host_note_tasks("draft-middle", &[script], allow_creation);
     let mut app = open(&hosted);
-    common::open_menu(&mut app, "Scripts");
-    common::click(&mut app, "Use draft as parent");
+    run_script(&mut app, "Use draft as parent");
     common::wait_for_label(&mut app, "middle 0");
     common::click(&mut app, "OK");
     common::wait_until(&mut app, "the unsupported related write", |app| {
@@ -3036,8 +3051,7 @@ fn script_writes_follow_a_scripts_rules() {
 fn window_transaction_runs_after_the_script_once_per_commit() {
     let hosted = host("transactions");
     let mut app = open(&hosted);
-    common::open_menu(&mut app, "Scripts");
-    common::click(&mut app, "Commits");
+    run_script(&mut app, "Commits");
     common::wait_until(&mut app, "the scripts to end", |app| {
         !app.state().script_running()
     });
@@ -3227,8 +3241,7 @@ fn follow_the_active_portal_row_to_its_related_item() {
         "items draft|//Write tests/?/?/2/0//103/none/none/401:101:101:Portals:1:2|\
          Ship/Ship/Write tests/Ship/?/2/1/Ship/103/none/Ship/0:0:0:Tasks:2:2|",
     );
-    common::open_menu(&mut app, "Scripts");
-    common::click(&mut app, "Create item");
+    run_script(&mut app, "Create item");
     common::wait_until(&mut app, "the unsupported item creation", |app| {
         !app.state().script_running()
             && app
@@ -4111,10 +4124,8 @@ fn deleting_a_scripts_new_record_leaves_the_next_records_portal_edit_to_save() {
     let hosted = host("worker-new-delete");
     let mut app = open(&hosted);
     run_without_dialog(&mut app, "Leave new");
-    // The script's edits count as unsaved as soon as it ends, while the
-    // window may still be reading the new record (`script_edits` counts
-    // them on a record not loaded yet). Delete Record before the record
-    // is in asks about no record and does nothing.
+    // The edit counts as unsaved before the new record arrives. Delete
+    // Record stays disabled until the window can ask about that record.
     common::wait_until(&mut app, "the script's new record", |app| {
         common::unsaved(app) && app.state().is_settled()
     });
@@ -6022,7 +6033,7 @@ fn root_and_portal_attachment_inserts_reconnect_before_the_first_save() {
         "portal-attachment-before-save",
         vec![(fixture::FILE, root), ("Related Notes.fmp12", owner)],
     );
-    let mut app = common::harness_sized(Box::new(host.provider()), egui::vec2(1060.0, 1300.0));
+    let mut app = common::harness_sized(Box::new(host.provider()), WINDOW);
     common::click(&mut app, "Use saved FileMaker license");
     common::fill(
         &mut app,
@@ -7619,8 +7630,7 @@ fn add_commit_gate(root: &mut OwnedNode) {
 }
 
 fn run_without_dialog(app: &mut common::App, name: &str) {
-    common::open_menu(app, "Scripts");
-    common::click(app, name);
+    run_script(app, name);
     common::wait_until(app, "the script", |app| !app.state().script_running());
 }
 
@@ -7838,8 +7848,7 @@ fn two_portal_windows(tag: &str) -> (hosted::Hosted, common::App) {
         add_layout_trigger(root, TriggerEvent::RecordCommit, "commit")
     });
     let mut app = open(&hosted);
-    common::open_menu(&mut app, "Scripts");
-    common::click(&mut app, "Two portal windows");
+    run_script(&mut app, "Two portal windows");
     common::wait_until(
         &mut app,
         "both rendered windows and the pending edit",
@@ -8310,8 +8319,7 @@ fn close_file_keeps_a_frozen_window_s_edit() {
             app.get_by_role_and_label(egui::accesskit::Role::Button, "Close")
                 .click();
         } else {
-            open_root_menu(&mut app, "Scripts");
-            common::click(&mut app, "Freeze and close");
+            run_script(&mut app, "Freeze and close");
         }
         common::wait_until(&mut app, "the file to close", |app| {
             !app.state().is_open() && !app.state().script_running()
@@ -8328,32 +8336,14 @@ fn close_file_keeps_a_frozen_window_s_edit() {
 
 /// Run `script` and wait until it pauses.
 fn run_to_pause(app: &mut common::App, script: &str) {
-    app.query_all(
-        By::new()
-            .role(egui::accesskit::Role::Button)
-            .label("Scripts"),
-    )
-    .next()
-    .unwrap()
-    .click();
-    app.run_steps(2);
-    common::click(app, script);
+    run_script(app, script);
     common::wait_until(app, "the pause", |app| app.state().script_paused());
 }
 
 /// While a script is paused, run `script` on top of it and check its
 /// dialog shows `expected`; the paused script stays paused.
 fn expect_paused(app: &mut common::App, script: &str, expected: &str) {
-    app.query_all(
-        By::new()
-            .role(egui::accesskit::Role::Button)
-            .label("Scripts"),
-    )
-    .next()
-    .unwrap()
-    .click();
-    app.run_steps(2);
-    common::click(app, script);
+    run_script(app, script);
     let start = expected.split(' ').next().unwrap_or_default().to_owned() + " ";
     common::wait_until(app, "the dialog", |app| {
         app.query(By::new().label_contains(&start)).is_some()
@@ -8506,8 +8496,7 @@ fn exit_application_commits_every_window_before_quitting() {
     let hosted = host("exit-app");
     let mut app = open(&hosted);
     run_without_dialog(&mut app, "Dirty windows");
-    open_root_menu(&mut app, "Scripts");
-    common::click(&mut app, "Exit app");
+    run_script(&mut app, "Exit app");
     common::wait_until(&mut app, "every window to close", |app| {
         !app.state().is_open() && !app.state().script_running()
     });

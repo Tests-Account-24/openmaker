@@ -460,10 +460,18 @@ impl<'a> FileCalc<'a> {
     }
 
     /// The occurrence a `""` table or layout argument stands for: the
-    /// window's layout's, else the calculation's.
+    /// window's layout's (by its id, as two layouts can share a name),
+    /// else the calculation's. The window shows a layout of its own file:
+    /// another open file answering through this session has none, as its
+    /// layout of that id or name is an unrelated one.
     fn current_occurrence(&self, context: Option<&Context>) -> Option<u64> {
         self.session
-            .and_then(|s| self.schema.layout_named(&s.layout_name))
+            .filter(|s| {
+                !s.other_files
+                    .iter()
+                    .any(|f| std::ptr::eq(&*f.schema, self.schema))
+            })
+            .and_then(|s| s.window_layout(self.schema))
             .and_then(|l| l.occurrence)
             .or_else(|| context.and_then(|c| c.occurrence))
     }

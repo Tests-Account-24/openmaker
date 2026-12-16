@@ -31,7 +31,7 @@ use om_data::runtime::{
 };
 
 use super::super::window::Window;
-use super::super::{Card, ScriptEvent, WindowStyle};
+use super::super::{Answer, Card, ScriptEvent, WindowStyle};
 use super::WorkerHost;
 
 /// What the window steps find a window by when they take one by name
@@ -309,7 +309,8 @@ impl WorkerHost<'_> {
     /// before any other. A window's card closes first (Claris: "If a
     /// script attempts to close a card's parent window, the script first
     /// attempts to close the card"); the step fails if it cannot. The
-    /// last window closes the file.
+    /// last window closes the file. An omitted record edit or an unsaved
+    /// layout in any affected window refuses the entire step with error 3.
     pub(super) fn close(&mut self, target: &WindowTarget) -> HostResult {
         let target = match self.target(target)? {
             None => &self.s.file.window,
@@ -324,11 +325,30 @@ impl WorkerHost<'_> {
             }
             closing.push(window.id());
         }
-        let current = self.s.file.window.id();
-        for id in closing.into_iter().rev() {
-            self.close_one(id, current)?;
-        }
-        Ok(())
+        // A layout draft lives only on the desktop and can change during
+        // a pause. Check the whole chain before even the first card commits.
+        self.s.next_prompt += 1;
+        let id = self.s.next_prompt;
+        self.send(ScriptEvent::CheckCloseWindow {
+            id,
+            windows: closing.clone(),
+        });
+        let result = match self.pump(Some(id)) {
+            Some(Answer::CloseWindow(Ok(()))) => {
+                let current = self.s.file.window.id();
+                closing
+                    .into_iter()
+                    .rev()
+                    .try_for_each(|id| self.close_one(id, current))
+            }
+            Some(Answer::CloseWindow(Err(reason))) => {
+                super::note_failure(reason);
+                Err(ErrorCode::UNAVAILABLE.into())
+            }
+            _ => Err(ErrorCode::UNAVAILABLE.into()),
+        };
+        self.send(ScriptEvent::WindowCloseDone);
+        result
     }
 
     /// Close window `id`: it becomes current and commits. A Card returns

@@ -12,7 +12,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use egui::Role;
-use egui_kittest::kittest::{By, Queryable};
+use egui_kittest::kittest::{By, NodeT, Queryable};
 use egui_kittest::Harness;
 use om_data::{
     mock::MockProvider, Connection, DataError, DataProvider, HostedFile, LayoutInfo, RecordPage,
@@ -263,8 +263,62 @@ pub fn click(app: &mut App, label: &str) {
     if app.query_by_label(label).is_none() {
         wait_for_label(app, label);
     }
+    scroll_menu_row_into_view(app, label);
     app.get_by_label(label).click();
     app.run_steps(2);
+}
+
+/// Scroll the node labelled `label` into view when it is a row of a menu's
+/// scrolled list (the Scripts menu's scripts, File > Favorites' files)
+/// that lies past the list's visible part, as the user scrolls to it: a
+/// click at its place would land outside the menu. Any other node stays
+/// where it is.
+fn scroll_menu_row_into_view(app: &mut App, label: &str) {
+    if !menu_row_hidden(app, label) {
+        return;
+    }
+    app.get_by_label(label).scroll_to_me();
+    // egui moves the list a few frames after the request.
+    for _ in 0..10 {
+        app.step();
+        if !menu_row_hidden(app, label) {
+            return;
+        }
+    }
+    panic!("the menu row {label:?} did not scroll into view");
+}
+
+/// Whether the node labelled `label` is a row of a menu's scrolled list
+/// that lies, wholly or partly, past the list's visible part.
+fn menu_row_hidden(app: &App, label: &str) -> bool {
+    let row = app.get_by_label(label);
+    let in_menu = std::iter::successors(row.parent(), |node| node.parent())
+        .any(|node| node.accesskit_node().role() == Role::Menu);
+    if !in_menu {
+        return false;
+    }
+    let bounds = row.rect();
+    // Up to its menu, the list holding the row: a scroll area's rows, whose
+    // scroll bar beside them spans the part of the list on screen. Rows
+    // outside the list (Script Workspace above the scripts) have none.
+    let mut node = row.parent();
+    while let Some(list) = node {
+        if list.accesskit_node().role() == Role::Menu {
+            return false;
+        }
+        let parent = list.parent();
+        let bar = parent.as_ref().and_then(|parent| {
+            parent
+                .children()
+                .find(|node| node.accesskit_node().role() == Role::ScrollBar)
+        });
+        if let Some(bar) = bar {
+            let shown = bar.rect().y_range();
+            return !(shown.contains(bounds.top()) && shown.contains(bounds.bottom()));
+        }
+        node = parent;
+    }
+    false
 }
 
 /// From launch: open the mock's file in Open Network File, waiting until
