@@ -4422,12 +4422,14 @@ fn local_new_record_keeps_utc_clock_samples_through_commit() {
 
     // A sample a pending read or a refused check would draw is not the
     // held record's (#2031's review), and a check that passes judges the
-    // samples its write holds (#2166's review). SourceTime, a creation
-    // Timestamp, is cleared at New Record, so Stamp, `Case ( SourceTime ;
-    // clock )`, has no sample. Code is blank for an empty or even Stamp and
-    // "Ship" for an odd one, and is checked always against a value list of
-    // a related file's field, which refuses any value (error 3). The test
-    // gives the clock its samples, so a second draw decides otherwise.
+    // samples its write holds (#2166's review). A sample a preview computed
+    // again drew is saved only by a write that makes the same call (#2162).
+    // SourceTime, a creation Timestamp, is cleared at New Record, so Stamp,
+    // `Case ( SourceTime ; clock )`, has no sample. Code is blank for an
+    // empty or even Stamp and "Ship" for an odd one, and is checked always
+    // against a value list of a related file's field, which refuses any
+    // value (error 3). The test gives the clock its samples, so a second
+    // draw decides otherwise.
     const SOURCE: u64 = 42;
     const STAMP: u64 = 43;
     const EVEN: i64 = 63_933_015_796_508;
@@ -4468,25 +4470,47 @@ fn local_new_record_keeps_utc_clock_samples_through_commit() {
         /// A write sets SourceTime: its check draws an even Stamp, and the
         /// next sample is odd.
         Passed,
+        /// The preview, computed again, sets SourceTime and shows an even
+        /// Stamp; the write clears SourceTime, and the next sample is odd.
+        Discarded,
+        /// The preview, computed again, sets SourceTime and shows an even
+        /// Stamp; the write sets it as shown, and the next sample is odd.
+        Shown,
     }
     let mut saved = Vec::new();
     for previewed in [false, true] {
-        for case in [Case::Pending, Case::Refused, Case::Passed] {
+        let again = [Case::Discarded, Case::Shown]
+            .into_iter()
+            .filter(|_| previewed);
+        for case in [Case::Pending, Case::Refused, Case::Passed]
+            .into_iter()
+            .chain(again)
+        {
             provider.begin_record_commit().unwrap();
             let prepared = previewed.then(|| {
                 let cleared = write(None, SOURCE, "");
-                provider.preview_new_record(&cleared).unwrap().unwrap().id
+                let id = provider.preview_new_record(&cleared).unwrap().unwrap().id;
+                if matches!(case, Case::Discarded | Case::Shown) {
+                    om_data::rules::script_creation_utc_samples([EVEN]);
+                    let again = ScriptWrite {
+                        prepared: Some(id),
+                        ..write(None, SOURCE, SET)
+                    };
+                    let shown = provider.preview_new_record(&again).unwrap().unwrap();
+                    assert_eq!(shown.values[&STAMP], Some(EVEN.to_string()), "{case:?}");
+                }
+                id
             });
             // A preview's first write sets SourceTime itself; else an edit
             // of the held record does.
-            let creates_set = previewed && case == Case::Passed;
+            let creates_set = previewed && matches!(case, Case::Passed | Case::Shown);
             let create = ScriptWrite {
                 prepared,
                 ..write(None, SOURCE, if creates_set { SET } else { "" })
             };
             om_data::rules::script_creation_utc_samples(match case {
                 Case::Pending => vec![],
-                Case::Refused => vec![ODD],
+                Case::Refused | Case::Discarded | Case::Shown => vec![ODD],
                 Case::Passed => vec![EVEN, ODD],
             });
             let held = provider.write_record(&create).unwrap().id;
@@ -4505,13 +4529,13 @@ fn local_new_record_keeps_utc_clock_samples_through_commit() {
                 Case::Passed if !creates_set => {
                     provider.write_record(&set).unwrap();
                 }
-                Case::Passed => {}
+                Case::Passed | Case::Discarded | Case::Shown => {}
             }
             // The check drew the sample its write holds, and the write
             // drew no other.
             let unused = om_data::rules::script_creation_utc_samples([]);
             let expected = match case {
-                Case::Passed => vec![ODD],
+                Case::Passed | Case::Discarded | Case::Shown => vec![ODD],
                 Case::Pending | Case::Refused => vec![],
             };
             assert_eq!(unused, expected, "previewed {previewed}, {case:?}");
@@ -4529,9 +4553,10 @@ fn local_new_record_keeps_utc_clock_samples_through_commit() {
         let stored = records.iter().find(|r| r.id == held as u64).unwrap();
         let text = |field| stored.text(field).transpose().unwrap();
         assert_eq!(text(NAME).as_deref(), Some("Unrelated"));
-        assert_eq!(text(SOURCE).is_some(), case == Case::Passed, "{held}");
-        let stamp = (case == Case::Passed).then(|| EVEN.to_string());
-        assert_eq!(text(STAMP), stamp, "{held}");
+        let set = matches!(case, Case::Passed | Case::Shown);
+        assert_eq!(text(SOURCE).is_some(), set, "{held}, {case:?}");
+        let stamp = set.then(|| EVEN.to_string());
+        assert_eq!(text(STAMP), stamp, "{held}, {case:?}");
         assert_eq!(text(fixture::CODE), None, "{held}");
     }
 }
