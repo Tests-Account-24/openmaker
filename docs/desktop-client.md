@@ -2021,13 +2021,26 @@ background again selects that record for the next script. These
 cases, sorted rows, manual Continue, other windows and hosted files
 are inferred.
 
+When a background click leaves a [parent field](https://github.com/OpenMaker-Dev/openmaker/issues/1763),
+OnObjectValidate, OnObjectSave and OnObjectExit see no active portal
+row. The next script uses the clicked record only after approval.
+If the first edit is still waiting for the server, clicking the row
+again also waits for that exit. Discarding a refused edit cancels the
+pending selection.
+FileMaker Pro showed this order for OnObjectExit in the
+[local comparison](re/script-runtime.md#1324-portal-rows-s35-portals).
+Applying it to validation and save is inferred. The wait for the server
+was not compared with FileMaker Pro.
+
 [Activating a saved row through AccessKit](https://github.com/OpenMaker-Dev/openmaker/issues/1761)
 leaves the focused editor as a background click does. A portal field's
-exit trigger sees the row being left. If it approves the exit and leaves
-the focus alone, the next script uses the selected record. A refusal
-without a redirect gives the editor its focus back and keeps the edit
-uncommitted. OpenMaker ignores background clicks on unsaved rows.
-These cases are unmeasured in FileMaker Pro.
+exit trigger sees the row being left. If it approves and leaves focus
+alone, the next script uses the clicked record
+[even if the exit committed the edit](https://github.com/OpenMaker-Dev/openmaker/issues/1766).
+The same selection takes effect after leaving a related field outside
+the portal. A refusal without a redirect gives the editor its focus back
+and keeps the edit uncommitted. OpenMaker ignores background clicks on
+unsaved rows. These cases are unmeasured in FileMaker Pro.
 
 When a fresh portal read moves the selected record, OpenMaker updates
 the [row number](https://github.com/OpenMaker-Dev/openmaker/issues/1741)

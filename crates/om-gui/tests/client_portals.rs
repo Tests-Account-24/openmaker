@@ -6291,6 +6291,72 @@ fn add_row_reader(root: &mut OwnedNode) {
     );
 }
 
+/// An exit sees the field the user left. Only after approval may a
+/// script use the clicked row, even if the exit committed the record.
+#[test]
+fn a_portal_background_click_waits_for_the_fields_exit() {
+    for (object, expected) in [
+        (TASK_CODE, "read 0first/0first/0first/2second"),
+        (PORTAL_BODY, "read 1first/2second"),
+    ] {
+        let hosted = host_with("row-after-exit", |root| {
+            let events = [
+                (TriggerEvent::ObjectValidate, 90),
+                (TriggerEvent::ObjectSave, 90),
+                (TriggerEvent::ObjectExit, 90),
+            ];
+            add_object_triggers(root, object, &events);
+            let mut steps = vec![note(
+                "$$seen",
+                r#"$$seen & Get ( ActivePortalRowNumber ) & Notes::Body & "/""#,
+            )];
+            if object == PORTAL_BODY {
+                steps.push(without_dialog(75));
+            }
+            steps.push(fixture::exit_with("1"));
+            add_script(root, &hidden(fixture::script(90, "Leaving", steps)));
+            add_script(
+                root,
+                &fixture::script(
+                    91,
+                    "After exit",
+                    vec![
+                        note(
+                            "$seen",
+                            r#"$$seen & Get ( ActivePortalRowNumber ) & Notes::Body"#,
+                        ),
+                        set_field(NOTES_OCCURRENCE, BODY, 0, r#"Notes::Body & "!""#),
+                        without_dialog(75),
+                        show(r#""read " & $seen"#),
+                    ],
+                ),
+            );
+        });
+        let mut app = open(&hosted);
+        expect(&mut app, "Show portals", "on Portals");
+        common::wait_until(&mut app, "saved rows", |app| {
+            app.state().is_settled() && app.query_by_label("Portal Row 2").is_some()
+        });
+        if object == TASK_CODE {
+            hosted::replace(&mut app, "Code", "ok");
+            common::wait_until(&mut app, "edited parent", |app| {
+                common::unsaved(app) && app.state().is_settled()
+            });
+        } else {
+            select_first_body(&mut app, "first");
+        }
+        let started = app.state().scripts_started().len();
+        app.get_by_label("Portal Row 2").click_accesskit();
+        common::wait_until(&mut app, "approved exit", |app| {
+            app.state().scripts_started().len() > started && app.state().is_settled()
+        });
+        expect(&mut app, "After exit", expected);
+        let rows = stored(&hosted, NOTES, &[(BODY, 1)]);
+        assert_eq!(rows[1].1, ["first"]);
+        assert_eq!(rows[2].1, ["second!"]);
+    }
+}
+
 /// Selecting the background before starting a script must target the
 /// clicked record, even when the portal displays a different order
 /// and the previous row's editor runs an exit script.

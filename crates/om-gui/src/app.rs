@@ -2740,7 +2740,7 @@ impl OpenMakerApp {
             .filter(|_| self.w.mode == Mode::Browse)
             .and_then(|session| Some((session.layout?, session.current_record()?.1.id)));
         self.w.document.track_visit(visit);
-        self.sync_portal_selection();
+        self.sync_portal_selection(left.is_some());
         self.w.document.hold_candidate_actions(
             &mut left,
             &mut entered,
@@ -10668,7 +10668,14 @@ mod tests {
         app.resume_held(
             &ctx,
             2,
-            scripts::Held::Exit(("Name".into(), None), false, 1, None, owner, None),
+            scripts::Held::Exit(
+                ("Name".into(), None),
+                false,
+                1,
+                None,
+                owner,
+                Default::default(),
+            ),
             false,
             None,
         );
