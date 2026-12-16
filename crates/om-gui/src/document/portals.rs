@@ -343,6 +343,7 @@ fn paint_rows(
         if styles.use_active && row.is_some() && row == active {
             style.overlay(&styles.active);
         }
+        super::omit_unstyled_borders(&mut style);
         let mut fill = style.clone();
         fill.border_width = [None; 4];
         super::paint_box(ui, row_rect, &fill, om_layout::ObjectKind::Rectangle);
@@ -695,6 +696,9 @@ mod tests {
                     blue: 1.0,
                     alpha: 1.0,
                 });
+                // The top retains the same width and color without a line style.
+                appearance.normal.border_width[0] = appearance.normal.border_width[2];
+                appearance.normal.border_color[0] = appearance.normal.border_color[2];
                 paint_rows(
                     ui,
                     &object,
@@ -728,9 +732,9 @@ mod tests {
             matches!(&shape.shape, egui::Shape::LineSegment { stroke, .. } if stroke.color == rule)
                 .then_some(i)
         }).collect();
+        output.drop_without_applying_deltas();
         assert_eq!(rules.len(), 5);
         assert!(rules.iter().all(|i| *i > last_field));
-        output.drop_without_applying_deltas();
     }
 
     #[test]

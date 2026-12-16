@@ -443,9 +443,9 @@ A part edge whose border style is unset draws no line, in Preview, PDF, Print
 and Browse. The starter lists' headers and sub-summaries store a width and
 color on all four sides but a style only on the top and bottom, and Pro
 strokes only those two (layout-model.md 4.3). Browse following Pro here is
-inferred. Text objects also omit edges with no resolved line style, even
-when a width and color remain. This follows FileMaker Pro's Browse
-behavior (layout-model.md 6.5). Its application to print is inferred.
+inferred. Text objects and portal rows omit edges with no resolved line
+style, even when a width and color remain. This follows FileMaker Pro's
+Browse behavior (layout-model.md 6.5). Its application to print is inferred.
 A rounded Text frame with only some edges styled refuses output under
 the equal-sides rule. Other layout objects keep their existing border rules.
 
