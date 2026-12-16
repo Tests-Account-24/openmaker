@@ -2683,11 +2683,12 @@ fn the_debugger_keeps_stops_and_errors_to_the_scripts_it_shows() {
     assert_eq!(rt.run(&mut h), started);
     assert_eq!(call_stack(&rt), at(&[("Caller", Some(0))]));
     // The stop belongs to its script: Exit ends it, and the hidden script
-    // started in its place runs whole.
+    // started in its place runs whole, the queued script still after it.
     let mut exit = ScriptCall::new(0, 2);
     exit.mode = QueueMode::Exit;
     rt.perform_script(&mut h, exit).expect("starts");
     assert_eq!(rt.debug_stop(), None);
+    assert_eq!(call_stack(&rt), at(&[("Hidden", None)]));
     assert!(!rt.set_next_step(0));
     // The queued script then starts and stops before its first step.
     assert_eq!(rt.run(&mut h), started);
@@ -2715,7 +2716,8 @@ fn the_debugger_keeps_stops_and_errors_to_the_scripts_it_shows() {
 
 #[test]
 fn the_debugger_keeps_each_stop_and_error_with_its_frame() {
-    // Main's last step fails; Keys has a breakpoint; Plain has none.
+    // Main's last step fails; Keys has a breakpoint; Plain has none; Fails
+    // has one step, which fails.
     let scripts = |h: &mut MemoryScriptHost| {
         let main = vec![set_var(h, "$$a", "1"), go_to_layout(99)];
         h.add_script(0, script(1, "Main", main));
@@ -2724,6 +2726,7 @@ fn the_debugger_keeps_each_stop_and_error_with_its_frame() {
             script(6, "Keys", vec![breakpoint(set_var(h, "$$k", "1"))]),
         );
         h.add_script(0, script(7, "Plain", vec![set_var(h, "$$p", "1")]));
+        h.add_script(0, script(8, "Fails", vec![go_to_layout(99)]));
     };
     let debugging = |h: &mut MemoryScriptHost| {
         let mut rt = Runtime::default();
@@ -2734,6 +2737,8 @@ fn the_debugger_keeps_each_stop_and_error_with_its_frame() {
         rt
     };
     let keystroke = |script| Trigger::new(TriggerEvent::ObjectKeystroke, 0, script);
+    let started = RunState::Debugger(DebugStop::Started);
+    let breakpoint = RunState::Debugger(DebugStop::Breakpoint);
     let failed = RunState::Debugger(DebugStop::Error(ErrorCode(105)));
 
     // A trigger's own stop and Run leave Main's error stop below it.
@@ -2742,7 +2747,7 @@ fn the_debugger_keeps_each_stop_and_error_with_its_frame() {
     let mut rt = debugging(&mut h);
     assert_eq!(debug(&mut h, &mut rt, DebugCommand::Run), failed);
     rt.fire_trigger(&mut h, keystroke(6));
-    assert_eq!(rt.run(&mut h), RunState::Debugger(DebugStop::Breakpoint));
+    assert_eq!(rt.run(&mut h), breakpoint);
     assert_eq!(call_stack(&rt), at(&[("Main", Some(1)), ("Keys", Some(0))]));
     assert_eq!(debug(&mut h, &mut rt, DebugCommand::Run), failed);
     assert_eq!(call_stack(&rt), at(&[("Main", Some(2))]));
@@ -2754,9 +2759,63 @@ fn the_debugger_keeps_each_stop_and_error_with_its_frame() {
     scripts(&mut h);
     let mut rt = debugging(&mut h);
     rt.fire_trigger(&mut h, keystroke(7));
-    assert_eq!(rt.run(&mut h), RunState::Debugger(DebugStop::Started));
+    assert_eq!(rt.run(&mut h), started);
     assert_eq!(call_stack(&rt), at(&[("Main", Some(0))]));
     assert_eq!(g(&mut rt, "$$p"), "1");
+
+    // A script queued below Main runs once Main has ended: a trigger on top
+    // of it then is no new script, and the Call Stack lists both.
+    let mut h = host();
+    scripts(&mut h);
+    let mut rt = debugging(&mut h);
+    let mut queued = ScriptCall::new(0, 7);
+    queued.queue_at_bottom = true;
+    rt.perform_script(&mut h, queued).expect("queues");
+    assert_eq!(debug(&mut h, &mut rt, DebugCommand::Run), failed);
+    assert_eq!(debug(&mut h, &mut rt, DebugCommand::Run), started);
+    rt.fire_trigger(&mut h, keystroke(6));
+    assert_eq!(rt.run(&mut h), breakpoint);
+    assert_eq!(
+        call_stack(&rt),
+        at(&[("Plain", Some(0)), ("Keys", Some(0))])
+    );
+
+    // So it does when Exit ends Main for a script that takes no place on
+    // top: one queued at the bottom, or one that does not exist (104).
+    for (target, at_bottom, result) in [(8, true, Ok(())), (99, false, Err(ErrorCode(104)))] {
+        let mut h = host();
+        scripts(&mut h);
+        let mut rt = debugging(&mut h);
+        let mut queued = ScriptCall::new(0, 7);
+        queued.queue_at_bottom = true;
+        rt.perform_script(&mut h, queued).expect("queues");
+        let mut exit = ScriptCall::new(0, target);
+        exit.mode = QueueMode::Exit;
+        exit.queue_at_bottom = at_bottom;
+        assert_eq!(rt.perform_script(&mut h, exit), result, "{target}");
+        assert_eq!(rt.run(&mut h), started, "{target}");
+        assert_eq!(call_stack(&rt), at(&[("Plain", Some(0))]), "{target}");
+        rt.fire_trigger(&mut h, keystroke(6));
+        assert_eq!(rt.run(&mut h), breakpoint, "{target}");
+        assert_eq!(
+            call_stack(&rt),
+            at(&[("Plain", Some(0)), ("Keys", Some(0))]),
+            "{target}"
+        );
+    }
+
+    // Run passes the breakpoint it continued from also when a trigger runs
+    // first, though that one stopped and was continued itself.
+    let mut h = host();
+    scripts(&mut h);
+    let mut rt = debugging(&mut h);
+    rt.fire_trigger(&mut h, keystroke(6));
+    assert_eq!(rt.run(&mut h), breakpoint);
+    assert!(rt.debug(DebugCommand::Run));
+    rt.fire_trigger(&mut h, keystroke(6));
+    assert_eq!(rt.run(&mut h), breakpoint);
+    assert_eq!(debug(&mut h, &mut rt, DebugCommand::Run), started);
+    assert_eq!(call_stack(&rt), at(&[("Main", Some(0))]));
 
     // Main's error waits for Main: a trigger run before the check does not
     // take it.
@@ -2770,6 +2829,22 @@ fn the_debugger_keeps_each_stop_and_error_with_its_frame() {
     assert_eq!(rt.run(&mut h), failed);
     assert_eq!(call_stack(&rt), at(&[("Main", Some(2))]));
     assert_eq!(g(&mut rt, "$$p"), "1");
+
+    // Nor does a trigger's own error replace it: each stops its script.
+    let mut h = host();
+    scripts(&mut h);
+    let mut rt = debugging(&mut h);
+    assert!(rt.debug(DebugCommand::Run));
+    assert_eq!(rt.step(&mut h), RunState::Yielded);
+    assert_eq!(rt.step(&mut h), RunState::Yielded);
+    rt.fire_trigger(&mut h, keystroke(8));
+    assert_eq!(rt.run(&mut h), failed);
+    assert_eq!(
+        call_stack(&rt),
+        at(&[("Main", Some(1)), ("Fails", Some(1))])
+    );
+    assert_eq!(debug(&mut h, &mut rt, DebugCommand::Run), failed);
+    assert_eq!(call_stack(&rt), at(&[("Main", Some(2))]));
 
     // A step that was waiting when the debugger opened is still Main's.
     let mut h = host();
