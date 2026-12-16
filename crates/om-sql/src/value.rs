@@ -72,7 +72,8 @@ impl Val {
             return Val::Null;
         }
         match v {
-            Value::Text(t) => Val::Text(t.into_string()),
+            // A date field's text that is no date reads as its text [I].
+            Value::Text(t) | Value::InvalidDate(t) => Val::Text(t.into_string()),
             Value::Number(n) | Value::NumberText(n, _) => {
                 if n.is_empty() {
                     Val::Null

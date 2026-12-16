@@ -1981,11 +1981,11 @@ impl Service {
                         });
                         if o.table_id.is_none() {
                             // Another file's table: named by its data source,
-                            // never by a table of this file.
-                            value["data_source"] = json!(names
-                                .as_ref()
-                                .and_then(|n| n.external_occurrence(o.id))
-                                .map(|e| e.source.clone()));
+                            // never by a table of this file. Bound to the
+                            // table once a read opened that file, it is no
+                            // longer an external occurrence of the schema.
+                            value["data_source"] =
+                                json!(names.as_ref().and_then(|n| n.data_source(o.id)));
                         }
                         value
                     })
@@ -2034,9 +2034,15 @@ impl Service {
                 out["layouts_revision"] = json!(revision_text(&layouts_revision(index.as_ref())));
             }
             if wanted(Part::ValueLists) {
+                // This file's own lists, under the ids it stores. The schema
+                // also holds the lists of related files its formulas reached,
+                // under client-only ids (`om_data::host::schema::import`):
+                // those belong to their own files, and which of them are
+                // there depends on what this connection has opened.
                 let lists: Vec<Value> = names
                     .value_lists()
                     .iter()
+                    .filter(|l| names.value_list_context(l.id).is_none())
                     .map(|l| {
                         json!({
                             "ref": reference("value_list", l.id, &file),

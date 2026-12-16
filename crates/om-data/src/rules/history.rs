@@ -261,9 +261,7 @@ fn check_body(body: &Expr, id: u64) -> Option<String> {
 /// The evaluator sees the prior text without its formatting. Only an
 /// intact, unstyled suffix can take the original runs back unchanged.
 pub(super) fn prefix(value: &Value, result: &str, prior: &str) -> Option<CharStyle> {
-    let Value::Text(text) = value else {
-        return None;
-    };
+    let text = value.as_text()?;
     let prefix = result.strip_suffix(prior)?;
     if text.as_str() != result || prefix.is_empty() {
         return None;
@@ -387,7 +385,7 @@ impl RecordPlan {
         let Some(history) = &rule.history else {
             return Ok(None);
         };
-        let Value::Text(text) = proposed else {
+        let Some(text) = proposed.as_text() else {
             return Err(unsupported());
         };
         let prior = text.as_str();

@@ -63,8 +63,9 @@ impl RecordValues {
 }
 
 /// The value of stored text in a field of `ty`: numbers keep their text
-/// (`12abc` is 12, calc-values.md 6.5); a date, time or timestamp that does
-/// not parse stays text, as the field holds it.
+/// (`12abc` is 12, calc-values.md 6.5); a date that does not parse is an
+/// invalid date holding its text ([`Value::InvalidDate`]); a time or
+/// timestamp that does not parse stays text, as the field holds it.
 pub fn stored_value(text: &str, ty: ValueType, cx: &Ctx) -> Value {
     stored_text(Text::plain(text), ty, cx)
 }
@@ -93,6 +94,7 @@ pub fn stored_text(text: Text, ty: ValueType, cx: &Ctx) -> Value {
             ..Container::default()
         }),
         _ => match Value::Text(text.clone()).convert_declared(ty, cx) {
+            v if v.is_invalid() && ty == ValueType::Date => Value::InvalidDate(text),
             v if v.is_invalid() => Value::Text(text),
             Value::Date(date) => Value::DateText(date, text),
             v => v,
@@ -520,9 +522,10 @@ pub fn scan_values_bytes(values: &[Vec<Value>]) -> usize {
     let value = |v: &Value| -> usize {
         std::mem::size_of::<Value>()
             + match v {
-                Value::Text(t) | Value::NumberText(_, t) | Value::DateText(_, t) => {
-                    t.as_str().len()
-                }
+                Value::Text(t)
+                | Value::NumberText(_, t)
+                | Value::DateText(_, t)
+                | Value::InvalidDate(t) => t.as_str().len(),
                 Value::Container(c) => {
                     c.text.as_str().len() + c.streams.iter().map(|(_, b)| b.len()).sum::<usize>()
                 }
@@ -921,7 +924,12 @@ fn lines(s: &str) -> impl Iterator<Item = &str> {
 pub fn join_matches(a: &Value, op: CompareOp, b: &Value, cx: &Ctx) -> bool {
     use om_calc::text::{text_eq, text_eq_key};
 
-    let (CompareOp::Eq, Value::Text(a), Value::Text(b)) = (op, a, b) else {
+    let (
+        CompareOp::Eq,
+        Value::Text(a) | Value::InvalidDate(a),
+        Value::Text(b) | Value::InvalidDate(b),
+    ) = (op, a, b)
+    else {
         return op.holds(ops::compare(a, b, cx));
     };
     let (a, b) = (a.as_str(), b.as_str());
@@ -964,7 +972,7 @@ struct ScanKey {
 impl ScanKey {
     fn new(value: Value, text_equality: bool, cx: &Ctx, budget: &mut usize) -> Option<Self> {
         let mut prepared = None;
-        if let (true, Value::Text(text)) = (text_equality, &value) {
+        if let (true, Value::Text(text) | Value::InvalidDate(text)) = (text_equality, &value) {
             let text = text.as_str();
             if text.contains(VALUE_SEPARATORS) {
                 lines(text).next()?;
@@ -985,7 +993,7 @@ impl ScanKey {
     }
 
     fn matches(&self, op: CompareOp, other: &Value, cx: &Ctx) -> bool {
-        if let (Some(keys), Value::Text(text)) = (&self.lines, other) {
+        if let (Some(keys), Value::Text(text) | Value::InvalidDate(text)) = (&self.lines, other) {
             return lines(text.as_str())
                 .any(|line| keys.contains(&om_calc::text::text_eq_key(line, cx.locale.language)));
         }
