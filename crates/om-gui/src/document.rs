@@ -5215,7 +5215,7 @@ fn paint_object_repetition(
         .layout_cache
         .formatted_style(layout, object, conditions, 1, style_state);
     if !finding && object.kind() == ObjectKind::Text {
-        omit_unstyled_text_borders(&mut style);
+        omit_unstyled_borders(&mut style);
     }
     if object.kind() == ObjectKind::Line {
         line::paint(ui.painter(), rect, object.flags, &style);
@@ -10201,10 +10201,10 @@ fn paint_box(ui: &Ui, rect: Rect, style: &ResolvedStyle, kind: ObjectKind) {
     }
 }
 
-/// Clear the widths a Text object retains on edges without a resolved
-/// line style (layout-model.md 6.5). Apply this after the
-/// cascade so inherited and conditional lines still draw.
-pub(crate) fn omit_unstyled_text_borders(style: &mut ResolvedStyle) {
+/// Text objects and portal rows can retain widths on edges without a
+/// line style (layout-model.md 6.5). Check after the cascade and row
+/// overlays so inherited and explicitly enabled lines still draw.
+pub(crate) fn omit_unstyled_borders(style: &mut ResolvedStyle) {
     for (width, line_style) in style.border_width.iter_mut().zip(style.border_style) {
         if line_style.is_none() {
             *width = None;

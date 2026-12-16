@@ -679,8 +679,11 @@ Browse shows no authoring part tabs or object kind captions.
   measured blur (layout-model.md 9.2). An accompanying inset is still
   omitted. Buttons, multiple outer layers, translucent shadows or fills,
   rounded shapes and nested objects remain outside this support.
-- Text objects in Browse draw an edge only when its style resolves to a
-  line. A width and color alone leave the edge hidden.
+- Text objects and [portal rows](https://github.com/OpenMaker-Dev/openmaker/issues/1926)
+  in Browse draw an edge only when its style resolves to a line. A width
+  and color alone leave the edge hidden. OpenMaker checks the row after
+  applying alternate and active styles, an inference from normal rows
+  (layout-model.md 6.5).
 - Styled layout labels keep the stored formatting of literal text around
   a merge symbol or field. The replacement takes the styling at its
   opening delimiter. OpenMaker also applies this rule to merge variables
