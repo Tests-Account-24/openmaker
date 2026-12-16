@@ -5026,11 +5026,17 @@ is marked as OpenMaker's decision, with its reason.
   - its state is past the member's published entry;
   - its state lies at or before the highest committed position that
     leader has sent the member in its appends of this term (OpenMaker's
-    decision: the member cannot check the state's entry, but a leader
-    offers only its checkpoint, an entry it has committed, and its
-    heartbeat's append carries its committed position before the offer;
-    an offer of a later entry comes only from a leader that lies, and
-    would put the member's log past every honest log);
+    decision: a check that the offer agrees with the offering leader's
+    own appends. A leader offers only its checkpoint, an entry it has
+    committed, and its heartbeat's append carries its committed position
+    before the offer, so an honest offer always lies within it. The
+    check catches a leader's own mistake, and an offer weighed against
+    what another leader, or the same one in another term, has said. It
+    does not stop a leader of the term that lies in its appends and its
+    offer alike: an append that the member refuses but that claims a
+    committed position of 10^12, then an offer at 10^12, is taken.
+    Replication trusts the leader a majority elected, as Raft does
+    (section 7.1, "Trust"));
   - in repair, the member has recorded its required end.
 
   As for `End`, any other offer changes nothing. So does a page answer
