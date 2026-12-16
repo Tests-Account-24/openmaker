@@ -9,8 +9,8 @@
 //!   to a web browser. No registered handler is a refusal.
 //! - macOS: `open`, which exits non-zero when no application takes the
 //!   URL.
-//! - Windows: refused (3) for now: `url.dll`'s protocol handler reports no
-//!   launch failure, and a reporting launcher is not built yet.
+//! - Windows: the user's mailto handler, when registered with a direct
+//!   command. A successful shell launch can mean the app chooser opened.
 //!
 //! The launched handler is waited for, up to [`HANDOFF`]: a zero exit (a
 //! client already running took the message) is taken; a non-zero exit is
@@ -18,9 +18,13 @@
 //! the step answers 3 (the owner's decision on #593), leaving the client
 //! running: its compose window may still appear after the step returns.
 
+#[cfg(not(windows))]
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
+
+#[cfg(windows)]
+mod windows;
 
 /// How long a handler may take to say whether it took the message; one
 /// that has not exited by then is unconfirmed.
@@ -29,11 +33,9 @@ const HANDOFF: Duration = Duration::from_secs(10);
 /// Hand `url`, a `mailto:` URL, to the system's `mailto:` handler: Ok once
 /// it took it, else why not.
 pub(super) fn open_mailto(url: &str) -> Result<(), String> {
-    if cfg!(windows) {
-        return Err(
-            "Sending mail through the email client is not supported on Windows yet.".into(),
-        );
-    }
+    #[cfg(windows)]
+    let argv = windows::mail_argv(url)?;
+    #[cfg(not(windows))]
     let argv = if cfg!(target_os = "macos") {
         vec!["open".to_owned(), url.to_owned()]
     } else {
@@ -48,6 +50,7 @@ pub(super) fn open_mailto(url: &str) -> Result<(), String> {
 
 /// The command line of the default `mailto:` handler's desktop entry, with
 /// `url` in place of its URL field code.
+#[cfg(not(windows))]
 fn freedesktop_argv(url: &str) -> Result<Vec<String>, String> {
     let output = Command::new("xdg-mime")
         .args(["query", "default", "x-scheme-handler/mailto"])
@@ -71,6 +74,7 @@ fn freedesktop_argv(url: &str) -> Result<Vec<String>, String> {
 
 /// `$XDG_DATA_HOME` (`~/.local/share`) then `$XDG_DATA_DIRS`
 /// (`/usr/local/share:/usr/share`), as the base directory spec orders them.
+#[cfg(not(windows))]
 fn data_dirs() -> Vec<PathBuf> {
     let mut dirs = Vec::new();
     match std::env::var_os("XDG_DATA_HOME").filter(|d| !d.is_empty()) {
@@ -97,6 +101,7 @@ fn data_dirs() -> Vec<PathBuf> {
 /// The desktop entry of id `id` under `dirs`' `applications`: the file of
 /// that name, or (the desktop entry spec's id rule) one whose `-`s stand
 /// for subdirectories.
+#[cfg(not(windows))]
 fn desktop_file(id: &str, dirs: &[PathBuf]) -> Option<PathBuf> {
     if id.contains('/') || id.contains("..") {
         return None;
@@ -119,6 +124,7 @@ fn desktop_file(id: &str, dirs: &[PathBuf]) -> Option<PathBuf> {
 
 /// The `Exec` key of a desktop entry's `[Desktop Entry]` group, its string
 /// escapes undone.
+#[cfg(not(windows))]
 fn desktop_exec(text: &str) -> Option<String> {
     let mut in_entry = false;
     for line in text.lines() {
@@ -141,6 +147,7 @@ fn desktop_exec(text: &str) -> Option<String> {
 }
 
 /// A desktop entry string's escapes: `\s`, `\n`, `\t`, `\r`, `\\`.
+#[cfg(not(windows))]
 fn unescape_string(value: &str) -> String {
     let mut out = String::new();
     let mut chars = value.chars();
@@ -169,6 +176,7 @@ fn unescape_string(value: &str) -> String {
 /// quotes, inside which `\"`, `` \` ``, `\$` and `\\` escape), with `url`
 /// for `%u` or `%U` and the other field codes dropped; `url` is appended
 /// when no field code names it. `None` for an unended quote or no program.
+#[cfg(not(windows))]
 fn exec_argv(exec: &str, url: &str) -> Option<Vec<String>> {
     let mut words: Vec<String> = Vec::new();
     let mut current = String::new();
