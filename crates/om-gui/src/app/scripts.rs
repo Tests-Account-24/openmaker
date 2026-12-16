@@ -4617,12 +4617,23 @@ mod queued_window_tests {
         assert!(jobs.try_recv().is_err(), "an answer went before the lock");
         assert!(app.script.busy(), "the window is the script's meanwhile");
 
-        let prepared = prepared(token, request, Ok(om_data::EditPreparation::Prepared));
-        app.on_reply(&ctx, prepared);
+        let granted = prepared(token, request, Ok(om_data::EditPreparation::Prepared));
+        app.on_reply(&ctx, granted);
         app.send_pause_answers(&ctx);
         let typed = Some((1, Some("typed".to_owned())));
-        assert_eq!(sent_answers(&jobs), [(0, "Resume", typed)]);
+        assert_eq!(sent_answers(&jobs), [(0, "Resume", typed.clone())]);
         assert!(app.script.pause_answers.is_empty());
+
+        // The timer's request alone waits too, and its answer carries the
+        // typed text.
+        let (mut app, jobs, token, request) = typed_during_a_pause(&ctx, 1);
+        app.answer_pause_window(&ctx, app.w.id, Some(7));
+        app.send_pause_answers(&ctx);
+        assert!(jobs.try_recv().is_err(), "the window went before the lock");
+        let granted = prepared(token, request, Ok(om_data::EditPreparation::Prepared));
+        app.on_reply(&ctx, granted);
+        app.send_pause_answers(&ctx);
+        assert_eq!(sent_answers(&jobs), [(7, "PauseWindow", typed)]);
     }
 
     /// Esc while Continue waits for the preparation cancels the pause in
