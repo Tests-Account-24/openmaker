@@ -415,6 +415,13 @@ struct Coverage {
     copies_over_own_log: u64,
     tails: u64,
     tails_behind: u64,
+    /// Installs that kept their member's log; and installs asked of a
+    /// member whose committed position was at or past the state's entry,
+    /// whatever they did (none: the core asks for an install only past
+    /// its member's published entry, and a member publishes through its
+    /// committed position in the step that records it).
+    installs_kept_log: u64,
+    installs_at_or_before_committed: u64,
 }
 
 impl Coverage {
@@ -510,6 +517,8 @@ impl Coverage {
         self.copies_over_own_log += o.copies_over_own_log;
         self.tails += o.tails;
         self.tails_behind += o.tails_behind;
+        self.installs_kept_log += o.installs_kept_log;
+        self.installs_at_or_before_committed += o.installs_at_or_before_committed;
     }
 }
 
@@ -1421,6 +1430,21 @@ impl World {
         if matches!(front, Some(Action::Leave)) {
             self.check_leave(i)?;
         }
+        if matches!(front, Some(Action::Install)) {
+            let committed = self.nodes[i]
+                .member
+                .as_ref()
+                .unwrap()
+                .store
+                .committed_position();
+            if self
+                .core_of(i)
+                .receiving()
+                .is_some_and(|r| r.at.index <= committed)
+            {
+                self.cov.installs_at_or_before_committed += 1;
+            }
+        }
         let member = self.nodes[i].member.as_mut().unwrap();
         let refused = member.store.copy_refusals().len();
         let dropped = member.store.copy_drops().len();
@@ -1515,6 +1539,7 @@ impl World {
         if let Some(installed) = installed {
             self.check_installed(i, installed)?;
             self.cov.installs += 1;
+            self.cov.installs_kept_log += u64::from(installed.kept_log);
             if self.nodes[i].member.is_none() {
                 // It lost power during the check's reads.
                 return Ok(());
@@ -5444,6 +5469,11 @@ fn run_all(name: &str, seeds: Vec<u64>, steps: u64) {
         total.installs_cut_short,
         total.digest_drops,
         total.copies_refused
+    );
+    eprintln!(
+        "{name}: installs that kept their log {}, installs asked with the state at or before \
+         the member's committed position {}",
+        total.installs_kept_log, total.installs_at_or_before_committed
     );
     for (kind, n) in &total.damage {
         eprintln!(

@@ -8180,6 +8180,229 @@ fn every_install_on_a_full_disk_is_refused_or_opens_again() {
     }
 }
 
+/// The payloads of [`kept_log_arm`]: `copy_payloads(60)`, its entry 2 the
+/// opening of group 2 on file 1.
+fn kept_log_payloads() -> Vec<(u64, Payload)> {
+    let mut payloads = copy_payloads(60);
+    payloads[1] = (
+        1,
+        Payload::Change(Change {
+            group: Some(Group {
+                id: 2,
+                step: Step::Open(vec![GroupPath {
+                    file: 1,
+                    path: vec![b"g".to_vec()],
+                }]),
+            }),
+            edits: vec![Edit::leaf(vec![b"g".to_vec(), b"x".to_vec()], vec![9; 100])],
+            ..Change::default()
+        }),
+    );
+    payloads
+}
+
+/// A member store on its own disk holding `payloads`: through `published`
+/// committed, published and checkpointed, a group entry 2 opens recording
+/// that it holds `held` pages (`apply::FORGED_HELD`); then through
+/// `durable` flushed, its committed position recorded at `committed` and
+/// nothing more published.
+fn kept_log_store(
+    seed: u64,
+    payloads: &[(u64, Payload)],
+    held: u64,
+    (published, durable, committed): (usize, usize, u64),
+) -> (Sim, Arc<dyn Fs>, Store) {
+    let sim = Sim::new(seed);
+    let fs: Arc<dyn Fs> = Arc::new(sim.fs());
+    Store::create_member(fs.clone(), &sim.random(), CONFIG).unwrap();
+    let (mut store, _) = Store::open_member(fs.clone(), CONFIG, Fencing::Kept).unwrap();
+    for (k, (file, payload)) in payloads[..published].iter().enumerate() {
+        crate::apply::FORGED_HELD.with(|f| f.set((k == 1).then_some(held)));
+        store.propose(1, *file, payload).unwrap();
+        let durable = store.flush_member(0).unwrap();
+        store.set_committed(durable.index).unwrap();
+        store.publish(durable.index).unwrap();
+        crate::apply::FORGED_HELD.with(|f| f.set(None));
+    }
+    store.checkpoint_member().unwrap();
+    for (file, payload) in &payloads[published..durable] {
+        store.propose(1, *file, payload).unwrap();
+        store.flush_member(published as u64).unwrap();
+    }
+    store.set_committed(committed).unwrap();
+    (sim, fs, store)
+}
+
+/// What the install of a [`kept_log_arm`] did.
+#[derive(Debug)]
+enum KeptLogInstall {
+    /// None was asked: the member restarted once it had walked the copy.
+    None,
+    Installed {
+        kept: bool,
+    },
+    Refused(String),
+}
+
+/// One arm of the sweep of a kept log's room (the fourth review by
+/// experiment of #1896, finding 1): the leader holds the log of
+/// [`kept_log_payloads`] through 40, published and checkpointed there; the
+/// member holds the same log through 60, published and checkpointed at 12,
+/// its committed position at `committed`; on both, entry 2's group holds
+/// `held` pages, so that their states agree. The member walks the copy of
+/// the leader's state at 40, and with `full` its disk is then given no
+/// room past what its files take. With `install` it installs (a refusal
+/// must leave the disk as it was and the member going on); either way it
+/// restarts, opens and takes a checkpoint of its own. What the install
+/// did, and the entry the open came up on, or what failed.
+fn kept_log_arm(
+    held: u64,
+    committed: u64,
+    full: bool,
+    install: bool,
+) -> (KeptLogInstall, Result<u64, String>) {
+    let payloads = kept_log_payloads();
+    let (_, _, mut leader) = kept_log_store(84, &payloads, held, (40, 40, 40));
+    let (sim, fs, mut member) = kept_log_store(85, &payloads, held, (12, 60, committed));
+    let to = member.server();
+    let offered = leader.offer_state(to, 1, 1).unwrap().unwrap();
+    assert!(member
+        .begin_state_copy(offered.at, offered.trees, offered.pages, offered.digest)
+        .unwrap());
+    assert!(walk_copy(&leader, &mut member, 1, 1 << 20, &mut |_| ()));
+    if full {
+        sim.set_capacity(sim.used());
+    }
+    let image = sim.image();
+    let what = if install {
+        match member.install_state() {
+            Ok(Some(i)) => KeptLogInstall::Installed { kept: i.kept_log },
+            Ok(None) => {
+                assert!(
+                    sim.image() == image,
+                    "held {held}: refused, and the disk changed"
+                );
+                assert!(
+                    member.stopped().is_none(),
+                    "held {held}: refused, and stopped"
+                );
+                let why = member.copy_refusals().last().cloned().unwrap_or_default();
+                KeptLogInstall::Refused(why)
+            }
+            Err(e) => panic!("held {held}: the install failed: {e}"),
+        }
+    } else {
+        KeptLogInstall::None
+    };
+    drop(member);
+    sim.restart();
+    let opened = Store::open_member(fs, CONFIG, Fencing::Kept)
+        .map_err(|e| format!("the open: {e}"))
+        .and_then(|(mut again, _)| {
+            again
+                .checkpoint_member()
+                .map_err(|e| format!("its own checkpoint: {e}"))?;
+            Ok(again.published().index)
+        });
+    (what, opened)
+}
+
+/// An install over a member that has committed past the state is refused
+/// before its record (format section 6.8, "Before step 0"; the fourth
+/// review by experiment of #1896, finding 1, its sweep). The member's log
+/// holds the state's entry, so it would keep its log, and its committed
+/// position, 58, lies past the state at 40: it reaches that state by its
+/// own log. `5b280f03c` installed it, retiring the older checkpoint, and
+/// every open after it then replayed 41 to 58 past the installed
+/// checkpoint, with no room the install had set aside for them. The core
+/// never asks for such an install (section 7.5, "State, as built": a member
+/// publishes through its committed position in the step that records it,
+/// and the core takes an offer only past its published entry), so the
+/// store refuses it rather than budget for it.
+///
+/// Swept page by page across the room of the member's group, from 16 pages
+/// below the last count at which the member opens without the install to 4
+/// above it, its disk full: at no count does the member open without the
+/// install, install, and then fail to open. With its committed position at
+/// 58, every install is refused, nothing written, and the open after it
+/// does what the open without it did. With it at its published entry, 12,
+/// the shape the core asks for, the member keeps its log and installs, and
+/// opens on the installed state, or is refused for the room and opens as it
+/// would have. With it at the state, on a disk with room, it installs,
+/// keeps its log and opens on the installed state.
+#[test]
+fn an_install_over_a_member_that_has_committed_past_its_state_is_refused() {
+    let opens = |held| kept_log_arm(held, 58, true, false).1.is_ok();
+    // The last count of the group's pages at which the member opens
+    // without the install, by halving.
+    assert!(opens(0), "the member opens with no group room");
+    let (mut low, mut high) = (0u64, 64u64);
+    while opens(high) {
+        (low, high) = (high, high * 2);
+    }
+    while high - low > 1 {
+        let mid = (low + high) / 2;
+        if opens(mid) {
+            low = mid;
+        } else {
+            high = mid;
+        }
+    }
+    let last = low;
+    assert!(
+        last >= 16,
+        "the member opens only with {last} pages of group"
+    );
+    let mut rows = Vec::new();
+    for held in last - 16..=last + 4 {
+        for committed in [58, 12] {
+            let (_, before) = kept_log_arm(held, committed, true, false);
+            let (install, after) = kept_log_arm(held, committed, true, true);
+            rows.push((held, committed, before, install, after));
+        }
+    }
+    let lost: Vec<_> = rows
+        .iter()
+        .filter(|(_, _, before, install, after)| {
+            before.is_ok() && matches!(install, KeptLogInstall::Installed { .. }) && after.is_err()
+        })
+        .collect();
+    assert!(
+        lost.is_empty(),
+        "opened without the install, installed, and failed to open after it: {lost:?}"
+    );
+    let mut installed = 0;
+    for (held, committed, before, install, after) in &rows {
+        let what =
+            format!("held {held}, committed {committed}: {before:?}, {install:?}, {after:?}");
+        match install {
+            KeptLogInstall::Refused(why) if *committed == 58 => {
+                assert!(why.contains("has committed through entry 58"), "{what}");
+                assert_eq!(after, before, "{what}");
+            }
+            KeptLogInstall::Refused(why) if *committed == 12 => {
+                assert!(
+                    why.contains("the room the installed state and its next open need"),
+                    "{what}"
+                );
+                assert_eq!(after, before, "{what}");
+            }
+            KeptLogInstall::Installed { kept: true } if *committed == 12 => {
+                assert_eq!(*after, Ok(40), "{what}");
+                installed += 1;
+            }
+            _ => panic!("{what}"),
+        }
+    }
+    assert!(installed > 0, "no install at its published entry: {rows:?}");
+    let (install, opened) = kept_log_arm(last, 40, false, true);
+    assert!(
+        matches!(install, KeptLogInstall::Installed { kept: true }),
+        "{install:?}"
+    );
+    assert_eq!(opened, Ok(40));
+}
+
 /// A copy takes no page that a read of the installed tree would refuse
 /// (the fourth review by reading of #1896, a note): the copy checks each
 /// page against what its parent says with the read's own checks

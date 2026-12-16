@@ -3302,6 +3302,22 @@ one the member kept, and its pages are read from memory or the file,
 never through the cache (nothing names the copy's pages yet). The
 install is refused, with nothing written, the copy dropped and the
 member as it was, when:
+- the member has committed past the state's entry: the committed
+  position its marker records (1.2, 3.8) lies past it. Such a member
+  reaches that state by its own log. Installed, it would keep its log
+  (step 5), and every open after it would replay the committed entries
+  past the state from the install's checkpoint, the older one retired,
+  with no room set aside for them (the fourth review by experiment of
+  #1896, finding 1). The core never asks for it, and the rest of the
+  order assumes it: the core takes an offer only past its member's
+  published entry (server-storage.md 7.5, "State, as built"), and a
+  member publishes through its committed position in the step that
+  records it (a publish that cannot apply an entry stops the member, and
+  an open replays through that position or fails), so when the core
+  installs, the committed position is at most the published entry,
+  before the state's. The open after an install then replays nothing
+  past the installed entry: step 5 raises the committed position to it
+  when the log is kept, and sets it there when the log is discarded;
 - the store tree's own last entry applied (`[01]`, 5.3: index, term and
   hash) is not the entry the offer named, or the state, past entry 0, has
   no store tree;
@@ -3337,7 +3353,7 @@ member as it was, when:
   the install here, the file as it was. From the record on, the groups'
   room only goes back.
 
-They run in that order. The first three read and write nothing, so their
+They run in that order. The first four read and write nothing, so their
 refusals leave the disk byte for byte as it was. Before the page file's
 checks the published state is checkpointed if pages of it wait in memory
 (6.6); the log's segment may then make a segment file, which the log

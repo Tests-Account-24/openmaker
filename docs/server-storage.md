@@ -5493,6 +5493,19 @@ is marked as OpenMaker's decision, with its reason.
   Before step 0 the complete copy's staged state is read, from the table
   of trees the copy took and the pages it kept or wrote, and the install
   is refused, with nothing written, when:
+  - the member has committed past the state's entry (OpenMaker's
+    decision): it reaches that state by its own log. Installed, it kept
+    its log, and every open after it replayed the committed entries past
+    the state from the install's checkpoint, the older one retired, with
+    no room the install had set aside for them: on a full disk the member
+    opened before the install and never after it (the fourth review by
+    experiment of #1896). The core never asks for such an install, so the
+    store refuses it rather than budget for it: the core takes an offer
+    only past its published entry, and a member publishes through its
+    committed position in the step that records it (a publish that cannot
+    apply an entry stops the member, and an open replays through that
+    position or fails), so when the core installs, the committed position
+    is at most the published entry, before the state's;
   - its store tree's own last entry applied (index, term and hash) is not
     the entry the offer named, or a state past entry 0 has no store tree
     (OpenMaker's decision: the offer's entry and the state's are fields
@@ -5550,20 +5563,25 @@ is marked as OpenMaker's decision, with its reason.
 
   A refused copy is dropped, what it took given back, and the member goes
   on as it was; the leader's next offer begins another. The checks run in
-  this order: the staged state's entry, its table and its groups' rows,
-  read before anything is written, so that those refusals leave the
-  member's disk byte for byte as it was; then, the published state
+  this order: the member's committed position, then the staged state's
+  entry, its table and its groups' rows, read before anything is written,
+  so that those refusals leave the member's disk byte for byte as it was; then, the published state
   checkpointed first if pages of it wait in memory (as any checkpoint of
   it), the page file's rules, the log's discard and its segment, and the
   room, which may make the log's next segment (the log makes one ahead of
   need in its own course) and grows the page file only when it then holds
   all it needs. A member with that room on its disk installs, opens
-  again on the installed state and takes a checkpoint of its own; one
-  with less is refused and opens again on its old state (`store::tests::every_install_on_a_full_disk_is_refused_or_opens_again`,
+  again on the installed state, replaying nothing past it (step 5 leaves
+  its committed position at the installed entry), and takes a checkpoint
+  of its own; one with less is refused and opens again on its old state
+  (`store::tests::every_install_on_a_full_disk_is_refused_or_opens_again`,
   page by page across that room, for few large trees and 1,024 small
-  ones, with a group open and without). From the
-  record on, nothing the install does can fail for a reason known before
-  it: what remains is the device's (a write or flush that fails, a power
+  ones, with a group open and without; and
+  `store::tests::an_install_over_a_member_that_has_committed_past_its_state_is_refused`,
+  page by page across a group's room, for a member that keeps its log,
+  its committed position at its published entry or past the state). From
+  the record on, nothing the install does can fail for a reason known
+  before it: what remains is the device's (a write or flush that fails, a power
   loss, a new root that does not read back), and the open finishes the
   install by its record or clears it (below).
   0. The install takes the number of the checkpoint it will write, one

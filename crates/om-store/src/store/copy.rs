@@ -356,6 +356,23 @@ impl Store {
         let Some((trees, released)) = r.plan() else {
             return Err(WriteError::Rule("a copy installed before it is complete"));
         };
+        // A member that has committed past the state reaches it by its own
+        // log: refused, the member as it was (format section 6.8, "Before
+        // step 0"). Installed, it kept its log, and every open after it
+        // replayed the committed entries past the state from the installed
+        // checkpoint, the older one retired, with no room the install had
+        // set aside for them (the fourth review by experiment of #1896,
+        // finding 1). The core never asks for it: it takes an offer only
+        // past its published entry, and a member publishes through its
+        // committed position in the step that records it.
+        let committed = self.log.committed();
+        if committed > at.index {
+            return self.copy_refused(format!(
+                "the member has committed through entry {committed}, past the state at entry {}: \
+                 it reaches that state by its own log",
+                at.index
+            ));
+        }
         // The staged state, read before anything is written: it must be
         // the state the offer named (format section 6.8, "Before step 0").
         // A contradiction drops the copy, the member as it was.
