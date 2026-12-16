@@ -2186,7 +2186,9 @@ codec is `om_protocol::authoring`; the host side is `om-server`'s
   formulas and custom functions; layouts' calculations (hide conditions,
   tooltips, button parameters, conditional formatting) and privilege
   sets', value lists' and custom menus' formulas are not read yet
-  ([Bulk source](#bulk-source)).
+  ([#1987](https://github.com/OpenMaker-Dev/openmaker/issues/1987)).
+  Each page reads the catalogs again
+  ([#1988](https://github.com/OpenMaker-Dev/openmaker/issues/1988)).
 - **Operations.** Only replacing an existing script's steps and adding a
   stored text, number, date, time or timestamp field with the default
   options to an existing table. Creating, renaming, deleting, moving and
