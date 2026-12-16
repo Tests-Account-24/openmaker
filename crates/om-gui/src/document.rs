@@ -7262,6 +7262,30 @@ fn related_refusal(
     items_refusal(set.items())
 }
 
+/// Why related drop-down list or calendar `list` in `rect` offers nothing
+/// (`related_refusal`, reading the items only with `items`), where the
+/// pointer rests on its arrow or icon: the tooltip and accessible
+/// description of `response`, the field's click sensor, whether the
+/// field may be entered or is protected.
+fn related_arrow_refusal(
+    state: &DocumentState,
+    list: &RelatedList<'_, '_>,
+    target: &crate::calc::RelatedRecord,
+    rect: Rect,
+    response: &egui::Response,
+    items: bool,
+) {
+    let on_arrow = response
+        .hover_pos()
+        .is_some_and(|pointer| drop_down::arrow(rect).contains(pointer));
+    if !list.with_arrow || !on_arrow {
+        return;
+    }
+    if let Some(refusal) = related_refusal(state, list.set, target, items) {
+        response.clone().on_hover_text(refusal);
+    }
+}
+
 /// Why a control offers no items: they could not be read (or are still
 /// being read), or the list has none.
 fn items_refusal(items: &Result<std::sync::Arc<Choices>, ChoiceError>) -> Option<String> {
@@ -7635,6 +7659,10 @@ fn related_field(
                     click,
                 });
             }
+            // Its field entry refuses the list before any item is read.
+            if let Some(list) = list {
+                related_arrow_refusal(state, list, target, rect, &response, false);
+            }
             return Some(response);
         }
         // A row shown while its portal's records are read again takes no
@@ -7673,17 +7701,7 @@ fn related_field(
             {
                 drop_down::open_once_read(ui, id);
             }
-            // Why the arrow offers no list, where the pointer rests on it:
-            // the field's tooltip and its accessible description.
-            if list.with_arrow
-                && response
-                    .hover_pos()
-                    .is_some_and(|pointer| drop_down::arrow(rect).contains(pointer))
-            {
-                if let Some(refusal) = related_refusal(state, list.set, target, true) {
-                    response.clone().on_hover_text(refusal);
-                }
-            }
+            related_arrow_refusal(state, list, target, rect, &response, true);
         }
         return Some(response);
     }

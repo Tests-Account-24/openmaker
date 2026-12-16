@@ -2747,13 +2747,21 @@ drop-down lists (layout-model.md 5.4) read their items through
   its own, "Related records" above); a drop-down list or calendar opens from its arrow or
   icon, or as the field is entered without one. Whether FileMaker Pro
   runs a related control's triggers, and in what order, is unmeasured.
-- **Refused, with the reason on hover** (over a drop-down list's arrow,
-  whose text still takes typing where the edit box does):
-  - a control showing several repetitions, or a related one the related
-    table's own rules do not let the user change (one further than one
-    relationship is shown only);
+- **Refused, with the reason on hover** (over a drop-down list's arrow
+  or a calendar's icon, of the layout's own table or a related one, whose
+  text still takes typing where the edit box does). The hover text is
+  OpenMaker's own; what FileMaker Pro shows there is unmeasured. Refused
+  for:
+  - a control showing several repetitions;
   - a field entry other than Edit;
   - a field the connection may not change.
+
+  A related control whose table's own rules or the connection do not let
+  the user change it is not offered as a related editor at all, so its
+  arrow's hover gives the general wording of an unsupported value-list
+  control ("OpenMaker does not support value-list controls in portals."
+  in a portal row, "...of the layout's own table only." outside), not
+  the reason.
 - **Not offered yet:**
   - "Other" and "Edit" items in checkbox and radio button sets, unmeasured
     in Pro;
