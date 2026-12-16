@@ -31,19 +31,32 @@ require a queue that supports that custom paper. CUPS defaults govern finishing
 such as duplex, trays and collation; there are no controls suggesting those
 options are decoded from saved native settings.
 
-On Windows, the `exprim-core` Windows spooler composes the report at
-300 dpi and submits the sheets through GDI. One copy of each selected
-page is rendered. The driver handles the requested copy count. OpenMaker
-requests one-sided color output and collation. Hardware margins can clip
-content. OpenMaker recognizes both whole-point and exact ISO dimensions
-when matching standard paper. Other dimensions request custom paper.
-The report still uses fallback margins when the layout has none. On
+On Windows, the experimental Windows backend in `exprim-core` composes
+the report at 300 dpi and submits the sheets through GDI. OpenMaker
+requests one-sided color output and collation. It renders each selected
+page once and leaves the copy count to the driver. A successful submission
+does not confirm that the driver honored that count
+([#2299](https://github.com/OpenMaker-Dev/openmaker/issues/2299)).
+
+OpenMaker recognizes both whole-point and exact ISO dimensions when
+matching standard paper. Other dimensions request custom paper. The
+backend centers the page in the printable area at actual size. Hardware
+margins can clip content. Unequal opposite margins can also shift it by
+half their difference
+([#2298](https://github.com/OpenMaker-Dev/openmaker/issues/2298)).
+The report itself uses fallback margins when the layout has none. On
 Microsoft Print to PDF, that moved a starter's header 18 points down
 and right compared with Pro
 ([#2262](https://github.com/OpenMaker-Dev/openmaker/issues/2262)).
-A job over 128 MiB
-of PDF or 32 million pixels per sheet is refused. These are OpenMaker's
-memory limits. FileMaker's native printer records never go to the driver.
+
+OpenMaker refuses a PDF over 128 MiB or a sheet over 32 million pixels.
+These limits do not bound the number of sheets. FileMaker's native
+printer records never go to the driver.
+
+The Windows dependency `exprim-core` 0.5.0 (MIT OR Apache-2.0) includes
+PDFium Unicode tables with a BSD three-clause notice in
+`upstream/pdfium/LICENSE`. Its `jpeg-encoder` dependency lists
+`(MIT OR Apache-2.0) AND IJG`.
 
 ## Physical page selection
 
@@ -160,7 +173,10 @@ full positive page range. Selected ranges send `page-ranges=FROM-TO`, including
 one range override; finishing defaults remain in effect.
 
 Success means the spooler accepted the job. Cancel in OpenMaker stops
-before submission. A Windows virtual printer can also ask for an output
+before submission. On Windows, once submission starts, OpenMaker cannot
+interrupt rendering or sending the remaining pages
+([#2300](https://github.com/OpenMaker-Dev/openmaker/issues/2300)).
+A Windows virtual printer can also ask for an output
 file. Cancelling that driver prompt failed job creation in the Microsoft
 Print to PDF probe, indistinguishable from a driver error (600).
 Manage queued jobs in the OS print queue. The macOS comparison used PDF >
