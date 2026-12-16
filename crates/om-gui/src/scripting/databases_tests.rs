@@ -592,6 +592,9 @@ impl DataProvider for Provider {
     fn use_window(&mut self, window: u32) {
         self.window = window;
     }
+    fn drop_window(&mut self, window: u32) {
+        self.note(&format!("drop:{window}"));
+    }
     fn change_found_set(&mut self, _: u32, change: FoundSetChange) -> Result<FoundSet, DataError> {
         if self.file == "Peer.fmp12" && self.server.lock().unwrap().peer_found_fails {
             return Err(DataError::with_code(
@@ -964,6 +967,15 @@ impl Client {
         self.start_with(window, Vec::new(), start);
     }
     fn start_with(&mut self, window: WindowState, others: Vec<WindowState>, start: Start) {
+        self.start_with_peers(window, others, start, HashMap::new());
+    }
+    fn start_with_peers(
+        &mut self,
+        window: WindowState,
+        others: Vec<WindowState>,
+        start: Start,
+        peer_windows: HashMap<(u64, u32), WindowState>,
+    ) {
         let mut store = Store;
         let mut io = Io {
             provider: &mut self.provider,
@@ -983,6 +995,7 @@ impl Client {
                     start,
                     window,
                     others,
+                    peer_windows,
                     context: SessionContext {
                         host: "host.invalid".into(),
                         file: if file.is_empty() {
@@ -2464,6 +2477,82 @@ fn install_menu_set_resolves_the_file_default_without_accepting_custom_menus() {
     }
 }
 
+#[test]
+fn an_external_close_window_respects_new_and_resolved_hidden_edits() {
+    for pending in [false, true] {
+        let mut c = Client::new(
+            vec![call("Peer source::Run"), exit("Get ( ScriptResult )")],
+            vec![ScriptStep::new(121), exit("Get ( LastError )")],
+        );
+        c.start_in(
+            entry_window(),
+            Start::Button {
+                step: Box::new(open("Peer", false)),
+                formula: None,
+                literal: String::new(),
+                portal: None,
+            },
+        );
+        c.events();
+        let peer = &mut c.files.peers.values_mut().next().unwrap().state;
+        let target = peer.window.id();
+        // The desktop has moved off record 17 or resolved its edit since
+        // the worker last received the peer's window.
+        let old = &mut peer.window.state;
+        if pending {
+            old.record = Some(17);
+            old.uncommitted.cells.insert(1, Some("original".into()));
+        } else {
+            old.omitted_edit = Some((1, 17, 0));
+        }
+        let mut other = Window::default();
+        other.adopt(WindowState {
+            id: 99,
+            ..entry_window()
+        });
+        peer.others.push(other);
+        let omitted_edit = pending.then_some((1, 17, 5));
+        let desktop = WindowState {
+            id: target,
+            omitted_edit,
+            ..entry_window()
+        };
+        let peers = HashMap::from([((peer.id, target), desktop)]);
+        c.start_with_peers(entry_window(), Vec::new(), Start::Script { id: 1 }, peers);
+        assert_eq!(c.result(), if pending { "3" } else { "0" });
+        let events = c.events();
+        if pending {
+            // Entering the peer publishes its window before Close Window.
+            // This update must leave the desktop's original edit alone.
+            let first = events
+                .iter()
+                .find_map(|e| match e {
+                    ScriptEvent::Window(w) if w.state.id == target => Some(&w.state),
+                    _ => None,
+                })
+                .unwrap();
+            assert_eq!(first.record, Some(1));
+            assert_eq!(first.omitted_edit, omitted_edit);
+            assert!(first.uncommitted.is_empty());
+        }
+        assert_eq!(
+            events
+                .iter()
+                .any(|e| matches!(e, ScriptEvent::CloseWindow(id) if *id == target)),
+            !pending
+        );
+        let peer = &c.files.peers.values().next().unwrap().state;
+        assert_eq!(peer.window.id(), if pending { target } else { 99 });
+        assert_eq!(peer.others.len(), usize::from(pending));
+        let events = &c.server.lock().unwrap().events;
+        assert!(!events.iter().any(|e| e == "Peer.fmp12:write"));
+        assert_eq!(
+            events.contains(&format!("Peer.fmp12:drop:{target}")),
+            !pending
+        );
+    }
+}
+
 /// Close Window must check both the named parent and its card before it
 /// commits or closes either. The desktop alone still has record 17's edit.
 #[test]
@@ -2665,6 +2754,7 @@ fn ui_external_trigger_preserves_peer_layout_events() {
                 start: ui_external_trigger(TriggerEvent::ObjectExit, 1, "Text"),
                 window: entry_window(),
                 others: vec![],
+                peer_windows: Default::default(),
                 context: SessionContext {
                     host: "host.invalid".into(),
                     file: "Root.fmp12".into(),

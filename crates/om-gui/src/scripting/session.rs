@@ -230,6 +230,26 @@ pub(crate) fn unrecoverable_changes(
 }
 
 impl FileState {
+    /// Entering a peer script can publish its window before Close Window
+    /// runs. Refresh an omitted edit in either direction before that first
+    /// update, without switching windows or disturbing other peer drafts.
+    fn refresh_omitted_edits(&mut self, snapshots: &mut HashMap<(u64, u32), super::WindowState>) {
+        let mut changed = false;
+        for window in std::iter::once(&mut self.window).chain(&mut self.others) {
+            let Some(state) = snapshots.remove(&(self.id, window.id())) else {
+                continue;
+            };
+            if window.state.omitted_edit.is_some() || state.omitted_edit.is_some() {
+                window.adopt(state);
+                changed = true;
+            }
+        }
+        if changed {
+            self.forget_previews();
+            *self.cache.get_mut() = CalcData::default();
+        }
+    }
+
     pub(super) fn forget_previews(&mut self) {
         self.pending.take();
         self.line_previews.take();
@@ -1456,6 +1476,10 @@ impl ScriptSession {
         let fresh = !self.runtime.is_running();
         if fresh {
             self.s.adopt_windows(job.window, job.others);
+            let mut peers = job.peer_windows;
+            for peer in io.files.peers.values_mut() {
+                peer.state.refresh_omitted_edits(&mut peers);
+            }
             self.s.file.window.original_layout = self.s.file.window.state.layout;
             self.s.file.window.frozen = false;
             self.s.abort.store(false, Ordering::SeqCst);
