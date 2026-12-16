@@ -354,7 +354,7 @@ impl Extras {
     /// Whether these extras set `part`, so an issue about it is made up for.
     fn covers(&self, part: Part) -> bool {
         match part {
-            Part::Reserved => self.reserved.is_some(),
+            Part::Reserved | Part::OtherFilesScript => self.reserved.is_some(),
             Part::Value => self.value.is_some(),
             Part::Flags => self.flags.is_some(),
             Part::Slot(n) => {
@@ -599,7 +599,10 @@ fn diff(target: &ScriptStep, parsed: &ScriptStep, issues: &[Issue]) -> Extras {
     if target.value != parsed.value || forced(Part::Value) {
         extras.value = Some(target.value);
     }
-    if target.reserved != parsed.reserved || forced(Part::Reserved) {
+    if target.reserved != parsed.reserved
+        || forced(Part::Reserved)
+        || forced(Part::OtherFilesScript)
+    {
         extras.reserved = Some(target.reserved);
     }
     if target.flags != parsed.flags || forced(Part::Flags) {
@@ -911,12 +914,14 @@ fn from_elsewhere(step: &mut ScriptStep, resolved: &ScriptStep) -> Result<(), St
         ));
     }
     let ours = file_ids(resolved);
+    let unnamed_other = unnamed_other_files_script(step, resolved);
     let foreign: Vec<String> = file_ids(step)
         .into_iter()
         .filter(|(at, ids)| match at {
             Place::Slot(n, 0x05) => {
                 bound(step.calculation(*n), resolved.calculation(*n)) != Some(Bound::Named)
             }
+            Place::Reference if unnamed_other => false,
             _ => ours.get(at) != Some(ids),
         })
         .map(|(at, _)| at.describe(step))
@@ -929,6 +934,24 @@ fn from_elsewhere(step: &mut ScriptStep, resolved: &ScriptStep) -> Result<(), St
          (the text may come from another file)",
         foreign.join(", ")
     ))
+}
+
+/// Whether `step` performs a script of another file that its text shows
+/// as `<unknown> from file: “File”` (`resolved`: the text read alone): the
+/// script key is that file's id, which no name of this file gives, and the
+/// file reference is the data source the text names (#1937). The stored
+/// key is then taken: it is not one of this file's ids, and the text names
+/// the file it is an id of.
+fn unnamed_other_files_script(step: &ScriptStep, resolved: &ScriptStep) -> bool {
+    fn reference(s: &ScriptStep) -> Option<&OwnedNode> {
+        s.data_leaf(StepData::FILE_REFERENCES)
+            .filter(|_| s.has_flag(flag::FILE_REFERENCE))
+    }
+    matches!(step.id(), 1 | 164 | 210)
+        && step.script_id().is_some()
+        && resolved.script_id().is_none()
+        && reference(resolved).is_some()
+        && reference(step) == reference(resolved)
 }
 
 /// The flags that make `mReserved` a reference.

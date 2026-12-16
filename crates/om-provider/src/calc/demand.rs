@@ -15,6 +15,9 @@
 //! - A calculation reading a waiting occurrence asks for it
 //!   ([`CalcNeed::Occurrence`]); the related reads of a calculation open
 //!   their files before they are planned ([`NativeProvider::grow_for_needs_until`]).
+//! - A read of another file's scripts opens the file its data source
+//!   names, whether or not an occurrence uses the source
+//!   ([`NativeProvider::related_scripts`], #1937).
 //! - Growing builds the schema again from the opened file's own, kept here,
 //!   with no download: the files already open import first, in the order
 //!   they opened, so every id handed out stays; the newly wanted ones are
@@ -22,10 +25,11 @@
 //!   no id changed. The window takes the grown schema with the answer
 //!   ([`om_data::DataProvider::take_grown_schema`]).
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use om_data::host::{CalcNeed, CalcSchema};
+use om_data::meta::ScriptEntry;
 use om_data::DataError;
 
 use crate::NativeProvider;
@@ -308,6 +312,48 @@ impl NativeProvider {
     ) -> Result<Arc<CalcSchema>, DataError> {
         self.grow_related(occurrences)?;
         self.calc_schema_cached()
+    }
+
+    /// The scripts of the files the opened file's data `sources` name, as
+    /// each file's script catalog index lists them: what a step performing
+    /// another file's script names it by (#1937). On demand the files open
+    /// as files a read of their tables opens (module docs), whether or not
+    /// an occurrence uses the source, and the schema grows with them. A
+    /// source's scripts are `None` when no file opens for it: it names none
+    /// this client opens, its file could not be opened (its warning says
+    /// why) or could not list its scripts, or related files do not open on
+    /// demand. A source naming the opened file gives its own scripts.
+    pub fn related_scripts(
+        &mut self,
+        sources: impl IntoIterator<Item = u64>,
+    ) -> Result<BTreeMap<u64, Option<Vec<ScriptEntry>>>, DataError> {
+        let schema = self.calc_schema_cached()?;
+        let sources: BTreeSet<u64> = sources
+            .into_iter()
+            .filter(|source| schema.data_sources().contains_key(source))
+            .collect();
+        let mut wanted = false;
+        if self.calc.root.is_some() {
+            for &source in &sources {
+                wanted |= self.external.want_source(source);
+            }
+        }
+        if wanted {
+            self.regrow_schema()?;
+        }
+        let mut out = BTreeMap::new();
+        for source in sources {
+            let scripts = match self.external.source_file(source) {
+                Some(None) => Some(self.calc_schema_cached()?.scripts().to_vec()),
+                // On the related file's own session: one that fails to
+                // read them leaves the scripts unnamed rather than failing
+                // the read.
+                Some(Some(index)) => self.external.file_scripts(index).unwrap_or(None),
+                None => None,
+            };
+            out.insert(source, scripts);
+        }
+        Ok(out)
     }
 
     /// Ask for the files of `occurrences`, and when that changes what the

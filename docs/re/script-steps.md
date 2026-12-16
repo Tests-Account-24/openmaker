@@ -2410,12 +2410,15 @@ Rules:
 - A script of another file (a file reference `20` with `kFileReference`,
   or a callback's `0x400` with slot 5) shows as `“Script” from file:
   “Data source”`, the data source named by this file's catalog `[32, 5]`.
-  The step stores the other file's script id; OpenMaker does not read
-  that file's script catalog, so it shows `<unknown> from file: “Data
-  source”`, never this file's script with the same id
-  ([#1937](https://github.com/OpenMaker-Dev/openmaker/issues/1937)). What
-  FileMaker Pro shows when the other file cannot be opened is not
-  measured.
+  The step stores the other file's script id, named by that file's script
+  catalog, never by this file's script with the same id. OpenMaker's
+  names (`StepNames::other_script_name`) know it once something opened
+  that file: `om-author` opens it to show the text; the desktop Script
+  Workspace does not, and shows `<unknown> from file: “Data source”`
+  ([#1937](https://github.com/OpenMaker-Dev/openmaker/issues/1937),
+  [#2118](https://github.com/OpenMaker-Dev/openmaker/issues/2118)).
+  Whether FileMaker Pro opens the file to name the script, and what it
+  shows when the file cannot be opened, is not measured.
 - Disabled steps start with `// `, comments with `# ` (an empty comment
   is a blank line); the enabled steps of If, Loop and Open Transaction
   blocks are indented one level per block (Else and Else If at their If's

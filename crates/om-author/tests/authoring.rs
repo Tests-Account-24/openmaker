@@ -968,6 +968,8 @@ fn reused_reader_sees_concurrent_script_and_field_changes() {
 /// before it opened or failed to open, and after another client changed
 /// the occurrences
 /// ([#1813](https://github.com/OpenMaker-Dev/openmaker/issues/1813)).
+/// Another file's script is named, and edited by name, as that file's
+/// scripts name it ([#1937](https://github.com/OpenMaker-Dev/openmaker/issues/1937)).
 #[test]
 fn scripts_resolve_only_referenced_external_occurrences_on_demand() {
     use om_author::Target;
@@ -1004,6 +1006,19 @@ fn scripts_resolve_only_referenced_external_occurrences_on_demand() {
         occ: u64,
         occ_name: &str,
     ) {
+        add_source(root, source, name, path);
+        fixture::add_occurrence(root, occ, occ_name, fixture::TABLE);
+        root.put(
+            &[&[3], &[17], &[5], &uint_segment(occ), &[2]],
+            OwnedNode::leaf(
+                Vec::new(),
+                [key_bytes(source), key_bytes(fixture::TABLE)].concat(),
+            ),
+        );
+    }
+
+    // A data source alone, which no occurrence uses.
+    fn add_source(root: &mut OwnedNode, source: u64, name: &str, path: [&str; 3]) {
         let mut paths = 1u32.to_be_bytes().to_vec();
         for part in path {
             paths.extend(encode_ascii_counted(part));
@@ -1016,14 +1031,6 @@ fn scripts_resolve_only_referenced_external_occurrences_on_demand() {
         root.put(
             &[&[32], &[5], &sk, &[0x82]],
             OwnedNode::leaf(Vec::new(), paths),
-        );
-        fixture::add_occurrence(root, occ, occ_name, fixture::TABLE);
-        root.put(
-            &[&[3], &[17], &[5], &uint_segment(occ), &[2]],
-            OwnedNode::leaf(
-                Vec::new(),
-                [key_bytes(source), key_bytes(fixture::TABLE)].concat(),
-            ),
         );
     }
 
@@ -1112,6 +1119,17 @@ fn scripts_resolve_only_referenced_external_occurrences_on_demand() {
         Some(OwnedNode::leaf(vec![0x20], vec![1, 3])),
     );
 
+    // Script 11, Run, of Tools, a file whose data source no occurrence
+    // uses: this file's script 11 is ReadsRelOne.
+    const TOOLS: &str = "Tools.fmp12";
+    let mut tools_step = ScriptStep::new(1);
+    tools_step.set_script_key(om_scripts::StoredKey::from_serial_id(11));
+    tools_step.set_data_leaf(
+        om_scripts::StepData::FILE_REFERENCES,
+        Some(OwnedNode::leaf(vec![0x20], vec![1, 5])),
+    );
+    tools_step.set_calculation(0, Some(&fixture::calc("1")));
+
     let root_scripts = vec![
         fixture::script(
             10,
@@ -1120,6 +1138,7 @@ fn scripts_resolve_only_referenced_external_occurrences_on_demand() {
         ),
         fixture::script(11, "ReadsRelOne", vec![ext_step]),
         fixture::script(12, "CallsMissingThree", vec![calls_step]),
+        fixture::script(13, "CallsTools", vec![tools_step]),
     ];
     let mut root = fixture::tree(&root_scripts, true);
     // A path on a Windows volume: a form OpenMaker does not follow.
@@ -1140,6 +1159,7 @@ fn scripts_resolve_only_referenced_external_occurrences_on_demand() {
         OCC_MISSING,
         "MissingThreeTasks",
     );
+    add_source(&mut root, 5, "Tools", ["file", "", "Tools"]);
     add_value_list(&mut root, 1, "Priorities");
     fixture::index_layouts(&mut root);
     fixture::index_layout_definitions(&mut root);
@@ -1159,6 +1179,15 @@ fn scripts_resolve_only_referenced_external_occurrences_on_demand() {
     let root_file = TempFile::from_tree("author-ext-root", &root);
     let rel1_file = TempFile::from_tree("author-ext-rel1", &rel_tree);
     let rel2_file = TempFile::from_tree("author-ext-rel2", &rel_tree);
+    let mut tools_tree = fixture::tree(
+        &[
+            fixture::script(10, "Setup", Vec::new()),
+            fixture::script(11, "Run", Vec::new()),
+        ],
+        true,
+    );
+    fixture::index_scripts(&mut tools_tree);
+    let tools_file = TempFile::from_tree("author-ext-tools", &tools_tree);
     let records = Records(std::env::temp_dir().join(format!(
         "om-author-ext-records-{}-{:?}",
         std::process::id(),
@@ -1189,6 +1218,10 @@ fn scripts_resolve_only_referenced_external_occurrences_on_demand() {
             HostedFile {
                 name: "RelTwo.fmp12".into(),
                 path: rel2_file.0.clone(),
+            },
+            HostedFile {
+                name: TOOLS.into(),
+                path: tools_file.0.clone(),
             },
         ],
         insecure_files: false,
@@ -1265,29 +1298,6 @@ fn scripts_resolve_only_referenced_external_occurrences_on_demand() {
         "expected RelTwoTasks::Name in plan: {plan:#}"
     );
 
-    // Another file's script shows its data source by this file's name for
-    // it, without opening the file, and not this file's script 10; the
-    // unchanged text keeps the step as stored.
-    let calls = ok(svc.handle(&Command::GetScript(ScriptParams {
-        script: None,
-        script_name: Some("CallsMissingThree".into()),
-    })));
-    let source = text(&calls["source"]);
-    assert!(
-        source.starts_with(
-            "Perform Script [ Specified: From list ; <unknown> from file: “MissingThree” ;"
-        ),
-        "{source}"
-    );
-    let valid = ok(svc.handle(&Command::Validate(EditParams {
-        script: None,
-        script_name: Some("CallsMissingThree".into()),
-        source: source.to_owned(),
-        expected_revision: Some(text(&calls["revision"]).to_owned()),
-    })));
-    assert_eq!(valid["steps"]["kept"], 1, "{valid:#}");
-    assert_eq!(opens_of(&records, MISSING), 0, "MissingThree was opened");
-
     // A field of MissingThreeTasks makes this connection try MissingThree,
     // which the host does not have. Validate answers either way, so the
     // connection is kept for the next read.
@@ -1362,6 +1372,58 @@ fn scripts_resolve_only_referenced_external_occurrences_on_demand() {
             "name": "Priorities",
         }])
     );
+
+    // Another file's script is named by that file's scripts, read from
+    // Tools, which no occurrence uses: its script 11, not this file's
+    // (#1937). A changed parameter, and a step typed with Tools' Setup,
+    // are written with the ids those names give, as the text read back
+    // from a fresh connection shows.
+    let apply = |svc: &mut Service, name: &str, source: &str, revision: &Value| {
+        let applied = ok(svc.handle(&Command::Apply(ApplyParams {
+            script: None,
+            script_name: Some(name.into()),
+            source: source.into(),
+            expected_revision: text(revision).into(),
+            expected_after_revision: None,
+        })));
+        assert_eq!(applied["status"], "applied", "{applied:#}");
+    };
+    let get = |svc: &mut Service, name: &str| {
+        ok(svc.handle(&Command::GetScript(ScriptParams {
+            script: None,
+            script_name: Some(name.into()),
+        })))
+    };
+    assert_eq!(opens_of(&records, TOOLS), 0);
+    let tools = get(&mut svc, "CallsTools");
+    let source = text(&tools["source"]);
+    // The key's filler, which the name does not give, is carried.
+    assert!(
+        source.starts_with(
+            "Perform Script [ Specified: From list ; “Run” from file: “Tools” ; Parameter: 1 ; \
+             Stored reference: "
+        ),
+        "{source}"
+    );
+    assert_eq!(opens_of(&records, TOOLS), 1);
+    let edited = format!(
+        "{}Perform Script [ Specified: From list ; “Setup” from file: “Tools” ; Parameter: ]\n",
+        source.replace("Parameter: 1", "Parameter: 2")
+    );
+    apply(&mut svc, "CallsTools", &edited, &tools["revision"]);
+    assert_eq!(text(&get(&mut svc, "CallsTools")["source"]), edited);
+
+    // A file the host does not have leaves its script `<unknown>`, which
+    // the step's stored id stands for: a changed parameter keeps it, and
+    // the data source the text names.
+    let calls = get(&mut svc, "CallsMissingThree");
+    let source = text(&calls["source"]);
+    let unnamed = "Perform Script [ Specified: From list ; <unknown> from file: “MissingThree” ; \
+                   Parameter: ; Stored reference: ";
+    assert!(source.starts_with(unnamed), "{source}");
+    let edited = source.replacen("Parameter: ;", "Parameter: 3 ;", 1);
+    apply(&mut svc, "CallsMissingThree", &edited, &calls["revision"]);
+    assert_eq!(text(&get(&mut svc, "CallsMissingThree")["source"]), edited);
 
     handle.shutdown(std::time::Duration::from_secs(2));
 }

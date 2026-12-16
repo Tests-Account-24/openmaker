@@ -240,7 +240,8 @@ impl Line<'_> {
             && self.has(flag::FILE_REFERENCE)
             && self.step.data_leaf(StepData::FILE_REFERENCES).is_some()
         {
-            return other_files_script(self.data_source());
+            let source = self.data_source_id();
+            return other_files_script(self.names, source, self.step.script_id());
         }
         self.step
             .script_id()
@@ -248,8 +249,8 @@ impl Line<'_> {
             .map_or_else(|| UNKNOWN.into(), quoted)
     }
 
-    /// The external data source under `20` (`[u8 len][serial]`).
-    fn data_source(&self) -> Option<String> {
+    /// The external data source's id under `20` (`[u8 len][serial]`).
+    fn data_source_id(&self) -> Option<u64> {
         let node = self.step.data_leaf(StepData::FILE_REFERENCES)?;
         let bytes = node_bytes(node)?;
         // As the runtime reads it (`specs::data_source`): the count must
@@ -258,7 +259,12 @@ impl Line<'_> {
         if segment.len() != usize::from(len) {
             return None;
         }
-        let id = om_hbam::serial::decode(segment)?;
+        om_hbam::serial::decode(segment)
+    }
+
+    /// The external data source under `20`.
+    fn data_source(&self) -> Option<String> {
+        let id = self.data_source_id()?;
         Some(
             self.names
                 .data_source_name(id)
@@ -1017,14 +1023,23 @@ fn perform_script(l: &mut Line<'_>) {
     l.labeled_always("Parameter", "Parameter", 0);
 }
 
-/// A script of another file, `<unknown> from file: “File”` (`file` is the
-/// data source's text; `<unknown>` when the reference does not read). The
-/// step stores that file's script id, which names nothing in this file, so
-/// a script here with the same id is not it; the name is in the other
-/// file's script catalog, which step text does not read.
-fn other_files_script(file: Option<String>) -> String {
-    let file = file.unwrap_or_else(|| UNKNOWN.into());
-    format!("{UNKNOWN} from file: {file}")
+/// A script of another file, `“Script” from file: “File”`: data source
+/// `source` by this file's name for it, and script `id` by the name that
+/// file's script catalog gives it ([`StepNames::other_script_name`],
+/// #1937). The id names nothing in this file, so a script here with the
+/// same id is not it. Each part is `<unknown>` when it does not read or
+/// has no name; the script is named only in a file this file names.
+fn other_files_script(names: &dyn StepNames, source: Option<u64>, id: Option<u64>) -> String {
+    let file = source.and_then(|source| {
+        let file = names.data_source_name(source)?;
+        Some((source, file))
+    });
+    let script = file
+        .zip(id)
+        .and_then(|((source, _), id)| names.other_script_name(source, id))
+        .map_or_else(|| UNKNOWN.into(), quoted);
+    let file = file.map_or_else(|| UNKNOWN.into(), |(_, file)| quoted(file));
+    format!("{script} from file: {file}")
 }
 
 /// Perform Script on Server (with Callback): as Perform Script, then
@@ -1078,12 +1093,8 @@ fn server_script(l: &mut Line<'_>) {
             if let Some(id) = id {
                 let name = if l.has(flag::OPTION3) {
                     // Its data source is in slot 5 (`"01"`), not under `20`.
-                    let file = l.step.positioned_id(5).map(|id| {
-                        l.names
-                            .data_source_name(id)
-                            .map_or_else(|| UNKNOWN.into(), quoted)
-                    });
-                    other_files_script(file)
+                    let source = l.step.positioned_id(5);
+                    other_files_script(l.names, source, Some(id))
                 } else {
                     l.names
                         .script_name(id)

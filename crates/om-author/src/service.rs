@@ -34,7 +34,7 @@
 //! script and reports the host's answer.
 
 use std::cell::RefCell;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ops::{Deref, DerefMut};
 use std::sync::Arc;
 
@@ -103,20 +103,51 @@ impl From<AuthorError> for ReadRetry {
     }
 }
 
+/// Other files' scripts, by the data source naming each file: `None` for
+/// a file that could not be opened ([`NativeProvider::related_scripts`]).
+type OtherScripts = BTreeMap<u64, Option<Vec<om_data::meta::ScriptEntry>>>;
+
 /// A `StepNames` + `om_formula::Names` adapter over a [`CalcSchema`] that
-/// records any pending external occurrences whose names or fields are queried,
-/// so the caller opens only the related files a script actually references.
+/// records any pending external occurrences whose names or fields are
+/// queried, and the data sources whose files' scripts are asked for and not
+/// in `scripts` yet, so the caller opens only the related files a script
+/// actually references.
 struct RecordingNames<'a> {
     schema: &'a CalcSchema,
+    scripts: &'a OtherScripts,
     needed: RefCell<BTreeSet<u64>>,
+    sources: RefCell<BTreeSet<u64>>,
 }
 
 impl<'a> RecordingNames<'a> {
-    fn new(schema: &'a CalcSchema) -> Self {
+    fn new(schema: &'a CalcSchema, scripts: &'a OtherScripts) -> Self {
         Self {
             schema,
+            scripts,
             needed: RefCell::new(BTreeSet::new()),
+            sources: RefCell::new(BTreeSet::new()),
         }
+    }
+
+    /// The scripts of the file data source `source` names, noting the
+    /// source when they are not read yet.
+    fn other_scripts(
+        &self,
+        source: u64,
+    ) -> impl Iterator<Item = &'a om_data::meta::ScriptEntry> + 'a {
+        let scripts = match self.scripts.get(&source) {
+            Some(scripts) => scripts.as_deref(),
+            None => {
+                if self.schema.data_sources().contains_key(&source) {
+                    self.sources.borrow_mut().insert(source);
+                }
+                None
+            }
+        };
+        scripts
+            .into_iter()
+            .flatten()
+            .filter(|s| s.kind == ScriptKind::Script)
     }
 
     fn note_id(&self, id: u64) {
@@ -137,8 +168,9 @@ impl<'a> RecordingNames<'a> {
         }
     }
 
-    fn into_needed(self) -> BTreeSet<u64> {
-        self.needed.into_inner()
+    /// The occurrences and the data sources asked for.
+    fn into_needed(self) -> (BTreeSet<u64>, BTreeSet<u64>) {
+        (self.needed.into_inner(), self.sources.into_inner())
     }
 }
 
@@ -217,6 +249,12 @@ impl StepNames for RecordingNames<'_> {
         self.schema.script_name(id)
     }
 
+    fn other_script_name(&self, source: u64, id: u64) -> Option<&str> {
+        self.other_scripts(source)
+            .find(|s| s.id == id)
+            .map(|s| s.name.as_str())
+    }
+
     fn table_name(&self, id: u64) -> Option<&str> {
         self.schema.table_name(id)
     }
@@ -235,6 +273,17 @@ impl StepNames for RecordingNames<'_> {
 
     fn find_script(&self, name: &str) -> Lookup {
         self.schema.find_script(name)
+    }
+
+    fn find_other_script(&self, source: u64, name: &str) -> Lookup {
+        Lookup::by_name(
+            self.other_scripts(source).map(|s| (s.id, s.name.as_str())),
+            name,
+        )
+    }
+
+    fn find_data_source(&self, name: &str) -> Lookup {
+        self.schema.find_data_source(name)
     }
 
     fn find_table(&self, name: &str) -> Lookup {
@@ -1234,29 +1283,63 @@ impl Service {
     }
 
     /// Run `render` with the file's `names`, opening the external
-    /// occurrences whose names or fields it asked for and running it again,
-    /// until it asks for none it has not had.
+    /// occurrences whose names or fields it asked for, and the files whose
+    /// scripts it asked for, and running it again, until it asks for none
+    /// it has not had.
     pub(crate) fn render_with_names<T>(
         opened: &mut Opened,
         names: &mut Arc<CalcSchema>,
         render: impl Fn(&dyn StepNames) -> T,
     ) -> Result<T, AuthorError> {
         let mut tried = BTreeSet::new();
+        let mut scripts = OtherScripts::new();
         loop {
-            let recording = RecordingNames::new(names);
+            let recording = RecordingNames::new(names, &scripts);
             let rendered = render(&recording);
-            let fresh: Vec<u64> = recording
-                .into_needed()
-                .into_iter()
-                .filter(|id| tried.insert(*id))
-                .collect();
-            if fresh.is_empty() {
+            let needed = recording.into_needed();
+            if !Self::grow_for(opened, names, &mut scripts, &mut tried, needed)? {
                 return Ok(rendered);
             }
-            *names = opened
-                .grow_related_occurrences(fresh)
-                .map_err(Self::read_error)?;
         }
+    }
+
+    /// Open what a render or compile asked for: the files of the
+    /// `occurrences` not `tried` yet, and of the data `sources` whose
+    /// scripts are not in `scripts` yet, whose scripts are read into it.
+    /// `false` when nothing was new.
+    fn grow_for(
+        opened: &mut Opened,
+        names: &mut Arc<CalcSchema>,
+        scripts: &mut OtherScripts,
+        tried: &mut BTreeSet<u64>,
+        (occurrences, sources): (BTreeSet<u64>, BTreeSet<u64>),
+    ) -> Result<bool, AuthorError> {
+        let fresh: Vec<u64> = occurrences
+            .into_iter()
+            .filter(|id| tried.insert(*id))
+            .collect();
+        let sources: Vec<u64> = sources
+            .into_iter()
+            .filter(|source| !scripts.contains_key(source))
+            .collect();
+        if fresh.is_empty() && sources.is_empty() {
+            return Ok(false);
+        }
+        if !sources.is_empty() {
+            let mut read = opened
+                .related_scripts(sources.iter().copied())
+                .map_err(Self::read_error)?;
+            // Each once: a source not read leaves its scripts unnamed.
+            for source in sources {
+                scripts.insert(source, read.remove(&source).flatten());
+            }
+        }
+        // Growing by no occurrences gives the schema as opening files for
+        // their scripts grew it.
+        *names = opened
+            .grow_related_occurrences(fresh)
+            .map_err(Self::read_error)?;
+        Ok(true)
     }
 
     /// Compile `edited` against `loaded`, lazily opening only the external
@@ -1276,20 +1359,14 @@ impl Service {
                 .grow_related_occurrences(seeded)
                 .map_err(Self::read_error)?;
         }
+        let mut scripts = OtherScripts::new();
         loop {
-            let recording = RecordingNames::new(&loaded.names);
+            let recording = RecordingNames::new(&loaded.names, &scripts);
             let compiled = source::compile(&loaded.script, &loaded.definition, &recording, edited);
-            let fresh: Vec<u64> = recording
-                .into_needed()
-                .into_iter()
-                .filter(|id| tried.insert(*id))
-                .collect();
-            if fresh.is_empty() {
+            let needed = recording.into_needed();
+            if !Self::grow_for(opened, &mut loaded.names, &mut scripts, &mut tried, needed)? {
                 return Ok(compiled);
             }
-            loaded.names = opened
-                .grow_related_occurrences(fresh)
-                .map_err(Self::read_error)?;
         }
     }
 

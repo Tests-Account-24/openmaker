@@ -65,6 +65,19 @@ impl StepNames for Contacts {
     fn data_source_name(&self, id: u64) -> Option<&str> {
         (id == 1).then_some("Invoices")
     }
+    fn find_data_source(&self, name: &str) -> Lookup {
+        Lookup::by_name([(1, "Invoices")], name)
+    }
+    // Invoices' script 5; its script 2 has no name.
+    fn other_script_name(&self, source: u64, id: u64) -> Option<&str> {
+        (source == 1 && id == 5).then_some("Send Invoice")
+    }
+    fn find_other_script(&self, source: u64, name: &str) -> Lookup {
+        match source {
+            1 => Lookup::by_name([(5, "Send Invoice")], name),
+            _ => Lookup::Missing,
+        }
+    }
 }
 
 /// A step calculation compiled from source as FileMaker stores it.
@@ -395,6 +408,27 @@ fn another_files_script_shows_its_file_and_not_this_files_script() {
     let text = step_text(&step, &names);
     let back = parse_record(&text, &names, Origin::ThisFile).unwrap();
     assert_eq!(canonical(&back), canonical(&step), "{text}");
+    // From elsewhere too, the file it names being the data source stored
+    // (#1937), but not with another data source stored.
+    let back = parse_record(&text, &names, Origin::Unknown).unwrap();
+    assert_eq!(canonical(&back), canonical(&step), "{text}");
+    let elsewhere = text.replace(" ]", " ; Stored key 20: gAIgAQNA ]");
+    let refused = parse_record(&elsewhere, &names, Origin::Unknown).unwrap_err();
+    assert!(
+        refused.contains("its script, its file reference"),
+        "{refused}"
+    );
+    // A script that file names is written by its name, whatever id is
+    // stored with it; one it does not name is refused.
+    let named = text.replace("<unknown>", "“Send Invoice”");
+    let back = parse_record(&named, &names, Origin::Unknown).unwrap();
+    assert_eq!(back.script_id(), Some(5), "{named}");
+    assert_eq!(
+        back.data_leaf(StepData::FILE_REFERENCES),
+        step.data_leaf(StepData::FILE_REFERENCES)
+    );
+    let missing = text.replace("<unknown>", "“Archive”");
+    assert!(parse_record(&missing, &names, Origin::Unknown).is_err());
     // Without `kFileReference` the runtime performs this file's script 2.
     step.flags &= !flag::FILE_REFERENCE;
     assert_eq!(
@@ -554,6 +588,14 @@ fn psos_callback_reads_and_writes_the_slots_filemaker_stores() {
     );
     let back = parse_record(&text, &names, Origin::ThisFile).unwrap();
     assert_eq!(canonical(&back), canonical(&other), "{text}");
+    // Its script 5 that file names, read back by name (#1937).
+    other.set_calculation(3, Some(&calc(&names, "\"05\"")));
+    let text = step_text(&other, &names);
+    assert!(
+        text.contains("From list ; “Send Invoice” from file: “Invoices” ;"),
+        "{text}"
+    );
+    assert_eq!(canonical(&pasted(&text)), canonical(&other), "{text}");
 
     step.set_list_value(6, Some(1));
     step.set_calculation(7, Some(&calc(&names, "\"Other\"")));

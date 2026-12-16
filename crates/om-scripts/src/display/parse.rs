@@ -4,17 +4,22 @@
 //! express (stale bytes, opaque specs, unmapped flags) the text carries in
 //! `Stored …` options (`text.rs`).
 
-use super::{StepNames, UNKNOWN};
+use super::{Lookup, StepNames, UNKNOWN};
 use crate::key::{FieldSpec, StoredKey};
 use crate::runtime::WindowOptions;
-use crate::step::{flag, Calculation, ScriptStep};
+use crate::step::{flag, Calculation, ScriptStep, StepData};
 use crate::value::bytes_node;
+use om_hbam::OwnedNode;
 
 /// The part of a step an issue leaves unset; a `Stored …` option for that
 /// part makes up for it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Part {
     Reserved,
+    /// `mReserved` as another file's script key, which this file's names
+    /// do not give: unlike [`Part::Reserved`], stored bytes make up for it
+    /// from elsewhere too, in a step whose text names that file (#1937).
+    OtherFilesScript,
     Value,
     Flags,
     Slot(u16),
@@ -75,16 +80,16 @@ pub(super) fn serial_key(id: u64) -> Option<StoredKey> {
     zero_key(&om_hbam::serial::encode(id))
 }
 
-/// Whether a script's text names one of another file, as the step text
-/// writes it: `“Name” from file: “File”` (either may be `<unknown>`). A
-/// quoted name that only holds those words, `“Import from file: CSV”`, is
-/// this file's.
-fn from_other_file(text: &str) -> bool {
+/// A script's text naming one of another file, as the step text writes
+/// it: `“Name” from file: “File”` (either may be `<unknown>`), as the
+/// script's text and the file's. A quoted name that only holds those
+/// words, `“Import from file: CSV”`, is this file's.
+fn other_file(text: &str) -> Option<(&str, &str)> {
     let named = |part: &str| {
         part == UNKNOWN || (part.len() > 1 && part.starts_with('“') && part.ends_with('”'))
     };
     text.rsplit_once(" from file: ")
-        .is_some_and(|(script, file)| named(script) && named(file))
+        .filter(|(script, file)| named(script) && named(file))
 }
 
 /// A typographic-quoted name, `“Name”`, unquoted.
@@ -404,15 +409,14 @@ impl<'a> Parser<'a> {
 
     /// A script's text `“Name”` (or `… from file: “File”`).
     fn script(&mut self, text: &str) {
-        let external = from_other_file(text);
-        if text == UNKNOWN || external {
+        if let Some((script, file)) = other_file(text) {
+            self.other_files_script(script, file);
+            return;
+        }
+        if text == UNKNOWN {
             self.issue(
                 "The script is not in this file".into(),
-                Some(if external {
-                    Part::Key(0x20)
-                } else {
-                    Part::Reserved
-                }),
+                Some(Part::Reserved),
             );
             return;
         }
@@ -437,13 +441,137 @@ impl<'a> Parser<'a> {
         }
     }
 
+    /// Another file's script, `“Script” from file: “File”`, as Perform
+    /// Script and Perform Script on Server store it: the data source this
+    /// file names `File` as the file reference under `20`, with
+    /// `kFileReference`, and the script that file names `Script` as the
+    /// script key in `mReserved` (script-steps.md 5.1, #1937).
+    fn other_files_script(&mut self, script: &str, file: &str) {
+        let source = self.data_source_named(file, Part::Key(StepData::FILE_REFERENCES));
+        if let Some(source) = source {
+            let segment = om_hbam::serial::encode(source);
+            let reference = [&[segment.len() as u8][..], &segment].concat();
+            self.step.set_data_leaf(
+                StepData::FILE_REFERENCES,
+                Some(OwnedNode::leaf([StepData::FILE_REFERENCES], reference)),
+            );
+        }
+        if script == UNKNOWN {
+            // A script of the list, which one only stored bytes say: the
+            // key's flag is the text's, its id is not.
+            self.step.set_script_key(Some(StoredKey::EMPTY));
+        }
+        // Only a script the text does not name may come from stored bytes
+        // in text from elsewhere (`from_elsewhere`): a name says which.
+        let parts = (Part::OtherFilesScript, Part::Reserved);
+        if let Some(id) = self.other_script(source, script, file, parts) {
+            match serial_key(id) {
+                Some(key) => self.step.set_script_key(Some(key)),
+                None => self.issue(
+                    format!("The script id of {script} does not fit"),
+                    Some(Part::Reserved),
+                ),
+            }
+        }
+    }
+
+    /// The data source this file names `file` (`“Name”`), or an issue about
+    /// `part`.
+    fn data_source_named(&mut self, file: &str, part: Part) -> Option<u64> {
+        if file == UNKNOWN {
+            self.issue("The data source is not in this file".into(), Some(part));
+            return None;
+        }
+        let Some(name) = unquote(file) else {
+            self.issue(format!("“{file}” is not a data source name"), Some(part));
+            return None;
+        };
+        let found = self
+            .names
+            .find_data_source(name)
+            .require(&format!("the data source “{name}”"));
+        found.map_err(|reason| self.issue(reason, Some(part))).ok()
+    }
+
+    /// The script `script` (`“Name”`) of the file data source `source`
+    /// names (`file`, as the text gives it), or an issue about the first
+    /// of `parts` for `<unknown>`, about the second otherwise.
+    fn other_script(
+        &mut self,
+        source: Option<u64>,
+        script: &str,
+        file: &str,
+        (unnamed, part): (Part, Part),
+    ) -> Option<u64> {
+        if script == UNKNOWN {
+            self.issue(format!("The script of {file} is not named"), Some(unnamed));
+            return None;
+        }
+        let Some(name) = unquote(script) else {
+            self.issue(format!("“{script}” is not a script name"), Some(part));
+            return None;
+        };
+        let Some(source) = source else {
+            self.issue(
+                format!("The script “{name}” is of a file this file does not name"),
+                Some(part),
+            );
+            return None;
+        };
+        match self.names.find_other_script(source, name) {
+            Lookup::One(id) => Some(id),
+            Lookup::Missing => {
+                self.issue(
+                    format!(
+                        "The script “{name}” is not among the scripts of {file}, \
+                         or that file could not be opened"
+                    ),
+                    Some(part),
+                );
+                None
+            }
+            Lookup::Ambiguous => {
+                self.issue(
+                    format!("The script “{name}” is ambiguous: several in {file} have that name"),
+                    Some(part),
+                );
+                None
+            }
+        }
+    }
+
+    /// A key stored "with its position" in `slot`: a quoted hex literal of
+    /// its segment (script-steps.md 12.2). FileMaker's case for the digits
+    /// a-f is not observed; upper case is written.
+    fn positioned_id(&mut self, slot: u16, id: u64) {
+        let hex: String = om_hbam::serial::encode(id)
+            .iter()
+            .map(|b| format!("{b:02X}"))
+            .collect();
+        let literal = compile(&format!("\"{hex}\""), self.names).expect("a text literal compiles");
+        self.step.set_calculation(slot, Some(&literal));
+    }
+
     /// Perform Script on Server with Callback's callback from the list: the
-    /// script's key as a quoted hex literal in slot 3, with `kOption`
-    /// (script-steps.md 12.2). FileMaker's case for the digits a-f is not
-    /// observed; upper case is written.
+    /// script's key as a quoted hex literal in slot 3, with `kOption`; a
+    /// script of another file adds `0x400` and its data source's key in
+    /// slot 5 (script-steps.md 12.2).
     fn callback_script(&mut self, text: &str) {
         let part = Some(Part::Slot(3));
-        if text == UNKNOWN || from_other_file(text) {
+        if let Some((script, file)) = other_file(text) {
+            let source = self.data_source_named(file, Part::Slot(5));
+            if let Some(source) = source {
+                self.positioned_id(5, source);
+            }
+            self.step.flags |= flag::OPTION3;
+            let parts = (Part::Slot(3), Part::Slot(3));
+            if let Some(id) = self.other_script(source, script, file, parts) {
+                self.positioned_id(3, id);
+                self.step.flags |= flag::OPTION;
+            }
+            return;
+        }
+        if text == UNKNOWN {
             self.issue("The callback script is not in this file".into(), part);
             return;
         }
@@ -457,13 +585,7 @@ impl<'a> Parser<'a> {
             .require(&format!("the script “{name}”"))
         {
             Ok(id) => {
-                let hex: String = om_hbam::serial::encode(id)
-                    .iter()
-                    .map(|b| format!("{b:02X}"))
-                    .collect();
-                let literal =
-                    compile(&format!("\"{hex}\""), self.names).expect("a text literal compiles");
-                self.step.set_calculation(3, Some(&literal));
+                self.positioned_id(3, id);
                 self.step.flags |= flag::OPTION;
             }
             Err(reason) => self.issue(reason, part),
