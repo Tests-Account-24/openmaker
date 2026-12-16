@@ -7846,8 +7846,10 @@ impl RecordPlan {
         }
         if let Some(failure) = result.error {
             let name = self.fields.get(&field).map_or("", |f| f.name.as_str());
+            // Not a failure of the value: OpenMaker could not evaluate
+            // it, so a validation refuses the write with 3, not 507.
             if failure == om_calc::CalcError::OPAQUE_STYLE {
-                return Err(RunError::Failed(DataError::with_code(
+                return Err(RunError::Unread(DataError::with_code(
                     error::UNAVAILABLE,
                     formatting::Unwritable::ReadsStyles.message(name),
                 )));

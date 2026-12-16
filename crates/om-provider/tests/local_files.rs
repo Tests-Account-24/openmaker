@@ -1165,6 +1165,9 @@ fn a_calculation_adding_to_formatted_text_keeps_its_runs() {
             Name = "Valid" ; Name & If ( IsValid ( GetAsSVG ( Log ) ) ; "" ; " invalid" ) ;
             Name & ¶ & Log )"##;
         fixture::add_formula(root, &names, (TABLE, OCCURRENCE), LOG, 5, formula);
+        let check = r##"If ( Name = "Check" ; PatternCount ( GetAsCSS ( Log ) ; "#FF0000" ) ; 1 )"##;
+        fixture::set_field_validation(root, TABLE, fixture::NAME, 0x1);
+        fixture::add_formula(root, &names, (TABLE, OCCURRENCE), fixture::NAME, 0x19, check);
         for (record, cell) in [(1, &prior), (2, &malformed)] {
             let key = [&uint_segment(TABLE)[..], &[5], &serial::encode(record)];
             root.put(&[key[0], key[1], key[2], &cell.segment], cell.clone());
@@ -1173,8 +1176,9 @@ fn a_calculation_adding_to_formatted_text_keeps_its_runs() {
     let mut provider = opened(&path);
     let layout = LAYOUT as u32;
     // A style the formula sets; a stored style's attributes changed, laid
-    // under another or read, even where `IsValid` would hide the read.
-    for refused in ["Red", "Font", "Color", "Swap", "CSS", "Valid"] {
+    // under another or read, even where `IsValid` would hide the read or
+    // a validation would take it for a value it refuses (507).
+    for refused in ["Red", "Font", "Color", "Swap", "CSS", "Valid", "Check"] {
         let error = provider
             .update_record(layout, 1, name(refused))
             .unwrap_err();
