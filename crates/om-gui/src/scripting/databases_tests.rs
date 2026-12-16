@@ -1536,6 +1536,56 @@ fn perform_script_in_a_file_on_another_host_asks_for_an_account_first() {
     }
 }
 
+fn run_peer_close(c: &mut Client, interrupt: bool) -> u64 {
+    let events = std::mem::replace(&mut c.events, mpsc::channel().1);
+    let jobs = std::mem::replace(&mut c._keep_jobs, mpsc::channel().0);
+    let preflight = std::thread::spawn(move || loop {
+        let response = events
+            .recv_timeout(std::time::Duration::from_secs(30))
+            .unwrap();
+        if let worker::Reply::Script(ScriptEvent::CheckCloseFile { id, file, .. }) = response.reply
+        {
+            let send = |request| {
+                jobs.send(Job {
+                    epoch: response.epoch,
+                    window: response.window,
+                    ctx: Default::default(),
+                    request,
+                })
+                .unwrap();
+            };
+            if interrupt {
+                // A close of the caller reaches the worker before the approval.
+                send(Request::Close);
+            }
+            send(Request::Answer {
+                prompt: id,
+                answer: crate::scripting::Answer::CloseFile(Ok(())),
+            });
+            break (file, events);
+        }
+    });
+    c.run();
+    let (file, events) = preflight.join().unwrap();
+    c.events = events;
+    file
+}
+
+#[test]
+fn interrupted_close_releases_the_peer_layout_before_the_script_finishes() {
+    let mut c = Client::new(vec![open("Peer", false), close("Peer")], vec![]);
+    let peer = run_peer_close(&mut c, true);
+    assert_eq!(c.session.s.file.id, peer);
+    let events = c.events();
+    let end = events
+        .iter()
+        .position(|event| matches!(event, ScriptEvent::Finished { .. }))
+        .expect("interrupted script finished");
+    assert!(events[..end]
+        .iter()
+        .any(|event| matches!(event, ScriptEvent::FileCloseRefused(id) if *id == peer)));
+}
+
 #[test]
 fn desktop_open_file_close_peer_leaves_caller_and_reopen_has_fresh_variables() {
     let mut c = Client::new(
@@ -1548,28 +1598,7 @@ fn desktop_open_file_close_peer_leaves_caller_and_reopen_has_fresh_variables() {
         ],
         vec![var("$$mark", "\"old\""), exit("$$mark")],
     );
-    let events = std::mem::replace(&mut c.events, mpsc::channel().1);
-    let jobs = std::mem::replace(&mut c._keep_jobs, mpsc::channel().0);
-    let preflight = std::thread::spawn(move || loop {
-        let response = events
-            .recv_timeout(std::time::Duration::from_secs(30))
-            .unwrap();
-        if let worker::Reply::Script(ScriptEvent::CheckCloseFile { id, .. }) = response.reply {
-            jobs.send(Job {
-                epoch: response.epoch,
-                window: response.window,
-                ctx: Default::default(),
-                request: Request::Answer {
-                    prompt: id,
-                    answer: crate::scripting::Answer::CloseFile(Ok(())),
-                },
-            })
-            .unwrap();
-            break;
-        }
-    });
-    c.run();
-    preflight.join().unwrap();
+    run_peer_close(&mut c, false);
     assert_eq!(c.result(), "Root|0");
     assert_eq!(c.files.peers.len(), 1);
     let id = *c.files.peers.keys().next().unwrap();
