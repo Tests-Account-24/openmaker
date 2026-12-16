@@ -28,7 +28,9 @@ Pro stored each of these at Page Setup's OK [O]. That Pro prints within
 them on papers other than US Letter is inferred: only US Letter's output
 was compared. A sheet within half a point of a paper's size each way is
 that paper, for the dialog's paper name, its margins and the printer's
-media. The sheet is measured as the page format stores it, its right and
+media. The printer's media is chosen from the sheet's two sides in either
+order, so a custom 842 x 595 portrait sheet keeps a custom paper's
+margins but asks CUPS for A4 stock, the same physical sheet. The sheet is measured as the page format stores it, its right and
 bottom edges as f32s, so it is the same paper after a save and a reopen.
 So the exact ISO sizes earlier OpenMaker versions offered and saved
 (595.2756 x 841.8898 for A4) still show as A4, A3 and A5. Such a sheet keeps
@@ -141,8 +143,11 @@ with Any Printer for the settings that were measured
 ([file format](re/file-format.md) 3.8,
 [#817](https://github.com/OpenMaker-Dev/openmaker/issues/817)): each
 paper and a 500 x 700 custom paper, portrait at 100%; A4 landscape at
-100% and 50%; and US Letter landscape at 100%, 60% and 40%. That other
-orientations and scales match is inferred from the same rule.
+100% and 50%; and US Letter landscape at 100% and 40%. US Letter
+landscape at 60% matches #817's rounded dimensions, but its printable
+f32 bytes depend on how 60% was entered (typed or restored), so a byte
+for byte match there is not shown. That other orientations and scales
+match is inferred from the same rule.
 
 A sheet near a paper's size, but not on it, gets that paper's margins.
 This is OpenMaker's choice: Pro stores such a sheet as a custom paper,
