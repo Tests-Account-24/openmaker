@@ -4612,8 +4612,9 @@ the term is the envelope's, the sender's own):
   request of the member's start is what the start it repeats says;
   matching it to the member's own start is the member's (section 7.5).
 - State offer (section 7.5, "State, as built"): its entry is past entry
-  0 and of no later term than the leader's, and the pages it declares are
-  at least its trees. Checked as it arrives. Its entry relates to the
+  0, before the log's largest index (a member that installs it begins its
+  log after it) and of no later term than the leader's, and the pages it
+  declares are at least its trees. Checked as it arrives. Its entry relates to the
   state it offers too, whose store tree records its own last entry
   applied, and the table of trees the answers give relates to the trees
   that store tree accounts for. The member holds that state only once its
@@ -5439,6 +5440,16 @@ is marked as OpenMaker's decision, with its reason.
     pages overflowed after the older checkpoint was retired, and at every
     open after it. An open adds them with the same check, and a state on
     disk that holds such rows fails to open with an error);
+  - the page file's own rules of the install do not hold: every page the
+    copy took written, the table in order with roots the copy wrote or the
+    member's own unchanged, the releases of pages the newest version holds
+    once each (a refusal here is the store's own defect, and stops it, as
+    it did after the record before);
+  - the log is to be discarded and cannot be: the state is at the log's
+    largest index, after which no segment can begin, or no number is left
+    for that segment (OpenMaker's decision: unchecked, an offer at the
+    largest index was installed, retired the older checkpoint, and then
+    had its discard refused at the install and at every open);
   - the page file cannot set aside the room those groups hold past what
     the member's own open groups hold now (the copy's pages set aside and
     not taken given back first): a full disk refuses the install there,

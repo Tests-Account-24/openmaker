@@ -3178,18 +3178,35 @@ impl Log {
         self.discard_as(base, true)
     }
 
-    /// [`Log::discard`]; without `move_marker` (only the simulator's planted
-    /// defect, `consensus::Plant::MarkerNotMoved`) the marker is left where
-    /// it was.
-    pub(crate) fn discard_as(&mut self, base: Position, move_marker: bool) -> Result<(), LogError> {
+    /// Whether the log could be discarded for a state installed at `base`
+    /// now ([`Log::discard`]), with nothing read or written: the log is
+    /// usable, no batch is open, `base` is before the log's last index, so
+    /// that a segment can begin after it, and a number is left for that
+    /// segment. The room for the segment is known only once it is made
+    /// ([`Log::prepare`]). An install asks before its record (format
+    /// section 6.8, "Before step 0").
+    pub fn discardable(&self, base: Position) -> Result<(), LogError> {
         self.usable()?;
-        self.check_lock()?;
         if !self.batch.is_empty() {
             return Err(LogError::Refused("a batch is open"));
         }
         if base.index >= MAX_INDEX {
             return Err(LogError::Refused("the log is at its last index"));
         }
+        let run = self.segments();
+        run.first
+            .checked_add(run.count)
+            .filter(|n| n.checked_add(1).is_some())
+            .ok_or(LogError::Refused("the segment numbers are spent"))?;
+        Ok(())
+    }
+
+    /// [`Log::discard`]; without `move_marker` (only the simulator's planted
+    /// defect, `consensus::Plant::MarkerNotMoved`) the marker is left where
+    /// it was.
+    pub(crate) fn discard_as(&mut self, base: Position, move_marker: bool) -> Result<(), LogError> {
+        self.discardable(base)?;
+        self.check_lock()?;
         self.prepare()?;
         let file = self.spare.take().expect("prepared");
         let old = self.segments();

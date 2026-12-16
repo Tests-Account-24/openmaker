@@ -3299,6 +3299,14 @@ member as it was, when:
 - the open groups' rows (`[0a, 01, id, 01]`) do not read, or the pages
   they hold pass a 64-bit count added up (a count the state gives is not
   room the member has);
+- the page file's install would refuse it (`Copy::check`, the checks of
+  steps 1 and 2 that need nothing written): a page the copy took and did
+  not write, the table out of order or with a root neither the copy's nor
+  the member's own unchanged, a release of a page the newest version does
+  not hold once. That is the store's own defect, and stops the store;
+- the log is to be discarded (step 5) and cannot be: the state's entry is
+  the log's largest index (2^54 - 1, 3.4), after which no segment can
+  begin, or the segment numbers are spent (`Log::discardable`);
 - the page file cannot set aside what those groups hold past what the
   member's own open groups hold now, after the copy's pages set aside and
   not taken are given back: a disk that cannot grow the file refuses the
@@ -3421,7 +3429,8 @@ open clears the record and goes on as usual.
 - refused before step 0 (a batch open, a copy not complete or not past
   the published entry, a staged state that is not the offer's, whose
   table is not its store tree's or whose groups' room does not add up or
-  fit, the numbers exhausted), or the copy dropped before
+  fit, a log that is to be discarded and cannot be, the numbers
+  exhausted), or the copy dropped before
   its install (another leader or term, a restart, a copy its own
   publishing passed): no record is written;
 - an error writing the record: the store stops; whatever copy of `state`

@@ -9541,6 +9541,10 @@ fn a_copy_s_messages_past_their_bounds_are_malformed() {
     };
     assert!(!core.well_formed(&message(1, at(0, 0))));
     assert!(!core.well_formed(&message(1, at(3, 2))));
+    // A state at the log's last index, after which no log can begin: the
+    // member could not finish its install's discard.
+    assert!(!core.well_formed(&message(1, at(MAX_INDEX, 1))));
+    assert!(core.well_formed(&message(1, at(MAX_INDEX - 1, 1))));
     // Fewer pages than trees, each of which has a root.
     let short = Body::StateOffer {
         start: 1,

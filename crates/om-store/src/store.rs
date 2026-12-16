@@ -841,6 +841,9 @@ pub(crate) enum CopyPlant {
     /// A copy installed without comparing its table of trees with the
     /// trees its store tree accounts for.
     TableUnchecked,
+    /// A copy installed without asking first whether the log's discard can
+    /// be done.
+    DiscardUnchecked,
 }
 
 /// The bytes the log keeps at the end of its segment while `groups` groups

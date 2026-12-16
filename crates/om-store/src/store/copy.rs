@@ -15,7 +15,7 @@ use super::{Position, Store, WriteError};
 use crate::apply::{StoreTree, TreeId};
 use crate::copy::{Give, Receiving, Serving, Taken, Want};
 use crate::entry::ServerId;
-use crate::log;
+use crate::log::{self, LogError};
 use crate::page::{Fault, Hash, Page, PageNo, PageStore, Root, StoreError, TreeName};
 use crate::pagefile::{CopyError, EntryId, PageFile, Purpose, Unit};
 
@@ -286,7 +286,7 @@ impl Store {
     /// store.
     pub(crate) fn install_state(&mut self) -> Result<Option<Installed>, WriteError> {
         self.usable()?;
-        let Some(mut r) = self.copying.take() else {
+        let Some(r) = self.copying.take() else {
             return Ok(None);
         };
         let at = r.at();
@@ -330,13 +330,48 @@ impl Store {
         let holds = holds
             || (self.copy_plant == Some(super::CopyPlant::KeptByIndex)
                 && at.index <= self.log.durable().index);
+        // Everything the rest of the install could refuse for a reason
+        // known now is checked before the record (format section 6.8,
+        // "Before step 0"): the page file's own rules of the install, and
+        // what the log's discard needs, a state before the log's last index
+        // and a number for the segment that begins after it. Without them,
+        // a state at the last index was installed and retired the older
+        // checkpoint before its discard was refused, and every open then
+        // refused it the same way (the fourth review by reading of #1896,
+        // finding 4).
+        let mut copy = r.into_copy();
+        match copy.check(&trees, &released) {
+            Ok(()) => {}
+            Err(CopyError::Refused(why)) if !self.pages.failed() => {
+                return Err(self.stop(format!("a copy's install was refused: {why}")));
+            }
+            Err(e) => return Err(self.stop(format!("a copy's install failed: {e}"))),
+        }
+        let position = log::Position {
+            index: at.index,
+            term: at.term,
+            hash: at.hash.0,
+        };
+        #[cfg(test)]
+        let discard_unchecked = self.copy_plant == Some(super::CopyPlant::DiscardUnchecked);
+        #[cfg(not(test))]
+        let discard_unchecked = false;
+        if !holds && !discard_unchecked {
+            match self.log.discardable(position) {
+                Ok(()) => {}
+                Err(e @ LogError::Refused(_)) => {
+                    return self.copy_refused(format!("the log's discard: {e}"));
+                }
+                Err(e) => return Err(self.stop_log(format!("the log's discard: {e}"), &e)),
+            }
+        }
         // The room the installed state's open groups hold for their later
         // application (section 6.9), set aside before the record: what it
         // holds past what the member's own groups hold now, the copy's
         // pages set aside and not taken given back first. A disk that
         // cannot give it refuses the install, the member as it was; from
         // the record on, the room only goes back.
-        r.release_promise();
+        copy.release_promise();
         let room = self.pages.space().groups;
         let more = staged.held.saturating_sub(room);
         if let Err(e) = self.pages.hold(at.index + 1, more, Purpose::Recovery) {
@@ -383,10 +418,7 @@ impl Store {
                 return Err(self.stop_log(format!("the install's record: {e}"), &e));
             }
         }
-        match r
-            .into_copy()
-            .install(&trees, &released, (!shared).then_some(number))
-        {
+        match copy.install(&trees, &released, (!shared).then_some(number)) {
             Ok(_) => {}
             Err(CopyError::Space(_) | CopyError::Root { .. }) if !self.pages.failed() => {
                 // The install never took effect: its record goes. Left in
@@ -416,11 +448,6 @@ impl Store {
         // back now.
         self.pages.unhold(room.saturating_sub(staged.held));
         self.groups = staged.groups;
-        let position = log::Position {
-            index: at.index,
-            term: at.term,
-            hash: at.hash.0,
-        };
         #[cfg(test)]
         let marker_kept = self.copy_plant == Some(super::CopyPlant::MarkerKept);
         #[cfg(not(test))]

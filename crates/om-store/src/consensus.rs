@@ -2224,11 +2224,13 @@ impl Core {
             } => {
                 // A state is of a committed entry, at or after the first,
                 // of no later term than its sender's, with a root page for
-                // each of its trees.
+                // each of its trees; and before the log's last index, since
+                // a member that installs it begins its log after it.
                 let offer_position = pos(at) && at.index > 0;
+                let offer_before_last = at.index < MAX_INDEX;
                 let offer_term = at.term <= m.term;
                 let offer_pages = *pages >= u64::from(*trees);
-                offer_position && offer_term && offer_pages
+                offer_position && offer_before_last && offer_term && offer_pages
             }
             Body::StateWant { .. } => true,
             Body::StateGive { give, .. } => {

@@ -7554,3 +7554,127 @@ fn group_rows_whose_room_overflows_are_refused_at_an_install_and_fail_an_open() 
     let e = e.to_string();
     assert!(e.contains("more pages than a count holds"), "{e}");
 }
+
+/// A member store whose log's segments are numbered from the second to
+/// last number, holding a file and two small changes, committed and
+/// published: its log has no number left for another segment.
+fn member_at_last_segment(seed: u64) -> (Sim, Arc<dyn Fs>, Store) {
+    let sim = Sim::new(seed);
+    let fs: Arc<dyn Fs> = Arc::new(sim.fs());
+    Store::create_member(fs.clone(), &sim.random(), CONFIG).unwrap();
+    {
+        let mut state = State::open(&*fs, fs.lock().unwrap()).unwrap();
+        assert_eq!(state.values().segments.count, 0);
+        state
+            .update(|v| {
+                v.segments = crate::state::Segments {
+                    first: u64::MAX - 1,
+                    count: 0,
+                }
+            })
+            .unwrap();
+    }
+    let (mut store, _) = Store::open_member(fs.clone(), CONFIG, Fencing::Kept).unwrap();
+    let small = |k: u8| {
+        Payload::Change(Change {
+            edits: vec![Edit::leaf(vec![b"s".to_vec(), vec![k]], vec![k; 50])],
+            ..Change::default()
+        })
+    };
+    let payloads = [
+        (1, copy_payloads(1).remove(0).1),
+        (1, small(1)),
+        (1, small(2)),
+    ];
+    for (file, payload) in &payloads {
+        store.propose(1, *file, payload).unwrap();
+        let d = store.flush_member(0).unwrap();
+        store.set_committed(d.index).unwrap();
+        store.publish(d.index).unwrap();
+    }
+    store.checkpoint_member().unwrap();
+    assert_eq!(store.log.segments().first, u64::MAX - 1);
+    (sim, fs, store)
+}
+
+/// Everything the log's discard needs is checked before the install's
+/// record (format section 6.8, "Before step 0"; the fourth review by
+/// reading of #1896, finding 4), so that no install writes its record,
+/// installs and retires the older checkpoint, and then fails its discard
+/// at every open:
+/// - a state offered at the log's last index (`MAX_INDEX`; the offer's
+///   entry is not compared with the state's, planted `OfferUnchecked`,
+///   since no state reaches that index): refused before the record, the
+///   member's disk byte for byte as before; one below it installs whole,
+///   and the member opens on it again;
+/// - a member whose log's segment numbers are spent: refused the same
+///   way. Planted (`DiscardUnchecked`, `b413de041`'s install), the install
+///   writes its record and checkpoint before its discard is refused, the
+///   store stops, and the open refuses it the same way.
+#[test]
+fn an_install_whose_discard_cannot_be_done_is_refused_before_its_record() {
+    use crate::log::MAX_INDEX;
+    let payloads = copy_payloads(40);
+    let (_, _, mut leader) = copy_member(72, &payloads);
+    let copied = |leader: &mut Store, member: &mut Store, index: Option<u64>| {
+        let to = member.server();
+        leader.unpin(Some(to));
+        let mut offered = leader.offer_state(to, 1, 1).unwrap().unwrap();
+        if let Some(index) = index {
+            offered.at.index = index;
+        }
+        assert!(member
+            .begin_state_copy(offered.at, offered.trees, offered.pages)
+            .unwrap());
+        assert!(walk_copy(leader, member, 1, 16 << 10, &mut |_| ()));
+    };
+    for index in [MAX_INDEX, MAX_INDEX - 1] {
+        let (sim, fs, mut member) = copy_member(73, &payloads[..10]);
+        member.plant_copy(CopyPlant::OfferUnchecked);
+        copied(&mut leader, &mut member, Some(index));
+        let image = sim.image();
+        let installed = member.install_state().unwrap();
+        if index == MAX_INDEX {
+            assert_eq!(installed, None);
+            assert!(sim.image() == image, "the disk changed");
+            assert!(member.stopped().is_none() && !member.copy_open());
+            let why = &member.copy_refusals()[0];
+            assert!(why.contains("the log is at its last index"), "{why}");
+            continue;
+        }
+        assert_eq!(installed.expect("installed").at.index, index);
+        drop(member);
+        sim.restart();
+        let (member, _) = Store::open_member(fs, CONFIG, Fencing::Kept).unwrap();
+        assert_eq!(member.published().index, index);
+    }
+    for plant in [None, Some(CopyPlant::DiscardUnchecked)] {
+        let (sim, fs, mut member) = member_at_last_segment(74);
+        if let Some(plant) = plant {
+            member.plant_copy(plant);
+        }
+        copied(&mut leader, &mut member, None);
+        let image = sim.image();
+        let installed = member.install_state();
+        if plant.is_none() {
+            assert_eq!(installed.unwrap(), None);
+            assert!(sim.image() == image, "the disk changed");
+            assert!(member.stopped().is_none() && !member.copy_open());
+            let why = &member.copy_refusals()[0];
+            assert!(why.contains("the segment numbers are spent"), "{why}");
+            continue;
+        }
+        // `b413de041`'s install: the record and the checkpoint written,
+        // then the discard refused, at the install and at every open.
+        let e = installed.expect_err("the discard refused").to_string();
+        assert!(e.contains("the segment numbers are spent"), "{e}");
+        assert!(member.stopped().is_some());
+        drop(member);
+        sim.restart();
+        let Err(e) = Store::open_member(fs, CONFIG, Fencing::Kept) else {
+            panic!("the open refused nothing");
+        };
+        let e = e.to_string();
+        assert!(e.contains("the segment numbers are spent"), "{e}");
+    }
+}

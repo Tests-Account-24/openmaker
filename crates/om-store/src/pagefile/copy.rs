@@ -237,6 +237,135 @@ impl Copy {
         Ok(())
     }
 
+    /// Checks everything the install checks before it changes anything
+    /// ([`Copy::install`]): every page taken is written, no unit,
+    /// reservation or checkpoint is open, the state is past the newest
+    /// version, no page of the newest version waits in memory, and the
+    /// table and the releases keep the install's rules. The store runs it
+    /// before the install's record (format section 6.8, "Before step 0"),
+    /// so that the install refuses nothing it could have known then.
+    /// Refused, changing nothing.
+    pub fn check(
+        &mut self,
+        trees: &[(TreeName, Root)],
+        released: &[(PageNo, Hash, Release)],
+    ) -> Result<(), CopyError> {
+        #[cfg(test)]
+        self.give_back_unwritten();
+        if self.written.len() != self.taken.len() {
+            return Err(CopyError::Refused(format!(
+                "{} pages taken for the copy are not written",
+                self.taken.len() - self.written.len()
+            )));
+        }
+        let inner = self.file.lock();
+        if inner.failed {
+            return Err(CopyError::Space(SpaceError::Failed));
+        }
+        self.vet(&inner, trees, released)
+            .map(|_| ())
+            .map_err(CopyError::Refused)
+    }
+
+    /// Planted (`consensus::Plant::InstalledPartWay`): the pages taken and
+    /// not written go back free, and the install goes on without them.
+    #[cfg(test)]
+    fn give_back_unwritten(&mut self) {
+        if !self.part_way {
+            return;
+        }
+        let unwritten: Vec<PageNo> = self.taken.difference(&self.written).copied().collect();
+        let mut inner = self.file.lock();
+        for n in unwritten {
+            self.taken.remove(&n);
+            inner.held.remove(&n);
+            inner.map.give(n);
+        }
+    }
+
+    /// The install's rules of the page file's state, the table and the
+    /// releases, under its lock (step 2): the releases the unit makes, the
+    /// roots of trees the state does not hold among them, or why not.
+    fn vet(
+        &self,
+        inner: &super::Inner,
+        trees: &[(TreeName, Root)],
+        released: &[(PageNo, Hash, Release)],
+    ) -> Result<Vec<(PageNo, Hash, Release)>, String> {
+        if inner.unit_open || inner.fixed.is_some() || !inner.reservations.is_empty() {
+            return Err("a unit, a reservation or a checkpoint is open".into());
+        }
+        if self.entry.index <= newest_entry(inner) || self.entry.index <= inner.cutoff() {
+            return Err("the state is not past the newest version".into());
+        }
+        if inner.live_dirty() > 0 {
+            return Err(
+                "pages of the newest version wait in memory for a checkpoint: checkpoint first"
+                    .into(),
+            );
+        }
+        // The table: names in order, once each; roots this copy wrote, or a
+        // tree's root as the newest version holds it; no page the root of
+        // two trees.
+        let mut roots: BTreeSet<PageNo> = BTreeSet::new();
+        let mut previous: Option<&TreeName> = None;
+        for (name, root) in trees {
+            if previous.is_some_and(|p| p >= name) {
+                return Err("the trees out of order, or named twice".into());
+            }
+            previous = Some(name);
+            let unchanged = inner.trees.get(name) == Some(root);
+            if !unchanged && !self.written.contains(&root.page) {
+                return Err(format!(
+                    "tree {name}'s root is neither a page of the copy nor its root now"
+                ));
+            }
+            if !roots.insert(root.page) {
+                return Err(format!("page {} is the root of two trees", root.page));
+            }
+        }
+        if trees.len() > super::MAX_TREES {
+            return Err(format!("more than {} trees", super::MAX_TREES));
+        }
+        // The releases: pages of the newest version, once each, none
+        // shared (clones are not built), none a root that stays.
+        let staying: BTreeSet<PageNo> = trees
+            .iter()
+            .filter(|(n, r)| inner.trees.get(n) == Some(r))
+            .map(|(_, r)| r.page)
+            .collect();
+        let mut all: Vec<(PageNo, Hash, Release)> = released.to_vec();
+        for (name, old) in &inner.trees {
+            let kept = trees.iter().any(|(n, _)| n == name);
+            if !kept && !released.iter().any(|(n, _, _)| *n == old.page) {
+                all.push((old.page, old.hash, Release::Dropped));
+            }
+            let changed = trees.iter().any(|(n, r)| n == name && r != old);
+            if changed && !released.iter().any(|(n, _, _)| *n == old.page) {
+                return Err(format!(
+                    "tree {name} takes a new root and its old one is not released"
+                ));
+            }
+        }
+        let mut seen = BTreeSet::new();
+        for (n, h, _) in &all {
+            if !seen.insert(*n)
+                || self.taken.contains(n)
+                || inner.held.contains(n)
+                || inner.newest_meta.contains(n)
+                || staying.contains(n)
+                || !inner.map.in_use(*n)
+                || inner.map.count(*n) > 1
+                || inner.dirty.get(n).is_some_and(|p| p.hash() != *h)
+            {
+                return Err(format!(
+                    "page {n} released though it is not in use, shared, or with another hash"
+                ));
+            }
+        }
+        Ok(all)
+    }
+
     /// Installs the copy (format section 6.8, steps 1 to 4): `trees` is the
     /// state's whole table of trees, each root a page this copy wrote or
     /// the unchanged root of a tree the newest version holds; `released`
@@ -257,15 +386,7 @@ impl Copy {
     ) -> Result<Checkpointed, CopyError> {
         let refused = |why: String| Err(CopyError::Refused(why));
         #[cfg(test)]
-        if self.part_way {
-            let unwritten: Vec<PageNo> = self.taken.difference(&self.written).copied().collect();
-            let mut inner = self.file.lock();
-            for n in unwritten {
-                self.taken.remove(&n);
-                inner.held.remove(&n);
-                inner.map.give(n);
-            }
-        }
+        self.give_back_unwritten();
         if self.written.len() != self.taken.len() {
             return refused(format!(
                 "{} pages taken for the copy are not written",
@@ -303,78 +424,12 @@ impl Copy {
             if inner.failed {
                 return Err(CopyError::Space(SpaceError::Failed));
             }
-            if inner.unit_open || inner.fixed.is_some() || !inner.reservations.is_empty() {
-                return refused("a unit, a reservation or a checkpoint is open".into());
-            }
-            if self.entry.index <= newest_entry(&inner) || self.entry.index <= inner.cutoff() {
-                return refused("the state is not past the newest version".into());
-            }
-            if inner.live_dirty() > 0 {
-                return refused(
-                    "pages of the newest version wait in memory for a checkpoint: checkpoint \
-                     first"
-                        .into(),
-                );
-            }
-            // The table: names in order, once each; roots this copy wrote,
-            // or a tree's root as the newest version holds it; no page the
-            // root of two trees.
-            let mut roots: BTreeSet<PageNo> = BTreeSet::new();
-            let mut previous: Option<&TreeName> = None;
-            for (name, root) in trees {
-                if previous.is_some_and(|p| p >= name) {
-                    return refused("the trees out of order, or named twice".into());
-                }
-                previous = Some(name);
-                let unchanged = inner.trees.get(name) == Some(root);
-                if !unchanged && !self.written.contains(&root.page) {
-                    return refused(format!(
-                        "tree {name}'s root is neither a page of the copy nor its root now"
-                    ));
-                }
-                if !roots.insert(root.page) {
-                    return refused(format!("page {} is the root of two trees", root.page));
-                }
-            }
-            if trees.len() > super::MAX_TREES {
-                return refused(format!("more than {} trees", super::MAX_TREES));
-            }
-            // The releases: pages of the newest version, once each, none
-            // shared (clones are not built), none a root that stays.
-            let staying: BTreeSet<PageNo> = trees
-                .iter()
-                .filter(|(n, r)| inner.trees.get(n) == Some(r))
-                .map(|(_, r)| r.page)
-                .collect();
-            let mut all: Vec<(PageNo, Hash, Release)> = released.to_vec();
-            for (name, old) in &inner.trees {
-                let kept = trees.iter().any(|(n, _)| n == name);
-                if !kept && !released.iter().any(|(n, _, _)| *n == old.page) {
-                    all.push((old.page, old.hash, Release::Dropped));
-                }
-                let changed = trees.iter().any(|(n, r)| n == name && r != old);
-                if changed && !released.iter().any(|(n, _, _)| *n == old.page) {
-                    return refused(format!(
-                        "tree {name} takes a new root and its old one is not released"
-                    ));
-                }
-            }
-            let mut seen = BTreeSet::new();
-            for (n, h, _) in &all {
-                if !seen.insert(*n)
-                    || self.taken.contains(n)
-                    || inner.held.contains(n)
-                    || inner.newest_meta.contains(n)
-                    || staying.contains(n)
-                    || !inner.map.in_use(*n)
-                    || inner.map.count(*n) > 1
-                    || inner.dirty.get(n).is_some_and(|p| p.hash() != *h)
-                {
-                    return refused(format!(
-                        "page {n} released though it is not in use, shared, or with another hash"
-                    ));
-                }
-            }
+            // The same checks as `Copy::check`, which the store ran before
+            // the install's record; nothing has changed them since.
+            let all = match self.vet(&inner, trees, released) {
+                Ok(all) => all,
+                Err(why) => return refused(why),
+            };
             // Everything is checked: from here on, nothing fails.
             for n in &self.taken {
                 inner.held.remove(n);
