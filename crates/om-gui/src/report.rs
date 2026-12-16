@@ -2897,13 +2897,7 @@ fn walk_report_objects<'a>(
 
 /// Print the same panel that Browse shows, even before the first paint.
 fn front_panel(layout: &Layout, control: &LayoutObject, chosen: Option<u64>) -> Option<u64> {
-    let panels = control.children.iter().copied().filter(|id| {
-        layout
-            .objects
-            .get(*id)
-            .is_some_and(|o| o.kind() == ObjectKind::TabPanel && o.parent == Some(control.id))
-    });
-    om_data::host::layout_objects::window_panel(control, chosen, panels)
+    om_data::host::layout_objects::window_panel(control, chosen, |id| layout.objects.get(id))
 }
 
 /// Tab control `control`'s tabs at `rect` (its page bounds), as Browse
@@ -2920,10 +2914,7 @@ fn tab_headers(
 ) -> Result<(), ReportError> {
     let height = f64::from(control.tab.as_ref().map_or(30, |tab| tab.tab_height.max(1)));
     let mut left = rect.left;
-    for panel in (control.children.iter()).filter_map(|id| layout.objects.get(*id)) {
-        if panel.kind() != ObjectKind::TabPanel || panel.parent != Some(control.id) {
-            continue;
-        }
+    for panel in om_layout::panels::control_panels(control, |id| layout.objects.get(id)) {
         let info = panel.tab_panel.as_ref();
         let width = f64::from(info.map_or(100, |tab| tab.tab_width.max(1)));
         let x = info.map_or(left, |tab| rect.left + f64::from(tab.tab_left_edge));

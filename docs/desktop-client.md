@@ -676,6 +676,16 @@ visible navigation dot in Browse selects its slide panel. The dots use
 the slide control's stored sizes, insets and normal and active colors.
 Slide panel contents use their own fill and border and clip their children
 to the contents frame.
+A tab or slide control's panels are the children it lists that exist, are
+its own panel kind (tab panels of a tab control, slide panels of a slide
+control) and name it as their parent. Browse, the Layout canvas,
+`GetLayoutObjectAttribute`, Preview, Print and PDF pick the front panel
+among these only, so a malformed list (a missing id, another control's
+panel, or tab and slide panels mixed) gets the same front panel in each.
+A listed panel that is not the control's own never draws in Browse;
+reports skip one that names another parent and refuse a slide panel in a
+tab control. How FileMaker treats such a list is unmeasured; this is
+OpenMaker's choice.
 Browse shows no authoring part tabs or object kind captions.
 
 - Browse and the Layout canvas draw [vertical Text labels](portable-pdf.md#vertical-labels)

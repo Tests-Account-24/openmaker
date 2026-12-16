@@ -2,7 +2,37 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::{ObjectKind, ObjectStore};
+use crate::{LayoutObject, ObjectKind, ObjectStore};
+
+/// The panels of tab or slide control `control` in its child order, each
+/// child looked up with `object`: the children that exist, are the
+/// control's own panel kind (a tab panel of a tab control, a slide panel of
+/// a slide control) and name the control as their parent. None for any
+/// other object.
+///
+/// Every view that picks or draws a front panel (Browse, the Layout
+/// canvas, `GetLayoutObjectAttribute`, Preview, Print and PDF) chooses
+/// among these, so a malformed child list (a missing id, another
+/// control's panel, tab and slide panels mixed) resolves the same way in
+/// each. How FileMaker treats such a list is unmeasured.
+pub fn control_panels<'a, F>(
+    control: &'a LayoutObject,
+    object: F,
+) -> impl Iterator<Item = &'a LayoutObject>
+where
+    F: Fn(u64) -> Option<&'a LayoutObject>,
+{
+    let kind = match control.kind() {
+        ObjectKind::TabControl => Some(ObjectKind::TabPanel),
+        ObjectKind::SlideControl => Some(ObjectKind::SlidePanel),
+        _ => None,
+    };
+    control
+        .children
+        .iter()
+        .filter_map(move |&id| object(id))
+        .filter(move |panel| Some(panel.kind()) == kind && panel.parent == Some(control.id))
+}
 
 /// A read-only index of panels, popovers, and the objects they contain.
 #[derive(Debug, Default)]
@@ -15,29 +45,21 @@ pub struct PanelContents {
 
 impl PanelContents {
     pub fn new(store: &ObjectStore) -> Self {
-        use ObjectKind::{SlideControl, SlidePanel, TabControl, TabPanel};
-
         let index: BTreeMap<_, _> = store.objects.iter().rev().map(|o| (o.id, o)).collect();
         let mut contents = Self::default();
         for control in index.values() {
-            let kind = match control.kind() {
+            match control.kind() {
                 ObjectKind::Popover => {
                     contents.popovers.insert(control.id);
                     continue;
                 }
-                TabControl => TabPanel,
-                SlideControl => SlidePanel,
+                ObjectKind::TabControl | ObjectKind::SlideControl => {}
                 _ => continue,
-            };
+            }
             let mut first = None;
-            for &key in &control.children {
-                if index
-                    .get(&key)
-                    .is_some_and(|panel| panel.kind() == kind && panel.parent == Some(control.id))
-                {
-                    first.get_or_insert(key);
-                    contents.controls.insert(key, control.id);
-                }
+            for panel in control_panels(control, |id| index.get(&id).copied()) {
+                first.get_or_insert(panel.id);
+                contents.controls.insert(panel.id, control.id);
             }
             if let Some(first) = first {
                 let initial = control

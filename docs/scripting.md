@@ -905,7 +905,9 @@ On the desktop and in OpenMaker Go, `GetLayoutObjectAttribute` for
 that control on the current layout. This applies to scripts, field
 calculations and hide conditions. Before the first paint or without
 a valid selection, it uses the default panel, then the saved current
-panel, then the first panel in child order, as Browse does. The
+panel, then the first panel in child order, as Browse does. Only the
+control's own panels count
+([desktop-client.md](desktop-client.md#browse-mode)). The
 window keeps explicit choices by layout when navigating away and
 back. Changing the selection expires cached session results. These
 client rules are inferred. Server calculations still check the saved

@@ -167,18 +167,14 @@ impl<'a> Surface<'a> {
             return false;
         };
         let height = (tab.tab_height as f32).min(rect.height());
-        let panels = control
-            .children
-            .iter()
-            .filter_map(|&id| self.cache.object(self.layout, id))
-            .filter(|panel| {
-                panel.parent == Some(control.id) && panel.kind() == ObjectKind::TabPanel
-            });
+        let panels: Vec<_> =
+            om_layout::panels::control_panels(control, |id| self.cache.object(self.layout, id))
+                .collect();
 
         let clip = ui.clip_rect();
         ui.set_clip_rect(clip.intersect(rect.expand(1.0)));
         let body = Rect::from_min_max(rect.left_top() + vec2(0.0, height), rect.max);
-        let front = panels.clone().find(|panel| visible(panel.id));
+        let front = panels.iter().copied().find(|panel| visible(panel.id));
         let mut front_painted = false;
         if let Some(front) = front.filter(|_| body.is_positive()) {
             let style = self.cache.formatted_style(self.layout, front, &[], 1, 7);

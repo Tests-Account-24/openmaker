@@ -14,6 +14,7 @@
 
 use om_calc::eval::{CalcHost, Context};
 use om_calc::{Ctx, Value};
+use om_layout::panels::control_panels;
 use om_layout::{Layout, LayoutObject, ObjectKind, PartKind, Rect};
 
 use super::schema::{CalcSchema, LayoutEntry};
@@ -90,8 +91,8 @@ pub trait ObjectState {
     /// record.
     fn content(&mut self, object: &LayoutObject, repetition: u32, row: u32) -> String;
     /// Hosts without a client window use the panel stored in the file.
-    fn front_panel(&self, _layout: &Layout, control: &LayoutObject) -> Option<u64> {
-        stored_panel(control)
+    fn front_panel(&self, layout: &Layout, control: &LayoutObject) -> Option<u64> {
+        stored_panel(layout, control)
     }
     /// Whether "Hide object when" holds for the current record.
     fn hidden(&mut self, object: &LayoutObject) -> bool;
@@ -810,26 +811,35 @@ fn is_within(layout: &Layout, inner: u64, outer: u64) -> bool {
     false
 }
 
-/// Resolve a client window's front panel in child order. A script can
-/// query this before Browse has drawn the control. Ignore stale keys.
-pub fn window_panel(
-    control: &LayoutObject,
+/// Resolve a client window's front panel among the control's panels
+/// ([`control_panels`]), in child order, each child looked up with
+/// `object`. A script can query this before Browse has drawn the control.
+/// Ignore stale keys.
+pub fn window_panel<'a>(
+    control: &'a LayoutObject,
     chosen: Option<u64>,
-    panels: impl Iterator<Item = u64>,
+    object: impl Fn(u64) -> Option<&'a LayoutObject>,
 ) -> Option<u64> {
     let tab = control.tab.as_ref();
     let default = tab.map(|t| t.default_panel_key);
     let current = tab.map(|t| t.current_panel_key);
     // min_by_key keeps the first child when several have the same priority.
-    panels.min_by_key(|&id| (Some(id) != chosen, Some(id) != default, Some(id) != current))
+    control_panels(control, object)
+        .map(|panel| panel.id)
+        .min_by_key(|&id| (Some(id) != chosen, Some(id) != default, Some(id) != current))
 }
 
-fn stored_panel(control: &LayoutObject) -> Option<u64> {
+/// The panel stored in the file: the current panel, else the default one,
+/// else the first, among the control's panels ([`control_panels`]).
+fn stored_panel(layout: &Layout, control: &LayoutObject) -> Option<u64> {
+    let panels: Vec<u64> = control_panels(control, |id| layout.objects.get(id))
+        .map(|panel| panel.id)
+        .collect();
     let tab = control.tab.as_ref();
-    tab.map(|t| t.current_panel_key)
-        .filter(|k| *k != 0)
-        .or_else(|| tab.map(|t| t.default_panel_key).filter(|k| *k != 0))
-        .or_else(|| control.children.first().copied())
+    tab.into_iter()
+        .flat_map(|t| [t.current_panel_key, t.default_panel_key])
+        .find(|key| *key != 0 && panels.contains(key))
+        .or_else(|| panels.first().copied())
 }
 
 fn collect_names(layout: &Layout, id: u64, out: &mut Vec<String>, depth: usize) {
@@ -948,18 +958,12 @@ struct HostState<'h, 'c> {
 impl ObjectState for HostState<'_, '_> {
     fn front_panel(&self, layout: &Layout, control: &LayoutObject) -> Option<u64> {
         if self.session.window_layout_id.is_none() {
-            return stored_panel(control);
+            return stored_panel(layout, control);
         }
-        let panels = control.children.iter().copied().filter(|id| {
-            layout
-                .objects
-                .get(*id)
-                .is_some_and(|o| matches!(o.kind(), ObjectKind::TabPanel | ObjectKind::SlidePanel))
-        });
         window_panel(
             control,
             self.session.front_panels.get(&control.id).copied(),
-            panels,
+            |id| layout.objects.get(id),
         )
     }
 
@@ -1210,6 +1214,77 @@ mod tests {
         assert_eq!(named_segment(&l, bar, "Nav"), None);
         assert_eq!(named_segment(&l, bar, "0"), None);
         assert_eq!(named_segment(&l, bar, ""), None);
+    }
+
+    /// Browse, `isFrontTabPanel`, Preview, Print and PDF pick a control's
+    /// front panel among the same children ([`control_panels`]), so a
+    /// malformed list resolves alike in each. FileMaker's choice for such a
+    /// list is unmeasured.
+    #[test]
+    fn every_view_picks_the_front_panel_among_the_controls_own_panels() {
+        // Control 1's type, child list and default and current panel keys,
+        // the window's choice, the front panel a window and the file pick,
+        // and the other objects (id, type, parent). 0 is none.
+        type Case = (
+            u32,
+            &'static [u64],
+            (u64, u64),
+            u64,
+            (u64, u64),
+            &'static [(u64, u32, u64)],
+        );
+        #[rustfmt::skip]
+        let cases: [Case; 6] = [
+            // Well formed: a window opens on the default, the file keeps the
+            // current one.
+            (11, &[2, 3], (3, 2), 0, (3, 2), &[(2, 12, 1), (3, 12, 1)]),
+            // The default names another control as its parent.
+            (11, &[2, 3], (2, 2), 0, (3, 3), &[(2, 12, 9), (3, 12, 1)]),
+            // A slide panel in a tab control's list, and the reverse.
+            (11, &[2, 3], (2, 2), 0, (3, 3), &[(2, 17, 1), (3, 12, 1)]),
+            (16, &[2, 3], (0, 0), 0, (3, 3), &[(2, 12, 1), (3, 17, 1)]),
+            // A missing id, chosen and stored, and the control itself.
+            (11, &[7, 1, 3], (7, 7), 7, (3, 3), &[(3, 12, 1)]),
+            // No panel of its own: none is front, even one chosen.
+            (11, &[2], (2, 2), 2, (0, 0), &[(2, 12, 9)]),
+        ];
+        let some = |id: u64| Some(id).filter(|&id| id != 0);
+        for (i, (kind, children, (default, current), chosen, (window, stored), objects)) in
+            cases.into_iter().enumerate()
+        {
+            let control = LayoutObject {
+                id: 1,
+                object_type: kind,
+                children: children.to_vec(),
+                tab: Some(TabObject {
+                    default_panel_key: default,
+                    current_panel_key: current,
+                    ..TabObject::default()
+                }),
+                ..LayoutObject::default()
+            };
+            let panels = objects
+                .iter()
+                .map(|&(id, object_type, parent)| LayoutObject {
+                    id,
+                    object_type,
+                    parent: some(parent),
+                    ..LayoutObject::default()
+                });
+            let layout = Layout {
+                objects: ObjectStore {
+                    root: vec![1],
+                    objects: std::iter::once(control.clone()).chain(panels).collect(),
+                    ..ObjectStore::default()
+                },
+                ..Layout::default()
+            };
+            let lookup = |id| layout.objects.get(id);
+            let picked = window_panel(&control, some(chosen), lookup);
+            assert_eq!(picked, some(window), "case {i}");
+            let picked = NoRecord.front_panel(&layout, &control);
+            assert_eq!(picked, some(stored), "case {i}");
+        }
     }
 
     #[test]
