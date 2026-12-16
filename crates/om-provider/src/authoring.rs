@@ -1337,6 +1337,25 @@ impl NativeProvider {
         Ok(Some(entries))
     }
 
+    /// The scripts the script catalog index `[17, 1]` names, as stored on
+    /// the host, read now and bounded for step text
+    /// ([`om_data::meta::named_indexed_scripts`]): none when the host has
+    /// no index, `None` when its names pass the bound.
+    pub(crate) fn script_names(
+        &mut self,
+    ) -> Result<Option<Vec<om_data::meta::ScriptEntry>>, DataError> {
+        self.require_open()?;
+        let Some(index) = download_node(
+            self.session.as_mut().expect("open session"),
+            vec![key_bytes(SCRIPTS), vec![INDEX as u8]],
+        )?
+        else {
+            return Ok(Some(Vec::new()));
+        };
+        let tree = download_tree(std::slice::from_ref(&index))?;
+        Ok(om_data::meta::named_indexed_scripts(&tree))
+    }
+
     /// One script member `[17, 5, S]` as stored on the host, read now.
     /// Returns `Ok(None)` when the script is absent or deleted (emptied).
     pub fn script_member(&mut self, id: u64) -> Result<Option<(Script, OwnedNode)>, DataError> {

@@ -18,7 +18,10 @@ pub enum Part {
     Reserved,
     /// `mReserved` as another file's script key, which this file's names
     /// do not give: unlike [`Part::Reserved`], stored bytes make up for it
-    /// from elsewhere too, in a step whose text names that file (#1937).
+    /// from elsewhere too, with the file reference `20` stored beside it,
+    /// when that is the data source the text names (#1937). The stored
+    /// reference ties the key to the file it is an id of: text that names
+    /// another file keeps no id of the first.
     OtherFilesScript,
     Value,
     Flags,
@@ -407,11 +410,29 @@ impl<'a> Parser<'a> {
         }
     }
 
-    /// A script's text `“Name”` (or `… from file: “File”`).
+    /// A script's text `“Name”` (or `… from file: “File”`, for a step that
+    /// performs another file's script).
     fn script(&mut self, text: &str) {
         if let Some((script, file)) = other_file(text) {
-            self.other_files_script(script, file);
-            return;
+            if super::performs_other_files_scripts(self.step.id()) {
+                self.other_files_script(script, file);
+                return;
+            }
+            // Install OnTimer Script schedules a script of this file
+            // whatever its file reference holds: another file's script
+            // would be this file's with that id. A script of this file
+            // whose name reads that way is still found by it.
+            let local = unquote(text).map(|name| self.names.find_script(name));
+            if !matches!(local, Some(Lookup::One(_))) {
+                self.issue(
+                    format!(
+                        "{} performs a script of this file only, not {script} of {file}",
+                        self.step.name()
+                    ),
+                    None,
+                );
+                return;
+            }
         }
         if text == UNKNOWN {
             self.issue(

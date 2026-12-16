@@ -34,6 +34,15 @@ use std::ops::Range;
 /// What a missing script, layout or table reference shows.
 pub const UNKNOWN: &str = "<unknown>";
 
+/// Whether step `id` performs a script another file's data source names,
+/// as the runtime reads a file reference under `20` with `kFileReference`:
+/// Perform Script (1) and Perform Script on Server (164) and with Callback
+/// (210). Install OnTimer Script (148) schedules a script of this file
+/// whatever `20` holds (`runtime/steps.rs`).
+pub(crate) fn performs_other_files_scripts(id: u16) -> bool {
+    matches!(id, 1 | 164 | 210)
+}
+
 /// The names a step's text needs: fields and table occurrences (through
 /// [`StepNames::calc_names`], which calculations print with too), layouts,
 /// scripts (this file's and other files'), base tables, data sources and

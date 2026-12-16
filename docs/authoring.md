@@ -399,23 +399,37 @@ this file's name for it and the script by that file's name for it:
 commands that show or read step text open the file the data source
 names, as they open a related file whose table a step reads (the same
 paths and account), whether or not an occurrence uses the data source,
-and read that file's script catalog index. A line typed as `“Script” from file: “Data source”` is read with
-the ids those names give, so a step can be pointed at another file's
+and read that file's script catalog index. Each file's index is read
+once per command, however many data sources name the file. A name
+longer than 1 KiB, or one that does not read, is not used: that script
+shows as `<unknown>`. A file whose names pass 4 MiB, or past 16 MiB of
+names in one command, names none of its scripts.
+
+A line typed as `“Script” from file: “Data source”` is read with the
+ids those names give, so a step can be pointed at another file's
 script, or its parameter changed, by name
-([#1937](https://github.com/OpenMaker-Dev/openmaker/issues/1937)).
+([#1937](https://github.com/OpenMaker-Dev/openmaker/issues/1937)). Only
+Perform Script and Perform Script on Server (with Callback) take
+another file's script; Install OnTimer Script, which schedules a script
+of the current file, refuses one. The name must be one script's: the
+index lists a separator as a script, so the script the name selects is
+read from that file to check it is one. The edited line's `Stored`
+options cannot make the step perform another script than the one it
+names (another id, this file's script, or none): such a line is
+refused.
 
 When that file cannot be opened (the host does not have it, refuses the
 account, or cannot be reached), the script shows as `<unknown>`, and the
-line's `Stored reference` keeps the step's script id. An edited line
-keeps that id when the data source it names is the one its `Stored`
-options hold: the id is the other file's, which no name of this file
-gives, so it is taken as the step's own. A line whose `Stored` options
-hold another data source, or one naming no data source of this file, is
-refused. What
-FileMaker shows for such a step is not measured. A Perform Script on
-Server callback of another file is read by name the same way, but its
-`Stored slot` options are not checked against the names: a stored
-callback key or data source wins over the named one
+line's `Stored key 20` and `Stored reference` keep the step's data
+source and script id. An edited line keeps that id only when the line
+names the data source its `Stored key 20` holds: the id is that file's,
+which no name of this file gives, so it is taken as the step's own. A
+line naming another data source, a line without the stored data source,
+and one naming no data source of this file are refused. What FileMaker
+shows for such a step is not measured. A Perform Script on Server
+callback of another file is read by name the same way, but its `Stored
+slot` options are not checked against the names: a stored callback key
+or data source wins over the named one
 ([#2116](https://github.com/OpenMaker-Dev/openmaker/issues/2116)).
 
 ### New fields

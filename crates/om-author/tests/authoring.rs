@@ -972,6 +972,7 @@ fn reused_reader_sees_concurrent_script_and_field_changes() {
 /// scripts name it ([#1937](https://github.com/OpenMaker-Dev/openmaker/issues/1937)).
 #[test]
 fn scripts_resolve_only_referenced_external_occurrences_on_demand() {
+    use om_author::api::{SourceKind, SourceParams};
     use om_author::Target;
     use om_hbam::slot::uint_segment;
     use om_hbam::OwnedNode;
@@ -1079,6 +1080,47 @@ fn scripts_resolve_only_referenced_external_occurrences_on_demand() {
         opens
     }
 
+    // How many times the clients downloaded the script catalog index
+    // `[17, 1]` of the file the host numbers `file` (its place among the
+    // hosted files, from 1), on any connection.
+    fn index_downloads(records: &Records, file: u32) -> usize {
+        let mut downloads = 0;
+        for connection in std::fs::read_dir(&records.0).unwrap() {
+            let Ok(bytes) = std::fs::read(connection.unwrap().path().join("c2s.bin")) else {
+                continue;
+            };
+            let mut rest = bytes.as_slice();
+            while let Ok((_, length)) = om_giop::parse_header(rest) {
+                let Some((message, after)) = rest.split_at_checked(length) else {
+                    break;
+                };
+                rest = after;
+                let Ok(request) = om_giop::Request::parse(message) else {
+                    continue;
+                };
+                let Some(perform) = (request.operation == b"Perform")
+                    .then(|| om_protocol::parse_perform_request(request.body))
+                    .flatten()
+                else {
+                    continue;
+                };
+                let transaction = perform.transaction;
+                let download = [
+                    om_protocol::Opcode::DownloadWithLock as u8,
+                    om_protocol::Opcode::DownloadFromHost as u8,
+                ];
+                if transaction.first().is_some_and(|op| download.contains(op))
+                    && transaction.get(12..16) == Some(&file.to_be_bytes()[..])
+                    && om_protocol::parse_download_request(transaction)
+                        .is_ok_and(|d| d.key_path == [vec![17], vec![1]])
+                {
+                    downloads += 1;
+                }
+            }
+        }
+        downloads
+    }
+
     // A custom value list `[21, 5, id]` with no values.
     fn add_value_list(tree: &mut OwnedNode, id: u64, name: &str) {
         tree.put(
@@ -1119,15 +1161,34 @@ fn scripts_resolve_only_referenced_external_occurrences_on_demand() {
         Some(OwnedNode::leaf(vec![0x20], vec![1, 3])),
     );
 
-    // Script 11, Run, of Tools, a file whose data source no occurrence
-    // uses: this file's script 11 is ReadsRelOne.
+    // A step performing script `script` of the file data source `source`
+    // (its serial id, as steps store it) names.
+    let other_call = |source: u64, script: u64| {
+        let mut step = ScriptStep::new(1);
+        step.set_script_key(om_scripts::StoredKey::from_serial_id(script));
+        let segment = serial::encode(source);
+        step.set_data_leaf(
+            om_scripts::StepData::FILE_REFERENCES,
+            Some(OwnedNode::leaf(
+                vec![0x20],
+                [&[segment.len() as u8][..], &segment].concat(),
+            )),
+        );
+        step
+    };
+    // Tools' data source is 128, keyed `80 00`, whose big-endian reading
+    // is the serial id 32768 another source has: MissingFour's, keyed
+    // `c0 3f 80`, a file the host does not have. ToolsAgain names Tools
+    // too.
     const TOOLS: &str = "Tools.fmp12";
-    let mut tools_step = ScriptStep::new(1);
-    tools_step.set_script_key(om_scripts::StoredKey::from_serial_id(11));
-    tools_step.set_data_leaf(
-        om_scripts::StepData::FILE_REFERENCES,
-        Some(OwnedNode::leaf(vec![0x20], vec![1, 5])),
-    );
+    const TOOLS_SOURCE: u64 = 128;
+    const FOUR_SOURCE: u64 = 32768;
+    const TOOLS_AGAIN: u64 = 6;
+    let raw = |id: u64| serial::raw_of_id(id).unwrap();
+    // Script 11, Run, of Tools, a file whose data sources no occurrence
+    // uses: this file's script 11 is ReadsRelOne. Tools' 13 has a name
+    // longer than step text takes.
+    let mut tools_step = other_call(TOOLS_SOURCE, 11);
     tools_step.set_calculation(0, Some(&fixture::calc("1")));
 
     let root_scripts = vec![
@@ -1139,6 +1200,9 @@ fn scripts_resolve_only_referenced_external_occurrences_on_demand() {
         fixture::script(11, "ReadsRelOne", vec![ext_step]),
         fixture::script(12, "CallsMissingThree", vec![calls_step]),
         fixture::script(13, "CallsTools", vec![tools_step]),
+        fixture::script(14, "CallsMissingFour", vec![other_call(FOUR_SOURCE, 11)]),
+        fixture::script(15, "CallsToolsAgain", vec![other_call(TOOLS_AGAIN, 11)]),
+        fixture::script(16, "CallsLongName", vec![other_call(TOOLS_SOURCE, 13)]),
     ];
     let mut root = fixture::tree(&root_scripts, true);
     // A path on a Windows volume: a form OpenMaker does not follow.
@@ -1159,7 +1223,14 @@ fn scripts_resolve_only_referenced_external_occurrences_on_demand() {
         OCC_MISSING,
         "MissingThreeTasks",
     );
-    add_source(&mut root, 5, "Tools", ["file", "", "Tools"]);
+    add_source(&mut root, raw(TOOLS_SOURCE), "Tools", ["file", "", "Tools"]);
+    add_source(
+        &mut root,
+        raw(FOUR_SOURCE),
+        "MissingFour",
+        ["file", "", "MissingFour"],
+    );
+    add_source(&mut root, TOOLS_AGAIN, "ToolsAgain", ["file", "", "Tools"]);
     add_value_list(&mut root, 1, "Priorities");
     fixture::index_layouts(&mut root);
     fixture::index_layout_definitions(&mut root);
@@ -1179,14 +1250,29 @@ fn scripts_resolve_only_referenced_external_occurrences_on_demand() {
     let root_file = TempFile::from_tree("author-ext-root", &root);
     let rel1_file = TempFile::from_tree("author-ext-rel1", &rel_tree);
     let rel2_file = TempFile::from_tree("author-ext-rel2", &rel_tree);
+    // Tools' 12 is a separator, which its catalog's index lists as a
+    // script.
+    let separator = om_scripts::Script {
+        id: 12,
+        name: "-".into(),
+        kind: om_scripts::ScriptKind::Separator,
+        ..Default::default()
+    };
     let mut tools_tree = fixture::tree(
         &[
             fixture::script(10, "Setup", Vec::new()),
             fixture::script(11, "Run", Vec::new()),
+            separator,
+            fixture::script(13, "Long", Vec::new()),
         ],
         true,
     );
     fixture::index_scripts(&mut tools_tree);
+    let long = "x".repeat(om_data::meta::MAX_SCRIPT_NAME_BYTES + 1);
+    tools_tree.put(
+        &[&[17], &[1], &[7], &[13], &[0x10]],
+        om_scripts::text_node(&[0x10], &long),
+    );
     let tools_file = TempFile::from_tree("author-ext-tools", &tools_tree);
     let records = Records(std::env::temp_dir().join(format!(
         "om-author-ext-records-{}-{:?}",
@@ -1394,6 +1480,18 @@ fn scripts_resolve_only_referenced_external_occurrences_on_demand() {
             script_name: Some(name.into()),
         })))
     };
+    // Text that must not apply: its first diagnostic's message.
+    let refused = |svc: &mut Service, name: &str, source: &str, revision: &Value| {
+        let invalid = error(svc.handle(&Command::Apply(ApplyParams {
+            script: None,
+            script_name: Some(name.into()),
+            source: source.into(),
+            expected_revision: text(revision).into(),
+            expected_after_revision: None,
+        })));
+        assert_eq!(invalid["kind"], "invalid_source", "{invalid:#}");
+        text(&invalid["details"]["diagnostics"][0]["message"]).to_owned()
+    };
     assert_eq!(opens_of(&records, TOOLS), 0);
     let tools = get(&mut svc, "CallsTools");
     let source = text(&tools["source"]);
@@ -1406,6 +1504,30 @@ fn scripts_resolve_only_referenced_external_occurrences_on_demand() {
         "{source}"
     );
     assert_eq!(opens_of(&records, TOOLS), 1);
+
+    // Stored flags that would make the step perform this file's script 11
+    // are not taken from text that names Tools' Run, and Install OnTimer
+    // Script, which schedules this file's scripts only, takes no other
+    // file's (#1937).
+    let line = source.lines().next().unwrap();
+    let local = format!(
+        "{source}{}\n",
+        line.replace(" ]", " ; Stored flags: 0x40 ]")
+    );
+    let reason = refused(&mut svc, "CallsTools", &local, &tools["revision"]);
+    assert!(reason.contains("another script than"), "{reason}");
+    let timer =
+        format!("{source}Install OnTimer Script [ “Run” from file: “Tools” ; Interval: 5 ]\n");
+    let reason = refused(&mut svc, "CallsTools", &timer, &tools["revision"]);
+    assert!(reason.contains("a script of this file only"), "{reason}");
+    // A separator, which the index lists as a script, is not one to
+    // perform.
+    let separator = format!(
+        "{source}Perform Script [ Specified: From list ; “-” from file: “Tools” ; Parameter: ]\n"
+    );
+    let reason = refused(&mut svc, "CallsTools", &separator, &tools["revision"]);
+    assert!(reason.contains("“-” is not among the scripts"), "{reason}");
+
     let edited = format!(
         "{}Perform Script [ Specified: From list ; “Setup” from file: “Tools” ; Parameter: ]\n",
         source.replace("Parameter: 1", "Parameter: 2")
@@ -1413,14 +1535,60 @@ fn scripts_resolve_only_referenced_external_occurrences_on_demand() {
     apply(&mut svc, "CallsTools", &edited, &tools["revision"]);
     assert_eq!(text(&get(&mut svc, "CallsTools")["source"]), edited);
 
+    // MissingFour's key reads as Tools' serial id, but names a file the
+    // host does not have: its script is not Tools' Run, and Tools' Setup
+    // is not typed into it.
+    let four = get(&mut svc, "CallsMissingFour");
+    let source = text(&four["source"]);
+    assert!(
+        source.starts_with(
+            "Perform Script [ Specified: From list ; <unknown> from file: “MissingFour” ;"
+        ),
+        "{source}"
+    );
+    let typed = format!(
+        "{source}Perform Script [ Specified: From list ; “Setup” from file: “MissingFour” ; \
+         Parameter: ]\n"
+    );
+    refused(&mut svc, "CallsMissingFour", &typed, &four["revision"]);
+
+    // A name longer than step text takes is not read: the script stays
+    // `<unknown>`.
+    let long = get(&mut svc, "CallsLongName");
+    assert!(
+        text(&long["source"])
+            .starts_with("Perform Script [ Specified: From list ; <unknown> from file: “Tools” ;"),
+        "{long:#}"
+    );
+
+    // One command reads Tools' scripts once, whatever number of scripts
+    // it renders perform them and through whichever data source.
+    const TOOLS_FILE: u32 = 4;
+    let before = index_downloads(&records, TOOLS_FILE);
+    let listed = ok(svc.handle(&Command::GetSource(SourceParams {
+        include: Some(vec![SourceKind::Scripts]),
+        ..Default::default()
+    })));
+    let listing = listed.to_string();
+    assert!(
+        listing.contains("“Setup” from file: “Tools”")
+            && listing.contains("“Run” from file: “ToolsAgain”"),
+        "{listed:#}"
+    );
+    assert_eq!(index_downloads(&records, TOOLS_FILE), before + 1);
+
     // A file the host does not have leaves its script `<unknown>`, which
-    // the step's stored id stands for: a changed parameter keeps it, and
-    // the data source the text names.
+    // the step's stored id stands for, with the file reference stored
+    // beside it: a changed parameter keeps both. Naming Tools instead
+    // keeps neither: MissingThree's script 10 is not Tools' Setup.
     let calls = get(&mut svc, "CallsMissingThree");
     let source = text(&calls["source"]);
     let unnamed = "Perform Script [ Specified: From list ; <unknown> from file: “MissingThree” ; \
-                   Parameter: ; Stored reference: ";
+                   Parameter: ; Stored key 20: ";
     assert!(source.starts_with(unnamed), "{source}");
+    assert!(source.contains(" ; Stored reference: "), "{source}");
+    let moved = source.replacen("“MissingThree”", "“Tools”", 1);
+    refused(&mut svc, "CallsMissingThree", &moved, &calls["revision"]);
     let edited = source.replacen("Parameter: ;", "Parameter: 3 ;", 1);
     apply(&mut svc, "CallsMissingThree", &edited, &calls["revision"]);
     assert_eq!(text(&get(&mut svc, "CallsMissingThree")["source"]), edited);

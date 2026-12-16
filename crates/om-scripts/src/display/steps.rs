@@ -236,7 +236,7 @@ impl Line<'_> {
     /// 210). Install OnTimer Script (148) schedules a script of this file
     /// whatever `20` holds.
     fn script(&self) -> String {
-        if matches!(self.step.id(), 1 | 164 | 210)
+        if super::performs_other_files_scripts(self.step.id())
             && self.has(flag::FILE_REFERENCE)
             && self.step.data_leaf(StepData::FILE_REFERENCES).is_some()
         {

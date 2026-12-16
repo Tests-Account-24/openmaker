@@ -8,7 +8,9 @@ use std::collections::HashMap;
 
 /// The Contacts names of the reference captures: occurrence `Contacts`
 /// (0xd00002) on table 0x8002 (base table `Contacts`), layout 3 `Contact
-/// Details`, script 2 `Go to Entry Field`; and data source 1 `Invoices`.
+/// Details`, script 2 `Go to Entry Field`; and data sources 1 `Invoices`
+/// and 3 `Payroll`. Script 5, `Local`, has the id of Invoices' `Send
+/// Invoice`.
 struct Contacts {
     names: NameTable,
     layouts: HashMap<u64, (&'static str, &'static str)>,
@@ -26,7 +28,11 @@ impl Contacts {
         Self {
             names,
             layouts: HashMap::from([(3, ("Contact Details", "Contacts"))]),
-            scripts: HashMap::from([(2, "Go to Entry Field"), (3, "Import from file: CSV")]),
+            scripts: HashMap::from([
+                (2, "Go to Entry Field"),
+                (3, "Import from file: CSV"),
+                (5, "Local"),
+            ]),
         }
     }
 }
@@ -63,18 +69,27 @@ impl StepNames for Contacts {
         Lookup::by_name([(0x8002, "Contacts")], name)
     }
     fn data_source_name(&self, id: u64) -> Option<&str> {
-        (id == 1).then_some("Invoices")
+        match id {
+            1 => Some("Invoices"),
+            3 => Some("Payroll"),
+            _ => None,
+        }
     }
     fn find_data_source(&self, name: &str) -> Lookup {
-        Lookup::by_name([(1, "Invoices")], name)
+        Lookup::by_name([(1, "Invoices"), (3, "Payroll")], name)
     }
-    // Invoices' script 5; its script 2 has no name.
+    // Invoices' script 5; its script 2 has no name, Payroll's is Run.
     fn other_script_name(&self, source: u64, id: u64) -> Option<&str> {
-        (source == 1 && id == 5).then_some("Send Invoice")
+        match (source, id) {
+            (1, 5) => Some("Send Invoice"),
+            (3, 2) => Some("Run"),
+            _ => None,
+        }
     }
     fn find_other_script(&self, source: u64, name: &str) -> Lookup {
         match source {
             1 => Lookup::by_name([(5, "Send Invoice")], name),
+            3 => Lookup::by_name([(2, "Run")], name),
             _ => Lookup::Missing,
         }
     }
@@ -429,6 +444,53 @@ fn another_files_script_shows_its_file_and_not_this_files_script() {
     );
     let missing = text.replace("<unknown>", "“Archive”");
     assert!(parse_record(&missing, &names, Origin::Unknown).is_err());
+    // The unnamed script's stored id is kept with the file reference
+    // stored beside it, so a changed parameter keeps both. Naming another
+    // file keeps neither, Payroll's script 2 being another script, and
+    // without the stored reference the id is tied to no file (#1937).
+    let without = |text: &str, option: &str| {
+        let at = text.find(option).unwrap();
+        let end = text[at..].find(" ;").map_or(text.len() - 2, |end| at + end);
+        format!("{}{}", &text[..at - 3], &text[end..])
+    };
+    assert!(text.contains("; Stored key 20: "), "{text}");
+    let edited = text.replacen("Parameter: ;", "Parameter: 7 ;", 1);
+    let back = parse_record(&edited, &names, Origin::Unknown).unwrap();
+    assert_eq!(back.script_id(), Some(2), "{edited}");
+    assert_eq!(
+        back.data_leaf(StepData::FILE_REFERENCES),
+        step.data_leaf(StepData::FILE_REFERENCES)
+    );
+    let moved = text.replace("“Invoices”", "“Payroll”");
+    assert!(
+        parse_record(&moved, &names, Origin::Unknown).is_err(),
+        "{moved}"
+    );
+    let unfiled = without(&text, "Stored key 20:");
+    assert!(
+        parse_record(&unfiled, &names, Origin::Unknown).is_err(),
+        "{unfiled}"
+    );
+    // A named script is the one the step performs: no stored flag, key or
+    // reference, nor a whole stored step, makes it this file's Local
+    // (also script 5) or no script.
+    let call = "Perform Script [ Specified: From list ; “Send Invoice” from file: “Invoices” ; \
+                Parameter: ]";
+    let back = parse_record(call, &names, Origin::Unknown).unwrap();
+    assert_eq!(back.script_id(), Some(5));
+    let mut local = ScriptStep::new(1);
+    local.set_script_key(StoredKey::from_serial_id(5));
+    let carried = text::base64(&text::raw_step(&local));
+    for stored in [
+        "Stored flags: 0x40".to_owned(),
+        "Stored key 20: -".to_owned(),
+        format!("Stored reference: {}", "00".repeat(14)),
+        format!("Stored step: {carried}"),
+    ] {
+        let redirected = call.replace(" ]", &format!(" ; {stored} ]"));
+        let refused = parse_record(&redirected, &names, Origin::Unknown);
+        assert!(refused.is_err(), "{redirected}: {refused:?}");
+    }
     // Without `kFileReference` the runtime performs this file's script 2.
     step.flags &= !flag::FILE_REFERENCE;
     assert_eq!(
@@ -447,7 +509,12 @@ fn another_files_script_shows_its_file_and_not_this_files_script() {
         shown(&step)
     );
     // Install OnTimer Script schedules this file's script whatever `20`
-    // holds.
+    // holds, so text naming another file's is refused, not read as this
+    // file's Local.
+    let timer_text = "Install OnTimer Script [ “Send Invoice” from file: “Invoices” ; \
+                      Interval: 5 ]";
+    let refused = parse_record(timer_text, &names, Origin::Unknown).unwrap_err();
+    assert!(refused.contains("a script of this file only"), "{refused}");
     let mut timer = ScriptStep::new(148);
     timer.flags |= flag::FILE_REFERENCE;
     timer.set_script_key(StoredKey::from_serial_id(2));

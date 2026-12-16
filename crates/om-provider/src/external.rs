@@ -520,6 +520,12 @@ impl RecoveryTopology {
     }
 }
 
+/// A file whose scripts a step can perform (#1937): the opened file, or
+/// a related file it opened, by what tells it apart ([`Target::key`]).
+/// Data sources naming the same file name the same `ScriptFile`.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct ScriptFile(pub(crate) Option<OsString>);
+
 /// The related files of the open file.
 #[derive(Default)]
 pub(crate) struct ExternalFiles {
@@ -1028,24 +1034,22 @@ impl ExternalFiles {
         true
     }
 
-    /// The file data source `source` of [`Self::want_source`] found: the
-    /// opened file's own (`Some(None)`), a related file by its index, or
+    /// The file data source `source` of [`Self::want_source`] found, or
     /// `None` when it was not opened.
-    pub(crate) fn source_file(&self, source: u64) -> Option<Option<usize>> {
-        self.resolved.get(self.source_keys.get(&source)?).copied()
+    pub(crate) fn script_file(&self, source: u64) -> Option<ScriptFile> {
+        match self.resolved.get(self.source_keys.get(&source)?)? {
+            None => Some(ScriptFile(None)),
+            Some(index) => Some(ScriptFile(Some(self.files.get(*index)?.key.clone()))),
+        }
     }
 
-    /// The scripts of related file `index`, as its script catalog's index
-    /// `[17, 1]` lists them, read now on its own session; `None` when the
-    /// file has no index.
-    pub(crate) fn file_scripts(
+    /// The related file `key` names ([`ScriptFile`]), when it is open.
+    pub(crate) fn script_file_owner(
         &self,
-        index: usize,
-    ) -> Result<Option<Vec<om_data::meta::ScriptEntry>>, DataError> {
-        let Some(file) = self.files.get(index) else {
-            return Ok(None);
-        };
-        file.owner.borrow_mut().script_index()
+        key: &OsString,
+    ) -> Option<std::cell::RefMut<'_, crate::NativeProvider>> {
+        let file = self.files.iter().find(|file| &file.key == key)?;
+        Some(file.owner.borrow_mut())
     }
 
     /// Drop the opened file's host's account a sign-in lent the schema
@@ -1802,10 +1806,15 @@ impl ExternalFiles {
         // The data sources a read of their files' scripts asked for
         // ([`Self::want_source`]): each opens as a data source of an
         // occurrence read does, with no table wanted.
+        // A source is asked for by its serial id, as steps store it; the
+        // catalog's members are keyed by its key's bytes (`80 00` is 128).
         let mut script_targets = Vec::new();
+        self.source_keys.clear();
         for &source in &self.script_sources {
-            if let Some(target) =
-                source_target(tree, source, folder.as_deref(), endpoint, &root_name)
+            let Some(raw) = om_hbam::serial::raw_of_id(source) else {
+                continue;
+            };
+            if let Some(target) = source_target(tree, raw, folder.as_deref(), endpoint, &root_name)
             {
                 self.source_keys.insert(source, target.key.clone());
                 self.wanted.insert(target.key.clone());
