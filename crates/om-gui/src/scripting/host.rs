@@ -1448,7 +1448,17 @@ impl<'a> WorkerHost<'a> {
 
     /// The pre-event triggers an action passes, in order.
     fn stages(&mut self, act: &Act) -> Vec<(TriggerEvent, Option<u64>)> {
-        let focus = self.focused_object();
+        // Close Popover resumes by stage number. Keep the original field
+        // and its save decision even if a trigger moves the focus.
+        let (focus, field_modified) = match act {
+            Act::ClosePopover {
+                field, modified, ..
+            } => (*field, *modified),
+            _ => {
+                let focus = self.focused_object();
+                (focus, focus.is_some() && self.focused_field_modified())
+            }
+        };
         let modified =
             self.s.file.window.is_modified() && self.s.file.window.state.mode == Mode::Browse;
         // A step that leaves the field the user changed saves it first, as
@@ -1456,7 +1466,6 @@ impl<'a> WorkerHost<'a> {
         // "OnObjectSave": "after object data has been validated and saved,
         // but before the field is exited"; #1030). Revert Record does not
         // save it.
-        let field_modified = focus.is_some() && self.focused_field_modified();
         let leaving_object = |stages: &mut Vec<(TriggerEvent, Option<u64>)>, saves: bool| {
             if let Some(object) = focus {
                 if saves && field_modified {
@@ -1509,19 +1518,8 @@ impl<'a> WorkerHost<'a> {
             Act::Portal { .. } | Act::InsertAssigned { .. } | Act::Traverse(_) => {
                 leaving_object(&mut stages, true)
             }
-            Act::ClosePopover {
-                popover,
-                field,
-                modified,
-                ..
-            } => {
-                if let Some(object) = *field {
-                    if *modified {
-                        stages.push((TriggerEvent::ObjectValidate, Some(object)));
-                        stages.push((TriggerEvent::ObjectSave, Some(object)));
-                    }
-                    stages.push((TriggerEvent::ObjectExit, Some(object)));
-                }
+            Act::ClosePopover { popover, .. } => {
+                leaving_object(&mut stages, true);
                 stages.push((TriggerEvent::ObjectExit, Some(*popover)));
             }
             Act::Focus { field, .. } => {
@@ -5738,13 +5736,13 @@ impl Navigation for WorkerHost<'_> {
                 .map(|p| p.button_key)
         });
         let field = self.focused_object();
-        // As in the UI's field exit lifecycle, another field's draft
-        // does not validate/save the clean field that has the focus.
-        let modified = self.s.file.window.state.mode == Mode::Browse
-            && self.s.file.window.state.focus.as_ref().map_or_else(
-                || self.s.file.window.is_modified(),
-                |name| self.s.file.window.state.drafts.contains_key(name),
-            );
+        // Named fields include script drafts on close. For a portal or
+        // later repetition, only unsaved typing in this cell counts.
+        let state = &self.s.file.window.state;
+        let modified = match &state.focus {
+            Some(name) => state.mode == Mode::Browse && state.drafts.contains_key(name),
+            None => field.is_some() && self.focused_field_modified(),
+        };
         self.run_act(
             Act::ClosePopover {
                 window: self.s.file.window.id(),

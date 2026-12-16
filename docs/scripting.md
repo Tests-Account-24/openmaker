@@ -577,6 +577,16 @@ and OnWindowTransaction, as FileMaker Server's engine answered them
   Insert Text without Select inserts at the caret or replaces the
   selected text. This was measured on a local Number field in
   FileMaker Pro 26.1.1. Other field types are inferred.
+- [Close Popover](https://github.com/OpenMaker-Dev/openmaker/issues/1807)
+  runs OnObjectExit on an unchanged portal field even when another
+  row has an edit. Only unsaved input in the focused cell adds
+  OnObjectValidate and OnObjectSave before exit. The same rule applies
+  to later repetitions. FileMaker Pro was checked on a
+  [local Number field](re/layout-model.md#53-object-type-catalog-wire-layoutobjecttype)
+  using Insert Text. OpenMaker still reports a missing field for
+  [Insert Text without a target in a portal](https://github.com/OpenMaker-Dev/openmaker/issues/2150).
+  The trigger order with keyboard input, other field types, later
+  repetitions and hosted files is inferred.
 - Insert Text reads its [literal from slot 0](https://github.com/OpenMaker-Dev/openmaker/issues/1712).
   With only slot 1 present, the insert uses empty text. This can
   clear a field or variable with Select on. The script workspace

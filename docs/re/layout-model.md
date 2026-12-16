@@ -853,10 +853,23 @@ the script goes on. A later field/navigation step takes precedence over
 that pending focus.
 No open popover is success without an event. These window, no-op and button
 entry rules are documented by Claris ([Close Popover](https://help.claris.com/en/pro-help/content/close-popover.html),
-[OnObjectEnter](https://help.claris.com/en/pro-help/content/onobjectenter.html));
-the generic field stages reuse the client's existing exit lifecycle, without
-a native desktop probe. Other closing rules (a click elsewhere, Esc, a layout
-change) remain [U] and are not modelled.
+[OnObjectEnter](https://help.claris.com/en/pro-help/content/onobjectenter.html)).
+
+[O] In FileMaker Pro 26.1.1 on macOS, a local Browse popover held a
+portal with two saved rows. Three field triggers logged their order
+just for Close Popover on row 2's Number field
+([#1807](https://github.com/OpenMaker-Dev/openmaker/issues/1807)).
+With the field still at 7, only OnObjectExit ran, both with no edits
+and after Set Field changed row 1 from 33 to 11. In a separate run,
+Insert Text without a target or Select appended 9 to the 7. Closing
+then ran OnObjectValidate, OnObjectSave and OnObjectExit in that order.
+All three closes returned 0 and cleared the active field and portal row.
+
+[I] The field's own unsaved input determines whether it validates
+and saves on close. [U] Keyboard input, other field types, later
+repetitions, deleted rows, vetoes and hosted files were not compared.
+Other closing rules (a click elsewhere, Esc, a layout change) remain
+[U] and are not modelled.
 
 The wheel in Browse Form view: how FileMaker routes the mouse wheel and
 trackpad scrolling between a portal and its window is [U]; no capture records
