@@ -682,9 +682,9 @@ impl Connection {
         let mut heard = now();
         loop {
             // A read that finds nothing shows the client silent until it
-            // started, not until this thread next looks at the clock: on a
-            // busy machine that can be long after, with the client's
-            // message waiting to be read.
+            // gave up, at most `READ_POLL` after it started, not until this
+            // thread next looks at the clock: on a busy machine that can be
+            // long after, with the client's message waiting to be read.
             let reading = now();
             let read = reader.read_logical(stream);
             // What the client sent after the administrator's disconnect is
@@ -715,7 +715,8 @@ impl Connection {
                     ) =>
                 {
                     let limit = self.idle_limit(limits);
-                    let silent = reading.saturating_duration_since(heard);
+                    let gave_up = now().min(reading + READ_POLL);
+                    let silent = gave_up.saturating_duration_since(heard);
                     if let Some(limit) = limit.filter(|limit| silent >= *limit) {
                         // As FileMaker Server closes a silent connection
                         // (network-protocol.md 6.2).
@@ -4968,6 +4969,13 @@ fn exception(request_id: u32, name: &str) -> Vec<u8> {
         Completion::No,
     )
 }
+
+/// How long a read waits for the client before it gives up: the read
+/// timeout the server sets on a connection's socket (`server::CALL_POLL`).
+/// Silence is counted up to the end of a read that found nothing and never
+/// past it. Were the socket's timeout longer than this, silence would be
+/// counted short and the connection closed later, never sooner.
+const READ_POLL: Duration = Duration::from_millis(100);
 
 #[cfg(test)]
 mod idle;

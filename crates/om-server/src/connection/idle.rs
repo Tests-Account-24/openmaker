@@ -21,10 +21,11 @@ use super::*;
 use crate::scripts::fixture;
 
 /// The read poll of the server's sockets (`server::CALL_POLL`).
-const POLL: Duration = Duration::from_millis(100);
+const POLL: Duration = READ_POLL;
 
-/// The connection's idle limit.
-const LIMIT: Duration = Duration::from_millis(600);
+/// The connection's idle limit, between two polls' ends, so that a close
+/// one poll late shows.
+const LIMIT: Duration = Duration::from_millis(650);
 
 /// One Tickle of the client's.
 #[derive(Clone, Copy, Default)]
@@ -153,9 +154,9 @@ fn each_tickle_starts_the_allowance_again() {
     let written_kinds: Vec<_> = written.iter().map(|(_, kind)| *kind).collect();
     assert_eq!(written_kinds, kinds, "{written:?}");
     // Closed once the limit has passed since the last reply: at the end of
-    // the first read that starts after that.
+    // the first read that ends after that.
     let silent = written[10].0 - written[9].0;
-    assert!(silent >= LIMIT && silent <= LIMIT + 2 * POLL, "{silent:?}");
+    assert!(silent >= LIMIT && silent < LIMIT + POLL, "{silent:?}");
 }
 
 #[test]
