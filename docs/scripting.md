@@ -489,10 +489,20 @@ and OnWindowTransaction, as FileMaker Server's engine answered them
   Those cases, field exit triggers, hosted files and mobile are inferred.
   After Commit Records inside the transaction, a
   [field reference](https://github.com/OpenMaker-Dev/openmaker/issues/1889)
-  reads the staged value, as in FileMaker Pro, and so does every
-  calculation reading a record the transaction holds edited, also after
-  leaving it and coming back (inferred). Until Commit Transaction, such a
-  record's [stored calculations](https://github.com/OpenMaker-Dev/openmaker/issues/2007)
+  reads the staged value, as in FileMaker Pro. In the window that opened
+  the transaction, the script's other calculations read it too,
+  including unstored calculations and summaries over the record, and so
+  does a return to the record later in the transaction. Only the field
+  reference was compared with FileMaker; the rest is inferred.
+  Another window's calculations read the saved values until Commit
+  Transaction, as FileMaker keeps a transaction to its window
+  (script-runtime.md 8.5; inferred). That holds for a change the other
+  window itself made, which [joins the transaction](https://github.com/OpenMaker-Dev/openmaker/issues/282).
+  Record pages differ: every window's Browse display shows
+  [the staged values](https://github.com/OpenMaker-Dev/openmaker/issues/2014),
+  but a page computes its [unstored calculations and summaries](https://github.com/OpenMaker-Dev/openmaker/issues/2015)
+  from the saved ones. Until Commit Transaction, a staged record's
+  [stored calculations](https://github.com/OpenMaker-Dev/openmaker/issues/2007)
   keep their stored values, and its related sets follow its stored match
   fields.
 

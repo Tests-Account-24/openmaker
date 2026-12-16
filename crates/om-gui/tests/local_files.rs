@@ -1636,6 +1636,9 @@ fn close_current_uses_the_open_identity_after_a_cross_folder_alias() {
 /// Records, as FileMaker Pro's does, and Commit Transaction stores it
 /// (script-runtime.md 13.10,
 /// [#1889](https://github.com/OpenMaker-Dev/openmaker/issues/1889)).
+/// Another window on the record reads the saved value meanwhile, as
+/// FileMaker keeps a transaction to its window (8.5; inferred), and both
+/// read it after the revert.
 #[test]
 fn local_transactions_revert_their_own_records_and_read_staged_values() {
     use egui_kittest::kittest::{By, NodeT};
@@ -1660,6 +1663,7 @@ fn local_transactions_revert_their_own_records_and_read_staged_values() {
     };
     let place = "Get ( RecordNumber ) & \"|\" & Get ( RecordID ) & \"|\" & Get ( FoundCount )";
     let restored = "Get ( LastError ) & \"/\" & Get ( TransactionOpenState ) & \"/\" & ( Tasks::Count = 1234567 )";
+    let other = "Get ( RecordID ) & \"/\" & Tasks::Count";
     let scripts = [
         fixture::script(
             1,
@@ -1731,7 +1735,7 @@ fn local_transactions_revert_their_own_records_and_read_staged_values() {
             5,
             "Restore in a second transaction",
             vec![
-                capture,
+                capture.clone(),
                 fixture::go_to_record(1),
                 fixture::set_variable("$old", "Tasks::Count"),
                 transaction(205, 6),
@@ -1749,6 +1753,32 @@ fn local_transactions_revert_their_own_records_and_read_staged_values() {
                 show(&format!(
                     "\"restored:\" & $set & \"|\" & $field & \"|\" & $commit & \"|\" & {restored} & \"|\" & Tasks::Count"
                 )),
+            ],
+        ),
+        fixture::script(
+            6,
+            "Read in another window",
+            vec![
+                capture,
+                fixture::set_variable("$main", "Get ( WindowName )"),
+                fixture::go_to_record(1),
+                window(122, "\"D\""),
+                window(123, "$main"),
+                transaction(205, 13),
+                fixture::set_field(fixture::COUNT, "1234567"),
+                step(75),
+                fixture::set_variable("$a", "Tasks::Count"),
+                window(123, "\"D\""),
+                fixture::set_variable("$b", other),
+                window(123, "$main"),
+                step(207),
+                transaction(206, 13),
+                fixture::set_variable("$c", "Tasks::Count"),
+                window(123, "\"D\""),
+                show(&format!(
+                    "\"other:\" & $a & \"|\" & $b & \"|\" & $c & \"|\" & {other}"
+                )),
+                step(121),
             ],
         ),
     ];
@@ -1772,6 +1802,11 @@ fn local_transactions_revert_their_own_records_and_read_staged_values() {
             "Restore in a second transaction",
             "restored:",
             "restored:1|0/1/0|0/1/0|0/0/0|3",
+        ),
+        (
+            "Read in another window",
+            "other:",
+            "other:1234567|1/3|3|1/3",
         ),
     ] {
         common::open_menu(&mut app, "Scripts");

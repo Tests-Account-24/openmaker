@@ -2161,20 +2161,31 @@ impl NativeProvider {
         }
     }
 
-    /// The records of the answer the open transaction holds edited: their
-    /// held cells over the host's values, as record pages show them
-    /// (`overlay_page`). A field reference after Commit Records, or after
-    /// leaving and coming back to a record inside a script's transaction,
+    /// The records of the answer that a transaction this window reads holds
+    /// edited (`held_edits`): their held cells over the host's values. A
+    /// field reference after Commit Records inside a script's transaction
     /// reads what Commit Transaction will store, as FileMaker Pro does
     /// (script-runtime.md 13.10,
-    /// [#1889](https://github.com/OpenMaker-Dev/openmaker/issues/1889));
-    /// the window's own drafts still come over them. Related sets and finds stay the host's. Only the answer
-    /// has them, not the working set of the host's records.
+    /// [#1889](https://github.com/OpenMaker-Dev/openmaker/issues/1889)),
+    /// and so do the unstored calculations and summaries computed from
+    /// this answer. That a record left and visited again in the same
+    /// transaction reads them too is inferred. The window's own drafts
+    /// still come over them. Related sets and finds stay the host's, and
+    /// only the answer has the held cells, not the working set of the
+    /// host's records.
     fn overlay_held_edits(&self, schema: &CalcSchema, data: &mut CalcData, today: Date) {
-        for ((table, record), cells) in self.held_edits() {
-            let Some(Some(row)) = data.records.get_mut(&(table, record)) else {
+        let held = self.held_edits();
+        if held.is_empty() {
+            return;
+        }
+        for (&(table, record), row) in &mut data.records {
+            let Some(row) = row else {
                 continue;
             };
+            let mut edits = held.of((table, record)).peekable();
+            if edits.peek().is_none() {
+                continue;
+            }
             let Some(def) = schema.table(table) else {
                 continue;
             };
@@ -2182,19 +2193,22 @@ impl NativeProvider {
             let file = schema.table_context(table);
             let cx = Ctx::new(file.map_or(&schema.locale, |file| &file.locale), today);
             let values = Arc::make_mut(row);
-            for field in def.fields.values() {
-                if field.global
-                    || field.class == FieldClass::Summary
-                    || field.is_unstored_calculation()
-                {
-                    continue;
-                }
-                for rep in 1..=field.repetitions {
-                    let Some(held) = cell_key(field.id, rep).and_then(|key| cells.get(&key)) else {
+            for cells in edits {
+                for field in def.fields.values() {
+                    if field.global
+                        || field.class == FieldClass::Summary
+                        || field.is_unstored_calculation()
+                    {
                         continue;
-                    };
-                    let text = held.as_deref().unwrap_or_default();
-                    values.set(field.id, rep, stored_value(text, field.value_type, &cx));
+                    }
+                    for rep in 1..=field.repetitions {
+                        let Some(held) = cell_key(field.id, rep).and_then(|key| cells.get(&key))
+                        else {
+                            continue;
+                        };
+                        let text = held.as_deref().unwrap_or_default();
+                        values.set(field.id, rep, stored_value(text, field.value_type, &cx));
+                    }
                 }
             }
         }
