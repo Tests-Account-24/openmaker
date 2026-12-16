@@ -1262,18 +1262,26 @@ Open items:
 - Steps: the step catalog is FileMaker Pro 26.1.1's (valid ids below 251).
   Its new steps 249 Replace Field Contents by Name and 250 Set Variable by
   Name ([#349](https://github.com/OpenMaker-Dev/openmaker/issues/349)) are
-  stored as its binaries write them (script-steps.md 12.4), edited in the
-  Script Workspace, and run as Replace Field Contents and Set Variable do
-  with the field found as Set Field By Name finds its target and the
-  variable named by the calculation in slot 3. Their step text, the
-  errors for a name that finds nothing (102) or is not a variable's (5),
-  and the order the calculations are evaluated in are OpenMaker's
-  inference: no step saved or run by FileMaker Pro 26.1.1 has been
-  compared. On the desktop the unnamed id 248 fails with error 3: 26.1.1's
-  step table gives it no client. OpenMaker Server's scripts keep FileMaker
-  Server 26.0.3's table until FileMaker Server 26.1.1 ships: ids from 248,
-  these two steps among them, fail with error 4, and Save a Copy as Add-on
-  Package (96) with error 3 without evaluating its options.
+  editable in the Script Workspace. Step 250 takes the variable name
+  from calculation slot 3. The step text, an unknown field name's
+  error 102, an invalid variable name's error 5 and the evaluation
+  order are inferred. On the desktop the unnamed id 248 fails with
+  error 3 because FileMaker Pro 26.1.1's step table gives it no client.
+  OpenMaker Server uses FileMaker Server 26.0.3's step table. Step
+  ids from 248 on, including 249 and 250, fail there with error 4.
+  Save a Copy as Add-on Package (96) fails there with error 3 without
+  evaluating its options.
+- [Replace Field Contents by Name](https://github.com/OpenMaker-Dev/openmaker/issues/1336)
+  uses an inline field first, then the field name in calculation slot 1
+  if enabled. Otherwise it replaces the active field throughout the
+  found set, just like Replace Field Contents without a target. If
+  either step needs the active field and none has focus, it returns
+  5 and leaves the records alone. This was
+  [measured on local Number fields](re/script-steps.md#124-filemaker-pro-2611-additions)
+  with the dialog off. OpenMaker shows the effective target in the
+  step line. Copying keeps an inactive name. Entering a name selects
+  it in place of any inline field. The editor presentation, portal
+  fields and hosted cases were not compared with FileMaker.
 - Replace Field Contents and Replace Field Contents by Name: serial numbers
   with "Use Entry Options" (`[00 5, 03]`, the field's own serial settings)
   fail with error 3 before any record is written; the field's settings are

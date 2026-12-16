@@ -1286,7 +1286,17 @@ fn new_window(l: &mut Line<'_>) {
 fn replace_field_contents(l: &mut Line<'_>) {
     l.dialog();
     if l.step.id() == 249 {
-        l.bare("Target field by name", 1);
+        let target = "Target field by name";
+        if let Some(spec) = l.step.field_spec() {
+            l.push(
+                target,
+                format!("Field: {}", l.field_with_rep(spec, Some(10))),
+            );
+        } else if l.step.uses_calculated_field_name() {
+            l.bare(target, 1);
+        } else {
+            l.push(target, "<Active Field>");
+        }
     } else {
         l.field("Field");
     }

@@ -621,6 +621,17 @@ impl ScriptStep {
             .then_some(FieldSpec(self.reserved))
     }
 
+    /// A stored name can be inactive. Replace Field Contents by Name
+    /// also gives an inline field precedence (script-steps.md 12.4).
+    pub fn uses_calculated_field_name(&self) -> bool {
+        self.has_flag(flag::FIELD_SPEC_BY_CALC)
+            && match self.id() {
+                147 => true,
+                249 => !self.has_flag(flag::FIELD_SPEC),
+                _ => false,
+            }
+    }
+
     /// The inline layout or menu set key, when `MEMBER_KEY` is set.
     pub fn member_key(&self) -> Option<StoredKey> {
         self.has_flag(flag::MEMBER_KEY).then(|| self.reserved_key())
@@ -887,14 +898,18 @@ impl ScriptStep {
         self.set_reserved_key(flag::SCRIPT_KEY, key);
     }
 
-    /// Maintain `CALCULATION` and, when editing the target of Set Field
-    /// By Name, `FIELD_SPEC_BY_CALC` (script-steps.md 5.1).
+    /// Editing a target by name also selects or clears that target.
+    /// The replacement choice stored beside it in slot 1 is independent
+    /// (script-steps.md 5.1 and 12.4).
     pub fn set_calculation(&mut self, slot: u16, calculation: Option<&Calculation>) {
         let node = calculation.map(|c| c.encode(&[0x05]));
         let set = node.is_some();
         self.set_slot_child(slot, 0x05, node);
-        if self.id() == 147 && slot == 1 {
+        if matches!(self.id(), 147 | 249) && slot == 1 {
             self.set_flag(flag::FIELD_SPEC_BY_CALC, set);
+            if self.id() == 249 && set {
+                self.set_field_spec(0, None);
+            }
         }
         if set {
             self.flags |= flag::CALCULATION;

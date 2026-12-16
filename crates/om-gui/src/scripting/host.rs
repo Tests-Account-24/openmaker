@@ -6621,6 +6621,11 @@ impl Fields for WorkerHost<'_> {
         if field.is_some_and(|f| self.is_related(f.occurrence)) {
             return Err(HostError::Unsupported);
         }
+        // With no explicit target, both Replace steps need an active
+        // field before they can commit or ask to replace the found set.
+        if field.is_none() && self.s.file.window.state.focus.is_none() {
+            return Err(ErrorCode::INVALID.into());
+        }
         let name = self.target_name(field)?;
         // Every target would need an owned typed value and its own +1.
         // Refuse before committing or changing any record in the set.

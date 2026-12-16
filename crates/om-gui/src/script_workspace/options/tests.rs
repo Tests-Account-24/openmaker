@@ -901,6 +901,17 @@ fn steps_by_name_edit_their_name_calculations() {
     assert_eq!(replace.number(1), Some(3));
     assert!(replace.has_flag(0x0800_0000));
     assert_eq!(ok(&StepOptions::new(replace.clone(), None)), replace);
+
+    let mut inactive = replace.clone();
+    inactive.set_flag(flag::FIELD_SPEC_BY_CALC, false);
+    let mut options = StepOptions::new(inactive.clone(), None);
+    assert_eq!(ok(&options), inactive);
+    let Edit::Calculation { text, .. } = edit(&mut options, "Target Field by Name") else {
+        panic!("missing target calculation");
+    };
+    assert!(text.is_empty());
+    *text = "\"People::Name\"".into();
+    assert_eq!(ok(&options), replace);
 }
 
 /// Replace Field Contents' "Replace with" (11.8): the choice at `[00 1,
