@@ -4,8 +4,9 @@
 //! `-L`, `-I`, `-D`, `-A`, `-e`, `-m`, `--connect-timeout`, `-S`, `-f`.
 //! A FileMaker variable stands in for a file (`-d @$data`, `-D $headers`);
 //! the runtime reads the named variables before the request and sets the
-//! written ones after it. Other options are ignored, as FileMaker ignores
-//! unsupported ones.
+//! written ones after it. A variable is sent as its text in the file's
+//! formats, as `GetAsText` gives it. Other options are ignored, as
+//! FileMaker ignores unsupported ones.
 //!
 //! Errors are Claris's codes: 1626 protocol not supported, 1627
 //! authentication failed (a 401 without `--show-error`), 1628 SSL, 1629
@@ -13,8 +14,8 @@
 //! `--show-error`, any status of 400 or more), 1634 certificate
 //! verification. Other statuses are not errors; the body is the result.
 //! A request whose option values would split it (a method or header with
-//! CR or LF, framing headers that disagree with the body) is not sent: 3
-//! ([`fetch`]).
+//! CR or LF, framing headers that disagree with the body) or whose data
+//! names a container variable is not sent: 3 ([`fetch`]).
 //!
 //! The response becomes its target's value ([`response`]): text, or, into
 //! a container field (or a variable with `--FM-return-container-variable`)
@@ -32,7 +33,7 @@ use std::sync::atomic::{AtomicU8, AtomicUsize, Ordering};
 use std::sync::{mpsc, Arc};
 use std::time::{Duration, Instant};
 
-use om_calc::{Container, Value};
+use om_calc::{Container, Ctx, Date, Locale, Value};
 
 mod smtp;
 use om_scripts::runtime::{ErrorCode, UrlRequest, UrlResponse};
@@ -83,6 +84,9 @@ struct Options {
     /// `--FM-return-container-variable`: a variable target gets container
     /// data.
     container: bool,
+    /// A data option names a variable holding a container, which the
+    /// request does not send ([`value_text`]).
+    container_data: bool,
 }
 
 /// A transfer's outcome, before it becomes a value ([`response`]).
@@ -231,6 +235,7 @@ pub fn container_variable(request: &UrlRequest) -> bool {
     parse_options(
         request.curl_options.as_deref().unwrap_or(""),
         &request.variables,
+        &request.locale,
     )
     .container
 }
@@ -253,6 +258,10 @@ pub const MAX_FILE: u64 = MAX_BODY;
 /// 128 transfer helpers run at once, including abandoned ones. A slot is
 /// reserved before starting a helper and released when it ends; while
 /// all slots are held, a new transfer fails at once with 1631.
+///
+/// A request is refused with 3 before anything is sent when its option
+/// values would split it (`check_request`) or its data names a variable
+/// holding a container (`value_text`).
 pub fn fetch(
     request: &UrlRequest,
     deadline: Option<Instant>,
@@ -262,6 +271,7 @@ pub fn fetch(
     let options = parse_options(
         request.curl_options.as_deref().unwrap_or(""),
         &request.variables,
+        &request.locale,
     );
     let url = request_url(request);
     match url
@@ -300,6 +310,9 @@ pub fn fetch(
             "GET".into()
         }
     });
+    if options.container_data {
+        return Err(ErrorCode::UNAVAILABLE);
+    }
     check_request(
         &method,
         &options.headers,
@@ -619,35 +632,33 @@ fn variable<'a>(variables: &'a [(String, Value)], name: &str) -> Option<&'a Valu
     variables.iter().find(|(n, _)| n == name).map(|(_, v)| v)
 }
 
-/// A variable's text: a text value's, or the text a field stored for a
-/// number, date, time or timestamp read from it, which needs no locale.
-/// Other values that are not text are not formatted yet
-/// ([#1954](https://github.com/OpenMaker-Dev/openmaker/issues/1954)).
-fn value_text(value: &Value) -> String {
+/// The text a variable's value is sent as: its text form in the file's
+/// formats, as `GetAsText` gives it (`42`, `12/16/2026`; a field's stored
+/// number, date or time as the text it stored). Claris documents
+/// `@$variable` as the variable's contents; the text FileMaker sends for
+/// a number, date or time is unmeasured. A container is `None`: what
+/// FileMaker sends for one is unmeasured too, so OpenMaker sends neither
+/// its name nor its data but refuses the request (3, [`fetch`]).
+fn value_text(value: &Value, cx: &Ctx) -> Option<String> {
     match value {
-        Value::NumberText(_, text)
-        | Value::DateText(_, text)
-        | Value::TimeText(_, text)
-        | Value::TimestampText(_, text) => text.as_str().to_owned(),
-        other => match other.as_text() {
-            Some(text) => text.as_str().to_owned(),
-            None => format!("{other:?}"),
-        },
+        Value::Container(_) => None,
+        other => Some(other.to_text(cx).into_string()),
     }
 }
 
-/// `@$var` stands for the variable's content; anything else is literal.
-fn data_value(value: &str, variables: &[(String, Value)]) -> String {
-    match value.strip_prefix('@') {
-        Some(name) if name.starts_with('$') => variable(variables, name)
-            .map(value_text)
-            .unwrap_or_default(),
-        _ => value.to_owned(),
-    }
-}
-
-fn parse_options(options: &str, variables: &[(String, Value)]) -> Options {
+fn parse_options(options: &str, variables: &[(String, Value)], locale: &Locale) -> Options {
+    // A value's text form does not depend on the day.
+    let today = Date::from_day(1).expect("day 1 is a date");
+    let cx = Ctx::new(locale, today);
     let mut out = Options::default();
+    // The text `@$name` stands for; empty for a variable that is not set.
+    let content = |name: &str, out: &mut Options| match variable(variables, name) {
+        None => String::new(),
+        Some(value) => value_text(value, &cx).unwrap_or_else(|| {
+            out.container_data = true;
+            String::new()
+        }),
+    };
     let mut args = tokens(options).into_iter();
     while let Some(arg) = args.next() {
         // `--opt=value` is not cURL syntax; options take the next word.
@@ -663,7 +674,13 @@ fn parse_options(options: &str, variables: &[(String, Value)]) -> Options {
             }
             "-d" | "--data" | "--data-ascii" | "--data-binary" => {
                 let v = value();
-                out.data.push(data_value(&v, variables));
+                // `@$var` stands for the variable's content; anything else
+                // is literal.
+                let data = match v.strip_prefix('@') {
+                    Some(name) if name.starts_with('$') => content(name, &mut out),
+                    _ => v,
+                };
+                out.data.push(data);
             }
             "--data-raw" => out.data.push(value()),
             "--data-urlencode" => {
@@ -678,8 +695,7 @@ fn parse_options(options: &str, variables: &[(String, Value)]) -> Options {
                     }
                     _ => match v.split_once('@') {
                         Some((name, var)) => {
-                            let content =
-                                variable(variables, var).map(value_text).unwrap_or_default();
+                            let content = content(var, &mut out);
                             if name.is_empty() {
                                 percent(&content)
                             } else {
@@ -984,10 +1000,12 @@ mod tests {
 
     #[test]
     fn options_parse_with_quotes_and_variables() {
+        let en = Locale::en_us();
         let vars = vec![("$body".to_owned(), Value::text("{\"a\":1}"))];
         let options = parse_options(
             r#"-X put --header "Content-Type: application/json" -d @$body -D $$h -L --data-urlencode "q=a b""#,
             &vars,
+            &en,
         );
         assert_eq!(options.method.as_deref(), Some("PUT"));
         assert_eq!(
@@ -1004,7 +1022,31 @@ mod tests {
             "$t".to_owned(),
             Value::TimeText(at, om_calc::Text::plain("13:30")),
         )];
-        assert_eq!(parse_options("-d @$t", &vars).data, ["13:30"]);
+        assert_eq!(parse_options("-d @$t", &vars, &en).data, ["13:30"]);
+        // Other values are sent as `GetAsText` gives them in the file's
+        // formats; container data is not sent (#1954).
+        let vars = vec![
+            ("$n".to_owned(), Value::number(42)),
+            (
+                "$d".to_owned(),
+                Value::Date(Date::from_ymd(2026, 12, 16).unwrap()),
+            ),
+            // `Time ( 13 ; 30 ; 0 )`.
+            (
+                "$t".to_owned(),
+                Value::Time(om_calc::Time::from_micros(
+                    48_600_000_000,
+                    om_calc::TimeStyle::Elapsed,
+                )),
+            ),
+        ];
+        let options = parse_options("-d @$n --data-urlencode d@$d -d @$t", &vars, &en);
+        assert_eq!(options.data, ["42", "d=12%2F16%2F2026", "13:30:00"]);
+        assert!(!options.container_data);
+        let png = om_calc::functions::typed_file("a.png", "a.png", vec![1, 2], None);
+        let vars = vec![("$c".to_owned(), Value::Container(png))];
+        assert!(parse_options("-d @$c", &vars, &en).container_data);
+        assert!(parse_options("--data-urlencode c@$c", &vars, &en).container_data);
     }
 
     #[test]
@@ -1022,6 +1064,7 @@ mod tests {
             with_dialog: false,
             encode_url: true,
             variables: Vec::new(),
+            locale: Locale::en_us(),
             target: None,
         };
         assert_eq!(
@@ -1156,6 +1199,7 @@ mod tests {
                 with_dialog: false,
                 encode_url: true,
                 variables: Vec::new(),
+                locale: Locale::en_us(),
                 target: None,
             };
             let result = fetch(&request, Some(deadline), &mut || {
@@ -1217,6 +1261,7 @@ mod tests {
             with_dialog: false,
             encode_url: false,
             variables: Vec::new(),
+            locale: Locale::en_us(),
             target: None,
         };
         let url = format!("http://{address}/a");
@@ -1258,7 +1303,7 @@ mod tests {
             assert_eq!(seconds(Some(bad)), None, "{bad}");
         }
         assert_eq!(seconds(Some(1.5)), Some(Duration::from_millis(1500)));
-        let options = parse_options("-m -1 --connect-timeout inf", &[]);
+        let options = parse_options("-m -1 --connect-timeout inf", &[], &Locale::en_us());
         assert_eq!(seconds(options.max_time), None);
         assert_eq!(seconds(options.connect_timeout), None);
     }

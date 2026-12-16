@@ -1717,6 +1717,7 @@ impl Runtime {
                     with_dialog: dialog,
                     encode_url: !step.has_flag(flag::OPTION),
                     variables,
+                    locale: host.locale().clone(),
                     target: match step.field_spec() {
                         Some(spec) if spec.is_variable() => None,
                         _ => Some(insert),
