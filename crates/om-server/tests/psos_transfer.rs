@@ -1255,6 +1255,139 @@ fn grouped_exports_summarize_each_group() {
     );
 }
 
+/// A grouped FMPXMLRESULT export read back by an import that matches
+/// names (the second review of #2149). Sorted on "Linked tasks" by its
+/// Status and Name and exported from "Tasks" grouped by both, with
+/// `Tasks::Status` first: the group keys are read from the record, as the
+/// sort read them, but keep their occurrence in their XML names. So the
+/// import of the file into the found set, with "preserve target field
+/// data" off, writes Status only from `Tasks::Status`, and Write tests'
+/// row, whose `Linked tasks::Status` cell is empty as the outer group
+/// continues, keeps its Status. Before, both columns were named `Status`
+/// and the empty cell erased it.
+#[test]
+fn grouped_xml_names_keys_of_another_occurrence_with_it() {
+    use fixture::STATUS;
+    use om_transfer::spec::{
+        import_flag, ExportField, ExportOptions, FieldSpec, ProfileBody, XmlSource,
+    };
+    use om_transfer::{ImportOptions, Profile};
+    const LINKED: u64 = 0xd0_0033;
+    const LINKED_LAYOUT: u64 = 3;
+    let (linked_status, linked_name) =
+        (FieldSpec::new(LINKED, STATUS), FieldSpec::new(LINKED, NAME));
+    let column = |field: &FieldSpec| ExportField {
+        field: field.clone(),
+        sum_by: FieldSpec::none(),
+    };
+    let options = ExportOptions {
+        fields: vec![
+            column(&FieldSpec::new(fixture::OCCURRENCE, STATUS)),
+            column(&linked_status),
+            column(&linked_name),
+        ],
+        group_by: vec![(linked_status, 1), (linked_name, 2)],
+        formatting: false,
+        charset: om_transfer::ExportCharset::Utf8,
+        use_name_alias: Some(1),
+        field_names: None,
+    };
+    let mut export_step = transfer::export_with(&["$p"], options, FileType::XmlExport);
+    let profile = Profile {
+        file_type: FileType::XmlExport,
+        field_names: 0,
+        body: ProfileBody::XmlExport {
+            grammar: 1,
+            xsl: XmlSource::None,
+        },
+    };
+    export_step.set_data_leaf(0x86, Some(OwnedNode::leaf([0x86], profile.encode())));
+    // Update existing records in the found set, matching names.
+    let mut import_step = import_as(
+        &["$p"],
+        &[STATUS, NAME],
+        false,
+        ImportAction::UpdateFoundSet,
+    );
+    let mut import_options = ImportOptions::decode(
+        import_step
+            .data_leaf(0x84)
+            .and_then(|n| n.value.as_deref())
+            .unwrap(),
+    )
+    .unwrap();
+    import_options.flags |= import_flag::MATCH_NAMES;
+    import_step.set_data_leaf(0x84, Some(OwnedNode::leaf([0x84], import_options.encode())));
+    let profile = Profile {
+        file_type: FileType::XmlImport,
+        field_names: 1,
+        body: ProfileBody::XmlImport {
+            xml: XmlSource::File(String::new()),
+            xsl: XmlSource::Field,
+        },
+    };
+    import_step.set_data_leaf(0x86, Some(OwnedNode::leaf([0x86], profile.encode())));
+    let scripts = vec![script(
+        1,
+        "Export and import",
+        vec![
+            fixture::on(86, true),
+            fixture::go_to_layout(LINKED_LAYOUT),
+            sort_by(&[(LINKED, STATUS), (LINKED, NAME)]),
+            fixture::go_to_layout(fixture::LAYOUT),
+            set_variable("$p", "Get ( DocumentsPath ) & \"grouped.xml\""),
+            export_step,
+            set_variable("$export", "Get ( LastError )"),
+            import_step,
+            fixture::exit_with("$export & \"/\" & Get ( LastError )"),
+        ],
+    )];
+    let layout = Layout::new("grouped-xml");
+    let mut root = fixture::tree(&scripts, true);
+    fixture::add_calculated(&mut root);
+    fixture::add_occurrence(&mut root, LINKED, "Linked tasks", fixture::TABLE);
+    let linked = om_hbam::slot::uint_segment(LINKED_LAYOUT);
+    root.put(
+        &[&[4], &[5], &linked, &[16]],
+        om_scripts::text_node(&[], "Linked tasks"),
+    );
+    root.put(
+        &[&[4], &[5], &linked, &[2]],
+        OwnedNode::leaf(Vec::new(), fixture::layout_def(LINKED)),
+    );
+    let t = om_hbam::slot::uint_segment(fixture::TABLE);
+    for id in [1u64, 2] {
+        root.put(
+            &[
+                &t,
+                &[5],
+                &om_hbam::serial::encode(id),
+                &om_hbam::slot::uint_segment(STATUS),
+            ],
+            om_scripts::text_node(&[], "Open"),
+        );
+    }
+    let file = TempFile(layout.0.join("Tasks.fmp12"));
+    fixture::write_tree(&file.0, &root);
+    let port = server::start(&file);
+    let (mut client, _) = server::logged_in(port, "grouped-xml");
+    assert_eq!(run(&mut client, 1), (0, "0/0".into()));
+    let xml = std::fs::read_to_string(layout.0.join("Documents").join("grouped.xml")).unwrap();
+    let names: Vec<&str> = xml
+        .split("<FIELD ")
+        .skip(1)
+        .filter_map(|f| f.split("NAME=\"").nth(1)?.split('"').next())
+        .collect();
+    assert_eq!(
+        names,
+        ["Status", "Linked tasks::Status", "Linked tasks::Name"]
+    );
+    for name in ["Ship", "Write tests"] {
+        let record = record_named(&mut client, name).expect(name);
+        assert_eq!(value(&record, STATUS), Some("Open"), "{name}");
+    }
+}
+
 /// The review's P2, as FileMaker Server answered (oracle x04): an update
 /// of the found set into another table than the window's works on that
 /// table's records in creation order (rows past them added with "add

@@ -320,7 +320,10 @@ impl ServerExport<'_> {
     /// summaries' do (#2149). Another column reads from the current
     /// layout's occurrence. [`ExportSource::field`] marks a column related
     /// by this rule too, so a key read from the record keeps its
-    /// repetitions.
+    /// repetitions. Its XML name does not follow this rule: a column of
+    /// another occurrence than the layout's keeps its occurrence prefix,
+    /// so that an import matching names does not take it for the layout's
+    /// own field.
     fn related_from(&self, occurrence: u64, table: u64, field: u64) -> Option<u64> {
         let sorted_on = self
             .window
@@ -409,6 +412,7 @@ impl ExportSource for ServerExport<'_> {
             name: def.name.clone(),
             occurrence: occurrence_name,
             related: self.related_from(occurrence, table, field).is_some(),
+            qualified: occurrence != self.window.occurrence,
             ty: ServerHost::transfer_type(def.data_type),
             kind: ServerHost::transfer_kind(def),
             repetitions: ServerHost::repetitions(def),

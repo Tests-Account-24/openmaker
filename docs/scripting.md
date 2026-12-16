@@ -1390,12 +1390,14 @@ Open items:
   export reads the sort fields up to the last one it groups by this way,
   as group keys and as columns; its other columns read from the current
   layout's occurrence. Such a column of another occurrence of the
-  window's table is the record's own field, as on the layout sorted on:
-  it keeps its repetitions, and FMPXMLRESULT names it without its
-  occurrence [I]. The export matches a sort field to a group-by
-  field only when both name the same occurrence, so after a layout change
-  it does not group by an entry named through the earlier layout's
-  occurrence, although summaries do
+  window's table is read from the record itself, as on the layout sorted
+  on, and keeps its repetitions. FMPXMLRESULT still names it with its
+  occurrence (`Linked tasks::Status`), as any column of another
+  occurrence than the layout's, so that an import matching names does
+  not take it for the layout's own field [I]. The export matches a sort
+  field to a group-by field only when both name the same occurrence, so
+  after a layout change it does not group by an entry named through the
+  earlier layout's occurrence, although summaries do
   ([#2196](https://github.com/OpenMaker-Dev/openmaker/issues/2196)). With
   every entry left out the records keep their order and the window counts
   as sorted, by no field [I]. On the desktop the window's sort still
