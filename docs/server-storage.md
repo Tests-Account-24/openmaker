@@ -2298,8 +2298,9 @@ It checks, over the change's net edits (`StoreBacking::net`):
    `MAX_INDEX_ENTRY`, 1,019 bytes): a value over 1,000 bytes is written as
    a list of its pieces, whose fences and piece keys under the node's path
    can begin a page, so it costs its path's keys and 7 bytes more (8 from
-   16,512 pieces on, whose last key takes three bytes), where a shorter
-   value costs them and 4. A value held in pieces is counted once, by its
+   16,512 pieces on, whose last key takes three bytes, and 10 from
+   2,113,664 pieces on, whose last key takes four bytes and a length
+   byte), where a shorter value costs them and 4. A value held in pieces is counted once, by its
    length, whenever the change puts a piece of it: also where a list stood
    at its path before the change, which is the same list after it, so that
    no net edit puts the node itself (round 4). That is what the import
@@ -2490,7 +2491,8 @@ shadow on when
 `OM_STORE_SHADOW` is set to anything but `0`; it is off otherwise, as it
 made om-server's suite take 1.9 times as long
 (docs/performance/transaction-backings.md). `OM_STORE_SHADOW_LOG` notes
-each operation's kind and what became of it in a file. A debug build of
+each operation's kind, what became of it and the hosted file's name in a
+file, a line of tab-separated columns for each. A debug build of
 the server switches the shadow on at its start too when the variable is
 set, without a test server's read and write checks, so that what real
 clients send is run on both backings: a difference there panics, which

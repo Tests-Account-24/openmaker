@@ -102,7 +102,9 @@
 //! 50,000 new records on a small table, whose every record's checks read
 //! the records node's first page while the records before it wait to be
 //! applied (docs/performance/transaction-backings.md). With `OM_STORE_SHADOW_LOG` set to a file, each
-//! operation notes there its binary, test, kind and what became of it.
+//! operation notes there, in a line of tab-separated columns, its binary,
+//! test, kind, what became of it and the hosted file's name (quoted, with
+//! anything but plain characters escaped: a name is the host's input).
 //!
 //! **Under real clients.** A debug build of the server switches the shadow
 //! on at its start when `OM_STORE_SHADOW` is set
@@ -606,14 +608,15 @@ impl Twin {
 }
 
 impl Shadow {
-    fn count(&self, what: impl FnOnce(&mut ShadowCounts), kind: &str, note: &str) {
+    fn count(&self, what: impl FnOnce(&mut ShadowCounts), file: &str, kind: &str, note: &str) {
         what(&mut self.counts.lock().unwrap_or_else(PoisonError::into_inner));
-        self.note(kind, note);
+        self.note(file, kind, note);
     }
 
     /// Note `kind` and `what` in `OM_STORE_SHADOW_LOG`, with the test's
-    /// name.
-    fn note(&self, kind: &str, what: &str) {
+    /// name, and last the name of the hosted file `file`, so that a server
+    /// hosting several files says which one each operation was of.
+    fn note(&self, file: &str, kind: &str, what: &str) {
         use std::io::Write;
         let Some(log) = std::env::var_os("OM_STORE_SHADOW_LOG") else {
             return;
@@ -623,7 +626,7 @@ impl Shadow {
             .ok()
             .and_then(|exe| Some(exe.file_stem()?.to_string_lossy().into_owned()))
             .unwrap_or_default();
-        let line = format!("{binary}\t{test}\t{kind}\t{what}\n");
+        let line = format!("{binary}\t{test}\t{kind}\t{what}\t{file:?}\n");
         if let Ok(mut file) = std::fs::OpenOptions::new()
             .create(true)
             .append(true)
@@ -666,6 +669,7 @@ impl Shadow {
         let skip = |why: &'static str| {
             self.count(
                 |c| *c.skipped.entry((kind.clone(), why)).or_default() += 1,
+                &file.name,
                 &kind,
                 why,
             );
@@ -698,7 +702,12 @@ impl Shadow {
                 };
                 match Twin::of(store) {
                     Ok(twin) => {
-                        self.count(|c| *c.made.entry(why).or_default() += 1, &kind, why);
+                        self.count(
+                            |c| *c.made.entry(why).or_default() += 1,
+                            &file.name,
+                            &kind,
+                            why,
+                        );
                         twin
                     }
                     Err(no) => {
@@ -713,6 +722,7 @@ impl Shadow {
             fault: fault_now(),
             shadow: Arc::clone(self),
             key,
+            name: Arc::from(file.name.as_str()),
             kind,
             operation: operation.clone(),
             version: store.version(),
@@ -731,6 +741,8 @@ pub(crate) struct Shadowed {
     fault: Fault,
     shadow: Arc<Shadow>,
     key: (u32, u64),
+    /// The hosted file's name, for the log's notes.
+    name: Arc<str>,
     kind: String,
     operation: Operation,
     version: u64,
@@ -997,6 +1009,7 @@ impl Shadowed {
             fault,
             shadow,
             key,
+            name,
             kind,
             operation,
             version,
@@ -1021,6 +1034,7 @@ impl Shadowed {
                 return TwinRun {
                     shadow,
                     key,
+                    name,
                     kind,
                     twin: Some(twin),
                     backing: None,
@@ -1076,6 +1090,7 @@ impl Shadowed {
                 return TwinRun {
                     shadow,
                     key,
+                    name,
                     kind,
                     twin: None,
                     backing: None,
@@ -1109,6 +1124,7 @@ impl Shadowed {
             return TwinRun {
                 shadow,
                 key,
+                name,
                 kind,
                 twin: Some(twin),
                 backing: Some(backing),
@@ -1142,6 +1158,7 @@ impl Shadowed {
         TwinRun {
             shadow,
             key,
+            name,
             kind,
             twin: Some(twin),
             backing: Some(backing),
@@ -1157,6 +1174,8 @@ impl Shadowed {
 pub(crate) struct TwinRun {
     shadow: Arc<Shadow>,
     key: (u32, u64),
+    /// The hosted file's name, for the log's notes.
+    name: Arc<str>,
     kind: String,
     /// The twin; `None` when it is to be made again.
     twin: Option<Twin>,
@@ -1180,6 +1199,7 @@ impl TwinRun {
         let TwinRun {
             shadow,
             key,
+            name,
             kind,
             twin,
             backing,
@@ -1190,6 +1210,7 @@ impl TwinRun {
         if let Some(what) = exempt.filter(|_| end.kept()) {
             shadow.count(
                 |c| *c.stated.entry((kind.clone(), what)).or_default() += 1,
+                &name,
                 &kind,
                 what,
             );
@@ -1259,6 +1280,7 @@ impl TwinRun {
             // A counted difference: the twin is made again.
             shadow.count(
                 |c| *c.stated.entry((kind.clone(), what)).or_default() += 1,
+                &name,
                 &kind,
                 what,
             );
@@ -1280,6 +1302,7 @@ impl TwinRun {
                                     .entry((kind.clone(), "net edits past one entry's bounds"))
                                     .or_default() += 1
                             },
+                            &name,
                             &kind,
                             "net edits past one entry's bounds",
                         );
@@ -1343,10 +1366,10 @@ impl TwinRun {
             }
         }
         if stats.limited_reads > 0 {
-            shadow.note(&kind, "read with a limit");
+            shadow.note(&name, &kind, "read with a limit");
         }
         if !differences.is_empty() {
-            shadow.note(&kind, "different");
+            shadow.note(&name, &kind, "different");
             return Err(differences.join("; "));
         }
         if remade {
@@ -1356,6 +1379,7 @@ impl TwinRun {
             // next operation.
             shadow.count(
                 |c| *c.stated.entry((kind.clone(), INDEX_DROPPED)).or_default() += 1,
+                &name,
                 &kind,
                 INDEX_DROPPED,
             );
@@ -1367,6 +1391,7 @@ impl TwinRun {
                 c.taken_back += u64::from(!kept);
                 c.refused += u64::from(refused_alike);
             },
+            &name,
             &kind,
             match (kept, refused_alike) {
                 (true, _) => "compared",
