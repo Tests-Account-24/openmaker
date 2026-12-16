@@ -678,14 +678,23 @@ Slide panel contents use their own fill and border and clip their children
 to the contents frame.
 A tab or slide control's panels are the children it lists that exist, are
 its own panel kind (tab panels of a tab control, slide panels of a slide
-control) and name it as their parent. Browse, the Layout canvas,
-`GetLayoutObjectAttribute`, Preview, Print and PDF pick the front panel
-among these only, so a malformed list (a missing id, another control's
-panel, or tab and slide panels mixed) gets the same front panel in each.
-A listed panel that is not the control's own never draws in Browse;
-reports skip one that names another parent and refuse a slide panel in a
-tab control. How FileMaker treats such a list is unmeasured; this is
-OpenMaker's choice.
+control) and name it as their parent. Browse, the Layout canvas, scripted
+field traversal, `GetLayoutObjectAttribute`, Preview, Print and PDF choose
+the front panel among these only. With a malformed list (a missing id,
+another control's panel, or tab and slide panels mixed) each view chooses
+from the same panels. A listed panel that is not the control's own never
+shows through it. Browse does not draw it there; when no control claims
+it, the Layout canvas does not draw it or what it holds, and traversal does
+not enter its fields. Reports skip one that names another parent and
+refuse a slide panel in a tab control. The order of choice still
+differs by view, as for a well-formed control: after the window's own
+choice, Browse, reports and `GetLayoutObjectAttribute` take the default
+panel before the saved current one, while the Layout canvas, traversal and
+a calculation without a window take the current one first
+([#2348](https://github.com/OpenMaker-Dev/openmaker/issues/2348)). So with
+children 2, 3 and a missing 7, default 3 and current 2, Browse shows 3 and
+the Layout canvas 2. How FileMaker treats a malformed list is unmeasured;
+this is OpenMaker's choice.
 Browse shows no authoring part tabs or object kind captions.
 
 - Browse and the Layout canvas draw [vertical Text labels](portable-pdf.md#vertical-labels)

@@ -11,10 +11,15 @@ use crate::{LayoutObject, ObjectKind, ObjectStore};
 /// other object.
 ///
 /// Every view that picks or draws a front panel (Browse, the Layout
-/// canvas, `GetLayoutObjectAttribute`, Preview, Print and PDF) chooses
-/// among these, so a malformed child list (a missing id, another
-/// control's panel, tab and slide panels mixed) resolves the same way in
-/// each. How FileMaker treats such a list is unmeasured.
+/// canvas, field traversal, `GetLayoutObjectAttribute`, Preview, Print and
+/// PDF) chooses among these, so with a malformed child list (a missing id,
+/// another control's panel, tab and slide panels mixed) each chooses from
+/// the same panels, and a listed panel outside them never shows. The
+/// order of choice still differs by view: after a window's own choice,
+/// Browse, reports and a host with a window take the default panel before
+/// the current one, while the Layout canvas, field traversal and a host
+/// without a window take the current panel first. How FileMaker treats
+/// such a list is unmeasured.
 pub fn control_panels<'a, F>(
     control: &'a LayoutObject,
     object: F,
@@ -41,6 +46,10 @@ pub struct PanelContents {
     controls: BTreeMap<u64, u64>,
     initial: BTreeMap<u64, u64>,
     popovers: BTreeSet<u64>,
+    /// Tab and slide panels that no control claims ([`control_panels`])
+    /// but that a control lists or names as its parent. Browse never draws
+    /// one through a control, so neither do the canvas and traversal.
+    rejected: BTreeSet<u64>,
 }
 
 impl PanelContents {
@@ -72,7 +81,27 @@ impl PanelContents {
                 contents.initial.insert(control.id, initial);
             }
         }
-        if !contents.controls.is_empty() || !contents.popovers.is_empty() {
+        let control = |id: &u64| {
+            index.get(id).is_some_and(|o| {
+                matches!(o.kind(), ObjectKind::TabControl | ObjectKind::SlideControl)
+            })
+        };
+        let listed: BTreeSet<u64> = index
+            .values()
+            .filter(|o| control(&o.id))
+            .flat_map(|o| o.children.iter().copied())
+            .collect();
+        contents.rejected = index
+            .values()
+            .filter(|o| matches!(o.kind(), ObjectKind::TabPanel | ObjectKind::SlidePanel))
+            .filter(|o| !contents.controls.contains_key(&o.id))
+            .filter(|o| listed.contains(&o.id) || o.parent.as_ref().is_some_and(control))
+            .map(|o| o.id)
+            .collect();
+        if !contents.controls.is_empty()
+            || !contents.popovers.is_empty()
+            || !contents.rejected.is_empty()
+        {
             contents.parents = index
                 .values()
                 .filter_map(|o| Some((o.id, o.parent?)))
@@ -88,6 +117,7 @@ impl PanelContents {
 
     /// Whether every enclosing panel is frontmost and every enclosing
     /// popover is open. The popover itself is subject to the same rule.
+    /// A panel no control claims never is.
     pub fn visible(
         &self,
         object: u64,
@@ -95,7 +125,8 @@ impl PanelContents {
         open_popovers: &BTreeSet<u64>,
     ) -> bool {
         self.walk(object, |key| {
-            (!self.popovers.contains(&key) || open_popovers.contains(&key))
+            !self.rejected.contains(&key)
+                && (!self.popovers.contains(&key) || open_popovers.contains(&key))
                 && self.controls.get(&key).is_none_or(|&control| {
                     front
                         .get(&control)
@@ -137,14 +168,15 @@ impl PanelContents {
     }
 
     /// Bring the object's enclosing panels to the front in the window's
-    /// view. The store stays untouched.
+    /// view. The store stays untouched. Nothing can reveal an object
+    /// inside a panel no control claims.
     pub fn reveal(&self, object: u64, front: &mut BTreeMap<u64, u64>) {
         let mut enclosing = Vec::new();
         if self.walk(object, |key| {
             if let Some(&control) = self.controls.get(&key) {
                 enclosing.push((control, key));
             }
-            true
+            !self.rejected.contains(&key)
         }) {
             front.extend(enclosing);
         }
@@ -177,6 +209,7 @@ mod tests {
             controls: [(2, 3), (67, 68), (69, 68)].into(),
             initial: [(3, 2), (68, 69)].into(),
             popovers: [5].into(),
+            rejected: BTreeSet::new(),
         };
         let mut front = BTreeMap::new();
         assert!(!contents.visible(1, &front, &BTreeSet::new()));

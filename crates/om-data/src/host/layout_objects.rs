@@ -1011,6 +1011,9 @@ impl ObjectState for HostState<'_, '_> {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::{BTreeMap, BTreeSet};
+
+    use om_layout::panels::PanelContents;
     use om_layout::{Layout, LayoutObject, ObjectStore, Rect, TabObject};
 
     use super::*;
@@ -1216,15 +1219,17 @@ mod tests {
         assert_eq!(named_segment(&l, bar, ""), None);
     }
 
-    /// Browse, `isFrontTabPanel`, Preview, Print and PDF pick a control's
-    /// front panel among the same children ([`control_panels`]), so a
-    /// malformed list resolves alike in each. FileMaker's choice for such a
+    /// Browse, `isFrontTabPanel`, Preview, Print, PDF, the Layout canvas
+    /// and field traversal pick a control's front panel among the same
+    /// children ([`control_panels`]), so a malformed list never shows a
+    /// panel that is not the control's own. FileMaker's choice for such a
     /// list is unmeasured.
     #[test]
     fn every_view_picks_the_front_panel_among_the_controls_own_panels() {
         // Control 1's type, child list and default and current panel keys,
         // the window's choice, the front panel a window and the file pick,
-        // and the other objects (id, type, parent). 0 is none.
+        // and the other objects (id, type, parent). 0 is none, except as
+        // an object id.
         type Case = (
             u32,
             &'static [u64],
@@ -1234,19 +1239,23 @@ mod tests {
             &'static [(u64, u32, u64)],
         );
         #[rustfmt::skip]
-        let cases: [Case; 6] = [
+        let cases: [Case; 7] = [
             // Well formed: a window opens on the default, the file keeps the
             // current one.
             (11, &[2, 3], (3, 2), 0, (3, 2), &[(2, 12, 1), (3, 12, 1)]),
             // The default names another control as its parent.
             (11, &[2, 3], (2, 2), 0, (3, 3), &[(2, 12, 9), (3, 12, 1)]),
-            // A slide panel in a tab control's list, and the reverse.
-            (11, &[2, 3], (2, 2), 0, (3, 3), &[(2, 17, 1), (3, 12, 1)]),
+            // A slide panel in a tab control's list, with a field on it that
+            // traversal must not enter, and the reverse.
+            (11, &[2, 3], (2, 2), 0, (3, 3), &[(2, 17, 1), (3, 12, 1), (4, 1, 2)]),
             (16, &[2, 3], (0, 0), 0, (3, 3), &[(2, 12, 1), (3, 17, 1)]),
             // A missing id, chosen and stored, and the control itself.
             (11, &[7, 1, 3], (7, 7), 7, (3, 3), &[(3, 12, 1)]),
             // No panel of its own: none is front, even one chosen.
             (11, &[2], (2, 2), 2, (0, 0), &[(2, 12, 9)]),
+            // Its only child is another control's panel with id 0, which
+            // must not stand in for "none".
+            (11, &[0], (0, 0), 0, (0, 0), &[(0, 12, 9)]),
         ];
         let some = |id: u64| Some(id).filter(|&id| id != 0);
         for (i, (kind, children, (default, current), chosen, (window, stored), objects)) in
@@ -1284,6 +1293,14 @@ mod tests {
             assert_eq!(picked, some(window), "case {i}");
             let picked = NoRecord.front_panel(&layout, &control);
             assert_eq!(picked, some(stored), "case {i}");
+            // The canvas and traversal show the file's pick and what is on
+            // it, and nothing else.
+            let contents = PanelContents::new(&layout.objects);
+            for &(id, _, parent) in objects {
+                let shown = contents.visible(id, &BTreeMap::new(), &BTreeSet::new());
+                let front = some(stored).is_some_and(|front| front == id || front == parent);
+                assert_eq!(shown, front, "case {i}, object {id}");
+            }
         }
     }
 
