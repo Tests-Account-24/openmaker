@@ -182,6 +182,26 @@ fn export_to(name: &str) -> ScriptStep {
     )
 }
 
+/// The desktop's query must see the variables of the running script
+/// when it reads a calculated column and a summary of that column.
+#[test]
+fn a_query_reads_script_variables_in_both_a_field_and_its_summary() {
+    let scripts = [fixture::script(
+        1,
+        "Query rates",
+        vec![
+            set_variable("$$rate", "3"),
+            set_variable("$fee", "2"),
+            show(
+                r#"ExecuteSQLe ( "SELECT Rated, Average FROM Tasks WHERE Name = 'Ship'" ; "|" ; "" )"#,
+            ),
+        ],
+    )];
+    let (mut app, _hosted, _file) = open_tasks("query-rates", &scripts);
+    // One matching record. Its Count is 5, so Rated and its average are 5 * 3 + 2.
+    run(&mut app, "Query rates", "17|17");
+}
+
 #[test]
 fn a_grouped_export_summarizes_each_group() {
     let name = format!("om-gui-grouped-{}.tab", std::process::id());

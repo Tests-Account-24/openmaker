@@ -4930,14 +4930,26 @@ impl CalcHost for WorkerHost<'_> {
         default_call(function)
     }
 
-    /// `ExecuteSQL` and `ExecuteSQLe` query the file through the provider,
-    /// waiting for what they read as other script calculations do, with
-    /// the window's unsaved edits on the current record.
     fn call_reporting(
         &mut self,
         function: HostFunction<'_>,
         args: &[Value],
         context: &Context,
+    ) -> (Value, Option<CalcError>) {
+        self.call_reading(function, args, context, None)
+    }
+}
+
+impl WorkerHost<'_> {
+    /// `ExecuteSQL` and `ExecuteSQLe` query the file through the provider,
+    /// waiting for what they read as other script calculations do, with
+    /// the window's unsaved edits on the current record.
+    fn call_reading(
+        &mut self,
+        function: HostFunction<'_>,
+        args: &[Value],
+        context: &Context,
+        variables: Option<om_data::runtime::StepVariables<'_>>,
     ) -> (Value, Option<CalcError>) {
         if let Some(variant) = om_data::sql::calc::Variant::of(&function) {
             let Some(schema) = self.schema().cloned() else {
@@ -4960,10 +4972,14 @@ impl CalcHost for WorkerHost<'_> {
             } else {
                 file
             };
-            // A report row's query reads the script's variables, as the
-            // row's other calculations do (`variables`).
-            let vars = match (&mut self.lent, self.report_record.is_some()) {
-                (Some((locals, globals)), true) => Vars::Scoped { locals, globals },
+            // Script calculations supply their own scope. Report rows
+            // evaluated by the host use the variables lent for printing.
+            let vars = match (variables, &mut self.lent, self.report_record.is_some()) {
+                (Some(v), _, _) => Vars::Scoped {
+                    locals: v.locals,
+                    globals: v.globals,
+                },
+                (None, Some((locals, globals)), true) => Vars::Scoped { locals, globals },
                 _ => Vars::Shared(&mut self.s.file.variables),
             };
             return om_data::host::sql::execute(file, &info, vars, 0, variant, args);
@@ -5020,6 +5036,16 @@ impl ScriptHost for WorkerHost<'_> {
             repetition,
             Some(variables),
         )
+    }
+
+    fn call_reporting_with_variables(
+        &mut self,
+        function: HostFunction<'_>,
+        args: &[Value],
+        context: &Context,
+        variables: om_data::runtime::StepVariables<'_>,
+    ) -> (Value, Option<CalcError>) {
+        self.call_reading(function, args, context, Some(variables))
     }
 
     fn summary_with_variables(
