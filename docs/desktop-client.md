@@ -1725,6 +1725,13 @@ Inferred, unmeasured in Pro:
   events wait behind it. The macOS Edit menu targets a particular
   editor, so its field commands are unavailable during the move.
 
+  A [queued Tab or Shift-Tab](https://github.com/OpenMaker-Dev/openmaker/issues/1960)
+  from a portal editor waits for outstanding reads of the portal's
+  table. Otherwise Shift-Tab from the creation row can skip saved
+  rows while their editors reload and send a paste outside the portal.
+  This wait is OpenMaker's choice. FileMaker Pro's behavior with
+  delayed replies is unmeasured.
+
   When Tab moves between portal editors, OnObjectEnter waits for
   the previous field's exit triggers to approve the move. If the exit
   refreshes the window, queued typing still reaches the destination,
