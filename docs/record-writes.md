@@ -70,7 +70,13 @@ FileMaker Pro's order:
   disconnects.
 - An edit is refused when the record's modification count, from the lock
   and from the stored `fc`, differs from the count read when the record was
-  displayed. In a desktop script, a successful single-file record session
+  displayed. A missing `fc` means zero. If a stored count is malformed,
+  OpenMaker still displays that record and its neighbors. It leaves the
+  record's version unknown and refuses edits and deletes with error 306
+  while the count is unreadable, even if the lock would report zero.
+  Other records keep their own version checks. FileMaker Pro's behavior
+  with a malformed count is unmeasured.
+- In a desktop script, a successful single-file record session
   advances the current record's version to the count verified on readback
   for that table and record. This lets a second Set Field after Commit
   Records edit the same record. A refresh, a write to a different record,

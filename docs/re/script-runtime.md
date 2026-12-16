@@ -4755,10 +4755,12 @@ Server engine (11.3, 11.5)
   joins, filters, groups, aggregates or projects (`SqlSource::interrupted`,
   through om-data's `CalcSource::interrupted` from the session; the query
   ends with FQL's engine error 1, "Operation aborted", and the script with
-  the abort's 1), finds that test candidates and sorts every 256
-  records (error 1), and Import and Export Records before every row and
-  record (error 1; the import's rows are dropped, its own transaction or
-  taken out of the script's, and the export writes no file; before, an
+  the abort's 1), finds that test candidates, sorts, and related reads
+  (over their source records, a table they scan and a Text equality's
+  index candidates they compare again) every 256 records (error 1), and
+  Import and Export Records before every row and record (error 1; the
+  import's rows are dropped, its own transaction or taken out of the
+  script's, and the export writes no file; before, an
   import ran on past the limit and committed every row). Before, a three-way join kept a script past its time
   limit and past shutdown's wait for minutes. A calculation asks
   (`CalcHost::interrupted`) every 16 custom function calls, `While`
@@ -4766,9 +4768,18 @@ Server engine (11.3, 11.5)
   `PatternCount` and `Substitute` about every million characters they
   compare or copy: it ends with error 1 and the result `?` (which
   `EvaluationError` does not catch), the step goes on with that value,
-  and the script stops before its next step with the abort's 1. A record
-  rule's calculation (auto-enter, stored calculation, validation) stopped
-  this way refuses the commit, so the record stays uncommitted and is
+  and the script stops before its next step with the abort's 1. A
+  related read that its check stops ends the calculation the same way,
+  also inside a Design function such as `ValueListItems`, or inside an
+  unstored calculation that a find, sort, summary or export reads or
+  that a relationship matches on:
+  not as that read's error, which `EvaluationError` and `IsValid` would
+  catch, nor as no related record, for which `Lookup` would give its
+  fail value. Go to Portal Row stopped in its related read fails with 1,
+  not 103, and so does Go to Record stopped while it checks that the
+  record it went to has the active portal row, not 101. A record rule's
+  calculation (auto-enter, stored calculation, validation) stopped this
+  way refuses the commit, so the record stays uncommitted and is
   reverted, and Set Next Serial Value refuses (1) once the script is
   aborted. Before, one formula of nested `While`s (50,000 by 50,000
   iterations, about an hour) kept a script past every limit. FileMaker
@@ -6639,10 +6650,12 @@ Transactions (8; write-path.md; docs/record-writes.md)
   another client since the window read it: 306), and the locks stay until
   the transaction ends, so no other user changes the script's records.
   Record pages show the held records (edits applied, new records in the
-  table's record list, deleted ones gone). Finds run on the host and see
-  its committed records only, and calculations other than on the window's
-  current record read committed values (deviation: FileMaker Pro keeps the
-  transaction's records in its own cache).
+  table's record list, deleted ones gone). In the window that opened the
+  transaction, calculations, a page's unstored calculations and summaries
+  among them, read the held edits (13.10 for the field reference; the
+  rest inferred). Finds run on the host and see its committed records
+  only (deviation: FileMaker Pro keeps the transaction's records in its
+  own cache).
 - Go to Record and Commit Records stage the edit without firing
   OnRecordCommit (13.10). Other ways of leaving a modified record,
   including a layout or mode change, still run it by inference.

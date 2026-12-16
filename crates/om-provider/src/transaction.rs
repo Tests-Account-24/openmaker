@@ -11,16 +11,21 @@
 //!   it was read: 306), and the lock is held until the transaction ends.
 //! - The values set are held here, not uploaded. Record pages show them in
 //!   every window of the file: new records join the table, deleted ones
-//!   leave it and held cells replace stored ones, but a page's unstored
-//!   calculations and summaries are computed from the stored values first.
+//!   leave it and held cells replace stored ones.
 //!   Calculation data (`DataProvider::calc_data`, what a script's
 //!   calculations read) has the held new records in every window
 //!   (calc.rs, `overlay_held_new`) and the held edits only in the window
 //!   the transaction was opened in (`overlay_held_edits`); another window
-//!   reads the saved values. Finds run on the host and see its committed
-//!   records only, and so do the related sets of an edited record; its
-//!   stored calculations keep their stored values until Commit
-//!   Transaction computes them.
+//!   reads the saved values. A page's unstored calculations and summaries
+//!   read the held edits as calculation data does (calc/held.rs), but not
+//!   the held new records
+//!   ([#2376](https://github.com/OpenMaker-Dev/openmaker/issues/2376)).
+//!   A page's index reads add the records whose field is held edited;
+//!   calculation data's do not yet
+//!   ([#2382](https://github.com/OpenMaker-Dev/openmaker/issues/2382)).
+//!   Finds run on the host and see its committed records only, and so do
+//!   the related sets of an edited record; its stored calculations keep
+//!   their stored values until Commit Transaction computes them.
 //!
 //! Commit Transaction applies the record rules (`om_data::rules`) to every
 //! held record with the transaction's options: auto-enter (unless "Skip
@@ -482,6 +487,27 @@ impl<'a> HeldEdits<'a> {
                 Change::Edit { values, .. } => Some(values),
                 _ => None,
             })
+    }
+
+    /// The existing records of `table` held with a value in one of
+    /// `cells`, in record order, a record once per transaction holding
+    /// it: those whose values there may differ from the host's.
+    pub(crate) fn editing<'s>(
+        &'s self,
+        table: u64,
+        cells: &'s [u64],
+    ) -> impl Iterator<Item = u64> + 's {
+        self.0.iter().flat_map(move |held| {
+            held.range((table, 0)..=(table, u64::MAX))
+                .filter_map(move |(&(_, record), held)| match &held.change {
+                    Change::Edit { values, .. }
+                        if cells.iter().any(|cell| values.contains_key(cell)) =>
+                    {
+                        Some(record)
+                    }
+                    _ => None,
+                })
+        })
     }
 }
 

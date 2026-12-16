@@ -689,10 +689,8 @@ Browse shows no authoring part tabs or object kind captions.
   A button, popover button or button bar segment is laid out upright,
   with its frame's width and height exchanged for a quarter turn (a half
   turn keeps them); its label, icon and frame sides then turn together
-  about the frame's center. When that
-  upright layout is too narrow for the icon and its usual 6 pt inset,
-  the inset shrinks so the icon stays inside the frame; an upright button
-  keeps the inset, and its icon can cross the frame
+  about the frame's center. A narrow upright layout shrinks the icon's
+  inset as a narrow upright button does
   ([#2372](https://github.com/OpenMaker-Dev/openmaker/issues/2372)). It
   takes clicks and shows its Hover style in its saved frame. A Text
   object's frame keeps its sides. FileMaker Pro's direction is measured
@@ -1073,7 +1071,14 @@ Browse shows no authoring part tabs or object kind captions.
   control over the edge of the button without changing the clickable area
   ([#1921](https://github.com/OpenMaker-Dev/openmaker/issues/1921)).
   OpenMaker uses absolute lengths and falls back to a 6 pt inset for a
-  left or right icon when that edge has no padding value. The 4 pt gap
+  left or right icon when that edge has no padding value. In a frame
+  narrower than the icon and that inset (after padding), the inset
+  shrinks to the width the icon leaves, so the icon stays inside the frame
+  and no label shows beside it; Preview and PDF cap a type 4 icon's 6 pt
+  inset the same way, but still refuse such a button when it stores a
+  label ([portable PDF](portable-pdf.md), [#2372](https://github.com/OpenMaker-Dev/openmaker/issues/2372)). That
+  is OpenMaker's choice: whether FileMaker Pro shrinks the inset or the
+  icon, clips the icon, or lets it cross the frame is unmeasured. The 4 pt gap
   beside the icon is an approximation. Applying the padding to label-only
   buttons, segments, popover buttons and other icon placements is inferred
   from buttons with an icon on the right (layout-model.md 5.6.1).
@@ -1258,9 +1263,14 @@ Browse shows no authoring part tabs or object kind captions.
   - **Not covered**, drawn Normal as before: buttons that perform nothing
     (other than segments), popover buttons in portal rows, which take no
     click, the objects inside a grouped button, and keyboard focus on a
-    button (In Focus, 4). A press held longer than 0.8 seconds or moved
-    more than 6 points runs nothing when it is let go (egui's click
-    limits, [#2254](https://github.com/OpenMaker-Dev/openmaker/issues/2254)).
+    button (In Focus, 4).
+  - In Browse, a long press or moving inside a button still runs its
+    action or toggles its popover when you release the primary mouse
+    button over it ([#2254](https://github.com/OpenMaker-Dev/openmaker/issues/2254)).
+    Releasing elsewhere cancels that press. It also ends if the window
+    loses focus, the pointer leaves the window or a different record
+    takes the button's place. Find mode keeps egui's click limits of
+    0.8 seconds and 6 points. FileMaker Pro's behavior is unmeasured.
   - OpenMaker Go has no pointer that rests over a button. A tap reaches the
     window only once the touch gesture is recognized: it moves the pointer
     and presses and releases in one pass, and the pointer leaves in the
@@ -1818,7 +1828,12 @@ offer Show All Records and Unsort on a full, unsorted set
 [Pausing releases Freeze Window](re/script-runtime.md#63-freeze-window-animation)
 so the user sees the script's changes. OpenMaker also releases other
 windows the script froze, since Continue can resume in the window
-where the user clicks it.
+where the user clicks it. When the script resumes, it takes the
+[current state of the other windows in that file](https://github.com/OpenMaker-Dev/openmaker/issues/245)
+too. If the user moved to another record or layout in one of them,
+Select Window sees that change. Continue and the timer wait for
+pending record locks in those windows so the script can read their
+edits. FileMaker Pro's behavior across windows here is unmeasured.
 
 With Allow User Abort on, [Cancel, Esc or Command-period](https://github.com/OpenMaker-Dev/openmaker/issues/1570)
 stops a paused script. Outside a transaction the paused window keeps
@@ -2071,10 +2086,13 @@ Limits:
   Export Field Contents.
 - While edit preparation holds a menu command's field exit, later menu
   choices are ignored. File > Close can still cancel the pending edit.
-- An Insert shortcut typed in the same frame as other keys runs its step
-  after the editor took those keys. If field traversal is pending or its
-  key shares the frame, the Insert shortcut is dropped. Command-minus
-  still belongs to Insert while the field is entered.
+- An [Insert shortcut](https://github.com/OpenMaker-Dev/openmaker/issues/542)
+  in a batch of keystrokes uses the caret and selection left by earlier
+  edits. Later typing in that batch waits for the step and goes to the
+  same editor if it still has focus. If field traversal is pending or its
+  key shares the frame, OpenMaker drops the Insert shortcut. Command-minus
+  still belongs to Insert while the field is entered. This timing is
+  unmeasured in FileMaker Pro.
 - ⌘- inserts the date while a field is entered and zooms out otherwise;
   FileMaker Pro's own shortcut for Zoom Out is unmeasured.
 
@@ -3590,8 +3608,9 @@ operation `om-author`'s `layout_setup` uses (`DataProvider::set_layout_setup`;
 reads its layouts again. The margins are edited in points (OpenMaker's
 choice: Pro's fields show the ruler's units), and are sent only when
 they or the box changed, with the setup in one commit. With the box off
-they are not offered and show the printer's, 18 / 40 / 18 / 18, as Pro's
-do (re/layout-model.md 4.2). On a layout printing in columns neither the
+they are not offered and show the printer's on the file session's paper,
+18 / 40 / 18 / 18 on US Letter ([Page Setup](page-setup.md)), as Pro's do
+(re/layout-model.md 4.2). On a layout printing in columns neither the
 box nor the margins are offered: Pro works the columns' width out from
 them, which OpenMaker does not. The General
 tab's Show records from and Menu Set, and the Printing tab's "Print in N

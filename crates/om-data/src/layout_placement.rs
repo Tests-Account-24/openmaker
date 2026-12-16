@@ -2884,6 +2884,15 @@ mod tests {
         commented.insert(2, om_formula::Token::BlockComment(text(" a /* b */ c ")));
         commented.insert(2, om_formula::Token::LineComment(text(" note\r")));
         assert!(plan_web_viewer(&before, &with(commented, reads.polish.clone()), &names).is_ok());
+        // A number written with more than 16 fractional digits shows them
+        // all, so it reads back with its stored precision (#1160).
+        let (formatted, polish) = compile("1/3 + 0.0000000000000000000");
+        let precise = WebViewerPlacement {
+            formatted,
+            polish,
+            ..viewer.clone()
+        };
+        assert!(plan_web_viewer(&before, &precise, &names).is_ok());
 
         // Names that would show as `Contacts:::Website`, which reads as
         // Contacts' `:Website`, are refused.

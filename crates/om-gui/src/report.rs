@@ -2199,8 +2199,7 @@ fn label_and_icon(object: &LayoutObject, bounds: &Rect, label: &str) -> (Rect, O
         (bounds.top + bounds.bottom) / 2.0,
     );
     let upright = turned_rect(turn, center, bounds);
-    let Some((icon, inset)) = icon_square(object, &upright, label, turn != LabelTurn::Upright)
-    else {
+    let Some((icon, inset)) = icon_square(object, &upright, label) else {
         return (upright, None);
     };
     // A label beside the icon starts 4 points after it: with the usual
@@ -2219,23 +2218,16 @@ fn label_and_icon(object: &LayoutObject, bounds: &Rect, label: &str) -> (Rect, O
 /// A button's icon square in `bounds`, ignoring inner padding, and its
 /// inset from the left edge: its side the icon size, at most the frame's;
 /// alone in the middle of the frame, or, with a label, inset 6 points from
-/// the left edge. A turned button's inset is at most what keeps the icon
-/// inside its frame, as Browse limits it (`paint_label_icon`).
-fn icon_square(
-    object: &LayoutObject,
-    bounds: &Rect,
-    label: &str,
-    turned: bool,
-) -> Option<(Rect, f64)> {
+/// the left edge. As in Browse, a frame too narrow for the icon and those
+/// 6 points takes the inset in, so the icon stays inside
+/// ([`crate::document::button_icon_inset`]), upright or turned.
+fn icon_square(object: &LayoutObject, bounds: &Rect, label: &str) -> Option<(Rect, f64)> {
     let button = object.button.as_ref().filter(|b| b.library_key != 0)?;
     let side = f64::from(button.icon_size.max(1))
         .min(bounds.width())
         .min(bounds.height())
         .max(0.0);
-    let inset = match turned {
-        true => (bounds.width() - side).clamp(0.0, 6.0),
-        false => 6.0,
-    };
+    let inset = crate::document::button_icon_inset(6.0, bounds.width(), side);
     let x = if label.is_empty() {
         (bounds.left + bounds.right) / 2.0
     } else {

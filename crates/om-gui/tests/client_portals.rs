@@ -1667,13 +1667,17 @@ const QUICK_FOUND: &str = "Get ( LastError ) & \":\" & Get ( FoundCount ) & \":\
 /// The portal sorts its own rows by Notes::Body, descending (its
 /// `KSortOrder`, key 10 of its attribute catalog, calc-encoding.md 8).
 fn sort_portal(root: &mut OwnedNode) {
+    sort_portal_by(root, NOTES_OCCURRENCE, BODY);
+}
+
+fn sort_portal_by(root: &mut OwnedNode, occurrence: u64, field: u64) {
     let spec = SortSpec {
         keep_sorted: true,
         blanks_last: false,
         fields: vec![SortEntry {
             field: SpecField {
-                occurrence: Some(NOTES_OCCURRENCE),
-                field: BODY,
+                occurrence: Some(occurrence),
+                field,
                 repetition: 1,
             },
             summary: None,
@@ -1954,6 +1958,62 @@ fn portal_rows_move_and_write_their_records() {
             (3, vec!["changed".to_owned()])
         ]
     );
+}
+
+/// The first move is refused by OnRecordCommit. Keep the record open
+/// with both edits, then save them before moving on the second try.
+#[test]
+fn go_to_list_of_records_waits_for_the_edits_to_commit() {
+    let hosted = host_with("list-commit", |root| {
+        add_layout_trigger_script(root, TriggerEvent::RecordCommit, 92, "refuse once");
+        add_script(
+            root,
+            &hidden(fixture::script(
+                92,
+                "Refuse once",
+                vec![
+                    note("$$calls", "$$calls + 1"),
+                    fixture::exit_with("$$calls > 1"),
+                ],
+            )),
+        );
+        let mut list = ScriptStep::new(228);
+        list.set_calculation(7, Some(&calc("2")));
+        let state = r#"Get ( LastError ) & "/" & Get ( RecordID ) & "/" & Get ( FoundCount ) & "/" & $$calls"#;
+        add_script(
+            root,
+            &fixture::script(
+                91,
+                "List after edit",
+                vec![
+                    fixture::on(86, true),
+                    fixture::go_to_layout(PORTALS),
+                    fixture::go_to_record(1),
+                    note("$$calls", "0"),
+                    set_field(OCCURRENCE, STATUS, 0, r#""xyz""#),
+                    set_field(NOTES_OCCURRENCE, BODY, 0, r#""pending""#),
+                    list.clone(),
+                    note("$first", state),
+                    note("$value", "Tasks::Status"),
+                    list,
+                    note("$second", state),
+                    show(r#""moves " & $first & "/" & $value & " then " & $second"#),
+                ],
+            ),
+        );
+    });
+    let mut app = open(&hosted);
+    expect(
+        &mut app,
+        "List after edit",
+        "moves 20/1/2/1/xyz then 0/2/1/2",
+    );
+    let statuses = stored(&hosted, TABLE, &[(STATUS, 1)]);
+    assert_eq!(
+        statuses,
+        [(1, vec!["xyz".to_owned()]), (2, vec![String::new()])]
+    );
+    assert_eq!(left_values(&hosted).1, "pending");
 }
 
 #[test]
@@ -5818,6 +5878,9 @@ fn scripted_field_moves_skip_back_tabs_and_follow_the_portal_rows() {
             go_to_field(OCCURRENCE, NAME),
             ScriptStep::new(4),
             note("$path", "Get ( ActiveFieldName )"),
+            go_to_field(OCCURRENCE, SETTING),
+            ScriptStep::new(5),
+            note("$path", r#"$path & "/" & Get ( ActiveFieldName )"#),
             go_to_field(NOTES_OCCURRENCE, BODY),
         ];
         for step in [5, 4, 4, 4, 4, 5] {
@@ -5832,10 +5895,13 @@ fn scripted_field_moves_skip_back_tabs_and_follow_the_portal_rows() {
     });
     let mut app = open(&hosted);
     expect(&mut app, "Show portals", "on Portals");
+    common::wait_until(&mut app, "Code on the default tab", |app| {
+        app.state().is_settled() && common::find_text_field(app, "Code").is_some()
+    });
     expect(
         &mut app,
         "Follow fields",
-        "path Code/Name0/Body1/Body2/Body3/Setting0/Body3",
+        "path Code/Code/Name0/Body1/Body2/Body3/Setting0/Body3",
     );
     common::wait_until(&mut app, "the creation row editor", |app| {
         app.query_all(
@@ -6404,7 +6470,9 @@ fn tab_the_portal(root: &mut OwnedNode) {
             .expect("the portal and Code at the top level");
     let mut tab = Vec::new();
     uint(3, 18, &mut tab);
+    // Browse opens on Code even though the file was saved on Notes.
     uint(5, FIRST_TAB, &mut tab);
+    uint(6, NOTES_TAB, &mut tab);
     let mut control = Vec::new();
     uint(1, 11, &mut control);
     uint(2, TABS, &mut control);
@@ -7224,6 +7292,29 @@ fn a_sorted_portals_rows_are_numbered_as_browse_shows_them() {
     assert_eq!(
         stored(&hosted, NOTES, &[(BODY, 1)]),
         [(1, vec!["Hi".to_owned()]), (2, vec!["first".to_owned()])]
+    );
+}
+
+/// With no path to the sort key, Browse filters in relationship order.
+/// Go to Portal Row must reach the first match and Go to Related Record
+/// must keep both matches, skipping the record between them.
+#[test]
+fn a_filtered_portal_ignores_a_disconnected_sort_key_in_browse_and_scripts() {
+    let hosted = host_with("filtered-disconnected", |root| {
+        append_notes(root, &[(4, "third")]);
+        fixture::add_occurrence(root, OTHER_TASKS, "Other tasks", TABLE);
+        shaped_portal(root, PORTAL_FLAGS | 0x8, 3, 1);
+        sort_portal_by(root, OTHER_TASKS, fixture::COUNT);
+        portal_filter(root, "Notes::Body ≠ \"second\"");
+    });
+    let mut app = open(&hosted);
+    expect(&mut app, "Show portals", "on Portals");
+    wait_for_body(&mut app, 0, "first");
+    wait_for_body(&mut app, 1, "third");
+    expect(
+        &mut app,
+        "Filtered",
+        "filtered row 0:1:first, related 0:Notes:2:1:first, first first, last third",
     );
 }
 

@@ -53,6 +53,9 @@ pub(crate) struct LayoutSetup {
     fixed: bool,
     margins: [f64; 4],
     stored_margins: Option<[f64; 4]>,
+    /// The printer's margins on the file session's paper, in the same
+    /// order, shown with "Use fixed page margins" off.
+    printer: [f64; 4],
     /// "Print in N columns" as stored, shown, not offered.
     columns: (bool, u32),
     tab: usize,
@@ -72,13 +75,15 @@ const NOT_READ: &str = "OpenMaker does not read or change this option yet.";
 impl LayoutSetup {
     /// The dialog for `layout` of window `window`, named `name`, with the
     /// definition `def` (its flags `f1`, menu set, fixed page margins and
-    /// columns), in the layout menus or not, at revision `expected`.
+    /// columns), in the layout menus or not, at revision `expected`, in a
+    /// file session printing on `paper`.
     pub(crate) fn new(
         window: u32,
         (layout, expected): (u32, om_data::layout_placement::Revision),
         (name, occurrence): (String, String),
         def: &om_layout::LayoutDef,
         in_menus: bool,
+        paper: &om_layout::paper::PaperSettings,
     ) -> Self {
         let (flags, menu_set) = (def.flags, def.menu_set_key);
         // A layout without stored margins shows 36 points, which every
@@ -114,6 +119,10 @@ impl LayoutSetup {
             fixed: flags & printing::FIXED_PAGE_MARGINS != 0,
             margins: stored_margins.unwrap_or([36.0; 4]),
             stored_margins,
+            printer: {
+                let m = paper.printer_margins();
+                [m.top, m.bottom, m.left, m.right]
+            },
             columns: (
                 flags & printing::COLUMNS != 0,
                 def.print_column_count.max(1),
@@ -419,11 +428,10 @@ impl LayoutSetup {
                 "OpenMaker keeps the page margins of a layout that prints in columns.",
             );
         });
-        let printer = om_layout::paper::printer_margins();
         let shown = if self.fixed {
             self.margins
         } else {
-            [printer.top, printer.bottom, printer.left, printer.right]
+            self.printer
         };
         // Top and Bottom at the left, Left and Right at the right.
         let sides = [
