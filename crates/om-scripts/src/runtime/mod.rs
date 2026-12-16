@@ -1177,8 +1177,9 @@ impl Runtime {
                 self.halt_on_host_error(host, code);
                 continue;
             }
+            let stepping = self.stack.last().map(|frame| frame.id);
             let waiting = self.next_step(host);
-            self.debug_stepped();
+            self.debug_stepped(stepping);
             if waiting {
                 return RunState::Waiting;
             }
@@ -1748,7 +1749,7 @@ impl Runtime {
         match mode {
             QueueMode::Continue => {}
             QueueMode::Halt => self.halt_script(host),
-            QueueMode::Exit => self.exit_frame(host, true),
+            QueueMode::Exit => self.exit_for_new_script(host),
             QueueMode::Resume => self.resume(),
             QueueMode::Pause => {
                 if let Some(top) = self.stack.last_mut() {
@@ -1799,6 +1800,9 @@ impl Runtime {
             self.halt_script(host);
             return;
         };
+        // A frame queued below has become the running one: a frame that
+        // comes on top of it now is its sub-script or trigger (debug.rs).
+        self.queued.remove(&caller.id);
         if triggered {
             self.allow_abort = caller.saved_allow_abort;
             self.capture = caller.saved_capture;
@@ -1810,6 +1814,22 @@ impl Runtime {
             {
                 let _ = host.use_window(caller_window);
             }
+        }
+    }
+
+    /// Queue mode Exit: the running frame ends for a script started in its
+    /// place. A frame queued below it stays queued, to run after the new
+    /// script, which is no sub-script of it.
+    fn exit_for_new_script(&mut self, host: &mut dyn ScriptHost) {
+        let queued = self
+            .stack
+            .len()
+            .checked_sub(2)
+            .map(|below| self.stack[below].id)
+            .filter(|id| self.queued.contains(id));
+        self.exit_frame(host, true);
+        if let Some(id) = queued.filter(|&id| self.stack.last().is_some_and(|f| f.id == id)) {
+            self.queued.insert(id);
         }
     }
 

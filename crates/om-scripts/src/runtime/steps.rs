@@ -635,7 +635,7 @@ impl Runtime {
             }
             QueueMode::Exit => {
                 let button = self.stack.pop().expect("button frame");
-                self.exit_frame(host, true);
+                self.exit_for_new_script(host);
                 if self.stack.is_empty() {
                     self.reset_for_new_script();
                 }
