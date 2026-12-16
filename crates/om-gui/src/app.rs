@@ -6915,45 +6915,33 @@ impl OpenMakerApp {
         );
     }
 
-    /// The host's answer to Save Layout. Placed: the new field is dropped
-    /// from the canvas and every window of the file reads the layout again,
-    /// as the host now stores it. The layout changed since it was shown
-    /// (306): nothing was written; the field is dropped and the layout read
-    /// again, for the user to place it on what is there now. Refused for
-    /// another reason: it stays for the user to change. Not sent, or sent
-    /// without an answer: it is dropped, and the layout read again shows
-    /// whether the host placed it.
-    /// A new button's answer is read the same way.
+    /// A button, text, portal or web viewer stays on the canvas until
+    /// the host confirms placement. A conflict means nothing was written.
+    /// An uncertain answer must keep the original revision for the host
+    /// to recognize a placement it may already have made.
     fn layout_object_placed(&mut self, ctx: &egui::Context, result: Result<(), DataError>) {
         self.w.layout_workspace.saving = false;
-        let reread = match &result {
-            Ok(_) => true,
+        match &result {
+            Ok(()) => self.w.layout_workspace.drop_new_object(),
             Err(err) => {
-                !err.lost
-                    && err
-                        .code
-                        .is_none_or(|code| code == om_data::layout_placement::CONFLICT)
-            }
-        };
-        if reread {
-            self.w.layout_workspace.drop_new_object();
-        }
-        if let Err(err) = &result {
-            self.fail(err);
-        }
-        if reread {
-            let file = self.w.file_id;
-            for id in self.window_ids() {
-                self.with_window(id, |app| {
-                    if app.w.file_id != file {
-                        return;
+                self.fail(err);
+                if !err.lost && err.code == Some(om_data::layout_placement::CONFLICT) {
+                    if let Some(layout) = self.w.session.as_ref().and_then(|s| s.layout) {
+                        self.w.layout_workspace.placement_refused(layout);
                     }
-                    app.w.document.clear_layout_cache();
-                    app.w.calcs.data_changed();
-                    let key = app.w.session.as_mut().and_then(Session::refresh);
-                    app.request_layout(ctx, key);
-                });
+                    self.error = Some(
+                        "The layout changed. Your new object and its settings are kept. \
+                         Review its position, then choose Save Layout to place it or Revert Layout \
+                         to discard unsaved changes."
+                            .into(),
+                    );
+                } else {
+                    self.note_kept_drafts(err);
+                }
             }
+        }
+        if layout_needs_refresh(&result) {
+            self.reread_file_layouts(ctx);
         }
     }
 
@@ -7944,6 +7932,7 @@ impl OpenMakerApp {
                 };
                 if session.layout == Some(layout_id) {
                     self.w.layout_workspace.objects_read(
+                        layout_id,
                         &session.geometry,
                         result.as_ref().ok().and_then(Option::as_ref),
                     );
