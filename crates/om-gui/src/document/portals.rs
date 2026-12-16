@@ -488,6 +488,9 @@ fn paint_rows(
             } else {
                 // egui moves a clipped bar over the last visible fields.
                 // Keep it at the portal edge, including when it has no thumb.
+                // The empty track must still intercept a layout click,
+                // which would otherwise commit the current record.
+                child.interact(track, id.with("track"), Sense::CLICK);
                 area = area
                     .max_width(viewport.width() - width)
                     .scroll_bar_visibility(AlwaysHidden);
@@ -1003,6 +1006,10 @@ mod tests {
                     },
                     |context| {
                         egui::CentralPanel::default().show(context, |ui| {
+                            // A click reaching the layout would commit the record.
+                            let background =
+                                ui.interact(rect, ui.scope_id().with("layout"), Sense::CLICK);
+                            assert!(!background.clicked(), "click reached layout, flags={flags}");
                             clicked = paint_rows(
                                 ui,
                                 &object,

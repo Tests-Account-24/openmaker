@@ -924,9 +924,11 @@ version unknown), two portals with flags `0x11` and `0x15` had fewer
 records than slots. Both showed a vertical track at the right edge with
 an arrow at each end. In the supplied image the left portal was about
 318 pixels wide for 279 layout points. Its bar occupied about 20 pixels.
-[I] With scrolling enabled and `0x100` clear, reserve about 17 layout
-points even when the records fit. [U] The exact width at other zoom
-levels, arrow increments and visibility timing with `0x100` set.
+[I] That suggests 17 to 18 layout points with scrolling enabled and
+`0x100` clear, even when the records fit. [U] The macOS "Show scroll
+bars" setting was not recorded. The image did not compare a portal
+with `0x100` set. Width at other zoom levels, arrow increments and
+visibility timing remain unmeasured.
 
 **Sorting on an unrelated occurrence.** [O] Ten Save Records as PDF
 exports in FileMaker Pro 26.1.1 on macOS used disposable copies of one
