@@ -10,11 +10,19 @@
 //! list after its values (dividers ignored); ties to the next field, and
 //! finally to the record id. A sort field of another occurrence of a
 //! different table sorts by its first related record's value (Claris); an
-//! unstored calculation by its value on each record. Sort Records refuses
-//! a self join's field (3, #610). Sorts nested more than 16 deep inside one
-//! another, through related sort fields, stop with 3
-//! (`om_data::host::SortNesting`). Value lists from
-//! fields and the summary reorder are not supported (3).
+//! unstored calculation by its value on each record; one of another table
+//! that no relationship reaches from the sorted occurrence is left out
+//! (`om_data::host::unreachable_sort_field`, #628), and out of the order
+//! the window keeps for summaries, grouped exports and other layouts.
+//! The window keeps the occurrence it was sorted on as well: summaries'
+//! break groups and a grouped export's group keys read the order's
+//! entries through it, on any layout the found set is carried to, so
+//! that the groups follow the order the records are in while the
+//! relationships and values the sort read are unchanged (#2149).
+//! Sort Records refuses a self join's field (3, #610). Sorts nested more
+//! than 16 deep inside one another, through related sort fields, stop with
+//! 3 (`om_data::host::SortNesting`). Value lists from fields and the
+//! summary reorder are not supported (3).
 
 use std::cmp::Ordering;
 
@@ -41,6 +49,34 @@ struct Level {
     /// The custom values' keys, in list order.
     value_list: Option<Vec<SortKey>>,
     descending: bool,
+}
+
+/// The order a window's found set was sorted by (Sort Records), which it
+/// keeps until the found set is replaced, also on the layouts of its table
+/// it is carried to (#610).
+#[derive(Clone, Debug)]
+pub(super) struct WindowSort {
+    /// The entries the sort used ([`ServerHost::kept_order`]).
+    pub spec: SortSpec,
+    /// The occurrence the sort ran on. Its entries are read through it
+    /// wherever the order groups records ([`ServerHost::groups`]), also on
+    /// a layout whose occurrence reaches them differently or not at all
+    /// (#2149). This keeps where the sort started, not the keys it read:
+    /// each read follows the relationships and values current then. A
+    /// peer's change to a join or a related value between the sort and
+    /// the read can reach another related record or value, and a path
+    /// removed since fails with 103. OpenMaker's choice: FileMaker is
+    /// unmeasured [I].
+    pub occurrence: u64,
+}
+
+/// Whether sort levels leave out the entries the sorted occurrence cannot
+/// reach ([`ServerHost::left_out`]): a sort does; the consumers of the
+/// order a window kept do not judge its entries again.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Judge {
+    LeaveOut,
+    Keep,
 }
 
 /// A record's key at one level.
@@ -123,10 +159,18 @@ impl ServerHost {
             return Err(UNSUPPORTED.into());
         }
         let sorted = self.sorted(occurrence, found, spec)?;
+        // The window keeps the order the records were sorted by, without
+        // the entries the sort left out, for the summaries' break fields,
+        // a grouped export and the layouts the found set is carried to
+        // (#628).
+        let kept = WindowSort {
+            spec: self.kept_order(occurrence, spec),
+            occurrence,
+        };
         let window = self.window_mut()?;
         window.found = sorted;
         window.current = 0;
-        window.sort = Some(spec.clone());
+        window.sort = Some(kept);
         Ok(())
     }
 
@@ -175,11 +219,10 @@ impl ServerHost {
         records: Vec<u64>,
         spec: &SortSpec,
     ) -> Result<Vec<u64>, ErrorCode> {
-        let levels = spec
-            .fields
-            .iter()
-            .map(|entry| self.level(occurrence, entry))
-            .collect::<Result<Vec<_>, _>>()?;
+        let levels = self.levels(occurrence, &spec.fields, Judge::LeaveOut)?;
+        if levels.is_empty() {
+            return Ok(records);
+        }
         // A related sort field's related set may be sorted too.
         let _nesting = om_data::host::SortNesting::enter().ok_or(UNSUPPORTED)?;
         let mut keyed = Vec::with_capacity(records.len());
@@ -206,21 +249,23 @@ impl ServerHost {
         Ok(keyed.into_iter().map(|(id, _)| id).collect())
     }
 
-    /// Each of `records` (in their order, sorted by `spec`) numbered by its
-    /// group: a record starts a new group when one of its keys differs from
-    /// the previous record's (summaries' break fields, file-metadata.md
-    /// 5.3).
+    /// Each of `records` (in their order, sorted by `sort`) numbered by its
+    /// group by the first `depth` entries of `sort`: a record starts a new
+    /// group when one of its keys differs from the previous record's
+    /// (summaries' break fields, file-metadata.md 5.3). The entries were
+    /// judged when the window was sorted: none is left out again here, on
+    /// the window's layout or on another. Each is read as the sort read it,
+    /// through the occurrence sorted ([`WindowSort::occurrence`]), so the
+    /// groups follow the records' order on any layout (#2149).
     pub(super) fn groups(
         &self,
-        occurrence: u64,
+        sort: &WindowSort,
+        depth: usize,
         records: &[u64],
-        spec: &SortSpec,
     ) -> Result<Vec<usize>, ErrorCode> {
-        let levels = spec
-            .fields
-            .iter()
-            .map(|entry| self.level(occurrence, entry))
-            .collect::<Result<Vec<_>, _>>()?;
+        let occurrence = sort.occurrence;
+        let entries = &sort.spec.fields[..depth.min(sort.spec.fields.len())];
+        let levels = self.levels(occurrence, entries, Judge::Keep)?;
         let cx = self.cx();
         let mut groups = Vec::with_capacity(records.len());
         let mut previous: Option<Vec<LevelKey>> = None;
@@ -232,7 +277,8 @@ impl ServerHost {
                 .collect::<Result<Vec<_>, _>>()?;
             if let Some(previous) = &previous {
                 let differs = levels.iter().enumerate().any(|(i, level)| {
-                    compare(&previous[i], &keys[i], level, spec.blanks_last, &cx) != Ordering::Equal
+                    compare(&previous[i], &keys[i], level, sort.spec.blanks_last, &cx)
+                        != Ordering::Equal
                 });
                 group += usize::from(differs);
             }
@@ -242,7 +288,58 @@ impl ServerHost {
         Ok(groups)
     }
 
-    fn level(&self, occurrence: u64, entry: &SortEntry) -> Result<Level, ErrorCode> {
+    /// `spec` without the entries a sort of `occurrence` leaves out
+    /// ([`Self::left_out`]): the order the records were sorted by, which
+    /// the window keeps. A layout change carries it as it is, like the
+    /// found set's order: an entry left out is not taken up again where
+    /// the new layout's occurrence reaches its field (#628), and a kept
+    /// entry is not left out where it cannot, but still read through
+    /// `occurrence` (#2149).
+    fn kept_order(&self, occurrence: u64, spec: &SortSpec) -> SortSpec {
+        SortSpec {
+            fields: spec
+                .fields
+                .iter()
+                .filter(|entry| !self.left_out(occurrence, entry))
+                .cloned()
+                .collect(),
+            ..spec.clone()
+        }
+    }
+
+    /// Whether a sort of `occurrence` leaves `entry` out: its field is in
+    /// an occurrence of another table that no relationship reaches
+    /// (`om_data::host::unreachable_sort_field`), which FileMaker ignores.
+    /// The step's result stays 0: Claris documents the entry as ignored,
+    /// not as an error, and FileMaker's code is unmeasured [I].
+    fn left_out(&self, occurrence: u64, entry: &SortEntry) -> bool {
+        let field_occurrence = entry.field.occurrence.unwrap_or(occurrence);
+        self.calc_schema().is_some_and(|schema| {
+            om_data::host::unreachable_sort_field(schema, occurrence, field_occurrence)
+        })
+    }
+
+    /// The levels of `entries`, less those `judge` leaves out.
+    fn levels(
+        &self,
+        occurrence: u64,
+        entries: &[SortEntry],
+        judge: Judge,
+    ) -> Result<Vec<Level>, ErrorCode> {
+        entries
+            .iter()
+            .filter_map(|entry| self.level(occurrence, entry, judge).transpose())
+            .collect()
+    }
+
+    /// `None` for an entry a sort leaves out ([`Self::left_out`]) when
+    /// `judge` is [`Judge::LeaveOut`].
+    fn level(
+        &self,
+        occurrence: u64,
+        entry: &SortEntry,
+        judge: Judge,
+    ) -> Result<Option<Level>, ErrorCode> {
         if entry.summary.is_some() {
             return Err(UNSUPPORTED);
         }
@@ -251,6 +348,9 @@ impl ServerHost {
             .schema
             .field(field_occurrence, entry.field.field)
             .ok_or(ErrorCode::FIELD_MISSING)?;
+        if judge == Judge::LeaveOut && self.left_out(occurrence, entry) {
+            return Ok(None);
+        }
         let related =
             field_occurrence != occurrence && self.schema.table_of(occurrence) != Some(table);
         let file = Collation::of(self.locale.language);
@@ -267,7 +367,7 @@ impl ServerHost {
             None => None,
             Some(list) => Some(self.custom_values(list, collation)?),
         };
-        Ok(Level {
+        Ok(Some(Level {
             field: FieldRef {
                 occurrence: if related {
                     field_occurrence
@@ -281,7 +381,7 @@ impl ServerHost {
             collation,
             value_list,
             descending: entry.descending,
-        })
+        }))
     }
 
     /// The keys of a custom value list's values, in order, dividers left

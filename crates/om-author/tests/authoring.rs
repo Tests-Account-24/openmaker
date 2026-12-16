@@ -968,8 +968,11 @@ fn reused_reader_sees_concurrent_script_and_field_changes() {
 /// before it opened or failed to open, and after another client changed
 /// the occurrences
 /// ([#1813](https://github.com/OpenMaker-Dev/openmaker/issues/1813)).
+/// Another file's script is named, and edited by name, as that file's
+/// scripts name it ([#1937](https://github.com/OpenMaker-Dev/openmaker/issues/1937)).
 #[test]
 fn scripts_resolve_only_referenced_external_occurrences_on_demand() {
+    use om_author::api::{SourceKind, SourceParams};
     use om_author::Target;
     use om_hbam::slot::uint_segment;
     use om_hbam::OwnedNode;
@@ -1004,6 +1007,19 @@ fn scripts_resolve_only_referenced_external_occurrences_on_demand() {
         occ: u64,
         occ_name: &str,
     ) {
+        add_source(root, source, name, path);
+        fixture::add_occurrence(root, occ, occ_name, fixture::TABLE);
+        root.put(
+            &[&[3], &[17], &[5], &uint_segment(occ), &[2]],
+            OwnedNode::leaf(
+                Vec::new(),
+                [key_bytes(source), key_bytes(fixture::TABLE)].concat(),
+            ),
+        );
+    }
+
+    // A data source alone, which no occurrence uses.
+    fn add_source(root: &mut OwnedNode, source: u64, name: &str, path: [&str; 3]) {
         let mut paths = 1u32.to_be_bytes().to_vec();
         for part in path {
             paths.extend(encode_ascii_counted(part));
@@ -1016,14 +1032,6 @@ fn scripts_resolve_only_referenced_external_occurrences_on_demand() {
         root.put(
             &[&[32], &[5], &sk, &[0x82]],
             OwnedNode::leaf(Vec::new(), paths),
-        );
-        fixture::add_occurrence(root, occ, occ_name, fixture::TABLE);
-        root.put(
-            &[&[3], &[17], &[5], &uint_segment(occ), &[2]],
-            OwnedNode::leaf(
-                Vec::new(),
-                [key_bytes(source), key_bytes(fixture::TABLE)].concat(),
-            ),
         );
     }
 
@@ -1072,6 +1080,47 @@ fn scripts_resolve_only_referenced_external_occurrences_on_demand() {
         opens
     }
 
+    // How many times the clients downloaded the script catalog index
+    // `[17, 1]` of the file the host numbers `file` (its place among the
+    // hosted files, from 1), on any connection.
+    fn index_downloads(records: &Records, file: u32) -> usize {
+        let mut downloads = 0;
+        for connection in std::fs::read_dir(&records.0).unwrap() {
+            let Ok(bytes) = std::fs::read(connection.unwrap().path().join("c2s.bin")) else {
+                continue;
+            };
+            let mut rest = bytes.as_slice();
+            while let Ok((_, length)) = om_giop::parse_header(rest) {
+                let Some((message, after)) = rest.split_at_checked(length) else {
+                    break;
+                };
+                rest = after;
+                let Ok(request) = om_giop::Request::parse(message) else {
+                    continue;
+                };
+                let Some(perform) = (request.operation == b"Perform")
+                    .then(|| om_protocol::parse_perform_request(request.body))
+                    .flatten()
+                else {
+                    continue;
+                };
+                let transaction = perform.transaction;
+                let download = [
+                    om_protocol::Opcode::DownloadWithLock as u8,
+                    om_protocol::Opcode::DownloadFromHost as u8,
+                ];
+                if transaction.first().is_some_and(|op| download.contains(op))
+                    && transaction.get(12..16) == Some(&file.to_be_bytes()[..])
+                    && om_protocol::parse_download_request(transaction)
+                        .is_ok_and(|d| d.key_path == [vec![17], vec![1]])
+                {
+                    downloads += 1;
+                }
+            }
+        }
+        downloads
+    }
+
     // A custom value list `[21, 5, id]` with no values.
     fn add_value_list(tree: &mut OwnedNode, id: u64, name: &str) {
         tree.put(
@@ -1112,6 +1161,36 @@ fn scripts_resolve_only_referenced_external_occurrences_on_demand() {
         Some(OwnedNode::leaf(vec![0x20], vec![1, 3])),
     );
 
+    // A step performing script `script` of the file data source `source`
+    // (its serial id, as steps store it) names.
+    let other_call = |source: u64, script: u64| {
+        let mut step = ScriptStep::new(1);
+        step.set_script_key(om_scripts::StoredKey::from_serial_id(script));
+        let segment = serial::encode(source);
+        step.set_data_leaf(
+            om_scripts::StepData::FILE_REFERENCES,
+            Some(OwnedNode::leaf(
+                vec![0x20],
+                [&[segment.len() as u8][..], &segment].concat(),
+            )),
+        );
+        step
+    };
+    // Tools' data source is 128, keyed `80 00`, whose big-endian reading
+    // is the serial id 32768 another source has: MissingFour's, keyed
+    // `c0 3f 80`, a file the host does not have. ToolsAgain names Tools
+    // too.
+    const TOOLS: &str = "Tools.fmp12";
+    const TOOLS_SOURCE: u64 = 128;
+    const FOUR_SOURCE: u64 = 32768;
+    const TOOLS_AGAIN: u64 = 6;
+    let raw = |id: u64| serial::raw_of_id(id).unwrap();
+    // Script 11, Run, of Tools, a file whose data sources no occurrence
+    // uses: this file's script 11 is ReadsRelOne. Tools' 13 has a name
+    // longer than step text takes.
+    let mut tools_step = other_call(TOOLS_SOURCE, 11);
+    tools_step.set_calculation(0, Some(&fixture::calc("1")));
+
     let root_scripts = vec![
         fixture::script(
             10,
@@ -1120,6 +1199,10 @@ fn scripts_resolve_only_referenced_external_occurrences_on_demand() {
         ),
         fixture::script(11, "ReadsRelOne", vec![ext_step]),
         fixture::script(12, "CallsMissingThree", vec![calls_step]),
+        fixture::script(13, "CallsTools", vec![tools_step]),
+        fixture::script(14, "CallsMissingFour", vec![other_call(FOUR_SOURCE, 11)]),
+        fixture::script(15, "CallsToolsAgain", vec![other_call(TOOLS_AGAIN, 11)]),
+        fixture::script(16, "CallsLongName", vec![other_call(TOOLS_SOURCE, 13)]),
     ];
     let mut root = fixture::tree(&root_scripts, true);
     // A path on a Windows volume: a form OpenMaker does not follow.
@@ -1140,6 +1223,14 @@ fn scripts_resolve_only_referenced_external_occurrences_on_demand() {
         OCC_MISSING,
         "MissingThreeTasks",
     );
+    add_source(&mut root, raw(TOOLS_SOURCE), "Tools", ["file", "", "Tools"]);
+    add_source(
+        &mut root,
+        raw(FOUR_SOURCE),
+        "MissingFour",
+        ["file", "", "MissingFour"],
+    );
+    add_source(&mut root, TOOLS_AGAIN, "ToolsAgain", ["file", "", "Tools"]);
     add_value_list(&mut root, 1, "Priorities");
     fixture::index_layouts(&mut root);
     fixture::index_layout_definitions(&mut root);
@@ -1159,6 +1250,30 @@ fn scripts_resolve_only_referenced_external_occurrences_on_demand() {
     let root_file = TempFile::from_tree("author-ext-root", &root);
     let rel1_file = TempFile::from_tree("author-ext-rel1", &rel_tree);
     let rel2_file = TempFile::from_tree("author-ext-rel2", &rel_tree);
+    // Tools' 12 is a separator, which its catalog's index lists as a
+    // script.
+    let separator = om_scripts::Script {
+        id: 12,
+        name: "-".into(),
+        kind: om_scripts::ScriptKind::Separator,
+        ..Default::default()
+    };
+    let mut tools_tree = fixture::tree(
+        &[
+            fixture::script(10, "Setup", Vec::new()),
+            fixture::script(11, "Run", Vec::new()),
+            separator,
+            fixture::script(13, "Long", Vec::new()),
+        ],
+        true,
+    );
+    fixture::index_scripts(&mut tools_tree);
+    let long = "x".repeat(om_data::meta::MAX_SCRIPT_NAME_BYTES + 1);
+    tools_tree.put(
+        &[&[17], &[1], &[7], &[13], &[0x10]],
+        om_scripts::text_node(&[0x10], &long),
+    );
+    let tools_file = TempFile::from_tree("author-ext-tools", &tools_tree);
     let records = Records(std::env::temp_dir().join(format!(
         "om-author-ext-records-{}-{:?}",
         std::process::id(),
@@ -1189,6 +1304,10 @@ fn scripts_resolve_only_referenced_external_occurrences_on_demand() {
             HostedFile {
                 name: "RelTwo.fmp12".into(),
                 path: rel2_file.0.clone(),
+            },
+            HostedFile {
+                name: TOOLS.into(),
+                path: tools_file.0.clone(),
             },
         ],
         insecure_files: false,
@@ -1265,29 +1384,6 @@ fn scripts_resolve_only_referenced_external_occurrences_on_demand() {
         "expected RelTwoTasks::Name in plan: {plan:#}"
     );
 
-    // Another file's script shows its data source by this file's name for
-    // it, without opening the file, and not this file's script 10; the
-    // unchanged text keeps the step as stored.
-    let calls = ok(svc.handle(&Command::GetScript(ScriptParams {
-        script: None,
-        script_name: Some("CallsMissingThree".into()),
-    })));
-    let source = text(&calls["source"]);
-    assert!(
-        source.starts_with(
-            "Perform Script [ Specified: From list ; <unknown> from file: “MissingThree” ;"
-        ),
-        "{source}"
-    );
-    let valid = ok(svc.handle(&Command::Validate(EditParams {
-        script: None,
-        script_name: Some("CallsMissingThree".into()),
-        source: source.to_owned(),
-        expected_revision: Some(text(&calls["revision"]).to_owned()),
-    })));
-    assert_eq!(valid["steps"]["kept"], 1, "{valid:#}");
-    assert_eq!(opens_of(&records, MISSING), 0, "MissingThree was opened");
-
     // A field of MissingThreeTasks makes this connection try MissingThree,
     // which the host does not have. Validate answers either way, so the
     // connection is kept for the next read.
@@ -1362,6 +1458,158 @@ fn scripts_resolve_only_referenced_external_occurrences_on_demand() {
             "name": "Priorities",
         }])
     );
+
+    // Another file's script is named by that file's scripts, read from
+    // Tools, which no occurrence uses: its script 11, not this file's
+    // (#1937). A changed parameter, and a step typed with Tools' Setup,
+    // are written with the ids those names give, as the text read back
+    // from a fresh connection shows.
+    let apply = |svc: &mut Service, name: &str, source: &str, revision: &Value| {
+        let applied = ok(svc.handle(&Command::Apply(ApplyParams {
+            script: None,
+            script_name: Some(name.into()),
+            source: source.into(),
+            expected_revision: text(revision).into(),
+            expected_after_revision: None,
+        })));
+        assert_eq!(applied["status"], "applied", "{applied:#}");
+    };
+    let get = |svc: &mut Service, name: &str| {
+        ok(svc.handle(&Command::GetScript(ScriptParams {
+            script: None,
+            script_name: Some(name.into()),
+        })))
+    };
+    // Text that must not apply: its first diagnostic's message.
+    let refused = |svc: &mut Service, name: &str, source: &str, revision: &Value| {
+        let invalid = error(svc.handle(&Command::Apply(ApplyParams {
+            script: None,
+            script_name: Some(name.into()),
+            source: source.into(),
+            expected_revision: text(revision).into(),
+            expected_after_revision: None,
+        })));
+        assert_eq!(invalid["kind"], "invalid_source", "{invalid:#}");
+        text(&invalid["details"]["diagnostics"][0]["message"]).to_owned()
+    };
+    assert_eq!(opens_of(&records, TOOLS), 0);
+    let tools = get(&mut svc, "CallsTools");
+    let source = text(&tools["source"]);
+    // The key's filler, which the name does not give, is carried.
+    assert!(
+        source.starts_with(
+            "Perform Script [ Specified: From list ; “Run” from file: “Tools” ; Parameter: 1 ; \
+             Stored reference: "
+        ),
+        "{source}"
+    );
+    assert_eq!(opens_of(&records, TOOLS), 1);
+
+    // Stored flags that would make the step perform this file's script 11
+    // are not taken from text that names Tools' Run, and Install OnTimer
+    // Script, which schedules this file's scripts only, takes no other
+    // file's (#1937).
+    let line = source.lines().next().unwrap();
+    let local = format!(
+        "{source}{}\n",
+        line.replace(" ]", " ; Stored flags: 0x40 ]")
+    );
+    let reason = refused(&mut svc, "CallsTools", &local, &tools["revision"]);
+    assert!(reason.contains("another script than"), "{reason}");
+    let timer =
+        format!("{source}Install OnTimer Script [ “Run” from file: “Tools” ; Interval: 5 ]\n");
+    let reason = refused(&mut svc, "CallsTools", &timer, &tools["revision"]);
+    assert!(reason.contains("a script of this file only"), "{reason}");
+    // A separator, which the index lists as a script, is not one to
+    // perform.
+    let separator = format!(
+        "{source}Perform Script [ Specified: From list ; “-” from file: “Tools” ; Parameter: ]\n"
+    );
+    let reason = refused(&mut svc, "CallsTools", &separator, &tools["revision"]);
+    assert!(reason.contains("“-” is not among the scripts"), "{reason}");
+    // Nor does a whole stored step stand for a name Tools does not give:
+    // its id would be taken unchecked. The step stores Tools' file
+    // reference and its script key `01 id`, `id` the low six bits of the
+    // twelfth base64 digit (`K` 10, `L` 11, `M` 12).
+    let stored = |id: char| format!("AAAAAAAAAgE{id}AL6-AAAAAAAAAAAAAQAAAAAAUIAgAIAGIAMCgABAQA==");
+    for (name, id, expected) in [
+        ("-", 'K', "“-” is not among the scripts"), // Setup (10)
+        ("-", 'M', "“-” is not among the scripts"), // the separator (12)
+        ("Missing", 'L', "“Missing” is not among the scripts"), // Run (11)
+    ] {
+        let whole = format!(
+            "{source}Perform Script [ Specified: From list ; “{name}” from file: “Tools” ; \
+             Parameter: ; Stored step: {} ]\n",
+            stored(id)
+        );
+        let reason = refused(&mut svc, "CallsTools", &whole, &tools["revision"]);
+        assert!(reason.contains(expected), "{whole}: {reason}");
+    }
+
+    let edited = format!(
+        "{}Perform Script [ Specified: From list ; “Setup” from file: “Tools” ; Parameter: ]\n",
+        source.replace("Parameter: 1", "Parameter: 2")
+    );
+    apply(&mut svc, "CallsTools", &edited, &tools["revision"]);
+    assert_eq!(text(&get(&mut svc, "CallsTools")["source"]), edited);
+
+    // MissingFour's key reads as Tools' serial id, but names a file the
+    // host does not have: its script is not Tools' Run, and Tools' Setup
+    // is not typed into it.
+    let four = get(&mut svc, "CallsMissingFour");
+    let source = text(&four["source"]);
+    assert!(
+        source.starts_with(
+            "Perform Script [ Specified: From list ; <unknown> from file: “MissingFour” ;"
+        ),
+        "{source}"
+    );
+    let typed = format!(
+        "{source}Perform Script [ Specified: From list ; “Setup” from file: “MissingFour” ; \
+         Parameter: ]\n"
+    );
+    refused(&mut svc, "CallsMissingFour", &typed, &four["revision"]);
+
+    // A name longer than step text takes is not read: the script stays
+    // `<unknown>`.
+    let long = get(&mut svc, "CallsLongName");
+    assert!(
+        text(&long["source"])
+            .starts_with("Perform Script [ Specified: From list ; <unknown> from file: “Tools” ;"),
+        "{long:#}"
+    );
+
+    // One command reads Tools' scripts once, whatever number of scripts
+    // it renders perform them and through whichever data source.
+    const TOOLS_FILE: u32 = 4;
+    let before = index_downloads(&records, TOOLS_FILE);
+    let listed = ok(svc.handle(&Command::GetSource(SourceParams {
+        include: Some(vec![SourceKind::Scripts]),
+        ..Default::default()
+    })));
+    let listing = listed.to_string();
+    assert!(
+        listing.contains("“Setup” from file: “Tools”")
+            && listing.contains("“Run” from file: “ToolsAgain”"),
+        "{listed:#}"
+    );
+    assert_eq!(index_downloads(&records, TOOLS_FILE), before + 1);
+
+    // A file the host does not have leaves its script `<unknown>`, which
+    // the step's stored id stands for, with the file reference stored
+    // beside it: a changed parameter keeps both. Naming Tools instead
+    // keeps neither: MissingThree's script 10 is not Tools' Setup.
+    let calls = get(&mut svc, "CallsMissingThree");
+    let source = text(&calls["source"]);
+    let unnamed = "Perform Script [ Specified: From list ; <unknown> from file: “MissingThree” ; \
+                   Parameter: ; Stored key 20: ";
+    assert!(source.starts_with(unnamed), "{source}");
+    assert!(source.contains(" ; Stored reference: "), "{source}");
+    let moved = source.replacen("“MissingThree”", "“Tools”", 1);
+    refused(&mut svc, "CallsMissingThree", &moved, &calls["revision"]);
+    let edited = source.replacen("Parameter: ;", "Parameter: 3 ;", 1);
+    apply(&mut svc, "CallsMissingThree", &edited, &calls["revision"]);
+    assert_eq!(text(&get(&mut svc, "CallsMissingThree")["source"]), edited);
 
     handle.shutdown(std::time::Duration::from_secs(2));
 }
@@ -1451,7 +1699,8 @@ fn bulk_source_is_listed_in_pages_and_searched() {
     );
     assert_eq!(
         all["totals"],
-        json!({"scripts": 4, "fields": 4, "custom_functions": 1})
+        json!({"scripts": 4, "fields": 4, "custom_functions": 1, "layouts": 0,
+               "layout_objects": 0})
     );
     for item in &items[..4] {
         let one = get(&mut service, text(&item["ref"]));
@@ -1758,4 +2007,327 @@ fn bulk_source_pages_fit_max_bytes_and_cursors_hold() {
         ..SearchSourceParams::default()
     }));
     assert_eq!(error(found)["kind"], "connection");
+}
+
+/// A layout object's formulas are source: `search_source` finds a field's
+/// name in the Name field's hide condition and conditional format, each
+/// placed by the object's reference, its part and the format's index, and
+/// in a button's calculated icon (`KButtonIconSvgCalc`, key `0x91`), and
+/// `get_source` lists them with their context.
+#[test]
+fn bulk_source_reads_layout_formulas() {
+    use om_author::api::{SearchSourceParams, SourceKind, SourceParams};
+    use om_hbam::slot::uint_segment;
+    use om_layout::encode;
+    use serde_json::json;
+
+    const OBJECT: &str = "layout_object:1.2@Tasks.fmp12";
+    const ICON_BUTTON: u64 = 4;
+    const BUTTON: &str = "layout_object:1.4@Tasks.fmp12";
+    let mut root = form_tree();
+    let names = fixture::names();
+    let mut ctx = om_formula::Context::new(&names);
+    ctx.occurrence = Some(fixture::OCCURRENCE);
+    let formula = |text: &str| {
+        let compiled = om_formula::compile(text, &ctx).unwrap();
+        om_scripts::Calculation {
+            context: Some(om_formula::Key::from_id(fixture::OCCURRENCE).0),
+            formatted: Some(om_formula::formatted::encode(&compiled.tokens)),
+            polish: Some(om_formula::polish::encode(&compiled.expr)),
+        }
+        .encode(&[])
+    };
+    let (layout, object) = (uint_segment(fixture::LAYOUT), serial::encode(NAME_FIELD));
+    let attributes: [&[u8]; 5] = [&[4], &[5], &layout, &[5], &object];
+    // Hide object when (141), and conditional format 1 (138, 00 01, 5).
+    root.put(
+        &[&attributes[..], &[&[0x8d]]].concat(),
+        formula("IsEmpty ( Tasks::Name )"),
+    );
+    root.put(
+        &[&attributes[..], &[&[0x8a], &[0, 1], &[5]]].concat(),
+        formula("Length ( Tasks::Name ) > 20"),
+    );
+    // A button with the "Calculated icon" flag 0x4 (layout-model.md
+    // 5.3.4), its icon formula at 0x91.
+    let store_path: [&[u8]; 4] = [&[4], &[5], &layout, &[7]];
+    let store = root.at(&store_path).and_then(|n| n.value.clone()).unwrap();
+    let mut flags = Vec::new();
+    encode::uint(1, 0x4, &mut flags);
+    let mut button = Vec::new();
+    encode::uint(1, u64::from(encode::BUTTON), &mut button);
+    encode::uint(2, ICON_BUTTON, &mut button);
+    encode::bytes(16, &flags, &mut button);
+    let store = encode::append_to_store(&store, &[ICON_BUTTON], &[button]);
+    root.put(&store_path, om_hbam::OwnedNode::leaf(Vec::new(), store));
+    root.put(
+        &[
+            &[4],
+            &[5],
+            &layout,
+            &[5],
+            &serial::encode(ICON_BUTTON),
+            &[0x91],
+        ],
+        formula("\"<svg/>\" & Tasks::Name"),
+    );
+    let file = TempFile::from_tree("author-bulk-layouts", &root);
+    let host = host(&file, "OpenMaker Server test");
+    let mut service = Service::new(target(&host, ACCOUNT, PASSWORD));
+
+    // A page a match: the cursor goes on within the object, part by part.
+    let mut cursor = None;
+    let mut found = Vec::new();
+    loop {
+        let page = ok(service.handle(&Command::SearchSource(SearchSourceParams {
+            text: "Tasks::Name".into(),
+            limit: Some(1),
+            cursor,
+            ..SearchSourceParams::default()
+        })));
+        found.extend(page["matches"].as_array().unwrap().iter().cloned());
+        cursor = page["next_cursor"].as_str().map(str::to_owned);
+        if cursor.is_none() {
+            break;
+        }
+    }
+    let on_layout: Vec<&Value> = found.iter().filter(|m| m["ref"] == OBJECT).collect();
+    assert!(found.iter().any(|m| m["kind"] == "script"), "{found:#?}");
+    assert_eq!(
+        on_layout,
+        [
+            &json!({"ref": OBJECT, "kind": "layout_object", "name": null, "layout": "Tasks",
+                    "part": "conditional_format", "index": 1, "line": 1, "column": 10,
+                    "line_text": "Length ( Tasks::Name ) > 20"}),
+            &json!({"ref": OBJECT, "kind": "layout_object", "name": null, "layout": "Tasks",
+                    "part": "hide_condition", "line": 1, "column": 11,
+                    "line_text": "IsEmpty ( Tasks::Name )"}),
+        ]
+    );
+    let on_button: Vec<&Value> = found.iter().filter(|m| m["ref"] == BUTTON).collect();
+    assert_eq!(
+        on_button,
+        [
+            &json!({"ref": BUTTON, "kind": "layout_object", "name": null, "layout": "Tasks",
+                 "part": "calculated_icon", "line": 1, "column": 12,
+                 "line_text": "\"<svg/>\" & Tasks::Name"})
+        ]
+    );
+
+    let listed = ok(service.handle(&Command::GetSource(SourceParams {
+        include: Some(vec![SourceKind::Layouts]),
+        ..SourceParams::default()
+    })));
+    let tasks = json!({"ref": "occurrence:13631489@Tasks.fmp12", "name": "Tasks"});
+    assert_eq!(listed["totals"]["layout_objects"], 2);
+    let layout = json!({"ref": "layout:1@Tasks.fmp12", "name": "Tasks"});
+    assert_eq!(
+        listed["items"],
+        json!([{
+            "kind": "layout_object", "ref": OBJECT, "key": NAME_FIELD, "name": null,
+            "object_kind": "field", "layout": layout,
+            "formulas": [
+                {"part": "conditional_format", "index": 1, "context": tasks,
+                 "text": "Length ( Tasks::Name ) > 20"},
+                {"part": "hide_condition", "context": tasks, "text": "IsEmpty ( Tasks::Name )"},
+            ],
+        }, {
+            "kind": "layout_object", "ref": BUTTON, "key": ICON_BUTTON, "name": null,
+            "object_kind": "button", "layout": layout,
+            "formulas": [
+                {"part": "calculated_icon", "context": tasks,
+                 "text": "\"<svg/>\" & Tasks::Name"},
+            ],
+        }])
+    );
+}
+
+/// What a bulk read of layouts bounds: a formula stored without its
+/// formatted text whose names print it past 16 MiB is not searched, one
+/// past 16 MiB only as JSON is; a trigger whose event is not keyed by two
+/// bytes is listed with no index and not searched, so it takes no other
+/// trigger's place; a layout of more than 100,000 objects, its store
+/// keyed `00 07`, is counted, not decoded, and said so, as is a layout
+/// whose objects repeat an id.
+#[test]
+fn bulk_source_bounds_layout_formulas() {
+    use om_author::api::{SearchSourceParams, SourceKind, SourceParams};
+    use om_hbam::slot::uint_segment;
+    use om_layout::encode;
+    use serde_json::json;
+
+    const TASKS: &str = "layout:1@Tasks.fmp12";
+    const LABEL: &str = "layout_object:1.1@Tasks.fmp12";
+    const RECTANGLE: &str = "layout_object:1.3@Tasks.fmp12";
+    const NOTES: &str = "layout:2@Tasks.fmp12";
+    const COPIES: &str = "layout:3@Tasks.fmp12";
+    const LENGTHY: u64 = 40;
+    const SLASHED: u64 = 41;
+    let mut root = form_tree();
+    let mut names = fixture::names();
+    // Compiled with a short name, read with its stored one.
+    names.add_field(fixture::TABLE, LENGTHY, "Lengthy");
+    names.add_field(fixture::TABLE, SLASHED, "Slashed");
+    let mut ctx = om_formula::Context::new(&names);
+    ctx.occurrence = Some(fixture::OCCURRENCE);
+    let context = Some(om_formula::Key::from_id(fixture::OCCURRENCE).0);
+    let formula = |text: &str| {
+        let compiled = om_formula::compile(text, &ctx).unwrap();
+        om_scripts::Calculation {
+            context: context.clone(),
+            formatted: Some(om_formula::formatted::encode(&compiled.tokens)),
+            polish: Some(om_formula::polish::encode(&compiled.expr)),
+        }
+        .encode(&[])
+    };
+    let tasks = uint_segment(fixture::LAYOUT);
+    let notes = uint_segment(fixture::NOTES_LAYOUT);
+
+    // The rectangle hides when a field of 20,000 characters, named 900
+    // times, is empty: 18,000,000 bytes as text, from a formula stored
+    // without its formatted text.
+    let lengthy = format!("Lengthy{}", "x".repeat(19_993));
+    fixture::add_field(&mut root, fixture::TABLE, LENGTHY, &lengthy, 1, 1, 0, 0, 0);
+    let group = format!("( {} )", vec!["Lengthy"; 30].join(" & "));
+    let compiled = om_formula::compile(&vec![group; 30].join(" & "), &ctx).unwrap();
+    let compiled_only = om_scripts::Calculation {
+        context: context.clone(),
+        formatted: None,
+        polish: Some(om_formula::polish::encode(&compiled.expr)),
+    };
+    root.put(
+        &[
+            &[4],
+            &[5],
+            &tasks,
+            &[5],
+            &serial::encode(FOOT_RECTANGLE),
+            &[0x8d],
+        ],
+        compiled_only.encode(&[]),
+    );
+    // The label hides by "Ping" and a field of 10,000 characters, most of
+    // them backslashes, named 900 times: about 9,000,000 bytes as text,
+    // twice that as JSON.
+    let slashed = format!("Slashed{}", "\\".repeat(9_993));
+    fixture::add_field(&mut root, fixture::TABLE, SLASHED, &slashed, 1, 1, 0, 0, 0);
+    let group = format!("( {} )", vec!["Slashed"; 30].join(" & "));
+    let text = format!("\"Ping\" & {}", vec![group; 30].join(" & "));
+    let compiled = om_formula::compile(&text, &ctx).unwrap();
+    let compiled_only = om_scripts::Calculation {
+        context: context.clone(),
+        formatted: None,
+        polish: Some(om_formula::polish::encode(&compiled.expr)),
+    };
+    root.put(
+        &[
+            &[4],
+            &[5],
+            &tasks,
+            &[5],
+            &serial::encode(NAME_LABEL),
+            &[0x8d],
+        ],
+        compiled_only.encode(&[]),
+    );
+    // The Tasks layout's OnLayoutEnter (`00 65`) and an event keyed by one
+    // byte (`65`), each with the parameter "Ping".
+    for event in [&[0, 0x65][..], &[0x65]] {
+        root.put(
+            &[&[4], &[5], &tasks, &[0x30], &[5], event, &[0x31]],
+            formula("\"Ping\""),
+        );
+    }
+    // The Notes layout with 100,001 rectangles, about 800 KB, its store
+    // keyed `00 07`, the number 7 as decoding reads it, the first
+    // rectangle hidden by a formula that holds "Ping"; and a Copies
+    // layout of three rectangles that each have the id 1, hidden by it.
+    let rectangles = |keys: &mut dyn Iterator<Item = u64>| {
+        let mut store = Vec::new();
+        for key in keys {
+            let mut object = Vec::new();
+            encode::uint(1, 5, &mut object);
+            encode::uint(2, key, &mut object);
+            encode::bytes(2, &object, &mut store);
+        }
+        om_scripts::bytes_node(&[], &store)
+    };
+    let copies = uint_segment(3);
+    root.put(
+        &[&[4], &[5], &copies, &[16]],
+        om_scripts::text_node(&[], "Copies"),
+    );
+    for (layout, store, objects) in [
+        (&notes, &[0, 7][..], rectangles(&mut (1..=100_001))),
+        (&copies, &[7], rectangles(&mut [1, 1, 1].into_iter())),
+    ] {
+        root.put(&[&[4], &[5], layout, store], objects);
+        root.put(
+            &[&[4], &[5], layout, &[5], &serial::encode(1), &[0x8d]],
+            formula("\"Ping\" = \"\""),
+        );
+    }
+    let file = TempFile::from_tree("author-bulk-layout-bounds", &root);
+    let host = host(&file, "OpenMaker Server test");
+    let mut service = Service::new(target(&host, ACCOUNT, PASSWORD));
+
+    let page = ok(service.handle(&Command::SearchSource(SearchSourceParams {
+        text: "Ping".into(),
+        include: Some(vec![SourceKind::Layouts]),
+        ..SearchSourceParams::default()
+    })));
+    assert_eq!(
+        page["matches"][0],
+        json!({"ref": TASKS, "kind": "layout", "name": "Tasks", "part": "script_trigger",
+               "index": 101, "event": "OnLayoutEnter", "line": 1, "column": 2,
+               "line_text": "\"Ping\""})
+    );
+    let label = &page["matches"][1];
+    assert_eq!(
+        (&label["ref"], &label["part"], &label["column"]),
+        (&json!(LABEL), &json!("hide_condition"), &json!(2))
+    );
+    assert_eq!(page["total"], 2);
+    let malformed = "the trigger's event is not keyed by two bytes, so its parameter was not read";
+    let many = "the layout has more than 100,000 objects, so their formulas were not read";
+    let repeated = "the layout's objects repeat an id, so their formulas were not read";
+    assert_eq!(
+        page["not_searched"],
+        json!({"total": 4, "texts": [
+            {"ref": TASKS, "part": "script_trigger", "reason": malformed},
+            {"ref": RECTANGLE, "part": "hide_condition",
+             "reason": "the text is too long to search (16 MiB)"},
+            {"ref": NOTES, "part": "objects", "reason": many},
+            {"ref": COPIES, "part": "objects", "reason": repeated},
+        ]})
+    );
+
+    let first = ok(service.handle(&Command::GetSource(SourceParams {
+        include: Some(vec![SourceKind::Layouts]),
+        limit: Some(1),
+        ..SourceParams::default()
+    })));
+    let tasks_context = json!({"ref": "occurrence:13631489@Tasks.fmp12", "name": "Tasks"});
+    assert_eq!(
+        first["items"][0]["formulas"],
+        json!([
+            {"part": "script_trigger", "context": null, "text": null, "unreadable": malformed},
+            {"part": "script_trigger", "index": 101, "event": "OnLayoutEnter",
+             "context": tasks_context, "text": "\"Ping\""},
+        ])
+    );
+    let notes_page = ok(service.handle(&Command::GetSource(SourceParams {
+        include: Some(vec![SourceKind::Layouts]),
+        cursor: Some(RECTANGLE.into()),
+        ..SourceParams::default()
+    })));
+    assert_eq!(
+        notes_page["items"],
+        json!([{"kind": "layout", "ref": NOTES, "id": 2, "name": "Notes",
+                "formulas": [{"part": "objects", "context": null, "text": null,
+                              "unreadable": many}]},
+               {"kind": "layout", "ref": COPIES, "id": 3, "name": "Copies",
+                "formulas": [{"part": "objects", "context": null, "text": null,
+                              "unreadable": repeated}]}])
+    );
 }

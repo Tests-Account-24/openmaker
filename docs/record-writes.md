@@ -330,9 +330,10 @@ before the record commit writes it.
     unless it was written from a preview. A held new record still keeps
     what it read at creation: its creation defaults, the file's `$$`
     variables and other tables' globals
-    ([#1466](https://github.com/OpenMaker-Dev/openmaker/issues/1466)). Its
-    clock samples are kept only by its commit: a pending read does not
-    replay them ([#2032](https://github.com/OpenMaker-Dev/openmaker/issues/2032)).
+    ([#1466](https://github.com/OpenMaker-Dev/openmaker/issues/1466)), and
+    the `Get ( CurrentTimeUTCMilliseconds )` samples it has drawn, which a
+    pending read replays without drawing more
+    ([#2032](https://github.com/OpenMaker-Dev/openmaker/issues/2032)).
 
     A value of a pending record its commit may not store is unknown, field
     by field (`RecordPlan::pending_row`): a value its rules leave out (a
@@ -907,9 +908,10 @@ with the clear or later (FileMaker unmeasured).
 The default is an edit like typing: the record is locked for it
 before those triggers read it or a Commit saves it, and a click on
 the layout's background commits it. Only typing in the visit that
-ends counts. Ctrl+Up and Ctrl+Down keep the field active on another
-record and run no field exit, so a typed clear they leave stays
-blank and its record has nothing to save.
+ends counts. [Ctrl+Up and Ctrl+Down](https://github.com/OpenMaker-Dev/openmaker/issues/2016)
+run the same field exit. A typed clear takes its default on the record
+being left, before OnObjectSave. Applying the default on these moves
+is inferred from the Tab result.
 The field-exit rule excludes related editors and tables in other files.
 The field must have one repetition, no validation, and option word
 `0x00000088` (None), `0x80000088` (Minimal) or `0xa0000088` (All).
@@ -1136,8 +1138,17 @@ and scripted assignments to the measured global.
 A local Text or Number calculated auto-enter may read
 `Get ( CurrentTimeUTCMilliseconds )` at New Record, including through a
 custom function. Each field takes its own samples and replays them
-through later edits and commit of a held creation. Applying the same
-sampling to duplicate, import and portal creations is inferred.
+through later edits and commit of a held creation. Its pending values
+replay them too and draw none: a value that needs a sample not drawn
+yet, and every value computed from it, is unknown until a write draws
+it. A write's related-value-list check and the values the write holds
+draw from one copy of the record's samples, which the record keeps only
+when the write succeeds: the check judges the samples the write holds,
+and a refused or failed change leaves no sample for a later edit to save
+([#2032](https://github.com/OpenMaker-Dev/openmaker/issues/2032)). What
+FileMaker shows for such a field between edits of an uncommitted new
+record is unmeasured. Applying the same sampling to duplicate, import
+and portal creations is inferred.
 Evaluating a clock-dependent rule again on an existing record, and
 clock reads in hosted writes, validation and stored calculations, are
 outside this support.
@@ -1428,9 +1439,16 @@ OpenMaker reads the stream forms the
 [local history rule](#local-history-on-an-edit) accepts. That rule writes
 its own styles. A result that reads no formatted text replaces formatted
 text with plain text. That FileMaker Pro does the same is inferred.
-OpenMaker Server's own writes supply no stored formatting, so they write
+OpenMaker Server's own writes read no stored formatting, so they write
 calculated values as plain text; how they read formatted cells is
-[#1428](https://github.com/OpenMaker-Dev/openmaker/issues/1428). For a
+[#1428](https://github.com/OpenMaker-Dev/openmaker/issues/1428). A
+server script's write refuses, as the client does, a calculation that
+reads or replaces a cell with no formatting whose text it cannot read
+([#2041](https://github.com/OpenMaker-Dev/openmaker/issues/2041)), in
+the record as stored or as the script left it, a cell Duplicate Record
+copied included. The server's recalculation of stored values after a
+schema change still reads such a cell as empty
+([#2222](https://github.com/OpenMaker-Dev/openmaker/issues/2222)). For a
 styled Text global from another table, the client has no stored record
 cell to keep. That separate rule still requires plain session text.
 
@@ -1843,8 +1861,9 @@ read-only.
 
 Browse edits stored text, number, date, time and timestamp fields, later
 repetitions included, of the layout's own table, and of related
-records one relationship away (a portal row's, a related field's first
-record, or one the user begins in a portal's creation row), by the related
+records (a portal row's, a related field's first record as its editor
+showed it on entry, also through several relationships, or one the user
+begins in a portal's creation row one relationship away), by the related
 table's own rules; a table of another file is written by that file
 (below). Data globals are edited as session values (below). The window
 commits a record's related edits with it through one transaction (`begin_transaction`, as a script's Commit
@@ -2294,24 +2313,32 @@ owns is that file's session value, whichever occurrence names it
   entry checks). A layout of that file's table offers the typed globals
   that file's rules and access allow, as a layout of this file's table
   offers its own (`typed_globals`).
-- **Readers.** The value is kept in that file's provider, whose rules read
-  it (an auto-entry of a record it writes for this file), and in the
-  opened file's session values, which its calculations read through the
-  occurrence. The shared desktop values (desktop.rs) carry it to that
-  file's own window in this session. They are kept by file as external.rs
-  tells files apart (host, port and name, or path), so a file of the same
-  name on another host keeps its own. Nothing is sent to either host: a
-  new session reads the stored value.
+- **Readers.** The value is kept in the session values this client's
+  open files and their related files' providers share (desktop.rs), by
+  file as external.rs tells files apart (host, port and name, or path),
+  so a file of the same name on another host keeps its own, and by the
+  account that file's provider here has it with. The opened file's
+  calculations read it through the occurrence. That file's provider here
+  reads it in its rules (an auto-entry or a validation of a record it
+  writes for this file), and so does that file's own window in this
+  session under the same account: the value last set from either
+  ([#874](https://github.com/OpenMaker-Dev/openmaker/issues/874)). Its
+  window under another account keeps that account's values. The value
+  lasts while the opened file or that file's window has the file open.
+  Nothing is sent to either host: a new session reads the stored
+  value.
 - **Evidence.** That FileMaker Pro keeps a related file's global as that
-  file's session value, so that its own layouts, calculations and scripts
-  read it, is inferred from Claris "Global fields" (a client's global
-  values are its own, per file) and from a hosted multi-file solution
-  whose startup script sets its data file's globals so; unmeasured in
-  OpenMaker's captures.
-- **Limit.** A value that file's own window sets afterwards is not read by
-  the rules of that file's records this file writes: that file's provider
-  here keeps the last value set through it, and its other values are the
-  stored ones ([#874](https://github.com/OpenMaker-Dev/openmaker/issues/874)).
+  file's session value, so that its own layouts, calculations, scripts
+  and record rules read it wherever the value was set, is inferred from
+  Claris "Global fields" (a client's global values are its own, per file)
+  and from a hosted multi-file solution whose startup script sets its
+  data file's globals so; unmeasured in OpenMaker's captures.
+- **Limit.** Those rules read a third file the opened file also has open
+  with that file's stored globals, not its session values
+  ([#883](https://github.com/OpenMaker-Dev/openmaker/issues/883)).
+  Account names are compared exactly, so two opens whose names differ only
+  in case keep separate values; how FileMaker Pro compares them here is
+  unmeasured.
 
 A field object showing later repetitions (2 through 255) accepts
 Browse typing for these globals and ordinary supported scalar fields, in
@@ -2748,6 +2775,24 @@ How OpenMaker performs it:
   A server script stopped or out of time while its lookup reads the
   related table ends the read at the next record, list or 500-record
   download with error 1, before anything is copied or written.
+- A write that fires a lookup whose relationship compares a Text field
+  indexed in a language whose keys OpenMaker does not build (a
+  tailoring, such as Swedish or German, or language 0 in a file whose
+  language is unknown) is refused with error 3 too, unless a match value
+  has no line: it is empty, or, between two Text fields, holds only line
+  separators. Such a value relates nothing in any language, so the write
+  applies the no-match option
+  ([#2204](https://github.com/OpenMaker-Dev/openmaker/issues/2204)).
+  Neither the English key nor a scan in the calculation's
+  collation says which records such an index relates: an English file's
+  scan finds `Øre` equal to `Ore`, which Swedish keys apart
+  (query-program.md 7.2), and copying the wrong record's value, or
+  applying the no-match option, would overwrite the stored value
+  ([#2100](https://github.com/OpenMaker-Dev/openmaker/issues/2100)).
+  This holds for every write that fires the lookup: an edit, New
+  Record, Set Field, an import and Relookup Field Contents, on the
+  desktop and in OpenMaker Server's scripts. It waits for those keys
+  ([#299](https://github.com/OpenMaker-Dev/openmaker/issues/299)).
 - Scripts and imports that perform auto-entry fire lookups as a user's
   entry does. That is unmeasured.
 - The looked-up value appears when the record is written, not when Tab
@@ -2789,7 +2834,12 @@ the reader's dependencies so a calculated key runs after its inputs and
 before the related read and its consumers. A prefetched answer with other
 keys is blocked; only a relationship the expression actually follows
 demands another read, within the existing retry/cancellation budgets.
-A calculated source key whose evaluation has not settled is also blocked.
+A calculated source key whose evaluation has not settled is also blocked,
+and so is a relationship that compares a Text field indexed in a language
+whose keys OpenMaker does not build, unless a match value has no line (as
+for a lookup, above): an expression that follows it refuses the write
+with 3, as such a lookup does
+([#2100](https://github.com/OpenMaker-Dev/openmaker/issues/2100)).
 A calculation skipped because all its inputs are empty with `0x20` clear
 has a final empty value; that is not an unfinished key.
 Deferred, missing, global, unstored, cyclic or unsupported inputs never
@@ -2821,14 +2871,16 @@ application creation plan.
   the same way where OpenMaker builds that form
   ([#2044](https://github.com/OpenMaker-Dev/openmaker/issues/2044)).
   For a target in a tailored language (Swedish, German, ...) they do
-  not: the scan compares in the collation alone, while the write's
-  lookup is keyed in English and can find nothing in that index, so a
-  lookup with a blank fallback can clear the stored value where the
-  scan relates a record
-  ([#2100](https://github.com/OpenMaker-Dev/openmaker/issues/2100)).
+  not: a display read's scan compares in the collation alone, and a
+  write whose lookup or calculation follows such a relationship is
+  refused with 3 (see above,
+  [#2100](https://github.com/OpenMaker-Dev/openmaker/issues/2100)).
   A key with no nonempty line, only separators, relates nothing on
-  either path. The scan does not reproduce the
-  index's collisions, so the index can still relate more: in English
+  either path, in a tailored language too
+  ([#2204](https://github.com/OpenMaker-Dev/openmaker/issues/2204)).
+  That is OpenMaker's reading of file-metadata.md 4.3; a FileMaker
+  lookup with such a key has not been measured. The scan does not
+  reproduce the index's collisions, so the index can still relate more: in English
   `ß¶B` finds `ss`, whose flattened weights are the same, and lines
   that share their first 219 key bytes (109 ASCII characters) match.
   A hosted FileMaker Server script has not been measured.

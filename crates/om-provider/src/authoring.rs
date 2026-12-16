@@ -24,7 +24,8 @@ use om_protocol::authoring::{
 };
 
 use crate::{
-    download, download_node, download_tree, download_value, failure, key_bytes, NativeProvider,
+    download, download_node, download_node_at_most, download_tree, download_value, failure,
+    key_bytes, NativeProvider,
 };
 
 /// The script catalog `[17]`, its index `[17, 1]` and its definitions
@@ -34,6 +35,11 @@ const INDEX: u64 = 1;
 const DEFINITIONS: u64 = 5;
 const LAYOUTS: u64 = 4;
 const LAYOUT_MEMBERS: u64 = 5;
+/// The most bytes of the layout catalog `[4]` one read downloads, so a host
+/// that sends more cannot make a reader hold all of it. OpenMaker's own
+/// choice: far above what a solution's layouts take, and checked before
+/// each page is kept.
+const MAX_LAYOUT_CATALOG_BYTES: usize = 512 << 20;
 
 /// Whether this connection may do an authoring operation on its host.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -389,11 +395,16 @@ impl NativeProvider {
     /// same download, so a layout's words read from its member, else from
     /// its index entry (`om_data::layout_catalog::layout_word`, #977),
     /// describe one observation.
+    ///
+    /// A catalog of more than 512 MiB is not read: the download stops
+    /// there and the read fails, rather than hold whatever the host sends.
     pub fn layout_catalog_snapshot(&mut self) -> Result<LayoutCatalogSnapshot, DataError> {
         self.require_open()?;
-        let Some(downloaded) = download_node(
+        let Some(downloaded) = download_node_at_most(
             self.session.as_mut().expect("open session"),
             vec![vec![LAYOUTS as u8]],
+            MAX_LAYOUT_CATALOG_BYTES,
+            "The layout catalog",
         )?
         else {
             return Ok(LayoutCatalogSnapshot::default());
@@ -1335,6 +1346,25 @@ impl NativeProvider {
             self.calc.scripts_download = Some(index);
         }
         Ok(Some(entries))
+    }
+
+    /// The scripts the script catalog index `[17, 1]` names, as stored on
+    /// the host, read now and bounded for step text
+    /// ([`om_data::meta::named_indexed_scripts`]): none when the host has
+    /// no index, `None` when its names pass the bound.
+    pub(crate) fn script_names(
+        &mut self,
+    ) -> Result<Option<Vec<om_data::meta::ScriptEntry>>, DataError> {
+        self.require_open()?;
+        let Some(index) = download_node(
+            self.session.as_mut().expect("open session"),
+            vec![key_bytes(SCRIPTS), vec![INDEX as u8]],
+        )?
+        else {
+            return Ok(Some(Vec::new()));
+        };
+        let tree = download_tree(std::slice::from_ref(&index))?;
+        Ok(om_data::meta::named_indexed_scripts(&tree))
     }
 
     /// One script member `[17, 5, S]` as stored on the host, read now.

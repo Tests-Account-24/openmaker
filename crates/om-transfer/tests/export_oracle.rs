@@ -275,6 +275,25 @@ fn x01_groups_and_summaries() {
         failures.push("x01/omprobe_x_sorted.tab");
     }
     assert!(failures.is_empty(), "differ from FileMaker: {failures:?}");
+
+    // x05 ub, kb, sb on the x01 records. With no grouping, a sort
+    // missing the break field gives the grand count on every row.
+    let fields = [
+        (CONTACTS, f::SC, Some(f::COMPANY)),
+        (CONTACTS, f::SC, Some(f::K)),
+    ];
+    let counts = |sort: &[u64]| {
+        let mut mem = support::x01();
+        mem.sort_by(sort);
+        run(
+            &mut mem,
+            order(&fields, &[], false, 4),
+            FileType::TabSeparated,
+        )
+    };
+    assert_eq!(counts(&[]), b"\t\r".repeat(5));
+    assert_eq!(counts(&[f::K]), b"4\t\r".repeat(5));
+    assert_eq!(counts(&[f::K, f::COMPANY]), b"\t\r".repeat(5));
 }
 
 #[test]

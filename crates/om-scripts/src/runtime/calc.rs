@@ -12,7 +12,7 @@ use om_calc::eval::{
 use om_calc::{CalcError, Date, Locale, Value};
 use om_formula::Names;
 
-use super::host::ScriptHost;
+use super::host::{ScriptHost, StepVariables};
 use super::trigger::TriggerInfo;
 
 /// `Get` selectors the runtime answers (catalogs/get-selectors.csv).
@@ -393,7 +393,15 @@ impl CalcHost for ScriptCalc<'_> {
         match self.plugin(&function, args) {
             Some(Ok(value)) => (value, None),
             Some(Err(error)) => (Value::invalid(), Some(error)),
-            None => self.host.call_reporting(function, args, context),
+            None => self.host.call_reporting_with_variables(
+                function,
+                args,
+                context,
+                StepVariables {
+                    locals: self.locals,
+                    globals: self.globals,
+                },
+            ),
         }
     }
 }
