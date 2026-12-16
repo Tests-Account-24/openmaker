@@ -99,7 +99,16 @@ fn additive(a: &Value, b: &Value, subtract: bool, cx: &Ctx) -> Result<Value, Cal
     } else {
         x.add(&y, cx.precision)
     };
-    typed(n, ty)
+    // A clock reading with a number on its right keeps its clock form
+    // (`Get ( CurrentTime ) + 1` = 1:29:15 PM); `0 + Get ( CurrentTime )`
+    // and a timestamp's time of day plus a number are elapsed
+    // (calc-functions.md 6.1.4).
+    let clock = matches!(a, Value::Time(t) if t.style() == TimeStyle::Clock)
+        && b.value_type() == ValueType::Number;
+    match typed(n, ty)? {
+        Value::Time(t) if clock => Ok(Value::Time(t.with_style(TimeStyle::Clock))),
+        v => Ok(v),
+    }
 }
 
 /// `+` (spec 6.1, 4.3): `Date + 1` is the next day, `Date + Time` a

@@ -7,7 +7,7 @@
 mod samples;
 
 use om_calc::eval::{self, CalcHost, Context, FieldInfo, Join, MemoryHost, NullHost, VarScope};
-use om_calc::{Locale, Value, ValueType};
+use om_calc::{Date, Locale, Time, TimeStyle, Timestamp, Value, ValueType};
 use std::time::{Duration, Instant};
 
 const T: u64 = 1;
@@ -400,6 +400,30 @@ fn get_self_random_and_hooks() {
         ],
     );
     assert_eq!(h.unsupported, ["ExecuteSQL"]);
+    // FileMaker Pro 26.1.1's text for one en-US clock reading at 48554
+    // seconds, from CurrentTime and from CurrentTimestamp
+    // (calc-functions.md 6.1.4).
+    let clock = Time::from_micros(48_554_000_000, TimeStyle::Clock);
+    let day = Date::from_ymd(2026, 12, 13).unwrap();
+    h.set_get(29, Value::Time(clock));
+    let stamp = Timestamp::from_date_time(day, clock).unwrap();
+    h.set_get(63, Value::Timestamp(stamp));
+    let sources = [
+        "Get ( CurrentTime )",
+        "GetAsTime ( Get ( CurrentTimestamp ) )",
+    ];
+    for (expr, from_time, from_stamp) in [
+        ("$t", "1:29:14 PM", "1:29:14 PM"),
+        ("$t + 0", "1:29:14 PM", "13:29:14"),
+        ("$t + 1", "1:29:15 PM", "13:29:15"),
+        ("0 + $t", "13:29:14", "13:29:14"),
+        ("$t - Seconds ( $t )", "1:29 PM", "13:29:00"),
+    ] {
+        for (source, want) in sources.into_iter().zip([from_time, from_stamp]) {
+            let formula = format!("Let ( $t = {source} ; {expr} )");
+            assert_eq!(run(&mut h, &formula, &none), (want.into(), 0), "{formula}");
+        }
+    }
     let with_self = Context::new().with_self(Value::number(5));
     assert_eq!(run(&mut h, "Self * 2", &with_self), ("10".into(), 0));
     h.seed_random(1);
