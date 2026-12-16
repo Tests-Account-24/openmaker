@@ -791,6 +791,10 @@ impl std::fmt::Debug for OtherGlobalValues {
 #[derive(Clone, Default, PartialEq, Eq)]
 pub struct CreationDefaults {
     variables: Arc<BTreeMap<u64, String>>,
+    /// The nonempty values New Record entered in fields whose calculated
+    /// auto-entry does not replace an existing value
+    /// ([`RecordPlan::keep_entered_at_creation`]).
+    entered: Arc<BTreeMap<u64, String>>,
     pub history: Option<HistoryAtCreation>,
 }
 
@@ -5478,8 +5482,66 @@ impl RecordPlan {
         }
         Ok((!defaults.is_empty()).then(|| CreationDefaults {
             variables: Arc::new(defaults),
-            history: None,
+            ..CreationDefaults::default()
         }))
+    }
+
+    /// Keep in `context` the values New Record entered in the fields whose
+    /// calculated auto-entry does not replace an existing value: the
+    /// nonempty ones among `values`, the new record's values as its rules
+    /// computed them, that the write itself did not give (`given`). A held
+    /// new record's later edits, its pending values and its commit compute
+    /// it with this context, and those values stay when a later edit
+    /// changes an input before the first commit, as in FileMaker Pro
+    /// (auto-entry.md, "A changed input before the first commit"). A later
+    /// write of the field itself still sets it. An empty one is computed
+    /// again, which is unmeasured.
+    pub fn keep_entered_at_creation(
+        &self,
+        context: &mut WriteContext,
+        values: &BTreeMap<u64, Option<String>>,
+        given: &BTreeMap<u64, Option<String>>,
+    ) {
+        let entered: BTreeMap<u64, String> = values
+            .iter()
+            .filter(|(id, _)| !given.contains_key(id))
+            .filter(|(id, _)| self.keeps_entered(**id))
+            .filter_map(|(id, value)| Some((*id, value.clone().filter(|v| !v.is_empty())?)))
+            .collect();
+        if !entered.is_empty() {
+            context.creation_defaults.get_or_insert_default().entered = Arc::new(entered);
+        }
+    }
+
+    /// Whether field `id` is a calculated auto-entry that keeps the value
+    /// New Record gave it ([`Self::keep_entered_at_creation`]): a
+    /// single-repetition stored field with "Do not replace existing value"
+    /// on, reading neither Self nor a field it names (GetField), and
+    /// neither a commit history, the creation date it is combined with, a
+    /// lookup, a `$$` variable nor the creation clock's measured Case,
+    /// which keep their own rules (auto-entry.md).
+    fn keeps_entered(&self, id: u64) -> bool {
+        let Some(field) = self.fields.get(&id) else {
+            return false;
+        };
+        let Some(expression) = &field.expression else {
+            return false;
+        };
+        field.in_row()
+            && field.options.auto_entry_calculation()
+            && !field.options.calculation_replaces_existing()
+            && field.options.auto_entry_variable().is_none()
+            && field.options.max_repetitions == 1
+            && field.auto_enter_self == AutoEntrySelf::Unused
+            && field.named_auto_entry.is_none()
+            && field.history.is_none()
+            && field.lookup.is_none()
+            && field.serial.is_none()
+            && field.constant.is_none()
+            && !field.creation_date_with_calculation
+            && field.auto_entry_file_variable().is_none()
+            && creation_clock_source(field, &expression.formula, &self.fields, &self.schema)
+                .is_none()
     }
 
     /// Check the creation context before reserving record IDs or serials.
@@ -7186,6 +7248,18 @@ impl RecordPlan {
             let keeps = entry.keeps_calculated(changes, *id, uses_self);
             if !field.stored_calculation() && (entry.skip_auto_enter || (keeps && !combined_create))
             {
+                continue;
+            }
+            // A held new record keeps what New Record entered here through
+            // its later edits, unless one sets the field itself.
+            if let Some(text) = environment
+                .context
+                .creation_defaults
+                .as_ref()
+                .and_then(|defaults| defaults.entered.get(id))
+                .filter(|_| mode == WriteMode::Create && !entry.sets(changes, *id))
+            {
+                assign(&mut row, &mut dirty, *id, text.clone());
                 continue;
             }
             if field.creation_variable().is_some() {

@@ -4943,6 +4943,96 @@ fn local_new_record_auto_enters_a_file_variable_at_creation() {
 }
 
 #[test]
+fn a_held_new_record_keeps_a_non_replacing_auto_entry_when_its_input_changes() {
+    use fixture::{LAYOUT, NAME, OCCURRENCE};
+    use om_data::ScriptWrite;
+
+    // As measured in FileMaker Pro 26.1.1 (auto-entry.md, "A changed
+    // input before the first commit"): SourceTime is a creation
+    // Timestamp; OriginalYear (0x8) and LiveYear (0x88) auto-enter
+    // `Year ( SourceTime )`. New Record, Set Field on SourceTime, Commit
+    // Records: OriginalYear keeps the creation year, LiveYear follows the
+    // input. A later Set Field on OriginalYear itself still sets it.
+    const SOURCE: u64 = 40;
+    const ORIGINAL: u64 = 41;
+    const LIVE: u64 = 42;
+    let folder = Folder::new("held-create-keeps-auto-entry");
+    let path = folder.file("Years.fmp12", PASSWORD, |root| {
+        let mut names = fixture::names();
+        names.add_field(TABLE, SOURCE, "SourceTime");
+        fixture::add_field(root, TABLE, SOURCE, "SourceTime", 1, 5, 2, 1, 0);
+        for (field, name, options) in [(ORIGINAL, "OriginalYear", 8), (LIVE, "LiveYear", 0x88)] {
+            fixture::add_field(root, TABLE, field, name, 1, 2, 0, options, 0);
+            let formula = "Year ( SourceTime )";
+            fixture::add_formula(root, &names, (TABLE, OCCURRENCE), field, 5, formula);
+        }
+    });
+    let layout = LAYOUT as u32;
+    let mut provider = opened(&path);
+    let fields = provider.records(layout, 0, 0).unwrap().fields;
+    let column = |name: &str| fields.iter().position(|f| f.name == name).unwrap();
+    let (original, live) = (column("OriginalYear"), column("LiveYear"));
+    let new = ScriptWrite {
+        layout,
+        ..Default::default()
+    };
+    let set = |record, cell, value: Option<&str>| ScriptWrite {
+        record: Some(record),
+        cells: [(cell, value.map(str::to_owned))].into(),
+        ..new.clone()
+    };
+    let mut saved = Vec::new();
+    // The edit before the first commit, then LiveYear after it; an
+    // explicit OriginalYear last.
+    for (source, live_year, explicit) in [
+        (None, None, None),
+        (Some("1/2/2020 3:45:00 PM"), Some("2020"), None),
+        (Some("1/2/2020 3:45:00 PM"), Some("2020"), Some("1999")),
+    ] {
+        provider.begin_record_commit().unwrap();
+        let created = provider.write_record(&new).unwrap();
+        let year = created.values[original].clone();
+        assert!(year.as_deref().is_some_and(|y| y.len() == 4), "{year:?}");
+        assert_eq!(created.values[live], year);
+        let held = provider
+            .write_record(&set(created.id, SOURCE, source))
+            .unwrap();
+        assert_eq!(held.values[original], year, "{source:?}");
+        assert_eq!(held.values[live].as_deref(), live_year, "{source:?}");
+        let kept = match explicit {
+            Some(value) => {
+                let held = provider
+                    .write_record(&set(created.id, ORIGINAL, Some(value)))
+                    .unwrap();
+                assert_eq!(held.values[original].as_deref(), Some(value));
+                Some(value.to_owned())
+            }
+            None => year,
+        };
+        // The held record's pending values agree with what it shows.
+        let pending = provider
+            .compute_pending(&set(created.id, NAME, Some("Pending")), &[])
+            .unwrap()
+            .unwrap();
+        assert_eq!(pending.values.get(&ORIGINAL).cloned().flatten(), kept);
+        provider.commit_record_session(false).unwrap();
+        let page = provider.record_by_id(layout, created.id).unwrap();
+        assert_eq!(text(&page, created.id, "OriginalYear"), kept.as_deref());
+        assert_eq!(text(&page, created.id, "LiveYear"), live_year);
+        saved.push((created.id as u64, kept, live_year));
+    }
+    provider.close();
+
+    let file = om_hbam::HbamFile::open(&path).unwrap();
+    let rows = file.records(TABLE).unwrap();
+    for (id, original, live) in saved {
+        let row = rows.iter().find(|row| row.id == id).unwrap();
+        assert_eq!(row.text(ORIGINAL).transpose().unwrap(), original, "{id}");
+        assert_eq!(row.text(LIVE).transpose().unwrap().as_deref(), live, "{id}");
+    }
+}
+
+#[test]
 fn held_new_record_shows_the_proposed_self_result_and_commits_it_once() {
     use fixture::{LAYOUT, OCCURRENCE};
     use om_data::found::{FoundSetChange, SortField, SortOrder};

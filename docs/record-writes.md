@@ -145,7 +145,21 @@ OpenMaker does the same with the window's record session
   with a clock and UUID drawn at New Record: its auto-entered values (a
   creator, a creation timestamp, a UUID key) and stored calculations of
   its own fields show on record pages and to calculations, a script's
-  among them, before the commit. A later change computes them again.
+  among them, before the commit. A later change computes them again,
+  except that a calculated auto-entry that does not replace an existing
+  value keeps the nonempty value New Record gave it, as FileMaker Pro
+  keeps it (auto-entry.md, "A changed input before the first commit",
+  [#1451](https://github.com/OpenMaker-Dev/openmaker/issues/1451)); a
+  change of that field itself still sets it
+  (`RecordPlan::keep_entered_at_creation`). Computed again, unmeasured:
+  such a value that was empty after New Record, one New Record leaves to
+  the commit (below,
+  [#278](https://github.com/OpenMaker-Dev/openmaker/issues/278)), and
+  one of a repeating field or of a formula reading Self, a field named by
+  GetField, the creation date it is combined with, a `$$` variable or the
+  creation clock's Case, which keep their own rules. OpenMaker Server's
+  script engine does not keep them yet
+  ([#2328](https://github.com/OpenMaker-Dev/openmaker/issues/2328)).
   The check against a related file's value list that comes before op71,
   and that of each later change, computes the record with the same
   clock and UUID, so it judges the values the record holds and its
