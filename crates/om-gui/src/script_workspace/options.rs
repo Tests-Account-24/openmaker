@@ -470,6 +470,13 @@ impl StepOptions {
         let title = format!("\"{}\" Options", step.name());
         let description = match id {
             145 => GO_TO_OBJECT.to_owned(),
+            249 => {
+                let field = step.field_spec().map_or_else(
+                    || "the active field".to_owned(),
+                    |spec| field_text(&spec, step_names(&names)),
+                );
+                format!("Replaces values in every record in the found set. Leave the target blank to use {field}.")
+            }
             _ => step_info(id)
                 .map(|info| info.description.clone())
                 .unwrap_or_default(),
@@ -1615,8 +1622,7 @@ fn rows(step: &ScriptStep, names: &Option<Arc<CalcSchema>>) -> Vec<Row> {
     let id = step.id();
     let parameters = step.parameters();
     let calc_text = |slot: u16| {
-        step.calculation(slot)
-            .map(|c| calculation_text(&c, step_names(names)))
+        super::editable_calculation(step, slot).map(|c| calculation_text(&c, step_names(names)))
     };
     let mut rows: Vec<Row> = Vec::new();
     let mut skip: Vec<usize> = Vec::new();

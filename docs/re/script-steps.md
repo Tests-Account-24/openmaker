@@ -1264,6 +1264,11 @@ on three probe steps, section 12). So `[00 6, 03]` = 1 means auto-enter
 options apply; the reader writes no `[00 0, 11]` (the corpus's `01 00` comes
 from FileMaker Pro's own editor) [O].
 
+[O] In FileMaker Pro 26.1.1 on macOS, step 91 with no target and
+dialog off returned 5 and changed neither record when no field had
+focus. With a Number field active the same step returned 0 and
+replaced it on both records. See the comparison with step 249 in 12.4.
+
 **Insert from URL (160)** [O 47 steps, 38 compared with XML]: URL slot 0,
 cURL options slot 1, `kOption` 0x100 = "Do not automatically encode URL"
 (XML `autoEncode` inverted, 38/38), `kSelectAll` = Select, `kVerifySSLCertificates`; a
@@ -1717,6 +1722,27 @@ name is the calculation in slot 1 with `kFieldSpecByCalc` (`0x8000000`),
 as Set Field By Name (147) stores its target; slot 1's number `03` and
 calculation leaves are different keys. "With dialog" is `kNoInteract`
 clear.
+
+[O] FileMaker Pro 26.1.1 on macOS, local Browse, two records,
+dialog off, no inline field. In each copy, slot 1 named Number field A
+and slot 0 held `8120 + Get ( RecordNumber )`. The next step recorded
+`Get ( LastError )`. Reading both records after each run gave these
+results ([#1336](https://github.com/OpenMaker-Dev/openmaker/issues/1336)).
+
+| Flags | Active field | Error | Field replaced with 8121 and 8122 |
+|---|---|---|---|
+| `0x4080` | None | 5 | Neither |
+| `0x4080` | A | 0 | A |
+| `0x4080` | Another Number field B | 0 | B |
+| `0x8004080` | None, A or B | 0 | A |
+
+[O] Two more copies also had an inline field B in `mReserved` with
+`kFieldSpec` set and no active field. Both replaced B alone and
+returned 0, whether or not `kFieldSpecByCalc` was set.
+
+[I] The inline field takes precedence, then the enabled name, then
+the active field as in step 91. [U] Whether the unused name is
+evaluated, targets in portals, dialogs and hosted files.
 
 **Set Variable by Name (250)** (`V1_ScriptStepXML::SerializeSetVariable`
 0x50820a, shared with 141): Set Variable's value (calculation slot 1) and

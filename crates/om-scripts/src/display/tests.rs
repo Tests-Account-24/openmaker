@@ -819,6 +819,27 @@ fn pasted_text_stores_what_filemaker_shows() {
     ] {
         assert!(pasted(line).has_flag(flag::FIELD_SPEC_BY_CALC), "{line}");
     }
+    // Copying a disabled target preserves it. Choosing it explicitly
+    // makes it active without changing the replacement calculation.
+    let replace = pasted(lines.last().unwrap());
+    let mut inactive = replace.clone();
+    inactive.set_flag(flag::FIELD_SPEC_BY_CALC, false);
+    assert_eq!(
+        shown(&inactive),
+        "Replace Field Contents by Name [ With dialog: Off ; <Active Field> ; Contacts::Last Name ]"
+    );
+    let mut copy = pasted(&step_text(&inactive, &Contacts::new()));
+    assert_eq!(copy, inactive);
+    copy.set_parameter(
+        "Target field by name",
+        ParamValue::Calculation(replace.calculation(1).unwrap()),
+    )
+    .unwrap();
+    assert_eq!(copy, replace);
+    let mut inline = replace.clone();
+    inline.set_field_spec(0, Some(field(2)));
+    assert!(shown(&inline).contains("Field: Contacts::Last Name"));
+    assert_eq!(pasted(&step_text(&inline, &Contacts::new())), inline);
     // Go to List of Records: the ids in slot 7, a new window under
     // `kTurnOn` (script-steps.md 12.2).
     let list = pasted(lines[11]);
