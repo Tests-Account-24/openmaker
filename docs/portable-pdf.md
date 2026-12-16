@@ -90,16 +90,18 @@ read.
   margins" checked (bit `0x40` of its flags, [layout model](re/layout-model.md#42-views-form-list-table))
   prints within its stored margins (`customMargins`); fixed margins that
   leave no printable area refuse output. Every other layout prints within the
-  printer's margins: 18 / 40 / 18 / 18 points (top, bottom, left, right), on
-  every paper. A layout wider than the printable width prints what fits
+  printer's margins: 18 / 40 / 18 / 18 points (top, bottom, left, right) on
+  US Letter, and the paper's own on the others, those FileMaker Pro for
+  macOS stores for Any Printer ([Page Setup](page-setup.md)). A layout wider
+  than the printable width prints what fits
   ([wide layouts](#wide-layouts)). FileMaker stores the margins with the box
   unchecked too: the starter layouts keep 36 points and FileMaker Pro 26
   prints them at the printer's margins on US Letter with Any Printer. With
   fixed 36-point margins, Pro moved the same Task List text 18 points right
-  and down, as OpenMaker does (#609). The printer's margins for other papers,
-  other printers and Windows are unmeasured; OpenMaker has no printer and
-  uses the US Letter ones. A layout with the box checked and no stored
-  rectangle prints at the printer's margins; that is OpenMaker's choice.
+  and down, as OpenMaker does (#609). Pro's output on other papers, other
+  printers and Windows was not compared; OpenMaker has no printer. A layout
+  with the box checked and no stored rectangle prints at the printer's
+  margins; that is OpenMaker's choice.
   [Page Setup](page-setup.md) supplies shared file-session paper/orientation.
   Before explicit settings, paper defaults to US Letter; layout orientation 0
   or 1 is portrait and 2 is landscape.

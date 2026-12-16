@@ -3781,8 +3781,19 @@ fn refresh_window_retains_cleared_draft_originals_after_reload_failure() {
 /// which can ([`pdf_tests::tabbed_document`]), and a fourth whose pages
 /// draw only if a hide condition holds ([`hidable_unprintable_document`]).
 pub(super) fn preview_fixture() -> (Box<dyn DataProvider>, impl Fn() -> Vec<String>) {
+    preview_fixture_storing(None)
+}
+
+/// [`preview_fixture`] in a file that stores the page setup `page_format`
+/// (`[2, 87]`), if any.
+pub(super) fn preview_fixture_storing(
+    page_format: Option<Vec<u8>>,
+) -> (Box<dyn DataProvider>, impl Fn() -> Vec<String>) {
     let (provider, events, server) = report_server(false, None);
-    server.lock().unwrap().preview_layouts = true;
+    let mut file = server.lock().unwrap();
+    file.preview_layouts = true;
+    file.page_format = page_format;
+    drop(file);
     (provider, events)
 }
 

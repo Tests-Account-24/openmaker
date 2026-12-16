@@ -196,9 +196,10 @@ Inferred, not measured:
   OpenMaker breaks both lists at 11 bodies a page with either margins: their
   parts are multiples of 30 points, so 720- and 734-point printable heights
   hold the same parts.
-- The 40-point bottom margin with fixed margins off. It is what Layout Setup and
-  Page Setup show for Any Printer on US Letter; other papers and printers are
-  unmeasured.
+- The bottom margin with fixed margins off, 40 points on US Letter. It is
+  what Layout Setup and Page Setup show for Any Printer on US Letter; other
+  papers' margins are what Pro stores for them ([Page Setup](page-setup.md)),
+  and their output and other printers are unmeasured.
 
 Primary semantics: [Preview](https://help.claris.com/en/pro-help/content/previewing-data.html),
 [Go to Record/Request/Page](https://help.claris.com/archive/fm20/en/pro-help/content/go-to-record-request-page.html),

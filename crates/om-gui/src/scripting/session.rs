@@ -2234,6 +2234,13 @@ pub(crate) fn preview_fixture() -> (Box<dyn DataProvider>, impl Fn() -> Vec<Stri
 }
 
 #[cfg(test)]
+pub(crate) fn preview_fixture_storing(
+    page_format: Option<Vec<u8>>,
+) -> (Box<dyn DataProvider>, impl Fn() -> Vec<String>) {
+    databases_tests::preview_fixture_storing(page_format)
+}
+
+#[cfg(test)]
 pub(crate) fn title_grand_fixture() -> (Box<dyn DataProvider>, impl Fn() -> Vec<String>) {
     databases_tests::title_grand_fixture()
 }
