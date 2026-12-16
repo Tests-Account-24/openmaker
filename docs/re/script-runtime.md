@@ -5467,11 +5467,14 @@ Execution (2.1, 6)
 Errors and dialogs (4.4, U1)
 
 - Error alerts: the message is `script: step line (step name): error
-  text`; a confirm code (4.4's list) has Cancel (only while Allow User
-  Abort is On) and Continue, others OK, which continues. Esc cancels when
-  Cancel is offered. Go to Record past the last record (101),
-  Refresh Object with no matching object (116) and Show/Hide Menubar
-  in a Mac script (3) are silent.
+  text`, and `step name: error text` for a one-step button or menu
+  command, which has no script or line (for example `Go to Layout:
+  Insufficient privileges (error 9)`). This wording is OpenMaker's own,
+  not measured against FileMaker Pro (U1). A confirm code (4.4's list) has
+  Cancel (only while Allow User Abort is On) and Continue, others OK,
+  which continues. Esc cancels when Cancel is offered. Go to Record past
+  the last record (101), Refresh Object with no matching object (116) and
+  Show/Hide Menubar in a Mac script (3) are silent.
   FileMaker Pro's alert for a step the user cancelled (error 1) is "<step
   name> has been canceled.  Do you wish to continue with this script?"
   with Cancel and Continue (obs, below); its other alert texts are not
