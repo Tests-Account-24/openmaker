@@ -1826,6 +1826,7 @@ echo '{"version":"openmaker.authoring/v1","command":"capabilities"}' | om-author
 om-author run-script --script-name Greeting --parameter agent   # run it on the host, wait for the result
 om-author complete-calculation --text 'Left ( Tasks::Ti' # names completing the one typed at the end
 om-author find-uses --field-name Title --table-name Tasks   # every decoded use, with coverage
+om-author find-uses --script script:5@Tasks.fmp12           # the same for a script, by its reference
 om-author broken-references                 # references whose target was not found among the objects read
 om-author unused-objects --kinds script,layout
 om-author script-calls --script-name Greeting --direction callers
@@ -1836,10 +1837,15 @@ om-author compare-designs --source Dev.fmp12 --target Tasks.fmp12   # two local 
 `--host`, `--port`, `--file`, `--account` and `--password-file` override
 the corresponding environment variables and config settings. See
 [Manual configuration](#manual-configuration) for precedence. `commands`
-needs no connection settings. The exit status is 0 for a
-successful response (a valid `validate`, a `run_script` whose last error
-is 0), 1 for an error response or another `run_script` last error, and
-2 for a usage error.
+needs no connection settings. `find-uses` names its object with
+`--object REF` (a reference of any kind), with the option the other
+commands take for that kind's reference (`--script`, `--table`,
+`--field`, `--occurrence`, `--layout` or `--value-list`, refused when the
+reference is of another kind), or by name; it refuses two objects rather
+than dropping one. `--table` with `--field-name` is the field's table.
+The exit status is 0 for a successful response (a valid `validate`, a
+`run_script` whose last error is 0), 1 for an error response or another
+`run_script` last error, and 2 for a usage error.
 
 `cargo run -p om-author --example edit_script`, `--example create_field`
 and `--example place_field` run the whole flows against an OpenMaker
