@@ -206,7 +206,7 @@ impl CalculationField {
 /// occurrences and fields: the file's decimal separator and its custom and
 /// plug-in functions (from the file's calculation schema); the file's
 /// value lists, which field validation may name; and the fields of the
-/// related files' tables its formulas read, for showing and checking them.
+/// related files' tables its formulas read, for showing them.
 #[derive(Clone, Debug, Default)]
 pub struct FormulaSettings {
     /// The file's locale writes decimals with a comma (`1,5`).
@@ -229,62 +229,18 @@ pub struct FormulaSettings {
 }
 
 /// Other files' tables as a file's calculation schema imported them
-/// (`CalcSchema::import_file_schema`), for naming and checking the fields
-/// a formula reads through an occurrence of one: a formula stores such a
-/// field by this file's occurrence id and the other file's field id
-/// (calc-encoding.md 2.5), and only the other file knows the field's name
-/// and definition.
+/// (`CalcSchema::import_file_schema`), for naming the fields a formula
+/// reads through an occurrence of one: a formula stores such a field by
+/// this file's occurrence id and the other file's field id
+/// (calc-encoding.md 2.5), and only the other file knows the field's name.
 #[derive(Clone, Debug, Default)]
 pub struct RelatedTables {
     /// Each of this file's occurrences of another file's table, and that
     /// table by the id the calculation schema gave it.
     pub occurrences: BTreeMap<u64, u64>,
-    /// Those tables' fields by (table, field id).
-    pub fields: BTreeMap<(u64, u64), RelatedField>,
-}
-
-/// A field of another file's table, as that file's calculation schema
-/// read it.
-#[derive(Clone, Debug)]
-pub struct RelatedField {
-    pub name: String,
-    /// Its 26-byte definition (schema-path.md 5.5) as far as Manage
-    /// Database's draft checks a formula's inputs by it: the kind, the
-    /// type, the options and the repetitions, the other bytes 0. It is
-    /// never written.
-    pub definition: [u8; 26],
-}
-
-impl RelatedField {
-    fn new(field: &crate::host::FieldDef) -> Self {
-        use crate::host::FieldClass;
-        use om_calc::ValueType;
-        let mut definition = [0; 26];
-        definition[KIND] = match field.class {
-            FieldClass::Data => 1,
-            FieldClass::Calculation => KIND_CALCULATION,
-            FieldClass::Summary => 3,
-        };
-        definition[TYPE] = type_code(match field.value_type {
-            ValueType::Text => FieldKind::Text,
-            ValueType::Number => FieldKind::Number,
-            ValueType::Date => FieldKind::Date,
-            ValueType::Time => FieldKind::Time,
-            ValueType::Timestamp => FieldKind::Timestamp,
-            ValueType::Container => FieldKind::Container,
-        });
-        definition[OPTIONS].copy_from_slice(&field.options.to_be_bytes());
-        let repetitions = u16::try_from(field.repetitions).unwrap_or(u16::MAX);
-        definition[REPETITIONS].copy_from_slice(&repetitions.to_be_bytes());
-        RelatedField {
-            name: field.name.clone(),
-            definition,
-        }
-    }
-
-    pub fn is_summary(&self) -> bool {
-        self.definition[KIND] == 3
-    }
+    /// Those tables' fields by (table, field id): the field's name and
+    /// whether it is a summary field.
+    pub fields: BTreeMap<(u64, u64), (String, bool)>,
 }
 
 impl RelatedTables {
@@ -315,9 +271,10 @@ impl RelatedTables {
                 continue;
             }
             for field in table.fields.values() {
+                let summary = field.class == crate::host::FieldClass::Summary;
                 related
                     .fields
-                    .insert((table.id, field.id), RelatedField::new(field));
+                    .insert((table.id, field.id), (field.name.clone(), summary));
             }
         }
         related
@@ -400,10 +357,10 @@ impl FormulaSettings {
         occurrences: impl IntoIterator<Item = (u64, &'a str, Option<u64>)>,
     ) {
         // This file's fields are the schema's as read or edited.
-        for ((table, id), field) in &self.related.fields {
+        for ((table, id), (name, summary)) in &self.related.fields {
             if !own.contains(table) {
-                names.add_field(*table, *id, &field.name);
-                names.set_summary_field(*table, *id, field.is_summary());
+                names.add_field(*table, *id, name);
+                names.set_summary_field(*table, *id, *summary);
             }
         }
         for (id, name, table) in occurrences {

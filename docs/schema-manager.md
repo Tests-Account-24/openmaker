@@ -578,8 +578,7 @@ established:
     rules could not evaluate, so the table would become read-only to
     OpenMaker: one over unstored calculations, repetitions, `Evaluate`,
     plug-in functions or a `Get` selector that needs a window; one over
-    another file's fields, or over related fields other than another
-    table's stored values through one
+    related fields other than another table's stored values through one
     relationship of `=` on plain stored text match fields, sorted as a
     lookup's may be (two relationships, other sort orders, match fields
     with auto-entry; an aggregate of such a field is accepted, #1036); a
@@ -779,23 +778,26 @@ wrote under the primary weights alone does not stay behind.
   such a formula shows `Items::<Field Missing>`. FileMaker Pro opens the
   related file when Manage Database opens (file-metadata.md U11). What it
   shows for such a field when the file cannot be opened was not measured.
-  A calculation field's formula may read a field of another file's table
-  when that file was open as Manage Database began
+  Specify Calculation names an open related file's fields as the draft
+  does. New formulas over them cannot be staged yet: what FileMaker
+  writes for such an input (its trigger, its listing in the dependency
+  index, the reader's storage and option `0x80000`) is not established
+  (schema-path.md 5.12), so the draft refuses a formula typed or edited to
+  read a field of another file's table with error 3
   ([#1945](https://github.com/OpenMaker-Dev/openmaker/issues/1945)).
-  The draft checks the input by the other file's definition, as that
-  file's calculation schema read it, and writes it as a related field of
-  this file (schema-path.md 5.12): the calculation unstored, the trigger
-  `00 <occurrence> <field>` by this file's occurrence and the other
-  file's field id, and the listing in this table's dependency entry. What
-  FileMaker writes for such an input was not measured. Such an input
-  never counts as pure (option `0x80000`), whether or not its file is
-  open, since a change there does not rebuild this file's lists; that is
-  OpenMaker's choice. While the other file is not open, the draft refuses
-  such a formula with error 3, also a calculation field's unchanged one
-  when another of its options changes. An auto-entered or validation
-  formula over another file's field is refused, since OpenMaker's record
-  rules do not read another file (see What it refuses); one left as it is
-  keeps its options editable.
+  While that file is not open, the field's name is not known and such
+  text does not compile: error 102 (Field is missing). A calculation
+  field's formula left as it is keeps what the file lists for it, open or
+  not (Specify Calculation's OK compiles the text shown, so the dialog
+  needs the file open): its direct triggers, the table's lists and option
+  `0x80000` stay as they are, so only the options none of them depends on
+  (result, repetitions, indexing) may change, and a change of its stored
+  or global storage or of "Do not evaluate if all referenced fields are
+  empty" is refused with error 3. When another calculation's change
+  rebuilds the table's lists, such a calculation keeps option `0x80000`
+  as the file has it, cleared only when an input of its own file is not
+  pure (OpenMaker's choice). An auto-entered or validation formula left
+  as it is keeps its options editable.
 - **Tables OpenMaker then opens read-only.** A table with a value from
   the last visited record opens read-only in OpenMaker's own browsing, as
   it does for files FileMaker Pro made

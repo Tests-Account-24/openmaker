@@ -7464,9 +7464,9 @@ fn formulas_name_the_fields_they_read_in_related_files() {
     }
 
     // Prohibit modification saved beside each auto-entered formula keeps
-    // it byte for byte. The calculation is not saved: as shown, since it
-    // reads a file that is not open, nor edited, where `tasks` names two
-    // occurrences. Nor is the call of a shared name edited into a read of
+    // it byte for byte. The calculation is not saved: as shown, since the
+    // table has no dependency entry to keep what it reads, nor edited,
+    // where `tasks` names two occurrences. Nor is the call of a shared name edited into a read of
     // the field Name, or the formula evaluated from Notes kept beside a
     // changed option (its Body would list Tasks' field 1 as an input).
     provider.begin_schema_edit().unwrap();
@@ -7532,57 +7532,180 @@ fn formulas_name_the_fields_they_read_in_related_files() {
     assert_eq!(auto_entered(&schema)[0].0, "Remote Tasks::Name");
 }
 
-/// A calculation field reads a field of an open related file's table
+/// A calculation field over a field of an open related file's table
 /// ([#1945](https://github.com/OpenMaker-Dev/openmaker/issues/1945)):
-/// Specify Calculation's OK with `Remote Tasks::Count` saves it unstored,
-/// the file reopened evaluates it, and a change of its storage alone keeps
-/// the formula.
+/// Specify Calculation compiles its text with the names the draft does; a
+/// change of its indexing keeps its formula, its listed inputs and option
+/// `0x80000`, also when another calculation rebuilds the table's lists; a
+/// new formula over another file's field, or a change of what the kept
+/// inputs depend on, is refused, since what FileMaker writes for such an
+/// input is not established.
 #[test]
-fn calculations_read_fields_of_open_related_files() {
+fn calculations_keep_what_they_read_in_related_files() {
+    /// Related's `Pure = 1`, unstored and pure, and `FromGlobal =
+    /// Setting`, an unstored calculation over a global field.
+    const PURE: u64 = 19;
+    const FROM_GLOBAL: u64 = 20;
+    /// Root's `Again = Count`, a calculation without listed inputs.
+    const AGAIN: u64 = 21;
+    const OPTIONS: u32 = 0x000a_0000;
     let mut files = files();
-    // Root's Tasks' entry in the dependency index, which Specify
-    // Calculation's OK rebuilds: the fixture's own fields list no inputs.
+    let [(_, root), (_, child)] = &mut files[..] else {
+        unreachable!()
+    };
+    let own = fixture::names();
+    fixture::add_field(child, TABLE, PURE, "Pure", 2, 2, 0, OPTIONS, 0);
+    fixture::add_formula(child, &own, (TABLE, OCCURRENCE), PURE, 5, "1");
+    fixture::add_field(
+        child,
+        TABLE,
+        FROM_GLOBAL,
+        "FromGlobal",
+        2,
+        1,
+        0,
+        0x2_0000,
+        0,
+    );
+    fixture::add_formula(child, &own, (TABLE, OCCURRENCE), FROM_GLOBAL, 5, "Setting");
+    // Root's Doubled reads Remote Tasks::Pure, unstored and pure, listed as
+    // a related field of this file is (schema-path.md 5.12): the trigger
+    // by Root's occurrence and Related's field id, and Tasks' entry in the
+    // dependency index with the table's marker.
+    let mut names = own.clone();
+    names.add_occurrence(REMOTE, "Remote Tasks", TABLE);
+    names.add_field(TABLE, PURE, "Pure");
+    fixture::set_field_options(root, TABLE, fixture::DOUBLED, OPTIONS);
+    let formula = (TABLE, OCCURRENCE);
+    fixture::add_formula(
+        root,
+        &names,
+        formula,
+        fixture::DOUBLED,
+        5,
+        "Remote Tasks::Pure",
+    );
+    fixture::add_field(root, TABLE, AGAIN, "Again", 2, 2, 0, 0, 0);
+    fixture::add_formula(root, &own, formula, AGAIN, 5, "Count");
+    let (doubled, remote) = (uint_segment(fixture::DOUBLED), uint_segment(REMOTE));
+    let trigger = [&[0, 3][..], &remote, &[1], &uint_segment(PURE)].concat();
+    let leaf = |value: &[u8]| OwnedNode::leaf(Vec::new(), value.to_vec());
+    let fields: [&[u8]; 4] = [&uint_segment(TABLE), &[3], &[1], &[0x0e]];
+    let depends = [&fields[..], &[&[0xff, 0xf0], &doubled]].concat();
+    root.put(&[&depends[..], &[&trigger]].concat(), leaf(&[1]));
     let entry: [&[u8]; 5] = [&[3], &[17], &[1], &[0x0e], &uint_segment(TABLE)];
-    let marker = [&entry[..], &[&[0xff, 0x03]]].concat();
-    files[0]
-        .1
-        .put(&marker, OwnedNode::leaf(Vec::new(), vec![2, 0, 0x0a]));
-    let host = Host::new("related-calculation", files);
+    let mut put =
+        |path: &[&[u8]], value: &[u8]| root.put(&[&entry[..], path].concat(), leaf(value));
+    put(&[&[0xff, 0x03]], &[2, 0, 0x0a]);
+    put(&[&[0xff], &doubled], &[1, 1]);
+    for list in [&uint_segment(PURE)[..], &[0xff]] {
+        put(&[&[0], &remote, list, &doubled], &[2]);
+    }
+    put(&[&remote, &[0]], &[3, 0x20, 4, 3, 0xd0, 0, 0x40]);
+    let table = uint_segment(TABLE);
+    let stored = |child: u8| {
+        let path: [&[u8]; 6] = [&table, &[3], &[5], &doubled, &[5], &[child]];
+        root.at(&path).unwrap().value.clone().unwrap()
+    };
+    let streams = (stored(5), stored(6));
+
+    let host = Host::new("related-calculations", files);
     let mut provider = host.open(ROOT);
-    let doubled = |schema: &om_data::DatabaseSchema| {
+    let shown = |schema: &om_data::DatabaseSchema, id: u64| {
         let fields = &schema.tables.iter().find(|t| t.id == TABLE).unwrap().fields;
-        let field = fields.iter().find(|f| f.id == fixture::DOUBLED).unwrap();
+        let field = fields.iter().find(|f| f.id == id).unwrap();
         field.calculation.clone().unwrap()
     };
+    let schema = provider.begin_schema_edit().unwrap();
+    let calculation = shown(&schema, fixture::DOUBLED);
+    assert_eq!(calculation.formula, "Remote Tasks::Pure");
+    assert!(calculation.storage.unstored);
+
+    // Specify Calculation's names find the other file's fields as the
+    // draft's do, so its OK compiles the text shown back to the stored
+    // streams, and a new one reaches the draft.
+    let calc = provider.calc_schema().unwrap().unwrap();
+    let dialog = calc.with_database_schema(&schema);
+    let compile = |text: &str| {
+        calc_field::compile(text, OCCURRENCE, dialog.names(), false)
+            .map(|c| (c.formatted, c.polish))
+    };
+    assert_eq!(compile(&calculation.formula).unwrap(), streams);
+    compile("Remote Tasks::Count").unwrap();
+
+    // By error code, with the message of a refusal (3).
     let change = |calculation| SchemaChange::ChangeCalculation {
         table_id: TABLE,
         field_id: fixture::DOUBLED,
         calculation,
     };
-    let calculation = doubled(&provider.begin_schema_edit().unwrap());
+    let with_formula = |text: &str| CalculationField {
+        formula: text.into(),
+        ..calculation.clone()
+    };
+    let mut stored_now = calculation.clone();
+    stored_now.storage.unstored = false;
+    let mut always = calculation.clone();
+    always.skip_when_empty = !always.skip_when_empty;
+    for (calculation, code) in [
+        (with_formula("Remote Tasks::Count"), 3),
+        // Unlike Remote Tasks::Setting, its global input is in the other
+        // file, out of the global and summary refusals' reach.
+        (with_formula("Remote Tasks::FromGlobal"), 3),
+        // The field of a file that is not open is not named.
+        (with_formula("Unavailable Tasks::Count"), 102),
+        (stored_now, 3),
+        (always, 3),
+    ] {
+        let text = calculation.formula.clone();
+        let refused = provider
+            .apply_schema_change(change(calculation))
+            .unwrap_err();
+        assert_eq!(refused.code, Some(code), "{text}: {refused:?}");
+        if code == 3 {
+            assert!(
+                refused.message.contains("not established"),
+                "{text}: {refused:?}"
+            );
+        }
+    }
+
+    // Its indexing alone changes, then another calculation's change
+    // rebuilds the table's lists.
+    let mut indexed = calculation.clone();
+    indexed.storage.automatic_indexes = !indexed.storage.automatic_indexes;
     provider
-        .apply_schema_change(change(CalculationField {
-            formula: "Remote Tasks::Count".into(),
-            ..calculation
-        }))
+        .apply_schema_change(change(indexed.clone()))
+        .unwrap();
+    provider
+        .apply_schema_change(SchemaChange::ChangeCalculation {
+            table_id: TABLE,
+            field_id: AGAIN,
+            calculation: CalculationField {
+                formula: "Count + 1".into(),
+                ..shown(&schema, AGAIN)
+            },
+        })
         .unwrap();
     provider.commit_schema_changes().unwrap();
+    let saved = provider.database_schema_snapshot().unwrap();
+    assert_eq!(shown(&saved.schema, fixture::DOUBLED), indexed);
+    let catalog = &saved.field_catalogs[&TABLE];
+    let definition = catalog.at(&[&[5], &doubled, &[2]]).unwrap().value.clone();
+    let options = u32::from_be_bytes(definition.unwrap()[8..12].try_into().unwrap());
+    assert_eq!(options, OPTIONS ^ 0x4000_0000, "{options:08x}");
+    let listed = catalog
+        .at(&[&[1], &[0x0e], &[0xff, 0xf0], &doubled])
+        .unwrap();
+    assert_eq!(listed.children.len(), 1);
+    assert_eq!(listed.children[0].segment, trigger);
     provider.close();
 
     let mut provider = host.open(ROOT);
     assert_eq!(
         Window::new(&mut provider).read(&["Doubled"]),
-        [(0, "37".into())]
+        [(0, "1".into())]
     );
-    let mut calculation = doubled(&provider.begin_schema_edit().unwrap());
-    assert_eq!(calculation.formula, "Remote Tasks::Count");
-    assert!(calculation.storage.unstored);
-    calculation.storage.automatic_indexes = !calculation.storage.automatic_indexes;
-    provider
-        .apply_schema_change(change(calculation.clone()))
-        .unwrap();
-    provider.commit_schema_changes().unwrap();
-    assert_eq!(doubled(&provider.database_schema().unwrap()), calculation);
     provider.close();
 }
 

@@ -3006,7 +3006,7 @@ impl SchemaDraft {
         let inputs = calc_triggers::option_inputs(
             &compiled.expr,
             formula.context,
-            &|occurrence, id| self.input_definition(occurrence, id),
+            &|occurrence, id| self.resolve_field(occurrence, id),
             field,
         )
         .map_err(|problem| {
@@ -3074,77 +3074,62 @@ impl SchemaDraft {
 
     /// Compile `text` from occurrence `context` with the draft's names, as
     /// Specify Calculation's OK does, refusing what
-    /// [`Self::check_other_file_reads`] refuses.
+    /// [`Self::check_own_reads`] refuses.
     fn compile_formula(&self, text: &str, context: u64) -> Result<CompiledFormula, DataError> {
         let names = self.formula_names();
         let compiled = calc_field::compile(text, context, &names, self.formulas.decimal_comma)?;
-        self.check_other_file_reads(&compiled.expr)?;
+        self.check_own_reads(&compiled.expr)?;
         Ok(compiled)
     }
 
     /// A formula that reads a field through an occurrence of another
-    /// file's table is refused unless that file was open as the draft
-    /// began and has the field ([`Self::input_definition`]): its inputs
-    /// are written from the field's definition, which only that file
-    /// knows.
-    fn check_other_file_reads(&self, expr: &om_formula::Expr) -> Result<(), DataError> {
-        for field in expr.field_references() {
-            let Some(occurrence) = field.occurrence.id() else {
-                continue;
-            };
-            let Ok(member) = self.occurrence(&key_of(occurrence)) else {
-                continue;
-            };
-            if Self::occurrence_table(member).is_some() {
-                continue;
-            }
-            let known = field
-                .field
-                .id()
-                .and_then(|id| self.input_definition(occurrence, id));
-            if known.is_none() {
-                return Err(unsupported(
-                    "OpenMaker cannot save a formula that reads a field of another file's table \
-                     unless that file is open and has the field.",
-                ));
-            }
+    /// file's table is refused: the text names it as Manage Database shows
+    /// it, but what FileMaker writes for such an input (its trigger, its
+    /// listing, the reader's storage and option `0x80000`) is not
+    /// established (schema-path.md 5.12;
+    /// [#1945](https://github.com/OpenMaker-Dev/openmaker/issues/1945)).
+    /// A calculation field's formula left as it is keeps what the file
+    /// lists for it ([`Self::change_calculation`]).
+    fn check_own_reads(&self, expr: &om_formula::Expr) -> Result<(), DataError> {
+        if self.reads_other_file(expr) {
+            return Err(unsupported(
+                "OpenMaker cannot yet save a formula that reads a field of another file's \
+                 table: what FileMaker writes for such an input is not established (#1945).",
+            ));
         }
         Ok(())
     }
 
-    /// The 26-byte definition of field `field` of occurrence
-    /// `occurrence`'s table, as the draft has it: a table of this file.
-    fn resolve_field(&self, occurrence: u64, field: u64) -> Option<Vec<u8>> {
+    /// Whether `expr` reads a field through an occurrence of another
+    /// file's table.
+    fn reads_other_file(&self, expr: &om_formula::Expr) -> bool {
+        expr.field_references().iter().any(|field| {
+            field
+                .occurrence
+                .id()
+                .and_then(|occurrence| self.occurrence(&key_of(occurrence)).ok())
+                .is_some_and(|member| Self::occurrence_table(member).is_none())
+        })
+    }
+
+    /// The base table of occurrence `occurrence` and the 26-byte
+    /// definition of its field `field`, as the draft has them.
+    fn resolve_field(&self, occurrence: u64, field: u64) -> Option<(Vec<u8>, Vec<u8>)> {
         let member = self
             .current
             .occurrences
             .as_ref()?
             .at(&[&[MEMBERS], &key_of(occurrence)])?;
         let table = Self::occurrence_table(member)?;
-        self.current
+        let definition = self
+            .current
             .fields
             .get(&table)?
             .at(&[&[MEMBERS], &key_of(field), &[DEFINITION]])?
             .value
             .clone()
-            .filter(|d| d.len() == 26)
-    }
-
-    /// The definition of field `field` a formula reads through occurrence
-    /// `occurrence`: [`Self::resolve_field`] for a table of this file, and
-    /// for another file's table the definition its file has
-    /// ([`calc_field::RelatedTables`]), when that file was open as the
-    /// draft began. Such an occurrence is looked up by its own id: the
-    /// other file's table id can be one of this file's.
-    fn input_definition(&self, occurrence: u64, field: u64) -> Option<Vec<u8>> {
-        let member = self.occurrence(&key_of(occurrence)).ok()?;
-        if Self::occurrence_table(member).is_some() {
-            return self.resolve_field(occurrence, field);
-        }
-        let related = &self.formulas.related;
-        let table = related.occurrences.get(&occurrence)?;
-        let field = related.fields.get(&(*table, field))?;
-        Some(field.definition.to_vec())
+            .filter(|d| d.len() == 26)?;
+        Some((table, definition))
     }
 
     /// Write `calculation` into `definition` (5.10, 5.12): a formula over
@@ -3175,11 +3160,11 @@ impl SchemaDraft {
             _ if inputs.forces_unstored && !chosen => definition[2] = 0,
             _ => {}
         }
-        // A field of another file's table counts as not pure
-        // ([`Self::refresh_purity`]).
         let is_pure = |key: &[u8]| {
             let definition = match calc_triggers::related_input(key) {
-                Some((occurrence, field)) => self.resolve_field(occurrence, field),
+                Some((occurrence, field)) => self
+                    .resolve_field(occurrence, field)
+                    .map(|(_, definition)| definition),
                 None => self
                     .current
                     .fields
@@ -3232,7 +3217,9 @@ impl SchemaDraft {
     /// compiled again, so a change to the field's other options keeps it
     /// byte for byte whatever its text would compile to (a name the text
     /// cannot tell apart, a comment that ends early). Its Polish stream
-    /// must decode; one that does not is refused, not replaced.
+    /// must decode; one that does not is refused, not replaced. One that
+    /// reads another file's field is kept whether or not that file is open
+    /// ([`Self::change_calculation`]).
     fn unchanged_formula(
         &self,
         stored: &OwnedNode,
@@ -3251,7 +3238,6 @@ impl SchemaDraft {
         let expr = om_formula::polish::decode(&polish).map_err(|_| {
             unsupported("OpenMaker cannot read this calculation's stored formula to keep it.")
         })?;
-        self.check_other_file_reads(&expr)?;
         Ok(Some(CompiledFormula {
             formatted,
             polish,
@@ -3300,7 +3286,7 @@ impl SchemaDraft {
             &compiled.expr,
             calculation.context,
             calculation.skip_when_empty,
-            &|occurrence, field| self.input_definition(occurrence, field),
+            &|occurrence, field| self.resolve_field(occurrence, field),
             &key,
         )
         .map_err(unsupported)?;
@@ -3376,8 +3362,16 @@ impl SchemaDraft {
                 .map(|compiled| (compiled, stored.clone())),
             None => None,
         };
+        // A kept formula that reads a field of another file's table keeps
+        // what the file lists for it: its triggers, the table's lists and
+        // option `0x80000`, which OpenMaker does not derive for such an
+        // input (5.12: not established).
+        let mut other_file = false;
         let (compiled, formula) = match kept {
-            Some(kept) => kept,
+            Some((compiled, stored)) => {
+                other_file = self.reads_other_file(&compiled.expr);
+                (compiled, stored)
+            }
             None => {
                 let compiled = self.compile_formula(&calculation.formula, calculation.context)?;
                 let formula = Self::formula_node(calculation.context, &compiled);
@@ -3392,26 +3386,37 @@ impl SchemaDraft {
         // index in a new language).
         calculation.storage.language = old.storage.language;
         self.check_triggers(table)?;
-        let inputs = calc_triggers::formula_triggers(
-            &compiled.expr,
-            calculation.context,
-            calculation.skip_when_empty,
-            &|occurrence, id| self.input_definition(occurrence, id),
-            field,
-        )
-        .map_err(unsupported)?;
         let mut definition = old_definition.clone();
-        self.encode_calculation(
-            table,
-            &mut calculation,
-            &mut definition,
-            &inputs,
-            Some(&old),
-        );
-        let uses_get = inputs.uses_get;
-        let triggers = inputs.triggers;
+        let (triggers, uses_get) = if other_file {
+            let triggers = self.listed_inputs(table, field, &old, &calculation)?;
+            // Option `0x80000` is not edited; byte 2 is kept, as the
+            // storage is (`encode_calculation`).
+            calculation.encode(&mut definition);
+            definition[2] = old_definition[2];
+            (triggers, false)
+        } else {
+            let inputs = calc_triggers::formula_triggers(
+                &compiled.expr,
+                calculation.context,
+                calculation.skip_when_empty,
+                &|occurrence, id| self.resolve_field(occurrence, id),
+                field,
+            )
+            .map_err(unsupported)?;
+            self.encode_calculation(
+                table,
+                &mut calculation,
+                &mut definition,
+                &inputs,
+                Some(&old),
+            );
+            (inputs.triggers, inputs.uses_get)
+        };
         self.check_computable(table, field, &calculation, &compiled, &triggers)?;
-        self.check_global_summary_inputs(table, &triggers, &definition, uses_get)?;
+        // Inputs and lists kept as they are not written again.
+        if !other_file {
+            self.check_global_summary_inputs(table, &triggers, &definition, uses_get)?;
+        }
         let same_formula = old_formula.as_ref() == Some(&formula);
         if same_formula && definition == old_definition {
             return Ok(());
@@ -3487,8 +3492,10 @@ impl SchemaDraft {
             member.set_child(OwnedNode::leaf(vec![DEFINITION], definition.clone()));
             member.set_child(formula);
         }
-        self.list_summary_reader(table, field, &triggers)?;
-        self.write_calculation_dependencies(table, field, &triggers)?;
+        if !other_file {
+            self.list_summary_reader(table, field, &triggers)?;
+            self.write_calculation_dependencies(table, field, &triggers)?;
+        }
         if !created {
             if work & (WORK_DELETE | WORK_REPETITIONS | WORK_CONVERT) != 0 {
                 self.field_data_changed
@@ -3506,6 +3513,45 @@ impl SchemaDraft {
         }
         self.touch(which, field);
         Ok(())
+    }
+
+    /// The direct triggers `fff0` lists for calculation `field` of `table`,
+    /// whose kept formula reads a field of another file's table, when
+    /// `calculation` leaves `old`'s storage and evaluation as they are.
+    /// What FileMaker writes for such an input is not established
+    /// (schema-path.md 5.12), so the triggers, the lists built from them
+    /// and option `0x80000` are kept rather than derived again: only the
+    /// options none of them depends on (the result, the repetitions and
+    /// the indexing) may change.
+    fn listed_inputs(
+        &self,
+        table: &[u8],
+        field: &[u8],
+        old: &CalculationField,
+        calculation: &CalculationField,
+    ) -> Result<Triggers, DataError> {
+        if calculation.storage.global != old.storage.global
+            || calculation.storage.unstored != old.storage.unstored
+            || calculation.skip_when_empty != old.skip_when_empty
+        {
+            return Err(unsupported(
+                "OpenMaker cannot yet change the storage or the evaluation of a calculation that \
+                 reads a field of another file's table: what FileMaker writes for such an input \
+                 is not established (#1945).",
+            ));
+        }
+        self.fields(table)?
+            .at(&[&[INDEX], &[DEPENDENCIES], FIELD_DEPENDENCIES])
+            .map(calc_triggers::read)
+            .transpose()
+            .map_err(unsupported)?
+            .and_then(|mut direct| direct.remove(field))
+            .ok_or_else(|| {
+                unsupported(
+                    "OpenMaker cannot yet change this calculation: the dependency index does not \
+                     list what its formula reads.",
+                )
+            })
     }
 
     /// A calculation over its table's global or summary fields, in the
@@ -4138,14 +4184,11 @@ impl SchemaDraft {
         };
         let is_calc = |d: &[u8]| d[0] == calc_field::KIND_CALCULATION;
         let options = |d: &[u8]| u32::from_be_bytes(d[OPTIONS].try_into().expect("4 bytes"));
-        // Related inputs keep the purity their own table has. A field of
-        // another file's table counts as not pure, whether or not that file
-        // is open: a change there rebuilds that file's lists, not this
-        // file's (OpenMaker's choice; not measured).
+        // Related inputs keep the purity their own table has.
         let related_pure = |key: &[u8]| {
             calc_triggers::related_input(key)
                 .and_then(|(o, f)| self.resolve_field(o, f))
-                .is_some_and(|d| is_calc(&d) && options(&d) & PURE != 0)
+                .is_some_and(|(_, d)| is_calc(&d) && options(&d) & PURE != 0)
         };
         let mut pure: BTreeMap<Vec<u8>, bool> = BTreeMap::new();
         // Least fixed point from "every calculation is pure": a field
@@ -4166,17 +4209,23 @@ impl SchemaDraft {
                         return false;
                     }
                     if let Some((o, f)) = calc_triggers::related_input(key) {
-                        // Through another occurrence of this same table,
-                        // the field's purity is the one being computed.
-                        let same = self
-                            .occurrence(&key_of(o))
-                            .ok()
-                            .and_then(Self::occurrence_table)
-                            .is_some_and(|t| t == table);
-                        if same {
-                            return !pure.get(&key_of(f)).copied().unwrap_or(false);
-                        }
-                        return !related_pure(key);
+                        let Ok(occurrence) = self.occurrence(&key_of(o)) else {
+                            return true;
+                        };
+                        return match Self::occurrence_table(occurrence) {
+                            // Through another occurrence of this same
+                            // table, the field's purity is the one being
+                            // computed.
+                            Some(t) if t == table => {
+                                !pure.get(&key_of(f)).copied().unwrap_or(false)
+                            }
+                            Some(_) => !related_pure(key),
+                            // A field of another file's table: what
+                            // FileMaker counts is not established (5.12),
+                            // so the reader keeps the bit the file gave it,
+                            // cleared only by an impure input of its own.
+                            None => !definition(field).is_some_and(|d| options(&d) & PURE != 0),
+                        };
                     }
                     !pure.get(key).copied().unwrap_or(false)
                 });

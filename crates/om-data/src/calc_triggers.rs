@@ -457,9 +457,9 @@ pub(crate) struct FormulaInputs {
     pub uses_get: bool,
 }
 
-/// The 26-byte definition of a field a formula reads, by the occurrence
-/// it is read through and its id.
-pub(crate) type Resolve<'a> = dyn Fn(u64, u64) -> Option<Vec<u8>> + 'a;
+/// Where a field a formula reads is defined: the base table of the
+/// occurrence it is read through, and the field's 26-byte definition.
+pub(crate) type Resolve<'a> = dyn Fn(u64, u64) -> Option<(Vec<u8>, Vec<u8>)> + 'a;
 
 /// A calculation field's direct triggers, from its compiled formula
 /// evaluated from occurrence `context` (5.10, 5.12):
@@ -680,7 +680,7 @@ fn read_field(
     let missing = || "The formula refers to a field that does not exist.".to_owned();
     let occurrence = f.occurrence.id().ok_or_else(missing)?;
     let id = f.field.id().ok_or_else(missing)?;
-    let definition = resolve(occurrence, id).ok_or_else(missing)?;
+    let (_, definition) = resolve(occurrence, id).ok_or_else(missing)?;
     let options = u32::from_be_bytes(definition[8..12].try_into().expect("4 bytes"));
     // A calculation field reads its own table's summary and global fields
     // as any other, and is not stored (5.16); an auto-entered or
