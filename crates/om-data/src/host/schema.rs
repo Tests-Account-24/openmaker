@@ -986,39 +986,69 @@ impl CalcSchema {
         predicates(true) == 1 && predicates(false) == 2
     }
 
+    /// Whether the one relationship between `from` and `to`, however it
+    /// is stored, has the trial's shape read from `from`
+    /// ([`Self::global_second_key`]), with any options on the first key.
+    /// Ordinary reads shorten only the measured part of it
+    /// ([`Self::reads_by_first_key_only`]); a write may not save a value
+    /// read over the rest until FileMaker is measured
+    /// ([#1444](https://github.com/OpenMaker-Dev/openmaker/issues/1444)).
+    pub(crate) fn has_global_second_key(&self, from: u64, to: u64) -> bool {
+        match self.path(from, to).as_deref() {
+            Some([hop]) => {
+                !hop.sorted()
+                    && self
+                        .global_second_key(hop.from, hop.to, &hop.predicates)
+                        .is_some()
+            }
+            _ => false,
+        }
+    }
+
     /// In the unsorted local trial Pro still returned the related
     /// Number with an empty calculation or global (file-metadata.md
     /// 4.3). Limit that inference to the measured pair of equalities,
     /// read from the relationship's left side.
     fn reads_by_first_key(&self, relationship: &RelationshipDef) -> bool {
-        let [first, second] = relationship.predicates.as_slice() else {
-            return false;
+        relationship.sort_right.is_none()
+            && self
+                .global_second_key(
+                    relationship.left,
+                    relationship.right,
+                    &relationship.predicates,
+                )
+                .is_some_and(|first| {
+                    first.options
+                        & !(crate::rules::INDEX_OPTIONS | crate::rules::BOOKKEEPING_OPTIONS)
+                        == 0
+                })
+    }
+
+    /// The trial's pair of equalities read from `from` to `to`: a stored
+    /// Text data key, then a stored Text calculation compared with a
+    /// related global Text constant, between two tables of this file.
+    /// The first key's definition, whose options the caller checks.
+    fn global_second_key(
+        &self,
+        from: u64,
+        to: u64,
+        predicates: &[JoinPredicate],
+    ) -> Option<&FieldDef> {
+        let [first, second] = predicates else {
+            return None;
         };
-        let (Some(from), Some(to)) = (
-            self.table_of(relationship.left),
-            self.table_of(relationship.right),
-        ) else {
-            return false;
-        };
+        let (from, to) = (self.table_of(from)?, self.table_of(to)?);
         let text = |field: &FieldDef| {
             field.value_type == ValueType::Text
                 && field.stored
                 && !field.global
                 && field.repetitions == 1
         };
-        first.op == JoinOp::Equal
+        let shape = first.op == JoinOp::Equal
             && second.op == JoinOp::Equal
-            && relationship.sort_right.is_none()
             && from.id != to.id
             && self.table_context(from.id).is_none()
             && self.table_context(to.id).is_none()
-            && from.fields.get(&first.left).is_some_and(|f| {
-                text(f)
-                    && f.class == FieldClass::Data
-                    && f.options
-                        & !(crate::rules::INDEX_OPTIONS | crate::rules::BOOKKEEPING_OPTIONS)
-                        == 0
-            })
             && to
                 .fields
                 .get(&first.right)
@@ -1032,7 +1062,10 @@ impl CalcSchema {
             && to
                 .fields
                 .get(&second.right)
-                .is_some_and(FieldDef::is_constant_text_global)
+                .is_some_and(FieldDef::is_constant_text_global);
+        from.fields
+            .get(&first.left)
+            .filter(|f| shape && text(f) && f.class == FieldClass::Data)
     }
 
     fn path_for(&self, from: u64, to: u64, read: bool) -> Option<Vec<Hop>> {

@@ -2950,9 +2950,14 @@ application creation plan.
   no option bits but index and bookkeeping ones. The trials covered only
   that shape. Neither a relationship stored the other way round nor a
   first key with another bit (the replacement bit without a formula, for
-  one) has been measured: reads keep both equalities for them, and the
-  write is refused with 3
+  one) has been measured: reads keep both equalities for them
   ([#1444](https://github.com/OpenMaker-Dev/openmaker/issues/1444)).
+  The table stays writable. A write that evaluates the auto-entry is
+  refused with 3 naming the related global: creation with either key
+  filled, or an edit to either key while the Number is empty. Other
+  edits save, and a saved Number stays, since the auto-entry does not
+  replace it. That either key triggers it for these shapes is
+  OpenMaker's choice, since either may decide the record.
   A line of the first key can match a line of the related field.
   The second key can be empty or span lines. It does not trigger
   auto-entry on its own. That trigger choice, edits, imports, other
