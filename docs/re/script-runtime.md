@@ -5687,9 +5687,28 @@ Triggers (7)
   Record, Go to Layout, a mode step, Go to Field, Go to Portal Row, Go to
   Object) runs that field object's OnObjectValidate and OnObjectSave
   before its OnObjectExit, as the user's own exit does (#1030). Changed
-  means the user's typing in that field: a field of the layout's table, or
-  a portal row's field the user typed into its related record. A script's
-  Set Field does not count, and neither does another field of the record.
+  means an unsaved editor change of that field: the user's typing in it
+  (a field of the layout's table, or a portal row's field in that row's
+  related record), or an insert step's entry into its editor. Insert
+  Calculated Result or Insert Text with Select into a Number on the
+  selected portal row enters it (13.24: moving to another column after
+  Insert Calculated Result ran OnObjectSave). [I] So does Insert Text into
+  the field that has the focus, though its value still commits under a
+  script's rules (Writes). On a portal row OpenMaker runs that step
+  only with "Select entire contents" and through an occurrence of the
+  layout's own table (into another table's field it is 3), and counts it
+  as an entry only on a saved row; on a row being created only a cell the
+  user typed into counts. A script's Set Field does not count, and neither
+  does another field of the record or another row's edit.
+  Close Popover applies the same rule to a portal row's field and to a
+  later repetition of the layout's own field
+  ([#1807](https://github.com/OpenMaker-Dev/openmaker/issues/1807)). [O]
+  FileMaker Pro ran only OnObjectExit for an unchanged portal row's
+  Number field, and OnObjectValidate, OnObjectSave and OnObjectExit after
+  Insert Text appended to it (layout-model.md, Close Popover); other
+  cases are [I]. For a named field of the
+  layout's table it still counts a script's Set Field into the field
+  ([#2158](https://github.com/OpenMaker-Dev/openmaker/issues/2158)).
   Revert Record runs OnObjectExit only. A record or related record that
   OnObjectSave's script writes joins the step's own commit. An edit is saved
   once: after its OnObjectSave stage has passed, through a step or the
@@ -6412,7 +6431,15 @@ Writes (2026-10-29; 13.20-13.22; `scripting/host/writes.rs`, `om-provider`
   script's commit writes it: the typed cells of a `ScriptWrite`
   (`ScriptWrite::typed`, a value no script set) are checked as a user's
   entry, and typing into a global sets the session's value, never the
-  record's.
+  record's. [I] Insert Text into the field entered on a portal row's saved
+  record is that field's editor entry for its triggers (Triggers), but its
+  value is a script's: it is committed under a script's rules, with or
+  without Commit Records' "Skip data entry validation", until the user
+  types another value into the editor (`RelatedDraft::user_typed`;
+  [#1807](https://github.com/OpenMaker-Dev/openmaker/issues/1807)).
+  FileMaker's behavior for this insert is unmeasured. Insert Calculated
+  Result, or Insert Text into a Number, on the selected row is the user's
+  entry (13.24).
 - What scripts leave on a record (2026-10-29): the cells Set Field set
   (repetitions too), the related records changed, created or deleted
   through it, and a record New Record made stay with the record when the

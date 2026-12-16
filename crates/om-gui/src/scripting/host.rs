@@ -1198,12 +1198,12 @@ impl<'a> WorkerHost<'a> {
         }
     }
 
-    /// Whether the user changed the field the focus is in: a field of the
-    /// layout's table being typed into (`typing`), or a portal row's field
-    /// whose related record the user typed it into (the row's draft's typed
-    /// cells), unless a step already saved that edit (`saved`, #1040). A
-    /// script's Set Field does not count; nor does another field's change
-    /// (#1030).
+    /// Whether the field the focus is in has an unsaved editor change: a
+    /// field of the layout's table being typed into (`typing`), or a portal
+    /// row's field the user typed into, or an insert step entered, in that
+    /// row's related record (the row's draft's typed cells), unless a step
+    /// already saved that edit (`saved`, #1040). A script's Set Field does
+    /// not count; nor does another field's change (#1030).
     fn focused_field_modified(&mut self) -> bool {
         let state = &self.s.file.window.state;
         if state.mode != Mode::Browse {
@@ -1297,6 +1297,30 @@ impl<'a> WorkerHost<'a> {
             PortalIdentity::Creation => None,
         }?;
         Some((index, cell))
+    }
+
+    /// The saved record of the active portal row when `field` is the field
+    /// entered on it: its object's occurrence and field, and the
+    /// repetition that has the focus.
+    pub(super) fn entered_row_field(&mut self, field: FieldRef) -> Option<u64> {
+        let state = &self.s.file.window.state;
+        let row = state.portal.filter(|row| {
+            row.row > 0
+                && row.occurrence == field.occurrence
+                && row.repetition.max(1) == field.repetition.max(1)
+        })?;
+        let (object, layout) = (row.field?, state.layout?);
+        let render = self.render(layout)?;
+        let spec = render.layout.objects.get(object)?.field_spec()?;
+        if om_layout::occurrence_id(spec.table_key) != Some(field.occurrence)
+            || spec.field_id() != Some(field.field)
+        {
+            return None;
+        }
+        match self.active_row_target(row.occurrence).ok()?? {
+            PortalIdentity::Record(record) => Some(record),
+            PortalIdentity::New(_) | PortalIdentity::Creation => None,
+        }
     }
 
     pub(crate) fn firing(&mut self, event: TriggerEvent, token: u64) {
@@ -2928,7 +2952,7 @@ impl<'a> WorkerHost<'a> {
         for draft in &open.related {
             if draft.table == table.id && draft.record == Some(record) {
                 cells.extend(draft.cells.clone());
-                typed.extend(draft.typed.iter().copied());
+                typed.extend(draft.user_typed());
             }
         }
         // The write its commit would make (`Window::commit`), in the
@@ -2961,7 +2985,7 @@ impl<'a> WorkerHost<'a> {
                         None => None,
                     },
                     cells: draft.previewed_cells(),
-                    typed: draft.typed.clone(),
+                    typed: draft.user_typed(),
                 })
             })
             .collect::<Option<_>>()?;

@@ -387,7 +387,7 @@ impl WorkerHost<'_> {
                         || !key.matches(draft)
                         || !draft.typed.is_empty()
                         || !draft.saved.is_empty()
-                        || draft.inserted_original.is_some()
+                        || !draft.inserted.is_empty()
                         || draft.related_self.is_some()
                         || draft.cells.len() != 1
                         || draft.cells.contains_key(&field.field)
@@ -1731,7 +1731,7 @@ impl WorkerHost<'_> {
                 related.retain(|d| !removed(d));
                 related.push(RelatedDraft {
                     first_totals: Default::default(),
-                    inserted_original: None,
+                    inserted: Default::default(),
                     line_display: Default::default(),
                     assigned_inputs: Default::default(),
                     key: crate::scripting::DraftKey::fresh(),
@@ -2066,6 +2066,7 @@ impl WorkerHost<'_> {
                         }
                         // A replacement supersedes an earlier field save.
                         draft.typed.remove(&cell);
+                        draft.inserted.remove(&cell);
                         draft.saved.remove(&cell);
                         if let Some(baseline) = assigned {
                             draft.assigned_inputs.insert(cell, baseline);
@@ -2075,7 +2076,7 @@ impl WorkerHost<'_> {
                     }
                     None => related.push(RelatedDraft {
                         first_totals: Default::default(),
-                        inserted_original: None,
+                        inserted: Default::default(),
                         line_display: Default::default(),
                         assigned_inputs: assigned.into_iter().map(|v| (cell, v)).collect(),
                         key: crate::scripting::DraftKey::fresh(),
@@ -2134,7 +2135,7 @@ impl WorkerHost<'_> {
                     .related
                     .push(RelatedDraft {
                         first_totals: Default::default(),
-                        inserted_original: None,
+                        inserted: Default::default(),
                         line_display: Default::default(),
                         assigned_inputs: Default::default(),
                         key,
@@ -4003,7 +4004,7 @@ impl WorkerHost<'_> {
             record: None,
             cells: draft.cells.clone(),
             fields: om_data::FieldChanges::new(),
-            typed: draft.typed.clone(),
+            typed: draft.user_typed(),
             skip_validation: false,
             privilege_set: set.clone(),
             record_number: numbers.get(&index).copied(),
@@ -4129,7 +4130,7 @@ impl WorkerHost<'_> {
                 && draft.record == record.and_then(|id| u64::try_from(id).ok())
             {
                 cells.extend(draft.cells.clone());
-                typed.extend(draft.typed.iter().copied());
+                typed.extend(draft.user_typed());
             }
         }
         if !cells.is_empty() {
@@ -4154,7 +4155,7 @@ impl WorkerHost<'_> {
                     None => None,
                 },
                 cells: draft.previewed_cells(),
-                typed: draft.typed.clone(),
+                typed: draft.user_typed(),
             });
         }
         Some(pending)
