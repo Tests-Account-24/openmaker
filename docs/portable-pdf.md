@@ -772,9 +772,12 @@ static picture.
   cloned per shape; arcs flattened into billions of segments; filter
   results at the filter's whole region). `om-gui-pdf-worker --svg`, the PDF
   worker's executable (#566), draws one picture with its allocator capped
-  512 MiB past its input; om-gui kills it after 30 seconds, reads back at
-  most the picture's pixels, runs one at a time, and takes any failure for
-  an SVG that does not draw (error 3). Without the worker beside om-gui,
+  512 MiB past its input. On Linux it turns off its own core dumps: an
+  SVG it cannot bound ends it with an abort, and a dump would first copy
+  up to that memory to the system's crash handler, which the kernel can
+  wait for before the worker exits. om-gui kills it after 30 seconds,
+  reads back at most the picture's pixels, runs one at a time, and takes
+  any failure for an SVG that does not draw (error 3). Without the worker beside om-gui,
   SVG pictures refuse. Preview waits for none of this: a picture or button
   icon not drawn yet is drawn on OpenMaker's one Preview drawing thread
   while the page shows "Loading report pictures…" and the window keeps
