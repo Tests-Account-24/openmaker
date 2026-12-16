@@ -5588,6 +5588,62 @@ impl RecordPlan {
         }
     }
 
+    /// Forget in `context` the values [`Self::keep_entered_at_creation`]
+    /// kept for the fields computed, directly or through other fields,
+    /// from a field of `cells` (cells of the record, a repetition's too),
+    /// so that the write computes them again and its own checks judge
+    /// them. OpenMaker Server's creation preview reads a copied cell whose
+    /// text it cannot read as empty, where its commit refuses a formula
+    /// that reads one
+    /// (<https://github.com/OpenMaker-Dev/openmaker/issues/2041>).
+    pub fn forget_entered_from_cells(
+        &self,
+        context: &mut WriteContext,
+        cells: impl IntoIterator<Item = u64>,
+    ) {
+        let defs = self.schema.table(self.table).map(|t| &t.fields);
+        let fields = cells
+            .into_iter()
+            .map(|cell| table_cell(defs, cell).0)
+            .collect();
+        self.forget_entered(context, fields);
+    }
+
+    /// [`Self::forget_entered_from_cells`] for the fields whose formula
+    /// reads `Get ( selector )`, one of the [`CONTEXT_SELECTORS`] a write's
+    /// operation answers ([`WriteContext`]): what OpenMaker Server's
+    /// commit refuses once it cannot answer it, the record's place after
+    /// the record lost it
+    /// (<https://github.com/OpenMaker-Dev/openmaker/issues/298>).
+    pub fn forget_entered_reading(&self, context: &mut WriteContext, selector: u8) {
+        let fields = self
+            .fields
+            .iter()
+            .filter(|(_, field)| {
+                field.expression.as_ref().is_some_and(|e| {
+                    context_selectors(&self.schema, &e.formula.polish).contains(&selector)
+                })
+            })
+            .map(|(id, _)| *id)
+            .collect();
+        self.forget_entered(context, fields);
+    }
+
+    /// Forget the kept values of `seeds` and of every field computed from
+    /// them ([`Self::own_unknowns`]).
+    fn forget_entered(&self, context: &mut WriteContext, seeds: BTreeSet<u64>) {
+        let Some(defaults) = context.creation_defaults.as_mut() else {
+            return;
+        };
+        if seeds.is_empty() || defaults.entered.is_empty() {
+            return;
+        }
+        let forgotten = self.own_unknowns(seeds);
+        if defaults.entered.keys().any(|id| forgotten.contains(id)) {
+            Arc::make_mut(&mut defaults.entered).retain(|id, _| !forgotten.contains(id));
+        }
+    }
+
     /// Whether field `id` is a calculated auto-entry that keeps the value
     /// New Record gave it ([`Self::keep_entered_at_creation`]): a
     /// single-repetition stored field with "Do not replace existing value"

@@ -1444,8 +1444,9 @@ fn server_scripts_auto_enter_over_a_global_reads_the_sessions_value() {
 /// before the commit keeps it, as in the oracle's probes. A record no
 /// longer at that place when its rules run (an earlier record omitted in
 /// a transaction), or one of two new records in one transaction, is not
-/// answered: the write is refused. A duplicate in a transaction that
-/// skips auto-entry keeps the copied number.
+/// answered: the write is refused, also when the field does not replace
+/// an existing value (0x8) and New Record gave it its number. A duplicate
+/// in a transaction that skips auto-entry keeps the copied number.
 #[test]
 fn server_scripts_new_records_auto_enter_their_found_set_position() {
     let made = |before: Vec<ScriptStep>| {
@@ -1459,16 +1460,40 @@ fn server_scripts_new_records_auto_enter_their_found_set_position() {
         ]);
         steps
     };
-    let mut root = tree();
-    fixture::add_field(&mut root, TABLE, NUMBER, "Number", 1, 1, 0, 0x88, 0);
-    fixture::add_formula(
-        &mut root,
-        &names(),
-        (TABLE, OCCURRENCE),
-        NUMBER,
-        5,
-        "Get ( RecordNumber )",
-    );
+    // Number auto-enters Get ( RecordNumber ) with `options`.
+    let numbered = |options: u32| {
+        let mut root = tree();
+        fixture::add_field(&mut root, TABLE, NUMBER, "Number", 1, 1, 0, options, 0);
+        fixture::add_formula(
+            &mut root,
+            &names(),
+            (TABLE, OCCURRENCE),
+            NUMBER,
+            5,
+            "Get ( RecordNumber )",
+        );
+        root
+    };
+    let moved = vec![
+        fixture::on(86, true),
+        ScriptStep::new(23),
+        ScriptStep::new(205),
+        ScriptStep::new(7),
+        fixture::go_to_record(1),
+        ScriptStep::new(25),
+        ScriptStep::new(206),
+        exit_with("Get ( LastError )"),
+    ];
+    let two = vec![
+        fixture::on(86, true),
+        ScriptStep::new(23),
+        ScriptStep::new(205),
+        ScriptStep::new(7),
+        ScriptStep::new(7),
+        ScriptStep::new(206),
+        exit_with("Get ( LastError )"),
+    ];
+    let mut root = numbered(0x88);
     for (id, name, steps) in [
         (
             8,
@@ -1494,33 +1519,8 @@ fn server_scripts_new_records_auto_enter_their_found_set_position() {
                 ScriptStep::new(8),
             ]),
         ),
-        (
-            11,
-            "Moved",
-            vec![
-                fixture::on(86, true),
-                ScriptStep::new(23),
-                ScriptStep::new(205),
-                ScriptStep::new(7),
-                fixture::go_to_record(1),
-                ScriptStep::new(25),
-                ScriptStep::new(206),
-                exit_with("Get ( LastError )"),
-            ],
-        ),
-        (
-            12,
-            "Two",
-            vec![
-                fixture::on(86, true),
-                ScriptStep::new(23),
-                ScriptStep::new(205),
-                ScriptStep::new(7),
-                ScriptStep::new(7),
-                ScriptStep::new(206),
-                exit_with("Get ( LastError )"),
-            ],
-        ),
+        (11, "Moved", moved.clone()),
+        (12, "Two", two.clone()),
         (
             13,
             "Kept",
@@ -1582,6 +1582,21 @@ fn server_scripts_new_records_auto_enter_their_found_set_position() {
     assert_eq!(run(&mut client, 14).1, "0|1|3");
     assert_eq!(server::records_of(&mut client, TABLE), tasks);
     assert_eq!(server::records_of(&mut client, NOTES), notes);
+
+    let mut root = numbered(0x8);
+    for (id, name, steps) in [(11, "Moved", moved), (12, "Two", two)] {
+        root.put(
+            &[&[17], &[5], &uint_segment(id)],
+            script(id, name, steps).encode(),
+        );
+    }
+    let file = TempFile::from_tree("psos-record-number-kept", &root);
+    let port = server::start(&file);
+    let (mut client, _) = server::logged_in(port, "client");
+    let tasks = server::records_of(&mut client, TABLE);
+    assert_eq!(run(&mut client, 11).1, "3");
+    assert_eq!(run(&mut client, 12).1, "3");
+    assert_eq!(server::records_of(&mut client, TABLE), tasks);
 }
 
 #[test]
@@ -2306,12 +2321,18 @@ fn an_entered_value_a_replacing_calculation_empties_reads_as_stored() {
 /// more than the chunk holds, and on record 4 a lone surrogate, which is
 /// not masked SCSU. Set Field into Name fails at the commit with 3, and
 /// Log keeps its bytes. So does a duplicate of record 4, which holds the
-/// copied bytes. Record 1, whose Log is empty, takes the value.
+/// copied bytes. Record 1, whose Log is empty, takes the value. Record 2
+/// holds the lone surrogate in Raw, a field with no rules, and its
+/// duplicate fails too: Stamp, absent there, auto-enters `Raw & "!"`
+/// without replacing an existing value (0x28), and the value New Record
+/// computed reading the copied Raw as empty is not kept for the commit.
 #[test]
 fn a_calculation_over_a_cell_the_server_cannot_read_is_refused() {
     const LOG: u64 = 47;
+    const RAW: u64 = 50;
     let mut names = names();
     names.add_field(TABLE, LOG, "Log");
+    names.add_field(TABLE, RAW, "Raw");
     let mut root = tree();
     // Auto-entered calculation (0x8) that replaces an existing value (0x80).
     fixture::add_field(&mut root, TABLE, LOG, "Log", 1, 1, 0, 0x88, 0);
@@ -2322,6 +2343,17 @@ fn a_calculation_over_a_cell_the_server_cannot_read_is_refused() {
         LOG,
         5,
         "Name & ¶ & Log",
+    );
+    fixture::add_field(&mut root, TABLE, RAW, "Raw", 1, 1, 0, 0, 0);
+    // Always evaluated (0x20), not replacing an existing value.
+    fixture::add_field(&mut root, TABLE, STAMP, "Stamp", 1, 1, 0, 0x28, 0);
+    fixture::add_formula(
+        &mut root,
+        &names,
+        (TABLE, OCCURRENCE),
+        STAMP,
+        5,
+        "Raw & \"!\"",
     );
     let bytes = om_scsu::encode_scsu("Ada😀");
     let header = [bytes.len() as u32 + 1, 5].map(u32::to_be_bytes).concat();
@@ -2334,8 +2366,9 @@ fn a_calculation_over_a_cell_the_server_cannot_read_is_refused() {
     );
     let surrogate = [0x0e, 0xd8, 0].map(|b| b ^ 0x5a).to_vec();
     assert!(om_scsu::decode_scsu(&surrogate).is_err());
-    let undecodable = OwnedNode::leaf(uint_segment(LOG), surrogate);
-    for (record, cell) in [(3, &chunked), (4, &undecodable)] {
+    let undecodable = OwnedNode::leaf(uint_segment(LOG), surrogate.clone());
+    let unread_raw = OwnedNode::leaf(uint_segment(RAW), surrogate);
+    for (record, cell) in [(3, &chunked), (4, &undecodable), (2, &unread_raw)] {
         let key = [uint_segment(TABLE), vec![5], serial::encode(record)];
         root.put(&[&key[0], &key[1], &key[2], &cell.segment], cell.clone());
     }
@@ -2353,17 +2386,20 @@ fn a_calculation_over_a_cell_the_server_cannot_read_is_refused() {
             script(id, "Set Name", steps).encode(),
         );
     }
-    let duplicate = vec![
-        fixture::on(86, true),
-        fixture::go_to_record(2),
-        ScriptStep::new(8),
-        ScriptStep::new(75),
-        exit_with("Get ( LastError )"),
-    ];
-    root.put(
-        &[&[17], &[5], &uint_segment(11)],
-        script(11, "Duplicate", duplicate).encode(),
-    );
+    // Duplicate record 4, then record 2 (Last, Previous, Previous).
+    for (id, to) in [(11, &[2][..]), (12, &[2, 3, 3])] {
+        let mut steps = vec![fixture::on(86, true)];
+        steps.extend(to.iter().map(|choice| fixture::go_to_record(*choice)));
+        steps.extend([
+            ScriptStep::new(8),
+            ScriptStep::new(75),
+            exit_with("Get ( LastError )"),
+        ]);
+        root.put(
+            &[&[17], &[5], &uint_segment(id)],
+            script(id, "Duplicate", steps).encode(),
+        );
+    }
     let file = TempFile::from_tree("psos-unread-cell", &root);
     let port = server::start(&file);
     let (mut client, _) = server::logged_in(port, "client");
@@ -2385,6 +2421,7 @@ fn a_calculation_over_a_cell_the_server_cannot_read_is_refused() {
         assert_eq!(stored(&mut client, record), kept, "{record}");
     }
     assert_eq!(run(&mut client, 11).1, "3");
+    assert_eq!(run(&mut client, 12).1, "3");
     let records = server::records_of(&mut client, TABLE);
     assert_eq!(records.len(), 4);
     assert_eq!(server::cell(&records, 3, NAME), Some("alpha"));

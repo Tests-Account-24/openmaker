@@ -307,18 +307,28 @@ comes only at the commit, it presumably sees nothing until then
     computes its values again using the same clock and UUID. A calculated
     auto-entry that does not replace an existing value keeps the nonempty
     value New Record's preview (or Duplicate Record's, after the copy)
-    gave it: later previews, an import updating the record in the
-    script's transaction and the commit keep it unless a step set the
-    field itself, as the desktop keeps it for a held new record (above,
+    gave it: later previews, an import with "Perform auto-enter options"
+    on that updates the record in the script's transaction, and the
+    commit keep it unless a step set the field itself, as the desktop
+    keeps it for a held new record (above,
     `RecordPlan::keep_entered_at_creation`,
     [#2328](https://github.com/OpenMaker-Dev/openmaker/issues/2328)).
     This follows FileMaker Pro's local-file measurement; FileMaker
-    Server's engine is unmeasured here [I]. The values the preview leaves
-    out (a `Random` draw, a formula it cannot answer) are computed again,
-    and one with character formatting refuses the commit (3), as the
-    server's commit refuses a formatted value it computes. Unlike the
-    desktop's New Record, the preview reads related records, so a
-    nonempty related value it gave is kept too [I]. A Set Field of a
+    Server's engine is unmeasured here [I]. An update import with that
+    option off runs its own rules on the record, which enter no
+    auto-entered value, and stages the record as they leave it, so the
+    field stays empty (OpenMaker's choice, unmeasured). The values the
+    preview leaves out (a `Random` draw, a formula it cannot answer) are
+    computed again. So are those computed, directly or through other
+    fields, from a copied cell the server cannot read, which the preview
+    reads as empty and the commit refuses (3,
+    [#2041](https://github.com/OpenMaker-Dev/openmaker/issues/2041)),
+    and those reading `Get ( RecordNumber )` once the record has lost its
+    place, which the commit refuses too (`Get ( RecordNumber )` below).
+    One with character formatting refuses the commit (3), as the server's
+    commit refuses a formatted value it computes. Unlike the desktop's
+    New Record, the preview reads related records, so a nonempty related
+    value it gave is kept too [I]. A Set Field of a
     field that auto-enters a variable (a creation timestamp) is entered
     over again before the first commit, and an auto-entered value a step
     clears is filled again, unlike the desktop's held create
@@ -1868,7 +1878,9 @@ record's place in what the rules read:
   commit the number is available only if the row is still at that
   position in its table's unsorted found set and it is the sole new
   row in the commit, counting all tables and imports. A rule that
-  needs an unavailable number refuses the write with 3. The server
+  needs an unavailable number refuses the write with 3, also an
+  auto-entry that does not replace an existing value and was given the
+  number at New Record (above). The server
   stages a duplicate with its copied values. The effective write rules
   replace a copied calculated auto-entry value in the preview and at
   commit, including when the result is empty. An import updating a

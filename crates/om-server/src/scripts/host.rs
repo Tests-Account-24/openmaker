@@ -2383,6 +2383,13 @@ impl ServerHost {
                 .map(|(cell, text)| (*cell, Some(text.clone())))
                 .collect();
             plan.keep_entered_at_creation(&mut record.context, (&entered, &formatted), &changes);
+            // The preview read a copied cell it cannot read as empty: what
+            // it computed from one is computed again at the commit, which
+            // refuses it (3, `unread_cells`).
+            plan.forget_entered_from_cells(
+                &mut record.context,
+                crate::recalc::unread_cells(&record.node),
+            );
         }
     }
 
@@ -2413,6 +2420,13 @@ impl ServerHost {
             }
         }
         let plan = self.plan(record.table)?;
+        // A value New Record gave that read the record's place, which it
+        // no longer has here or in a transaction of several new records,
+        // is computed again, so the commit refuses it (3) as it refuses a
+        // replacing one.
+        if record.context.record_number.is_none() {
+            plan.forget_entered_reading(&mut record.context, selector::RECORD_NUMBER);
+        }
         if record
             .ruled
             .as_ref()
