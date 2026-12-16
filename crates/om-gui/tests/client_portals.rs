@@ -3681,6 +3681,94 @@ fn a_portal_fields_object_triggers_run_for_the_users_edit() {
     );
 }
 
+#[test]
+fn close_popover_saves_only_the_portal_cell_the_user_edited() {
+    let hosted = host_with("close-portal", |root| {
+        let mut store = Vec::new();
+        // Popover button 8 opens popover 9, which contains the Notes portal.
+        for (id, kind, top, bottom, member, key, target) in
+            [(8, 14, 5., 30., 17, 3, 9), (9, 15, 35., 175., 18, 4, 8)]
+        {
+            let mut detail = Vec::new();
+            uint(key, target, &mut detail);
+            let mut obj = Vec::new();
+            uint(1, kind, &mut obj);
+            uint(2, id, &mut obj);
+            bytes(4, &rect(top, 10., bottom, 450.), &mut obj);
+            if id == 9 {
+                uint(6, PORTAL, &mut obj);
+            }
+            bytes(member, &detail, &mut obj);
+            uint(1, id, &mut store);
+            bytes(2, &obj, &mut store);
+        }
+        let portal = portal_with_children(
+            PORTAL,
+            NOTES_OCCURRENCE,
+            PORTAL_FLAGS,
+            (3, 1),
+            rect(10., 10., 80., 410.),
+            &[PORTAL_BODY],
+        );
+        bytes(2, &portal, &mut store);
+        bytes(
+            2,
+            &field_object(PORTAL_BODY, NOTES_OCCURRENCE, BODY, rect(0., 0., 20., 300.)),
+            &mut store,
+        );
+        root.put(
+            &[&[4], &[5], &uint_segment(PORTALS), &[7]],
+            OwnedNode::leaf(Vec::new(), store),
+        );
+        add_object_triggers(
+            root,
+            PORTAL_BODY,
+            &[
+                (TriggerEvent::ObjectValidate, 91),
+                (TriggerEvent::ObjectSave, 92),
+                (TriggerEvent::ObjectExit, 93),
+                (TriggerEvent::ObjectModify, 95),
+            ],
+        );
+        // Validate, save and field exit append their initials in firing order.
+        for (id, mark) in [(91, "V"), (92, "S"), (93, "F")] {
+            let log = note("$$trace", &format!(r#"$$trace & "{mark}""#));
+            add_script(
+                root,
+                &fixture::script(id, mark, vec![log, fixture::exit_with("1")]),
+            );
+        }
+        let change_first = vec![
+            set_field(NOTES_OCCURRENCE, BODY, 0, r#""changed""#),
+            go_to_field(NOTES_OCCURRENCE, BODY),
+            go_to_portal_row_number("2"),
+        ];
+        for (id, name, mut steps) in [
+            (94, "Close clean row", change_first),
+            (95, "Close typed row", vec![]),
+        ] {
+            steps.extend([
+                note("$$trace", r#""""#),
+                note("$row", "Get ( ActivePortalRowNumber )"),
+                ScriptStep::new(169),
+                show(r#""closed " & $row & "/" & $$trace & "/" & Get ( LastError ) & "/" & Notes::Body"#),
+            ]);
+            add_script(root, &fixture::script(id, name, steps));
+        }
+    });
+    let mut app = open(&hosted);
+    run_script(&mut app, "Show portals");
+    common::click(&mut app, "OK");
+    common::wait_until(&mut app, "script end", |app| !app.state().script_running());
+    common::click(&mut app, "Popover button 8");
+    wait_for_first_body(&mut app, "first");
+    expect(&mut app, "Close clean row", "closed 2/F/0/changed");
+    common::click(&mut app, "Popover button 8");
+    // Close from OnObjectModify, while the typed value still needs saving.
+    retype_first_row(&mut app, "changed", "typed");
+    expect_shown(&mut app, "closed 1/VSF/0/typed");
+}
+
 /// In a portal that sorts its rows (Browse shows "second" first), the row
 /// the user is in is still its record for its field's triggers (#1027): a
 /// stored row's and a begun row's contents and related field. Typed "ab"
