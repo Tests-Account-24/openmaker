@@ -7294,6 +7294,10 @@ mod tests {
             .map(|obj| obj.key)
             .collect();
         assert_eq!(same, [1, 2, 8, 10]);
+        // Web viewers, charts and plug-in objects share one kind, so a
+        // selected one gives Select Same nothing to match.
+        let external = om_data::layout_selection::Target::Object(om_layout::ObjectKind::External);
+        assert!(SameKinds::of([external]).is_empty());
         let locked = &geometry[1];
         assert!(locked.locked && !locked.movable && !locked.deletable);
         let frames: Vec<_> = geometry

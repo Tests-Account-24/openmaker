@@ -2019,15 +2019,15 @@ impl OpenMakerApp {
             layout_select_all: input && self.can_select_all_layout_objects(ctx),
             // FileMaker's menu choice for Select Same: Option on macOS,
             // Shift on Windows.
-            layout_select_same: input
+            layout_select_same_held: input
                 && ctx.input(|input| {
                     if cfg!(target_os = "macos") {
                         input.modifiers.alt
                     } else {
                         input.modifiers.shift
                     }
-                })
-                && self.can_select_same_layout_objects(ctx),
+                }),
+            layout_select_same: input && self.can_select_same_layout_objects(ctx),
             layout_delete: self.w.mode == Mode::Layout
                 && self.design_allowed()
                 && self.w.session.as_ref().is_some_and(|session| {

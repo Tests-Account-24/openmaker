@@ -49,8 +49,11 @@ impl SelectAll {
 /// The object kinds Select Same selects: those of the selected objects
 /// that Select All can select by kind. Panels, and objects inside groups,
 /// portals, button bars and popovers, add none, so a selection of only
-/// those has nothing to match. Taking every selected kind, rather than
-/// one, is OpenMaker's choice: FileMaker documents one selected object.
+/// those has nothing to match. Nor does an external object: web viewers,
+/// charts and plug-in objects share `ObjectKind::External`, so it cannot
+/// tell them apart (as for their tools' Select All, #1968). Taking every
+/// selected kind, rather than one, is OpenMaker's choice: FileMaker
+/// documents one selected object.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct SameKinds(Vec<ObjectKind>);
 
@@ -59,7 +62,7 @@ impl SameKinds {
         let mut kinds = Vec::new();
         for target in selected {
             if let Target::Object(kind) = target {
-                if !kinds.contains(&kind) {
+                if kind != ObjectKind::External && !kinds.contains(&kind) {
                     kinds.push(kind);
                 }
             }

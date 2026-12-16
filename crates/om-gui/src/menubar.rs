@@ -110,8 +110,10 @@ pub(crate) struct MenuContext<'a> {
     pub layout_history: (bool, bool),
     /// The active Layout mode tool can take Edit > Select All.
     pub layout_select_all: bool,
-    /// ...and choosing it now runs Select Same: its modifier is held and
-    /// the selection has a kind to match.
+    /// Select Same's menu modifier is held (Option on macOS, Shift
+    /// elsewhere): choosing the row runs Select Same, not Select All.
+    pub layout_select_same_held: bool,
+    /// The selection has a kind for Select Same to match.
     pub layout_select_same: bool,
     /// Layout mode has an object selected that can be deleted (Edit >
     /// Clear).
@@ -676,18 +678,28 @@ fn edit_menu(rows: &mut dyn MenuRows, context: &MenuContext<'_>, actions: &mut V
     }
     rows.separator();
     if context.mode == Mode::Layout {
-        if rows.keyed_item(
+        // With its modifier held the row is Select Same, and like its
+        // shortcut it does nothing when the selection has no kind to match:
+        // it never falls back to selecting the whole layout. The row keeps
+        // the platform's Select All wording (#1969).
+        if context.layout_select_same_held {
+            if rows.keyed_item(
+                om_data::layout_selection::SAME_ID,
+                om_data::layout_selection::LABEL,
+                Some(shortcuts::SELECT_ALL),
+                false,
+                context.layout_select_all && context.layout_select_same,
+            ) {
+                actions.push(Action::SelectSameLayoutObjects);
+            }
+        } else if rows.keyed_item(
             om_data::layout_selection::ID,
             om_data::layout_selection::LABEL,
             Some(shortcuts::SELECT_ALL),
             false,
             context.layout_select_all,
         ) {
-            actions.push(if context.layout_select_same {
-                Action::SelectSameLayoutObjects
-            } else {
-                Action::SelectAllLayoutObjects
-            });
+            actions.push(Action::SelectAllLayoutObjects);
         }
     } else if rows.item("Select All", Some(shortcuts::SELECT_ALL), false, own) {
         actions.push(Action::EditField(EditCommand::SelectAll));
