@@ -422,7 +422,10 @@ impl Store {
         } else {
             match self.pages.reserve_checkpoint_number() {
                 Some(n) => n,
-                None => return Err(WriteError::Rule("checkpoint numbers are exhausted")),
+                None => {
+                    self.pages.unhold(more);
+                    return Err(WriteError::Rule("checkpoint numbers are exhausted"));
+                }
             }
         };
         let record = crate::state::Install {
