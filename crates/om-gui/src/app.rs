@@ -2027,12 +2027,17 @@ impl OpenMakerApp {
                 && self.w.connection_lost.is_none()
                 && self.w.layout_workspace.has_changes()
                 && !self.w.layout_workspace.edits_held(),
-            layout_revert: self.w.mode == Mode::Layout
-                && self.w.session.as_ref().is_some_and(|session| {
-                    let workspace = &self.w.layout_workspace;
-                    !workspace.edits_held()
-                        && (workspace.has_changes() || workspace.draft_edits(session).1)
-                }),
+            layout_revert: self.w.session.as_ref().is_some_and(|session| {
+                let workspace = &self.w.layout_workspace;
+                if workspace.edits_held() {
+                    return false;
+                }
+                if self.w.mode == Mode::Layout {
+                    workspace.has_changes() || workspace.draft_edits(session).1
+                } else {
+                    self.w.connection_lost.is_some() && workspace.has_changes()
+                }
+            }),
             layout_history: if input {
                 self.layout_history_commands(ctx)
             } else {
@@ -10147,6 +10152,11 @@ mod tests {
 
     #[test]
     fn reverting_a_disconnected_layout_draft_allows_close() {
+        check_offline_layout_revert(Mode::Layout);
+        check_offline_layout_revert(Mode::Browse);
+    }
+
+    fn check_offline_layout_revert(mode: Mode) {
         let ctx = egui::Context::default();
         let mut app = OpenMakerApp::new(Box::new(om_data::mock::MockProvider::new()));
         app.w = window_with_records(1, &["Ada"]);
@@ -10166,11 +10176,31 @@ mod tests {
             },
         );
         let commands = |app: &OpenMakerApp| {
-            app.with_menu_context(&ctx, true, false, None, |menu| {
-                (menu.layout_edit, menu.layout_revert)
-            })
+            use crate::menu_record::{Recorder, Row};
+            let mut items = Vec::new();
+            app.with_menu_context(&ctx, true, true, None, |context| {
+                menubar::menus(context, &mut Vec::new(), &mut |title, rows| {
+                    if title == "Layouts" {
+                        let mut chosen = None;
+                        let mut menu = Recorder::new(title.into(), &mut chosen, false, false);
+                        rows(&mut menu);
+                        items = menu.rows;
+                    }
+                });
+            });
+            let enabled = |name: &str| {
+                items.iter().any(
+                    |row| matches!(row, Row::Item { label, enabled: true, .. } if label == name),
+                )
+            };
+            (enabled("Save Layout"), enabled("Revert Layout"))
         };
         assert_eq!(commands(&app), (true, true));
+        // A script can leave the draft in Browse before the host disconnects.
+        app.w.mode = mode;
+        if mode == Mode::Browse {
+            assert_eq!(commands(&app), (false, false));
+        }
         app.lose_connection(&DataError::new("Connection lost"));
         assert!(app.w.connection_lost.is_some());
         assert_eq!(commands(&app), (false, true));
@@ -10181,6 +10211,8 @@ mod tests {
         app.apply(&ctx, Action::DismissAlert);
         app.apply(&ctx, Action::RevertLayout);
         assert!(!app.layout_unsaved());
+        assert!(app.w.session.is_some());
+        assert_eq!(commands(&app), (false, false));
         app.apply(&ctx, Action::CloseWindow);
         assert!(app.w.session.is_none());
         assert!(app.error.is_none());
