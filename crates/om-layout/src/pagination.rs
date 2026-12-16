@@ -2,8 +2,9 @@
 //!
 //! One column with repeated headers and footers, first-page title
 //! replacements, once-only grand summaries and sorted sub-summary groups.
-//! Only a single fixed body can continue on a second page. Navigation
-//! parts never print. Placements retain source part and
+//! Only a single fixed body can continue on a second page, and a single
+//! sliding body without part flag `0x80` on the pages its saved height
+//! needs. Navigation parts never print. Placements retain source part and
 //! record indexes so Preview and printing can reuse exactly the same plan.
 //! A part whose sliding objects resize it ([`paginate_with`]) is measured
 //! for each record, on the physical page it is placed on.
@@ -71,8 +72,13 @@ impl PageSize {
 pub const DETAILS_BODY_FLAG: u64 = 0x400;
 
 // Its meaning is unknown. The paired PDFs in layout-model.md 4.3 agree
-// for whole parts, but differ for a body taller than the printable page.
+// for whole parts, but differ for a sliding body taller than the page:
+// FileMaker Pro paginated it by its shrunk height with the bit and by its
+// saved height without it.
 const PART_FLAG_80: u64 = 0x80;
+// OpenMaker's bound on the pages one body continues over, so that a
+// hostile part height or a tiny page cannot plan without end.
+const MAX_CONTINUED_PAGES: f64 = 1000.0;
 // Also observed alone on a body, with and without a visible group
 // heading. Neither bit changed the page breaks there (layout-model.md 4.3).
 const BODY_FLAG_8: u64 = 0x8;
@@ -288,6 +294,38 @@ pub fn paginate_with<E: From<String>>(
             let pages = vec![piece(0.0, cut), piece(cut, part_height - cut)];
             return Ok(ReportPlan { paper, pages });
         }
+        // Without 0x80, FileMaker Pro paginated one record's sliding body
+        // by its saved height. Page one's text was the same as with the bit,
+        // and the later pages' text was probably the footer's
+        // (layout-model.md 4.3). Content that needs more than page one is
+        // unmeasured. A single body has no title parts, so every page has
+        // the same capacity. Other parts are checked where they print.
+        let source = &layout.parts[part];
+        if single_body && source.flags == 0 && keeps_saved_height(source, available, part_height) {
+            if part_height > available + 0.001 {
+                return Err(String::from(
+                    "A sliding body without flag 0x80 whose content needs more than one page is unsupported",
+                )
+                .into());
+            }
+            let pieces = ((source.height - 0.001) / available).ceil();
+            if !(1.0..=MAX_CONTINUED_PAGES).contains(&pieces) {
+                return Err(too_tall());
+            }
+            let (header, _) = page_parts(false);
+            for piece in 0..pieces as usize {
+                let offset = piece as f64 * available;
+                let mut placed = vec![Placement {
+                    part,
+                    record,
+                    top: paper.margins.top + stored(header),
+                    body_offset: Some(offset),
+                    height: available.min(source.height - offset),
+                }];
+                finish_page(&mut pages, &mut placed);
+            }
+            return Ok(ReportPlan { paper, pages });
+        }
         // A leading sub-summary prints on the page of the first record it
         // heads: with any leading sub-summaries after it, it moves to the next
         // page together with that record's body when the body does not fit
@@ -331,6 +369,14 @@ pub fn paginate_with<E: From<String>>(
                 return Err(too_tall());
             }
         }
+        // Any other part that would keep its saved height is unmeasured.
+        // Check it as it measured last, on the page it prints on.
+        if keeps_saved_height(&layout.parts[part], capacity(pages.is_empty()), part_height) {
+            return Err(String::from(
+                "A part without flag 0x80 that shrinks from a saved height taller than the space between the header and footer on its page is unsupported",
+            )
+            .into());
+        }
         let (header, _) = page_parts(pages.is_empty());
         flow_parts.push(Placement {
             part,
@@ -343,6 +389,13 @@ pub fn paginate_with<E: From<String>>(
     }
     finish_page(&mut pages, &mut flow_parts);
     Ok(ReportPlan { paper, pages })
+}
+
+/// Whether `part`, measured at `measured`, would keep its saved height in
+/// FileMaker Pro: it has no `0x80`, shrinks, and was saved taller than the
+/// `room` between the header and footer (layout-model.md 4.3).
+fn keeps_saved_height(part: &crate::Part, room: f64, measured: f64) -> bool {
+    part.flags & PART_FLAG_80 == 0 && part.height > room + 0.001 && measured < part.height - 0.001
 }
 
 /// FileMaker continued a fixed body at the printable height when the
@@ -1084,6 +1137,21 @@ mod tests {
             }]
         );
         assert_eq!(cover.pages[1][0].part, 1);
+        // A row that shrinks is checked against the page it prints on, not
+        // the cover's empty space.
+        let shrunk = paginate_with::<String>(&layout, 1, paper.clone(), &[], |part, _, _| {
+            Ok(if part == 3 {
+                70.0
+            } else {
+                layout.parts[part].height
+            })
+        })
+        .unwrap();
+        assert_eq!(shrunk.pages.len(), 2);
+        assert_eq!(
+            (shrunk.pages[1][2].part, shrunk.pages[1][2].height),
+            (3, 70.0)
+        );
         layout.parts[0].height = 80.0;
         layout.parts[4].flags = 0x80;
         layout.parts[4].height = 721.0;
@@ -1208,5 +1276,73 @@ mod tests {
         assert_eq!(page.pages[0][1].height, 171.0);
         assert!(plan(1, 641.0).is_err());
         assert!(plan(2, 171.0).is_err());
+
+        // #1385: one record, a footer and no header, on US Letter landscape
+        // at 90%. FileMaker Pro printed one page with 0x80 and six without
+        // it: page one's text as with the bit, then pages whose text was
+        // probably the footer's (layout-model.md 4.3).
+        let mut calendar = sheet.clone();
+        calendar.parts.remove(0);
+        calendar.parts[0].top = 0.0;
+        calendar.parts[1].top = 3348.0;
+        calendar.parts[1].height = 18.0;
+        let landscape = crate::paper::PaperSettings {
+            orientation: crate::paper::Orientation::Landscape,
+            scale: 0.9,
+            ..Default::default()
+        }
+        .for_layout(&calendar)
+        .unwrap();
+        let room = landscape.printable_height() - 18.0;
+        let pages = |layout: &Layout, records| {
+            paginate_with::<String>(layout, records, landscape.clone(), &[], |_, _, _| {
+                Ok(170.896)
+            })
+            .map(|plan| plan.pages)
+        };
+        assert_eq!(pages(&calendar, 1).unwrap().len(), 1);
+        calendar.parts[0].flags = 0;
+        let continued = pages(&calendar, 1).unwrap();
+        assert_eq!(continued.len(), 6);
+        for (i, page) in continued.iter().enumerate() {
+            let offset = i as f64 * room;
+            assert_eq!(page[0].body_offset, Some(offset));
+            assert_eq!(page[0].height, room.min(3348.0 - offset));
+            assert_eq!((page[1].part, page[1].height), (1, 18.0));
+        }
+        // Several records, or content that needs more than page one, are
+        // unmeasured without the bit.
+        assert!(pages(&calendar, 2).is_err());
+        assert!(
+            paginate_with::<String>(&calendar, 1, landscape, &[], |_, _, _| Ok(room + 1.0))
+                .is_err()
+        );
+        // So is a body that keeps its saved height on page one but would
+        // shrink on page two, behind a grand summary, as page-dependent
+        // values can make it.
+        let mut grand = calendar;
+        grand.parts = vec![
+            Part {
+                part_type: 2,
+                height: 20.0,
+                ..Default::default()
+            },
+            Part {
+                part_type: 4,
+                top: 20.0,
+                height: 730.0,
+                ..Default::default()
+            },
+        ];
+        let error =
+            paginate_with::<String>(&grand, 1, PageSize::default(), &[], |part, _, page| {
+                Ok(match (part, page) {
+                    (0, _) => 20.0,
+                    (_, 0) => 730.0,
+                    _ => 700.0,
+                })
+            })
+            .unwrap_err();
+        assert!(error.contains("without flag 0x80"));
     }
 }

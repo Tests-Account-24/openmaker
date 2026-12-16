@@ -74,6 +74,30 @@ fn calc_error(e: CalcError) -> TransferError {
     TransferError::new(e.code(), "a value could not be read")
 }
 
+/// The (occurrence, field) of each entry of `window`'s sort, in priority
+/// order ([`ExportSource::sort_fields`]).
+fn sort_fields(window: &Window) -> Vec<(u64, u64)> {
+    window.sort.as_ref().map_or_else(Vec::new, |sort| {
+        sort.spec
+            .fields
+            .iter()
+            .filter_map(|e| Some((e.field.occurrence?, e.field.field)))
+            .collect()
+    })
+}
+
+/// The sort fields an export reads as its group keys: those up to the last
+/// one it groups by, as `om_transfer`'s export takes its group levels
+/// (`export::build`). The export reads them through the occurrence the
+/// found set was sorted on (`ServerExport::related_from`).
+fn group_keys(window: &Window, options: &ExportOptions) -> Vec<(u64, u64)> {
+    let mut keys = sort_fields(window);
+    let grouped = |key: &(u64, u64)| options.group_by.iter().any(|(f, _)| f.ids() == Some(*key));
+    let depth = keys.iter().rposition(grouped).map_or(0, |last| last + 1);
+    keys.truncate(depth);
+    keys
+}
+
 impl ServerHost {
     /// Export Records (module docs).
     pub(super) fn export_step(&mut self, call: &TransferCall<'_>) -> HostResult {
@@ -101,10 +125,12 @@ impl ServerHost {
         let destination = self
             .destination(&call.paths, call.create_folders)
             .ok_or(ErrorCode(CANNOT_CREATE))?;
+        let group_keys = group_keys(&window, &options);
         let request = ExportRequest::new(options, profile);
         let mut source = ServerExport {
             host: self,
             window,
+            group_keys,
             groups: HashMap::new(),
             positions: HashMap::new(),
         };
@@ -273,6 +299,8 @@ impl ServerHost {
 struct ServerExport<'h> {
     host: &'h mut ServerHost,
     window: Window,
+    /// The sort fields the export groups by ([`group_keys`]).
+    group_keys: Vec<(u64, u64)>,
     /// Group rows' summaries, computed once per (summary, break field)
     /// over the found set: each record's group value
     /// ([`ServerHost::group_summaries`]).
@@ -282,6 +310,34 @@ struct ServerExport<'h> {
 }
 
 impl ServerExport<'_> {
+    /// Where a column of `field` of `occurrence` (of `table`) is read on
+    /// each record: `None` from the record itself, else from the field's
+    /// related records reached from the occurrence returned. A group key
+    /// ([`group_keys`]) is read as the sort read it, through the occurrence
+    /// the found set was sorted on: the record's own field for any
+    /// occurrence of its table, else the related records from there. After
+    /// a layout change the groups then follow the records' order, as
+    /// summaries' do (#2149). Another column reads from the current
+    /// layout's occurrence. [`ExportSource::field`] marks a column related
+    /// by this rule too, so a key read from the record keeps its
+    /// repetitions. Its XML name does not follow this rule: a column of
+    /// another occurrence than the layout's keeps its occurrence prefix,
+    /// so that an import matching names does not take it for the layout's
+    /// own field.
+    fn related_from(&self, occurrence: u64, table: u64, field: u64) -> Option<u64> {
+        let sorted_on = self
+            .window
+            .sort
+            .as_ref()
+            .filter(|_| self.group_keys.contains(&(occurrence, field)))
+            .map(|sort| sort.occurrence);
+        match sorted_on {
+            Some(_) if table == self.window.table => None,
+            Some(from) => Some(from),
+            None => (occurrence != self.window.occurrence).then_some(self.window.occurrence),
+        }
+    }
+
     fn value(
         &self,
         occurrence: u64,
@@ -338,7 +394,7 @@ impl ExportSource for ServerExport<'_> {
     }
 
     fn field(&mut self, occurrence: u64, field: u64) -> om_transfer::Result<FieldInfo> {
-        let (_, def) = self
+        let (table, def) = self
             .host
             .schema
             .field(occurrence, field)
@@ -355,7 +411,8 @@ impl ExportSource for ServerExport<'_> {
         Ok(FieldInfo {
             name: def.name.clone(),
             occurrence: occurrence_name,
-            related: occurrence != self.window.occurrence,
+            related: self.related_from(occurrence, table, field).is_some(),
+            qualified: occurrence != self.window.occurrence,
             ty: ServerHost::transfer_type(def.data_type),
             kind: ServerHost::transfer_kind(def),
             repetitions: ServerHost::repetitions(def),
@@ -379,17 +436,7 @@ impl ExportSource for ServerExport<'_> {
     }
 
     fn sort_fields(&mut self) -> om_transfer::Result<Vec<(u64, u64)>> {
-        Ok(self
-            .window
-            .sort
-            .as_ref()
-            .map(|spec| {
-                spec.fields
-                    .iter()
-                    .filter_map(|e| Some((e.field.occurrence?, e.field.field)))
-                    .collect()
-            })
-            .unwrap_or_default())
+        Ok(sort_fields(&self.window))
     }
 
     fn values(
@@ -404,12 +451,12 @@ impl ExportSource for ServerExport<'_> {
             .field(occurrence, field)
             .ok_or_else(|| TransferError::new(102, "The field is missing."))?;
         let reps = ServerHost::repetitions(def);
-        let records = if occurrence == self.window.occurrence {
-            vec![record]
-        } else {
-            self.host
-                .related_set(self.window.occurrence, record, occurrence)
-                .map_err(calc_error)?
+        let records = match self.related_from(occurrence, table, field) {
+            None => vec![record],
+            Some(from) => self
+                .host
+                .related_set(from, record, occurrence)
+                .map_err(calc_error)?,
         };
         records
             .into_iter()
@@ -432,11 +479,9 @@ impl ExportSource for ServerExport<'_> {
             return Ok(ExportValue::empty());
         };
         let Some((o, f)) = by else {
-            // The grand summary, `GetSummary ( summary ; summary )`, as the
-            // desktop reads it: a running total's total, a fraction's 1.
             let summary = FieldId { occurrence, field };
             let context = om_calc::eval::Context::record(self.window.occurrence, first);
-            return om_data::summary::or_invalid(self.host.get_summary(&context, summary, summary))
+            return om_data::summary::or_invalid(self.host.get_summary(&context, summary, None))
                 .map(ExportValue::Computed)
                 .map_err(calc_error);
         };

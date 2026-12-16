@@ -1130,6 +1130,36 @@ fn a_portal_drawn_in_layout_mode_is_set_up_and_saved() {
         "portal-03-drawn",
         "the new portal before Save Layout",
     );
+    // A second client moves the stored field while Portal Setup's
+    // choices are still local. The first Save must not place the portal.
+    let mut other = hosted.opened();
+    let layout = u32::try_from(fixture::LAYOUT).unwrap();
+    let shown = other.layout_geometry(layout).unwrap().unwrap();
+    other
+        .set_layout_object_frames(om_data::layout_objects::LayoutObjectFrames {
+            layout,
+            expected: shown.revision.unwrap(),
+            frames: vec![om_data::layout_objects::ObjectFrame {
+                object: 1,
+                frame: rect(150.0, 20.0, 120.0, 22.0),
+            }],
+        })
+        .unwrap();
+    other.close();
+    save_layout(&mut app);
+    common::wait_until(&mut app, "the refusal", |app| app.state().error().is_some());
+    let error = app.state().error().unwrap().to_owned();
+    shot(&mut app, "portal-conflict", &error);
+    common::click(&mut app, "OK");
+    common::wait_until(&mut app, "the refreshed field", |app| {
+        app.state().is_settled() && canvas_frame(app, "Field: Name (object 1)")[0] == 150.0
+    });
+    shot(&mut app, "portal-reloaded", "after dismissing the conflict");
+    assert!(app.state().layout_unsaved(), "{error}");
+    app.get_by_label("New portal Notes");
+    assert!(error.contains("kept"), "{error}");
+
+    // Only an explicit second Save places it on the refreshed layout.
     save_layout(&mut app);
     common::wait_until(&mut app, "the layout saved", |app| {
         assert!(app.state().error().is_none(), "{:?}", app.state().error());
@@ -1155,6 +1185,11 @@ fn a_portal_drawn_in_layout_mode_is_set_up_and_saved() {
     );
     reader.close();
     let layout = om_data::layout_placement::decode(&member).unwrap();
+    assert_eq!(layout.objects.root.len(), 2);
+    assert_eq!(
+        layout.objects.get(1).unwrap().bounds.as_ref().unwrap().left,
+        150.0
+    );
     let portal = layout
         .objects
         .get(*layout.objects.root.last().unwrap())
@@ -1243,6 +1278,16 @@ fn a_web_viewer_drawn_in_layout_mode_is_set_up_and_saved() {
     );
     app.run_steps(3);
     common::wait_for_label(&mut app, drafted);
+    // Saving the viewer clears the placement draft. A field added to it
+    // through the Insert menu would disappear without being saved.
+    let can_insert_field = |app: &mut common::App| {
+        common::open_menu(app, "Insert");
+        let enabled = !app.get_by_label("Field...").accesskit_node().is_disabled();
+        app.key_press(egui::Key::Escape);
+        app.run_steps(2);
+        enabled
+    };
+    assert!(!can_insert_field(&mut app));
     save_layout(&mut app);
     common::wait_until(&mut app, "the layout saved", |app| {
         assert!(app.state().error().is_none(), "{:?}", app.state().error());
@@ -1255,6 +1300,7 @@ fn a_web_viewer_drawn_in_layout_mode_is_set_up_and_saved() {
                 .is_none()
     });
     shot(&mut app, "web-viewer-saved", "the web viewer saved");
+    assert!(can_insert_field(&mut app));
     drop(app);
 
     let mut reader = hosted.opened();

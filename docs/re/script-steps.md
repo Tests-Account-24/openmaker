@@ -817,7 +817,14 @@ occurrences; the host accepts an occurrence key in a sort spec
 empty spec or an entry whose order is `kCustomOrder` (4, an in-memory
 explicit value order); value-list, summary and language entries can be
 sorted by the host [O code]. Sort fields in a related occurrence sort by
-the first related value (Claris) [I].
+the first related value (Claris) [I]. An entry that cannot be evaluated
+when the step runs is ignored and the rest of the order applies: Claris's
+Sort Records reference says "Items in the sort order that aren't valid
+when the script step is performed are ignored", and gives the case of a
+`Contacts::Last Name` entry run while another table is active [I, Claris;
+the error then reported is unmeasured]. FileMaker Pro left a portal's rows
+in relationship order for an order on a disconnected occurrence
+(layout-model.md 5.3.2) [O].
 
 ### 11.2 Find requests (`06`, `KRequests`)
 
@@ -1315,7 +1322,15 @@ container. The step builders could join `tools/fms-script-harness`.
 
 - Sort: the meaning of an order byte other than 0/1 when stored (never
   written); the summary reorder was not executed; whether the host's
-  SortList accepts `02 01 00` empty keys as well as `00` (not sent yet).
+  SortList accepts `02 01 00` empty keys as well as `00` (not sent yet);
+  the error Sort Records reports when it ignores an entry it cannot
+  evaluate (11.1.4), the order when it ignores every entry, and whether
+  summaries, a grouped export and a later layout whose occurrence can
+  evaluate the entry treat the found set as sorted by it. After Go to
+  Layout to another occurrence of the table, whether summaries and a
+  grouped export read a related entry the sort used through the
+  occurrence sorted on, through the new layout's occurrence (failing
+  where it has no path), or leave it out.
 - Find: the exact instruction sequence FileMaker Pro sends for several
   requests (11.2.5); the unpacked criterion key for a `KUnknown` table never
   observed.
@@ -1869,10 +1884,10 @@ Rows and values (all formats):
   without a break field show the grand summary on the first row only, as
   in a grouped export.
 
-Summary fields [O: x05 on FileMaker Server's engine unless marked; every
-value written equals the script engine's value of the field, or of
-`GetSummary`, in the same found set; the summary rules are file-metadata.md
-5.3]. x05's probes are named here by their scripts without `x5_` and the
+Summary fields [O: x05 on FileMaker Server's engine unless marked].
+The summary rules are in file-metadata.md 5.3. In particular, the grand
+fraction in the unsorted grouped export differs from `GetSummary` below.
+x05's probes are named here by their scripts without `x5_` and the
 format: `u`, `s`, `k` without groups, unsorted, sorted by the break field B
 and by K only; `ub`, `sb`, `kb` the same with summaries by B; `g` grouped by
 B, `g2` by B and K, `gu`, `gk` grouped by B but unsorted or sorted by K:
@@ -1935,7 +1950,10 @@ B, `g2` by B and K, `gu`, `gk` grouped by B but unsorted or sorted by K:
 - Without groups a summary by a break field is empty when the found set is
   unsorted or sorted by the break field (x01 `x_sorted`; x05 `ub`, `sb`).
   When it is sorted by other fields only (`kb`), every row holds the grand
-  summary.
+  summary. Sorted by K alone, the running total by B was 15 on all
+  six rows, alongside the record values 5, 6, 10, 12, 12 and 15.
+  The subtotaled fraction by B was 1 on every row even though the
+  record's own subtotaled fraction was empty.
 - In a grouped export a summary without a break field shows the grand
   summary, `GetSummary ( s ; s )`, on the first row only:
   - a running total or count: the found set's total or count, with restart
@@ -2048,9 +2066,15 @@ for x05. The following differences were recorded in that run.
 - invalid summaries, error 15 and no file ([#193](https://github.com/OpenMaker-Dev/openmaker/issues/193);
   OpenMaker now writes them in the forms above, checked by unit tests,
   without a rerun of x05);
-- group-by fields the found set is not sorted by ([#194](https://github.com/OpenMaker-Dev/openmaker/issues/194));
+- group-by fields the found set is not sorted by
+  ([#194](https://github.com/OpenMaker-Dev/openmaker/issues/194)).
+  Desktop and server scripts now match the recorded K, B, N, S, SRT,
+  SRCR, SFS and SA columns in `gu` and `gk` on a six-record test file.
+  This check did not cover repeating summaries.
 - summaries by a break field without groups, sorted by other fields
-  ([#195](https://github.com/OpenMaker-Dev/openmaker/issues/195));
+  ([#195](https://github.com/OpenMaker-Dev/openmaker/issues/195)).
+  Desktop and server scripts now match the recorded S, SRT, SRCR, SFS
+  and SA columns by B in `ub`, `sb` and `kb` on a six-record test file.
 - Excel and dBase with repeating fields, no file ([#196](https://github.com/OpenMaker-Dev/openmaker/issues/196)).
 
 Every other exported value of x05 is equal; FMPXMLRESULT's product
@@ -2413,12 +2437,15 @@ Rules:
 - A script of another file (a file reference `20` with `kFileReference`,
   or a callback's `0x400` with slot 5) shows as `“Script” from file:
   “Data source”`, the data source named by this file's catalog `[32, 5]`.
-  The step stores the other file's script id; OpenMaker does not read
-  that file's script catalog, so it shows `<unknown> from file: “Data
-  source”`, never this file's script with the same id
-  ([#1937](https://github.com/OpenMaker-Dev/openmaker/issues/1937)). What
-  FileMaker Pro shows when the other file cannot be opened is not
-  measured.
+  The step stores the other file's script id, named by that file's script
+  catalog, never by this file's script with the same id. OpenMaker's
+  names (`StepNames::other_script_name`) know it once something opened
+  that file: `om-author` opens it to show the text; the desktop Script
+  Workspace does not, and shows `<unknown> from file: “Data source”`
+  ([#1937](https://github.com/OpenMaker-Dev/openmaker/issues/1937),
+  [#2118](https://github.com/OpenMaker-Dev/openmaker/issues/2118)).
+  Whether FileMaker Pro opens the file to name the script, and what it
+  shows when the file cannot be opened, is not measured.
 - Disabled steps start with `// `, comments with `# ` (an empty comment
   is a blank line); the enabled steps of If, Loop and Open Transaction
   blocks are indented one level per block (Else and Else If at their If's

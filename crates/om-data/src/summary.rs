@@ -186,6 +186,17 @@ impl Summary {
         }
     }
 
+    /// A grouped export's grand summary covers the entire found set.
+    /// In particular, x05 gu writes the fraction of the whole even when
+    /// the missing sort would leave GetSummary of a subtotal empty.
+    pub fn export_grand(mut self, found: &Found<'_>, cx: &Ctx) -> Result<Value, CalcError> {
+        if self.operation == Operation::Fraction {
+            self.flags &= !Self::OPTION;
+        }
+        self.flags &= !Self::RESTART;
+        self.group_value(found, None, Break::All, cx)
+    }
+
     /// The summary's value on the record at `position` of the found set
     /// (`None`: a record outside it, where only the summaries that do not
     /// depend on the record have a value).

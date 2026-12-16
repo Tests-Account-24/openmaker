@@ -6,7 +6,9 @@ one-column body reports supported by [portable PDF](portable-pdf.md), including
 Form, List and Table have the same printed page plan. Headers and footers
 repeat. A body normally moves intact to the next page. A single
 [fixed body](report-sections.md#fixed-body-continuation) can span two
-pages, both showing the same record. Navigation parts and
+pages, both showing the same record, and a single
+[sliding body](report-sections.md#sliding-body-continuation) without part
+flag `0x80` keeps its saved height on blank pages. Navigation parts and
 field placeholders do not print. Layout orientation, the printer's margins
 (see [list pages](#starter-list-pages-compared-with-filemaker)), root stacking,
 text wrapping, field calculations, merge fields and display formatting use the
@@ -80,7 +82,8 @@ Records as PDF and Print refuse merge variables,
 The portable PDF refusal contract also applies to Preview: bodyless reports,
 unsupported sub-summary sorts/breaks, advanced part options,
 [unsupported sliding](report-sliding.md), split parts outside the
-[fixed body case](report-sections.md#fixed-body-continuation),
+[fixed](report-sections.md#fixed-body-continuation) and
+[sliding](report-sections.md#sliding-body-continuation) body cases,
 layouts set to print in columns, responsive layouts, filtered or sliding portals, sorts outside the [supported portal orders](portable-pdf.md#portals), slide controls, objects inside any container but a group, a portal or a tab control's front panel,
 dynamic pictures, the button icons portable-pdf.md lists, unsupported text/styles and overflow remain
 unavailable, except a field's text, which shows cut at the field

@@ -34,7 +34,7 @@ use om_data::runtime::{
 use om_data::{Calculation, FieldChanges, ScriptStep};
 
 pub(crate) use session::ScriptSession;
-pub(crate) use window::{Cells, DraftKey, RelatedDraft, Uncommitted};
+pub(crate) use window::{Cells, DraftKey, InsertedEntry, RelatedDraft, Uncommitted};
 
 /// The window's view (View As: 1 Form, 2 List, 3 Table).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -614,11 +614,12 @@ pub(crate) struct ExportDialog {
 }
 
 /// Save Records as PDF's dialog: where to save, as a save panel offers it
-/// (`chooser`), and which records. `path` is the native path chosen.
+/// (`chooser`), and which records. `path` is the native path chosen, kept
+/// as the system names it (`files::chosen_file`).
 #[derive(Clone, Debug)]
 pub(crate) struct PdfDialog {
     pub chooser: crate::open_file::SaveChooser,
-    pub path: String,
+    pub path: std::path::PathBuf,
     pub current_record: bool,
 }
 

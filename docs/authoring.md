@@ -185,8 +185,8 @@ and every response is one JSON object:
 | `find_uses` | `object` (a reference of any kind below) or one of `script_name`, `table_name`, `occurrence_name`, `layout_name`, `value_list_name`, `custom_function_name`, `data_source_name`, or `field_name` with `table` or `table_name`; optional `limit` (default 500, at most 100,000) | the `object` (`found`: true, false when not among the objects read, or null when the file was not read cleanly, with `not_known_because`), each decoded reference to it from another object in `uses` (holder, place, target, `via`, `resolution`, and for a script its `script_role`), `total`, `truncated`, `nothing_known_unread` and `coverage`. A name not found is the error `not_found` or `not_known`. Reads metadata only. [Design analysis](#design-analysis) |
 | `broken_references` | optional `limit` | each decoded reference whose target was not found among the objects read, in `references`, with what was not found in `missing` (resolution `target_not_found`; only for a file read cleanly), `total`, `truncated`, their `meaning` and `coverage`. [Design analysis](#design-analysis) |
 | `unused_objects` | optional `kinds` (`table`, `field`, `occurrence`, `layout`, `script`, `value_list`, `custom_function`, `data_source`; all when absent) and `limit` | the `objects` for which no reference from another object was found in what was read, each with the finding `no_reference_found`: candidates to check, not objects known to be unused; `nothing_known_unread` per kind, their `meaning`, `total`, `truncated` and `coverage`. [Design analysis](#design-analysis) |
-| `get_source` | optional `include` (`scripts`, `field_formulas`, `custom_functions`; all when absent), `limit` (objects; default 500, at most 100,000), `max_bytes` (default 100,000, 1,000 to 50,000,000) and `cursor` (the page before's `next_cursor`) | one page of `items`, scripts first, then fields, then custom functions, each kind by id: a script's `get_script` summary (`ref`, `revision`, `folder`, ...), its `source` and its counts of steps with stored options and stored whole; a field's `ref`, `name`, `table` and `formulas` (each `part`: `calculation`, `auto_enter`, `validation`, `validation_message`; its `context` occurrence and `text`, or text null and why it is `unreadable`); a custom function's `ref`, `name`, `parameters` (null with `parameters_unreadable` when they do not read) and `body`. `listed`, `total`, `totals` per kind, `truncated`, `stopped_by` (`limit`, `max_bytes`), `next_cursor`, `bytes` (the `result`'s own size), and `cut` for an object whose texts were cut to fit. Reads metadata only. [Bulk source](#bulk-source) |
-| `search_source` | `text` (1 to 1,000 characters, one line), optional `case_sensitive` (default false), `include`, `limit` (matches), `max_bytes` and `cursor` as `get_source` | each match in `matches`: the object's `ref`, `kind`, `name` (a field's `table`), the `part` (`source`, a formula's part, `body`), `line` and `column` (characters, from 1), a script's `step` and the `line_text` (with `line_text_column` when only part of the line); `total` matches, `objects_matched`, `objects_searched`, the texts `not_searched` and why, `truncated`, `stopped_by`, `next_cursor`, `bytes`. A cursor into a text that changed since is the error `conflict`. Reads metadata only. [Bulk source](#bulk-source) |
+| `get_source` | optional `include` (`scripts`, `field_formulas`, `custom_functions`, `layouts`; all when absent), `limit` (objects; default 500, at most 100,000), `max_bytes` (default 100,000, 1,000 to 50,000,000) and `cursor` (the page before's `next_cursor`) | one page of `items`, scripts first, then fields, then custom functions, then layouts, each kind by id: a script's `get_script` summary (`ref`, `revision`, `folder`, ...), its `source` and its counts of steps with stored options and stored whole; a field's `ref`, `name`, `table` and `formulas` (each `part`: `calculation`, `auto_enter`, `validation`, `validation_message`; its `context` occurrence and `text`, or text null and why it is `unreadable`); a custom function's `ref`, `name`, `parameters` (null with `parameters_unreadable` when they do not read) and `body`; a layout's `ref`, `name` and `formulas`, then each of its objects with source: its `ref` (as `get_layout` gives it), `key`, `name`, `object_kind`, `layout` and `formulas` (each `part` as in [Bulk source](#bulk-source), with an `index` where there are several). `listed`, `total`, `totals` per kind, `truncated`, `stopped_by` (`limit`, `max_bytes`), `next_cursor`, `bytes` (the `result`'s own size), and `cut` for an object whose texts were cut to fit. Reads metadata only. [Bulk source](#bulk-source) |
+| `search_source` | `text` (1 to 1,000 characters, one line), optional `case_sensitive` (default false), `include`, `limit` (matches), `max_bytes` and `cursor` as `get_source` | each match in `matches`: the object's `ref`, `kind`, `name` (a field's `table`, a layout object's `layout`), the `part` (`source`, a formula's part, `body`, a layout's or layout object's part with its `index`), `line` and `column` (characters, from 1), a script's `step` and the `line_text` (with `line_text_column` when only part of the line); `total` matches, `objects_matched`, `objects_searched`, the texts `not_searched` and why, `truncated`, `stopped_by`, `next_cursor`, `bytes`. A cursor into a text that changed since is the error `conflict`. Reads metadata only. [Bulk source](#bulk-source) |
 | `script_calls` | `script` or `script_name`, optional `direction` (`calls`, `callers`, `both`, the default) and `limit` | the `script`, and in `calls` and `callers` the `scripts` reached through performs with their `depth`, the `performs` among them with each step and `script_role`, the `other_references` between the scripts walked and other scripts that are not performs, and the `cycles`; `nothing_known_unread` and `coverage`. A name not found is the error `not_found` or `not_known`. [Design analysis](#design-analysis) |
 
 **References** are `kind:id@file` with the file's own ids:
@@ -393,15 +393,48 @@ back as `diagnostics` with the line each is on. Step XML is not read in
 this version. Limits: 8 MiB of text and 20,000 steps, as for a paste.
 
 A step that performs a script of another file shows the data source by
-this file's name for it and the script as `<unknown>`: `Perform Script [
-Specified: From list ; <unknown> from file: “Invoices” ; … ]`. The step
-stores the other file's script id, and `get_script` does not open that
-file to name it. Its `Stored …` options keep both ids, so the line
-unchanged keeps the step. An edited Perform Script line, which may only
-name objects, is refused. A Perform Script on Server callback is not
-checked yet: changing only its data source's name keeps the stored
-callback as it was
-([#1937](https://github.com/OpenMaker-Dev/openmaker/issues/1937)).
+this file's name for it and the script by that file's name for it:
+`Perform Script [ Specified: From list ; “Send” from file: “Invoices” ;
+… ]`. The step stores the other file's script id. To name it, the
+commands that show or read step text open the file the data source
+names, as they open a related file whose table a step reads (the same
+paths and account), whether or not an occurrence uses the data source,
+and read that file's script catalog index. Each file's index is read
+once per command, however many data sources name the file. A name
+longer than 1 KiB, or one that does not read, is not used: that script
+shows as `<unknown>`. A file whose names pass 4 MiB, or past 16 MiB of
+names in one command, names none of its scripts.
+
+A line typed as `“Script” from file: “Data source”` is read with the
+ids those names give, so a step can be pointed at another file's
+script, or its parameter changed, by name
+([#1937](https://github.com/OpenMaker-Dev/openmaker/issues/1937)). Only
+Perform Script and Perform Script on Server (with Callback) take
+another file's script; Install OnTimer Script, which schedules a script
+of the current file, refuses one. The name must be one script's: the
+index lists a separator as a script, so the script the name selects is
+read from that file to check it is one. Showing step text checks each
+named script the same way, since the text is read back to confirm it,
+so a command reads one script definition from that file for each
+distinct script of it that it shows. The edited line's `Stored` options
+cannot make the step perform another script than the one it names
+(another id, this file's script, or none): such a line is refused. A
+name that file does not give is refused too, even with a whole `Stored
+step`.
+
+When that file cannot be opened (the host does not have it, refuses the
+account, or cannot be reached), the script shows as `<unknown>`, and the
+line's `Stored key 20` and `Stored reference` keep the step's data
+source and script id. An edited line keeps that id only when the line
+names the data source its `Stored key 20` holds: the id is that file's,
+which no name of this file gives, so it is taken as the step's own. A
+line naming another data source, a line without the stored data source,
+and one naming no data source of this file are refused. What FileMaker
+shows for such a step is not measured. A Perform Script on Server
+callback of another file is read by name the same way, but its `Stored
+slot` options are not checked against the names: a stored callback key
+or data source wins over the named one
+([#2116](https://github.com/OpenMaker-Dev/openmaker/issues/2116)).
 
 ### New fields
 
@@ -1162,9 +1195,11 @@ It is one of:
 - `ref`, `id` and `name`: a script of this file chosen from the list
   (`name` is `null` when the file has no such script);
 - `id` and `data_source` (its `ref` and `name`, as `inspect` lists data
-  sources): a script of another file. The id is that file's, which
-  `get_layout` does not open; this file's script with the same id is not
-  it, and the text shows `<unknown> from file: “Data source”`;
+  sources): a script of another file. The id is that file's; this file's
+  script with the same id is not it. The `text` names the script as that
+  file does, opening the file as `get_script` does (Script source,
+  above), and shows `<unknown> from file: “Data source”` when it cannot
+  be opened;
 - `unread`: why the step names no script that reads: a script choice
   OpenMaker does not know, a file reference that does not read (with the
   `id` when the key reads), By name without a name calculation and no
@@ -1497,28 +1532,35 @@ om-author compare-designs --source Tasks-dev.fmp12 --target Tasks.fmp12 --base T
 
 ### Bulk source
 
-`get_source` reads the text of a whole file's scripts, field formulas and
-custom functions over one connection, and `search_source` finds a text in
-them, so an agent can read or search a solution before editing it without
-a `get_script` per script (issue
-[#1256](https://github.com/OpenMaker-Dev/openmaker/issues/1256)). Each
+`get_source` reads the text of a whole file's scripts, field formulas,
+custom functions and layouts' formulas over one connection, and
+`search_source` finds a text in them, so an agent can read or search a
+solution before editing it without a `get_script` per script (issues
+[#1256](https://github.com/OpenMaker-Dev/openmaker/issues/1256),
+[#1987](https://github.com/OpenMaker-Dev/openmaker/issues/1987)). Each
 call downloads the script catalog `[17]`, the schema `[3]` with each
-table's fields `[T, 3]`, the file's names and the custom functions `[16]`
-(once, with the names), as far as `include` asks, and renders them with
-what the other commands use: a script's text is `get_script`'s `source`,
-byte for byte, with the same `revision`; a field's formulas are the text
-Manage Database shows (`NativeProvider::database_schema_snapshot`), with
-the file's functions and locale whenever a field has a formula (not only
-a calculation field); a custom function's body is its formatted stream
+table's fields `[T, 3]`, the layout catalog `[4]`, the file's names and
+the custom functions `[16]` (once, with the names), as far as `include`
+asks, and renders them with what the other commands use: a script's text
+is `get_script`'s `source`, byte for byte, with the same `revision`; a
+field's formulas are the text Manage Database shows
+(`NativeProvider::database_schema_snapshot`), with the file's functions
+and locale whenever a field has a formula (not only a calculation field);
+a custom function's body and a layout formula are their formatted stream
 printed with the file's names (`om_data::calc_field::formula_text`'s
-printer). A script's or a custom function's text opens the related files
-it names only as needed, as `get_script` does. Neither reads a record or writes anything. FileMaker's nearest features are Save a Copy as XML, the
+printer; a layout formula whose formatted stream does not decode is shown
+from its compiled stream, as `get_script` shows a step's); a button's
+action is its step as `get_layout`'s action `text`. A text opens the
+related files it names only as needed, as `get_script` does. Neither reads a record or writes anything. FileMaker's nearest features are Save a Copy as XML, the
 Database Design Report and the Script Workspace's find, none of which
 OpenMaker has; this is OpenMaker's own capability.
 
 **Pages.** Objects are listed scripts first (folders and separators left
 out), then fields with at least one formula (by table id, then field id),
-then custom functions, each kind by id. A page ends after `limit` objects
+then custom functions, then layouts (folders and separators left out),
+each kind by id. A layout is listed when its own triggers have
+parameters, and its objects with source follow where it is or would be,
+by key. A page ends after `limit` objects
 (matches, for a search) or before an object (a match) that would take the
 response past `max_bytes`: the command's whole `result`, as compact JSON,
 takes at most `max_bytes`, and `bytes` is its size; the response that
@@ -1544,10 +1586,27 @@ stored name, parameter names and body are read up to 1 KiB, 64 KiB and
 1 MiB, and a catalog's up to 64 MiB and 1,048,576 parameter names in all
 (`om_data::meta::custom_functions`); its parameters are listed only when
 their stored count and names agree, else `parameters` is null with
-`parameters_unreadable`. A body longer than 16 MiB as text is not
-searched, and is listed in `not_searched`. The text of a single step or
-formula is still built whole: a file whose names repeat many times in one
-formula expands as it does for `get_script`
+`parameters_unreadable`. A custom function's body and a layout formula,
+from its formatted stream or its compiled one, are written a piece at a
+time too: one longer than 16 MiB as text is not searched, and is listed
+in `not_searched`. An object's summary is measured before it is built,
+each context occurrence's name measured once, so a summary that does not
+fit is never built with its names. The layout catalog is downloaded
+whole, as `get_layout` downloads it, up to 512 MiB: a larger one fails
+the read (`connection`), for `get_layout` too. Its layouts are read one
+at a time, each layout's objects counted, then their ids read, in the
+store that is decoded, before the layout is decoded: a layout of more
+than 100,000 objects, or whose objects repeat an id (ids are unique
+within a layout, layout-model.md 5.2), is not decoded, so its objects'
+formulas are not read, though the layout's own triggers still are. Once
+the layouts' formulas and actions kept reach 1,000,000, no more layouts
+are read (a layout is read whole or not at all). A layout whose objects
+are not read is listed with an `objects` part, its text null and the
+reason, and named in a search's `not_searched`. What is kept of a layout is its formulas'
+stored streams and its buttons' steps, no larger than the catalog. A
+step's text, a script's or a button's, and a field's formula are still
+built whole: a file whose names repeat many times in one of them expands
+as it does for `get_script`
 ([#2010](https://github.com/OpenMaker-Dev/openmaker/issues/2010)).
 
 **Cursors.** A cursor names the last object by its kind and ids, not by
@@ -1568,6 +1627,33 @@ does not decode, and a field whose definition does not read, are listed
 with text null and the reason (`unreadable`), never left out. Other files'
 fields in a field's formula show as Manage Database shows them. Container
 storage paths, display names calculations and lookups are not listed.
+
+**Layouts.** A layout lists the parameters of its own script triggers;
+each of its objects (in portals, button bars, popovers and panels too)
+lists, in this order, the formulas its attributes `[4, 5, L, 5, O]` keep
+(calc-encoding.md section 8) and its button action: `label` (`2`: a
+button's, popover's or tab panel's label; for an object with text of its
+own, that text's calculation form), `tooltip` (`3`), `button_text` (`4`,
+older layouts), `placeholder` (`6`), `item` (`17/n/5`: a button bar
+segment's, panel's or chart item's label), `action` (a button's or
+grouped button's step, whose data is the object's `17`, so its items are
+not listed apart), `portal_filter` (`37`), `conditional_format`
+(`138/n/5`), `hide_condition` (`141`), `active_segment` (`142`),
+`calculated_icon` (`145`), `web_address` (`00 00/5`) and `script_trigger`
+(`48/5/event/49`). Items and conditional formats have an `index`, their
+place from 1 in stored order; a trigger's `index` is its event id, with
+the event's name in `event`. An event is keyed by two bytes
+(file-metadata.md section 7.1): a trigger keyed otherwise is listed with
+no `index`, its text null and the reason, and is not searched, so it
+never takes another trigger's place in a cursor. As the runtime and the design analysis read
+them, a tooltip is listed only with the object's tooltip flag and a
+calculated icon only with its button's flag: FileMaker keeps either
+without its flag and never evaluates it, and such a formula is not
+listed. Each formula has its `context` occurrence; an action has none. A
+layout whose objects do not decode lists an `objects` part with text
+null and the reason, as does a layout not read (see Bounds). The objects
+of a layout's table view keep triggers of their own (`[4, 5, L, 0d]`),
+which are not listed.
 
 **Search.** `text` is matched as a plain substring within each line of
 each text, so it holds no line break; lines end at CR, LF or CRLF.
@@ -2287,10 +2373,11 @@ codec is `om_protocol::authoring`; the host side is `om-server`'s
   lists, and says what it could not read. `choose_value_list_item` and `enter_other_value` are unavailable
   without a window.
 - **Bulk source.** `get_source` and `search_source` read scripts, field
-  formulas and custom functions; layouts' calculations (hide conditions,
-  tooltips, button parameters, conditional formatting) and privilege
-  sets', value lists' and custom menus' formulas are not read yet
-  ([#1987](https://github.com/OpenMaker-Dev/openmaker/issues/1987)).
+  formulas, custom functions and layouts' formulas and button actions;
+  privilege sets', value lists' and custom menus' formulas, container
+  storage paths and display names calculations, and the triggers of a
+  layout's table view objects are not read yet
+  ([#2207](https://github.com/OpenMaker-Dev/openmaker/issues/2207)).
   Each page reads the catalogs again
   ([#1988](https://github.com/OpenMaker-Dev/openmaker/issues/1988)).
 - **Operations.** Only replacing an existing script's steps and adding a

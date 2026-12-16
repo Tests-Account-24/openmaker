@@ -39,6 +39,9 @@ struct DocumentProvider {
     grouped_given: bool,
     tab_panel_in_order: bool,
     replacement: Option<Arc<AtomicBool>>,
+    /// Holds the Client Card's first page read once `replacement` is set,
+    /// until the test sends or drops the other end.
+    replacement_read: Option<mpsc::Receiver<()>>,
     list: bool,
     /// The card is [`web_viewer_card`].
     web_viewer: bool,
@@ -70,6 +73,7 @@ impl DocumentProvider {
             grouped_given: false,
             tab_panel_in_order: false,
             replacement: None,
+            replacement_read: None,
             list: false,
             web_viewer: false,
             table_parts: None,
@@ -226,9 +230,25 @@ impl DataProvider for DocumentProvider {
         Ok(layouts)
     }
 
-    fn records(&mut self, _: u32, offset: u64, limit: u32) -> Result<RecordPage, DataError> {
+    fn records(
+        &mut self,
+        layout_id: u32,
+        offset: u64,
+        limit: u32,
+    ) -> Result<RecordPage, DataError> {
         self.events.lock().unwrap().push("read");
         self.reads += 1;
+        let replaced = self
+            .replacement
+            .as_ref()
+            .is_some_and(|flag| flag.load(Ordering::SeqCst));
+        if let Some(held) = self
+            .replacement_read
+            .take_if(|_| replaced && layout_id == 7)
+        {
+            held.recv()
+                .map_err(|_| DataError::new("The test stopped holding the read."))?;
+        }
         if let Some(gate) = self.read_gate.take() {
             gate.recv_timeout(std::time::Duration::from_secs(5))
                 .map_err(|error| DataError::new(error.to_string()))?;
@@ -937,8 +957,10 @@ fn open(empty: bool) -> common::App {
 #[test]
 fn replacing_a_layout_snapshot_with_the_same_ids_rebuilds_browse_lookups() {
     let replacement = Arc::new(AtomicBool::new(false));
+    let (release, held) = mpsc::channel();
     let mut provider = DocumentProvider::new(false);
     provider.replacement = Some(replacement.clone());
+    provider.replacement_read = Some(held);
     let mut app = open_provider(provider);
     assert!(app.query_by_label("Outside the layout width").is_none());
     replacement.store(true, Ordering::SeqCst);
@@ -948,11 +970,18 @@ fn replacing_a_layout_snapshot_with_the_same_ids_rebuilds_browse_lookups() {
     common::wait_until(&mut app, "fallback form", |app| {
         app.query_by_label("CLIENT CARD").is_none() && app.query_by_label("Given").is_some()
     });
+    // The layout's reply comes before its page's, and the window draws the
+    // layout as soon as it has it, its merge label empty. Hold the page so
+    // that frame is always seen, then let the record in and wait for the
+    // label ([#2210](https://github.com/OpenMaker-Dev/openmaker/issues/2210)).
     common::select_layout(&mut app, "Client Card");
     common::wait_for_label(&mut app, "REPLACED CLIENT CARD");
     common::wait_for_label(&mut app, "Outside the layout width");
     assert!(app.query_by_label("CLIENT CARD").is_none());
-    app.get_by_label("Contact: Clara Mason");
+    assert!(app.query_by_label("Contact: Clara Mason").is_none());
+    release.send(()).unwrap();
+    common::wait_for_label(&mut app, "Contact: Clara Mason");
+    assert!(app.query_by_label("CLIENT CARD").is_none());
 }
 
 #[test]

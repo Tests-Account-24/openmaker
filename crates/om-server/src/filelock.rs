@@ -1,8 +1,8 @@
-//! Advisory locks that keep two OpenMaker processes (or two opens in one
+//! File locks that keep two OpenMaker processes (or two opens in one
 //! process, through another path to the same file) from writing one local
 //! file at the same time.
 //!
-//! The lock is `flock` on an open descriptor: exclusive for a file opened
+//! The lock is `flock` on Unix and a Windows file lock: exclusive for a file opened
 //! for writing, shared for one opened read-only, never waiting. Saves
 //! replace the file with a new one ([`crate::store::Store::save`]), so the
 //! store locks the new file before it is renamed into place and only then
@@ -11,8 +11,7 @@
 //! lock only counts when the descriptor is still the file at its path
 //! ([`same_file`]), which the opener checks after locking
 //! (`crate::local`). The OS releases the lock with the descriptor, also when
-//! the process ends. Platforms without `flock` (Windows) and file systems
-//! that do not support it (some network shares) report
+//! the process ends. Platforms and file systems without locking report
 //! [`io::ErrorKind::Unsupported`]; a file opened there is never written.
 
 use std::fs::File;
@@ -75,12 +74,42 @@ pub(crate) fn link_count(file: &File) -> io::Result<u64> {
     Ok(file.metadata()?.nlink())
 }
 
-#[cfg(not(unix))]
+/// Inspect the entry itself even if it was replaced with a reparse point.
+/// Metadata access needs no second read of the locked bytes.
+#[cfg(windows)]
+pub(crate) fn same_file(file: &File, path: &Path) -> io::Result<bool> {
+    use std::os::windows::fs::OpenOptionsExt;
+    use winapi_util::file::information;
+
+    const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+    const FILE_ATTRIBUTE_REPARSE_POINT: u64 = 0x400;
+    let entry = File::options()
+        .access_mode(0)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(path)?;
+    let named = information(&entry)?;
+    let open = information(file)?;
+    if named.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+        return Ok(false);
+    }
+    if open.file_index() == 0 || open.volume_serial_number() == 0 {
+        return Err(io::ErrorKind::Unsupported.into());
+    }
+    Ok(open.volume_serial_number() == named.volume_serial_number()
+        && open.file_index() == named.file_index())
+}
+
+#[cfg(windows)]
+pub(crate) fn link_count(file: &File) -> io::Result<u64> {
+    Ok(winapi_util::file::information(file)?.number_of_links())
+}
+
+#[cfg(not(any(unix, windows)))]
 pub(crate) fn same_file(_file: &File, _path: &Path) -> io::Result<bool> {
     Err(io::ErrorKind::Unsupported.into())
 }
 
-#[cfg(not(unix))]
+#[cfg(not(any(unix, windows)))]
 pub(crate) fn link_count(_file: &File) -> io::Result<u64> {
     Err(io::ErrorKind::Unsupported.into())
 }
@@ -103,12 +132,21 @@ fn lock(file: &File, kind: LockKind) -> io::Result<()> {
     })
 }
 
-#[cfg(not(unix))]
+#[cfg(windows)]
+fn lock(file: &File, kind: LockKind) -> io::Result<()> {
+    let result = match kind {
+        LockKind::Exclusive => file.try_lock(),
+        LockKind::Shared => file.try_lock_shared(),
+    };
+    result.map_err(io::Error::from)
+}
+
+#[cfg(not(any(unix, windows)))]
 fn lock(_file: &File, _kind: LockKind) -> io::Result<()> {
     Err(io::ErrorKind::Unsupported.into())
 }
 
-#[cfg(all(test, unix))]
+#[cfg(all(test, any(unix, windows)))]
 mod tests {
     use super::*;
 
@@ -156,8 +194,11 @@ mod tests {
         let current = File::open(&path).unwrap();
         let moved = dir.join("moved.fmp12");
         std::fs::rename(&path, &moved).unwrap();
-        std::os::unix::fs::symlink(&moved, &path).unwrap();
-        assert!(!same_file(&current, &path).unwrap());
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(&moved, &path).unwrap();
+            assert!(!same_file(&current, &path).unwrap());
+        }
         std::fs::hard_link(&moved, dir.join("second name")).unwrap();
         assert_eq!(link_count(&current).unwrap(), 2);
         std::fs::remove_dir_all(&dir).unwrap();

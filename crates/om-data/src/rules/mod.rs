@@ -558,17 +558,65 @@ pub fn related_number_self(field: &FieldDef) -> Option<RelatedNumberSelf> {
 /// identify the same creation so a preview and its commit replay the
 /// calls in their field's evaluation order.
 #[derive(Clone, Debug, Default)]
-pub struct CreationUtcClock(Arc<Mutex<BTreeMap<u64, Vec<Value>>>>);
+pub struct CreationUtcClock {
+    samples: Arc<Mutex<BTreeMap<u64, Vec<Value>>>>,
+    /// Replays the samples drawn and draws none ([`Self::replay_only`]).
+    replay_only: bool,
+}
 
 impl PartialEq for CreationUtcClock {
     fn eq(&self, other: &Self) -> bool {
-        Arc::ptr_eq(&self.0, &other.0)
+        Arc::ptr_eq(&self.samples, &other.samples) && self.replay_only == other.replay_only
     }
 }
 
 impl Eq for CreationUtcClock {}
 
 impl CreationUtcClock {
+    /// The samples drawn so far, read without drawing more: what a pending
+    /// read of a held record computes with. A formula that needs a sample
+    /// not drawn yet fails, so its value is unknown until the write draws
+    /// it (#2032).
+    pub fn replay_only(&self) -> Self {
+        Self {
+            samples: Arc::clone(&self.samples),
+            replay_only: true,
+        }
+    }
+
+    /// A log of its own that starts with the samples drawn so far: what a
+    /// write draws, its check included, stays with the write until
+    /// [`Self::adopt`] gives it to the record (#2032).
+    pub fn private_copy(&self) -> Self {
+        let samples = self
+            .samples
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        Self {
+            samples: Arc::new(Mutex::new(samples)),
+            replay_only: self.replay_only,
+        }
+    }
+
+    /// Takes the samples of `copy`, a [`Self::private_copy`] of this log
+    /// that a write drew into, once the write succeeded. Nothing draws into
+    /// this log meanwhile, so `copy` holds its samples and the new ones.
+    pub fn adopt(&self, copy: &Self) {
+        if Arc::ptr_eq(&self.samples, &copy.samples) {
+            return;
+        }
+        let samples = copy
+            .samples
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        *self
+            .samples
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = samples;
+    }
+
     /// The single-pair Case draws once when its condition holds.
     /// An initially empty condition has no sample.
     fn drawn_stamp(
@@ -577,7 +625,7 @@ impl CreationUtcClock {
         ty: DataType,
         locale: &Locale,
     ) -> Result<Option<String>, DataError> {
-        let samples = self.0.lock().map_err(|_| {
+        let samples = self.samples.lock().map_err(|_| {
             DataError::with_code(error::UNAVAILABLE, "Cannot read the creation clock.")
         })?;
         let Some(sample) = samples.get(&field).and_then(|values| values.first()) else {
@@ -593,7 +641,9 @@ impl CreationUtcClock {
             })
     }
 
-    fn sample(&self, field: u64, call: usize) -> Result<Value, om_calc::CalcError> {
+    /// Field `field`'s `call`th sample, drawn now when it has none yet;
+    /// `None` when it has none and this view draws none.
+    fn sample(&self, field: u64, call: usize) -> Result<Option<Value>, om_calc::CalcError> {
         // A loop or recursion cannot keep growing the record's sample
         // log. Refuse large sequences rather than replay a partial one.
         const MAX_CLOCK_CALLS: usize = 64;
@@ -601,17 +651,59 @@ impl CreationUtcClock {
             return Err(om_calc::CalcError::NOT_SUPPORTED);
         }
         let mut by_field = self
-            .0
+            .samples
             .lock()
             .map_err(|_| om_calc::CalcError::NOT_SUPPORTED)?;
-        let samples = by_field.entry(field).or_default();
-        if let Some(value) = samples.get(call) {
-            return Ok(value.clone());
+        if let Some(value) = by_field.get(&field).and_then(|samples| samples.get(call)) {
+            return Ok(Some(value.clone()));
         }
-        let value = crate::host::session::utc_milliseconds()?;
-        samples.push(value.clone());
-        Ok(value)
+        if self.replay_only {
+            return Ok(None);
+        }
+        let value = match scripted_utc::next() {
+            Some(sample) => Value::number(sample),
+            None => crate::host::session::utc_milliseconds()?,
+        };
+        by_field.entry(field).or_default().push(value.clone());
+        Ok(Some(value))
     }
+}
+
+/// Samples a test gives the creation clock's next draws on its thread
+/// (feature `test-clock`), so that two draws decide a formula differently
+/// rather than by chance.
+#[cfg(feature = "test-clock")]
+mod scripted_utc {
+    use std::cell::RefCell;
+    use std::collections::VecDeque;
+
+    thread_local! {
+        static SAMPLES: RefCell<VecDeque<i64>> = const { RefCell::new(VecDeque::new()) };
+    }
+
+    pub(super) fn next() -> Option<i64> {
+        SAMPLES.with(|samples| samples.borrow_mut().pop_front())
+    }
+
+    pub(super) fn replace(next: Vec<i64>) -> Vec<i64> {
+        SAMPLES.with(|samples| samples.replace(next.into()).into())
+    }
+}
+
+#[cfg(not(feature = "test-clock"))]
+mod scripted_utc {
+    pub(super) fn next() -> Option<i64> {
+        None
+    }
+}
+
+/// Test builds only: the next `Get ( CurrentTimeUTCMilliseconds )` samples
+/// a [`CreationUtcClock`] draws on this thread are `next`, in order, before
+/// it reads the system clock again. Returns the samples left unused from
+/// the previous call.
+#[cfg(feature = "test-clock")]
+pub fn script_creation_utc_samples(next: impl IntoIterator<Item = i64>) -> Vec<i64> {
+    scripted_utc::replace(next.into_iter().collect())
 }
 
 /// How much the writer can establish about the order of local edits.
@@ -4350,6 +4442,72 @@ impl RecordPlan {
         Some(path)
     }
 
+    /// The Text field, as `Occurrence::Field`, through whose value index
+    /// the write's relationship from `from` to `to` relates records in a
+    /// form OpenMaker does not build ([`value_text_keys`]: a tailored index
+    /// language, or language 0 in a file whose language is unknown), when
+    /// `keys`, the match values of the first relationship, leave which
+    /// records relate unknown. Neither that index probed with an English
+    /// key nor a scan in the calculation's collation answers for it: an
+    /// English file's scan finds `Øre` equal to `Ore`, which Swedish keys
+    /// apart (query-program.md 7.2), and a lookup's no-match option or a
+    /// wrong first record would then overwrite the stored value
+    /// ([#2100](https://github.com/OpenMaker-Dev/openmaker/issues/2100)).
+    /// `None` when every Text field compared is in a form OpenMaker
+    /// builds, or when an equality's value has no line: it is empty, or,
+    /// between two Text fields, holds only line separators. Either relates
+    /// nothing in any language (file-metadata.md 4.3), and the write's
+    /// scan, which splits such a key into lines as the index does
+    /// ([`crate::host::join_matches_in`]), relates nothing either
+    /// ([#2204](https://github.com/OpenMaker-Dev/openmaker/issues/2204)).
+    /// Other field types compare a separator-only value whole
+    /// ([#1441](https://github.com/OpenMaker-Dev/openmaker/issues/1441)),
+    /// so it can find a record, and the refusal stays.
+    fn unbuilt_index(&self, (from, to): (u64, u64), keys: &[String]) -> Option<String> {
+        use crate::meta::JoinOp;
+        let path = self.write_path(from, to)?;
+        let text = |occurrence: u64, field: u64| {
+            self.schema
+                .table_of(occurrence)
+                .and_then(|table| table.fields.get(&field))
+                .is_some_and(|field| field.value_type == ValueType::Text)
+        };
+        if path.first().is_some_and(|hop| {
+            hop.predicates.iter().zip(keys).any(|(predicate, key)| {
+                predicate.op == JoinOp::Equal
+                    && (key.is_empty()
+                        || (key
+                            .split(om_query::keys::VALUE_SEPARATORS)
+                            .all(str::is_empty)
+                            && text(hop.from, predicate.left)
+                            && text(hop.to, predicate.right)))
+            })
+        }) {
+            return None;
+        }
+        path.iter().find_map(|hop| {
+            let table = self.schema.table_of(hop.to)?;
+            let file_language = match self.schema.table_context(table.id) {
+                Some(file) => file.file_language(),
+                None => self.schema.file_language(),
+            };
+            let field = hop
+                .predicates
+                .iter()
+                .filter(|predicate| predicate.op != JoinOp::Cartesian)
+                .filter_map(|predicate| table.fields.get(&predicate.right))
+                .find(|field| {
+                    field.value_type == ValueType::Text
+                        && value_text_keys(field.language, file_language).is_none()
+                })?;
+            let occurrence = self
+                .schema
+                .occurrence(hop.to)
+                .map_or(table.name.as_str(), |o| o.name.as_str());
+            Some(format!("{occurrence}::{}", field.name))
+        })
+    }
+
     /// Each occurrence the table's formulas read related fields through,
     /// by the context they read it from: the relationship's match fields
     /// of this table and the fields read there and matched on.
@@ -4505,6 +4663,20 @@ impl RecordPlan {
                 }
                 None => Self::lookup_keys(lookup, &row),
             };
+            // Before anything is copied or a no-match option applied: every
+            // write that fires the lookup (an edit, New Record, Set Field,
+            // an import, Relookup) comes here.
+            if let Some(through) = self.unbuilt_index((lookup.from, lookup.to), &keys) {
+                return Err(DataError::with_code(
+                    error::UNAVAILABLE,
+                    format!(
+                        "Field {}: its lookup matches through {through}, indexed in a language \
+                         whose keys OpenMaker does not build, so which record it copies from is \
+                         not known. No values were changed.",
+                        field.name
+                    ),
+                ));
+            }
             let found = self.first_related(lookup, &keys, source).map_err(|e| {
                 let reason = if e == om_calc::CalcError::CANCELED {
                     "the script was stopped while its related record was read"
@@ -7830,6 +8002,9 @@ impl RecordPlan {
         let mut stale = Vec::new();
         let mut unfinished = BTreeSet::new();
         let mut blocked = BTreeSet::new();
+        // Occurrences related through an index OpenMaker does not key
+        // (`unbuilt_index`), by that field.
+        let mut unbuilt = BTreeMap::new();
         for occurrence in occurrences {
             let Some(read) = reads.get(&(context, occurrence)) else {
                 continue;
@@ -7870,6 +8045,16 @@ impl RecordPlan {
                             && entry == GroupedAutoEntry::Replace
                             && row.get(&group).is_none_or(String::is_empty)
                     });
+            // Which records relate is not known, so a branch that follows
+            // the relationship refuses the write, as a lookup through it
+            // does (#2100); the related records read for it are not used.
+            if !empty_group {
+                if let Some(through) = self.unbuilt_index((context, occurrence), &keys) {
+                    blocked.insert(occurrence);
+                    unbuilt.insert(occurrence, through);
+                    continue;
+                }
+            }
             let (read_keys, found) = if empty_group {
                 // The equality key is empty, so no peer can participate.
                 (keys.as_slice(), &[][..])
@@ -8021,14 +8206,21 @@ impl RecordPlan {
         host.limits = session.limits;
         host.file_context = session.file_context;
         let call = std::cell::Cell::new(0);
+        // A call a replaying view has no sample for. Recorded here, since
+        // `IsValid` or `EvaluationError` can turn its error into a value.
+        let unsampled = std::cell::Cell::new(false);
         let sample_clock = || {
             let index = call.get();
             call.set(index + 1);
-            session
+            let sample = session
                 .creation_utc_clock
                 .as_ref()
                 .ok_or(om_calc::CalcError::NOT_SUPPORTED)?
-                .sample(field, index)
+                .sample(field, index)?;
+            sample.ok_or_else(|| {
+                unsampled.set(true);
+                om_calc::CalcError::NOT_SUPPORTED
+            })
         };
         if session.creation_utc_clock.is_some() {
             host.creation_utc_sample = Some(&sample_clock);
@@ -8056,8 +8248,18 @@ impl RecordPlan {
             &mut host,
             &context,
             remaining,
-        )
-        .map_err(|_| {
+        );
+        if unsampled.get() {
+            let name = self.fields.get(&field).map_or("", |f| f.name.as_str());
+            return Err(RunError::Unread(DataError::with_code(
+                error::UNAVAILABLE,
+                format!(
+                    "Field {name}: Get ( CurrentTimeUTCMilliseconds ) has no sample drawn yet. \
+                     No values were changed."
+                ),
+            )));
+        }
+        let result = result.map_err(|_| {
             let name = self.fields.get(&field).map_or("", |f| f.name.as_str());
             let code = om_calc::CalcError::OUT_OF_MEMORY.code();
             RunError::Exhausted(DataError::with_code(
@@ -8071,6 +8273,16 @@ impl RecordPlan {
         let followed = source.followed.take();
         if !followed.is_empty() {
             let name = self.fields.get(&field).map_or("", |f| f.name.as_str());
+            if let Some(through) = followed.iter().find_map(|o| unbuilt.get(o)) {
+                return Err(RunError::Unread(DataError::with_code(
+                    error::UNAVAILABLE,
+                    format!(
+                        "Field {name}: its calculation reads related records through {through}, \
+                         indexed in a language whose keys OpenMaker does not build, so which \
+                         records relate is not known. No values were changed."
+                    ),
+                )));
+            }
             if followed
                 .iter()
                 .any(|occurrence| unfinished.contains(occurrence))
@@ -10251,12 +10463,12 @@ mod tests {
             let mut env = environment();
             let clock = CreationUtcClock::default();
             clock
-                .0
+                .samples
                 .lock()
                 .unwrap()
                 .insert(2, vec![Value::number(sample)]);
             clock
-                .0
+                .samples
                 .lock()
                 .unwrap()
                 .insert(5, vec![Value::number(sample + 1)]);
@@ -14122,15 +14334,8 @@ mod tests {
             row.set(3, 1, Value::number(price));
             source.put_record(0x8003, id, row);
         }
-        for global in [false, true] {
-            let mut gate = FieldDef::data(2, "Gate", ValueType::Text);
-            gate.global = global;
-            gate.options = if global { 0x10004 } else { 0xa000_0000 };
-            file.add_field(0x8003, gate);
-            let plan = |local| RecordPlan::from_desktop_file_schema(&table, &tree, &file, local);
-            assert_eq!(plan(false).is_err(), global);
-            let plan = plan(true).unwrap();
-            let create = |key: &str, tokens: &str| -> Result<Option<String>, DataError> {
+        let create_in =
+            |plan: &RecordPlan, key: &str, tokens: &str| -> Result<Option<String>, DataError> {
                 let mut env = environment();
                 let old = BTreeMap::new();
                 let changes =
@@ -14156,6 +14361,15 @@ mod tests {
                 }
                 unreachable!()
             };
+        for global in [false, true] {
+            let mut gate = FieldDef::data(2, "Gate", ValueType::Text);
+            gate.global = global;
+            gate.options = if global { 0x10004 } else { 0xa000_0000 };
+            file.add_field(0x8003, gate);
+            let plan = |local| RecordPlan::from_desktop_file_schema(&table, &tree, &file, local);
+            assert_eq!(plan(false).is_err(), global);
+            let plan = plan(true).unwrap();
+            let create = |key: &str, tokens: &str| create_in(&plan, key, tokens);
             assert_eq!(
                 create("K1", "").unwrap().as_deref(),
                 global.then_some("316")
@@ -14195,6 +14409,22 @@ mod tests {
                 both.unwrap();
             }
         }
+        // Through a match field indexed in Swedish, whose keys OpenMaker
+        // does not build, which samples relate is not known: the Price an
+        // auto-entry reads is refused, not guessed (#2100). An empty key
+        // relates nothing in any language.
+        let mut code = FieldDef::data(1, "Code", ValueType::Text);
+        code.language = 41;
+        file.add_field(0x8003, code);
+        let plan = RecordPlan::from_desktop_file_schema(&table, &tree, &file, true).unwrap();
+        let refused = create_in(&plan, "K1", "Match").unwrap_err();
+        assert_eq!(refused.code, Some(3), "{}", refused.message);
+        assert!(
+            refused.message.contains("Samples::Code"),
+            "{}",
+            refused.message
+        );
+        assert_eq!(create_in(&plan, "", "Match").unwrap(), None);
     }
 
     /// The two lookups FileMaker Pro 26.0.3 saved and ran (auto-entry.md,
