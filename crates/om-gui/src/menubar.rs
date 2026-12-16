@@ -102,8 +102,7 @@ pub(crate) struct MenuContext<'a> {
     /// copies the record (Copy Record/Request).
     pub record_copy: bool,
     pub client_license: bool,
-    /// Layout mode has a field placed with the Field tool and not yet
-    /// saved (Save Layout, Revert Layout).
+    /// Layout mode has unsaved changes and can send them to the host.
     pub layout_edit: bool,
     /// A draft or a redo branch can be discarded explicitly.
     pub layout_revert: bool,

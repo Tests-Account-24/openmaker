@@ -906,6 +906,8 @@ const HOST_DISCONNECTED: &str =
 /// asks whether to save the layout).
 const LAYOUT_UNSAVED: &str =
     "This layout's changes are not saved. Choose Layouts > Save Layout or Revert Layout first.";
+const LAYOUT_OFFLINE: &str = "This layout has unsaved changes. Reconnect to save them, or choose \
+     Layouts > Revert Layout to discard them.";
 
 /// The alert for a launch command while the front file, its connection
 /// lost, holds unsaved changes: closing it for the command would lose them
@@ -2009,6 +2011,7 @@ impl OpenMakerApp {
                 && self.current_layout_record().is_some(),
             client_license: self.client_license,
             layout_edit: self.w.mode == Mode::Layout
+                && self.w.connection_lost.is_none()
                 && self.w.layout_workspace.has_changes()
                 && !self.w.layout_workspace.saving,
             layout_revert: self.w.mode == Mode::Layout
@@ -3700,7 +3703,7 @@ impl OpenMakerApp {
 
     /// Check every window the close can discard. A continued close checks
     /// again because another window can acquire a draft while it waits.
-    fn close_has_unsaved_layouts(&self, action: &Action) -> bool {
+    fn layout_close_refusal(&self, action: &Action) -> Option<&'static str> {
         let file = match action {
             Action::Quit => None,
             Action::CloseFile => Some(self.w.file_id),
@@ -3708,19 +3711,17 @@ impl OpenMakerApp {
             {
                 Some(closing) if closing.quit => None,
                 Some(closing) => Some(closing.file),
-                None => return self.w.layout_unsaved(),
+                None => return self.w.layout_close_refusal(),
             },
-            _ => return false,
+            _ => return None,
         };
-        self.has_unsaved_layouts(file)
+        self.unsaved_layout_message(file)
     }
 
-    fn has_unsaved_layouts(&self, file: Option<u64>) -> bool {
-        self.docs().any(|doc| {
-            doc.session.is_some()
-                && file.is_none_or(|file| doc.file_id == file)
-                && doc.layout_unsaved()
-        })
+    fn unsaved_layout_message(&self, file: Option<u64>) -> Option<&'static str> {
+        self.docs()
+            .filter(|doc| doc.session.is_some() && file.is_none_or(|file| doc.file_id == file))
+            .find_map(windows::Doc::layout_close_refusal)
     }
 
     fn close_is_current(&self, id: u64) -> bool {
@@ -3869,8 +3870,8 @@ impl OpenMakerApp {
             return;
         }
         if front.is_some() {
-            if open().any(windows::Doc::layout_unsaved) {
-                self.error = Some(LAYOUT_UNSAVED.into());
+            if let Some(message) = self.unsaved_layout_message(None) {
+                self.error = Some(message.into());
                 return;
             }
             // Offline the close cannot save, and would drop what the
@@ -4227,7 +4228,12 @@ impl OpenMakerApp {
                         return true;
                     };
                     let action = match key {
-                        Key::S if modifiers.matches_exact(Modifiers::COMMAND) => Action::SaveLayout,
+                        Key::S
+                            if self.w.connection_lost.is_none()
+                                && modifiers.matches_exact(Modifiers::COMMAND) =>
+                        {
+                            Action::SaveLayout
+                        }
                         _ if layout_keys
                             && self.w.tool.select_all_filter().is_some()
                             && *key == shortcuts::SELECT_ALL.logical_key
@@ -5106,8 +5112,8 @@ impl OpenMakerApp {
                 return;
             }
         }
-        if self.close_has_unsaved_layouts(&action) {
-            self.error = Some(LAYOUT_UNSAVED.into());
+        if let Some(message) = self.layout_close_refusal(&action) {
+            self.error = Some(message.into());
             // A new close request must not turn an earlier deferred file
             // close into a standalone window close. Keep the closing scope
             // until its saved or trigger-approved action reaches this check.
@@ -10061,6 +10067,11 @@ mod tests {
         app.apply(&ctx, Action::Quit);
         assert_eq!(app.error.as_deref(), Some(LAYOUT_UNSAVED));
         assert_eq!(app.docs().filter(|doc| doc.session.is_some()).count(), 2);
+        app.windows[0].connection_lost = Some("offline".into());
+        app.error = None;
+        app.apply(&ctx, Action::Quit);
+        assert_eq!(app.error.as_deref(), Some(LAYOUT_OFFLINE));
+        app.windows[0].connection_lost = None;
         app.error = None;
         app.apply(&ctx, Action::CloseFile);
         assert!(app.error.is_none());
@@ -10091,10 +10102,17 @@ mod tests {
                 revision: None,
             },
         );
+        let commands = |app: &OpenMakerApp| {
+            app.with_menu_context(&ctx, true, false, None, |menu| {
+                (menu.layout_edit, menu.layout_revert)
+            })
+        };
+        assert_eq!(commands(&app), (true, true));
         app.lose_connection(&DataError::new("Connection lost"));
         assert!(app.w.connection_lost.is_some());
+        assert_eq!(commands(&app), (false, true));
         app.apply(&ctx, Action::CloseWindow);
-        assert_eq!(app.error.as_deref(), Some(LAYOUT_UNSAVED));
+        assert_eq!(app.error.as_deref(), Some(LAYOUT_OFFLINE));
         assert!(app.w.session.is_some() && app.layout_unsaved());
 
         app.apply(&ctx, Action::DismissAlert);
@@ -10496,6 +10514,18 @@ mod tests {
         let session = app.w.session.as_ref().unwrap();
         assert_eq!(app.w.tool, LayoutTool::Selection);
         assert_eq!(app.w.layout_workspace.selection_count(session), 1);
+
+        app.lose_connection(&DataError::new("Connection lost"));
+        let offline = egui::RawInput {
+            events: vec![key(Key::S, Modifiers::COMMAND)],
+            ..Default::default()
+        };
+        ctx.run_ui(offline, |ui| {
+            let mut actions = Vec::new();
+            app.shortcuts(ui, &mut actions);
+            assert!(!actions.contains(&Action::SaveLayout));
+        })
+        .drop_without_applying_deltas();
     }
 
     #[test]
