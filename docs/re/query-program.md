@@ -412,6 +412,10 @@ Supersedes 3.2. Live vectors are named `live-<name>` in `re/work/query/vectors/`
 | `0d` KMasterList (optional) | spot holding a RID list; only those records are candidates |
 | `02` KDest | spot that receives the RID list of matching records |
 
+- OpenMaker numbers the finder leaves with serial keys (2.6), starting
+  at 1, so their byte order stays numeric past 255. This is inferred.
+  FileMaker Pro's numbering beyond the single-byte serial range and
+  FileMaker Server's handling of long lists are unmeasured.
 - Several finders under `KSrc` are **ANDed**: a record must satisfy every one
   (live:sf_two_finders_and, PK = rec 1 AND Company empty -> {1};
   live:sf_two_finders_or, PK = rec 1 AND PK = "A" -> {}). This is one Find
