@@ -1046,6 +1046,7 @@ fn prepare_text_pair(
     if caption.x < caption.text_box.left - 0.001 {
         return Err(not_one_line());
     }
+    amount.continues = true;
     let baseline = if literal {
         caption.baseline.max(amount.baseline)
     } else {
@@ -1490,6 +1491,7 @@ fn prepare_styled_text_in(
             spans: Vec::new(),
             underline: false,
             strike: false,
+            continues: false,
             text_box: text_box.clone(),
             clip: (cut || spills).then(|| Rect {
                 top: if cut { text_top } else { r.top },
@@ -1594,6 +1596,10 @@ pub(crate) struct TextLine {
     /// drawn as [`Self::decorations`] places them).
     pub underline: bool,
     pub strike: bool,
+    /// Whether the line is a second run on the line before it, on its
+    /// baseline in its own size: a merge caption's value, or a literal's
+    /// second size ([`prepare_text_pair`]). Preview reads the two as one.
+    pub continues: bool,
     /// The bounds for decoration strokes, including when the glyphs fit
     /// and have no clip.
     text_box: Rect,
@@ -3181,14 +3187,15 @@ fn report_object<'a>(
         }
         // A portal lays out its children separately. It must never receive
         // an unsplit field and silently print only its first repetition.
+        // A hide condition is decided once for the whole field, before any
+        // cell is read (visibility.rs).
         if in_portal.is_some()
             || field.display_type != 0
             || object.flags & sliding::LEFT != 0
             || (field.num_of_reps > 0 && object.slide_up().is_some())
-            || object.calcs.hide.is_some()
         {
             return Err(ReportError::unsupported(format!(
-                "Unsupported placement, control or calculation for repeating report field {}",
+                "Unsupported placement or control for repeating report field {}",
                 object.id
             )));
         }
@@ -5247,7 +5254,7 @@ pub(crate) fn prepare_page(
                 bottom: placement.top + placement.height,
                 ..Default::default()
             },
-            style: layout.part_style(part, 1, 1),
+            style: placement_style(layout, part, placement.record)?,
             objects: Vec::new(),
         };
         if let Some(offset) = placement.body_offset {
@@ -5577,6 +5584,34 @@ fn omitted_objects(
             out
         })
         .collect()
+}
+
+/// The style `part` prints in for the selected record at `record`. A body
+/// whose alternate rows are on (property 616) takes its alternate fill on
+/// every second record. FileMaker Pro 26.1.1 counts the records across the
+/// whole print: a group or a page does not restart the count
+/// (layout-model.md 4.3), and both pieces of a body split across pages
+/// belong to one record. Only the fill was measured, so the alternate
+/// style's borders and other properties are not taken. A rounded alternate
+/// refuses, as a rounded part does, rather than print square.
+fn placement_style(
+    layout: &Layout,
+    part: &Part,
+    record: usize,
+) -> Result<ResolvedStyle, ReportError> {
+    let mut style = layout.part_style(part, 1, 1);
+    if record % 2 == 1 {
+        let alternate = |id| layout.alternate_part_property(part, 1, 1, id);
+        if corner_radius(alternate, "A report body's alternate style")? != 0.0 {
+            return Err(ReportError::unsupported(
+                "Rounded report parts are unsupported",
+            ));
+        }
+        if let Some(fill) = layout.alternate_part_fill(part, 1, 1) {
+            style.background = Some(fill);
+        }
+    }
+    Ok(style)
 }
 
 /// A part with no objects that only fills `bounds` with `style`'s fill,

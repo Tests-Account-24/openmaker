@@ -86,12 +86,20 @@ pub(super) fn layout_galley(fonts: &mut FontsView<'_>, job: LayoutJob, scale: f3
         return original;
     };
     let scaled = super::rich_text::layout_galley(fonts, forced_job);
+    // epaint draws no glyph whose raster is over `MAX_GLYPH_SIZE` pixels on
+    // a side, so large text zoomed in would vanish: such text keeps its
+    // unzoomed raster, which the layer scales.
     if scaled.rows.len() != original.rows.len()
         || scaled.rows.iter().zip(&original.rows).any(|(a, b)| {
             !a.glyphs
                 .iter()
                 .map(|g| g.chr)
                 .eq(b.glyphs.iter().map(|g| g.chr))
+                || (scale > 1.0
+                    && a.glyphs
+                        .iter()
+                        .zip(&b.glyphs)
+                        .any(|(a, b)| a.uv_rect.is_nothing() && !b.uv_rect.is_nothing()))
         })
     {
         return original;
@@ -250,6 +258,27 @@ mod tests {
                             > base.uv_rect.max[0] - base.uv_rect.min[0]
                     );
                 }
+            }
+        });
+    }
+
+    /// epaint drops a glyph raster over 1024 pixels: a 200 pt "W" at 400%
+    /// and 2 pixels per point would be 1360 wide and vanish.
+    #[test]
+    fn large_text_zoomed_in_keeps_a_raster() {
+        with_fonts(|fonts| {
+            let job = LayoutJob::simple(
+                "W".into(),
+                FontId::proportional(200.0),
+                Color32::BLACK,
+                f32::INFINITY,
+            );
+            for scale in [2.0, 4.0] {
+                let zoomed = layout_galley(fonts, job.clone(), scale);
+                assert!(
+                    !zoomed.rows[0].glyphs[0].uv_rect.is_nothing(),
+                    "scale={scale}"
+                );
             }
         });
     }

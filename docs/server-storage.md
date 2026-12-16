@@ -3281,6 +3281,11 @@ rule 4 (section 2), and `submit` reads it for every operation
   does everything that follows from it (a commit's records are released);
   and the file takes no more changes (below).
 
+On Windows the server opens the directory for writing with
+`FILE_FLAG_BACKUP_SEMANTICS` and calls `sync_all` on that handle. If the
+open or the flush fails, the outcome is unknown even when flushing the
+file itself succeeded.
+
 After the rename nothing takes the change back. The save records that it
 replaced the file, and that its outcome is unknown until the folder's
 flush confirms it, at the rename, before anything that can fail or unwind,

@@ -561,8 +561,10 @@ and OnWindowTransaction, as FileMaker Server's engine answered them
 - If a numbered row in a related portal
   [disappears](https://github.com/OpenMaker-Dev/openmaker/issues/1753)
   or [now shows a different record](https://github.com/OpenMaker-Dev/openmaker/issues/1782),
-  a direct field reference reads empty. Go to Related Record from
-  the current record returns 101 and stays on the source layout.
+  a direct field reference gives `?` with calculation error 3, not
+  empty (see [Desktop buttons in portal rows](#desktop-buttons-in-portal-rows)).
+  Go to Related Record from the current record reports the stale
+  position with its own error, 101, and stays on the source layout.
   Explicitly choosing the position again selects its new occupant.
   A focused editor follows its record or the blank creation row by
   identity. With no active row or a valid blank creation row, the
@@ -575,6 +577,16 @@ and OnWindowTransaction, as FileMaker Server's engine answered them
   Insert Text without Select inserts at the caret or replaces the
   selected text. This was measured on a local Number field in
   FileMaker Pro 26.1.1. Other field types are inferred.
+- [Close Popover](https://github.com/OpenMaker-Dev/openmaker/issues/1807)
+  runs OnObjectExit on an unchanged portal field even when another
+  row has an edit. Only unsaved input in the focused cell adds
+  OnObjectValidate and OnObjectSave before exit. The same rule applies
+  to later repetitions. FileMaker Pro was checked on a
+  [local Number field](re/layout-model.md#53-object-type-catalog-wire-layoutobjecttype)
+  using Insert Text. OpenMaker still reports a missing field for
+  [Insert Text without a target in a portal](https://github.com/OpenMaker-Dev/openmaker/issues/2150).
+  The trigger order with keyboard input, other field types, later
+  repetitions and hosted files is inferred.
 - Insert Text reads its [literal from slot 0](https://github.com/OpenMaker-Dev/openmaker/issues/1712).
   With only slot 1 present, the insert uses empty text. This can
   clear a field or variable with Select on. The script workspace
@@ -1357,9 +1369,40 @@ Open items:
   stored sort can be refused there. A found set's sort carried to another
   layout is not run again: its order stays, and summaries read its fields
   from the record itself, as do relationship sorts, on both hosts (#610).
-  A sort entry the layout cannot reach fails the whole sort with 103 once
-  a record's key is read; on an empty found set no key is read and the
-  order is kept, as before
+  A sort entry whose field is in another table's occurrence that no
+  relationship reaches from the layout's is left out, and the rest of the
+  order applies, on both hosts and in relationship and Browse portal
+  sorts (`om_data::host::unreachable_sort_field`), as Claris documents
+  (script-steps.md 11.1.4). A Browse portal's remaining keys then order
+  its related records before its filter, initial row and row count
+  apply, so they can change which rows it shows [I]. A report
+  portal takes a single key and keeps the relationship order only for a
+  disconnected stored Date or Number; other disconnected keys refuse the
+  report with 3 ([Portals](portable-pdf.md#portals)). The step gives 0,
+  OpenMaker's reading of "ignored"; FileMaker's error then is unmeasured.
+  The entry is judged once, when the sort runs, against the occurrence
+  it sorts. The window keeps the order without the entries left out, on
+  both hosts (on the desktop its found set and last sort order,
+  `om_data::host::kept_sort_order`), and summaries' break fields, a
+  grouped export and the layouts the found set is carried to use it: an
+  entry left out stays out on a layout whose occurrence reaches its
+  field, so that the found set is never grouped by a key that did not
+  order it [I]
+  ([#2120](https://github.com/OpenMaker-Dev/openmaker/issues/2120)). On
+  the desktop, Sort Records without a stored order sorts by that kept
+  order again, and the Sort Records dialog shows the stored order as it
+  was accepted, the entry left out included [I]. On OpenMaker Server, an
+  entry the sort used is not left out later on a layout whose occurrence
+  cannot reach it; reading it there fails with 103
+  ([#2149](https://github.com/OpenMaker-Dev/openmaker/issues/2149)). With
+  every entry left out the records keep their order and the window counts
+  as sorted, by no field, on both hosts: summaries have no break field
+  but read the found set as sorted (a fraction of total is 0 on an empty
+  first record), and on the desktop Sort Records without a stored order
+  repeats that sort [I]. An
+  entry that is reachable but fails (a path the sort cannot read, a value
+  that cannot be read) still fails the sort, as do relationships that did
+  not all decode, where a missing path does not show the tables unrelated
   ([#628](https://github.com/OpenMaker-Dev/openmaker/issues/628)). Sorts
   nested more than 16 deep inside one another, through related sort
   fields whose relationships sort by related fields, a finite chain as
@@ -1741,10 +1784,13 @@ the layout's own occurrence still drops a missing position. These are
 OpenMaker safety choices, unmeasured in FileMaker Pro.
 
 If OpenMaker cannot decode the [portal sort](https://github.com/OpenMaker-Dev/openmaker/issues/1748),
-Refresh Portal keeps the last active row number but clears its target.
-The number may be stale. A field on that row reads empty. Set Field and
-Go to Related Record return error 3 for the line and for an item reached
-through it. A portal with no active row still has row number zero.
+Refresh Portal keeps the last active row number but clears its target,
+even the creation row's. The number may be stale. A field on that row,
+or on an item reached through it, gives `?` with calculation error 3
+(see [Desktop buttons in portal rows](#desktop-buttons-in-portal-rows)).
+Set Field and Go to Related Record return error 3 for the line and for
+an item reached through it. A portal with no active row still has row
+number zero.
 An undecodable filter prevents the refresh itself. These are OpenMaker
 safety choices, unmeasured in FileMaker Pro.
 
@@ -2454,8 +2500,10 @@ For a non-repeating Text or Number data field on the portal row or on
 an [item reached through it](re/script-runtime.md#a-related-item-beyond-the-portal-row),
 [Last](https://github.com/OpenMaker-Dev/openmaker/issues/1537) follows
 the active row. Selecting the row is enough. A blank creation row
-gives empty. After leaving the portal, Last searches the related set
-for the last nonempty value.
+gives empty. A row the window cannot identify gives `?` with error 3
+(see [Desktop buttons in portal rows](#desktop-buttons-in-portal-rows)).
+After leaving the portal, Last searches the related set for the last
+nonempty value.
 
 When a background click leaves a new line, [Last in OnRecordCommit](https://github.com/OpenMaker-Dev/openmaker/issues/1672)
 includes the pending price and stored amount even though the active
@@ -2554,8 +2602,8 @@ related records" the found set includes the other lines' items too.
 In desktop scripts, [Count and List](https://github.com/OpenMaker-Dev/openmaker/issues/1545)
 of a line field use the parent's related lines. On an item field they
 use only the active line's items. A blank line gives zero and an empty
-list. A draft line or a line whose record cannot be identified also
-has no items. The [comparison](re/calc-values.md#portal-rows-on-an-intermediate-relationship-hop)
+list. A draft line also has no items. A line whose record cannot be
+identified fails instead (below). The [comparison](re/calc-values.md#portal-rows-on-an-intermediate-relationship-hop)
 covered stored Text keys on saved lines and the blank creation row.
 Other fields, draft lines, pending deletions and other functions that
 expand a single related field are inferred.
@@ -2568,7 +2616,7 @@ an item through the active line is unverified
 ([#41](https://github.com/OpenMaker-Dev/openmaker/issues/41)).
 The client refuses to write an item that has left the parent's related
 set (3). If a portal's order is unknown and the row cannot be identified,
-the read gives empty and both steps refuse (3).
+the read fails (below) and both steps refuse (3).
 
 In desktop scripts [GetNthRecord](https://github.com/OpenMaker-Dev/openmaker/issues/1498)
 numbers portal lines from the parent's related set, even on a blank row.
@@ -2577,8 +2625,8 @@ position 1 before commit. A later draft does not replace the first match.
 Other draft positions and an unselected draft are unverified.
 For items reached through that portal it numbers only the selected line's
 items. A blank creation row has none. A missing position gives error 14
-and `?`. If the portal order is unknown and the line cannot be identified,
-or if the line is still a draft, the item set is empty (inferred).
+and `?`. If the line is still a draft, the item set is empty (inferred).
+A line that cannot be identified fails (below).
 Only positions 1 and 2 on stored Text keys were compared for
 the two-hop path. Other fields, more items per line and pending edits are
 inferred.
@@ -2586,14 +2634,35 @@ inferred.
 In desktop scripts [Lookup](https://github.com/OpenMaker-Dev/openmaker/issues/1546)
 and LookupNext give error 103 for a field of the active portal line,
 even on the blank creation row. An item field reads the selected line's
-first related item. A blank line has no item (401). A draft line or a
-[line the script cannot identify](https://github.com/OpenMaker-Dev/openmaker/issues/1549)
-also gives 401 on an item field (inferred). Lookup uses its fallback
-when supplied for either error. Without an active row the search starts
-at the parent. Other field types and multiple matches are inferred.
+first related item. A blank line has no item (401). A draft line also
+gives 401 on an item field (inferred). A line the script cannot identify
+gives 3 (below). Lookup uses its fallback when supplied for any of these
+errors. Without an active row the search starts at the parent. Other
+field types and multiple matches are inferred.
 OpenMaker's [LookupNext](https://github.com/OpenMaker-Dev/openmaker/issues/1573)
 still needs an exact match. [Layout calculations and portal filters](https://github.com/OpenMaker-Dev/openmaker/issues/1574)
 can read the row directly and were not compared with FileMaker.
+
+An active row the window [cannot identify](https://github.com/OpenMaker-Dev/openmaker/issues/1549),
+in a portal whose sort or filter does not decode or at a position a
+peer's change made stale, is not the blank creation row. Reads of its
+own fields and of the items reached through it (direct reads and Last,
+and on items Count, List, GetNthRecord and Lookup) give `?` with error
+3 rather than empty or zero, so a script cannot take a failed read for
+an empty line. At a stale position Set Field and Go to Related Record
+give their own error, 101. A clicked row keeps its record until Refresh
+Object forgets it. The blank creation row still reads empty and counts
+zero, whether a click or Go to Portal Row chose it. In a portal whose
+order does not decode, the row Go to Portal Row chose counts as the
+creation row only where that order cannot move it. In a scrolling portal
+it follows the saved rows: a sort that does not decode leaves its number
+known, but a filter can change how many saved rows come before it (even
+a filter that decodes can read the row number, which follows the sort).
+There it counts only when no related record is left past the initial
+row. In a portal that does not scroll it comes before the saved rows.
+Each read checks that it is still at that number and fails (3) if not.
+Set Field and Go to Related Record still refuse that row (3). What
+FileMaker reads in these cases is unmeasured.
 
 [FileMaker Pro trials](re/script-runtime.md#a-related-item-beyond-the-portal-row)
 covered one item per line, two relationships in a local file and "Show

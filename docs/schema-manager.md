@@ -778,12 +778,26 @@ wrote under the primary weights alone does not stay behind.
   such a formula shows `Items::<Field Missing>`. FileMaker Pro opens the
   related file when Manage Database opens (file-metadata.md U11). What it
   shows for such a field when the file cannot be opened was not measured.
-  Such formulas cannot be staged yet: the draft refuses a formula that
-  reads a field of another file's table with error 3, also a calculation
-  field's unchanged one when another of its options changes
-  ([#1945](https://github.com/OpenMaker-Dev/openmaker/issues/1945)). An
-  auto-entered or validation formula left as it is keeps its options
-  editable.
+  Specify Calculation names an open related file's fields as the draft
+  does. New formulas over them cannot be staged yet: what FileMaker
+  writes for such an input (its trigger, its listing in the dependency
+  index, the reader's storage and option `0x80000`) is not established
+  (schema-path.md 5.12), so the draft refuses a formula typed or edited to
+  read a field of another file's table with error 3
+  ([#1945](https://github.com/OpenMaker-Dev/openmaker/issues/1945)).
+  While that file is not open, the field's name is not known and such
+  text does not compile: error 102 (Field is missing). A calculation
+  field's formula left as it is keeps what the file lists for it, open or
+  not (Specify Calculation's OK compiles the text shown, so the dialog
+  needs the file open): its direct triggers, the table's lists and option
+  `0x80000` stay as they are, so only the options none of them depends on
+  (result, repetitions, indexing) may change, and a change of its stored
+  or global storage or of "Do not evaluate if all referenced fields are
+  empty" is refused with error 3. When another calculation's change
+  rebuilds the table's lists, such a calculation keeps option `0x80000`
+  as the file has it, cleared only when an input of its own file is not
+  pure (OpenMaker's choice). An auto-entered or validation formula left
+  as it is keeps its options editable.
 - **Tables OpenMaker then opens read-only.** A table with a value from
   the last visited record opens read-only in OpenMaker's own browsing, as
   it does for files FileMaker Pro made

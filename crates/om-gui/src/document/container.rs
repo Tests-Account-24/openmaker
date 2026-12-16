@@ -1019,8 +1019,11 @@ fn file_address(path: &std::path::Path) -> String {
 }
 
 /// A one-line note in `band`, under a file that does not play: caption
-/// text, cut short with an ellipsis where the field is narrow.
-fn paint_note(ui: &Ui, band: Rect, note: &str) {
+/// text, cut short with an ellipsis where the field is narrow. Zoomed, its
+/// glyphs are rasterized at the zoom (`layer_galley`), as the layout's own
+/// text is; a note cut short keeps the unzoomed raster, which
+/// `scaled_text` does not rebuild.
+pub(super) fn paint_note(ui: &Ui, band: Rect, note: &str) {
     let painter = ui.painter().with_clip_rect(ui.clip_rect().intersect(band));
     let mut job = egui::text::LayoutJob::simple(
         note.to_owned(),
@@ -1031,7 +1034,7 @@ fn paint_note(ui: &Ui, band: Rect, note: &str) {
     job.wrap.max_rows = 1;
     job.wrap.overflow_character = Some('\u{2026}');
     job.halign = egui::Align::Center;
-    let galley = painter.layout_job(job);
+    let galley = super::layer_galley(ui, job);
     painter.galley(
         pos2(band.center().x, band.center().y - galley.size().y / 2.0),
         galley,

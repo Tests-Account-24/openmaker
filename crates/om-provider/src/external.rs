@@ -196,15 +196,15 @@ impl FromIterator<String> for Warnings {
 /// waiting to try their next path). Opens are limited apart from this
 /// ([`MAX_FILES`]), so a data source naming a file already open, which
 /// needs none, is never left out by it.
-fn discover(
-    bindings: &[Binding],
+fn discover<'t>(
+    targets: impl IntoIterator<Item = &'t Target>,
     pending: &mut Vec<(Target, usize)>,
     seen: &mut BTreeSet<OsString>,
     found: &mut usize,
     limited: &mut bool,
 ) {
-    for binding in bindings {
-        if seen.contains(&binding.target.key) {
+    for target in targets {
+        if seen.contains(&target.key) {
             continue;
         }
         if *found == MAX_SOURCES {
@@ -212,8 +212,8 @@ fn discover(
             break;
         }
         *found += 1;
-        seen.insert(binding.target.key.clone());
-        pending.push((binding.target.clone(), 0));
+        seen.insert(target.key.clone());
+        pending.push((target.clone(), 0));
     }
 }
 
@@ -520,6 +520,12 @@ impl RecoveryTopology {
     }
 }
 
+/// A file whose scripts a step can perform (#1937): the opened file, or
+/// a related file it opened, by what tells it apart ([`Target::key`]).
+/// Data sources naming the same file name the same `ScriptFile`.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct ScriptFile(pub(crate) Option<OsString>);
+
 /// The related files of the open file.
 #[derive(Default)]
 pub(crate) struct ExternalFiles {
@@ -564,6 +570,10 @@ pub(crate) struct ExternalFiles {
     local: Option<LocalFiles>,
     /// The files that refused the session's credentials (refusals.rs).
     refusals: crate::refusals::Shared,
+    /// The session values of globals the opened file's family shares
+    /// (desktop.rs), which each related file's owner reads and keeps
+    /// ([`Self::sharing_desktop`]).
+    desktop: Option<crate::desktop::Shared>,
     /// The host and port a hosted file was opened from: its relative paths'
     /// host, and the one whose files are sent its account; `None` for a
     /// file on this computer, which follows no `fmnet` path. Kept after the
@@ -634,6 +644,14 @@ pub(crate) struct ExternalFiles {
     recovery_demands: Vec<Vec<u64>>,
     recovery_demand_count: usize,
     recovery_topology_incomplete: bool,
+    /// The opened file's data sources whose files a read of their scripts
+    /// asked for ([`Self::want_source`], #1937), by serial id: each opens
+    /// with the next [`Self::hydrate`], whether or not an occurrence uses
+    /// it. Kept until the file closes.
+    script_sources: BTreeSet<u64>,
+    /// The [`Target::key`] of each of [`Self::script_sources`], as of the
+    /// last [`Self::hydrate`].
+    source_keys: BTreeMap<u64, OsString>,
 }
 
 impl ExternalFiles {
@@ -703,6 +721,24 @@ impl ExternalFiles {
     pub fn remembering(mut self, refusals: crate::refusals::Shared) -> Self {
         self.refusals = refusals;
         self
+    }
+
+    /// Sharing the session values of globals of the opened file's family:
+    /// each related file's owner reads and keeps its file's with them, as
+    /// that file's own window does (desktop.rs, #874).
+    pub(crate) fn sharing_desktop(mut self, desktop: crate::desktop::Shared) -> Self {
+        self.desktop = Some(desktop);
+        self
+    }
+
+    /// `file`'s owner reads and keeps its globals' session values with the
+    /// opened file's family ([`Self::sharing_desktop`]).
+    fn share_desktop(&self, file: &mut RelatedFile) {
+        if let Some(desktop) = &self.desktop {
+            file.owner
+                .get_mut()
+                .share_desktop_as_owner(desktop, &file.identity);
+        }
     }
 
     /// Ready to open the related files of the file at `path` (links
@@ -1004,6 +1040,40 @@ impl ExternalFiles {
         }
     }
 
+    /// Ask for the file the opened file's data source `source` names, to
+    /// read its scripts (#1937): it opens when the schema is built next, as
+    /// the file of an occurrence a read wants does, with the same paths and
+    /// accounts, whether or not an occurrence uses the source. `true` when
+    /// it was not asked for before, so the caller builds the schema. A
+    /// recovery replays only the occurrence reads, which would not open
+    /// the file again, so after this ask there is no topology to recover
+    /// by ([`Self::recovery_topology`]).
+    pub(crate) fn want_source(&mut self, source: u64) -> bool {
+        if !self.on_demand || !self.script_sources.insert(source) {
+            return false;
+        }
+        self.recovery_topology_incomplete = true;
+        true
+    }
+
+    /// The file data source `source` of [`Self::want_source`] found, or
+    /// `None` when it was not opened.
+    pub(crate) fn script_file(&self, source: u64) -> Option<ScriptFile> {
+        match self.resolved.get(self.source_keys.get(&source)?)? {
+            None => Some(ScriptFile(None)),
+            Some(index) => Some(ScriptFile(Some(self.files.get(*index)?.key.clone()))),
+        }
+    }
+
+    /// The related file `key` names ([`ScriptFile`]), when it is open.
+    pub(crate) fn script_file_owner(
+        &self,
+        key: &OsString,
+    ) -> Option<std::cell::RefMut<'_, crate::NativeProvider>> {
+        let file = self.files.iter().find(|file| &file.key == key)?;
+        Some(file.owner.borrow_mut())
+    }
+
     /// Drop the opened file's host's account a sign-in lent the schema
     /// build ([`Self::sign_in`]), once built: the accounts other hosts
     /// admitted stay until the file closes or reconnects.
@@ -1161,6 +1231,8 @@ impl ExternalFiles {
         self.routes.clear();
         self.owner_plans.get_mut().clear();
         self.resolved.clear();
+        self.script_sources.clear();
+        self.source_keys.clear();
         self.variable_targets.clear();
         self.variable_occurrences.clear();
         self.file_variables = Default::default();
@@ -1313,6 +1385,7 @@ impl ExternalFiles {
         self.release(index);
         let mut file = file;
         self.name_hosted(&mut file, &target);
+        self.share_desktop(&mut file);
         self.files.push(file);
         // The credentials wait for the next schema; the handle does not keep
         // the connection meanwhile. Another host's go with that host only.
@@ -1417,6 +1490,13 @@ impl ExternalFiles {
 
     pub(crate) fn root_identity(&self) -> Option<&om_data::file_refs::FileIdentity> {
         self.root_identity.as_ref()
+    }
+
+    /// The account the related file `identity` names is open with here:
+    /// its owner's, which can differ from the opened file's.
+    pub(crate) fn account_of(&self, identity: &om_data::file_refs::FileIdentity) -> Option<String> {
+        let file = self.files.iter().find(|file| &file.identity == identity)?;
+        Some(file.owner.try_borrow().ok()?.account_name.clone())
     }
 
     pub(crate) fn route_identity(
@@ -1753,8 +1833,33 @@ impl ExternalFiles {
         let mut at = 0;
         let (mut found, mut opens) = (0, 0);
         let mut limited = false;
+        // The data sources a read of their files' scripts asked for
+        // ([`Self::want_source`]): each opens as a data source of an
+        // occurrence read does, with no table wanted.
+        // A source is asked for by its serial id, as steps store it; the
+        // catalog's members are keyed by its key's bytes (`80 00` is 128).
+        let mut script_targets = Vec::new();
+        self.source_keys.clear();
+        for &source in &self.script_sources {
+            let Some(raw) = om_hbam::serial::raw_of_id(source) else {
+                continue;
+            };
+            if let Some(target) = source_target(tree, raw, folder.as_deref(), endpoint, &root_name)
+            {
+                self.source_keys.insert(source, target.key.clone());
+                self.wanted.insert(target.key.clone());
+                script_targets.push(target);
+            }
+        }
         discover(
-            &root_bindings,
+            root_bindings.iter().map(|b| &b.target),
+            &mut pending,
+            &mut seen,
+            &mut found,
+            &mut limited,
+        );
+        discover(
+            &script_targets,
             &mut pending,
             &mut seen,
             &mut found,
@@ -1762,7 +1867,7 @@ impl ExternalFiles {
         );
         for file in &self.files {
             discover(
-                &file.bindings,
+                file.bindings.iter().map(|b| &b.target),
                 &mut pending,
                 &mut seen,
                 &mut found,
@@ -2073,6 +2178,7 @@ impl ExternalFiles {
                 match result {
                     Ok(mut opened) => {
                         self.name_hosted(&mut opened, &file);
+                        self.share_desktop(&mut opened);
                         self.unreachable.remove(&file.key);
                         // Another host admitted the account: its next files
                         // open with it, in this file's session there.
@@ -2086,7 +2192,7 @@ impl ExternalFiles {
                             }
                         }
                         discover(
-                            &opened.bindings,
+                            opened.bindings.iter().map(|b| &b.target),
                             &mut pending,
                             &mut seen,
                             &mut found,
@@ -3759,37 +3865,7 @@ fn bindings(
             let (source, table) = occurrence.reference().filter(|(s, _)| *s != 0)?;
             let target = targets
                 .entry(source)
-                .or_insert_with(|| {
-                    let located = source_files(tree, source, endpoint).paths();
-                    let first = located.first()?.name.clone();
-                    let mut target = match folder {
-                        Some(folder) => {
-                            let names: Vec<String> =
-                                located.into_iter().map(|path| path.name).collect();
-                            locate(folder, &names)
-                        }
-                        None => {
-                            // Each file once, in the order listed.
-                            let mut keys = BTreeSet::new();
-                            let paths: Vec<Located> = located
-                                .into_iter()
-                                .filter(|path| keys.insert(path.key()))
-                                .take(MAX_PATHS)
-                                .collect();
-                            Target {
-                                key: paths_key(&paths),
-                                name: first,
-                                path: None,
-                                paths,
-                                from: String::new(),
-                                source: None,
-                            }
-                        }
-                    };
-                    target.from = from.to_owned();
-                    target.source = source_name(tree, source);
-                    Some(target)
-                })
+                .or_insert_with(|| source_target(tree, source, folder, endpoint, from))
                 .clone()?;
             Some(Binding {
                 occurrence: occurrence.id,
@@ -3799,6 +3875,46 @@ fn bindings(
             })
         })
         .collect()
+}
+
+/// The related file data source `source` of the file `from` names, as
+/// [`bindings`] finds it: `None` when the source names no file this client
+/// opens ([`source_files`]).
+fn source_target(
+    tree: &KeyTree<'_>,
+    source: u64,
+    folder: Option<&Path>,
+    endpoint: Option<(&str, u16)>,
+    from: &str,
+) -> Option<Target> {
+    let located = source_files(tree, source, endpoint).paths();
+    let first = located.first()?.name.clone();
+    let mut target = match folder {
+        Some(folder) => {
+            let names: Vec<String> = located.into_iter().map(|path| path.name).collect();
+            locate(folder, &names)
+        }
+        None => {
+            // Each file once, in the order listed.
+            let mut keys = BTreeSet::new();
+            let paths: Vec<Located> = located
+                .into_iter()
+                .filter(|path| keys.insert(path.key()))
+                .take(MAX_PATHS)
+                .collect();
+            Target {
+                key: paths_key(&paths),
+                name: first,
+                path: None,
+                paths,
+                from: String::new(),
+                source: None,
+            }
+        }
+    };
+    target.from = from.to_owned();
+    target.source = source_name(tree, source);
+    Some(target)
 }
 
 /// File `name` beside a file on this computer: no host.
@@ -4329,7 +4445,13 @@ mod tests {
             .collect();
         let (mut pending, mut seen, mut found, mut limited) =
             (Vec::new(), BTreeSet::new(), 0, false);
-        discover(&bindings, &mut pending, &mut seen, &mut found, &mut limited);
+        discover(
+            bindings.iter().map(|b| &b.target),
+            &mut pending,
+            &mut seen,
+            &mut found,
+            &mut limited,
+        );
         assert!(limited);
         assert_eq!(pending.len(), MAX_SOURCES);
         assert_eq!(seen.len(), MAX_SOURCES);
