@@ -1743,17 +1743,23 @@ impl DocumentState {
     /// `name`): the editor showing its record takes the focus back, in
     /// whichever row shows it now, as a held field does once its script
     /// ended (#1050). It is let go when no frame paints that portal.
-    pub(crate) fn refocus_related(&mut self, name: String, focus: RelatedFocus) {
+    pub(crate) fn refocus_related(
+        &mut self,
+        name: String,
+        focus: RelatedFocus,
+        deferred: Option<RelatedFocus>,
+    ) {
         // A redirect to another editor wins, or the exit could run again.
         if self.focus.is_some() || self.portal_focus.is_some_and(|r| !r.targets(focus)) {
             return;
         }
         // The field never lost the focus. Restoring its editor must
         // not start another exit and enter in the opposite direction.
-        if self
-            .active_related
-            .is_some_and(|active| active.portal == focus.portal)
-        {
+        // The deferred editor can be in a different portal. Its
+        // OnObjectEnter never ran, so it has no exit to run either.
+        if self.active_related.is_some_and(|active| {
+            active.portal == focus.portal || deferred.is_some_and(|next| next.same_editor(&active))
+        }) {
             self.active = Some(name.clone());
             self.active_object = Some(focus.object);
             self.painted_object = Some(focus.object);
@@ -10776,7 +10782,7 @@ mod tests {
             row: Some(1),
             repetition: 1,
         };
-        state.refocus_related("Notes::Body".into(), focus);
+        state.refocus_related("Notes::Body".into(), focus, None);
         state.begin_frame();
         state.visibility_undecided();
         state.end_frame();
