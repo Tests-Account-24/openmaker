@@ -6053,7 +6053,12 @@ Steps
   its record and found set. A record refused partway ends the step, the
   records before it written; a record deleted after the check is 101.
   Records > Relookup Field Contents runs the step with its dialog on the
-  field entered.
+  field entered. In a local file the target may also be the stored
+  Number calculation a Text-to-Date lookup matches through, as FileMaker
+  Pro ran it (auto-entry.md, "Text-to-Date lookup over stored Number
+  calculations"). Nothing is written to the key; each record's rules run
+  with the lookups through it fired. Inside a transaction OpenMaker
+  refuses that target (3).
   OpenMaker Server's host does the same in its own session, with the same
   checks and a match value whose text does not decode refused too (3).
   Each record of the found set is opened once, by id, with the match
