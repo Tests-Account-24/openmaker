@@ -497,9 +497,9 @@ The container keeps its toolchain and build in `target/ubuntu-24.04/`. The
 version is the workspace's plus the commit (`0.0.0+git<hash>`). Both
 packages hold the two binaries, a desktop entry (OpenMaker, running
 `om-gui`), the icon, and in `share/doc/openmaker/` the licenses of what the
-binaries embed (OpenMaker's, the Inter, Liberation Sans and egui fonts',
-and the Unicode collation data's). They contain nothing of Claris's: open
-starters and other files from outside.
+binaries embed (OpenMaker's, the Inter, Liberation Sans, Noto Sans and
+egui fonts', and the Unicode collation data's). They contain nothing of
+Claris's: open starters and other files from outside.
 
 The `.deb` declares what it needs: `Depends` lists the libraries the
 binaries link (`dpkg-shlibdeps`) and the ones `om-gui` opens itself at run

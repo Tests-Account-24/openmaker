@@ -227,7 +227,25 @@ fn fonts() -> FontDefinitions {
             "../assets/fonts/Inter-SemiBold.ttf"
         ))),
     );
-    // Keep egui's symbol and emoji fonts as fallbacks after Inter.
+    // Neither Inter nor egui's fonts has U+FFFD, which stands in for bytes
+    // that are not text (a lossy file name), so it would draw as an empty
+    // box. This subset holds only U+FFFD and comes last in every family, so
+    // no other character changes.
+    fonts.font_data.insert(
+        "NotoSans-Replacement".to_owned(),
+        Arc::new(FontData::from_static(include_bytes!(
+            "../assets/fonts/NotoSans-Replacement.ttf"
+        ))),
+    );
+    for family in [FontFamily::Proportional, FontFamily::Monospace] {
+        fonts
+            .families
+            .entry(family)
+            .or_default()
+            .push("NotoSans-Replacement".to_owned());
+    }
+    // Keep egui's symbol and emoji fonts, and the replacement character,
+    // as fallbacks after Inter.
     let fallbacks: Vec<String> = fonts
         .families
         .get(&FontFamily::Proportional)
