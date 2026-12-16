@@ -324,7 +324,12 @@ before the record commit writes it.
     rules. Each is computed by the rules its write will commit it by (the
     open transaction's Skip options), with the context that write will
     hold it with: a held record the window writes again takes the window's,
-    unless it was written from a preview.
+    unless it was written from a preview. A held new record still keeps
+    what it read at creation: its creation defaults, the file's `$$`
+    variables and other tables' globals
+    ([#1466](https://github.com/OpenMaker-Dev/openmaker/issues/1466)). Its
+    clock samples are kept only by its commit: a pending read does not
+    replay them ([#2032](https://github.com/OpenMaker-Dev/openmaker/issues/2032)).
 
     A value of a pending record its commit may not store is unknown, field
     by field (`RecordPlan::pending_row`): a value its rules leave out (a
