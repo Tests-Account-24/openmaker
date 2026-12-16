@@ -3655,9 +3655,17 @@ impl OpenMakerApp {
         self.open_local_with(ctx, file, false);
     }
 
+    /// Whether a launch command (Home's and the File menu's file commands)
+    /// can start, as the File menu's rows for them show. Create New's
+    /// sheet and chooser and File > Open's chooser are modal, as FileMaker
+    /// Pro's sheet and Open dialog are (not measured in detail): no launch
+    /// starts over them, the other one included, so two are never up
+    /// together ([#837](https://github.com/OpenMaker-Dev/openmaker/issues/837)).
     fn can_launch(&self) -> bool {
         self.status == ConnectStatus::Idle
             && self.file_panel.is_none()
+            && self.create_new.is_none()
+            && self.open_file.is_none()
             && self.local_login.is_none()
             && self.change_password.is_none()
             && self.closing.is_none()
@@ -3885,7 +3893,6 @@ impl OpenMakerApp {
         let license = self.use_saved_license;
         match launch {
             Launch::CreateNew => {
-                self.open_file = None;
                 self.create_new = Some(crate::create_new::CreateNewDialog::new());
             }
             Launch::OpenFile { asking } => {
@@ -9556,9 +9563,6 @@ mod tests {
         }
     }
 
-    /// Home's and the File menu's file commands close the front file first,
-    /// and nothing while another file is open or a layout has unsaved
-    /// changes.
     /// File > Open's and Create New's system panels: a chosen file opens,
     /// or is made and opens, as from OpenMaker's own choosers; with no
     /// panel after all (no portal on the session bus) those choosers ask;
@@ -9647,6 +9651,10 @@ mod tests {
         assert_eq!(std::fs::read(&made).unwrap(), bytes);
     }
 
+    /// Home's and the File menu's file commands close the front file first,
+    /// and nothing while another file is open or a layout has unsaved
+    /// changes. With no file open, none starts over Create New's sheet or
+    /// File > Open's chooser, whose rows the File menu shows disabled.
     #[test]
     fn a_launch_command_closes_the_front_file_only_when_nothing_else_is_lost() {
         let ctx = egui::Context::default();
@@ -9716,6 +9724,47 @@ mod tests {
         assert!(app.w.session.is_none(), "{:?}", app.error);
         assert!(app.windows.is_empty());
         assert!(app.home.on_hosts());
+
+        // File > Create New... and Open... as the File menu shows them.
+        let launch_rows = |app: &OpenMakerApp| {
+            use crate::menu_record::{Recorder, Row};
+            let mut enabled = Vec::new();
+            app.with_menu_context(&ctx, true, true, None, |context| {
+                menubar::menus(context, &mut Vec::new(), &mut |title, rows| {
+                    if title != "File" {
+                        return;
+                    }
+                    let mut chosen = None;
+                    let mut file = Recorder::new(title.into(), &mut chosen, true, false);
+                    rows(&mut file);
+                    enabled.extend(file.rows.into_iter().filter_map(|row| match row {
+                        Row::Item { label, enabled, .. }
+                            if label == om_data::new_file::CREATE_FILE_LABEL
+                                || label == "Open..." =>
+                        {
+                            Some(enabled)
+                        }
+                        _ => None,
+                    }));
+                });
+            });
+            enabled
+        };
+        assert_eq!(launch_rows(&app), [true, true]);
+        // Over Create New's sheet, neither Open nor another launch starts a
+        // second dialog, and the other way round.
+        app.apply(&ctx, Action::ShowCreateNew);
+        assert!(app.create_new.is_some());
+        assert_eq!(launch_rows(&app), [false, false]);
+        app.apply(&ctx, Action::ShowOpenFile);
+        app.apply(&ctx, Action::OpenNetworkFile(String::new()));
+        assert!(app.open_file.is_none() && app.network.is_none());
+        app.create_new = None;
+        app.apply(&ctx, Action::ShowOpenFile);
+        assert!(app.open_file.is_some());
+        assert_eq!(launch_rows(&app), [false, false]);
+        app.apply(&ctx, Action::ShowCreateNew);
+        assert!(app.create_new.is_none() && app.open_file.is_some());
     }
 
     /// File > Close closes the windows its file had when it began, one at
