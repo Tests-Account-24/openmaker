@@ -335,7 +335,8 @@ impl SessionSource<'_> {
     /// ([`Self::by_index`]), that relate to it: for each Text equality of
     /// `lookups`, the right field holds a value that one of the source's
     /// values matches as the scan compares ([`values_match`]). `to` is
-    /// shown by `occurrence`.
+    /// shown by `occurrence`. Each candidate is a read: a stopped script
+    /// stops checking ([`super::ABORT_CHECK`], as a sort does).
     fn compared_again(
         &self,
         to: &TableDef,
@@ -345,7 +346,10 @@ impl SessionSource<'_> {
         cx: &Ctx,
     ) -> Result<RidList, CalcError> {
         let mut related = RidList::new();
-        'candidates: for candidate in candidates.iter() {
+        'candidates: for (i, candidate) in candidates.iter().enumerate() {
+            if i % super::ABORT_CHECK == 0 && self.host.aborted() {
+                return Err(CalcError::CANCELED);
+            }
             for (field, _, form, ours) in lookups {
                 let Some(form) = form else {
                     continue;
