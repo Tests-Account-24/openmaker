@@ -739,13 +739,24 @@ fn get_as_url_encoded(args: &[Value], cx: &Ctx) -> Result<Value> {
     text_value(Text::plain(out))
 }
 
+/// The styled text whose markup `GetAsCSS` or `GetAsSVG` writes: one
+/// with an opaque style stops the evaluation, as the markup would show its
+/// unknown attributes ([`CharStyle::opaque`]).
+fn marked_up(value: &Value, cx: &Ctx) -> Result<Text> {
+    let text = text(value, cx);
+    match text.has_opaque() {
+        true => Err(CalcError::OPAQUE_STYLE),
+        false => Ok(text),
+    }
+}
+
 fn get_as_css(args: &[Value], cx: &Ctx) -> Result<Value> {
-    let css = markup::css_within(&text(&args[0], cx), cx.text_limit);
+    let css = markup::css_within(&marked_up(&args[0], cx)?, cx.text_limit);
     text_value(Text::plain(css.ok_or(CalcError::OUT_OF_MEMORY)?))
 }
 
 fn get_as_svg(args: &[Value], cx: &Ctx) -> Result<Value> {
-    let svg = markup::svg_within(&text(&args[0], cx), cx.text_limit);
+    let svg = markup::svg_within(&marked_up(&args[0], cx)?, cx.text_limit);
     text_value(Text::plain(svg.ok_or(CalcError::OUT_OF_MEMORY)?))
 }
 

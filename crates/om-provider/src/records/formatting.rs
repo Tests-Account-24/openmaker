@@ -5,19 +5,29 @@
 //! them. Only the one form this writer reproduces byte for byte is read
 //! (layout-model.md 8.1): the 12-byte header, a single character stream
 //! of at most 1000 bytes and 13-byte styles. The rules refuse a change to
-//! text in any other form.
+//! text in any other form, and any calculation that reads or replaces a
+//! formatted cell whose text is not read exactly.
 
 use std::collections::BTreeMap;
 use std::ops::Range;
 
 use super::{apply_values, error, history, key_bytes, rule_text, Cell, DataError, OwnedNode};
 use om_data::rules::{
-    PreparedRecord, RecordEnvironment, StoredFormatting, WriteContext, WrittenRuns,
+    PreparedRecord, RecordEnvironment, StoredCell, StoredFormatting, WriteContext, WrittenRuns,
 };
 use om_data::scripts::bytes_node;
 
 pub(super) type Style = [u8; 13];
 pub(super) const DEFAULT: Style = [0, 0, 0, 0, 0, 0, 0, 12, 0, 0, 0, 255, 0];
+
+/// The largest character stream this writer stores: one chunk.
+const STREAM_LIMIT: usize = 1000;
+/// The bytes of a stream with no runs but its terminal one: the run count,
+/// that run, the style count and one 21-byte style entry.
+const STREAM_BASE: usize = 4 + 8 + 4 + 21;
+/// The most runs a stream of [`STREAM_LIMIT`] bytes holds: each run takes
+/// 8 bytes, and a formatted one at least one more style entry.
+const MAX_RUNS: usize = (STREAM_LIMIT - STREAM_BASE - 21) / 8;
 
 /// The styles the rules name by index, and each formatted cell's default
 /// style (index 0 of its stream).
@@ -39,17 +49,26 @@ pub(crate) fn read(node: &OwnedNode) -> (Option<StoredFormatting>, Styles) {
         if child.child(&[0xff]).is_none() {
             continue;
         }
-        let runs = stored(child).map(|stored| {
-            styles.defaults.insert(id, stored.default);
-            // A style with no mask bits sets nothing: unformatted text.
-            let runs = stored.runs.into_iter();
-            runs.filter(|(_, style)| style[..2] != [0, 0] || style[12] != 0)
-                .map(|(range, style)| (range, styles.id(style)))
-                .collect()
-        });
-        cells.insert(id, runs);
+        let formatting = match stored(child) {
+            Some(stored) => {
+                styles.defaults.insert(id, stored.default);
+                // A style with no mask bits sets nothing: unformatted text.
+                let runs = stored.runs.into_iter();
+                let runs = runs
+                    .filter(|(_, style)| style[..2] != [0, 0] || style[12] != 0)
+                    .map(|(range, style)| (range, styles.id(style)));
+                StoredCell::Runs(runs.collect())
+            }
+            // The rules read this text (`text_values`) beside formatting
+            // they may not keep.
+            None if rule_text(&Cell::from_owned(child)).is_some() => StoredCell::Unreadable,
+            // Text chunks that disagree with their header: the rules have
+            // no text for the cell, and must not read it as empty.
+            None => StoredCell::Unknown,
+        };
+        cells.insert(id, formatting);
     }
-    let formatting = (!cells.is_empty()).then(|| StoredFormatting::new(cells));
+    let formatting = (!cells.is_empty()).then(|| StoredFormatting::new(cells, MAX_RUNS));
     (formatting, styles)
 }
 
@@ -166,7 +185,7 @@ pub(super) fn stored(old: &OwnedNode) -> Option<Stored> {
         || format.value.is_some()
         || stream.segment != [1]
         || !stream.children.is_empty()
-        || raw.len() > 1000
+        || raw.len() > STREAM_LIMIT
         || old.child(&[0])?.value.as_deref()
             != Some(&header(om_scsu::encode_scsu(&text).len(), units))
     {
@@ -248,7 +267,11 @@ fn default_offset(raw: &[u8]) -> Option<usize> {
 }
 
 fn encode(runs: &[(u32, Style)], default: Style, units: u32) -> Option<Vec<u8>> {
-    let mut bytes = Vec::new();
+    // Every run adds 8 bytes; its style may add 21 more.
+    if STREAM_BASE + 8 * runs.len() > STREAM_LIMIT {
+        return None;
+    }
+    let mut bytes = Vec::with_capacity(STREAM_LIMIT);
     let mut styles = vec![(default, 1u32)];
     bytes.extend((runs.len() as u32 + 1).to_be_bytes());
     for &(start, style) in runs {
@@ -271,5 +294,5 @@ fn encode(runs: &[(u32, Style)], default: Style, units: u32) -> Option<Vec<u8>> 
         bytes.extend(13u32.to_be_bytes());
         bytes.extend(style);
     }
-    (bytes.len() <= 1000).then_some(bytes)
+    (bytes.len() <= STREAM_LIMIT).then_some(bytes)
 }

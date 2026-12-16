@@ -21,7 +21,7 @@
 //! ([`DataError::code`]).
 mod date_self;
 mod formatting;
-pub use formatting::{StoredFormatting, StoredRuns, WrittenRuns};
+pub use formatting::{StoredCell, StoredFormatting, StoredRuns, WrittenRuns};
 mod global_evaluate;
 mod global_text_input;
 mod global_text_self;
@@ -6576,8 +6576,12 @@ impl RecordPlan {
                         if let Some(value) = value {
                             // The copied value's formatting is not read.
                             if validate
-                                && stored_formatting.is_some_and(|stored| stored.has(*id))
-                                && *value != existing.get(id).map_or("", String::as_str)
+                                && stored_formatting.is_some_and(|stored| {
+                                    stored.has(*id)
+                                        && (stored.unknown(*id)
+                                            || *value
+                                                != existing.get(id).map_or("", String::as_str))
+                                })
                             {
                                 return Err(DataError::with_code(
                                     error::UNAVAILABLE,
@@ -6670,7 +6674,7 @@ impl RecordPlan {
                     .as_mut()
                     .filter(|_| history_styles.contains_key(id))
                 {
-                    marks.opaque(*id, &value);
+                    marks.unwritable(*id, &value);
                 }
                 assign(&mut row, &mut dirty, *id, value);
                 evaluated.insert(*id);
@@ -6862,6 +6866,9 @@ impl RecordPlan {
                     }
                 }
             }
+            // Before "all referenced fields are empty" reads it as empty.
+            self.refuse_unknown_text(*id, expression, &session)
+                .map_err(RunError::into_error)?;
             let globals = self.session_globals(*id, expression, &session)?;
             let mut remaining = session.calculation_budget();
             let result = (|| {
@@ -7379,8 +7386,33 @@ impl RecordPlan {
         values
     }
 
+    /// Error 3 when the formula of `field` reads or replaces a formatted
+    /// cell whose text the host could not read: the write would read it as
+    /// empty (#1429).
+    fn refuse_unknown_text(
+        &self,
+        field: u64,
+        expression: &Expression,
+        session: &Evaluation,
+    ) -> Result<(), RunError> {
+        let Some(marks) = &session.marks else {
+            return Ok(());
+        };
+        let unknown = marks.unknown();
+        if unknown.contains(&field) || !unknown.is_disjoint(&expression.dependencies) {
+            let name = self.fields.get(&field).map_or("", |f| f.name.as_str());
+            return Err(RunError::Unread(DataError::with_code(
+                error::UNAVAILABLE,
+                formatting::Unwritable::Unknown.message(name),
+            )));
+        }
+        Ok(())
+    }
+
     /// Read the Text cells that still hold their stored text with their
-    /// formatting's placeholders ([`formatting::Marks`]).
+    /// formatting's opaque styles ([`formatting::Marks`]). A formatted cell
+    /// whose text the host could not read is unavailable: a read of it the
+    /// formula's own fields do not show fails (error 3).
     fn mark_formatting(
         &self,
         values: &mut RecordValues,
@@ -7390,6 +7422,15 @@ impl RecordPlan {
         let Some(marks) = &session.marks else {
             return;
         };
+        if !marks.unknown().is_empty() {
+            let mut unavailable = values
+                .unavailable_fields
+                .as_deref()
+                .cloned()
+                .unwrap_or_default();
+            unavailable.extend(marks.unknown());
+            values.unavailable_fields = Some(Arc::new(unavailable));
+        }
         let Some(defs) = self.schema.table(self.table).map(|t| &t.fields) else {
             return;
         };
@@ -7492,6 +7533,7 @@ impl RecordPlan {
                 ),
             )));
         }
+        self.refuse_unknown_text(field, expression, session)?;
         let today = session.today();
         let cx = Ctx::new(&self.schema.locale, today);
         let containers = session.containers.as_deref();
@@ -7804,6 +7846,12 @@ impl RecordPlan {
         }
         if let Some(failure) = result.error {
             let name = self.fields.get(&field).map_or("", |f| f.name.as_str());
+            if failure == om_calc::CalcError::OPAQUE_STYLE {
+                return Err(RunError::Failed(DataError::with_code(
+                    error::UNAVAILABLE,
+                    formatting::Unwritable::ReadsStyles.message(name),
+                )));
+            }
             return Err(RunError::Failed(DataError::with_code(
                 error::UNAVAILABLE,
                 format!(

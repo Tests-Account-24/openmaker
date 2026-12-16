@@ -144,6 +144,7 @@ pub fn styled_value(text: &om_layout::StyledText, ty: ValueType, cx: &Ctx) -> Va
                         None => u32::from(faces),
                     }
                 },
+                opaque: None,
             },
         ));
         at = run.range.end;

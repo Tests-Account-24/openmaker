@@ -668,6 +668,7 @@ mod tests {
                 size: Some(14),
                 color: Some(0),
                 flags: 256,
+                opaque: None,
             },
         ));
         let red = Color {

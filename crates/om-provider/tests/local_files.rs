@@ -1098,11 +1098,14 @@ fn a_replacing_auto_entry_reads_its_styled_previous_value() {
 }
 
 /// A calculation that adds to formatted text keeps its character runs at
-/// their new UTF-16 offsets, the added text in the default style, and
-/// refuses a style the formula sets itself (#1429).
+/// their new UTF-16 offsets, the added text in the default style, on every
+/// write path: an edit, a held edit, and a transaction's import and the
+/// edits after it. It refuses what it cannot write exactly: a style the
+/// formula sets itself, also on a new record; a change or read of a stored
+/// style's attributes; and text it cannot read (#1429).
 #[test]
 fn a_calculation_adding_to_formatted_text_keeps_its_runs() {
-    use fixture::{LAYOUT, OCCURRENCE};
+    use fixture::{COUNT, LAYOUT, OCCURRENCE};
     use om_hbam::{serial, slot::uint_segment, OwnedNode};
 
     const LOG: u64 = 40;
@@ -1125,10 +1128,11 @@ fn a_calculation_adding_to_formatted_text_keeps_its_runs() {
         }
         out
     };
-    let cell = |text: &str, stream: Vec<u8>| {
+    // `extra` bytes more in the header than the text has.
+    let cell_with = |text: &str, stream: Vec<u8>, extra: u32| {
         let bytes = om_scsu::encode_scsu(text);
         let units = text.encode_utf16().count() as u32;
-        let header = [bytes.len() as u32, units, 5]
+        let header = [bytes.len() as u32 + extra, units, 5]
             .into_iter()
             .flat_map(u32::to_be_bytes);
         OwnedNode::list(
@@ -1140,41 +1144,66 @@ fn a_calculation_adding_to_formatted_text_keeps_its_runs() {
             ],
         )
     };
+    let cell = |text: &str, stream: Vec<u8>| cell_with(text, stream, 0);
     let styles = |uses| [(uses, default), (1, red), (1, bold)];
-    let prior = cell("Ada😀", stream(&[(0, 1), (3, 2), (5, 0)], &styles(1)));
+    // Red `Ada`, bold `😀`.
+    let prior = stream(&[(0, 1), (3, 2), (5, 0)], &styles(1));
+    // Record 2's header counts one byte more than its text chunk holds.
+    let malformed = cell_with("Ada😀", prior.clone(), 1);
+    let prior = cell("Ada😀", prior);
     let folder = Folder::new("calculated-formatting");
     let path = folder.file(FILE, PASSWORD, |root| {
         let mut names = fixture::names();
         names.add_field(TABLE, LOG, "Log");
         fixture::add_field(root, TABLE, LOG, "Log", 1, 1, 0, 0x88, 0);
-        let formula = r#"Case ( Name = "Red" ; TextColor ( Name ; RGB ( 255 ; 0 ; 0 ) ) & ¶ & Log ; Name & ¶ & Log )"#;
+        let formula = r##"Case (
+            Name = "Red" ; TextColor ( Name ; RGB ( 255 ; 0 ; 0 ) ) & ¶ & Log ;
+            Name = "Font" ; Name & TextFontRemove ( Log ) ;
+            Name = "Color" ; Name & TextColorRemove ( Log ) ;
+            Name = "Swap" ; Name & Substitute ( Log ; "A" ; Right ( Log ; 1 ) ) ;
+            Name = "CSS" ; Name & If ( PatternCount ( GetAsCSS ( Log ) ; "#FF0000" ) ; " red" ; " other" ) ;
+            Name = "Valid" ; Name & If ( IsValid ( GetAsSVG ( Log ) ) ; "" ; " invalid" ) ;
+            Name & ¶ & Log )"##;
         fixture::add_formula(root, &names, (TABLE, OCCURRENCE), LOG, 5, formula);
-        root.put(&[&uint_segment(TABLE), &[5], &[1], &prior.segment], prior.clone());
+        for (record, cell) in [(1, &prior), (2, &malformed)] {
+            let key = [&uint_segment(TABLE)[..], &[5], &serial::encode(record)];
+            root.put(&[key[0], key[1], key[2], &cell.segment], cell.clone());
+        }
     });
     let mut provider = opened(&path);
     let layout = LAYOUT as u32;
-    let refused = provider.update_record(layout, 1, name("Red")).unwrap_err();
-    assert_eq!(refused.code, Some(3), "{refused:?}");
-    assert!(
-        refused.message.contains("character formatting"),
-        "{refused:?}"
-    );
+    // A style the formula sets; a stored style's attributes changed, laid
+    // under another or read, even where `IsValid` would hide the read.
+    for refused in ["Red", "Font", "Color", "Swap", "CSS", "Valid"] {
+        let error = provider
+            .update_record(layout, 1, name(refused))
+            .unwrap_err();
+        assert_eq!(error.code, Some(3), "{refused}: {error:?}");
+        assert!(error.message.contains("formatting"), "{refused}: {error:?}");
+    }
+    let created = provider.create_record(layout, name("Red")).unwrap_err();
+    assert_eq!(created.code, Some(3), "{created:?}");
+    // Its text is not read: the formula must not read it as empty.
+    let unread = provider.update_record(layout, 2, name("Bob")).unwrap_err();
+    assert_eq!(unread.code, Some(3), "{unread:?}");
     provider.update_record(layout, 1, name("Café")).unwrap();
-    let read = |path: &Path| {
+    let read = |path: &Path, row: usize| {
         let file = om_hbam::HbamFile::open(path).unwrap();
         let rows = om_hbam::record::records(&file.key_tree().unwrap(), TABLE);
         (
-            rows[0].text(fixture::NAME).unwrap().unwrap(),
-            rows[0].cells[&LOG].clone(),
+            rows[row].text(fixture::NAME).unwrap().unwrap(),
+            rows[row].cells[&LOG].clone(),
         )
     };
     provider.close();
+    let unchanged = ("Ship".into(), om_hbam::Cell::from_owned(&malformed));
+    assert_eq!(read(&path, 1), unchanged);
     let written = cell(
         "Café\rAda😀",
         stream(&[(0, 0), (5, 1), (8, 2), (10, 0)], &styles(2)),
     );
     assert_eq!(
-        read(&path),
+        read(&path, 0),
         ("Café".into(), om_hbam::Cell::from_owned(&written))
     );
 
@@ -1191,14 +1220,43 @@ fn a_calculation_adding_to_formatted_text_keeps_its_runs() {
     provider.write_record(&edit).unwrap();
     provider.commit_record_session(false).unwrap();
     provider.close();
-    let text = "Bob\rCafé\rAda😀";
     let written = cell(
-        text,
+        "Bob\rCafé\rAda😀",
         stream(&[(0, 0), (9, 1), (12, 2), (14, 0)], &styles(2)),
     );
     assert_eq!(
-        read(&path),
+        read(&path, 0),
         ("Bob".into(), om_hbam::Cell::from_owned(&written))
+    );
+
+    // A transaction's import with auto-entry, then another's import of
+    // another field and a later edit, which its commit computes.
+    let mut provider = opened(&path);
+    let import = |provider: &mut NativeProvider, cell: u64, text: &str, auto: bool| {
+        let cells = BTreeMap::from([(cell, Some(text.to_owned()))]);
+        provider
+            .import_record(layout, Some(1), &cells, auto)
+            .unwrap();
+    };
+    provider
+        .begin_transaction(TransactionOptions::default())
+        .unwrap();
+    import(&mut provider, fixture::NAME, "Eve", true);
+    provider.commit_transaction(false).unwrap();
+    provider
+        .begin_transaction(TransactionOptions::default())
+        .unwrap();
+    import(&mut provider, COUNT, "7", false);
+    provider.update_record(layout, 1, name("Dee")).unwrap();
+    provider.commit_transaction(false).unwrap();
+    provider.close();
+    let written = cell(
+        "Dee\rEve\rBob\rCafé\rAda😀",
+        stream(&[(0, 0), (17, 1), (20, 2), (22, 0)], &styles(2)),
+    );
+    assert_eq!(
+        read(&path, 0),
+        ("Dee".into(), om_hbam::Cell::from_owned(&written))
     );
 }
 

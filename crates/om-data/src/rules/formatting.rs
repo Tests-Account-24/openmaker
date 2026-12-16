@@ -1,15 +1,19 @@
 //! The character formatting of the text a write's calculations replace
 //! (#1429; auto-entry.md, A styled previous value; calc-values.md 5).
 //!
-//! The host names the style of each stored run. Each run reaches the
-//! evaluator with a placeholder style of its own, so the runs of a result
-//! say which stored style each character came from. The evaluator moves
-//! styles the way FileMaker does (`&` and `Substitute` keep them). Text a
-//! formula adds unstyled is written unformatted. A style a formula sets
-//! itself (`TextColor`), or text from formatting the host could not read,
-//! refuses the write: OpenMaker writes no style the host did not supply.
+//! The host names the style of each stored run, one id for equal styles.
+//! Each stored style reaches the evaluator as an opaque style
+//! ([`CharStyle::opaque`]) of its own, so the runs of a result say which
+//! stored style each character came from. The evaluator moves styles the
+//! way FileMaker does (`&` and `Substitute` keep them, equal neighbours
+//! merge). It does not know an opaque style's attributes: a function that
+//! changes them, or a style laid over another one, gives an unknown style,
+//! and `GetAsCSS` stops the evaluation. Text a formula adds unstyled is
+//! written unformatted. A style a formula sets itself (`TextColor`), an
+//! unknown one, or text from formatting the host could not read, refuses
+//! the write: OpenMaker writes no style the host did not supply.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
 use std::sync::Arc;
 
@@ -24,25 +28,51 @@ pub type StoredRuns = Vec<(Range<usize>, u32)>;
 /// with a stored style id, or `None` for text written unformatted.
 pub type WrittenRuns = Vec<(Range<usize>, Option<u32>)>;
 
-/// The formatted text cells of the record a write changes, by cell: their
-/// runs, or `None` for formatting the host cannot read (paragraph styles,
-/// an unknown stream). The host supplies it in
-/// [`super::WriteContext::stored_formatting`]. Without it, a calculated
-/// value is written as plain text, as before #1429.
+/// What the host read of a formatted text cell.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum StoredCell {
+    /// Its runs over the text the host supplied for it.
+    Runs(StoredRuns),
+    /// Its text, read exactly, beside formatting the host cannot read
+    /// (paragraph styles, an unknown stream).
+    Unreadable,
+    /// Formatting beside text the host could not read exactly (a header
+    /// that does not match its chunks): the host supplied no text for it.
+    /// A calculation that reads or replaces it is refused, since it would
+    /// read it as empty.
+    Unknown,
+}
+
+/// The formatted text cells of the record a write changes, by cell. The
+/// host supplies it in [`super::WriteContext::stored_formatting`]. Without
+/// it, a calculated value is written as plain text, as before #1429.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct StoredFormatting(Arc<BTreeMap<u64, Option<StoredRuns>>>);
+pub struct StoredFormatting {
+    cells: Arc<BTreeMap<u64, StoredCell>>,
+    /// The most runs, unformatted ones included, the host can write into
+    /// one cell.
+    run_limit: usize,
+}
 
 impl StoredFormatting {
-    pub fn new(cells: BTreeMap<u64, Option<StoredRuns>>) -> Self {
-        Self(Arc::new(cells))
+    pub fn new(cells: BTreeMap<u64, StoredCell>, run_limit: usize) -> Self {
+        Self {
+            cells: Arc::new(cells),
+            run_limit,
+        }
     }
 
     pub fn is_empty(&self) -> bool {
-        self.0.is_empty()
+        self.cells.is_empty()
     }
 
     pub(super) fn has(&self, cell: u64) -> bool {
-        self.0.contains_key(&cell)
+        self.cells.contains_key(&cell)
+    }
+
+    /// Whether the host could not read `cell`'s text.
+    pub(super) fn unknown(&self, cell: u64) -> bool {
+        self.cells.get(&cell) == Some(&StoredCell::Unknown)
     }
 }
 
@@ -53,9 +83,14 @@ pub(super) enum Unwritable {
     Formatted,
     /// Text that came from formatting the host could not read.
     Unreadable,
+    /// It reads or replaces a formatted cell whose text the host could not
+    /// read ([`StoredCell::Unknown`]).
+    Unknown,
     /// The same text in different formatting: unmeasured in FileMaker.
     Restyled,
-    /// Text that reads the placeholders' names (`GetAsCSS`).
+    /// More runs than the host can write into one cell.
+    TooManyRuns,
+    /// It reads the attributes of stored formatting (`GetAsCSS`).
     ReadsStyles,
     /// A looked-up value over formatted text: the copied value's own
     /// formatting is not read.
@@ -67,7 +102,9 @@ impl Unwritable {
         let reason = match self {
             Self::Formatted => "its calculated value has character formatting OpenMaker cannot write yet",
             Self::Unreadable => "its calculation keeps text whose formatting OpenMaker cannot read",
+            Self::Unknown => "its calculation reads or replaces formatted text that OpenMaker cannot read exactly",
             Self::Restyled => "its calculation changes only the formatting of its text, which OpenMaker cannot write yet",
+            Self::TooManyRuns => "its calculated value has more character formatting runs than OpenMaker can store",
             Self::ReadsStyles => "its calculation reads the character formatting of its inputs, which OpenMaker cannot evaluate yet",
             Self::Copied => "its lookup would replace formatted text, and OpenMaker does not read the formatting of the copied value",
         };
@@ -81,17 +118,6 @@ enum Origin {
     Style(u32),
     /// The formatting of a cell the host could not read.
     Unreadable,
-}
-
-/// Begins each placeholder's font name. A noncharacter, so it does not
-/// occur in a font name or a field's text.
-const MARK: char = '\u{FDD0}';
-
-fn placeholder(index: usize) -> CharStyle {
-    CharStyle {
-        font: Some(format!("{MARK}{index}")),
-        ..CharStyle::default()
-    }
 }
 
 /// Runs over a text by origin, covering it: `None` for unformatted text.
@@ -125,43 +151,83 @@ fn tiled(runs: impl IntoIterator<Item = (Range<usize>, Origin)>, text: &str) -> 
     Some(out)
 }
 
+/// `runs` with equal neighbours joined: what a reader sees of them.
+fn merged(runs: &Runs) -> Runs {
+    let mut out: Runs = Vec::with_capacity(runs.len());
+    for (range, origin) in runs {
+        match out.last_mut() {
+            Some((last, previous)) if previous == origin => last.end = range.end,
+            _ => out.push((range.clone(), *origin)),
+        }
+    }
+    out
+}
+
 /// The formatting `stored` gives `cell`, which holds `text`.
 fn own(stored: Option<&StoredFormatting>, cell: u64, text: &str) -> Runs {
     let unreadable = || vec![(0..text.len(), Some(Origin::Unreadable))];
-    match stored.and_then(|stored| stored.0.get(&cell)) {
-        None => Vec::new(),
+    match stored.and_then(|stored| stored.cells.get(&cell)) {
+        None | Some(StoredCell::Unknown) => Vec::new(),
         _ if text.is_empty() => Vec::new(),
-        Some(Some(runs)) => {
+        Some(StoredCell::Runs(runs)) => {
             let runs = runs
                 .iter()
                 .map(|(range, style)| (range.clone(), Origin::Style(*style)));
             tiled(runs, text).unwrap_or_else(unreadable)
         }
-        Some(None) => unreadable(),
+        Some(StoredCell::Unreadable) => unreadable(),
     }
 }
 
-/// The inputs of a write whose text carries placeholder styles, by cell,
-/// and what each placeholder stands for.
+/// The inputs of a write whose text carries opaque styles, by cell, and
+/// what each opaque style stands for.
 #[derive(Debug, Default)]
 pub(super) struct Marks {
     texts: BTreeMap<u64, Text>,
+    /// By opaque style id.
     origins: Vec<Origin>,
+    /// The formatted cells whose text the host could not read.
+    unknown: BTreeSet<u64>,
+    run_limit: usize,
 }
 
 impl Marks {
-    /// The cells of `stored`, each read with its placeholders while the
+    /// The cells of `stored`, each read with its opaque styles while the
     /// row holds its stored text.
     pub(super) fn new(stored: &StoredFormatting, existing: &BTreeMap<u64, String>) -> Self {
-        let mut marks = Self::default();
-        for cell in stored.0.keys() {
+        let mut marks = Self {
+            run_limit: stored.run_limit,
+            ..Self::default()
+        };
+        for (cell, formatting) in stored.cells.iter() {
+            if *formatting == StoredCell::Unknown {
+                marks.unknown.insert(*cell);
+                continue;
+            }
             let text = existing.get(cell).map_or("", String::as_str);
             marks.set(*cell, text, &own(Some(stored), *cell, text));
         }
         marks
     }
 
-    /// Read `cell` with the placeholders of `runs` while it holds `text`.
+    /// The formatted cells whose text the host could not read.
+    pub(super) fn unknown(&self) -> &BTreeSet<u64> {
+        &self.unknown
+    }
+
+    /// The opaque style id of `origin`.
+    fn id(&mut self, origin: Origin) -> u32 {
+        let index = match self.origins.iter().position(|o| *o == origin) {
+            Some(index) => index,
+            None => {
+                self.origins.push(origin);
+                self.origins.len() - 1
+            }
+        };
+        u32::try_from(index).unwrap_or(CharStyle::UNKNOWN)
+    }
+
+    /// Read `cell` with the opaque styles of `runs` while it holds `text`.
     fn set(&mut self, cell: u64, text: &str, runs: &Runs) {
         self.texts.remove(&cell);
         if runs.is_empty() {
@@ -173,10 +239,7 @@ impl Marks {
                 return;
             };
             let style = match origin {
-                Some(origin) => {
-                    self.origins.push(*origin);
-                    placeholder(self.origins.len() - 1)
-                }
+                Some(origin) => CharStyle::opaque(self.id(*origin)),
                 None => CharStyle::default(),
             };
             marked.push_styled(piece, &style);
@@ -184,7 +247,7 @@ impl Marks {
         self.texts.insert(cell, marked);
     }
 
-    /// The text of `cell` with its placeholders when the row holds `text`.
+    /// The text of `cell` with its opaque styles when the row holds `text`.
     pub(super) fn value(&self, cell: u64, text: &str) -> Option<Value> {
         let marked = self.texts.get(&cell).filter(|m| m.as_str() == text)?;
         Some(Value::Text(marked.clone()))
@@ -209,17 +272,14 @@ impl Marks {
         if !runs.is_empty() && styled.as_str() != text {
             return Err(Unwritable::Formatted);
         }
-        let mut origins = Vec::new();
+        let mut origins = Vec::with_capacity(runs.len());
         for (range, style) in runs {
-            let index = style
-                .font
-                .as_deref()
-                .and_then(|font| font.strip_prefix(MARK))
-                .and_then(|index| index.parse::<usize>().ok())
-                .filter(|index| style == placeholder(*index))
+            let origin = style
+                .opaque
+                .filter(|id| style == CharStyle::opaque(*id))
+                .and_then(|id| self.origins.get(usize::try_from(id).ok()?))
                 .ok_or(Unwritable::Formatted)?;
-            let origin = *self.origins.get(index).ok_or(Unwritable::Formatted)?;
-            origins.push((range, origin));
+            origins.push((range, *origin));
         }
         tiled(origins, text).ok_or(Unwritable::Formatted)
     }
@@ -235,13 +295,14 @@ impl Marks {
         (value, text): (&Value, &str),
         existing: &str,
     ) -> Result<Option<WrittenRuns>, Unwritable> {
-        if !self.texts.is_empty() && text.contains(MARK) {
-            return Err(Unwritable::ReadsStyles);
+        if self.unknown.contains(&cell) {
+            return Err(Unwritable::Unknown);
         }
         let result = self.origins(value, text)?;
         // FileMaker kept the stored run when the measured history kept its
-        // text. Its masked-out slots changed, which no reader shows.
-        if text == existing && result == own(stored, cell, existing) {
+        // text. Its masked-out slots changed, which no reader shows. Runs
+        // the evaluator joined are the same formatting.
+        if text == existing && merged(&result) == merged(&own(stored, cell, existing)) {
             return Ok(None);
         }
         if result
@@ -252,6 +313,11 @@ impl Marks {
         }
         if text == existing && !text.is_empty() {
             return Err(Unwritable::Restyled);
+        }
+        // Before the text is read with them again: a result can have many
+        // more runs than a cell can hold.
+        if result.len() > self.run_limit {
+            return Err(Unwritable::TooManyRuns);
         }
         self.set(cell, text, &result);
         Ok((!result.is_empty()).then(|| {
@@ -267,7 +333,7 @@ impl Marks {
 
     /// Later formulas read `cell`, which now holds `text`, as formatting
     /// that cannot be written (a styled history the host formats itself).
-    pub(super) fn opaque(&mut self, cell: u64, text: &str) {
+    pub(super) fn unwritable(&mut self, cell: u64, text: &str) {
         let runs = tiled([(0..text.len(), Origin::Unreadable)], text);
         self.set(cell, text, &runs.unwrap_or_default());
     }
@@ -277,14 +343,19 @@ impl Marks {
 mod tests {
     use super::*;
 
-    /// Text read unchanged keeps its stored runs. The same text without
-    /// them, or with a style the formula set, is refused.
+    /// Text read unchanged keeps its stored runs, even two of one style
+    /// the evaluator joins. The same text without them, or with a style
+    /// the formula set or an unknown one, is refused, as is a cell whose
+    /// text the host could not read.
     #[test]
     fn a_change_to_formatting_alone_is_refused() {
-        let formatting = StoredFormatting::new([(7, Some(vec![(0..2, 4), (2..5, 9)]))].into());
+        let runs = StoredCell::Runs(vec![(0..1, 4), (1..2, 4), (2..5, 9)]);
+        let cells = [(7, runs), (8, StoredCell::Unknown)];
+        let formatting = StoredFormatting::new(cells.into(), 117);
         let existing = BTreeMap::from([(7, "abcde".to_owned())]);
         let mut marks = Marks::new(&formatting, &existing);
         let kept = marks.value(7, "abcde").unwrap();
+        assert_eq!(kept.as_text().unwrap().styled_runs().len(), 2);
         let mut write =
             |value: &Value| marks.written(Some(&formatting), 7, (value, "abcde"), "abcde");
         assert_eq!(write(&kept), Ok(None));
@@ -293,7 +364,11 @@ mod tests {
             color: Some(0xff0000),
             ..CharStyle::default()
         };
-        let colored = Value::Text(Text::styled("abcde", red));
-        assert_eq!(write(&colored), Err(Unwritable::Formatted));
+        for style in [red, CharStyle::opaque(CharStyle::UNKNOWN)] {
+            let styled = Value::Text(Text::styled("abcde", style));
+            assert_eq!(write(&styled), Err(Unwritable::Formatted));
+        }
+        let unknown = marks.written(Some(&formatting), 8, (&Value::text("x"), "x"), "");
+        assert_eq!(unknown, Err(Unwritable::Unknown));
     }
 }
