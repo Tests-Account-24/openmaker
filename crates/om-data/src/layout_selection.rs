@@ -76,6 +76,9 @@ impl SelectAll {
             (_, Target::Excluded) => false,
             (Self::Layout, _) => true,
             (Self::Kind(requested), Target::Object(kind)) => kind == requested,
+            // Every external object is still of the stored kind External,
+            // whatever its type.
+            (Self::Kind(ObjectKind::External), Target::External(_)) => true,
             (Self::External(requested), Target::External(external)) => external == requested,
             (Self::Kind(_) | Self::External(_), _) => false,
         }

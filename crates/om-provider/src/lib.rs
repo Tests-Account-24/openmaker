@@ -7436,6 +7436,11 @@ mod tests {
         // selects the plug-in object.
         assert_eq!(selected(SelectAll::External(ExternalType::Chart)), [11]);
         assert_eq!(selected(SelectAll::External(ExternalType::WebViewer)), [12]);
+        // The stored kind alone still takes all three.
+        assert_eq!(
+            selected(SelectAll::Kind(ObjectKind::External)),
+            [11, 12, 13]
+        );
         let same = |key| {
             let selected = geometry.iter().filter(|obj| obj.key == key);
             let same = SameKinds::of(selected.map(|obj| obj.selection));
