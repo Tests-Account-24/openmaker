@@ -817,7 +817,14 @@ occurrences; the host accepts an occurrence key in a sort spec
 empty spec or an entry whose order is `kCustomOrder` (4, an in-memory
 explicit value order); value-list, summary and language entries can be
 sorted by the host [O code]. Sort fields in a related occurrence sort by
-the first related value (Claris) [I].
+the first related value (Claris) [I]. An entry that cannot be evaluated
+when the step runs is ignored and the rest of the order applies: Claris's
+Sort Records reference says "Items in the sort order that aren't valid
+when the script step is performed are ignored", and gives the case of a
+`Contacts::Last Name` entry run while another table is active [I, Claris;
+the error then reported is unmeasured]. FileMaker Pro left a portal's rows
+in relationship order for an order on a disconnected occurrence
+(layout-model.md 5.3.2) [O].
 
 ### 11.2 Find requests (`06`, `KRequests`)
 
@@ -1315,7 +1322,11 @@ container. The step builders could join `tools/fms-script-harness`.
 
 - Sort: the meaning of an order byte other than 0/1 when stored (never
   written); the summary reorder was not executed; whether the host's
-  SortList accepts `02 01 00` empty keys as well as `00` (not sent yet).
+  SortList accepts `02 01 00` empty keys as well as `00` (not sent yet);
+  the error Sort Records reports when it ignores an entry it cannot
+  evaluate (11.1.4), the order when it ignores every entry, and whether
+  summaries, a grouped export and a later layout whose occurrence can
+  evaluate the entry treat the found set as sorted by it.
 - Find: the exact instruction sequence FileMaker Pro sends for several
   requests (11.2.5); the unpacked criterion key for a `KUnknown` table never
   observed.

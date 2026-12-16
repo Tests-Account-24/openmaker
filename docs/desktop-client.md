@@ -1330,8 +1330,17 @@ relationship sort, the related record first in creation order
 its context. Numbers, dates and times compare by value. Custom value
 lists rank by the original text, including a stored date's padding and
 separators. FileMaker's related sort and a sorted relationship's first
-record are not measured. Fail with 3:
-- a related field of an imported table, or of an unrelated occurrence;
+record are not measured. A field of another table's occurrence that no
+relationship reaches from the layout's is left out and the rest of the
+order applies, as Claris documents (script-steps.md 11.1.4); a script's
+step then gives 0, FileMaker's error being unmeasured
+([#628](https://github.com/OpenMaker-Dev/openmaker/issues/628)).
+The window's sort still names the entry, so summaries do not group by
+the sort fields after it yet, and an export grouped by them fails with
+1224 ([#2120](https://github.com/OpenMaker-Dev/openmaker/issues/2120)).
+Fail with 3:
+- a related field of an imported table, or of another occurrence of the
+  layout's table that no relationship reaches;
 - a related summary or container field, or a later repetition;
 - a summary's reordering by a related field, and a summary of another
   occurrence;
