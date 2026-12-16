@@ -689,6 +689,23 @@ and OnWindowTransaction, as FileMaker Server's engine answered them
   OpenMaker skips both formulas and applies the same refusal if an inline
   field is present. These two details are unverified. Editing the target
   formula sets or clears the flag. Editing only the value leaves it alone.
+- In a desktop script calculation, a direct reference to a record's
+  stored Text field fails with error 3 if OpenMaker cannot decode its
+  text. An absent cell is still empty. Once the window replaces every
+  unreadable repetition of a field, the next step can read the new
+  value before Commit Records. Revert restores the stored bytes and
+  the refusal. A separate refusal from a pending calculation still
+  applies.
+  Set Field, Set Field By Name and Insert Calculated Result refuse to
+  write a field from such a read, even if the formula handles the error.
+  Replace Field Contents by calculation stops at that record. Earlier
+  replacements stay committed. The refusal covers all repetitions of the
+  field and lasts for the step that read it. It does not follow a value
+  through a variable to another step
+  ([#2332](https://github.com/OpenMaker-Dev/openmaker/issues/2332)).
+  This is OpenMaker's safeguard
+  ([#2291](https://github.com/OpenMaker-Dev/openmaker/issues/2291)).
+  FileMaker Pro's behavior on these bytes is unmeasured.
 - New Window opens an OS window with its own layout, found set, mode and
   record; Select Window and Close Window work by name.
 - If a script leaves an edit before the desktop loads the record's page,

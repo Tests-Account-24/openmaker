@@ -164,3 +164,99 @@ fn scripts_set_global_fields_for_their_session() {
     // value.
     assert_eq!(setting_elsewhere(&hosted), "stored");
 }
+
+fn open_unreadable(
+    tag: &str,
+    root: &mut om_hbam::OwnedNode,
+    bytes: &[u8],
+) -> (hosted::Hosted, common::App) {
+    root.put(
+        &[
+            &uint_segment(TABLE),
+            &[5],
+            &om_hbam::serial::encode(1),
+            &uint_segment(fixture::NAME),
+        ],
+        om_hbam::OwnedNode::leaf(Vec::new(), bytes.to_vec()),
+    );
+    let file = fixture::TempFile::from_tree(tag, root);
+    let hosted = hosted::host_file(
+        tag,
+        Path::new(&file.0),
+        fixture::FILE,
+        (fixture::ACCOUNT, fixture::PASSWORD),
+    );
+    let mut app = common::harness(Box::new(hosted.provider()));
+    hosted.fill_form(&mut app);
+    common::click(&mut app, "Open");
+    (hosted, app)
+}
+
+#[test]
+fn a_step_cannot_write_the_empty_substitute_for_an_unreadable_text_cell() {
+    use om_hbam::{record::records, Cell, HbamFile};
+    let script = fixture::script(
+        1,
+        "Read stored text",
+        vec![
+            fixture::on(86, true),
+            set_field(SETTING, r#""kept""#),
+            set_field(SETTING, r#"Tasks::Name & "x""#),
+            set_variable("$copy", "Get ( LastError )"),
+            set_field_by_name(
+                r#""Tasks::Name""#,
+                r#"If ( IsValid ( Tasks::Name ) ; "empty" ; "invalid" )"#,
+            ),
+            set_variable("$replace", "Get ( LastError )"),
+            // An absent cell is empty. Skipping the branch that reads
+            // Name lets the next edit and its commit go ahead.
+            set_field(
+                fixture::COUNT,
+                "If ( IsEmpty ( Tasks::Code ) ; Tasks::Count + 1 ; Length ( Tasks::Name ) )",
+            ),
+            ScriptStep::new(75),
+            show(r#"$copy & "/" & $replace & "/" & Get ( LastError ) & "/" & Tasks::Setting"#),
+        ],
+    );
+    let mut root = fixture::tree(&[script], true);
+    // A lone surrogate in the stored bytes, as in the record rules test.
+    let bytes = [0x0e, 0xd8, 0].map(|b| b ^ 0x5a).to_vec();
+    let (hosted, mut app) = open_unreadable("unreadable-step-text", &mut root, &bytes);
+    common::wait_until(&mut app, "hosted file", |app| {
+        assert!(app.state().error().is_none(), "{:?}", app.state().error());
+        app.state().is_settled()
+    });
+    expect(&mut app, "Read stored text", "3/3/0/kept");
+    let file = HbamFile::open(hosted.file()).unwrap();
+    let rows = records(&file.key_tree().unwrap(), TABLE);
+    assert_eq!(rows[0].text(fixture::COUNT).unwrap().unwrap(), "4");
+    assert_eq!(rows[0].cells[&fixture::NAME], Cell::Value(bytes));
+}
+
+#[test]
+fn a_script_can_read_its_replacement_for_unreadable_text_before_commit() {
+    use om_hbam::{record::records, HbamFile};
+    let repair = fixture::script(
+        1,
+        "Replace stored text",
+        vec![
+            fixture::on(86, true),
+            set_field(fixture::NAME, r#""fresh""#),
+            set_variable("$write", "Get ( LastError )"),
+            set_field(SETTING, r#"Tasks::Name & "x""#),
+            show(r#"$write & "/" & Get ( LastError ) & "/" & Tasks::Setting"#),
+            ScriptStep::new(75),
+        ],
+    );
+    let mut root = fixture::tree(&[repair], true);
+    let bytes = [0x0e, 0xd8, 0].map(|b| b ^ 0x5a);
+    let (hosted, mut app) = open_unreadable("repair-step-text", &mut root, &bytes);
+    common::wait_until(&mut app, "hosted file", |app| {
+        assert!(app.state().error().is_none(), "{:?}", app.state().error());
+        app.state().is_settled()
+    });
+    expect(&mut app, "Replace stored text", "0/0/freshx");
+    let file = HbamFile::open(hosted.file()).unwrap();
+    let rows = records(&file.key_tree().unwrap(), TABLE);
+    assert_eq!(rows[0].text(fixture::NAME).unwrap().unwrap(), "fresh");
+}
