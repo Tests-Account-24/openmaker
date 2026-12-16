@@ -1386,7 +1386,7 @@ impl OpenMakerApp {
     /// records have loaded, the data its calculations, portals and their
     /// rows' records read is in (`Calculations::awaiting_data`), no portal
     /// row click waits for its row (`DocumentState::awaiting_portal`), and
-    /// no script runs or is about to (the layout's OnLayoutEnter).
+    /// no script runs or is about to (OnLayoutEnter or a queued Tab).
     pub fn is_settled(&self) -> bool {
         self.w.session.as_ref().is_some_and(|s| {
             // A layout the account may not see loads nothing: its gray
@@ -1397,6 +1397,7 @@ impl OpenMakerApp {
                     && s.pending.is_none()
         }) && !self.script.running
             && self.w.pending_enter.is_none()
+            && !self.navigation_key_pending()
             && !self.w.reconnected
             // A window whose connection is gone reads nothing: it waits
             // for no data.

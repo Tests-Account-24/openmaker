@@ -124,7 +124,7 @@ pub(crate) struct DocumentState {
     /// painted, as `first_candidates` (place, paint order, target): the
     /// stops Tab and Shift-Tab move through (#848).
     tab_stops: Vec<TabStop>,
-    /// Tab can start an enter trigger in a portal this frame.
+    /// Tab can run a trigger on leaving or entering a portal field.
     portal_tab_trigger: bool,
     /// `tab_stops` as the last frame painted them.
     painted_stops: Vec<TabStop>,
@@ -1317,10 +1317,14 @@ impl DocumentState {
         // (`tab_goal`).
         if enters {
             if row.is_some() && !self.portal_tab_trigger {
+                use om_data::runtime::TriggerEvent::{self, *};
                 self.portal_tab_trigger = object.triggers.iter().any(|trigger| {
-                    trigger.event == om_data::runtime::TriggerEvent::ObjectEnter.id()
-                        && trigger.script.is_some()
+                    trigger.script.is_some()
                         && trigger.modes & 1 != 0
+                        && matches!(
+                            TriggerEvent::from_id(trigger.event),
+                            Some(ObjectEnter | ObjectValidate | ObjectSave | ObjectExit)
+                        )
                 });
             }
             let order = self.tab_stops.len();

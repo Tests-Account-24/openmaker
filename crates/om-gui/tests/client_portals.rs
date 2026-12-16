@@ -4971,25 +4971,27 @@ fn separate_portals(root: &mut OwnedNode) {
     );
 }
 
-/// An exit can read the portal again before the next editor's enter
-/// script starts. The key sent with Tab belongs to that next editor.
+/// A key sent with Tab follows the exit decision, even when the next
+/// editor has no enter script or the exit reads the portal again.
 #[test]
 fn typing_through_a_portal_exit_reaches_the_next_editor() {
-    for (separate, approve) in [(false, true), (true, true), (true, false)] {
+    for (separate, approve, enter) in [
+        (false, true, true),
+        (true, true, true),
+        (true, false, true),
+        (true, false, false),
+    ] {
         let hosted = host_with("tab-columns", |root| {
             if separate {
                 separate_portals(root);
             }
             let exit = if approve { BODY_ENTER } else { COMMIT_VETO };
             add_object_triggers(root, PORTAL_BODY, &[(TriggerEvent::ObjectExit, exit)]);
-            add_object_triggers(
-                root,
-                PORTAL_EXTRA,
-                &[
-                    (TriggerEvent::ObjectEnter, BODY_ENTER),
-                    (TriggerEvent::ObjectExit, BODY_ENTER),
-                ],
-            );
+            let mut triggers = vec![(TriggerEvent::ObjectExit, BODY_ENTER)];
+            if enter {
+                triggers.push((TriggerEvent::ObjectEnter, BODY_ENTER));
+            }
+            add_object_triggers(root, PORTAL_EXTRA, &triggers);
             tab_places(root, &[(PORTAL_BODY, 1), (PORTAL_EXTRA, 2)]);
         });
         let mut app = open(&hosted);
@@ -5011,8 +5013,17 @@ fn typing_through_a_portal_exit_reaches_the_next_editor() {
             },
             egui::Event::Text("X".into()),
         ]);
-        let target = if approve { extra } else { body_editor() };
+        let target = if approve {
+            extra.clone()
+        } else {
+            body_editor()
+        };
         common::wait_until(&mut app, "typing after Tab", |app| {
+            if !approve {
+                if let Some(node) = app.query_all(extra.clone()).next() {
+                    assert_eq!(node.value().as_deref(), Some(""));
+                }
+            }
             app.state().is_settled()
                 && app
                     .query_all(target.clone())
@@ -5020,7 +5031,7 @@ fn typing_through_a_portal_exit_reaches_the_next_editor() {
                     .is_some_and(|node| node.is_focused() && node.value().as_deref() == Some("X"))
         });
         if !approve {
-            // Extra never took focus. Neither of its triggers should run.
+            // Extra never took focus. None of its triggers should run.
             assert_eq!(
                 &app.state().scripts_started()[started..],
                 [format!("ObjectExit {COMMIT_VETO}")]

@@ -166,7 +166,7 @@ enum Capture {
     Triggers,
     /// Every editing key waits behind the earlier keys or the trigger.
     Waiting,
-    /// A Tab and later keys may arrive before the enter trigger starts.
+    /// A Tab and later keys may arrive before exit or entry triggers start.
     /// Leave ordinary typing to the document as usual.
     PortalTab,
 }

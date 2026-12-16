@@ -3907,6 +3907,13 @@ both trials only the exit ran, price stayed 33 and the record state
 was 2. In all three trials Revert returned 0 and the earlier records
 were unchanged.
 
+[O] FileMaker Pro 26.1.1 on macOS, another local copy with the price
+field's OnObjectEnter removed
+([#1739](https://github.com/OpenMaker-Dev/openmaker/issues/1739)).
+With the same refusing OnObjectExit on cost, pressing Tab then 4
+replaced the selected 23 with 4. Price still showed 33. Revert
+restored 23. The interval between the keys was not measured.
+
 [U] Whether the later keys arrived during a trigger in FileMaker,
 other key intervals and selection ranges, refusal during validation
 or field save, clicks, moves between rows or portals and scripts that
