@@ -5089,14 +5089,36 @@ fn button_click(
 /// comes back, and the button stays Normal while a press begun on another
 /// object is held, as native buttons behave; FileMaker Pro's transitions,
 /// and whether Pressed wins over Hover, are unmeasured.
+///
+/// egui forgets which click-only response a press began on once the press
+/// is held or moved past a click's limits, so the response that took the
+/// primary press is remembered, with the press's start time, until the
+/// press ends ([`pressed_button_key`]). A response that only senses hover
+/// never takes a press: it shows hover alone.
 fn button_state(ui: &Ui, id: egui::Id, checked: bool) -> i32 {
     let response = ui
         .ctx()
         .read_response(id)
-        .filter(|response| ui.is_enabled() && response.enabled() && response.contains_pointer());
-    let pressed = response.as_ref().is_some_and(|response| {
-        response.is_pointer_button_down_on() && ui.input(|i| i.pointer.primary_down())
+        .filter(|response| ui.is_enabled() && response.enabled());
+    let press = ui.input(|i| {
+        i.pointer
+            .press_start_time()
+            .filter(|_| i.pointer.primary_down())
     });
+    let key = pressed_button_key(ui.ctx());
+    if let Some(start) = press {
+        if response
+            .as_ref()
+            .is_some_and(|response| response.is_pointer_button_down_on())
+        {
+            ui.ctx().data_mut(|data| data.insert_temp(key, (id, start)));
+        }
+    }
+    let owns_press = press.is_some_and(|start| {
+        ui.ctx().data(|data| data.get_temp::<(egui::Id, f64)>(key)) == Some((id, start))
+    });
+    let response = response.filter(|response| response.contains_pointer());
+    let pressed = owns_press && response.is_some();
     let hovered = response.is_some_and(|response| response.hovered());
     match (checked, pressed, hovered) {
         (false, true, _) => 3,
@@ -5106,6 +5128,13 @@ fn button_state(ui: &Ui, id: egui::Id, checked: bool) -> i32 {
         (true, false, true) => 10,
         (true, false, false) => 7,
     }
+}
+
+/// Where this viewport keeps the button response that took the primary
+/// press held now, with the press's start time; a stale entry from an
+/// earlier press never matches the current one's time.
+fn pressed_button_key(ctx: &egui::Context) -> egui::Id {
+    egui::Id::unique("openmaker-pressed-button").with(ctx.viewport_id())
 }
 
 /// Whether the current record's named editor for `object` has the

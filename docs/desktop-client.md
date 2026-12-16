@@ -1136,12 +1136,20 @@ Browse shows no authoring part tabs or object kind captions.
   state, and each property falls back as the style cascade does (6.7),
   down to Normal (or the active segment's Checked state) where the file
   saves none. In a portal or List view only the row under the pointer
-  changes. Nothing repaints beyond the frames pointer input already draws.
+  changes. Choosing the state requests no repaint of its own, since
+  pointer input already draws a frame; an icon tinted for the new state
+  may still need rasterizing, and the SVG loader repaints while it waits
+  and once the icon is drawn.
   - OpenMaker's choices, since FileMaker Pro's transitions are unmeasured:
-    a press dragged off the button draws Normal until it comes back, as
-    native buttons do; Pressed wins over Hover; a button stays Normal while
-    a press begun elsewhere is held. On a touch screen (OpenMaker Go) a
-    finger down on a button shows Pressed.
+    the button that took the press stays Pressed while the press is held
+    over it, however long or far it has moved; a press dragged off the
+    button draws Normal until it comes back, as native buttons do; Pressed
+    wins over Hover; a button stays Normal while a press begun elsewhere
+    is held.
+  - A bar segment that performs nothing takes no click or keyboard focus,
+    so it shows hover only: Hover (or checkedhover when it is the active
+    segment) under the pointer, and its plain state, Normal or Checked,
+    while the mouse button is down on it.
   - **Not covered**, drawn Normal as before: buttons that perform nothing
     (other than segments), popover buttons in portal rows, which take no
     click, the objects inside a grouped button, and keyboard focus on a
@@ -1149,6 +1157,10 @@ Browse shows no authoring part tabs or object kind captions.
     more than 6 points runs nothing when it is let go, though it showed
     Pressed (egui's click limits,
     [#2254](https://github.com/OpenMaker-Dev/openmaker/issues/2254)).
+  - OpenMaker Go shows no Pressed state: a tap reaches the window only
+    once the touch gesture is recognized, with its press and release in
+    the same pass (`mobile/core/src/surface.rs`), so no frame is drawn
+    with the button held.
 - The occurrence mapping accepts only the catalog encoding verified in real
   files; other encodings report an error.
 

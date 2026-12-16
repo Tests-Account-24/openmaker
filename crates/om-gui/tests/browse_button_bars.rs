@@ -632,7 +632,9 @@ fn a_popover_segment_keeps_selection_separate_from_expansion() {
 }
 
 /// A button draws its saved Hover style under the pointer and its Pressed
-/// style while pressed, and Normal again once a held press leaves it.
+/// style while pressed, Normal once a held press leaves it, and Pressed
+/// again when it comes back. The press stays Pressed after it moves past a
+/// click's distance, where egui no longer counts it as down on the button.
 /// `OM_SCREENSHOTS` keeps the button in each state.
 #[test]
 fn a_button_draws_its_saved_hover_and_pressed_styles() {
@@ -651,12 +653,17 @@ fn a_button_draws_its_saved_hover_and_pressed_styles() {
         pressed,
         modifiers: egui::Modifiers::NONE,
     };
+    // Further than egui's 6-point click distance, still inside the button.
+    let moved = center + egui::vec2(10.0, 0.0);
     let mut shots = Vec::new();
     for (name, event) in [
         ("rest", egui::Event::PointerMoved(away)),
         ("hover", egui::Event::PointerMoved(center)),
         ("pressed", press(center, true)),
+        ("pressed-moved", egui::Event::PointerMoved(moved)),
         ("pressed-off", egui::Event::PointerMoved(away)),
+        ("pressed-back", egui::Event::PointerMoved(center)),
+        ("released", press(center, false)),
     ] {
         app.event(event);
         shots.push((name, common::rendered(&mut app)));
@@ -680,7 +687,8 @@ fn a_button_draws_its_saved_hover_and_pressed_styles() {
         .map(|(name, image)| (*name, image.get_pixel(x, y).0))
         .collect();
     let [normal, hover, pressed] = STATE_FILLS.map(|(_, rgb)| rgb);
-    for ((name, shown), expected) in shown.iter().zip([normal, hover, pressed, normal]) {
+    let expected = [normal, hover, pressed, pressed, normal, pressed, hover];
+    for ((name, shown), expected) in shown.iter().zip(expected) {
         assert!(
             (0..3).all(|i| shown[i].abs_diff(expected[i]) <= 2),
             "{name}: {shown:?}, expected {expected:?}"
