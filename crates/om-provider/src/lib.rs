@@ -905,13 +905,22 @@ impl NativeProvider {
 
     /// Refuse a change to a read-only file before anything is sent:
     /// FileMaker's error 6, "File is read-only".
-    fn require_writable(&self) -> Result<(), DataError> {
+    fn refuse_read_only(&self) -> Result<(), DataError> {
         if self.read_only() {
             Err(DataError::with_code(
                 6,
                 "This file is read-only: changes to it cannot be saved.",
             ))
-        } else if !self.records_allowed() {
+        } else {
+            Ok(())
+        }
+    }
+
+    /// [`Self::refuse_read_only`], then refuse a change the account's
+    /// privilege set does not allow.
+    fn require_writable(&self) -> Result<(), DataError> {
+        self.refuse_read_only()?;
+        if !self.records_allowed() {
             // FileMaker's 200, "Record access is denied" (the host refuses
             // the write with it too), with FileMaker Pro's alert text (#137).
             Err(DataError::with_code(200, PRIVILEGE_DENIED))

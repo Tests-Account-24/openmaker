@@ -3188,6 +3188,10 @@ impl NativeProvider {
         request: &om_data::RecordEditRequest,
     ) -> Result<om_data::EditPreparation, DataError> {
         use om_data::EditPreparation::{Prepared, Unavailable};
+        // A file that cannot be written takes no edit at all: FileMaker Pro
+        // refuses a script's Set Field there with 6 and sends no lock, so
+        // the Commit Records after it has nothing to commit (#921).
+        self.refuse_read_only()?;
         let baseline = request.baseline;
         let Some(version) = baseline.version else {
             return Ok(Unavailable);
