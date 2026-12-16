@@ -5197,6 +5197,11 @@ is marked as OpenMaker's decision, with its reason.
        state found wrong. One rule for both also lets the open that
        finishes an install repeat the step without asking which it is.
 
+     A write of this step that the device drops after reporting it done
+     brings the older checkpoint back at the open after the next power
+     loss, and nothing retires it then
+     ([#2069](https://github.com/OpenMaker-Dev/openmaker/issues/2069)).
+
      The groups the installed state has open then hold the room for their
      later application, as at an open (section 6.9), and what the old
      state's groups held goes back.
