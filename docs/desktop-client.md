@@ -679,8 +679,11 @@ Browse shows no authoring part tabs or object kind captions.
   measured blur (layout-model.md 9.2). An accompanying inset is still
   omitted. Buttons, multiple outer layers, translucent shadows or fills,
   rounded shapes and nested objects remain outside this support.
-- Text objects in Browse draw an edge only when its style resolves to a
-  line. A width and color alone leave the edge hidden.
+- Text objects and [portal rows](https://github.com/OpenMaker-Dev/openmaker/issues/1926)
+  in Browse draw an edge only when its style resolves to a line. A width
+  and color alone leave the edge hidden. OpenMaker checks the row after
+  applying alternate and active styles, an inference from normal rows
+  (layout-model.md 6.5).
 - Styled layout labels keep the stored formatting of literal text around
   a merge symbol or field. The replacement takes the styling at its
   opening delimiter. OpenMaker also applies this rule to merge variables
@@ -966,9 +969,20 @@ Browse shows no authoring part tabs or object kind captions.
   Picture cannot show, a PDF without its header, a file the player would
   not play) is refused with 734 or 700 before an edit is prepared or data
   uploaded. [Container menus and file dialogs](re/containers.md#desktop-menus-and-file-dialogs-2026-11-02)
-- Button icons come from the file's library root `31` as the original SVG,
-  colored through the icon component's style; no application icon is
-  substituted for a file's library image.
+- Buttons and popover buttons use the file's own library icons (root
+  `31`), even when only a popover button uses an image on the layout
+  ([#1061](https://github.com/OpenMaker-Dev/openmaker/issues/1061)).
+  The icon component's style colors the original SVG.
+- In Browse and Layout mode, a labeled button reserves its inner border's
+  padding before placing the text and icon. This leaves room for a separate
+  control over the edge of the button without changing the clickable area
+  ([#1921](https://github.com/OpenMaker-Dev/openmaker/issues/1921)).
+  OpenMaker uses absolute lengths and falls back to a 6 pt inset for a
+  left or right icon when that edge has no padding value. The 4 pt gap
+  beside the icon is an approximation. Applying the padding to label-only
+  buttons, segments, popover buttons and other icon placements is inferred
+  from buttons with an icon on the right (layout-model.md 5.6.1).
+  Image-only buttons keep their icon centered in the whole frame.
 - A button with FileMaker Pro 26.1's "Calculated icon" (`buttonObj.flags`
   `0x4`, layout-model.md 5.3.4) shows in Browse the SVG text its
   `KButtonIconSvgCalc` formula (`91`) gives on the record, in the library
@@ -2554,7 +2568,7 @@ paint routines in their normal style at the current draft frames. Button
 icons and labels use the saved placement. Merge text shows its stored
 markers and fields show their design names. The editor draws this artwork
 without evaluating record calculations or running document actions. If an icon
-cannot be resolved, a labeled button keeps its full-width label and an
+cannot be resolved, a labeled button uses the full width inside its padding and an
 image-only button uses the canvas's outline and caption.
 Saved web viewers show a centered OpenMaker globe and their stored address
 expression in the upper left. Layout mode never loads a page. The caption

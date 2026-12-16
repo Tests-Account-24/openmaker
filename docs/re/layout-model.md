@@ -1807,6 +1807,21 @@ clip the text while the icon keeps its size. A popover button with the
 icon above matched the ordinary button.
 [Native Browse check](https://github.com/OpenMaker-Dev/openmaker/issues/1016#issuecomment-7185360328).
 
+**Button padding.** [O] In a macOS Browse comparison
+([#1921](https://github.com/OpenMaker-Dev/openmaker/issues/1921)), four
+left-aligned buttons with merge fields and an 8 pt icon on the right
+(`displayType` 5) stored 25 pt of left padding on `inner_border`
+(component 2, property 104). Each shared its left edge with a separate
+23 or 25 pt minus button. FileMaker Pro drew all four labels about 25 pt
+inside the frame, clear of the minus buttons. Right padding was 3 or
+5 pt, with the chevrons inset from that edge.
+[I] The four padding properties 101-104 on this component inset the box
+for the label and its icon before the two are positioned. A stored
+inset, including zero, sets the distance from the edge to the icon.
+[U] The screenshot did not establish the exact icon gap or Pro version.
+Label-only buttons, segments, other directions, popover buttons and
+nonzero vertical padding were not compared in this check.
+
 OpenMaker's Browse and Layout mode share these placement directions for
 buttons and popover buttons. Browse supplies evaluated calculated icons.
 Layout mode supplies stored library icons. An image-only button keeps its
@@ -2327,8 +2342,21 @@ color. A Text object with only its top edge enabled retained red and
 (solid, 5), and only the top drew. Removing that last style left all
 edges invisible and the Inspector showed None, with the width and color
 still present. A control with all four styles set to solid drew all four
-edges. Other object kinds and modes were not checked.
+edges. That trial covered only Text objects in Browse.
 [Native comparison](https://github.com/OpenMaker-Dev/openmaker/issues/1091#issuecomment-7191245927)
+
+[O, FileMaker Pro on macOS, version unknown] In a Browse screenshot
+of two scrolling portals, the normal rows (component 12) had a 1 pt
+width and grey color on every edge in the file. One row style had
+no line styles. The other had only a solid right edge. Neither portal
+used alternate rows. Neither showed horizontal rules through the
+unused slots. A vertical sample through the first portal, clear of
+the fields, was white across the saved line, the creation row and
+the empty area below them. The second portal's unused area was
+uniform grey. [I] A portal row, like a Text object, omits the line
+when the edge has no resolved style. [U] Active and alternate rows
+with their own overrides were not measured.
+[Portal row comparison](https://github.com/OpenMaker-Dev/openmaker/issues/1926)
 
 [O] Where a field's text sits when its style stores no vertical align (611).
 None of the 156 field objects of the six English starters resolves 611 from

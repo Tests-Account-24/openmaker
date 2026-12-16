@@ -153,15 +153,43 @@ calculation contexts retain their existing owning-file metadata and
 container callbacks.
 
 Close File and last-window close release only their owning desktop
-session. Other files survive and remain usable. Closing an idle peer while the caller
-is paused preserves the caller's pause and continuation. Closing a different file
-checks every target window for a layout draft or a pending layout save
-before committing any records. If one is present, the script step returns
-error 3 and leaves the whole file open. With Error Capture off, the alert
-asks the user to save or revert the layout before closing. This refusal is
-OpenMaker's choice. FileMaker Pro's prompt and error code are unmeasured
-([#993](https://github.com/OpenMaker-Dev/openmaker/issues/993)). A clean
-file's windows commit before the file closes. Relationship-held sources are refused with error 3, matching the
+session. Other files survive and remain usable. Closing an idle peer while
+the caller is paused preserves the caller's pause and continuation.
+
+Before a script closes another file, OpenMaker checks the target file's
+windows, including hidden ones. A layout draft or pending layout save
+stops the close ([#993](https://github.com/OpenMaker-Dev/openmaker/issues/993)).
+So does typing in the record's named fields, including input awaiting
+preparation. The worker may have an earlier value even when it has
+an edit on the same record. Resolve the edit in the target window
+first. If Set Field left a pending value in a named field and you
+type the stored text back, Save keeps the text you typed. OpenMaker
+checks the pending first repetition as well as the stored value.
+This safeguard is unmeasured in FileMaker Pro
+([#1918](https://github.com/OpenMaker-Dev/openmaker/issues/1918)).
+
+If a window holds an unsaved script edit, a different layout or
+current record stops the close. The worker must also have a pending
+edit for the same window, layout and record
+([#1915](https://github.com/OpenMaker-Dev/openmaker/issues/1915)).
+For related editors, including later repetitions, the worker must
+also hold the same entered text in the same draft and cell. This lets
+a portal entry made by Insert Calculated Result close with the file.
+Typing over that entry stops the close if the worker still has the
+older value. If only the worker holds a related entry, the close also
+stops. Other script edits are checked by ID only. The checks
+run once before the worker commits any of the target file's windows.
+A refusal leaves the whole file open and returns error 3.
+With Error Capture off, the alert identifies the window, layout and
+record ID for an edit on the desktop. For an entry held only by the
+worker, it asks the user to check the file's records. These safeguards
+are OpenMaker's choices. FileMaker Pro's prompt, save behavior and
+error code are unmeasured
+([#1920](https://github.com/OpenMaker-Dev/openmaker/issues/1920)).
+
+If the checks pass, the worker commits the edits it holds for each
+window before closing the file.
+Relationship-held sources are refused with error 3, matching the
 restriction in the [Close File reference](https://help.claris.com/en/pro-help/content/close-file.html).
 Whether a file holds the one being closed is asked by host, port and name
 (a hosted file by `fmnet:/host:port/Name`), so a relationship to a file of

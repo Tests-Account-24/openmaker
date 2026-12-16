@@ -50,14 +50,20 @@ unclassified data. This can make design analysis report incomplete
 references and prevent placing the step on a button.
 
 For a [long stored concatenation](re/calc-encoding.md#long-concatenations),
-the decoder represents 151 to 1,000 consecutive prefix `&` operators as one
-call. The evaluator joins the values from left to right and checks the text
-size after each join. The encoder restores the binary operators. The upper
-bound is OpenMaker's own limit. Shorter runs, other operators and formulas
-compiled from source still have the usual nesting limit of 150. A caller
-requesting a lower depth limit gets the binary tree or a decode error.
-Only the local global Text trials were compared with FileMaker. Other uses
-of the shared decoder and evaluator are inferred.
+the decoder reads each run of consecutive prefix `&` operators whole,
+wherever it sits in the formula. It keeps the run's binary joins when they
+fit within the nesting limit of 150 from the run's position, counting the
+depth of each operand, so a formula within the limit decodes to binary joins
+alone. Otherwise it represents the run, of up to 1,000 operators, as one
+call one level deep, whose operands nest as they would under any other
+function. The evaluator joins the values from left to right and checks the
+text size after each join. The encoder restores the binary operators. The
+upper bound is OpenMaker's own limit. Other operators and formulas compiled
+from source still have the usual nesting limit of 150. A caller requesting
+a lower depth limit gets the binary tree or a decode error. Only the local
+global Text trials of runs at the top of a formula were compared with
+FileMaker. Runs nested in another expression, and other uses of the shared
+decoder and evaluator, are inferred.
 
 ## Oracles
 
@@ -286,9 +292,16 @@ both file and system. Afternoon times included PM and omitted zero
 seconds. Other formats, client scripts on hosted files and mobile use
 are inferred. Scripts running on OpenMaker Server still use elapsed
 time ([#1517](https://github.com/OpenMaker-Dev/openmaker/issues/1517)).
-Arithmetic still produces elapsed time even with CurrentTime on the left
-([#1514](https://github.com/OpenMaker-Dev/openmaker/issues/1514),
-[FileMaker comparison](re/calc-functions.md#614-currenttime-as-text)).
+Adding a number to CurrentTime or subtracting one from it keeps the
+clock format, as measured for `+ 0`, `+ 1` and `- Seconds ( t )`.
+With the number on the left, or for the time of a timestamp, the sum
+is elapsed ([FileMaker comparison](re/calc-functions.md#614-currenttime-as-text)).
+OpenMaker gives the clock reading its own time style, which displays as
+a time of day. Not measured: the style also survives a chained sum
+(`t + 1 + 1`) and `GetAsTime ( t )`, while sums with text or another
+time and `Abs ( t )` stay elapsed, and so does a sum that leaves the
+day (`24:00:00`, `-0:00:01`), whose clock form would read back as
+another time.
 
 Insert Current Date, Insert Current Time, Insert Current User Name,
 Insert Text and Insert Calculated Result resolve a
@@ -630,6 +643,13 @@ and OnWindowTransaction, as FileMaker Server's engine answered them
   trigger. The alert names the window, layout and record ID. Return to
   that record on the original layout to save or revert the edit
   ([#1900](https://github.com/OpenMaker-Dev/openmaker/issues/1900)).
+  When any of these commands raises the alert, it also cancels an
+  earlier Close Window still waiting for its trigger or for the script
+  to finish. Returning to the edited record and resuming the trigger
+  cannot restart that close. A later Close File or Exit Application
+  step starts a separate close and can run the close triggers again.
+  This safeguard is unmeasured in FileMaker Pro
+  ([#1908](https://github.com/OpenMaker-Dev/openmaker/issues/1908)).
   If the record is unreachable (for example, a script deleted it), the
   user cannot close the window or quit while the edit remains. There is
   no separate discard command
@@ -652,9 +672,16 @@ and OnWindowTransaction, as FileMaker Server's engine answered them
   If the script sends back a new edit, even on the same record, that
   edit can replace the first one
   ([#1910](https://github.com/OpenMaker-Dev/openmaker/issues/1910)).
-  Commit and Revert then clear the new edit. A successful reply preparing
-  typed input on the visible record can also replace the hidden edit
+  Commit and Revert then clear the new edit.
+  When typing requires the provider to prepare an edit, the desktop
+  checks for a pending edit on another layout or record before sending
+  the request and again when the reply arrives. If the two edits
+  conflict, it keeps the pending script edit and refuses the typed input. Choose
+  **Discard Input** to clear the refused text, then return to the
+  original record to save or revert its changes
   ([#1906](https://github.com/OpenMaker-Dev/openmaker/issues/1906)).
+  This check does not run when the window holds a new record or
+  the provider accepts input without preparation.
   These are OpenMaker behaviors, unmeasured in FileMaker Pro.
 - [Allow Formatting Bar](https://github.com/OpenMaker-Dev/openmaker/issues/93)
   controls whether the current window can show the bar. Off hides it
@@ -2290,6 +2317,13 @@ keeps the selected row unless the user changes the target. In the local
 comparison, assigning a price twice and deleting the draft on blank
 row 3 left both saved prices intact. FileMaker Pro resumed on a timer.
 The same behavior with the Continue button is inferred.
+
+A step that [leaves the portal](https://github.com/OpenMaker-Dev/openmaker/issues/1789)
+releases that editor too: Go to Field with no target, or Go to Object
+naming a missing object with error capture on. After Continue,
+`Get ( ActivePortalRowNumber )` stays 0 unless the user entered a row
+during the pause. This was not compared with FileMaker Pro and is
+inferred.
 
 In a related portal with a known order, Go to Portal Row
 [without Select](https://github.com/OpenMaker-Dev/openmaker/issues/1798)
