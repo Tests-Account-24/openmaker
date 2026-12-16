@@ -527,6 +527,10 @@ and OnWindowTransaction, as FileMaker Server's engine answered them
   calculations do. That FileMaker Pro's Browse computes them so is
   inferred. A page does not yet compute them over a record
   [created in the transaction](https://github.com/OpenMaker-Dev/openmaker/issues/2376).
+  A script's `ExecuteSQL` that finds by an indexed field with `=`
+  [misses a staged record](https://github.com/OpenMaker-Dev/openmaker/issues/2382)
+  that matches only by its staged value, which a scan and a page's
+  calculation find.
   Until Commit Transaction, a staged record's
   [stored calculations](https://github.com/OpenMaker-Dev/openmaker/issues/2007)
   keep their stored values, and its related sets follow its stored match

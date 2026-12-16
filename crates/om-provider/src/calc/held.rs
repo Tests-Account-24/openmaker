@@ -59,10 +59,12 @@ pub(super) fn apply(
 }
 
 /// A record page's source with the held edits over it: a record they
-/// edit reads its held cells ([`apply`]), once per page; every other read
-/// is `inner`'s, related sets and their match keys included, as in the
-/// calculation data a window asks for. `inner` keeps only the host's
-/// values, so what it read stays valid for the working set.
+/// edit reads its held cells ([`apply`]), once per page, and an index
+/// read ([`CalcSource::lookup`]) adds the records whose field they edit.
+/// Every other read is `inner`'s, related sets and their match keys
+/// included, as in the calculation data a window asks for. `inner` keeps
+/// only the host's values, so what it read stays valid for the working
+/// set.
 pub(super) struct HeldSource<'a> {
     inner: &'a dyn CalcSource,
     held: HeldEdits<'a>,
@@ -198,8 +200,29 @@ impl CalcSource for HeldSource<'_> {
         self.inner.prefetch(table, ids)
     }
 
+    /// The host's answer, with the records whose `field` is held edited:
+    /// the host's index lists them under their saved values, and a held
+    /// value may hold `text` now. The caller checks each candidate against
+    /// [`Self::record`], which drops one whose held value no longer
+    /// matches, so an index read finds what a scan does.
     fn lookup(&self, table: u64, field: u64, text: &str) -> Result<Option<Arc<[u64]>>, CalcError> {
-        self.inner.lookup(table, field, text)
+        let Some(found) = self.inner.lookup(table, field, text)? else {
+            return Ok(None);
+        };
+        let reps = self
+            .schema
+            .table(table)
+            .and_then(|def| def.fields.get(&field))
+            .map_or(1, |def| def.repetitions);
+        let cells: Vec<u64> = (1..=reps).filter_map(|rep| cell_key(field, rep)).collect();
+        let mut ids: Vec<u64> = self.held.editing(table, &cells).collect();
+        if ids.is_empty() {
+            return Ok(Some(found));
+        }
+        ids.extend(found.iter().copied());
+        ids.sort_unstable();
+        ids.dedup();
+        Ok(Some(ids.into()))
     }
 
     fn interrupted(&self) -> bool {
