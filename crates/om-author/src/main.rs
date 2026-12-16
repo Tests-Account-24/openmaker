@@ -272,6 +272,10 @@ struct Args {
     data_source_name: Option<String>,
     kinds: Option<String>,
     direction: Option<String>,
+    /// Every option given more than once, once each. Most keep their last
+    /// value; find-uses refuses a repeated reference option rather than
+    /// look for one of two objects.
+    repeated: Vec<String>,
 }
 
 /// `--options NAME=on|off,...`, as a map of the names to on (true) or off.
@@ -293,8 +297,12 @@ fn on_off(
 
 fn parse_args(raw: Vec<String>) -> Result<Args, String> {
     let mut args = Args::default();
+    let mut seen = std::collections::BTreeSet::new();
     let mut raw = raw.into_iter();
     while let Some(arg) = raw.next() {
+        if arg.starts_with("--") && !seen.insert(arg.clone()) && !args.repeated.contains(&arg) {
+            args.repeated.push(arg.clone());
+        }
         let mut value = |name: &str| raw.next().ok_or_else(|| format!("{name} needs a value"));
         match arg.as_str() {
             "--config" => args.connection.config = Some(value(&arg)?.into()),
@@ -512,6 +520,17 @@ fn find_uses(args: &Args) -> Result<api::ObjectParams, String> {
         ("--layout", "layout", &args.layout),
         ("--value-list", "value_list", &args.value_list),
     ];
+    // Each of these keeps only its last value, so a second one would be
+    // dropped unseen (`--object` keeps every one, counted below).
+    if let Some((option, _, _)) = references
+        .iter()
+        .find(|(option, _, _)| args.repeated.iter().any(|r| r == option))
+    {
+        return Err(format!(
+            "find-uses looks for one object, but {option} is given more than once: give it \
+             once."
+        ));
+    }
     let mut given: Vec<(&str, &String)> = args.objects.iter().map(|o| ("--object", o)).collect();
     for (option, kind, text) in references {
         let Some(text) = text else { continue };
@@ -1191,10 +1210,10 @@ mod tests {
             source: None,
             ..args.clone()
         };
-        // One object to look for, where `--value-list` would be a second.
+        // One object to look for, and nothing else that names one.
         let object = Args {
-            value_list: None,
-            ..args.clone()
+            script: Some("script:5@F.fmp12".into()),
+            ..Args::default()
         };
         for spec in catalog::ALL {
             let built = command(
@@ -1269,5 +1288,17 @@ mod tests {
         })
         .unwrap_err();
         assert!(two.contains("--object and --script"), "{two}");
+        // A repeated reference option keeps only its last value when
+        // parsed, so it is refused rather than searched for as that value.
+        for option in ["--script", "--table"] {
+            let kind = option.trim_start_matches("--");
+            let raw = ["find-uses", option, &format!("{kind}:1@F.fmp12"), option]
+                .iter()
+                .map(|arg| arg.to_string())
+                .chain([format!("{kind}:2@F.fmp12")])
+                .collect();
+            let repeated = find(parse_args(raw).unwrap()).unwrap_err();
+            assert!(repeated.contains("more than once"), "{repeated}");
+        }
     }
 }
