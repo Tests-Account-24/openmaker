@@ -2966,12 +2966,13 @@ fn tab_headers(
     Ok(())
 }
 
-/// A portal's printed rows: the first starts inside the frame's borders and
-/// each is the frame's whole height over its number of rows, so the borders
-/// cut into the last row rather than shrinking every row (FileMaker Pro
-/// 26.1.1, layout-model.md 5.3.2). Browse (`document::portals`) still
-/// divides the height inside the borders; its pitch is unmeasured. The
-/// first row shows the related record its initial row names.
+/// A portal's printed rows. The first starts inside the frame's borders, and
+/// rows are the frame's whole height over its number of rows apart, so the
+/// borders cut into the last row (FileMaker Pro 26.1.1, layout-model.md
+/// 5.3.2). Where that would print less than rows the height inside the
+/// borders apart, which is how Browse (`document::portals`) lays them out,
+/// the rows keep that pitch instead ([`prints_everything`]). The first row
+/// shows the related record its initial row names.
 struct PortalGeometry {
     /// The frame inside its borders.
     viewport: Rect,
@@ -2983,6 +2984,58 @@ struct PortalGeometry {
     /// What a first-row object moves by in the first row: the frame's
     /// left and top border widths.
     offset: (f64, f64),
+}
+
+impl PortalGeometry {
+    /// Row `row`'s clip: one pitch, cut by the frame's bottom border.
+    fn row_clip(&self, row: usize) -> Rect {
+        let top = self.viewport.top + row as f64 * self.row_height;
+        Rect {
+            top,
+            bottom: (top + self.row_height).min(self.viewport.bottom),
+            ..self.viewport.clone()
+        }
+    }
+
+    /// How far down a first-row object moves into row `row` when the frame
+    /// saved at `saved` prints at `frame`.
+    fn row_shift(&self, frame: &Rect, saved: &Rect, row: usize) -> f64 {
+        frame.top - saved.top + self.offset.1 + row as f64 * self.row_height
+    }
+
+    /// The first row of the frame saved at `frame`: from its top, as wide
+    /// as the frame inside its borders and one row pitch tall. Both the
+    /// child and the row get the same border inset.
+    fn first_row(&self, frame: &Rect) -> Rect {
+        Rect {
+            right: frame.left + self.viewport.width(),
+            bottom: frame.top + self.row_height.min(self.viewport.height()),
+            ..frame.clone()
+        }
+    }
+
+    /// Whether `object`, saved at `rect`, is a label or field at or below
+    /// the first row of the portal saved at `frame`. Pro left one out at
+    /// one row pitch (layout-model.md 5.3.2).
+    fn leaves_out(&self, object: &LayoutObject, rect: &Rect, frame: &Rect) -> bool {
+        let first = self.first_row(frame);
+        matches!(object.kind(), ObjectKind::Text | ObjectKind::Field)
+            && object.children.is_empty()
+            && rect.right.min(first.right) - rect.left.max(first.left) > 0.0
+            && rect.height() > 0.0
+            && rect.top >= first.bottom
+            && rect.bottom <= frame.bottom
+    }
+}
+
+/// Whether a row clipped to `clip` draws `object` at `bounds`: not when it
+/// starts below the row, as a fractional last row can end before it. A line
+/// on the edge is drawn for the clip to cut through its stroke.
+fn row_draws(object: &LayoutObject, bounds: &Rect, clip: &Rect) -> bool {
+    !(bounds.top > clip.bottom
+        || (bounds.top == clip.bottom
+            && bounds.height() > 0.0
+            && object.kind() != ObjectKind::Line))
 }
 
 fn portal_geometry(layout: &Layout, portal: &LayoutObject, rect: &Rect) -> Option<PortalGeometry> {
@@ -3008,19 +3061,81 @@ fn portal_geometry(layout: &Layout, portal: &LayoutObject, rect: &Rect) -> Optio
         return None;
     }
     let count = options.num_rows.clamp(1.0, 10_000.0);
+    let geometry = |height: f64| {
+        let row_height = (height.max(1.0) / count).max(1.0);
+        PortalGeometry {
+            // Less a rounding error: a frame of exactly n rows shows n, not
+            // n and a sliver of another.
+            rows: (viewport.height() / row_height - 1e-6)
+                .ceil()
+                .clamp(1.0, 10_000.0) as usize,
+            row_height,
+            first: options.initial_row.saturating_sub(1).max(0) as usize,
+            offset: (border(3), border(0)),
+            viewport: viewport.clone(),
+        }
+    };
     // Pro printed rows of a 476 pt frame of 14 rows with 0.25 pt borders
     // 34 pt apart, not 475.5 / 14 (layout-model.md 5.3.2).
-    let row_height = (rect.height().max(1.0) / count).max(1.0);
-    Some(PortalGeometry {
-        // Less a rounding error: a frame of exactly n rows shows n, not n
-        // and a sliver of another.
-        rows: (viewport.height() / row_height - 1e-6)
-            .ceil()
-            .clamp(1.0, 10_000.0) as usize,
-        row_height,
-        first: options.initial_row.saturating_sub(1).max(0) as usize,
-        offset: (border(3), border(0)),
-        viewport,
+    let whole = geometry(rect.height());
+    let inner = geometry(rect.height() - border(0) - border(2));
+    let everything = prints_everything(layout, portal, rect, &inner, &whole);
+    Some(if everything { whole } else { inner })
+}
+
+/// Whether the portal's rows laid out as `whole` print everything they print
+/// as `inner`: every row, and in it every first-row object `inner` draws
+/// there. The borders cut the last row of `whole` short, and can leave out a
+/// row or what it holds. What Pro prints then is unmeasured; rather than
+/// leave out values without a word, OpenMaker keeps `inner` for that portal.
+/// Objects `inner` leaves out do not count; how much of an object a row's
+/// clip shows does not either.
+fn prints_everything(
+    layout: &Layout,
+    portal: &LayoutObject,
+    frame: &Rect,
+    inner: &PortalGeometry,
+    whole: &PortalGeometry,
+) -> bool {
+    if whole.rows < inner.rows {
+        return false;
+    }
+    if whole.row_height == inner.row_height {
+        return true;
+    }
+    let Some(saved) = layout.absolute_bounds(portal.id) else {
+        return false;
+    };
+    portal.children.iter().all(|&id| {
+        let (Some(object), Some(rect)) = (layout.objects.get(id), layout.absolute_bounds(id))
+        else {
+            return false;
+        };
+        if object.flags & sliding::NON_PRINTING != 0 || inner.leaves_out(object, &rect, &saved) {
+            return true;
+        }
+        // Whether row `row` draws the object moved down by `nudge`, which
+        // settles a rounding error at the row's edge towards `inner`.
+        let draws = |rows: &PortalGeometry, row: usize, nudge: f64| {
+            let dy = rows.row_shift(frame, &saved, row) + nudge;
+            let bounds = Rect {
+                top: rect.top + dy,
+                bottom: rect.bottom + dy,
+                ..rect.clone()
+            };
+            row_draws(object, &bounds, &rows.row_clip(row))
+        };
+        // The report leaves out or refuses one the first row does not draw.
+        if !draws(inner, 0, -1e-6) {
+            return true;
+        }
+        // Rows lower down draw less of it, the more so in `whole`: compare
+        // the last row `inner` draws it in.
+        let row = (0..inner.rows)
+            .rev()
+            .find(|&row| draws(inner, row, -1e-6))
+            .unwrap_or(0);
+        draws(whole, row, 1e-6)
     })
 }
 
@@ -3368,20 +3483,10 @@ fn report_object<'a>(
             ))
         };
         let rows = portal_geometry(layout, portal, portal_rect).ok_or_else(outside)?;
-        // Both the child and the row get the same border inset.
-        let right = portal_rect.left + rows.viewport.width();
-        let bottom = portal_rect.top + rows.row_height.min(rows.viewport.height());
-        let width = rect.right.min(right) - rect.left.max(portal_rect.left);
-        let height = rect.bottom.min(bottom) - rect.top.max(portal_rect.top);
-        // A saved label or field can sit farther down inside the portal.
-        // Pro left it out at one row pitch (layout-model.md 5.3.2).
-        if matches!(object.kind(), ObjectKind::Text | ObjectKind::Field)
-            && object.children.is_empty()
-            && width > 0.0
-            && rect.height() > 0.0
-            && rect.top >= bottom
-            && rect.bottom <= portal_rect.bottom
-        {
+        let first = rows.first_row(portal_rect);
+        let width = rect.right.min(first.right) - rect.left.max(first.left);
+        let height = rect.bottom.min(first.bottom) - rect.top.max(first.top);
+        if rows.leaves_out(object, &rect, portal_rect) {
             // A child can extend sideways beyond the portal. It might
             // still hold back objects that slide in the enclosing part.
             omitted_portal_parts.insert(part);
@@ -4921,17 +5026,12 @@ fn portal_rows(
     let mut borders = Vec::new();
     for row in 0..geometry.rows {
         let at = geometry.first + row;
-        let top = geometry.viewport.top + row as f64 * geometry.row_height;
         let mut style = normal.clone();
         if alternates && at % 2 == 1 {
             style.overlay(&alternate);
         }
         crate::document::omit_unstyled_borders(&mut style);
-        let row_clip = Rect {
-            top,
-            bottom: (top + geometry.row_height).min(geometry.viewport.bottom),
-            ..geometry.viewport.clone()
-        };
+        let row_clip = geometry.row_clip(row);
         let mut fill = style.clone();
         fill.border_width = [None; 4];
         laid.push(LaidOutObject {
@@ -4967,7 +5067,7 @@ fn portal_rows(
         // First-row objects move by the frame's borders and the row.
         let (dx, dy) = (
             rect.left - part.rects[index].left + geometry.offset.0,
-            rect.top - part.rects[index].top + geometry.offset.1 + row as f64 * geometry.row_height,
+            geometry.row_shift(rect, &part.rects[index], row),
         );
         for &j in &members {
             let paged = on_page(part.objects[j].0, context.page);
@@ -4980,13 +5080,7 @@ fn portal_rows(
                 bottom: r.bottom + dy,
                 ..Default::default()
             };
-            // A fractional last row can end before this child starts.
-            // Leave a line on the edge for the clip to cut through its stroke.
-            if bounds.top > row_clip.bottom
-                || (bounds.top == row_clip.bottom
-                    && bounds.height() > 0.0
-                    && object.kind() != ObjectKind::Line)
-            {
+            if !row_draws(object, &bounds, &row_clip) {
                 continue;
             }
             // Keep the row and its background. Skip hidden objects before

@@ -1028,7 +1028,13 @@ rows, borders included. The first row still starts inside the top border
 (above), so the borders shorten only the last row, here by 0.5 pt.
 [U] The last row's position and clip (the trial showed two records), other
 border widths, a height that does not divide evenly, and the spacing in
-native Preview and in Browse.
+native Preview and in Browse
+([#2190](https://github.com/OpenMaker-Dev/openmaker/issues/2190)). With
+thick borders, this rule can leave out a row, or an object in the last
+row that the height inside the borders over `numRows` would print: 60 pt
+of 3 rows with 10 pt borders leaves room for 2. Whether Pro does is
+unmeasured. OpenMaker's own choice, not Pro's, is to keep the inner pitch
+for such a portal (`docs/portable-pdf.md`, Portals).
 
 [I] A label or field starting at or below the first row's bottom
 contributes nothing to the printed rows, even if its stored parent

@@ -943,10 +943,22 @@ scrolling prints), laid out much as Browse lays them out:
   bottom border cuts into the last row. FileMaker Pro 26.1.1 printed rows
   of a 476 pt portal of 14 rows with 0.25 pt borders 34 pt apart
   ([#1406](https://github.com/OpenMaker-Dev/openmaker/issues/1406),
-  layout-model.md 5.3.2); the last row is unmeasured. Browse still
-  divides the height inside the borders; its spacing has not been
-  measured. The first row shows the related record the portal's initial
-  row names; the scroll bar does not print.
+  layout-model.md 5.3.2); the last row is unmeasured
+  ([#2190](https://github.com/OpenMaker-Dev/openmaker/issues/2190)).
+  The first row shows the related record the portal's initial row names;
+  the scroll bar does not print.
+- That spacing can leave out what rows spaced by the height inside the
+  borders print: a whole row (a 60 pt portal of 3 rows with 10 pt top and
+  bottom borders has room for 2), or an object that starts below the
+  shortened last row. A row draws an object that starts inside it,
+  however little of it shows. When the whole-height spacing would leave
+  out a row, or a first-row object the inner spacing draws, the portal
+  keeps the inner spacing, for every row and for the first row's bottom
+  below. This fallback is OpenMaker's choice, so that a report does not
+  silently lose values; what FileMaker prints then is unmeasured. Objects
+  hidden when printing do not count; ones with a Hide object condition
+  do, whatever their records show. Browse divides the height inside the
+  borders; its spacing has not been measured.
 - Each row is filled in the portal's row style (component 12), an
   alternate row also in its alternate style (component 13) when property
   610 is set, and its borders in that style are drawn after every row and
