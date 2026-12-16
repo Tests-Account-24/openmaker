@@ -1100,7 +1100,10 @@ Browse shows no authoring part tabs or object kind captions.
   field's placeholder in the placeholder style's (state 18) font and
   color, as at rest [I, OpenMaker: how FileMaker Pro colors the
   placeholder while an empty field has the keyboard is unmeasured,
-  layout-model.md 6.4]. Drop-down lists and calendars at the top is
+  layout-model.md 6.4]. The placeholder's color and the focused fill
+  (In Focus, state 4) are each taken from the file as they are, so a
+  theme whose In Focus fill matches its placeholder color hides the
+  placeholder while the field has the keyboard. Drop-down lists and calendars at the top is
   inferred. That Pro uses the file's stored margins,
   not its application copy of the theme, is inferred too: Meetings stores
   margins its theme's application copy does not have.
