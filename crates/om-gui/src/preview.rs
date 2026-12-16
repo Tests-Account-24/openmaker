@@ -596,6 +596,13 @@ pub(crate) fn paint(
                     }
                     let turn = object.turn;
                     let center = r.center();
+                    // What of a rect shows in the object's portal row.
+                    let visible = |r: Rect| {
+                        object
+                            .row_clip
+                            .as_ref()
+                            .map_or(r, |clip| r.intersect(rect(clip)))
+                    };
                     for line in &object.text {
                         // Overflowing field text is cut at its box.
                         let painter = match &line.clip {
@@ -650,14 +657,30 @@ pub(crate) fn paint(
                         }
                         // One accessible label per physical line, without any
                         // field editor or interaction in the read-only scene.
-                        let label: String = line.glyphs.iter().map(|g| g.2).collect();
-                        let visible = object
-                            .row_clip
-                            .as_ref()
-                            .map_or(r, |clip| r.intersect(rect(clip)));
-                        let response = ui.allocate_rect(visible, Sense::hover());
+                        // A checkbox set's lines are its items' labels, which
+                        // name the items below.
+                        if object.checks.is_empty() {
+                            let label: String = line.glyphs.iter().map(|g| g.2).collect();
+                            let response = ui.allocate_rect(visible(r), Sense::hover());
+                            response.widget_info(|| {
+                                egui::WidgetInfo::labeled(egui::Role::Label, true, &label)
+                            });
+                        }
+                    }
+                    // Each item of a checkbox set is a checkbox where it is
+                    // drawn, in its own portal row, named by its value even
+                    // when the field is too narrow for its label. As Browse
+                    // exposes a set the user may not change, it is checked or
+                    // not and disabled.
+                    for check in &object.checks {
+                        let response = ui.allocate_rect(visible(rect(&check.item)), Sense::hover());
                         response.widget_info(|| {
-                            egui::WidgetInfo::labeled(egui::Role::Label, true, &label)
+                            egui::WidgetInfo::selected(
+                                egui::Role::CheckBox,
+                                false,
+                                check.checked(),
+                                &check.value,
+                            )
                         });
                     }
                 }

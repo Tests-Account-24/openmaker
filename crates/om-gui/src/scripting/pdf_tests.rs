@@ -3191,6 +3191,43 @@ fn checkbox_sets_print_the_list_and_mark_each_records_choices() {
             assert_eq!(page.get_pixel(x, y)[0] < 180, checked, "{label} row {i}");
         }
     }
+    // Preview exposes each drawn item as a read-only checkbox in its own
+    // row, top to bottom, with the state its marker shows: the first two
+    // related records chose opposite items. A field too narrow for its
+    // labels still names its markers by their values.
+    let exposed = |layout: &Layout, rows: &mut Rows| {
+        use egui_kittest::kittest::{NodeT, Queryable};
+        let plan = render(layout, rows).unwrap().plan;
+        let scene = report::prepare_page(layout, &plan, 0, &Default::default(), rows).unwrap();
+        let labels: Vec<_> = (scene.parts.iter().flat_map(|part| &part.objects))
+            .filter(|object| !object.checks.is_empty())
+            .map(|object| object.text.len())
+            .collect();
+        let preview = egui_kittest::Harness::builder()
+            .with_context_setup(crate::theme::install)
+            .build_ui(move |ui| crate::preview::paint(ui, &scene, &plan.paper));
+        let mut items: Vec<_> = (preview.query_all_by_role(egui::accesskit::Role::CheckBox))
+            .map(|node| {
+                let item = node.accesskit_node();
+                assert!(item.is_disabled());
+                let checked = item.toggled() == Some(egui::accesskit::Toggled::True);
+                (node.rect().top(), item.label().unwrap(), checked)
+            })
+            .collect();
+        items.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let items: Vec<_> = items.into_iter().map(|(_, l, c)| (l, c)).collect();
+        (labels, items)
+    };
+    // The field holds both items, records 101 and 102 one each, 103 none.
+    let checked = [true, true, true, false, false, true, false, false];
+    let expected: Vec<_> = (["Red", "Blue"].iter().cycle())
+        .zip(checked)
+        .map(|(label, checked)| (label.to_string(), checked))
+        .collect();
+    assert_eq!(exposed(&layout, &mut rows), (vec![2; 4], expected.clone()));
+    let mut narrow = layout.clone();
+    narrow.objects.objects[0].bounds = Some(rect(20., 0., 12., 40.));
+    assert_eq!(exposed(&narrow, &mut rows), (vec![0, 2, 2, 2], expected));
     // Denying the field, limiting the records or denying the list must
     // also guard a source that reads labels without reading field values.
     let mut access = super::print_tests::no_print_no_export();
