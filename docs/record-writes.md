@@ -2817,8 +2817,17 @@ application creation plan.
   ([#1440](https://github.com/OpenMaker-Dev/openmaker/issues/1440)).
   Two lines are equal when the calculation's collation and the right
   field's index form both find them equal, so a Unicode raw index
-  compares code units. A key with no nonempty line, only separators,
-  relates nothing on either path. The scan does not reproduce the
+  compares code units; the desktop's scans and a write's lookups compare
+  the same way where OpenMaker builds that form
+  ([#2044](https://github.com/OpenMaker-Dev/openmaker/issues/2044)).
+  For a target in a tailored language (Swedish, German, ...) they do
+  not: the scan compares in the collation alone, while the write's
+  lookup is keyed in English and can find nothing in that index, so a
+  lookup with a blank fallback can clear the stored value where the
+  scan relates a record
+  ([#2100](https://github.com/OpenMaker-Dev/openmaker/issues/2100)).
+  A key with no nonempty line, only separators, relates nothing on
+  either path. The scan does not reproduce the
   index's collisions, so the index can still relate more: in English
   `ß¶B` finds `ss`, whose flattened weights are the same, and lines
   that share their first 219 key bytes (109 ASCII characters) match.

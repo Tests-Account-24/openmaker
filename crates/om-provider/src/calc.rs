@@ -1225,8 +1225,12 @@ impl CalcSource for NativeSource<'_> {
     /// A SimpleFind for the whole value on the field's value index, on the
     /// connection holding the table and in its file's date order. A text's
     /// finder is made from its index key, not read as find text, so `#`,
-    /// `.` or quotes in it are its own characters (#1068); a text of
-    /// several lines is several index keys and is not looked up. A find
+    /// `.` or quotes in it are its own characters (#1068), and in the form
+    /// that index keys text in (`om_data::host::join_text_keys`, #2044):
+    /// a Unicode raw index holds `B`, not `b`. A language whose form
+    /// OpenMaker does not build is looked up in English, as a find reads
+    /// it (`om_data::rules::read_text_keys`). A text of several lines is
+    /// several index keys and is not looked up. A find
     /// the host refuses (an error) or cannot answer from an existing value
     /// index ([`crate::found::indexed_find`]) leaves the query to scan.
     fn lookup(&self, table: u64, field: u64, text: &str) -> Result<Option<Arc<[u64]>>, CalcError> {
@@ -1248,7 +1252,15 @@ impl CalcSource for NativeSource<'_> {
             }
             let by = match def.value_type {
                 ValueType::Text => {
-                    let text = text.trim();
+                    let form =
+                        om_data::host::join_text_keys(self.schema, table, def).unwrap_or_default();
+                    // English is looked up trimmed, as before. Another
+                    // form is keyed as the index keys a line, edge spaces
+                    // and all: a raw key holds their code units.
+                    let text = match form {
+                        om_query::keys::TextKeys::Collated => text.trim(),
+                        _ => text,
+                    };
                     if text.is_empty()
                         || text
                             .chars()
@@ -1256,7 +1268,10 @@ impl CalcSource for NativeSource<'_> {
                     {
                         return Ok(None);
                     }
-                    By::Key(om_collate::text_key(text))
+                    let Some(key) = form.whole_key(text) else {
+                        return Ok(None);
+                    };
+                    By::Key(key)
                 }
                 ValueType::Date => By::Criterion(om_hbam::DataType::Date, format!("=={text}")),
                 ValueType::Number => {
