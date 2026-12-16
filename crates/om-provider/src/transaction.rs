@@ -365,6 +365,35 @@ impl Held {
         }
     }
 
+    /// Cells a calculation can read without a stored record. An import
+    /// keeps the encoded cells it will write, then any edits made since.
+    fn new_cells(&self) -> Option<Cells> {
+        match self.shown() {
+            Change::New(values) => Some(values),
+            Change::Imported {
+                mod_count: None,
+                cells,
+                later,
+                ..
+            } => {
+                let mut values = later;
+                for (cell, bytes) in cells {
+                    if let std::collections::btree_map::Entry::Vacant(entry) = values.entry(cell) {
+                        entry.insert(
+                            bytes
+                                .as_deref()
+                                .map(om_scsu::decode_scsu)
+                                .transpose()
+                                .ok()?,
+                        );
+                    }
+                }
+                Some(values)
+            }
+            _ => None,
+        }
+    }
+
     /// The context it is held with after a later change that supplies
     /// `context` (`NativeProvider::hold`). A record written from a preview
     /// keeps the context the preview drew (preview.rs), as its clock and
@@ -913,10 +942,7 @@ impl NativeProvider {
     /// among them (`held_new_cells` there).
     pub(crate) fn routed_new_cells(&self, table: u64, record: u64) -> Option<Cells> {
         match self.routed_new(table, record)? {
-            (wire, Some(part)) => match part.held.get(&(wire, record)).map(Held::shown) {
-                Some(Change::New(cells)) => Some(cells),
-                _ => None,
-            },
+            (wire, Some(part)) => part.held.get(&(wire, record))?.new_cells(),
             (wire, None) => {
                 let route = self.external.route(table)?;
                 self.external
@@ -1332,10 +1358,7 @@ impl NativeProvider {
         let held = self
             .shown_transactions()
             .find_map(|transaction| transaction.held.get(&(table, record)))?;
-        match held.shown() {
-            Change::New(cells) => Some(cells),
-            _ => None,
-        }
+        held.new_cells()
     }
 
     /// The edits of existing records the current window's calculations

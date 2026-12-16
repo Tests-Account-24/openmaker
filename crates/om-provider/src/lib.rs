@@ -2739,6 +2739,10 @@ impl NativeProvider {
             found: &found,
             kept,
         };
+        // Include the new rows before filling their unstored fields.
+        // Only the downloaded rows seed the provider's cache.
+        self.overlay_page(&table, &page_ids, &mut page);
+        self.overlay_routed(&table, &page_ids, &mut page);
         self.calc.page = self.calculate_page(
             occurrence,
             &table,
@@ -2747,8 +2751,6 @@ impl NativeProvider {
             &mut page,
             calculated_fields,
         )?;
-        self.overlay_page(&table, &page_ids, &mut page);
-        self.overlay_routed(&table, &page_ids, &mut page);
         Ok((page, summary))
     }
 }

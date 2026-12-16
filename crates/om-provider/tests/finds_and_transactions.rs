@@ -3048,11 +3048,16 @@ fn a_transaction_commits_both_tables_together_or_nothing() {
     // The window sees the transaction's records; the host has none yet. A
     // new one shows what New Record entered, and its stored calculation
     // follows a later change.
+    // The total includes the new record even on a page that omits it.
+    let first = a.records(tasks, 0, 1).unwrap();
+    assert_eq!(text(&first, 1, "Total"), Some("12"));
     let seen = all_records(&mut a, tasks);
     assert_eq!(text(&seen, 1, "Name"), Some("Renamed"));
     assert_eq!(text(&seen, task.id, "Name"), Some("New"));
     assert_eq!(text(&seen, task.id, "Creator"), Some(ACCOUNT));
     assert_eq!(text(&seen, task.id, "Doubled"), Some("8"));
+    assert_eq!(text(&seen, task.id, "Label"), Some("New (4)"));
+    assert_eq!(text(&seen, task.id, "Total"), Some("12"));
     assert_eq!(
         (all_records(&mut b, tasks), all_records(&mut b, notes)),
         before

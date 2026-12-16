@@ -1668,15 +1668,10 @@ impl NativeProvider {
                     .with_fonts(&provider.calc.fonts)
                     .with_external(&provider.external);
                 source.seed(&seed);
-                // The held edits the script's own reads see (#2015); the
-                // source under them keeps the host's values.
-                let held = provider.held_edits();
-                let over;
-                let reads: &dyn CalcSource = if held.is_empty() {
-                    &source
-                } else {
-                    over = held::HeldSource::new(&source, held, &schema, today);
-                    &over
+                let over = held::HeldSource::for_page(&source, provider, table.id, &schema, today);
+                let reads: &dyn CalcSource = match &over {
+                    Some(held) => held,
+                    None => &source,
                 };
                 let (mut locals, mut globals) = (Variables::new(), Variables::new());
                 let summaries = om_data::host::SummaryCache::default();
@@ -2170,37 +2165,43 @@ impl NativeProvider {
                 },
                 _ => continue,
             };
-            let Some(cells) = self
-                .held_new_cells(*table, *record)
-                .or_else(|| self.routed_new_cells(*table, *record))
-            else {
+            if let Some(values) = self.held_new_values(schema, *table, *record, today) {
+                data.records.insert((*table, *record), Some(values));
+            }
+        }
+    }
+
+    /// The stored fields of a record held new, including its creation
+    /// defaults. Page calculations and script reads use the same values.
+    fn held_new_values(
+        &self,
+        schema: &CalcSchema,
+        table: u64,
+        record: u64,
+        today: Date,
+    ) -> Option<Arc<RecordValues>> {
+        let cells = self
+            .held_new_cells(table, record)
+            .or_else(|| self.routed_new_cells(table, record))?;
+        let def = schema.table(table)?;
+        // In the table's file's formats, a related file's its own.
+        let file = schema.table_context(table);
+        let cx = Ctx::new(file.map_or(&schema.locale, |file| &file.locale), today);
+        let mut values = RecordValues::default();
+        for field in def.fields.values() {
+            if field.global || field.class == FieldClass::Summary || field.is_unstored_calculation()
+            {
                 continue;
-            };
-            let Some(def) = schema.table(*table) else {
-                continue;
-            };
-            // In the table's file's formats, a related file's its own.
-            let file = schema.table_context(*table);
-            let cx = Ctx::new(file.map_or(&schema.locale, |file| &file.locale), today);
-            let mut values = RecordValues::default();
-            for field in def.fields.values() {
-                if field.global
-                    || field.class == FieldClass::Summary
-                    || field.is_unstored_calculation()
-                {
-                    continue;
-                }
-                for rep in 1..=field.repetitions {
-                    let held = cell_key(field.id, rep).and_then(|key| cells.get(&key));
-                    if let Some(Some(text)) = held {
-                        values.set(field.id, rep, stored_value(text, field.value_type, &cx));
-                    }
+            }
+            for rep in 1..=field.repetitions {
+                let held = cell_key(field.id, rep).and_then(|key| cells.get(&key));
+                if let Some(Some(text)) = held {
+                    values.set(field.id, rep, stored_value(text, field.value_type, &cx));
                 }
             }
-            values.held_new = true;
-            data.records
-                .insert((*table, *record), Some(Arc::new(values)));
         }
+        values.held_new = true;
+        Some(Arc::new(values))
     }
 
     /// The records of the answer that a transaction this window reads holds
@@ -2222,7 +2223,7 @@ impl NativeProvider {
             return;
         }
         for (&(table, field, _), found) in &mut data.lookups {
-            held::include_edited(&held, schema, table, field, found);
+            held::include_edited(&held, schema, table, field, None, found);
         }
         for (&key, row) in &mut data.records {
             if let Some(row) = row {
