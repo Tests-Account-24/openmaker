@@ -9402,6 +9402,14 @@ fn close_file_keeps_a_frozen_window_s_edit() {
         });
         let mut app = open(&hosted);
         run_without_dialog(&mut app, "Two windows");
+        // The close trigger is the Portals layout's, and "Two windows" can
+        // finish before "Tasks" receives that layout. Until it arrives the
+        // window knows no layout trigger: File > Close would close the file
+        // without running "Freeze and close", leaving nothing to commit
+        // ([#2237](https://github.com/OpenMaker-Dev/openmaker/issues/2237)).
+        common::wait_until(&mut app, "Tasks on the Portals layout", |app| {
+            app.state().window_name().starts_with("Tasks") && app.state().is_settled()
+        });
         if trigger {
             open_root_menu(&mut app, "File");
             app.get_by_role_and_label(egui::accesskit::Role::Button, "Close")
