@@ -739,7 +739,9 @@ Browse shows no authoring part tabs or object kind captions.
   preset `4:31 AM`, as FileMaker Pro 26.1.1 showed them (data-format.md).
   A reading at zero seconds leaves them out (`4:31 AM`), as the
   function's text does in OpenMaker. Preview and printed output show the
-  As entered text as Browse does, and afternoon readings, a symbol in a
+  As entered text as Browse does when the object's other formats are As
+  entered too; an object that also sets a custom date format is refused
+  there, as before. Afternoon readings, a symbol in a
   button label and other locales follow the file's format the same way
   [I: unmeasured for the symbol].
 - A text, number, date, time or timestamp value stored with character
