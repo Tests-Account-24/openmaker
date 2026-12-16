@@ -213,7 +213,9 @@ or has paths OpenMaker cannot read, or whose paths name no file OpenMaker
 opens (it opens a plain file name on the file's host, or an `fmnet` path
 to a host and port, not folders, volumes or other forms). There is no
 field when there are none. The same file gives the same warnings on a new
-connection and on a reused one, whatever earlier commands read. `inspect`
+connection and on a reused one, whatever earlier commands read: when
+another client has changed the file's occurrences or data sources since
+the reused connection read them, the warnings come from a new one. `inspect`
 opens no related file, so it does not say whether the file a data source
 names is hosted, reachable, or admits the account: only opening the file
 tells that, and a related file opens when a command first reads one of its

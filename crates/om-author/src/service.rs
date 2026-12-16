@@ -2055,6 +2055,14 @@ impl Service {
             // to find out whether it is hosted or admits the account.
             let warnings = opened.data_source_warnings().map_err(Self::read_error)?;
             probed = true;
+            // They check the data sources of the occurrences this connection
+            // last read, at its open when only data sources are asked for.
+            // Another client's change since then, or between the reads
+            // above, has notified the connection by now: a new connection
+            // answers instead, as for the schema above.
+            if reused && opened.take_host_changes() {
+                return Err(ReadRetry::Stale);
+            }
             if !warnings.is_empty() {
                 out["related_file_warnings"] = json!(warnings);
             }
