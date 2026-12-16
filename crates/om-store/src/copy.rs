@@ -17,10 +17,13 @@
 //!
 //! Everything a leader sends is input from the network: a region is
 //! rebuilt and checked as a read checks a page, its hash compared with
-//! the one its parent names, its kind and level held to what its parent
-//! says (an index page's children one level below it, overflow pages
-//! below everything), its stamp to its parent's and to the state's entry.
-//! A page that fails is not taken, and is asked for again. Paths are at
+//! the one its parent names, and held to what its parent says by the
+//! read's own checks ([`crate::tree::Below`]): a child one level below its
+//! parent, written by the entry its parent names, never an empty leaf; an
+//! overflow page of the length its owner's stream gives, written no later
+//! than its owner; and no page stamped past the state's entry. A page that
+//! fails is not taken, and is asked for again. A page the member keeps is
+//! held to the same, and the pages under it, its own, to their hashes. Paths are at
 //! most [`MAX_PATH`] steps, which the levels bound anyway; a request
 //! names at most [`MAX_PLACES`] places, an answer carries at most
 //! [`MAX_PAGES`] pages and [`MAX_ROWS`] rows of the table; nothing is
@@ -32,6 +35,7 @@ use std::sync::Arc;
 
 use crate::page::{self, Hash, Page, PageKind, PageNo, PageStore, Release, Root, TreeName};
 use crate::pagefile::{self, CopyError, EntryId, PageFile, Pin, MAX_TREES};
+use crate::tree::Below;
 
 /// The most steps of a path: 40 levels of index pages and an overflow page.
 pub const MAX_PATH: usize = page::MAX_LEVEL as usize + 1;
@@ -254,11 +258,21 @@ impl Serving {
 enum Expect {
     /// A tree's root: a leaf or an index page.
     Root,
-    /// A child of an index page: an index page of `level`, or a leaf at
-    /// level 0, written by entry `stamp`.
-    Child { level: u8, stamp: u64 },
-    /// An overflow page.
-    Overflow,
+    /// What its parent says, by the read's own checks
+    /// ([`crate::tree::Below`]): a child at a level, written by an entry,
+    /// never an empty leaf; or an overflow page of its owner's length,
+    /// written no later than its owner.
+    Below(Below),
+}
+
+impl Expect {
+    /// Whether `page` is what is expected, as a read would check it.
+    fn fits(&self, page: &Page) -> bool {
+        match self {
+            Expect::Root => page.kind() != PageKind::Overflow,
+            Expect::Below(below) => below.fault(page).is_none(),
+        }
+    }
 }
 
 /// A page of the new state the member asked for.
@@ -583,7 +597,7 @@ impl Receiving {
         own: Option<(PageNo, Hash)>,
     ) -> Result<(), CopyFault> {
         if let Some((n, h)) = own.filter(|(_, h)| *h == hash) {
-            if self.whole(n, &h) {
+            if self.whole(n, &h, expect) {
                 self.kept.insert(place, (n, h));
                 return Ok(());
             }
@@ -610,18 +624,23 @@ impl Receiving {
         Ok(())
     }
 
-    /// Whether the member's own page `n` and every page under it read back,
-    /// each checked against the hash its parent holds.
-    fn whole(&self, n: PageNo, hash: &Hash) -> bool {
+    /// Whether the member's own page `n` is what the state's parent says
+    /// of the page at its place (`expect`, as a read checks it), and it and
+    /// every page under it read back, each checked against the hash its
+    /// parent holds. The pages under it are the member's own subtree,
+    /// which its own writes made and the hashes hold to them.
+    fn whole(&self, n: PageNo, hash: &Hash, expect: Expect) -> bool {
         #[cfg(test)]
         if self.kept_unchecked {
             return true;
         }
         let mut stack = vec![(n, *hash)];
+        let mut top = true;
         while let Some((n, h)) = stack.pop() {
             // From the file, not the cache: a cached copy says nothing of
             // what the device holds now.
             match self.pages.read_fresh(n, &h) {
+                Ok(page) if std::mem::take(&mut top) && !expect.fits(&page) => return false,
                 Ok(page) => stack.extend(page.references()),
                 Err(_) => return false,
             }
@@ -650,21 +669,7 @@ impl Receiving {
         if (hash_checked && page.hash() != asked.hash) || page.written() > self.at().index {
             return Ok(false);
         }
-        let fits = match asked.expect {
-            Expect::Root => page.kind() != PageKind::Overflow,
-            Expect::Overflow => page.kind() == PageKind::Overflow,
-            Expect::Child { level, stamp } => {
-                page.written() == stamp
-                    && page.level() == level
-                    && page.kind()
-                        == if level == 0 {
-                            PageKind::Leaf
-                        } else {
-                            PageKind::Index
-                        }
-            }
-        };
-        if !fits {
+        if !asked.expect.fits(&page) {
             return Ok(false);
         }
         let own_refs: Vec<(PageNo, Hash)> = asked
@@ -672,24 +677,13 @@ impl Receiving {
             .and_then(|(n, h)| self.pages.read(n, &h).ok())
             .map(|p| p.references())
             .unwrap_or_default();
-        let children = if page.kind() == PageKind::Index {
-            page.count()
-        } else {
-            0
-        };
         let mut numbers = Vec::with_capacity(refs);
-        for (i, (_, h)) in page.references().into_iter().enumerate() {
+        let below = Below::of(&page);
+        for (i, ((_, h), below)) in page.references().into_iter().zip(below).enumerate() {
             let Some(child) = place.child(i) else {
                 return Ok(false);
             };
-            let expect = if i < children {
-                Expect::Child {
-                    level: page.level() - 1,
-                    stamp: page.child(i).stamp,
-                }
-            } else {
-                Expect::Overflow
-            };
+            let expect = Expect::Below(below);
             self.decide(child.clone(), h, expect, own_refs.get(i).copied())?;
             numbers.push(match self.kept.get(&child) {
                 Some((n, _)) => *n,

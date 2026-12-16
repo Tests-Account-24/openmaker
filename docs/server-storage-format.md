@@ -3278,7 +3278,9 @@ The member rebuilds the page:
 - zeros to the end.
 
 It computes the hash and the checksum (2.5) and checks the page as a read
-would. It writes the page at its number, which is a free page of its page
+would, with the read's own checks of what its parent says of it (2.7: a
+child's level and stamp, no empty leaf below a root, an overflow page's
+length and stamp against its owner's). It writes the page at its number, which is a free page of its page
 file held for the copy (4.5); no flush comes yet. Nothing on disk names
 such a page: a crash leaves it free in every map, and the copy starts
 over.

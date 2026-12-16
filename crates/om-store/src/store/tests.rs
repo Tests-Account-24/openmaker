@@ -7773,3 +7773,153 @@ fn a_latched_failure_of_the_page_file_during_a_copy_stops_the_store() {
         .begin_state_copy(offered.at, offered.trees, declared)
         .is_err());
 }
+
+/// A copy takes no page that a read of the installed tree would refuse
+/// (the fourth review by reading of #1896, a note): the copy checks each
+/// page against what its parent says with the read's own checks
+/// (`tree::Below`). A sender gives file 1's tree as pages whose hashes all
+/// match, built so that a read refuses them:
+/// - an empty leaf below a level-1 index;
+/// - an overflow page one byte short of its item's stream;
+/// - an overflow page stamped later than the leaf that owns it.
+///
+/// The member never takes the page, so the copy never completes and
+/// nothing is installed. `b413de041` took each, and installed a tree that
+/// fails to read.
+#[test]
+fn a_copy_takes_no_page_a_read_of_its_tree_would_refuse() {
+    use crate::copy::{Give, Place, Row};
+    use crate::page::{Builder, PageKind, KIND_VALUE, OVERFLOW_DATA, SPILL_INLINE};
+    let payloads = copy_payloads(40);
+    let (_, _, mut leader) = copy_member(79, &payloads);
+    let at = leader.offer_state([9; 16], 1, 1).unwrap().unwrap().at.index;
+    leader.unpin(None);
+    // File 1's forged tree: its root's region, and the regions under it by
+    // path.
+    let empty_below_index = || {
+        let leaf = Builder::new(PageKind::Leaf, 0, at).finish(1).unwrap();
+        let mut root = Builder::new(PageKind::Index, 1, at);
+        root.child(1, &leaf.hash(), at, None);
+        let root = root.finish(2).unwrap();
+        (root, vec![(vec![0u16], leaf)])
+    };
+    let spilled = |short: bool, later: bool| {
+        let key = crate::tree::key::encode(&[b"r".to_vec(), vec![1]]);
+        let value = vec![5u8; SPILL_INLINE + OVERFLOW_DATA + 100];
+        let total = key.len() + value.len();
+        let stream: Vec<u8> = key.iter().chain(&value).copied().collect();
+        let rest = &stream[SPILL_INLINE..];
+        let mut overflow = Vec::new();
+        for (i, chunk) in rest.chunks(OVERFLOW_DATA).enumerate() {
+            let last = i == rest.len().div_ceil(OVERFLOW_DATA) - 1;
+            let mut page = Builder::new(
+                PageKind::Overflow,
+                0,
+                if later && last { at } else { at - 1 },
+            );
+            page.data(if short && last {
+                &chunk[..chunk.len() - 1]
+            } else {
+                chunk
+            });
+            overflow.push(page.finish(10 + i as u64).unwrap());
+        }
+        let refs: Vec<_> = overflow.iter().map(|p| (p.number(), p.hash())).collect();
+        let mut leaf = Builder::new(PageKind::Leaf, 0, at - 1);
+        leaf.item(
+            KIND_VALUE,
+            key.len(),
+            value.len(),
+            &stream[..SPILL_INLINE],
+            &refs,
+        );
+        assert_eq!(total, key.len() + value.len());
+        let leaf = leaf.finish(3).unwrap();
+        let below = overflow
+            .into_iter()
+            .enumerate()
+            .map(|(i, p)| (vec![i as u16], p))
+            .collect();
+        (leaf, below)
+    };
+    let cases = [
+        ("an empty leaf below an index", empty_below_index()),
+        ("an overflow page one byte short", spilled(true, false)),
+        (
+            "an overflow page stamped after its owner",
+            spilled(false, true),
+        ),
+    ];
+    let store_hash = leader
+        .root_hashes()
+        .into_iter()
+        .find(|(n, _)| n.as_bytes() == b"store")
+        .unwrap()
+        .1;
+    for (what, (root, below)) in cases {
+        let (_, _, mut member) = copy_member(80, &payloads[..10]);
+        let to = member.server();
+        leader.unpin(Some(to));
+        let offered = leader.offer_state(to, 1, 1).unwrap().unwrap();
+        assert!(member
+            .begin_state_copy(offered.at, 2, offered.pages + 8)
+            .unwrap());
+        let rows = [
+            Row {
+                index: 0,
+                name: TreeName::new(b"file:1".to_vec()).unwrap(),
+                hash: root.hash(),
+            },
+            Row {
+                index: 1,
+                name: TreeName::new(b"store".to_vec()).unwrap(),
+                hash: store_hash,
+            },
+        ];
+        let mut refused = 0;
+        for _ in 0..40 {
+            let want = member.state_want().unwrap();
+            let mut give = Give::default();
+            if let Some(from) = want.rows {
+                give.rows = rows[from as usize..].to_vec();
+            }
+            for place in &want.places {
+                let region = if place.tree == 1 {
+                    let given = leader
+                        .give_state(
+                            to,
+                            1,
+                            &crate::copy::Want {
+                                rows: None,
+                                places: vec![place.clone()],
+                            },
+                            u64::MAX,
+                        )
+                        .unwrap();
+                    given.pages.into_iter().next().map(|(_, r)| r)
+                } else if place.path.is_empty() {
+                    Some(root.region().to_vec())
+                } else {
+                    below
+                        .iter()
+                        .find(|(p, _)| *p == place.path)
+                        .map(|(_, page)| page.region().to_vec())
+                };
+                if let Some(region) = region {
+                    give.pages.push((
+                        Place {
+                            tree: place.tree,
+                            path: place.path.clone(),
+                        },
+                        region,
+                    ));
+                }
+            }
+            let (taken, complete) = member.take_state(&give).unwrap().expect("going on");
+            assert!(!complete, "{what}: the copy completed");
+            refused += taken.refused;
+        }
+        assert!(refused > 0, "{what}: nothing refused");
+        assert_eq!(member.published().index, 10, "{what}");
+    }
+}

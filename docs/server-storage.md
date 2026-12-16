@@ -5357,17 +5357,21 @@ is marked as OpenMaker's decision, with its reason.
   hash; a page that moved is sent again, below):
   - **Same hash:** it keeps its page and the whole subtree under it. It
     reads every page of that subtree from the device and checks each
-    against the hash its parent holds (OpenMaker's decision: a page on
-    its disk may have been damaged since it was written; each is read
-    once, before it is kept). A page that fails is asked for instead, and the pages
+    against the hash its parent holds, and the page it keeps against what
+    the state's parent says of it, as a received page is (OpenMaker's
+    decision: a page on its disk may have been damaged since it was
+    written; each is read once, before it is kept). A page that fails is asked for instead, and the pages
     under it are compared again.
   - **Another hash, or no page of its own there:** it asks for the page.
 
   For each page it receives, the member:
   - rebuilds the page with page numbers of its own, in the pointer array,
     which the hash does not cover;
-  - checks the region as a read checks a page: format version, kind, a
-    level one below its parent's, counts and the order of its keys;
+  - checks the region as a read checks a page, with the read's own checks
+    (`tree::Below`): format version, kind, counts and the order of its
+    keys; a child one level below its parent, written by the entry its
+    parent names, and never an empty leaf; an overflow page of the length
+    its owner's stream gives, written no later than its owner;
   - checks its hash against the one its parent names;
   - writes it to a free page of its page file, held for the copy.
 
