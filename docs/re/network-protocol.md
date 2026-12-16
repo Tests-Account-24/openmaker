@@ -246,11 +246,15 @@ Observations (High):
 
 ## 3. Connection handshake sequence
 
-Order on every new connection (capture `conn-001`/`conn-002`, client side
-`RCNetworkStack::BindRemoteConnectionBlocking`):
+Order on a connection that starts a session (capture `conn-001`/`conn-002`,
+client side `RCNetworkStack::BindRemoteConnectionBlocking`). Another
+connection of the same session starts with a `Perform` instead ("A
+session's other connections", below):
 
 1. `_is_a("IDL:RCFMP12:1.0")`, request_id 2, with the BiDirIIOP service context
-   (id 5) advertising the client callback endpoints. Server reply: boolean TRUE.
+   (id 5) advertising the client callback endpoints, where FileMaker Pro
+   offers bidirectional GIOP (it does not always: "When FileMaker Pro opens
+   them", below). Server reply: boolean TRUE.
    This both type-checks the object and registers the back-channel.
 2. `Connect`, request_id 4. Request body: the marshalled client callback object
    reference (CORBA object ref = type-id `IDL:RCFMP12:1.0` + IIOP profile(s)
@@ -350,8 +354,10 @@ answered `BAD_PARAM` on a connection that stays open (6.2).
 **When FileMaker Pro opens them** [O: FileMaker Pro 26.1.1 for macOS; ten
 more relay captures, of 2026-11-25, 2026-11-26 and 2026-12-14, runs
 straight to OpenMaker Server on 2026-12-11 and 2026-12-14, and runs
-through a plain TCP forward on FileMaker Pro's own Mac on 2026-12-16]. Only
-when it has not offered bidirectional GIOP:
+through a plain TCP forward on FileMaker Pro's own Mac on 2026-12-16]. In
+every run that recorded the offer, only when it had not offered
+bidirectional GIOP. The runs of 2026-12-16 did not record it, so for them
+that is inferred (below):
 
 - In the ten captures FileMaker Pro addressed the relay's machine by its
   IP address, which the relay received as the TLS server name. The `_is_a`
@@ -548,12 +554,15 @@ OpenMaker Server does with them, its own choices throughout (`om-server`'s
 
 Limits. The reads are off by default, so a FileMaker Pro that reaches the
 server as its own machine starts new sessions, as described above, until
-the operator turns them on. Turning them on is not enough where FileMaker
-Pro accepted the server's certificate only by "Always permit connection to
-this host": it refuses that certificate on its other connection before
-sending a call there, and starts a new session all the same. With a
-certificate it verified by its chain its reads there were answered, and
-it kept its session ("When FileMaker Pro opens them", above). Only
+the operator turns them on. Turning them on was not enough in the one run
+where FileMaker Pro had accepted the server's certificate only by "Always
+permit connection to this host": it refused that certificate on its other
+connection before sending a call there, and started a new session all the
+same. In the one run with a certificate it verified by its chain, by
+another copy of FileMaker Pro on another Mac, its reads there were
+answered and it kept its session ("When FileMaker Pro opens them", above).
+So a certificate that verifies by its chain is the setup known to work;
+that the dialog's acceptance is what failed is inferred. Only
 the two operations FileMaker Pro was seen
 sending there are served; the same client certificate on both connections
 is OpenMaker's requirement, which FileMaker Pro met in the one run that
