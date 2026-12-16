@@ -177,7 +177,13 @@ struct Hosted {
 
 fn host(case: &Case) -> Hosted {
     let shape = &case.shape;
-    let tag = format!("load-{}", two_files::rand_suffix());
+    // Parallel tests can read the same clock tick. Give each thread its
+    // own hosted copies and request recordings, just like the source files.
+    let tag = format!(
+        "load-{:?}-{}",
+        std::thread::current().id(),
+        two_files::rand_suffix()
+    );
     let file = |name: &str, tree: &om_hbam::OwnedNode| {
         fixture::TempFile::from_tree(&format!("{tag}-{name}"), tree)
     };
