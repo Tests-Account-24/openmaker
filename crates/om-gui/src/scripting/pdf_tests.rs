@@ -5899,9 +5899,10 @@ fn report_calculations_read_the_running_scripts_variables() {
 /// (#106). Stored styles compare every byte but the color's, so an explicit
 /// size 0 differs from an unset size. A single merge field prints in the
 /// opening run's style. A caption and a following unstyled merge field
-/// share the caption's baseline. A size override on the first of two
-/// literal runs uses the greater ascent for both. Incomplete partitions,
-/// other mixed sizes and multicolor merged values still refuse output.
+/// share the caption's baseline, and Preview reads them as one label. A
+/// size override on the first of two literal runs uses the greater ascent
+/// for both. Incomplete partitions, other mixed sizes and multicolor merged
+/// values still refuse output.
 #[test]
 fn character_runs_print_in_their_own_colors() {
     use om_layout::{CharacterStyle, StyledRun};
@@ -6119,6 +6120,56 @@ fn character_runs_print_in_their_own_colors() {
             .count(),
         1
     );
+    // Preview paints each run in its own size, but reads the caption and
+    // its value as one label, as written, and the caption alone when the
+    // value is empty. Another text object on the same baseline keeps its
+    // own label.
+    let mut row = summary.clone();
+    let mut note = row.objects.objects[0].clone();
+    note.id = 2;
+    note.bounds = Some(rect(12.0, 10.0, 60.0, 17.0));
+    note.text_runs = vec![om_layout::TextRun::Literal("Note".into())];
+    note.merge_source = None;
+    let rich = note.rich_text.as_mut().unwrap();
+    rich.text = "Note".into();
+    rich.character_runs.truncate(1);
+    rich.character_runs[0].range = 0..4;
+    row.objects.root.push(2);
+    row.objects.objects.push(note);
+    let exposed = |value: &'static str| {
+        use egui_kittest::kittest::{NodeT, Queryable};
+        let paper = om_layout::pagination::PageSize::for_layout(&row).unwrap();
+        let mut content = |object: &LayoutObject, _| {
+            Ok::<_, crate::report::ReportError>(if object.id == 1 { value } else { "Note" }.into())
+        };
+        let plan = (crate::report::render_pdf(&row, 1, paper, &[], &mut content).unwrap()).plan;
+        let scene =
+            crate::report::prepare_page(&row, &plan, 0, &Default::default(), &mut content).unwrap();
+        let sizes: Vec<Vec<(f64, f64)>> = (scene.parts.iter().flat_map(|part| &part.objects))
+            .map(|object| object.text.iter().map(|l| (l.size, l.baseline)).collect())
+            .collect();
+        let preview = egui_kittest::Harness::builder()
+            .with_context_setup(crate::theme::install)
+            .build_ui(move |ui| crate::preview::paint(ui, &scene, &plan.paper));
+        let mut labels: Vec<String> = (preview.query_all_by_role(egui::accesskit::Role::Label))
+            .map(|node| node.accesskit_node().value().unwrap())
+            .collect();
+        labels.sort();
+        (sizes, labels)
+    };
+    let (sizes, labels) = exposed("Daily Balance:$0.00");
+    let baseline = sizes[0][0].1;
+    assert_eq!(
+        sizes,
+        [
+            vec![(11.0, baseline), (12.0, baseline)],
+            vec![(11.0, baseline)]
+        ]
+    );
+    assert_eq!(labels, ["Daily Balance:$0.00", "Note"]);
+    let (sizes, labels) = exposed("Daily Balance:");
+    assert_eq!(sizes, [vec![(11.0, baseline)], vec![(11.0, baseline)]]);
+    assert_eq!(labels, ["Daily Balance:", "Note"]);
     assert_eq!(render(&summary, "Daily Balance:1\n2").unwrap_err().0, 3);
     // A style on the field itself puts the pair outside the measured case.
     let mut styled = summary.clone();
