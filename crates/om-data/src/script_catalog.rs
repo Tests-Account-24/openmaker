@@ -567,11 +567,12 @@ pub fn plan(
                 listed.entry(value).or_default().push(&entry.segment);
             }
         }
-        for script in stored
+        let staying: Vec<&Script> = stored
             .scripts
             .iter()
             .filter(|s| after.contains(&s.id) && !going.contains(&s.id))
-        {
+            .collect();
+        for script in &staying {
             let segment = serial::encode(script.id);
             let value = key_string(&segment);
             let (Some(segments), Some(expected)) =
@@ -579,12 +580,20 @@ pub fn plan(
             else {
                 continue;
             };
+            // The shared form: this member's only listing, its own segment
+            // after the name's key, and another staying member of that name
+            // listed under the key alone.
             let shared = matches!(script.kind, ScriptKind::Separator | ScriptKind::FolderEnd)
-                .then(|| [expected.as_slice(), &segment].concat());
-            if !segments
-                .iter()
-                .any(|s| *s == expected.as_slice() || shared.as_deref() == Some(*s))
-            {
+                && segments.len() == 1
+                && segments[0] == [expected.as_slice(), &segment].concat().as_slice()
+                && staying.iter().any(|other| {
+                    other.id != script.id
+                        && other.name == script.name
+                        && listed
+                            .get(key_string(&serial::encode(other.id)).as_slice())
+                            .is_some_and(|keys| keys.contains(&expected.as_slice()))
+                });
+            if !shared && !segments.contains(&expected.as_slice()) {
                 return Err(unsupported(format!(
                     "The script catalog lists “{}” under a name key OpenMaker does not compute \
                      for it, so OpenMaker does not save a new or renamed script beside it; \
@@ -1103,6 +1112,21 @@ mod tests {
         names.children.retain(|e| e.value != Some(vec![1, 4]));
         names.set_child(OwnedNode::leaf(vec![0x02, 0x23, 0, 0, 0, 7], vec![1, 4]));
         let error = planned(&foreign).unwrap_err();
+        assert!(error.message.contains("does not compute"), "{error:?}");
+        // A second, foreign listing beside the shared one: refused.
+        let mut doubled = index.clone();
+        doubled
+            .ensure(&[&[NAMES]])
+            .set_child(OwnedNode::leaf(vec![0x02, 0x23, 0, 0, 0, 7], vec![1, 4]));
+        let error = planned(&doubled).unwrap_err();
+        assert!(error.message.contains("does not compute"), "{error:?}");
+        // Both separators in the shared form, none under the name's key
+        // alone: refused.
+        let mut unowned = index.clone();
+        let names = unowned.ensure(&[&[NAMES]]);
+        names.children.retain(|e| e.value != Some(vec![1, 3]));
+        names.set_child(OwnedNode::leaf(vec![0x02, 0x23, 0, 0, 0, 3], vec![1, 3]));
+        let error = planned(&unowned).unwrap_err();
         assert!(error.message.contains("does not compute"), "{error:?}");
     }
 

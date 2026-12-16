@@ -169,12 +169,16 @@ FileMaker Pro's own records were not compared key by key]:
   ([#274](https://github.com/OpenMaker-Dev/openmaker/issues/274); [I]:
   FileMaker Pro has not opened such a file since). Deletes, moves and
   option changes write no name. A new or renamed name is written only when
-  every member that stays is listed under the key OpenMaker computes for
-  it, or, for a separator or folder end, under that key and its own key
-  segment; that entry is left byte for byte ([#1465](https://github.com/OpenMaker-Dev/openmaker/issues/1465);
+  every member that stays, whose listing and key OpenMaker can both read,
+  is listed under the key OpenMaker computes for it. A separator or folder
+  end may instead be listed once, under that key and its own key segment,
+  when another member of that name that stays is listed under the key
+  alone; that entry is left byte for byte ([#1465](https://github.com/OpenMaker-Dev/openmaker/issues/1465);
   [I]: FileMaker Pro has not opened a file OpenMaker added a script to
-  beside such an entry). Any other key, or a script or folder listed under
-  its key and segment, refuses the save. New folders and separators are
+  beside such an entry). Any other key, a second listing beside the shared
+  one, the shared form with no member under the key alone, or a script or
+  folder listed under its key and segment, refuses the save. A member with
+  no listing or no computable key is not checked. New folders and separators are
   not written, and deleting a separator or folder end while another of
   its name stays is refused: which one FileMaker lists under the plain key
   after such a change is not established
