@@ -2869,7 +2869,10 @@ application creation plan.
     key and computed again, at most four times on the desktop: once for
     each key computed from what another such read gives. Lookups whose
     keys do not depend on one another's reads ask for theirs in the same
-    computation, so any number of them takes one round.
+    computation, so any number of them takes one round. A lookup whose
+    key is computed from a read not yet made waits for that read, so a
+    chain of lookups still takes a round for each and is never read for
+    a key that is not final.
   - A branch that does not follow the relationship needs nothing. One
     that does, past those rounds, refuses the write with 3.
   - A key computed from `Random` is drawn again each time the record is

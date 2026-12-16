@@ -2925,7 +2925,9 @@ fn manage_database_saves_a_new_relationship_in_a_local_file() {
 /// occurrences of Codes. After the file opens again, New Record copies
 /// the caption of `5` into all five, its independent lookups read
 /// together rather than one round each, and Set Field with the text `05`
-/// that of `05`, not of `5.0` or `5`.
+/// that of `05`, not of `5.0` or `5`. Three lookups in a chain, each key
+/// computed from the lookup before it, are each read once their key is
+/// final, not for the key a computation leaves before then.
 #[test]
 fn a_lookup_from_a_number_to_a_text_calculation_is_saved_in_a_local_file() {
     use om_data::calc_field::CalculationField;
@@ -3099,16 +3101,106 @@ fn a_lookup_from_a_number_to_a_text_calculation_is_saved_in_a_local_file() {
         stage(set(lookups, id, options)).unwrap();
         more.push(id);
     }
+    // Three lookups in a chain, each through an occurrence of its own of
+    // Directory: Key 1 auto-enters "A", whose Label is B; Key 2 the
+    // looked-up Label 1; Key 3 "good" once Label 2 holds a value, "bad"
+    // before. Day looks up the Day of Key 3. Each key replaces a value and
+    // is computed with empty inputs too.
+    let table = |schema: &om_data::DatabaseSchema, name: &str| {
+        let table = schema.tables.iter().find(|t| t.name == name).unwrap().id;
+        let occurrence = schema
+            .occurrences
+            .iter()
+            .find(|o| o.table_id == Some(table))
+            .unwrap()
+            .id;
+        (table, occurrence)
+    };
+    let new_table = |name: &str| SchemaChange::CreateTable {
+        name: name.into(),
+        comment: String::new(),
+    };
+    let (chain, chained) = table(&stage(new_table("Chain")).unwrap(), "Chain");
+    let (directory, listed) = table(&stage(new_table("Directory")).unwrap(), "Directory");
+    stage(create(directory, "Name", FieldKind::Text)).unwrap();
+    stage(create(directory, "Label", FieldKind::Text)).unwrap();
+    let schema = stage(create(directory, "Day", FieldKind::Date)).unwrap();
+    let (name, _) = field(&schema, directory, "Name");
+    let (label, _) = field(&schema, directory, "Label");
+    let (day, _) = field(&schema, directory, "Day");
+    let mut links = Vec::new();
+    for (n, copied, target, kind) in [
+        (1, label, "Label 1", FieldKind::Text),
+        (2, label, "Label 2", FieldKind::Text),
+        (3, day, "Day", FieldKind::Date),
+    ] {
+        let occurrence = format!("Directory {n}");
+        let schema = stage(SchemaChange::CreateOccurrence {
+            table_id: directory,
+            name: occurrence.clone(),
+        })
+        .unwrap();
+        let other = schema
+            .occurrences
+            .iter()
+            .find(|o| o.name == occurrence)
+            .unwrap()
+            .id;
+        stage(create(chain, &format!("Key {n}"), FieldKind::Text)).unwrap();
+        let schema = stage(create(chain, target, kind)).unwrap();
+        let (key, plain) = field(&schema, chain, &format!("Key {n}"));
+        stage(SchemaChange::CreateRelationship {
+            left_occurrence: chained,
+            right_occurrence: other,
+            matches: vec![RelationshipMatch {
+                left_field: key,
+                operator: 0,
+                right_field: name,
+            }],
+            left: RelationshipSide::default(),
+            right: RelationshipSide::default(),
+        })
+        .unwrap();
+        let (id, options) = field(&schema, chain, target);
+        let mut options = options.unwrap();
+        options.auto_enter.value = AutoEnterValue::LookedUp(Some(Lookup {
+            from: chained,
+            to: other,
+            copied,
+            ..first.clone()
+        }));
+        stage(set(chain, id, options)).unwrap();
+        links.push((key, id, plain.unwrap()));
+    }
+    // The keys' auto-entered values, once the lookups they read are set.
+    for ((key, _, plain), formula) in links.iter().zip([
+        "\"A\"",
+        "Label 1",
+        "If ( IsEmpty ( Label 2 ) ; \"bad\" ; \"good\" )",
+    ]) {
+        let mut options = plain.clone();
+        options.auto_enter.value = AutoEnterValue::Calculated(AutoCalculation {
+            formula: OptionFormula::new(formula, chained),
+            replace_existing: true,
+            skip_when_empty: false,
+        });
+        stage(set(chain, *key, options)).unwrap();
+    }
     provider.commit_schema_changes().unwrap();
     let main = layout(&mut provider, "Lookups");
-    let codes_layout = provider
-        .create_layout(LayoutRequest {
-            name: "Codes".into(),
-            occurrence: related,
-            like: Some(main),
-        })
-        .unwrap()
-        .layout;
+    let mut layout_of = |name: &str, occurrence| {
+        provider
+            .create_layout(LayoutRequest {
+                name: name.into(),
+                occurrence,
+                like: Some(main),
+            })
+            .unwrap()
+            .layout
+    };
+    let codes_layout = layout_of("Codes", related);
+    let chain_layout = layout_of("Chain", chained);
+    let directory_layout = layout_of("Directory", listed);
     provider.close();
 
     let mut provider = open();
@@ -3133,6 +3225,37 @@ fn a_lookup_from_a_number_to_a_text_calculation_is_saved_in_a_local_file() {
             ..ScriptWrite::default()
         })
         .unwrap();
+    // The chain's New Record reads each lookup once its key is final: the
+    // Day of `bad`, text that is no date, is never read (a read of it is
+    // refused with 3), and the Day of `good` is copied.
+    for (name, label, given) in [
+        ("A", "B", ""),
+        ("B", "C", ""),
+        ("bad", "", "Widget 42"),
+        ("good", "", "1/2/2020"),
+    ] {
+        let named = provider
+            .create_record(
+                directory_layout,
+                FieldChanges::from([
+                    ("Name".to_owned(), Some(name.to_owned())),
+                    ("Label".to_owned(), Some(label.to_owned())),
+                ]),
+            )
+            .unwrap();
+        // Set Field stores text that is no date without validating it.
+        provider
+            .write_record(&ScriptWrite {
+                layout: directory_layout,
+                record: Some(named.id),
+                cells: [(day, Some(given.to_owned()))].into(),
+                ..ScriptWrite::default()
+            })
+            .unwrap();
+    }
+    let linked = provider
+        .create_record(chain_layout, FieldChanges::new())
+        .unwrap();
     provider.close();
 
     let file = om_hbam::HbamFile::open(&path).unwrap();
@@ -3147,6 +3270,15 @@ fn a_lookup_from_a_number_to_a_text_calculation_is_saved_in_a_local_file() {
         assert_eq!(cell(created.id, field).as_deref(), Some("Exact"), "{field}");
         assert_eq!(cell(set.id, field).as_deref(), Some("Zero"), "{field}");
     }
+    let rows = file.records(chain).unwrap();
+    let row = rows.iter().find(|r| r.id == linked.id as u64).unwrap();
+    let values: Vec<_> = links
+        .iter()
+        .flat_map(|(key, copied, _)| [*key, *copied])
+        .map(|field| row.text(field).transpose().unwrap())
+        .collect();
+    let expected = ["A", "B", "B", "C", "good", "1/2/2020"];
+    assert_eq!(values, expected.map(|v| Some(v.to_owned())));
 }
 
 /// Calculation fields made through the local-file path (#432), for

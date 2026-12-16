@@ -6623,14 +6623,26 @@ impl RecordPlan {
                 continue;
             }
             if let Some(lookup) = &field.lookup {
+                let unsettled = lookup
+                    .matches
+                    .iter()
+                    .any(|m| deferred.contains(m) || passed_over.contains(m));
+                // After an unread lookup a match key computed from it is
+                // deferred, not yet dirty, so `fires` cannot tell whether
+                // it changes: its lookup waits for the key, rather than
+                // count as settled for the formulas after it.
+                if validate
+                    && unread.is_some()
+                    && unsettled
+                    && self.lookup_allowed(*id, lookup, mode, changes, entry)
+                {
+                    deferred.insert(*id);
+                    continue;
+                }
                 if !self.fires(*id, lookup, mode, &dirty, changes, entry) {
                     continue;
                 }
-                if lookup
-                    .matches
-                    .iter()
-                    .any(|m| deferred.contains(m) || passed_over.contains(m))
-                {
+                if unsettled {
                     // A write defers a field only after an unread lookup.
                     if !validate || unread.is_some() {
                         deferred.insert(*id);
