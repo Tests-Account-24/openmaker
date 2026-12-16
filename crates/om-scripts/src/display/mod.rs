@@ -18,6 +18,7 @@ mod text;
 mod xml;
 
 pub use parse::{compile, Issue, Part};
+pub use steps::other_files_script_text;
 pub use text::{
     canonical, display_reading, escape_comment, failed_comment, numbered_records, parse_record,
     parse_steps, paste_limits, step_text, step_text_fidelity, steps_text, unescape_comment,

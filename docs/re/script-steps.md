@@ -2464,8 +2464,10 @@ Rules:
   catalog, never by this file's script with the same id. OpenMaker's
   names (`StepNames::other_script_name`) know it once something opened
   that file: `om-author` opens it to show the text; the desktop Script
-  Workspace does not, and shows `<unknown> from file: “Data source”`
-  ([#1937](https://github.com/OpenMaker-Dev/openmaker/issues/1937),
+  Workspace does not, and shows `<unknown> from file: “Data source”`, in
+  the step options' Script row too
+  ([#1938](https://github.com/OpenMaker-Dev/openmaker/issues/1938),
+  [#1937](https://github.com/OpenMaker-Dev/openmaker/issues/1937),
   [#2118](https://github.com/OpenMaker-Dev/openmaker/issues/2118)).
   Whether FileMaker Pro opens the file to name the script, and what it
   shows when the file cannot be opened, is not measured.
@@ -2848,7 +2850,7 @@ and the cached indexes:
 | Number (one slot) | text field | `set_number` |
 | Field, Target (one spec) | the field (`Table::Field`) or variable, Specify… (Specify Field, Specify Target) | `set_field_spec`, `set_variable_target`; a variable target made a field loses its name text at `0x20 + n` |
 | Layout (`mReserved`) | the layout's name, Specify… (Specify Layout); for Go to Related Record `<Current Layout>` for step value 1, first in its Specify Layout list | `set_member_key`; Go to Layout and Go to Related Record also get step value 5; New Window gets value 5 without `kMenuSelection`. Go to Related Record's `<Current Layout>`, once chosen, is step value 1 (with `kMenuSelection`, as the choice setter writes it) and no layout key, as the step text and XML store it, also for a step that read as no layout (value 0, or 5 without a key); a value 1 step shows it whatever key it still holds. A layout by name or number calculation (values 3 and 4, inferred from Go to Layout, 11.8) keeps the row as stored |
-| Script (`mReserved`) | the script's name, Specify… (Specify Script) | `set_script_key`; a file reference under `20` is removed (the script is this file's) |
+| Script (`mReserved`) | the script's name, Specify… (Specify Script). A step performing another file's script (Perform Script, Perform Script on Server and with Callback: `20` with `kFileReference`) shows the step text's `“Script” from file: “File”`, never the script of this file with the other file's id, and Specify Script opens with none of this file's scripts selected; what FileMaker Pro's Specify Script shows for one is not measured ([#1938](https://github.com/OpenMaker-Dev/openmaker/issues/1938)) | `set_script_key`; a file reference under `20` is removed (the script is this file's), also when the script picked has the other file's id. Other edits and a cancelled Specify Script keep the script key and its file reference as stored |
 | TableOccurrence | the occurrence (Go to Related Record, `[00 0, 11]` as one key) or base table (Truncate Table, `mReserved`), Specify… (Specify Table) | `set_slot_child`, `set_member_key`; Truncate Table also gets value 1 and `kMenuSelection` |
 | Window (Move/Resize Window, Close Window, Select Window, Set Window Title: the step value and slot 0) | a pop-up Current Window / Window Name, and with Window Name the "Window Name" calculation (slot 0) with Specify… | the step value 0 or 1, without `kMenuSelection` (no stored window step has it; the oracle's `WindowReference` is the step value and the calculations only); `set_calculation(0)`, removed when back to Current Window, as FileMaker's XML importer stores no name there. A stored value 2 (by name) shows Window Name and is kept unless changed |
 | File paths (`[00 0, 82]`; not with a data source `20`, `kFileReference`) | the first path, Specify… (Specify Output File for the steps that write a file: Export Records, Save Records as PDF, Excel, JSONL and Snapshot Link, Export Field Contents, Save a Copy as and as XML, Create Data File; Specify File for the others): a text box, one path per line | `set_path_list`: the 11.0 path stream as FileMaker's XML importer writes it (each line `kind:path` stored as its kind, an empty volume and the path; oracle, "Stored specs" below), `kFilePath` set, or both removed for an empty list. A line without its kind (`file:`, `filemac:`, `filewin:`, `filelinux:`, ...) is refused in the dialog: FileMaker's dialog takes one (a lone `$path`), but how it stores one is not established |
@@ -2905,9 +2907,12 @@ parameters), enumerations without labels (the corpus's list choices, New
 Window and Go to Related Record style words other than the three above),
 menu sets,
 privilege sets, data source references (Import Records' and Convert
-File's sources, Open File, Perform Script in another file, and a file path
-list beside a data source), Convert File's import order, Save Records as
-Excel's export order, page setup and print settings.
+File's sources, Open File, Perform Script in another file unless a script
+of this file is picked, which removes the reference (the Script row above),
+and a file path list beside a data source), Perform Script on Server with
+Callback's script by name (the row has no From list choice), Convert File's
+import order, Save Records as Excel's export order, page setup and print
+settings.
 
 **Specify Output File and Specify File.** FileMaker's dialog (Claris,
 "Specify Output File" and "Creating file paths") holds the path list and,
@@ -2929,6 +2934,13 @@ compiled from its text at OK (no context occurrence, as steps store them);
 one that does not compile shows FileMaker's message for its error in an
 alert and the dialog stays open. A calculation answered by Specify
 Calculation is stored as answered while its text is not edited again.
+A step whose data key another step of the script also names shares that
+step's stored subtree, which the definition holds once per key (the
+decoder shares it,
+[#149](https://github.com/OpenMaker-Dev/openmaker/issues/149)): an OK
+that changes its data is refused and the step is kept, since saving it
+would give the other step the change or drop it [OpenMaker's choice;
+whether FileMaker writes such files is not known].
 
 **Sort order** (Sort Records' Specify…, 11.1). FileMaker's Sort Records
 dialog: the table pop-up and its fields (creation order) at the left, the

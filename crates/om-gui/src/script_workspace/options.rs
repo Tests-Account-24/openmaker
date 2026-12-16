@@ -18,7 +18,9 @@ use std::sync::Arc;
 use egui::{pos2, vec2, Color32, FontId, Rect, Sense};
 use om_data::host::CalcSchema;
 use om_data::runtime::{OwnedNode, WindowOptions};
-use om_data::scripts::display::{calculation_text, field_text, NoStepNames, StepNames, UNKNOWN};
+use om_data::scripts::display::{
+    calculation_text, field_text, other_files_script_text, NoStepNames, StepNames, UNKNOWN,
+};
 use om_data::scripts::specs::{self, SortSpec, StoredRequest};
 use om_data::scripts::{
     bytes_node, flag, step_info, FieldSpec, Location, ParamKind, ParamSchema, ParamValue, RefKind,
@@ -149,10 +151,18 @@ enum Edit {
         /// Layout>` is written even where the step already read as none.
         picked: bool,
     },
-    /// The script key in `mReserved` (serial id).
+    /// The script key in `mReserved` (serial id) of a script of this
+    /// file.
     Script {
         value: Option<u64>,
         was: Option<u64>,
+        /// The step text's `“Script” from file: “File”` for a stored script
+        /// of another file, shown until a script is picked. That file's id
+        /// names no script of this file, so `value` and `was` are then
+        /// `None`: no script of this file is shown or preselected, and only
+        /// a pick writes the step (a script of this file, the file
+        /// reference removed).
+        other_file: Option<String>,
     },
     /// A table occurrence at `[00 n, 11]`, or a base table key in
     /// `mReserved` (Truncate Table).
@@ -746,9 +756,12 @@ impl StepOptions {
                         .map_err(|e| e.0)?;
                 }
             }
+            // `was` is `None` for another file's script, so picking this
+            // file's script with the same id repoints the step too.
             Edit::Script {
                 value: Some(id),
                 was,
+                ..
             } if Some(*id) != *was => {
                 step.set_script_key(StoredKey::from_serial_id(*id));
                 // A script of this file: no file reference to another one.
@@ -1019,6 +1032,10 @@ impl StepOptions {
             Edit::Script {
                 value: Some(id), ..
             } => names.script_name(*id).unwrap_or(UNKNOWN).to_owned(),
+            Edit::Script {
+                other_file: Some(text),
+                ..
+            } => text.clone(),
             Edit::Table { aliases, value, .. } => match (value, aliases) {
                 (Some(id), Some(_)) => names
                     .calc_names()
@@ -2475,9 +2492,22 @@ fn rows(step: &ScriptStep, names: &Option<Arc<CalcSchema>>) -> Vec<Row> {
                 }
             }
             ParamKind::Script if p.storage.contains(&Location::Reserved(RefKind::Script)) => {
-                let value = step.script_id();
-                if !matches!(id, 1 | 164) {
-                    rows.push(row("Script", Edit::Script { value, was: value }));
+                // Another file's script id names none of this file's.
+                let other_file = other_files_script_text(step, step_names(names));
+                let value = step.script_id().filter(|_| other_file.is_none());
+                let script = Edit::Script {
+                    value,
+                    was: value,
+                    other_file,
+                };
+                if id == 210 && (step.list_value(1) == Some(1) || step.calculation(1).is_some()) {
+                    // Perform Script on Server with Callback by name, as its
+                    // step text reads it: the row has no From list choice,
+                    // and a picked script would be stored beside the name
+                    // the runtime follows. Kept as stored.
+                    rows.push(row("Script", Edit::Kept));
+                } else if !matches!(id, 1 | 164) {
+                    rows.push(row("Script", script));
                 } else {
                     // Perform Script: from the list or by a name calculation.
                     let legacy_name =
@@ -2493,7 +2523,7 @@ fn rows(step: &ScriptStep, names: &Option<Arc<CalcSchema>>) -> Vec<Row> {
                     ));
                     rows.push(Row {
                         when: Some((by, &[0])),
-                        ..row("Script", Edit::Script { value, was: value })
+                        ..row("Script", script)
                     });
                     if let Some(name) = schema
                         .params
