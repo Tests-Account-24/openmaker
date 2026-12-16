@@ -116,7 +116,11 @@ retain their existing behavior. This is synthetic functional acceptance. Apart
 from the two starter list pages [below](#starter-list-pages-compared-with-filemaker),
 native FileMaker desktop acceptance and advanced event parity remain unmeasured.
 
-Screen readers read each printed line of text as a label. A
+Screen readers read each printed line of text as a label. A line printed
+in two sizes, a caption beside its merged value or a literal in two sizes,
+is one label, its runs joined as written with no separator added; a caption
+whose value is empty reads alone. Another object on the same baseline keeps
+its own label. A
 [checkbox set](portable-pdf.md#checkbox-sets) reads as its drawn choices
 instead: each is a checkbox where it is drawn, in its own portal row, named
 by its value, checked when its box is crossed, and disabled, as Browse

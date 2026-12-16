@@ -1056,6 +1056,28 @@ was not instrumented; its position before Save follows the documented
 validation/save contract. Hosted files, portals, other field types,
 Windows and other commit/shortcut paths were not measured by this case.
 
+[O] Records > Go to Record, FileMaker Pro 26.1.1 on macOS
+([#2016](https://github.com/OpenMaker-Dev/openmaker/issues/2016)).
+In fresh local copies with two records, a user typed one character in
+an empty Text field. Ctrl+Down from record 1 and Ctrl+Up from record 2
+each ran OnObjectValidate, OnObjectSave, OnObjectExit and OnRecordCommit,
+in that order. The same field was active on the other record with
+`Get ( RecordOpenState )` 0. Next and Previous from the menu and clicks
+on the [status toolbar arrows](https://github.com/OpenMaker-Dev/openmaker/issues/2028)
+gave the same results. With OnObjectSave returning False, Ctrl+Down,
+Next from the menu and the toolbar's right arrow each stopped after
+Validate and Save. Record 1 stayed current with open state 2 and the
+field retained focus and the character. With OnRecordCommit returning
+False instead, the toolbar's right arrow ran all four triggers. Record
+1 again stayed current with open state 2, but no field was active.
+The triggers appended markers to a global variable. A separate script
+read the markers, record number, active field name and open state after
+each command.
+
+[U] The record number box and slider, exit auto-entry, selection range,
+duplicate objects for the same field, portal rows, hosted files and
+other platforms in these moves.
+
 ### 7.2 Storage
 
 A layout or layout object carries a `ScriptTriggerCache` of `ScriptTrigger`
@@ -6639,8 +6661,14 @@ Files (the data file steps; Claris script steps reference)
   a volume `private`, which does not exist (826); FileMaker Pro's save
   panels write the volume (`/Macintosh HD/private/tmp/report.pdf`), and
   whether its steps take such a path as one on the startup disk is [U]
-  (#570). OpenMaker's in-app file dialogs convert a native absolute path
-  to this form before the step reads it.
+  (#570). OpenMaker's in-app file dialogs that hand the step text convert
+  a native absolute path to this form before the step reads it. Save
+  Records as PDF's dialog does not: the step saves to the native path
+  chosen, as the system names it, since as text a name that is not UTF-8
+  would become U+FFFD and name another file. That path is not resolved:
+  one that is not absolute or has a `..` part is 826 (`..` folded on
+  the text can leave the folder a symbolic link led to), and it is refused
+  where its text would be under the policy below (`files::chosen_file`).
 - Policy: the steps reach what the user's own OS permissions allow, as in
   FileMaker Pro, and nothing a path does not name plainly. `.` and `..`
   are resolved on the text before the path is used; a relative path whose

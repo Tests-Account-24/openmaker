@@ -11,6 +11,14 @@ use cap::Cap;
 static ALLOCATOR: Cap<System> = Cap::new(System, usize::MAX);
 
 fn main() -> ExitCode {
+    // The worker refuses input it cannot bound by aborting (the allocator's
+    // cap, a stack overflow). A core dump would first copy its memory, up
+    // to the budget, to the system's crash handler, which the kernel can
+    // wait for before the worker exits (systemd-coredump, at a low
+    // priority), and keep the input's data on disk. A worker that is not
+    // dumpable ends at once; a debugger can start it, but not attach to it.
+    #[cfg(target_os = "linux")]
+    let _ = rustix::process::set_dumpable_behavior(rustix::process::DumpableBehavior::NotDumpable);
     let limit = |budget: usize| {
         ALLOCATOR
             .set_limit(ALLOCATOR.allocated().saturating_add(budget))

@@ -533,6 +533,33 @@ fn unread_catalogs_suspend_calculated_keys_and_sort_levels() {
             occurrence: FALLBACK
         }]
     );
+    // With Fallback's fields read, nothing relates it to Parent: its entry
+    // is left out and the next one, Parent::Input, orders (#628).
+    let mut schema = CalcSchema::new("Read fields", Locale::en_us());
+    for (table, occurrence, name) in [(P, FROM, "Parent"), (F, FALLBACK, "Fallback")] {
+        schema.add_table(table, name);
+        schema.add_occurrence(occurrence, name, table);
+    }
+    schema.add_field(P, FieldDef::data(1, "Input", ValueType::Text));
+    schema.add_field(F, FieldDef::data(2, "Key", ValueType::Text));
+    let cx = Ctx::new(&schema.locale, today());
+    let mut by_input = spec.clone();
+    by_input.fields.push(SortEntry {
+        field: SpecField {
+            occurrence: Some(FROM),
+            field: 1,
+            repetition: 1,
+        },
+        ..spec.fields[0].clone()
+    });
+    let mut source = MemorySource::new();
+    for (id, input) in [(1, "b"), (2, "a")] {
+        source.put_record(P, id, row(&[(1, 1, Value::text(input))]));
+    }
+    assert_eq!(
+        om_data::host::sort_records(&source, &schema, FROM, vec![1, 2], &by_input, &cx).unwrap(),
+        [2, 1]
+    );
 }
 
 #[test]

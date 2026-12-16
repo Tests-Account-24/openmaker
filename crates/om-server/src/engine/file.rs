@@ -297,6 +297,39 @@ impl FileEngine {
         self.shadow.get_or_init(Default::default);
     }
 
+    /// [`Self::shadow_writes`] for a server under real clients
+    /// (`Shadow::live`): a difference is logged, never panicked with, and
+    /// the notes go to `log`, made new. An error when it cannot be made,
+    /// and when a shadow is on already: a test's (`Self::check_writes`),
+    /// which panics on a difference and appends its notes, is not taken
+    /// for a server's.
+    #[cfg(debug_assertions)]
+    pub(crate) fn shadow_writes_live(&self, log: Option<&std::path::Path>) -> std::io::Result<()> {
+        let already = || {
+            std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "the shadow is on already, as a test's: a server under real clients switches \
+                 it on by itself, once",
+            )
+        };
+        if self.shadow.get().is_some() {
+            return Err(already());
+        }
+        let shadow = super::shadow::Shadow::live(log)?;
+        self.shadow
+            .set(std::sync::Arc::new(shadow))
+            .map_err(|_| already())
+    }
+
+    /// Make a twin again once its store grew by `pages` past twice those it
+    /// was made with: for tests of that bound.
+    #[cfg(all(test, debug_assertions))]
+    pub(crate) fn shadow_slack(&self, pages: usize) {
+        if let Some(shadow) = self.shadow.get() {
+            shadow.set_slack(pages);
+        }
+    }
+
     /// The shadow's twin of `file`'s current load written into `target`
     /// as the store engine's export of it would be, from the change number
     /// `file`'s last save started from: byte for byte the file that save
@@ -754,11 +787,26 @@ impl FileEngine {
         transaction::release(file.locks(&WRITER), held);
         #[cfg(debug_assertions)]
         if let Some(difference) = differs {
-            panic!(
-                "{:?}: the store engine's backing answered otherwise than the file engine's: \
-                 {difference}",
-                file.name
-            );
+            // A test fails on it. Under real clients it is logged, and the
+            // operation answers as the file engine answered it, with all
+            // that follows its answer (`Shadow::logs_differences`).
+            let logged = self
+                .shadow
+                .get()
+                .is_some_and(|shadow| shadow.logs_differences());
+            if logged {
+                log::error!(
+                    "{:?}: the store engine's backing answered otherwise than the file \
+                     engine's: {difference}",
+                    file.name
+                );
+            } else {
+                panic!(
+                    "{:?}: the store engine's backing answered otherwise than the file \
+                     engine's: {difference}",
+                    file.name
+                );
+            }
         }
         outcome
     }

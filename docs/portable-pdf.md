@@ -141,12 +141,19 @@ read.
   relative Documents paths and Create folders convention. With dialog On (or no
   output path), a desktop modal offers the file as a save panel does (Save As
   and Where, opening on the step's own output file or Untitled.pdf in
-  Documents), the record scope, Save and Cancel. The file chosen is a native
-  path, given to the step in FileMaker's form (`files::chosen_path`, as Export
-  Records' dialog does): `/private/tmp/report.pdf` on macOS is
-  `file:/Macintosh HD/private/tmp/report.pdf` (script-runtime.md, Files). The
-  panel is OpenMaker's own chooser, not the platform's, and was not compared
-  with FileMaker Pro's.
+  Documents), the record scope, Save and Cancel. The file chosen is the
+  native path the step saves to, as the system names it. Its FileMaker path,
+  which is text, is made only for the checks below, never to save to: a
+  name that is not UTF-8 would become one with U+FFFD and save over another
+  file. It is not resolved either: a path that is not absolute
+  (`C:report.pdf` on Windows) or has a `..` part is 826, since `..` folded on the text can leave the folder a symbolic
+  link led the panel to, so Where `A/link/..` saves nothing. What a typed
+  path refuses (a NUL, a `:` in a Windows name, a macOS volume that is not
+  mounted) is refused too (script-runtime.md, Files). The panel is
+  OpenMaker's own chooser, not the platform's, and was not compared with
+  FileMaker Pro's; how FileMaker Pro treats a chosen name that
+  is not UTF-8 is unmeasured (macOS refuses such names, and FileMaker Pro
+  does not run on Linux).
   File > Save/Send Records As > PDF and the toolbars' Save as PDF run this step
   with its dialog ([desktop client](desktop-client.md#export-records-and-savesend-records-as)).
   Automatically open uses the existing system-open helper after successful saving.
@@ -191,7 +198,8 @@ and text insets are approximations and can change wrapping.
 For multiple cells, Preview, PDF and Print support repetitions 1 through
 255 within the field's declared count, with at most 4,096 repeated cells
 per part. They refuse containers, summaries, other control styles, portal
-rows, hide conditions, sliding left and vertical stacks that slide up.
+rows, sliding left and vertical stacks that slide up. A hide condition
+covers the whole field ([Hide object when](#hide-object-when)).
 A horizontal row can [shrink as a unit](report-sliding.md) and keep a 1 pt overlap
 with another aligned row under the conditions described there.
 An unsupported combination makes Preview unavailable and returns error 3
@@ -772,9 +780,12 @@ static picture.
   cloned per shape; arcs flattened into billions of segments; filter
   results at the filter's whole region). `om-gui-pdf-worker --svg`, the PDF
   worker's executable (#566), draws one picture with its allocator capped
-  512 MiB past its input; om-gui kills it after 30 seconds, reads back at
-  most the picture's pixels, runs one at a time, and takes any failure for
-  an SVG that does not draw (error 3). Without the worker beside om-gui,
+  512 MiB past its input. On Linux it turns off its own core dumps: an
+  SVG it cannot bound ends it with an abort, and a dump would first copy
+  up to that memory to the system's crash handler, which the kernel can
+  wait for before the worker exits. om-gui kills it after 30 seconds,
+  reads back at most the picture's pixels, runs one at a time, and takes
+  any failure for an SVG that does not draw (error 3). Without the worker beside om-gui,
   SVG pictures refuse. Preview waits for none of this: a picture or button
   icon not drawn yet is drawn on OpenMaker's one Preview drawing thread
   while the page shows "Loading report pictures…" and the window keeps
@@ -1051,6 +1062,25 @@ the field value in its repetition or the text with its merges resolved.
 A true condition (including a FileMaker `?` result) leaves the object
 out of the page entirely, including its frame, text and container data.
 Its space remains. Hide when printing still takes precedence.
+
+A field object evaluates its condition once, in its first displayed
+repetition, before its cells are drawn, so a hidden field skips the
+reads only drawing needs (`Self` and the condition's own references
+are still read to decide). There `Get ( CalculationRepetitionNumber )`
+is that repetition, `Self` and an unsubscripted reference to the
+repeating field read it, and other fields keep their values. A true
+condition leaves out every cell. For an ordinary (non-repeating) field
+the repetition number is 1, as in its conditional formatting (5.4);
+for hiding that is inferred, not measured: before #1388 OpenMaker
+gave 0, so a field hidden by `Get ( CalculationRepetitionNumber ) = 0`
+now prints. Other objects (a text object's merge fields) keep
+repetition 0. In FileMaker Pro's saved PDFs, two horizontal
+rows starting at repetition 2 compared the repetition number, the
+unsubscripted field and a non-repeating global, and only the row whose
+condition was false printed
+([layout model 5.4](re/layout-model.md#54-field-control-styles-fieldlayoutobjectdisplaytype)).
+Single fields bound to a later repetition, vertical stacks and `Self`
+follow Browse's rule, unmeasured in print.
 
 Inside a portal, the condition runs separately in each populated row.
 It sees that row's related record and row number. Hiding an object

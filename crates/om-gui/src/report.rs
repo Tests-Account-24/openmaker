@@ -1046,6 +1046,7 @@ fn prepare_text_pair(
     if caption.x < caption.text_box.left - 0.001 {
         return Err(not_one_line());
     }
+    amount.continues = true;
     let baseline = if literal {
         caption.baseline.max(amount.baseline)
     } else {
@@ -1490,6 +1491,7 @@ fn prepare_styled_text_in(
             spans: Vec::new(),
             underline: false,
             strike: false,
+            continues: false,
             text_box: text_box.clone(),
             clip: (cut || spills).then(|| Rect {
                 top: if cut { text_top } else { r.top },
@@ -1594,6 +1596,10 @@ pub(crate) struct TextLine {
     /// drawn as [`Self::decorations`] places them).
     pub underline: bool,
     pub strike: bool,
+    /// Whether the line is a second run on the line before it, on its
+    /// baseline in its own size: a merge caption's value, or a literal's
+    /// second size ([`prepare_text_pair`]). Preview reads the two as one.
+    pub continues: bool,
     /// The bounds for decoration strokes, including when the glyphs fit
     /// and have no clip.
     text_box: Rect,
@@ -3181,14 +3187,15 @@ fn report_object<'a>(
         }
         // A portal lays out its children separately. It must never receive
         // an unsplit field and silently print only its first repetition.
+        // A hide condition is decided once for the whole field, before any
+        // cell is read (visibility.rs).
         if in_portal.is_some()
             || field.display_type != 0
             || object.flags & sliding::LEFT != 0
             || (field.num_of_reps > 0 && object.slide_up().is_some())
-            || object.calcs.hide.is_some()
         {
             return Err(ReportError::unsupported(format!(
-                "Unsupported placement, control or calculation for repeating report field {}",
+                "Unsupported placement or control for repeating report field {}",
                 object.id
             )));
         }

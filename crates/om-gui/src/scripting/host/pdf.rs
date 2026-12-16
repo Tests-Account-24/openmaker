@@ -8,6 +8,7 @@ use om_data::scripts::save_records::{self, Records};
 use om_data::{flag, ScriptStep};
 use om_layout::{LayoutObject, ObjectKind};
 
+use super::transfer::export_target;
 use super::{forget_failure, note_failure, WorkerHost};
 use crate::report::{self, ReportError};
 use crate::scripting::{files, Answer, PdfDialog, Prompt};
@@ -192,11 +193,12 @@ impl WorkerHost<'_> {
                 "Save Records as PDF is unavailable in Find mode",
             )));
         }
-        let mut paths = match call.arg("File paths") {
+        let paths: Vec<String> = match call.arg("File paths") {
             Some(Arg::Text(text)) => text.lines().map(str::to_owned).collect(),
             _ => Vec::new(),
         };
         let mut current = Records::of(call.step) == Records::Current;
+        let mut chosen = None;
         if !call.step.has_flag(flag::NO_INTERACT) || paths.is_empty() {
             // The panel opens on the step's own output file, or
             // Untitled.pdf in the Documents folder.
@@ -212,22 +214,26 @@ impl WorkerHost<'_> {
                     name.to_string_lossy().into_owned(),
                     "pdf",
                 ),
-                path: String::new(),
+                path: std::path::PathBuf::new(),
                 current_record: current,
             };
             let Some(Answer::Pdf(Some(dialog))) = self.ask(Prompt::Pdf(dialog)) else {
                 return Err(ErrorCode::CANCELED.into());
             };
-            // The native path chosen, in FileMaker's form (`/private/tmp`
-            // on macOS is `/Macintosh HD/private/tmp`, script-runtime.md
-            // Files), as Export Records' dialog passes it.
-            paths = vec![files::chosen_path(&dialog.path)];
+            // The native path chosen is where the report goes, as it is
+            // (`files::chosen_file`): made a FileMaker path (text), a name
+            // that is not UTF-8 would name another file.
+            chosen = Some(dialog.path);
             current = dialog.current_record;
         }
         // No output is opened before the report has been validated.
         self.commit_window()?;
         let report = self.build_report(current, None, view)?;
-        let path = self.export_path(&paths, call.step.has_flag(flag::OPTION2))?;
+        let create_folders = call.step.has_flag(flag::OPTION2);
+        let path = match chosen {
+            Some(chosen) => export_target([files::chosen_file(&chosen)?], create_folders)?,
+            None => self.export_path(&paths, create_folders)?,
+        };
         // Without a file to append to, the report is the new file [I]. An
         // append saves only over what it read, or where there still is no
         // file: one that changed or appeared meanwhile is kept, and the

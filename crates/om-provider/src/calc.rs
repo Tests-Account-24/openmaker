@@ -1227,12 +1227,12 @@ impl CalcSource for NativeSource<'_> {
     /// finder is made from its index key, not read as find text, so `#`,
     /// `.` or quotes in it are its own characters (#1068), and in the form
     /// that index keys text in (`om_data::host::join_text_keys`, #2044):
-    /// a Unicode raw index holds `B`, not `b`. A language whose form
-    /// OpenMaker does not build is looked up in English, as a find reads
-    /// it (`om_data::rules::read_text_keys`). A text of several lines is
-    /// several index keys and is not looked up. A find
-    /// the host refuses (an error) or cannot answer from an existing value
-    /// index ([`crate::found::indexed_find`]) leaves the query to scan.
+    /// a Unicode raw index holds `B`, not `b`. A text of several lines is
+    /// several index keys and is not looked up, nor is a text in an index
+    /// whose form OpenMaker does not build
+    /// ([#2100](https://github.com/OpenMaker-Dev/openmaker/issues/2100)).
+    /// A find the host refuses (an error) or cannot answer from an existing
+    /// value index ([`crate::found::indexed_find`]) leaves the query to scan.
     fn lookup(&self, table: u64, field: u64, text: &str) -> Result<Option<Arc<[u64]>>, CalcError> {
         self.check_sort_read()?;
         let key = (table, field, Arc::from(text));
@@ -1252,8 +1252,17 @@ impl CalcSource for NativeSource<'_> {
             }
             let by = match def.value_type {
                 ValueType::Text => {
-                    let form =
-                        om_data::host::join_text_keys(self.schema, table, def).unwrap_or_default();
+                    // An index in a language whose keys OpenMaker does not
+                    // build (a tailoring), or of a file whose language is
+                    // unknown, need not hold a text under its English key
+                    // (Swedish keys `Øre` otherwise): what it finds there is
+                    // no answer, so a read scans. A write's lookup through
+                    // it is refused before it asks
+                    // (`RecordPlan::unbuilt_index`,
+                    // [#2100](https://github.com/OpenMaker-Dev/openmaker/issues/2100)).
+                    let Some(form) = om_data::host::join_text_keys(self.schema, table, def) else {
+                        return Ok(None);
+                    };
                     // English is looked up trimmed, as before. Another
                     // form is keyed as the index keys a line, edge spaces
                     // and all: a raw key holds their code units.

@@ -2053,6 +2053,7 @@ impl OpenMakerApp {
             Action::CommitRecord
             | Action::ContinueCloseCommit(_)
             | Action::GoToRecord(_)
+            | Action::GoToRecordInField(..)
             | Action::ExportRecords
             | Action::SaveRecordsAs(_)
             | Action::ImportRecords
@@ -2098,6 +2099,7 @@ impl OpenMakerApp {
             action,
             Action::SelectLayout(_)
                 | Action::GoToRecord(_)
+                | Action::GoToRecordInField(..)
                 | Action::SetMode(_)
                 | Action::ExportRecords
                 | Action::SaveRecordsAs(_)
@@ -2110,7 +2112,7 @@ impl OpenMakerApp {
     /// OnWindowTransaction) does not drop them: they wait for it.
     pub(super) fn after_action(&mut self, ctx: &egui::Context, action: &Action) {
         match action {
-            Action::GoToRecord(_) => {
+            Action::GoToRecord(_) | Action::GoToRecordInField(..) => {
                 self.fire(
                     ctx,
                     TriggerEvent::RecordLoad,

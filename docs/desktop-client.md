@@ -1330,8 +1330,17 @@ relationship sort, the related record first in creation order
 its context. Numbers, dates and times compare by value. Custom value
 lists rank by the original text, including a stored date's padding and
 separators. FileMaker's related sort and a sorted relationship's first
-record are not measured. Fail with 3:
-- a related field of an imported table, or of an unrelated occurrence;
+record are not measured. A field of another table's occurrence that no
+relationship reaches from the layout's is left out and the rest of the
+order applies, as Claris documents (script-steps.md 11.1.4); a script's
+step then gives 0, FileMaker's error being unmeasured
+([#628](https://github.com/OpenMaker-Dev/openmaker/issues/628)).
+The window's sort still names the entry, so summaries do not group by
+the sort fields after it yet, and an export grouped by them fails with
+1224 ([#2120](https://github.com/OpenMaker-Dev/openmaker/issues/2120)).
+Fail with 3:
+- a related field of an imported table, or of another occurrence of the
+  layout's table that no relationship reaches;
 - a related summary or container field, or a later repetition;
 - a summary's reordering by a related field, and a summary of another
   occurrence;
@@ -1392,7 +1401,16 @@ atlas identity, zoom and logical job. Different logical sizes may share a
 raster job; they must not share converted geometry. An atlas or font
 replacement invalidates the identity. Text whose row and source mapping
 cannot be verified, justified text and elided text keep the ordinary
-renderer.
+renderer, as does text zoomed in so far that a glyph's raster would pass
+epaint's 1024-pixel limit, past which epaint draws no glyph. The notes
+OpenMaker draws itself in a zoomed Browse layout are rasterized at the
+final size too: a sub-summary part's note, List view's notice and
+"Loading…", the warning sign for a calculated icon, the note under a media
+file that does not play and a web viewer's note. A PDF's page bar
+([#2128](https://github.com/OpenMaker-Dev/openmaker/issues/2128)) and the
+Layout mode canvas's own captions
+([#2129](https://github.com/OpenMaker-Dev/openmaker/issues/2129)) keep the
+unzoomed raster.
 
 List view draws its header, records and footer in the same zoomed layer,
 in the layout's coordinates, so its rows scroll and take clicks as at 100%.
@@ -1416,9 +1434,10 @@ way; the wheel and the scroll bars still scroll them.
 A field being typed in lays its text out at the zoom as well, in Form, List
 and Find (`field_galley`, and the single-line editor's layouter), so its text
 stays as sharp as the field's text at rest; an empty editor's placeholder is
-egui's. Text `scaled_text` cannot rebuild (justified, elided or with leading
-space) keeps the unzoomed raster in the editor too, as do lines that a small
-zoom and font would put on one pixel row. A new zoom brings a scrolling
+egui's ([#2128](https://github.com/OpenMaker-Dev/openmaker/issues/2128)).
+Text `scaled_text` cannot rebuild (justified, elided or with leading space)
+keeps the unzoomed raster in the editor too, as do lines that a small zoom
+and font would put on one pixel row. A new zoom brings a scrolling
 field's insertion point back into view.
 
 Set Zoom Level with Lock on disables View > Actual Size, Zoom In and
@@ -1813,6 +1832,20 @@ Inferred, unmeasured in Pro:
 - **Not handled:** a field whose "Go to next object using" has Tab turned
   off; that is unmeasured in Pro too.
 
+**Moving between records.** In Browse, the status toolbar's Previous
+and Next arrows work like Ctrl+Up and Ctrl+Down and the corresponding
+Records menu commands. Leaving a changed Text field runs OnObjectValidate,
+OnObjectSave and OnObjectExit before committing the record. If OnObjectSave
+refuses, the field stays active. If OnRecordCommit refuses, focus has
+already left the field. Both refusals leave the edit unsaved on the
+original record. After a successful move,
+OpenMaker requests the same field by name on the destination record
+([FileMaker comparison](re/script-runtime.md#71-event-ids)). This does
+not select a particular copy of a repeated object or restore a portal
+row. Applying the focus rule to First and Last and to a slider move
+with a field active is inferred. The record number box takes focus
+itself when entered.
+
 **The Insert menu.** With a text field of the record entered in Browse,
 Insert > Current Date (⌘-), Current Time (⌘;), Current User Name (⇧⌘N),
 From Index... (⌘I) and From Last Visited Record (⌘') run their script
@@ -1979,9 +2012,27 @@ cleared (re/script-runtime.md, Errors and dialogs;
 
 **Related records.** A field of a portal row's own occurrence, and a related
 field outside portals (it shows the first related record, in the
-relationship's order), take typing when the occurrence is one relationship
-from the layout's and the related table's own rules let a user edit the
-field (`RecordCapabilities::related`, from `RecordPlan::editable_fields`).
+relationship's order), take typing when the layout's occurrence reaches the
+occurrence through one or more relationships and the related table's own
+rules let a user edit the field (`RecordCapabilities::related`, from
+`RecordPlan::editable_fields`). Through several relationships the field
+shows, and Browse edits, the first record of the whole path's related set,
+in the last relationship's order (re/file-metadata.md 4.3, inferred). A hop
+that relates no record leaves the field without an editor: Browse creates no
+record there, whatever the relationships allow. FileMaker Pro's choice of
+record over several relationships
+([#2156](https://github.com/OpenMaker-Dev/openmaker/issues/2156)), and its
+entry, validation, commit and revert there, are unmeasured.
+While its editor has the focus, a related field outside portals, through
+one relationship or several, keeps the record it showed as it was entered
+(`DocumentState::bound_related`). An edit that changes which record the
+field would show (of a match field on the path, or of the last
+relationship's sort field), and the reads of the related set that a draft
+needs under a sorted last relationship, neither move the editor to another
+record nor take its focus. Once the field is left, it shows the first
+related record as read over the edits, which can be another record or none.
+The edit stays with its record and commits with the window's record. What
+FileMaker Pro shows and edits in these cases is unmeasured.
 A table of another file is that file's: its rules decide, its ordinary
 stored text, number, date, time and timestamp fields take typing, and the
 file writes the record (record-writes.md, "Related records of another
@@ -2233,10 +2284,9 @@ back. Whether FileMaker Pro's Browse deletion also waits for the commit is
 unmeasured. Not yet:
 - scripts do not see the selected row as the active portal row
   (`Get ( ActivePortalRowNumber )`);
-- occurrences further than one relationship, a field
-  of the layout's own occurrence or another occurrence in a portal row,
-  and the record the layout shows reached
-  through a self-join (a portal row of the record itself);
+- a field of the layout's own occurrence or another occurrence in a
+  portal row, and the record the layout shows reached through a self-join
+  (a portal row of the record itself);
 - of related field objects' triggers: OnObjectKeystroke; OnObjectModify for
   a choice in a related pop-up menu, set, list or calendar; and the active
   field in the scripts of a related field outside portals (they run, but see
