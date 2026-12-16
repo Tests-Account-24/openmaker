@@ -560,9 +560,13 @@ independently. The property was on the normal body style (type 34).
 Both properties used component 1, state 1. With 616 set to 1, rows 2,
 4 and 6 printed orange whether the bit was set or clear. On five pages
 these were the sole row on page two, the first on page four and the
-continued row on page five. With 616 set to 0 all six rows stayed
-white. [U] Other alternate style properties, the active row and how
-the Part Setup checkboxes write these settings.
+continued row on page five, the last group's continuation. With 616
+set to 0 all six rows stayed white. [I] The count runs over the
+printed records in order: neither a group nor a page restarts it.
+[U] Other alternate style properties and how they combine with the
+normal body style, a body split across pages, a print of the current
+record only or starting after the first record, the active row, and
+how the Part Setup checkboxes write these settings.
 
 **The printed page behind the parts.** [O] FileMaker Pro 26.0.3's PDFs of
 Task Details, Content Details and Content List show the order in which a page

@@ -466,14 +466,33 @@ impl Layout {
     /// the starter lists' header and sub-summary edges whose style is set (top
     /// and bottom), not their unset sides (layout-model.md 4.3).
     pub fn part_style(&self, part: &Part, component: i32, state: i32) -> ResolvedStyle {
-        let mut style =
-            self.resolve_style(part.style.as_ref(), part_fallback(part), component, state);
-        for side in 0..4 {
-            if style.border_style[side].is_none() {
-                style.border_width[side] = None;
-            }
+        let style = self.resolve_style(part.style.as_ref(), part_fallback(part), component, state);
+        without_unset_edges(style)
+    }
+
+    /// The style of a body `part`'s alternate rows, when its normal style
+    /// turns on property 616 (`-fm-body-alt-background`) and the part
+    /// stores an alternate style (`altStyle`, type `body_alt`, whose
+    /// parent type is `body`). With these, FileMaker Pro 26.1.1 prints
+    /// every second record's body in the alternate fill (layout-model.md
+    /// 4.3). Edges are trimmed as in [`Layout::part_style`].
+    pub fn alternate_part_style(
+        &self,
+        part: &Part,
+        component: i32,
+        state: i32,
+    ) -> Option<ResolvedStyle> {
+        const BODY_ALT: i32 = 35;
+        const BODY_ALT_BACKGROUND: i32 = 616;
+        let on = (self.part_property(part, 1, 1, BODY_ALT_BACKGROUND))
+            .and_then(|p| p.int)
+            .is_some_and(|v| v != 0);
+        if part.kind() != PartKind::Body || !on {
+            return None;
         }
-        style
+        let alternate = part.alt_style.as_ref()?;
+        let style = self.resolve_style(Some(alternate), BODY_ALT, component, state);
+        Some(without_unset_edges(style))
     }
 
     /// One cascaded property of `part` that is not part of [`ResolvedStyle`].
@@ -551,6 +570,17 @@ impl Layout {
 /// (layout-model.md 6.7).
 /// The style object type a part's style falls back to (layout-model.md
 /// 4.3, 6.2).
+/// A part edge whose border style is unset draws no line (see
+/// [`Layout::part_style`]).
+fn without_unset_edges(mut style: ResolvedStyle) -> ResolvedStyle {
+    for side in 0..4 {
+        if style.border_style[side].is_none() {
+            style.border_width[side] = None;
+        }
+    }
+    style
+}
+
 fn part_fallback(part: &Part) -> i32 {
     match part.kind() {
         PartKind::TitleHeader => 31,

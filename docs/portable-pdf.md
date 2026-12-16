@@ -111,11 +111,17 @@ read.
   Solid colors/borders, font size, regular, bold and italic faces (italic in
   Arial, Helvetica and Optima only), horizontal/vertical alignment,
   padding and measured line wrapping are supported. Header/footer/body backgrounds
-  use the layout style cascade. A body prints in its normal style on
-  every record. FileMaker Pro uses the alternate fill on even rows when
-  body style property 616 is on (layout-model.md 4.3). OpenMaker still
-  omits it ([#1358](https://github.com/OpenMaker-Dev/openmaker/issues/1358)).
-  Fonts are
+  use the layout style cascade. When the body's normal style turns on
+  property 616 and the part stores an alternate style, every second
+  record prints its body in the alternate style laid over the normal
+  one, as FileMaker Pro 26.1.1 prints the alternate fill
+  (layout-model.md 4.3). The count runs over the selected records in
+  print order across groups and pages, and both pieces of a body split
+  across pages take its record's style. Only the fill was compared with
+  Pro. Taking the alternate style's other properties, keeping a split
+  body in one style, and counting a print of the current record only
+  as its first record are OpenMaker's inferences. A rounded alternate
+  style refuses the page. Fonts are
   covered in [report fonts](#report-fonts).
 - Calculations the report evaluates when a script prints it, with Save Records
   as PDF or Print (unstored calculation fields, hide conditions, conditional
@@ -401,7 +407,9 @@ Each page is painted as FileMaker Pro 26's PDFs paint it (layout-model.md 4.3):
 1. The layout background's fill covers the printable area.
 2. The parts are drawn over it.
 3. From the bottom of the last part down to the bottom of the printable area,
-   the body part's fill continues, without its borders.
+   the body part's fill continues, without its borders. OpenMaker uses
+   the normal fill there even after a row in the alternate fill
+   (inferred; the alternate-fill trial records only the rows).
 
 So a starter Details page is gray down to its bottom margin, as in Pro, and a
 list page is white below its last row.
