@@ -2739,12 +2739,14 @@ are the record the window painted there: a stored record, a record begun in
 the creation row, or the creation row itself. The triggers of the field the
 user is in read it (#1027). Rows a script moves to (Go to Portal Row, Go to
 Record) are numbered as Browse shows them, by the portal's sort and filter,
-and keep their record from then on (#192). In an unfiltered portal with
-a [disconnected Date or Number sort key](portable-pdf.md#portals), Browse
-and script row navigation keep relationship order. This is inferred from
-FileMaker Pro PDF exports. In Browse and script row navigation, a portal
-or relationship sort skips a key that explicitly names a missing table
-occurrence. The remaining keys still apply. A key with no occurrence
+and keep their record from then on (#192). Browse and scripts skip a
+portal sort key on another table when no relationship reaches its
+occurrence. If no keys remain, both apply the [portal filter](https://github.com/OpenMaker-Dev/openmaker/issues/1421)
+in relationship order. FileMaker Pro PDF exports showed that order for
+an [unfiltered portal with a disconnected Date or Number key](portable-pdf.md#portals).
+Filtered portals and script navigation are unmeasured in FileMaker Pro.
+A portal or relationship sort also skips a key that explicitly names a
+missing table occurrence. The remaining keys still apply. A key with no occurrence
 uses the table being sorted, and a pending catalog delays the sort.
 FileMaker Pro's handling of a missing occurrence is unmeasured
 ([#1420](https://github.com/OpenMaker-Dev/openmaker/issues/1420)).
