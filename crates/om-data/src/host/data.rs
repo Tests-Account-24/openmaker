@@ -1051,6 +1051,19 @@ pub fn join_text_keys(schema: &CalcSchema, table: u64, field: &FieldDef) -> Opti
     crate::rules::value_text_keys(field.language, file_language)
 }
 
+/// How [`scan_hop`] compares a predicate's source keys with its target's
+/// values.
+#[derive(Clone, Copy, Debug)]
+enum ScanCompare {
+    /// Any comparison but an equality into a Text field: [`join_matches`].
+    Values,
+    /// An equality into a Text field compares lines ([`join_matches_in`]),
+    /// in the form the target's index keys text in where OpenMaker builds
+    /// it ([`join_text_keys`]), and in the collation alone where it does
+    /// not.
+    TextLines(Option<TextKeys>),
+}
+
 /// A multiline source can filter thousands of records. Key its lines once
 /// for the scan, keeping the original for mixed types.
 struct ScanKey {
@@ -1061,23 +1074,31 @@ struct ScanKey {
 }
 
 impl ScanKey {
-    /// `form` is the target's for a Text equality, and `None` for any other
-    /// comparison. A key with no line, or with a character `form` does not
-    /// key, matches nothing and is left out.
-    fn new(value: Value, form: Option<TextKeys>, cx: &Ctx, budget: &mut usize) -> Option<Self> {
+    /// For a Text equality, a key with no line, or with a character the
+    /// target's form does not key, matches nothing and is left out
+    /// (`None`). The lines of a key of several are keyed here, once, within
+    /// `budget`, whether or not that form is known.
+    fn new(value: Value, compare: ScanCompare, cx: &Ctx, budget: &mut usize) -> Option<Self> {
+        let ScanCompare::TextLines(form) = compare else {
+            return Some(Self {
+                value,
+                form: None,
+                lines: None,
+            });
+        };
         let mut prepared = None;
-        if let (Some(form), Value::Text(text) | Value::InvalidDate(text)) = (form, &value) {
+        if let Value::Text(text) | Value::InvalidDate(text) = &value {
             let text = text.as_str();
             if text.contains(VALUE_SEPARATORS) {
                 lines(text).next()?;
-                if !form.keys(text) {
+                if form.is_some_and(|form| !form.keys(text)) {
                     return None;
                 }
                 if text.len() <= *budget {
                     *budget -= text.len();
                     prepared = Some(
                         lines(text)
-                            .filter_map(|line| line_key(line, Some(form), cx))
+                            .filter_map(|line| line_key(line, form, cx))
                             .collect(),
                     );
                 }
@@ -1204,16 +1225,16 @@ fn scan_hop_impl<S: CalcSource + ?Sized>(
     let to_globals = to_globals.as_deref().unwrap_or(&empty_globals);
     may_read_hop_records(source, from.id, sources.iter().copied())?;
     source.prefetch_records(from.id, sources);
-    // A Text equality compares lines in its target's index form too, as
+    // A Text equality compares lines, in its target's index form too, as
     // that field's index keys them (#2044).
-    let forms: Vec<Option<TextKeys>> = hop
+    let compares: Vec<ScanCompare> = hop
         .predicates
         .iter()
-        .map(|p| {
-            let field = to.fields.get(&p.right)?;
-            (p.op == JoinOp::Equal)
-                .then(|| join_text_keys(schema, to.id, field))
-                .flatten()
+        .map(|p| match to.fields.get(&p.right) {
+            Some(field) if p.op == JoinOp::Equal && field.value_type == ValueType::Text => {
+                ScanCompare::TextLines(join_text_keys(schema, to.id, field))
+            }
+            _ => ScanCompare::Values,
         })
         .collect();
     // Bound both the number and total length of cached line keys by
@@ -1226,8 +1247,8 @@ fn scan_hop_impl<S: CalcSource + ?Sized>(
         keys.push(
             hop.predicates
                 .iter()
-                .zip(&forms)
-                .map(|(p, &form)| {
+                .zip(&compares)
+                .map(|(p, &compare)| {
                     let own = if p.op != JoinOp::Cartesian
                         && from
                             .fields
@@ -1240,7 +1261,7 @@ fn scan_hop_impl<S: CalcSource + ?Sized>(
                     };
                     Ok(own
                         .into_iter()
-                        .filter_map(|v| ScanKey::new(v, form, cx, &mut budget))
+                        .filter_map(|v| ScanKey::new(v, compare, cx, &mut budget))
                         .collect())
                 })
                 .collect::<Result<_, CalcError>>()?,
@@ -2438,6 +2459,37 @@ mod tests {
                     );
                 }
             }
+        }
+    }
+
+    /// A Text equality's source key of several lines is keyed once, for
+    /// all the candidates a scan compares it with, also into a target
+    /// whose index form OpenMaker does not build (`None`, a tailored
+    /// language; #2044), rather than collating the whole list again for
+    /// each candidate.
+    #[test]
+    fn a_text_equality_keys_its_source_lines_once_without_a_form() {
+        let locale = Locale::en_us();
+        let cx = Ctx::new(&locale, Date::from_ymd(2026, 12, 16).unwrap());
+        for form in [None, Some(TextKeys::Collated), Some(TextKeys::Raw)] {
+            let mut budget = 1024;
+            let key = ScanKey::new(
+                Value::text("A\rB\rC"),
+                ScanCompare::TextLines(form),
+                &cx,
+                &mut budget,
+            )
+            .expect("a key with lines");
+            assert_eq!(key.lines.as_ref().map(BTreeSet::len), Some(3), "{form:?}");
+            assert_eq!(budget, 1024 - 5, "{form:?}");
+            assert!(
+                key.matches(CompareOp::Eq, &Value::text("B"), &cx),
+                "{form:?}"
+            );
+            assert!(
+                !key.matches(CompareOp::Eq, &Value::text("D"), &cx),
+                "{form:?}"
+            );
         }
     }
 }

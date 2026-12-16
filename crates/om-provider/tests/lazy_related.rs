@@ -544,6 +544,25 @@ fn a_text_key_relates_the_lines_the_targets_index_language_keys_alike() {
     }
 }
 
+/// A Text key of separators only has no line, so it relates nothing and
+/// the target is not read for it, also when OpenMaker does not build the
+/// target index's form (Swedish, 41; #2044): a read without scans answers
+/// the set, empty, rather than deferring it as a scan.
+#[test]
+fn a_key_of_separators_only_relates_nothing_without_reading_the_target() {
+    let mut root = matching(NAME);
+    fixture::set_field_language(&mut root, NOTES, BODY, 41);
+    put(&mut root, TABLE, 1, NAME, "\r\n");
+    let host = Host::new("s4-separators-only", vec![(FILE, root)]);
+    let mut provider = host.open(FILE);
+    let answer = provider
+        .calc_data_without_scans(&[need(1, NOTES_OCCURRENCE)], &CalcCancel::default())
+        .unwrap();
+    assert!(answer.deferred.is_empty(), "{:?}", answer.deferred);
+    assert!(answer.failures.is_empty(), "{:?}", answer.failures);
+    assert_eq!(ids(&answer, 1, NOTES_OCCURRENCE), NO_IDS);
+}
+
 #[test]
 fn globals_and_related_table_commit_create_delete_rebuild_membership() {
     let host = Host::new("s4-global-writes", vec![(FILE, matching(SETTING))]);
