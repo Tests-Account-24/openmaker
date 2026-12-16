@@ -1619,12 +1619,22 @@ impl ScriptSession {
             // carries the window's edits: taken first, the script stops
             // with them, not with the window as it paused
             // ([#2087](https://github.com/OpenMaker-Dev/openmaker/issues/2087)).
-            let queued = if self.s.abort.load(Ordering::SeqCst) && !cancel {
+            // The flag is read once: a stop set after this read waits for
+            // the next turn, behind whatever the UI queued before it.
+            // Taking it at the swap instead could stop ahead of a Continue
+            // queued in between (review of #2160).
+            let stopping = cancel || self.s.abort.load(Ordering::SeqCst);
+            let queued = if stopping && !cancel {
                 io.jobs.try_recv().ok()
             } else {
                 None
             };
-            if queued.is_none() && (self.s.abort.swap(false, Ordering::SeqCst) || cancel) {
+            #[cfg(test)]
+            pause_check::reached(&self.s.abort);
+            if stopping
+                && queued.is_none()
+                && (self.s.abort.swap(false, Ordering::SeqCst) || cancel)
+            {
                 let mut host = WorkerHost::new(io, &mut self.s);
                 if self.runtime.user_abort(&mut host) {
                     host.send(ScriptEvent::Started);
@@ -2268,4 +2278,39 @@ pub(crate) fn sliding_fixture() -> (Box<dyn DataProvider>, impl Fn() -> Vec<Stri
 #[cfg(test)]
 pub(crate) fn sliding_metrics() -> (f64, f64, fn(i64) -> f64) {
     databases_tests::sliding_metrics()
+}
+
+/// A test's hold on a paused worker's loop between its one read of the
+/// abort flag and its stop, for the worker whose flag it names (review of
+/// #2160).
+#[cfg(test)]
+pub(crate) mod pause_check {
+    use std::sync::atomic::AtomicBool;
+    use std::sync::mpsc::{sync_channel, SyncSender};
+    use std::sync::{Arc, Mutex};
+
+    type Hold = (usize, SyncSender<SyncSender<()>>);
+    static HOLD: Mutex<Option<Hold>> = Mutex::new(None);
+
+    /// Hold the paused worker whose abort flag is `abort` once, after its
+    /// next read of the flag. `reached` receives a sender that lets it go.
+    pub(crate) fn hold(abort: &Arc<AtomicBool>, reached: SyncSender<SyncSender<()>>) {
+        *HOLD.lock().unwrap() = Some((Arc::as_ptr(abort) as usize, reached));
+    }
+
+    pub(super) fn reached(abort: &Arc<AtomicBool>) {
+        let held = {
+            let mut hold = HOLD.lock().unwrap();
+            match hold.as_ref() {
+                Some((id, _)) if *id == Arc::as_ptr(abort) as usize => hold.take(),
+                _ => None,
+            }
+        };
+        if let Some((_, reached)) = held {
+            let (go, wait) = sync_channel(0);
+            if reached.send(go).is_ok() {
+                let _ = wait.recv();
+            }
+        }
+    }
 }

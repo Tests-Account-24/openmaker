@@ -2024,6 +2024,88 @@ mod tests {
         assert!(globals.get("$$after", 1).is_none(), "Esc did not stop it");
     }
 
+    /// Esc set after the paused worker read the flag, with a Continue
+    /// queued in between: the stop waits for the next turn, behind the
+    /// Continue, so the script stops with the typed text (review of #2160:
+    /// the stop was taken at the swap, ahead of the Continue).
+    #[test]
+    fn esc_between_the_flag_read_and_the_stop_waits_for_continue() {
+        use crate::scripting::{Answer, ScriptEvent, ScriptJob, Start, WindowState};
+        let ctx = egui::Context::default();
+        let (started, _reading) = mpsc::channel();
+        let (_release, held) = mpsc::channel();
+        let worker = Worker::spawn(Box::new(HeldRead {
+            mock: MockProvider::new(),
+            armed: Arc::new(AtomicBool::new(false)),
+            started,
+            release: held,
+        }));
+        let connection = Connection {
+            host: "fms.example.com".into(),
+            port: 5003,
+            file: "Contacts.fmp12".into(),
+            account: "admin".into(),
+            password: "secret".into(),
+        };
+        let open = Request::Open {
+            connection,
+            use_saved_license: false,
+        };
+        worker.send(&ctx, 1, 1, open).unwrap();
+        assert!(matches!(wait(&worker).reply, Reply::Opened(Ok(_))));
+        let window = WindowState {
+            id: 1,
+            layout: Some(1),
+            record: Some(1),
+            ..WindowState::default()
+        };
+        let job = ScriptJob {
+            start: Start::Script { id: 1 },
+            window: window.clone(),
+            others: Vec::new(),
+            peer_windows: Default::default(),
+            context: Default::default(),
+        };
+        worker
+            .send(&ctx, 1, 1, Request::Script(Box::new(job)))
+            .unwrap();
+        while !matches!(
+            wait(&worker).reply,
+            Reply::Script(ScriptEvent::Paused { .. })
+        ) {}
+
+        // The worker reads the flag (clear) and stops there; Continue and
+        // then Esc arrive before it goes on.
+        let (reached, at_check) = mpsc::sync_channel(0);
+        crate::scripting::session::pause_check::hold(&worker.abort, reached);
+        let go = at_check.recv_timeout(Duration::from_secs(5)).unwrap();
+        let mut typed = window;
+        typed
+            .drafts
+            .insert("First Name".into(), Some("typed".into()));
+        let answer = Answer::Resume(Box::new(typed));
+        worker
+            .send(&ctx, 1, 1, Request::Answer { prompt: 0, answer })
+            .unwrap();
+        worker.abort_script();
+        go.send(()).unwrap();
+
+        let (finished, globals) = loop {
+            if let Reply::Script(ScriptEvent::Finished {
+                window, globals, ..
+            }) = wait(&worker).reply
+            {
+                break (window, globals);
+            }
+        };
+        assert_eq!(
+            finished.state.drafts.get("First Name"),
+            Some(&Some("typed".to_owned())),
+            "the stop went before the edit"
+        );
+        assert!(globals.get("$$after", 1).is_none(), "Esc did not stop it");
+    }
+
     struct HydratingProvider {
         closes: om_data::CloseRequests,
         started: Sender<()>,
