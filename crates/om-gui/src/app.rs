@@ -2669,10 +2669,7 @@ impl OpenMakerApp {
                     .uncommitted
                     .as_ref()
                     .is_some_and(|(_, _, open)| open.new);
-            let requests = self.w.document.prepare_candidates(existing);
-            for (token, request) in requests {
-                self.request(&ctx, Request::PrepareRecordEdit(token, request));
-            }
+            self.prepare_record_edits(&ctx, existing);
         }
         let (mut left, mut entered, mut modified) = self.w.document.end_frame();
         self.sync_portal_selection();
@@ -7458,6 +7455,39 @@ impl OpenMakerApp {
         });
     }
 
+    fn prepare_record_edits(&mut self, ctx: &egui::Context, existing: bool) {
+        for (token, request) in self.w.document.prepare_candidates(existing) {
+            if !self.refuse_conflicting_entry(token, &request) {
+                self.request(ctx, Request::PrepareRecordEdit(token, request));
+            }
+        }
+    }
+
+    /// A window can hold only one record edit. Check before taking a lock
+    /// and again on reply in case a script left an edit in the meantime.
+    /// Keep refused input out of saves until the user discards it, which
+    /// also releases any untouched preparation through retain_drafts.
+    fn refuse_conflicting_entry(
+        &mut self,
+        token: u64,
+        request: &om_data::RecordEditRequest,
+    ) -> bool {
+        let Some(&(layout, record, _)) = self.w.uncommitted.as_ref() else {
+            return false;
+        };
+        if (layout, record) == (request.baseline.layout, request.baseline.record) {
+            return false;
+        }
+        if self
+            .w
+            .document
+            .accept_edit_preparation(token, request, false)
+        {
+            self.error = Some(self.unsaved_record_message(&self.w, layout.into(), record));
+        }
+        true
+    }
+
     fn on_reply(&mut self, ctx: &egui::Context, reply: Reply) {
         // A dismissed/reopened dialog or another file cannot consume this reply.
         if matches!(
@@ -7505,6 +7535,21 @@ impl OpenMakerApp {
                 self.on_reply(ctx, *then);
             }
             Reply::RecordEditPrepared(token, request, result) => {
+                let layout = request.baseline.layout;
+                let record = request.baseline.record;
+                // A save that left a record already took its session. A
+                // release forgets its token, so a late answer cannot
+                // approve or refuse a later entry on that record.
+                let current = self
+                    .w
+                    .session
+                    .as_ref()
+                    .and_then(|s| Some((s.layout?, s.current_record()?.1.id)))
+                    == Some((layout, record));
+                if current && result.is_ok() && self.refuse_conflicting_entry(token, &request) {
+                    ctx.request_repaint();
+                    return;
+                }
                 if !self
                     .w
                     .document
@@ -7514,33 +7559,11 @@ impl OpenMakerApp {
                 }
                 match result {
                     Ok(om_data::EditPreparation::Prepared) => {
-                        let layout = request.baseline.layout;
-                        let record = request.baseline.record;
-                        // The reply is this window's: a release since
-                        // (its input went back to its stored value) would
-                        // have forgotten the request
-                        // (`forget_edit_preparations`). For a record the
-                        // window left, the save that left it took the
-                        // session (`Window::commit`).
-                        let current = self
-                            .w
-                            .session
-                            .as_ref()
-                            .and_then(|s| Some((s.layout?, s.current_record()?.1.id)))
-                            == Some((layout, record));
-                        if !current {
-                            ctx.request_repaint();
-                            return;
-                        }
-                        if !self
-                            .w
-                            .uncommitted
-                            .as_ref()
-                            .is_some_and(|(l, r, _)| *l == layout && *r == record)
-                        {
-                            self.w.uncommitted = Some((layout, record, Default::default()));
-                        }
-                        if let Some((_, _, open)) = &mut self.w.uncommitted {
+                        if current {
+                            let (_, _, open) = self
+                                .w
+                                .uncommitted
+                                .get_or_insert_with(|| (layout, record, Default::default()));
                             open.session = true;
                         }
                     }
@@ -9315,6 +9338,63 @@ mod tests {
         app.w = window_with_records(1, &["Ada"]);
         app.windows = vec![window_with_records(2, &["Bob", "Cy"])];
         app
+    }
+
+    #[test]
+    fn preparing_field_entry_preserves_the_script_edit_on_another_record() {
+        let ctx = egui::Context::default();
+        for in_flight in [true, false] {
+            let mut app = two_record_windows();
+            let (worker, jobs) = worker::Worker::capture_jobs();
+            app.worker = worker;
+            let doc = &mut app.w.document;
+            doc.capabilities.prepare_edit = true;
+            doc.set_field(app.w.session.as_ref().unwrap(), "Name", "typed".into())
+                .unwrap();
+            // Treat the input as a fresh keystroke needing preparation.
+            doc.forget_edit_preparations(1, 1);
+            if in_flight {
+                app.prepare_record_edits(&ctx, true);
+            }
+            let mut edit = crate::scripting::Uncommitted::default();
+            edit.cells.insert(1, Some("keep".into()));
+            app.w.uncommitted = Some((1, 17, edit));
+            if in_flight {
+                let Request::PrepareRecordEdit(token, request) = jobs.try_recv().unwrap().request
+                else {
+                    panic!("expected a preparation request");
+                };
+                app.on_reply(
+                    &ctx,
+                    Reply::RecordEditPrepared(
+                        token,
+                        request,
+                        Ok(om_data::EditPreparation::Prepared),
+                    ),
+                );
+            } else {
+                app.prepare_record_edits(&ctx, true);
+            }
+            assert!(jobs.try_recv().is_err());
+            let (layout, record, open) = app.w.uncommitted.as_ref().unwrap();
+            assert_eq!((*layout, *record), (1, 17));
+            assert_eq!(open.cells[&1].as_deref(), Some("keep"));
+            assert!(app.w.document.failed_edit());
+            assert!(app
+                .w
+                .document
+                .changes(app.w.session.as_ref().unwrap())
+                .is_empty());
+            assert!(app.error().is_some_and(|message| message.contains("17")));
+
+            app.retain_drafts(&ctx);
+            app.apply(&ctx, Action::DiscardEntryCandidates);
+            app.retain_drafts(&ctx);
+            assert!(jobs.try_iter().any(|job| {
+                matches!(job.request, Request::ReleaseRecords(keys) if keys == [(1, 1)])
+            }));
+            assert_eq!(app.w.uncommitted.as_ref().unwrap().1, 17);
+        }
     }
 
     /// Home's and the File menu's file commands close the front file first,
