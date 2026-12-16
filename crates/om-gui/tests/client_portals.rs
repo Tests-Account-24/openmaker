@@ -2785,8 +2785,11 @@ fn a_pause_keeps_the_portal_left_after_leaving_a_portal_field() {
     ];
     let hosted = host_with("pause-left-portal", |root| {
         for (id, (name, leave)) in (90..).zip(leaves.iter().cloned()) {
+            // Long enough that only Continue ends it: the editor keeps
+            // the keyboard until the test has seen it, however slow the
+            // frames are.
             let mut timed = ScriptStep::new(62);
-            timed.set_calculation(0, Some(&calc("1")));
+            timed.set_calculation(0, Some(&calc("60")));
             add_script(
                 root,
                 &fixture::script(
@@ -2820,6 +2823,17 @@ fn a_pause_keeps_the_portal_left_after_leaving_a_portal_field() {
             app.query_all(body.clone())
                 .next()
                 .is_some_and(|n| n.is_focused())
+        });
+        app.query_all(
+            By::new()
+                .role(egui::accesskit::Role::Button)
+                .label("Continue"),
+        )
+        .next()
+        .unwrap()
+        .click_accesskit();
+        common::wait_until(&mut app, "the first pause to end", |app| {
+            !app.state().script_paused()
         });
         common::wait_for_label(&mut app, "Script paused");
         if let Some(row) = entered {
