@@ -1056,6 +1056,23 @@ was not instrumented; its position before Save follows the documented
 validation/save contract. Hosted files, portals, other field types,
 Windows and other commit/shortcut paths were not measured by this case.
 
+[O] Records > Go to Record, FileMaker Pro 26.1.1 on macOS
+([#2016](https://github.com/OpenMaker-Dev/openmaker/issues/2016)).
+In fresh local copies with two records, a user typed one character in
+an empty Text field. Ctrl+Down from record 1 and Ctrl+Up from record 2
+each ran OnObjectValidate, OnObjectSave, OnObjectExit and OnRecordCommit,
+in that order. The same field was active on the other record with
+`Get ( RecordOpenState )` 0. Next and Previous from the menu gave the
+same results. With OnObjectSave returning False, both Ctrl+Down and
+Next stopped after Validate and Save. Record 1 stayed current, the
+field retained focus and the character, and the open state was 2.
+The triggers appended markers to a global variable. A separate script
+read the markers, record number, active field name and open state after
+each command.
+
+[U] Exit auto-entry, selection range, duplicate objects for the same
+field, portal rows, hosted files and other platforms in these moves.
+
 ### 7.2 Storage
 
 A layout or layout object carries a `ScriptTriggerCache` of `ScriptTrigger`

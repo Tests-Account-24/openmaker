@@ -1064,7 +1064,7 @@ impl DocumentState {
     /// Relookup Field Contents as its target (Claris's help: select the
     /// match field, then choose the command). Other menu commands
     /// surrender focus and wait for the exit triggers.
-    pub(crate) fn menu_leaves_field(&mut self, ui: &Ui, chosen: &mut Vec<Action>) {
+    pub(crate) fn menu_leaves_field(&self, ui: &Ui, chosen: &mut Vec<Action>) {
         // A catalog read is background work, even when opening a menu
         // requested it. It does not own a field exit or wait for one.
         if chosen.iter().all(|action| *action == Action::ReadScripts) {
@@ -1102,15 +1102,23 @@ impl DocumentState {
         }) else {
             return;
         };
-        if self.active.is_none() {
+        let Some(field) = &self.active else {
             return;
-        }
+        };
         ui.memory_mut(|memory| {
             if let Some(editor) = memory.focused() {
                 memory.surrender_focus(editor);
             }
         });
-        *action = Action::MenuFieldExit(Box::new(action.clone()));
+        let command = match action {
+            Action::GoToRecord(index)
+                if self.active_related.is_none() && self.container.is_none() =>
+            {
+                Action::GoToRecordInField(*index, field.clone())
+            }
+            _ => action.clone(),
+        };
+        *action = Action::MenuFieldExit(Box::new(command));
     }
 
     pub(crate) fn hold_candidate_actions(
