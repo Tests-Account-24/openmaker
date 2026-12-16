@@ -1476,31 +1476,41 @@ fn a_cancelled_read_stops_between_requests_and_fails_nothing() {
     assert_eq!(sent(), before);
 
     // Cancelled once the host has seen 200 of its requests: it stops at
-    // the next request boundary, long before its 6,000.
+    // the next request boundary, long before its 3,000.
     let cancel = CalcCancel::default();
     let stop = cancel.clone();
     let before = sent();
     // Captures removes its folder when dropped: the host's must stay.
     let watched = std::mem::ManuallyDrop::new(related::Captures(host.captures.0.clone()));
-    let stopper = std::thread::spawn(move || loop {
+    let stopper = std::thread::spawn(move || {
         // A connection's recording may not exist yet while it is read.
-        let Ok(seen) = std::panic::catch_unwind(|| watched.transactions().len()) else {
-            continue;
+        let count = || loop {
+            if let Ok(seen) = std::panic::catch_unwind(|| watched.transactions().len()) {
+                return seen;
+            }
         };
-        if seen >= before + 200 {
-            stop.cancel();
-            return seen;
+        while count() < before + 200 {
+            std::thread::sleep(std::time::Duration::from_millis(2));
         }
-        std::thread::sleep(std::time::Duration::from_millis(2));
+        stop.cancel();
+        // Counted after the cancel, so that what the read sent while this
+        // thread read the recordings, or waited to run again, counts as
+        // before it: the bound below is then the provider's, not this
+        // thread's scheduling
+        // ([#558](https://github.com/OpenMaker-Dev/openmaker/issues/558)).
+        count()
     });
     let data = provider.calc_data_for(&needs, &cancel).unwrap();
     let at_cancel = stopper.join().unwrap();
     let after_cancel = sent() - at_cancel;
     assert!(data.superseded);
     assert!(data.related_ids.is_empty() && data.failures.is_empty());
-    // The one in flight, and any sent while the barrier looked.
+    // The read checks the cancel before each request, one per record here,
+    // and waits for each reply, which the host sends after recording the
+    // request: at most the one sent but not yet recorded when counted, or
+    // the one whose check came just before the cancel.
     assert!(
-        after_cancel <= 8,
+        after_cancel <= 1,
         "{after_cancel} requests after the cancel"
     );
     let stopped_after = sent() - before;
