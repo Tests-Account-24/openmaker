@@ -790,9 +790,14 @@ fn table_grid(
         .with("__scroll_area");
     let stride = row_height + ui.spacing().item_spacing.y;
     let selected = session.current as f32 * stride;
-    let frame = document
-        .scroll
-        .begin(ui, salt, Some(selected..=selected + row_height));
+    // Tab chooses among the cells drawn this frame. A scrolled-away
+    // row normally draws only its active editor.
+    let frame = document.scroll.begin_with_selection(
+        ui,
+        salt,
+        Some(selected..=selected + row_height),
+        document.tab_in_progress(),
+    );
     // The widths of the columns before the last, which takes the rest: the
     // table's own, so that a divider dragged in the zoom layer measures
     // in the table's points (egui_extras' resizing reads the pointer in

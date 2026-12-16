@@ -1987,8 +1987,11 @@ Inferred, unmeasured in Pro:
   column, or one the account may not see, is passed over; a cell the
   account may see but not change is a stop (whether Pro stops there is
   unmeasured); whether a custom tab order changes Pro's Table view
-  order is unmeasured. With the current row scrolled out of view, only
-  its focused cell is drawn, so Tab stays there ([#255](https://github.com/OpenMaker-Dev/openmaker/issues/255)).
+  order is unmeasured. If the current row is scrolled out of view,
+  [Tab and Shift-Tab](https://github.com/OpenMaker-Dev/openmaker/issues/255)
+  bring it back into view and move across its cells as usual. Bringing
+  the row back into view is inferred. An explicit Scroll Window step
+  takes precedence in the same frame.
 - **Portal rows a scrolling portal does not draw** (scrolled out of view)
   are no stops: Tab from the last row drawn goes on past the portal. Pro
   presumably scrolls to them; that is unmeasured.
