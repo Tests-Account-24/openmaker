@@ -232,6 +232,14 @@ impl Store {
         }
     }
 
+    /// The copy goes on under a new offer of the same state: the rows it
+    /// took are compared again ([`Receiving::continued`]).
+    pub(crate) fn continue_state_copy(&mut self) {
+        if let Some(r) = self.copying.as_mut() {
+            r.continued();
+        }
+    }
+
     /// What the copy asks next; `None` without a copy.
     pub(crate) fn state_want(&self) -> Option<Want> {
         self.copying.as_ref().map(|r| r.want())
@@ -432,13 +440,18 @@ impl Store {
     }
 
     /// Reads the staged state of a complete copy at `at`, its table of
-    /// trees `trees`, before the install writes anything (format section
-    /// 6.8, "Before step 0"), through its store tree, every page read from
-    /// memory or the file: the state's own last entry applied must be the
-    /// offer's, index, term and hash (a state past entry 0 has a store
-    /// tree). The offer's entry and the state's are fields the protocol
-    /// relates, so a copy whose two disagree is malformed (section 7.1,
-    /// "Trust"). Why not, when it is refused.
+    /// trees `trees` in name order, before the install writes anything
+    /// (format section 6.8, "Before step 0"), through its store tree, every
+    /// page read from memory or the file:
+    /// - the state's own last entry applied must be the offer's, index,
+    ///   term and hash (a state past entry 0 has a store tree);
+    /// - the table must name exactly the trees the store tree accounts for
+    ///   (format section 5.3): itself, a file's tree for each file of its
+    ///   catalog, and a group's tree for each open group.
+    ///
+    /// The offer's entry and the state's, and the table and the state's
+    /// trees, are fields the protocol relates, so a copy that breaks one is
+    /// malformed (section 7.1, "Trust"). Why, when it is refused.
     fn staged(&self, at: EntryId, trees: &[(TreeName, Root)]) -> Result<(), String> {
         let fresh = Fresh(&self.pages);
         let store = TreeId::Store.name();
@@ -465,6 +478,48 @@ impl Store {
                 } else {
                     ""
                 }
+            ));
+        }
+        // The table against the trees the store tree accounts for: each one
+        // the table holds, and as many. One past the table's count stops
+        // the listing, so nothing is held by a count the state gives.
+        #[cfg(test)]
+        let unchecked = self.copy_plant == Some(super::CopyPlant::TableUnchecked);
+        #[cfg(not(test))]
+        let unchecked = false;
+        let held = |name: &TreeName| trees.binary_search_by(|(n, _)| n.cmp(name)).is_ok();
+        let mut counted = 1usize;
+        let mut other = None;
+        let mut count = |name: TreeName| {
+            counted += 1;
+            if !held(&name) {
+                other.get_or_insert(name);
+            }
+            if counted > trees.len() {
+                return Err(crate::apply::Error::Malformed("more trees than the table"));
+            }
+            Ok(())
+        };
+        let listed = state
+            .each_file_id(|id| count(TreeId::File(id).name()))
+            .and_then(|()| state.each_group(|id, _| count(TreeId::Group(id).name())));
+        match listed {
+            Ok(()) => {}
+            Err(crate::apply::Error::Malformed("more trees than the table")) => {}
+            Err(e) => return Err(e.to_string()),
+        }
+        if (counted != trees.len() || other.is_some()) && !unchecked {
+            let accounted = if counted > trees.len() {
+                format!("more than {}", trees.len())
+            } else {
+                counted.to_string()
+            };
+            return Err(format!(
+                "the table names {} trees, and the state's store tree accounts for {accounted}{}",
+                trees.len(),
+                other.map_or(String::new(), |n| format!(
+                    ", {n} among them, which the table does not name"
+                ))
             ));
         }
         Ok(())

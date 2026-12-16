@@ -7301,3 +7301,193 @@ fn an_install_offered_at_another_entry_than_its_state_s_is_refused_before_its_re
         }
     }
 }
+
+/// Walks a copy `member` has begun from a sender that gives `rows` as the
+/// table and answers the member's tree `k` with `leader`'s tree `map[k]`,
+/// its pages honest: a sender whose table and pages agree with each other
+/// but not with its store tree. Whether the copy completed.
+fn walk_mapped(leader: &Store, member: &mut Store, rows: &[crate::copy::Row], map: &[u32]) -> bool {
+    use crate::copy::{Give, Place, Want};
+    let to = member.server();
+    for _ in 0..10_000 {
+        let want = member.state_want().unwrap();
+        let mut give = Give::default();
+        if let Some(from) = want.rows {
+            give.rows = rows[from as usize..].to_vec();
+        }
+        for place in &want.places {
+            let theirs = Want {
+                rows: None,
+                places: vec![Place {
+                    tree: map[place.tree as usize],
+                    path: place.path.clone(),
+                }],
+            };
+            let given = leader.give_state(to, 1, &theirs, u64::MAX).unwrap();
+            for (_, region) in given.pages {
+                give.pages.push((place.clone(), region));
+            }
+        }
+        let Some((_, complete)) = member.take_state(&give).unwrap() else {
+            return false;
+        };
+        if complete {
+            return true;
+        }
+    }
+    panic!("the copy did not end");
+}
+
+/// A table of trees that names other trees than its staged state's store
+/// tree accounts for is refused before the install's record (format
+/// section 6.8, "Before step 0"; the fourth review by reading of #1896,
+/// finding 2). The state holds two trees, `file:1` and `store`:
+/// - a row's name changed in flight, `file:1` to `file:3`, still in order,
+///   every page honest (pages are asked for by the table's position, so
+///   they all match): the walk completes, and the install is refused, the
+///   member's disk byte for byte as before, and the honest offer then
+///   installs. Planted (`TableUnchecked`), the member installs `file:3`
+///   with file 1's pages, as `b413de041` did, and the next change to file
+///   1 finds no tree;
+/// - a sender whose table and pages agree with each other but not with its
+///   store tree: a row added (`file:7`, file 1's tree again) or left out
+///   (`file:1`): the walk completes and the install is refused the same
+///   way.
+#[test]
+fn a_table_that_names_other_trees_than_its_state_s_is_refused_before_its_record() {
+    use crate::copy::Row;
+    let payloads = copy_payloads(40);
+    let (_, _, mut leader) = copy_member(65, &payloads);
+    let probe = leader.offer_state([9; 16], 1, 1).unwrap().unwrap();
+    assert_eq!(probe.trees, 2);
+    leader.unpin(None);
+    let rename = |give: &mut crate::copy::Give| {
+        if let Some(row) = give.rows.first_mut() {
+            assert_eq!(row.name.as_bytes(), b"file:1");
+            row.name = TreeName::new(b"file:3".to_vec()).unwrap();
+        }
+    };
+    for plant in [None, Some(CopyPlant::TableUnchecked)] {
+        let (sim, _, mut member) = copy_member(66, &payloads[..10]);
+        if let Some(plant) = plant {
+            member.plant_copy(plant);
+        }
+        let to = member.server();
+        let offered = leader.offer_state(to, 1, 1).unwrap().unwrap();
+        assert!(member
+            .begin_state_copy(offered.at, offered.trees, offered.pages)
+            .unwrap());
+        let mut first = true;
+        assert!(walk_copy(&leader, &mut member, 1, 16 << 10, &mut |give| {
+            if std::mem::take(&mut first) {
+                rename(give);
+            }
+        }));
+        let image = sim.image();
+        let installed = member.install_state().unwrap();
+        if plant.is_some() {
+            // `b413de041`'s install: file 1's tree under another name.
+            assert!(installed.is_some());
+            let names: Vec<_> = member.root_hashes().into_iter().map(|(n, _)| n).collect();
+            assert_eq!(names[0].as_bytes(), b"file:3");
+            let change = copy_payloads(41).pop().unwrap().1;
+            member.propose(1, 1, &change).unwrap();
+            let d = member.flush_member(0).unwrap();
+            member.set_committed(d.index).unwrap();
+            let refused = member.publish(d.index).map(|_| ());
+            assert!(
+                matches!(&refused, Err(e) if e.to_string().contains("no tree")),
+                "{refused:?}"
+            );
+            leader.unpin(Some(to));
+            continue;
+        }
+        assert_eq!(installed, None);
+        assert!(sim.image() == image, "the disk changed");
+        assert!(member.stopped().is_none() && !member.copy_open());
+        let why = &member.copy_refusals()[0];
+        assert!(why.contains("file:1 among them"), "{why}");
+        leader.unpin(Some(to));
+        copy_state(&mut leader, &mut member, 16 << 10)
+            .unwrap()
+            .expect("installed");
+        assert_eq!(member.root_hashes(), leader.root_hashes());
+        leader.unpin(Some(to));
+    }
+    // A sender whose table and pages agree, and its store tree does not.
+    let rows = leader.root_hashes();
+    let row = |index: u32, name: &[u8], from: usize| Row {
+        index,
+        name: TreeName::new(name.to_vec()).unwrap(),
+        hash: rows[from].1,
+    };
+    let cases = [
+        (
+            "added",
+            vec![
+                row(0, b"file:1", 0),
+                row(1, b"file:7", 0),
+                row(2, b"store", 1),
+            ],
+            vec![0, 0, 1],
+        ),
+        ("left out", vec![row(0, b"store", 1)], vec![1]),
+    ];
+    for (what, table, map) in cases {
+        let (sim, _, mut member) = copy_member(67, &payloads[..10]);
+        let to = member.server();
+        let offered = leader.offer_state(to, 1, 1).unwrap().unwrap();
+        assert!(member
+            .begin_state_copy(offered.at, table.len() as u32, offered.pages + 8)
+            .unwrap());
+        assert!(walk_mapped(&leader, &mut member, &table, &map), "{what}");
+        let image = sim.image();
+        assert_eq!(member.install_state().unwrap(), None, "{what}");
+        assert!(sim.image() == image, "{what}: the disk changed");
+        let why = &member.copy_refusals()[0];
+        assert!(why.contains("the table names"), "{what}: {why}");
+        leader.unpin(Some(to));
+    }
+}
+
+/// A row's root hash changed in flight is refused by the pages: the root
+/// page the member asks for never matches it, so the copy never completes
+/// and nothing is installed. When the leader offers the same state again,
+/// the member goes on with its copy only after comparing the rows it took
+/// with the leader's again (section 7.5, "The pin"): the changed row ends
+/// the copy, what it took given back, and the next offer begins another,
+/// which installs.
+#[test]
+fn a_row_changed_in_flight_never_completes_and_a_continued_copy_compares_its_rows_again() {
+    let payloads = copy_payloads(40);
+    let (_, _, mut leader) = copy_member(68, &payloads);
+    let (_, _, mut member) = copy_member(69, &payloads[..10]);
+    let to = member.server();
+    let offered = leader.offer_state(to, 1, 1).unwrap().unwrap();
+    assert!(member
+        .begin_state_copy(offered.at, offered.trees, offered.pages)
+        .unwrap());
+    let mut first = true;
+    for _ in 0..50 {
+        let want = member.state_want().unwrap();
+        let mut give = leader.give_state(to, 1, &want, 16 << 10).unwrap();
+        if std::mem::take(&mut first) {
+            give.rows[0].hash.0[0] ^= 1;
+        }
+        let (_, complete) = member.take_state(&give).unwrap().expect("going on");
+        assert!(!complete, "a copy completed with a row changed in flight");
+    }
+    // The same state offered again: the rows asked for and compared.
+    member.continue_state_copy();
+    let want = member.state_want().unwrap();
+    assert_eq!(want.rows, Some(0));
+    let give = leader.give_state(to, 1, &want, 16 << 10).unwrap();
+    assert_eq!(member.take_state(&give).unwrap(), None, "the copy goes on");
+    assert!(!member.copy_open());
+    assert_eq!(member.space().held, 0);
+    leader.unpin(Some(to));
+    copy_state(&mut leader, &mut member, 16 << 10)
+        .unwrap()
+        .expect("installed");
+    assert_eq!(member.root_hashes(), leader.root_hashes());
+}

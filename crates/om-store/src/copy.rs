@@ -318,6 +318,9 @@ pub struct Receiving {
     trees: u32,
     /// The rows taken, in order.
     rows: Vec<(TreeName, Hash)>,
+    /// Under a new offer of the same state that continues the copy: the
+    /// next row taken to compare with the leader's again, until each is.
+    rows_again: Option<u32>,
     /// The most pages the offer said the state has: the copy asks for no
     /// more.
     declared: u64,
@@ -389,6 +392,7 @@ impl Receiving {
             trees,
             declared,
             rows: Vec::new(),
+            rows_again: None,
             asked: BTreeMap::new(),
             wanted: BTreeSet::new(),
             kept: BTreeMap::new(),
@@ -470,31 +474,65 @@ impl Receiving {
         asked + wanted + kept + rows + self.copy.memory()
     }
 
-    /// Whether every row and every page asked for is taken: the copy can be
-    /// installed.
+    /// Whether every row and every page asked for is taken, and every row
+    /// compared again under a continuing offer: the copy can be installed.
     pub fn complete(&self) -> bool {
         #[cfg(test)]
         if self.part_way && self.rows.len() == self.trees as usize && self.received > 0 {
             return true;
         }
-        self.rows.len() == self.trees as usize && self.wanted.is_empty()
+        self.rows.len() == self.trees as usize
+            && self.wanted.is_empty()
+            && self.rows_again.is_none()
     }
 
-    /// What to ask next: the rows still missing, and the first places not
-    /// received.
+    /// The copy goes on under a new offer of the same state (section 7.5,
+    /// "The pin"): the rows it took are asked for again and compared, so
+    /// that a copy goes on only with the rows of the state now offered. A
+    /// row that differs ends the copy ([`Receiving::take`]).
+    pub fn continued(&mut self) {
+        self.rows_again = (!self.rows.is_empty()).then_some(0);
+    }
+
+    /// What to ask next: the rows still to compare or missing, and the
+    /// first places not received.
     pub fn want(&self) -> Want {
+        let rows = match self.rows_again {
+            Some(k) => Some(k),
+            None => (self.rows.len() < self.trees as usize).then_some(self.rows.len() as u32),
+        };
         Want {
-            rows: (self.rows.len() < self.trees as usize).then_some(self.rows.len() as u32),
+            rows,
             places: self.wanted.iter().take(MAX_PLACES).cloned().collect(),
         }
     }
 
     /// Takes what an answer gives: rows in order, and pages asked for, each
     /// checked (module docs). What fails a check, or was not asked for, is
-    /// passed over and counted. An error of the page file ends the copy.
+    /// passed over and counted. An error of the page file, or a row that
+    /// differs from the one taken when the copy compares its rows again,
+    /// ends the copy.
     pub fn take(&mut self, give: &Give) -> Result<Taken, CopyFault> {
         let mut taken = Taken::default();
         for row in &give.rows {
+            if let Some(k) = self.rows_again {
+                if row.index != k {
+                    taken.refused += 1;
+                    continue;
+                }
+                let same = self
+                    .rows
+                    .get(k as usize)
+                    .is_some_and(|(n, h)| *n == row.name && *h == row.hash);
+                if !same {
+                    return Err(CopyFault::State(
+                        "a row of the table differs from the one the copy took",
+                    ));
+                }
+                self.rows_again = (k as usize + 1 < self.rows.len()).then_some(k + 1);
+                taken.new += 1;
+                continue;
+            }
             if row.index as usize != self.rows.len() || !self.row(row)? {
                 taken.refused += 1;
                 continue;

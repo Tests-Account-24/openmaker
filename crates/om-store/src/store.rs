@@ -838,6 +838,9 @@ pub(crate) enum CopyPlant {
     /// A copy installed without comparing its state's own last entry
     /// applied with the offer's.
     OfferUnchecked,
+    /// A copy installed without comparing its table of trees with the
+    /// trees its store tree accounts for.
+    TableUnchecked,
 }
 
 /// The bytes the log keeps at the end of its segment while `groups` groups

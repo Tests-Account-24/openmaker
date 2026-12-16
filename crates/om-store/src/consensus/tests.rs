@@ -388,6 +388,12 @@ struct Coverage {
     installs: u64,
     left_by_install: u64,
     page_damage: u64,
+    /// Offers and rows of a copy's table changed in flight within their
+    /// bounds ([`World::tamper`]), and the complete copies their members
+    /// refused before the install wrote anything.
+    offer_damage: u64,
+    row_damage: u64,
+    copies_refused: u64,
     copy_losses: u64,
     pins_most: u64,
     /// Requests of a copy held back for three election timeouts, longer
@@ -485,6 +491,9 @@ impl Coverage {
         self.installs += o.installs;
         self.left_by_install += o.left_by_install;
         self.page_damage += o.page_damage;
+        self.offer_damage += o.offer_damage;
+        self.row_damage += o.row_damage;
+        self.copies_refused += o.copies_refused;
         self.copy_losses += o.copy_losses;
         self.pins_most = self.pins_most.max(o.pins_most);
         self.wants_held += o.wants_held;
@@ -792,6 +801,16 @@ struct World {
     /// A fixed schedule's fault: every offer of a copy is changed so as it
     /// is sent.
     change_offer: Option<fn(&mut Message)>,
+    /// A fixed schedule's fault: the next answer of a copy that carries
+    /// rows of its table is changed so as it is sent.
+    change_rows: Option<fn(&mut crate::copy::Give)>,
+    /// In one schedule in four, a field of an offer or of a row of a
+    /// copy's table changed in flight within its bounds, while faults are
+    /// drawn: the offer's entry (its index, its term, its hash), a row's
+    /// name or its root's hash. Drawn from a stream of its own, so that
+    /// the other schedules are the ones they would be without it; the
+    /// member must never install such a state, nor elect on one.
+    tamper: Option<Rng>,
     /// A fixed schedule's fault: every answer of a copy is lost.
     lose_gives: bool,
     /// A fixed schedule's fault: every answer of a copy is delivered this
@@ -903,6 +922,11 @@ impl World {
             judge_fence: setup.plant != Some(Plant::Unfenced),
             damage_give: false,
             change_offer: None,
+            change_rows: None,
+            tamper: {
+                let mut r = Rng::stream(seed, 19);
+                r.one_in(4).then_some(r)
+            },
             lose_gives: false,
             delay_gives: 0,
             cov: Coverage {
@@ -1305,7 +1329,13 @@ impl World {
             self.check_leave(i)?;
         }
         let member = self.nodes[i].member.as_mut().unwrap();
+        let refused = member.store.copy_refusals().len();
         let result = member.perform();
+        if let Some(member) = self.nodes[i].member.as_ref() {
+            if member.store.copy_refusals().len() > refused {
+                self.cov.copies_refused += 1;
+            }
+        }
         if matches!(front, Some(Action::Install)) {
             let sim = &self.nodes[i].sim;
             // The crash placed for the install is taken back whatever
@@ -1406,6 +1436,16 @@ impl World {
                 if let Some(mut m) = done.sent {
                     if let (Body::StateOffer { .. }, Some(change)) = (&m.body, self.change_offer) {
                         change(&mut m);
+                    }
+                    if let Body::StateGive { give, .. } = &mut m.body {
+                        if !give.rows.is_empty() {
+                            if let Some(change) = self.change_rows.take() {
+                                change(give);
+                            }
+                        }
+                    }
+                    if self.faults {
+                        self.tamper(&mut m);
                     }
                     match &mut m.body {
                         Body::StateOffer { .. } => self.cov.offers += 1,
@@ -2993,6 +3033,42 @@ impl World {
     /// entry; the log begins after it or holds it with its hash. Its root
     /// hashes are compared with every other member's at that entry as an
     /// applied entry's are ([`World::check_applied`]).
+    /// The drawn damage of a copy's messages in flight ([`World::tamper`]):
+    /// one offer in four has its entry's index raised by one, its term
+    /// raised within the sender's, or a bit of its hash flipped; one answer
+    /// in four that carries rows of the table has a row's name or its
+    /// root's hash changed by a bit.
+    fn tamper(&mut self, m: &mut Message) {
+        let Some(r) = self.tamper.as_mut() else {
+            return;
+        };
+        let term = m.term;
+        match &mut m.body {
+            Body::StateOffer { at, hash, .. } if r.one_in(4) => {
+                match r.below(3) {
+                    0 if at.index < crate::log::MAX_INDEX => at.index += 1,
+                    1 if at.term < term => at.term += 1,
+                    _ => hash[r.below(32) as usize] ^= 1 << r.below(8),
+                }
+                self.cov.offer_damage += 1;
+            }
+            Body::StateGive { give, .. } if !give.rows.is_empty() && r.one_in(4) => {
+                let k = r.below(give.rows.len() as u64) as usize;
+                let row = &mut give.rows[k];
+                if r.one_in(2) {
+                    let mut name = row.name.as_bytes().to_vec();
+                    let last = name.len() - 1;
+                    name[last] ^= 1 << r.below(3);
+                    row.name = TreeName::new(name).expect("a name of the same length");
+                } else {
+                    row.hash.0[r.below(32) as usize] ^= 1 << r.below(8);
+                }
+                self.cov.row_damage += 1;
+            }
+            _ => {}
+        }
+    }
+
     fn check_installed(&mut self, i: usize, installed: crate::store::Installed) -> Outcome {
         let at = installed.at;
         // Every read of the disk here with the faults off.
@@ -5084,7 +5160,7 @@ const MEASURED: [Plant; 11] = [
 /// passes part way): each must be
 /// found by a case of its fixed schedule ([`scheduled_case`]), whatever the
 /// seeds find, and the seeded runs only measure them.
-const SCHEDULED: [Plant; 20] = [
+const SCHEDULED: [Plant; 21] = [
     Plant::EndOfEarlierTerm,
     Plant::EndOfEarlierStart,
     Plant::EndNotReplaced,
@@ -5105,6 +5181,7 @@ const SCHEDULED: [Plant; 20] = [
     Plant::CopyNotContinued,
     Plant::CopyKeptWhilePublishing,
     Plant::OfferUnchecked,
+    Plant::TableUnchecked,
 ];
 
 /// How many cases the fixed schedule that must find `plant` has.
@@ -5128,6 +5205,7 @@ fn copy_case(plant: Plant) -> Option<usize> {
         Plant::CopyPagesKept => Some(3),
         Plant::PinAgeless => Some(4),
         Plant::CopyNotContinued => Some(5),
+        Plant::TableUnchecked => Some(6),
         Plant::AckBeforeStateClearing => Some(1),
         Plant::LeaveByStateBeforeEnd => Some(2),
         Plant::StateOfEarlierTerm | Plant::LeaveByStateEarlierTerm => Some(3),
@@ -5329,6 +5407,11 @@ fn expected(plant: Plant) -> (&'static [Check], &'static [&'static str]) {
             &[Check::Installed, Check::Published, Check::Completeness],
             &[],
         ),
+        // A state installed with a tree under a name its store tree does
+        // not account for: root hashes other than the committed state's at
+        // that entry, or a store that refuses the next entry of the file
+        // whose tree it lost.
+        Plant::TableUnchecked => (&[Check::SameState, Check::Installed, Check::Refused], &[]),
         // Held by the store's own tests: no cluster schedule reaches them.
         Plant::InstallFinishedByShape | Plant::KeptUnchecked => (&[Check::Installed], &[]),
         // What a member in repair stored counted as acknowledged, seen in
@@ -9167,7 +9250,12 @@ fn copy_change(k: u64) -> Payload {
 ///   catches up;
 /// - 5: every answer of the copy arrives 25 election timeouts late, so that
 ///   the copy outlasts its pin: A offers its state again, and M goes on
-///   with what it took and catches up.
+///   with what it took and catches up;
+/// - 6: the first answer that carries the table's rows reaches M with its
+///   first row's name changed by a bit (`file:2` to `file:3`, still in
+///   order), every page honest: M refuses the install before it writes
+///   anything (the fourth review by reading of #1896, finding 2), copies
+///   A's state again and catches up.
 fn copy_behind(plant: Option<Plant>, case: usize) -> Outcome<World> {
     let (a, b, m) = (0, 1, 2);
     let mut w = World::scripted_with(3, plant, 8, (40, 1));
@@ -9253,6 +9341,15 @@ fn copy_behind(plant: Option<Plant>, case: usize) -> Outcome<World> {
     // In case 0, the first answer carrying a page below a root, damaged as
     // A sends it.
     w.damage_give = case == 0;
+    if case == 6 {
+        w.change_rows = Some(|give| {
+            let row = &mut give.rows[0];
+            let mut name = row.name.as_bytes().to_vec();
+            let last = name.len() - 1;
+            name[last] ^= 1;
+            row.name = TreeName::new(name).expect("a name of the same length");
+        });
+    }
     let copying = |w: &World| {
         w.nodes[m]
             .member
@@ -9337,6 +9434,12 @@ fn copy_behind(plant: Option<Plant>, case: usize) -> Outcome<World> {
     if case == 0 && (w.damage_give || w.cov.page_damage != 1) {
         return Err(w.fail(Check::Settle, "no page below a root was damaged in flight"));
     }
+    if case == 6 && (w.change_rows.is_some() || w.cov.copies_refused != 1) {
+        return Err(w.fail(
+            Check::Settle,
+            "no table changed in flight, or M did not refuse its copy",
+        ));
+    }
     // The leader's pin of the copy ends once M is caught up.
     let unpinned = |w: &World| {
         w.nodes[lead]
@@ -9358,7 +9461,7 @@ fn copy_behind(plant: Option<Plant>, case: usize) -> Outcome<World> {
 /// was in it, every check holding on the way.
 #[test]
 fn a_member_behind_the_leader_s_base_copies_its_state_and_catches_up() {
-    for case in 0..6 {
+    for case in 0..7 {
         let w = copy_behind(None, case).unwrap_or_else(|e| panic!("case {case}: {e}"));
         let left = w.cov.left_by_install;
         assert_eq!(left, u64::from(case == 1), "case {case}: {:?}", w.cov);

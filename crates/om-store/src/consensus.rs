@@ -359,6 +359,9 @@ pub enum Plant {
     /// A copy is installed without comparing its state's own last entry
     /// applied with the entry the offer named.
     OfferUnchecked,
+    /// A copy is installed without comparing its table of trees with the
+    /// trees its store tree accounts for.
+    TableUnchecked,
 }
 
 /// How a member's open keeps the fence, by the planted defect.
@@ -685,6 +688,9 @@ pub enum Action {
         trees: u32,
         pages: u64,
     },
+    /// Go on with the copy under a new offer of the same state: the rows
+    /// it took are asked for again and compared.
+    ContinueCopy,
     /// Ask `to` for what copy `copy` lacks ([`Body::StateWant`]).
     WantState {
         to: ServerId,
@@ -803,6 +809,8 @@ pub struct CopyIn {
     pub copy: u64,
     pub at: Pos,
     pub hash: [u8; 32],
+    /// The number of trees the offer gave.
+    pub trees: u32,
     /// Its clock when it last asked, or was last answered.
     asked: u64,
     /// Every page is taken: it is installed once nothing is pending.
@@ -1835,6 +1843,7 @@ impl Core {
                     copy,
                     at,
                     hash,
+                    trees,
                     asked: self.clock,
                     complete: false,
                 };
@@ -1935,9 +1944,14 @@ impl Core {
             // its last pin ended (by age, or by a pause in the member's
             // requests): the member goes on with what it took, under the
             // new copy's number (OpenMaker's decision: what it took is
-            // still that state's).
-            if (r.at, r.hash) == (offer.at, offer.hash) && !planted!(self, CopyNotContinued) {
+            // still that state's). It compares the rows it took with the
+            // leader's again first, and a row that differs ends the copy:
+            // it goes on only with the rows of the state offered now.
+            if (r.at, r.hash, r.trees) == (offer.at, offer.hash, offer.trees)
+                && !planted!(self, CopyNotContinued)
+            {
                 r.copy = offer.copy;
+                out.push(Action::ContinueCopy);
                 self.want(out);
                 return;
             }
@@ -2856,6 +2870,7 @@ impl Member {
                 Some(Plant::RecordLeftOnFailure) => Some(CopyPlant::RecordLeft),
                 Some(Plant::InstallNumberShared) => Some(CopyPlant::NumberShared),
                 Some(Plant::OfferUnchecked) => Some(CopyPlant::OfferUnchecked),
+                Some(Plant::TableUnchecked) => Some(CopyPlant::TableUnchecked),
                 _ => None,
             };
             if let Some(copy) = copy {
@@ -3231,6 +3246,7 @@ impl Member {
                 None => self.core.copy_dropped(),
             },
             Action::DropCopy => self.store.drop_state_copy(),
+            Action::ContinueCopy => self.store.continue_state_copy(),
             Action::SendAppend {
                 to,
                 term,

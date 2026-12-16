@@ -4615,9 +4615,12 @@ the term is the envelope's, the sender's own):
   0 and of no later term than the leader's, and the pages it declares are
   at least its trees. Checked as it arrives. Its entry relates to the
   state it offers too, whose store tree records its own last entry
-  applied: the member holds that state only once its copy is complete, so
-  it checks the relation then, before its install writes anything, and a
-  copy that breaks it is dropped and changes nothing.
+  applied, and the table of trees the answers give relates to the trees
+  that store tree accounts for. The member holds that state only once its
+  copy is complete, so it checks both relations then, before its install
+  writes anything, and a copy that breaks one is dropped and changes
+  nothing. State answer: rows of the table in order of position and of
+  name. Checked.
 - Left to members that follow the protocol, because no field of the
   message can show it: that a reply answers the very append it names
   (below), that a hint is where the follower's log really diverges, and
@@ -5309,10 +5312,15 @@ is marked as OpenMaker's decision, with its reason.
   timeouts at a time (OpenMaker's bounds). Once a pin has ended, the
   leader's next heartbeat to a member that is still behind offers a new
   copy, of its newest checkpoint then. When that is the state the member
-  is copying, from the same leader and leader start, the member goes on
-  with what it took, under the new copy's number (OpenMaker's decision:
-  what it took is still that state's, and a re-pin of the leader's newest
-  checkpoint holds nothing a pin of an older one would not). Otherwise it
+  is copying (the same entry, hash and number of trees), from the same
+  leader and leader start, the member goes on with what it took, under
+  the new copy's number (OpenMaker's decision: what it took is still that
+  state's, and a re-pin of the leader's newest checkpoint holds nothing a
+  pin of an older one would not). It first asks for the table's rows
+  again and compares them with those it took: a row that differs ends the
+  copy, so that a copy goes on only with the rows of the state offered
+  now, and a row damaged in flight, whose root page can never match it,
+  costs one copy rather than every copy of that state. Otherwise it
   begins again from its own published state, and gives back what the
   copy took.
 
@@ -5414,7 +5422,17 @@ is marked as OpenMaker's decision, with its reason.
     an offer whose entry's term was raised within its bounds, every page
     honest, made the member record a base of a later term than the
     state's, and a member that lacked a committed entry could then win a
-    vote over one that held it: the fourth review by reading of #1896).
+    vote over one that held it: the fourth review by reading of #1896);
+  - the table does not name exactly the trees its store tree accounts
+    for: the store tree itself, a file's tree (`file:` and its id) for
+    each file of its catalog, and a group's tree (`group:` and its id) for
+    each open group (server-storage-format.md 5.3; OpenMaker's decision:
+    pages are asked for by a tree's position in the table, so a row whose
+    name was changed, its hash and every page honest, would install a
+    tree under another name, and the store tree would name a file with no
+    tree. A digest of the table carried in the offer would hold against
+    damage in flight only; this check holds against a sender whose own
+    table is wrong too, and needs no field).
 
   A refused copy is dropped, what it took given back, and the member goes
   on as it was; the leader's next offer begins another.
@@ -6662,6 +6680,12 @@ copy is at stake:
   that place; then the split heals, and the deposed leader comes back
   behind, its own log often past the state it is offered.
 - a page of an answer damaged in flight (one answer in twenty);
+- in one schedule in four, drawn from a stream of its own, a field
+  changed in flight within its bounds: one offer in four has its entry's
+  index raised by one, its term raised within the leader's, or a bit of
+  its hash flipped; one answer in four that carries rows of the table has
+  a row's name or its root's hash changed by a bit. A member must never
+  install such a state, nor elect on one;
 - a request held back for three election timeouts, longer than a pin
   lasts unasked (one in forty), so that the pin ends and the leader
   offers a new copy.
@@ -6670,8 +6694,9 @@ What the simulator checks of a copy and an install:
 - **Only a copy the rule allows** (copy check, after every step). A
   member holds a copy only of the leader it follows in its term, of a
   state past its published entry.
-- **The disk after an install** (install check). Every page of the
-  installed trees reads back and checks against the hash its parent
+- **The disk after an install** (install check). The installed entry is
+  the committed entry at its index, with its term and hash. Every page of
+  the installed trees reads back and checks against the hash its parent
   holds. Both copies of `state` have the marker at or after the installed
   entry. The log begins after the installed entry, or holds it with its
   hash.
@@ -6724,7 +6749,7 @@ Over 3,000 seeds not run before (11000000 to 11002999) the counts were:
   committed.
 
 A fixed schedule plays the copies by hand (`copy_behind`), and fails with
-none planted if any of its six cases goes wrong. Of three members, A
+none planted if any of its seven cases goes wrong. Of three members, A
 leads, M stops while A and B commit 30 entries and checkpoint twice, and
 M comes back behind. The cases:
 - a page below a root damaged in flight, which M must not take;
@@ -6740,7 +6765,23 @@ M comes back behind. The cases:
 - every answer of a copy delivered 25 election timeouts late, so that the
   copy outlasts its pin: A offers the same state again, M goes on with
   what it took under the new copy's number, and installs with one copy
-  begun.
+  begun;
+- the first answer that carries the table's rows reaching M with its
+  first row's name changed by a bit, every page honest: M refuses the
+  install before its record, copies again and catches up.
+
+Another (`offer_against_its_state`, the fourth review by reading's first
+finding) plays an offer whose entry contradicts its state: of three, L
+leads term 1; M stops while L and A commit through 36 and checkpoint at
+36; L and A make 37 durable and L commits it, A never hearing the
+commit; L starts again and wins term 2 with A's vote, its appends to A
+lost from then on; M comes back behind, and every offer of L's reaches
+it with its entry's term raised to 2, a bit of its hash flipped, or its
+index raised to 37 (three cases), every page honest. M refuses each
+install before its record; then L is cut off, and the leader A and M
+elect holds 37. Planted (`OfferUnchecked`), M installs: with the term
+raised, A grants M its vote, since (term 2, 36) outranks (1, 37), and M
+leads without committed entry 37.
 
 A second fixed schedule (`copy_over_own_tail`, the review by
 experiment's) copies over a member's own log past the state: M leads

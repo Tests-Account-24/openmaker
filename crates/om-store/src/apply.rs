@@ -790,6 +790,35 @@ impl<'s, S: PageStore + ?Sized> StoreTree<'s, S> {
         Ok(out)
     }
 
+    /// Calls `f` with each file's id, in order, one at a time, without
+    /// reading its row.
+    pub fn each_file_id(&self, mut f: impl FnMut(u64) -> Result<(), Error>) -> Result<(), Error> {
+        self.each_child(&[seg(keys::FILES)], |segment, _| {
+            if segment.len() != 8 {
+                return Err(Error::Malformed("a file's id"));
+            }
+            f(be64(&segment))
+        })
+    }
+
+    /// Calls `f` with each open group's id and row, in order, one at a
+    /// time.
+    pub fn each_group(
+        &self,
+        mut f: impl FnMut(u64, GroupRow) -> Result<(), Error>,
+    ) -> Result<(), Error> {
+        self.each_child(&[seg(keys::GROUPS), seg(keys::GROUP_ROWS)], |segment, _| {
+            if segment.len() != 8 {
+                return Err(Error::Malformed("a group's id"));
+            }
+            let id = be64(&segment);
+            let row = self
+                .group(id)?
+                .ok_or(Error::Malformed("a group's row without what it holds"))?;
+            f(id, row)
+        })
+    }
+
     /// The open groups that declared a path in file `file`, by id.
     pub fn groups_in(&self, file: u64) -> Result<Vec<u64>, Error> {
         let mut out = Vec::new();

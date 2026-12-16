@@ -3286,9 +3286,14 @@ of trees the copy took gives each tree's root, a page the copy wrote or
 one the member kept, and its pages are read from memory or the file,
 never through the cache (nothing names the copy's pages yet). The
 install is refused, with nothing written, the copy dropped and the
-member as it was, when the store tree's own last entry applied (`[01]`,
-5.3: index, term and hash) is not the entry the offer named, or the
-state, past entry 0, has no store tree.
+member as it was, when:
+- the store tree's own last entry applied (`[01]`, 5.3: index, term and
+  hash) is not the entry the offer named, or the state, past entry 0, has
+  no store tree;
+- the table does not name exactly the trees the store tree accounts for
+  (5.3): `store`, `file:<id>` for each file row `[03, id]`, and
+  `group:<id>` for each open group's row `[0a, 01, id]`. The listing
+  stops one tree past the table's count.
 
 **The install**, in order:
 0. The install takes the number of the checkpoint it will write from the
@@ -3403,8 +3408,9 @@ open clears the record and goes on as usual.
 
 **Every way an install ends**, and where its record goes:
 - refused before step 0 (a batch open, a copy not complete or not past
-  the published entry, a staged state that is not the offer's, the
-  numbers exhausted), or the copy dropped before
+  the published entry, a staged state that is not the offer's or whose
+  table is not its store tree's, the numbers exhausted), or the copy
+  dropped before
   its install (another leader or term, a restart, a copy its own
   publishing passed): no record is written;
 - an error writing the record: the store stops; whatever copy of `state`
