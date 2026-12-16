@@ -537,7 +537,6 @@ fn screen_rect(
         View::Form if !fixed => (view.size.1 - height).max(0.0) / view.zoom,
         _ => 0.0,
     };
-    let (moved, was) = anchored(layout, object.id, (across, down), 0)?;
     // An object outside every part (a layout without parts) is placed as
     // laid out.
     let part = match part_kind {
@@ -552,6 +551,13 @@ fn screen_rect(
             zoom,
         },
     };
+    // Below the body, screen_top already accounts for the extra height.
+    let grow = if layout.below_body(part.top) {
+        0.0
+    } else {
+        down
+    };
+    let (moved, was) = anchored(layout, object.id, (across, grow), 0)?;
     let y = |v: f64| view.origin.1 + part.screen_top + (v - part.top) * part.zoom;
     let x = |v: f64| view.origin.0 + v * zoom;
     let mut out = rect.clone();

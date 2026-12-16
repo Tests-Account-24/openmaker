@@ -3295,7 +3295,10 @@ Implementation decisions (OpenMaker):
   far edge alone moves, to the near edge stays, to neither keeps the
   middle [I]; a contained object moves with its container, and a portal's
   rows do not stretch. In Form view the body grows by the room left
-  below. Coordinates are rounded half away from zero. In a list the body
+  below. We infer that parts below the body move with its bottom edge
+  without growing, so their objects keep their vertical offsets even
+  with a bottom anchor [I, unmeasured in FileMaker Pro]. Coordinates
+  are rounded half away from zero. In a list the body
   objects are at the current record's row and have no portal-row bounds;
   Table view and Preview have no bounds. All four O5 states and the two
   Task List rows match on the templates.

@@ -3879,10 +3879,12 @@ fn show_document(
                         } else {
                             0.0
                         };
-                    let below_body = layout.parts.iter().any(|body| {
-                        body.kind() == om_layout::PartKind::Body && part.top >= body.bottom()
-                    });
-                    let top = part.top as f32 + if below_body { growth.y } else { 0.0 };
+                    let top = part.top as f32
+                        + if layout.below_body(part.top) {
+                            growth.y
+                        } else {
+                            0.0
+                        };
                     let rect =
                         Rect::from_min_size(origin + vec2(0.0, top), vec2(area.width(), height));
                     paint_box(
@@ -10628,6 +10630,12 @@ fn resized_bounds(layout: &Layout, id: u64, mut growth: egui::Vec2) -> Option<Re
     let mut rect = Rect::NOTHING;
     for object in chain.into_iter().rev() {
         let bounds = object.bounds.as_ref()?;
+        // The body gets the extra height. Parts below it move as a unit,
+        // so their objects have no extra height to anchor against.
+        if object.parent.is_none() && growth.y > 0.0 && layout.below_body(bounds.top) {
+            origin.y = growth.y;
+            growth.y = 0.0;
+        }
         let mut local = Rect::from_min_max(
             pos2(bounds.left as f32, bounds.top as f32),
             pos2(bounds.right as f32, bounds.bottom as f32),
@@ -11723,6 +11731,47 @@ mod tests {
         assert_eq!(
             resized_bounds(&layout, 2, vec2(80.0, 60.0)),
             Some(Rect::from_min_max(pos2(100.0, 100.0), pos2(200.0, 150.0)))
+        );
+    }
+
+    #[test]
+    fn a_footer_moves_with_the_body_but_does_not_grow_with_it() {
+        let layout = Layout {
+            parts: vec![
+                om_layout::Part {
+                    part_type: 4,
+                    height: 20.0,
+                    ..Default::default()
+                },
+                om_layout::Part {
+                    part_type: 7,
+                    top: 20.0,
+                    height: 100.0,
+                    ..Default::default()
+                },
+            ],
+            objects: om_layout::ObjectStore {
+                objects: vec![
+                    object(1, None, 0x30000000),
+                    object(2, None, 0xf0000000),
+                    object(3, Some(2), 0xc0000000),
+                ],
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let bounds = |id| resized_bounds(&layout, id, vec2(80.0, 60.0)).unwrap();
+        assert_eq!(
+            bounds(1),
+            Rect::from_min_max(pos2(10.0, 80.0), pos2(110.0, 130.0))
+        );
+        assert_eq!(
+            bounds(2),
+            Rect::from_min_max(pos2(10.0, 80.0), pos2(190.0, 130.0))
+        );
+        assert_eq!(
+            bounds(3),
+            Rect::from_min_max(pos2(100.0, 100.0), pos2(200.0, 150.0))
         );
     }
 

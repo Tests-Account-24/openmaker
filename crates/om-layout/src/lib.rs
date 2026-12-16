@@ -603,6 +603,14 @@ impl Layout {
     pub fn height(&self) -> f64 {
         self.parts.iter().map(Part::bottom).fold(0.0, f64::max)
     }
+
+    /// Whether a part or root object starts below the body in layout points.
+    /// In Form view these parts move down by the height the body gains.
+    pub fn below_body(&self, top: f64) -> bool {
+        self.parts
+            .iter()
+            .any(|part| part.kind() == PartKind::Body && top >= part.bottom())
+    }
 }
 
 /// The object type whose styles an object without its own type id uses
