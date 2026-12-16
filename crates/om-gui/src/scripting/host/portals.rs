@@ -3584,19 +3584,28 @@ impl WorkerHost<'_> {
             return Vec::new();
         };
         let mut out = Vec::new();
-        for draft in &self.s.file.window.state.uncommitted.related {
+        let open = &self.s.file.window.state.uncommitted;
+        for draft in &open.related {
             if !selected(draft) {
                 continue;
             }
             let Some(table) = schema.table(draft.table) else {
                 continue;
             };
-            for (cell, value) in &draft.cells {
+            let cells = if draft.deleted {
+                let Some(cells) = open.deleted_row_containers.get(&draft.key) else {
+                    continue;
+                };
+                cells
+            } else {
+                &draft.cells
+            };
+            for (cell, value) in cells {
                 let container = table
                     .fields
                     .values()
                     .any(|f| f.id == *cell && f.value_type == om_data::calc::ValueType::Container);
-                if let Some(value) = value.as_ref().filter(|_| container && !draft.deleted) {
+                if let Some(value) = value.as_ref().filter(|_| container) {
                     if om_data::containers::reference(value).is_some() {
                         out.push((draft.table, value.clone()));
                     }
