@@ -382,12 +382,12 @@ fn resolve(line: &str, documents: &Path) -> Result<Option<PathBuf>, ErrorCode> {
     Ok(Some(path))
 }
 
-/// A native absolute path with `.` and `..` resolved on its parts; `None`
+/// A native absolute path with `.` and `..` resolved on its text; `None`
 /// for a relative path, a NUL, `..` above the root, or (on Windows) a `:`
-/// in a name. Names are kept as the system gives them, UTF-8 or not.
-fn native_absolute(path: impl AsRef<Path>) -> Option<PathBuf> {
-    let path = path.as_ref();
-    if path.as_os_str().as_encoded_bytes().contains(&0) || !path.is_absolute() {
+/// in a name.
+fn native_absolute(text: &str) -> Option<PathBuf> {
+    let path = Path::new(text);
+    if text.contains('\0') || !path.is_absolute() {
         return None;
     }
     let mut out = PathBuf::new();
@@ -417,14 +417,32 @@ pub(crate) fn native_target(text: &str) -> Result<PathBuf, ErrorCode> {
     native_absolute(text).ok_or(error(code::INVALID_PATH))
 }
 
-/// The file a save panel chose, as a native absolute path with `.` and
-/// `..` resolved as in a typed path (826 otherwise); a relative one is
-/// taken from the current directory, where the panel listed it. It is not
-/// made a FileMaker path, which is text: a name that is not UTF-8 would
-/// become U+FFFD there and name another file.
+/// The file a save panel chose, saved to exactly as the system names it,
+/// so a name that is not UTF-8 stays its own (as FileMaker text it would be
+/// U+FFFD and name another file). The path is not resolved: it must
+/// already be absolute, with no `..` (826 otherwise). `..` folded on the
+/// text can leave the folder a symbolic link led the panel to for another,
+/// and a relative path (`C:report.pdf` on Windows) would be taken from the
+/// process's folder, not the panel's. A `.` between names names the same
+/// folder and is kept (Rust's parser does not report it). What a typed
+/// path refuses (a NUL, a `:` in a Windows name, a macOS volume that is not
+/// mounted) is refused too, checked on the path's FileMaker text.
 pub(crate) fn chosen_file(path: &Path) -> Result<PathBuf, ErrorCode> {
-    let path = std::path::absolute(path).unwrap_or_else(|_| path.to_owned());
-    native_absolute(path).ok_or(error(code::INVALID_PATH))
+    let exact = path.is_absolute()
+        && path.components().all(|part| {
+            matches!(
+                part,
+                Component::Prefix(_) | Component::RootDir | Component::Normal(_)
+            )
+        });
+    // An absolute path's FileMaker text starts with `/`: no Documents
+    // folder is read.
+    let line = format!("file:{}", filemaker_path(path, false));
+    match resolve(&line, Path::new("")) {
+        Ok(Some(_)) if exact => Ok(path.to_owned()),
+        Err(e) => Err(e),
+        _ => Err(error(code::INVALID_PATH)),
+    }
 }
 
 /// The candidates of a path list in order: the usable paths, or the first
@@ -856,6 +874,29 @@ mod tests {
         // The first usable path of a list.
         let first = candidates(&list(&["fmnet:/h/f", "file:b.txt", "file:c.txt"]), docs).unwrap();
         assert_eq!(first[0], docs.join("b.txt"));
+        // A save panel's file is saved to as it is, never resolved: `..`
+        // could cross a symbolic link, and a relative or drive-relative
+        // path (`C:report.pdf` on Windows) would be taken from the
+        // process's folder rather than the panel's (review of #2127).
+        let chosen = std::env::temp_dir().join("report.pdf");
+        assert_eq!(chosen_file(&chosen), Ok(chosen.clone()));
+        let refused = [
+            PathBuf::from("C:report.pdf"),
+            PathBuf::from("report.pdf"),
+            std::env::temp_dir().join("x").join("..").join("report.pdf"),
+            std::env::temp_dir().join("report.pdf\0"),
+        ];
+        for path in refused {
+            assert_eq!(chosen_file(&path), Err(ErrorCode(code::INVALID_PATH)));
+        }
+        if THIS == Platform::Windows {
+            let stream = std::env::temp_dir().join("report.pdf:hidden");
+            assert_eq!(chosen_file(&stream), Err(ErrorCode(code::INVALID_PATH)));
+        }
+        if THIS == Platform::Mac {
+            let unmounted = Path::new("/Volumes/No Such Volume 1234/report.pdf");
+            assert_eq!(chosen_file(unmounted), Err(ErrorCode(code::INVALID_PATH)));
+        }
     }
 
     /// FileMaker paths to native ones by this platform's rules, a

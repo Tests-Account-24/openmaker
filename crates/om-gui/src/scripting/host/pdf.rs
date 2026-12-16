@@ -220,9 +220,9 @@ impl WorkerHost<'_> {
             let Some(Answer::Pdf(Some(dialog))) = self.ask(Prompt::Pdf(dialog)) else {
                 return Err(ErrorCode::CANCELED.into());
             };
-            // The native path chosen is where the report goes; made a
-            // FileMaker path (text), a name that is not UTF-8 would name
-            // another file.
+            // The native path chosen is where the report goes, as it is
+            // (`files::chosen_file`): made a FileMaker path (text), a name
+            // that is not UTF-8 would name another file.
             chosen = Some(dialog.path);
             current = dialog.current_record;
         }

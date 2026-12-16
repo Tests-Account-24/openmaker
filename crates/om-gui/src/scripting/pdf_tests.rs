@@ -2101,7 +2101,7 @@ fn desktop_pdf_outputs_found_set_and_current_record_and_preserves_existing_on_re
         let lossy = temporary.path().join("Bad\u{FFFD}.pdf");
         std::fs::write(&chosen, b"chosen").unwrap();
         std::fs::write(&lossy, b"sibling").unwrap();
-        let mut c = client(vec![dialog, exit("Get ( LastError )")]);
+        let mut c = client(vec![dialog.clone(), exit("Get ( LastError )")]);
         let path = chosen.clone();
         let save = answer_pdf_dialog(&mut c, move |dialog| Some(PdfDialog { path, ..dialog }));
         c.run();
@@ -2110,6 +2110,33 @@ fn desktop_pdf_outputs_found_set_and_current_record_and_preserves_existing_on_re
         assert!(std::fs::read(&chosen).unwrap().starts_with(b"%PDF-1.7"));
         assert_eq!(std::fs::read(&lossy).unwrap(), b"sibling");
         assert_eq!(std::fs::read(&all).unwrap(), existing);
+        // Where `A/link/..` lists the folder holding the link's target, B.
+        // Its file is refused with 826, not saved over A's, which `..`
+        // folded on the text names and the chooser never showed (review
+        // of #2127).
+        let (listed, unlisted) = (temporary.path().join("B"), temporary.path().join("A"));
+        std::fs::create_dir_all(listed.join("sub")).unwrap();
+        std::fs::create_dir_all(&unlisted).unwrap();
+        std::os::unix::fs::symlink(listed.join("sub"), unlisted.join("link")).unwrap();
+        std::fs::write(listed.join("report.pdf"), b"listed").unwrap();
+        std::fs::write(unlisted.join("report.pdf"), b"unlisted").unwrap();
+        let chooser = crate::open_file::SaveChooser::new(
+            unlisted.join("link").join(".."),
+            "report.pdf".into(),
+            "pdf",
+        );
+        let path = chooser.chosen().unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), b"listed");
+        let mut c = client(vec![dialog, exit("Get ( LastError )")]);
+        let save = answer_pdf_dialog(&mut c, move |dialog| Some(PdfDialog { path, ..dialog }));
+        c.run();
+        save.join().unwrap();
+        assert_eq!(c.result(), "826");
+        assert_eq!(std::fs::read(listed.join("report.pdf")).unwrap(), b"listed");
+        assert_eq!(
+            std::fs::read(unlisted.join("report.pdf")).unwrap(),
+            b"unlisted"
+        );
     }
 }
 
