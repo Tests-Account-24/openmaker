@@ -521,9 +521,13 @@ impl<'a> FileSql<'a> {
                     table,
                     found,
                 };
-                let file = FileCalc::new(self.file.schema, &source, self.file.today)
-                    .with_session(&self.session)
-                    .with_variables(snapshot.as_ref());
+                // Its inputs' reads are the query's, as for a calculation.
+                let file = FileCalc {
+                    reads: self.file.reads,
+                    ..FileCalc::new(self.file.schema, &source, self.file.today)
+                }
+                .with_session(&self.session)
+                .with_variables(snapshot.as_ref());
                 let run = match file.summary_run(occurrence, def, repetition) {
                     Ok(run) => Rc::new(run),
                     Err(_) => return Ok(empty),
@@ -602,9 +606,11 @@ impl<'a> FileSql<'a> {
                         .is_empty()
             });
         if skip {
+            self.file.record_reads(host.read_provenance());
             return Ok(empty);
         }
         let result = evaluate_formula(&formula, &mut host, &context);
+        self.file.record_reads(host.read_provenance());
         if result.pending_execution {
             return Err(CalcError::from_code(1224).expect("nonzero"));
         }

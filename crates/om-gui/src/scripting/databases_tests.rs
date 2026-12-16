@@ -33,8 +33,9 @@ struct Server {
     /// lines) of each report row, for sliding address blocks.
     report_slides: bool,
     /// Signed (7), an unstored calculation of a `$$` and a `$` variable,
-    /// Queried (8), which reads a row's Signed through ExecuteSQL, and
-    /// Rated (14) and RatedTotal (15), for a variable-dependent total.
+    /// Queried (8), which reads a row's Signed through ExecuteSQL,
+    /// Rated (14) and RatedTotal (15), for a variable-dependent total, and
+    /// Stamped (16), which reads `Get ( ScriptName )`.
     report_variables: bool,
     scripts: BTreeMap<String, Vec<Script>>,
     rows: BTreeMap<String, String>,
@@ -205,6 +206,12 @@ impl Provider {
                     "Rated",
                     ValueType::Number,
                     "If ( IsEmpty ( $$signer ) Or IsEmpty ( $who ) ; -1 ; 10 )",
+                ),
+                (
+                    16,
+                    "Stamped",
+                    ValueType::Text,
+                    r#""by:" & Get ( ScriptName )"#,
                 ),
             ] {
                 let mut cx = om_data::formula::Context::new(schema.names());

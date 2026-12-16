@@ -1016,33 +1016,40 @@ impl Runtime {
     /// performs ([`ScriptHost::other_step_with`],
     /// [`ScriptHost::trigger_action_with`]).
     pub(crate) fn step_variables(&mut self, file: FileId, here: FileId) -> StepVariables<'_> {
-        self.variables_at(self.script_frame_index(), file, here)
+        let step = self.stack.len().checked_sub(1);
+        self.variables_at(self.script_frame_index(), step, file, here)
     }
 
     /// The variables of the step a trigger held, when its script is still
-    /// running, and the `Get` answers of that script as they are now.
+    /// running, and the `Get` answers of that script as they are now. The
+    /// step's own frame (`scope.owner`) answers its result and trigger,
+    /// not a script the trigger's exit started above it.
     fn held_step_variables(
         &mut self,
         scope: StepVariableScope,
         here: FileId,
     ) -> Option<StepVariables<'_>> {
-        if !self.stack.iter().any(|frame| frame.id == scope.owner) {
-            return None;
-        }
+        let owner = self
+            .stack
+            .iter()
+            .position(|frame| frame.id == scope.owner)?;
         let local_index = match scope.locals {
             Some(id) => Some(self.stack.iter().position(|frame| frame.id == id)?),
             None => None,
         };
-        Some(self.variables_at(local_index, scope.file, here))
+        Some(self.variables_at(local_index, Some(owner), scope.file, here))
     }
 
+    /// The variables of the script frame at `index` and the `Get` answers
+    /// of the step that frame `step` runs.
     fn variables_at(
         &mut self,
         index: Option<usize>,
+        step: Option<usize>,
         file: FileId,
         here: FileId,
     ) -> StepVariables<'_> {
-        let script = self.script_state_at(index, here);
+        let script = self.script_state_at(index, step, here);
         let locals = match index.map(|i| &mut self.stack[i].kind) {
             Some(FrameKind::Script { vars, .. }) => vars,
             _ => &mut self.level0,
@@ -1943,9 +1950,16 @@ impl Runtime {
     }
 
     /// The script state `Get` reads in a calculation in the host's
-    /// current file `here`, for the script frame at `index` (none outside
-    /// a script).
-    fn script_state_at(&self, index: Option<usize>, here: FileId) -> ScriptState {
+    /// current file `here`: the name and parameter of the script frame at
+    /// `index` (none outside a script), and the result and trigger of the
+    /// frame at `step`, which runs the step (the stack top unless a
+    /// trigger held it).
+    fn script_state_at(
+        &self,
+        index: Option<usize>,
+        step: Option<usize>,
+        here: FileId,
+    ) -> ScriptState {
         let frame = index.map(|i| &self.stack[i]);
         let (name, parameter) = match frame.map(|f| &f.kind) {
             Some(FrameKind::Script {
@@ -1953,11 +1967,11 @@ impl Runtime {
             }) => (Some(Arc::from(script.name.as_str())), parameter.clone()),
             _ => (None, None),
         };
-        let trigger = self.stack.last().and_then(|f| f.trigger_info.clone());
+        let step = step.and_then(|i| self.stack.get(i));
         ScriptState {
             script_name: name,
             parameter,
-            result: self.stack.last().and_then(|f| f.result.clone()),
+            result: step.and_then(|f| f.result.clone()),
             last_error: self.last_error.0,
             last_error_detail: self.last_error_detail.clone(),
             last_error_location: self
@@ -1972,7 +1986,7 @@ impl Runtime {
             transaction_open: self.transaction.as_ref().is_some_and(|t| t.file == here),
             last_message_choice: self.last_message_choice,
             session_identifier: self.session_identifier.clone(),
-            trigger,
+            trigger: step.and_then(|f| f.trigger_info.clone()),
         }
     }
 
@@ -1986,7 +2000,8 @@ impl Runtime {
         host: &'a mut dyn ScriptHost,
         file: Option<FileId>,
     ) -> ScriptCalc<'a> {
-        let state = self.script_state_at(self.script_frame_index(), host.current_file());
+        let step = self.stack.len().checked_sub(1);
+        let state = self.script_state_at(self.script_frame_index(), step, host.current_file());
         let file = file.unwrap_or_else(|| {
             self.stack
                 .last()

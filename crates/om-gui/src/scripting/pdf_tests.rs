@@ -2365,7 +2365,7 @@ fn a_restored_pdf_opens_on_its_pages_panel_with_an_unused_page_from() {
     }
 }
 
-fn conditional_formula(source: &str) -> om_data::formula::Formula {
+pub(super) fn conditional_formula(source: &str) -> om_data::formula::Formula {
     let mut schema = CalcSchema::new("Root", Locale::en_us());
     schema.add_table(5, "Rows");
     schema.add_occurrence(5, "Rows", 5);
@@ -2638,7 +2638,9 @@ fn conditional_formatting_and_hide_conditions_follow_the_printed_record() {
     // A hide condition reads the Get answers of the script that saves the
     // report, as the step's own calculations do (#1366): "Run" performs
     // "Report" with the parameter "Private". A selector neither the script
-    // nor the report answers still refuses, keeping the last PDF.
+    // nor the report answers still refuses, keeping the last PDF, also
+    // where a calculation field that ExecuteSQL reads asks for it: the
+    // query evaluates that field on a host with no script answers.
     let rows = |path: &std::path::Path| {
         let pdf = String::from_utf8_lossy(&std::fs::read(path).unwrap()).into_owned();
         (1..=9)
@@ -2656,6 +2658,11 @@ fn conditional_formatting_and_hide_conditions_follow_the_printed_record() {
         (
             r#"Get ( ScriptName ) = "Report" and Get ( ScriptParameter ) = "Private""#,
             "0",
+            0,
+        ),
+        (
+            r#"Get ( ScriptName ) = "Report" and GetValue ( ExecuteSQL ( "SELECT \"Stamped\" FROM \"Rows\"" ; "" ; "" ) ; 1 ) = "by:Report""#,
+            "3",
             0,
         ),
         (
@@ -2681,6 +2688,7 @@ fn conditional_formatting_and_hide_conditions_follow_the_printed_record() {
             let mut server = c.server.lock().unwrap();
             server.scripts.get_mut("Root.fmp12").unwrap().push(called);
             server.refresh_render = Some(report);
+            server.report_variables = source.contains("Stamped");
         }
         c.run_in(window());
         let failure = crate::scripting::host::last_failure();

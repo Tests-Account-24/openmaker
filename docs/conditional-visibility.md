@@ -164,5 +164,3 @@ on a byte-identical local copy. This observed case is a parity gap.
   bodies and trailing grand summaries where only stationary labels or
   lines are set to slide up
   ([Hide object when](portable-pdf.md#hide-object-when)).
-- ExecuteSQL nested inside a hide condition does not report its own `Get`
-  reads or unknown answers to the outer evaluation.

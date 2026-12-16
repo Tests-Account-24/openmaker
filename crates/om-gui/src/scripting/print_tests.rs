@@ -366,23 +366,35 @@ fn desktop_print_commit_veto_and_external_trigger_resume_owning_window() {
         } else {
             vec![exit(if proceed { "1" } else { "0" })]
         };
+        let mut sign = ScriptStep::new(1);
+        sign.set_script_key(StoredKey::from_id(3));
         let (mut c, fake) = client(
             vec![
                 var("$$signer", "\"Ada\""),
                 var("$who", "\"Lovelace\""),
+                sign,
                 print(true, false, false),
                 exit("Get ( LastError )"),
             ],
             trigger,
         );
         // Print, held for the trigger, prints with the script's variables
-        // when the trigger lets it (#596).
+        // when the trigger lets it (#596), and its Get answers: the text
+        // hides after the subscript's result "Private" (#1366).
         let mut document = pdf_tests::signed_document();
         document.layout.triggers = vec![external_trigger(TriggerEvent::RecordCommit)];
+        let text = &mut document.layout.objects.objects[2];
+        text.flags |= 0x4;
+        text.calcs.hide = Some(pdf_tests::conditional_formula(
+            r#"Get ( ScriptResult ) = "Private""#,
+        ));
         {
             let mut server = c.server.lock().unwrap();
             server.report_variables = true;
             server.refresh_render = Some(document);
+            let mut signed = script(vec![exit("\"Private\"")]);
+            (signed.id, signed.name) = (3, "Sign".into());
+            server.scripts.get_mut("Root.fmp12").unwrap().push(signed);
             if replace_trigger {
                 let mut replacement = script(vec![exit("1")]);
                 replacement.id = 2;
@@ -396,7 +408,8 @@ fn desktop_print_commit_veto_and_external_trigger_resume_owning_window() {
         }
         let replace_paused_trigger = if replace_trigger {
             // The button exits the paused trigger and starts a new script
-            // before the held Print runs. Print still belongs to its caller.
+            // before the held Print runs. Print still belongs to its caller,
+            // and answers its caller's result, not Replacement's.
             let mut button = ScriptStep::new(1);
             button.reserved[..4].copy_from_slice(&[2, 1, 2, 0xbe]);
             button.value = 2; // Exit current script.
@@ -465,6 +478,7 @@ fn desktop_print_commit_veto_and_external_trigger_resume_owning_window() {
             assert!(job.title.ends_with("Root.fmp12"));
             let pdf = String::from_utf8_lossy(&job.bytes);
             assert!(!pdf_tests::text_origins(&pdf, 3, "Ada / Lovelace").is_empty());
+            assert!(pdf_tests::text_origins(&pdf, 3, "Row 07 - café").is_empty());
         }
     }
 }

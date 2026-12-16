@@ -41,8 +41,8 @@ pub mod selector {
 /// The script state `Get` reads, captured for one evaluation. A host
 /// that evaluates calculations of its own in a step (the report a step
 /// prints) receives the step's copy ([`StepVariables::script`]). The
-/// default is the state outside any script with no error.
-#[derive(Clone, Debug, Default)]
+/// default is what a fresh runtime answers outside any script.
+#[derive(Clone, Debug)]
 pub struct ScriptState {
     pub(crate) script_name: Option<Arc<str>>,
     pub(crate) parameter: Option<Arc<Value>>,
@@ -58,6 +58,12 @@ pub struct ScriptState {
     pub(crate) last_message_choice: Option<i64>,
     pub(crate) session_identifier: Option<Value>,
     pub(crate) trigger: Option<Arc<TriggerInfo>>,
+}
+
+impl Default for ScriptState {
+    fn default() -> Self {
+        super::Runtime::default().script_state_at(None, None, 0)
+    }
 }
 
 impl ScriptState {

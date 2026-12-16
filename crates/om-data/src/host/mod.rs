@@ -1303,8 +1303,12 @@ impl CalcHost for FileHost<'_> {
         context: &Context,
     ) -> (Value, Option<CalcError>) {
         if let Some(variant) = om_sql::calc::Variant::of(&function) {
+            // The query evaluates its calculation fields on hosts of its
+            // own. What they read besides data (a `Get` read, an answer
+            // without FileMaker's) counts as this host's, so a hide
+            // condition takes no fallback from inside the query.
             return sql::execute_in_context(
-                self.file,
+                self.file.with_reads(&self.nested_reads),
                 self.session,
                 self.vars.reborrow(),
                 self.sql_depth,

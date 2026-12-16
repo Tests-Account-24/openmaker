@@ -133,8 +133,12 @@ read.
   formats and ExecuteSQL's own reads in them), read the running script's `$` variables and
   its file's `$$` variables as the script set them before the step
   ([#596](https://github.com/OpenMaker-Dev/openmaker/issues/596)). The
-  report's own formulas, but not the unstored calculation fields they
-  read, also take the script's `Get` answers, such as `Get ( ScriptName )`
+  report's own formulas, and the unstored calculation fields they read
+  directly, also take the script's `Get` answers, such as
+  `Get ( ScriptName )`. A calculation field that ExecuteSQL or a summary
+  evaluates runs on a host of its own without them: in a hide condition
+  or a shrinking field's format such a read refuses output, and in the
+  report's text the selector answers empty
   ([Hide object when](#hide-object-when)). A Print a
   trigger held reads the initiating script's live variables when the
   trigger lets it print. If that scope has ended, the held Print is
@@ -1140,9 +1144,12 @@ takes them are unmeasured
 A `Get` selector that neither the script nor the report answers leaves
 visibility unknown. Examples are `Get ( TriggerKeystroke )` outside a
 trigger, any script selector in Preview mode or during a script's page
-movement there, and a script selector read by a calculation the
-condition nests, such as an unstored calculation field. As in Browse,
-nested ExecuteSQL evaluations do not report their own unknown answers.
+movement there, and a script selector read by a calculation field that
+the condition's ExecuteSQL or a summary evaluates. Those fields evaluate
+on a host of their own, which has no script answers and reports its
+unknown answers back to the condition. An unstored calculation field the
+condition reads directly evaluates on the condition's own host and takes
+the script's answers.
 
 Preview waits for pending reads. A failed read, an unknown answer
 reported by the calculation host or an unreadable condition refuses
