@@ -1011,6 +1011,14 @@ fn scripts_resolve_only_referenced_external_occurrences_on_demand() {
         );
     }
 
+    // A custom value list `[21, 5, id]` with no values.
+    fn add_value_list(tree: &mut OwnedNode, id: u64, name: &str) {
+        tree.put(
+            &[&[0x21], &[5], &uint_segment(id), &[0x10]],
+            om_scripts::text_node(&[], name),
+        );
+    }
+
     const OCC1: u64 = 0xd1_0001;
     const OCC2: u64 = 0xd1_0002;
     const OCC_MISSING: u64 = 0xd1_0003;
@@ -1050,11 +1058,13 @@ fn scripts_resolve_only_referenced_external_occurrences_on_demand() {
         OCC_MISSING,
         "MissingThreeTasks",
     );
+    add_value_list(&mut root, 1, "Priorities");
     fixture::index_layouts(&mut root);
     fixture::index_layout_definitions(&mut root);
     fixture::index_scripts(&mut root);
 
-    let rel_tree = fixture::tree(&[], true);
+    let mut rel_tree = fixture::tree(&[], true);
+    add_value_list(&mut rel_tree, 1, "Statuses");
     let root_file = TempFile::from_tree("author-ext-root", &root);
     let rel1_file = TempFile::from_tree("author-ext-rel1", &rel_tree);
     let rel2_file = TempFile::from_tree("author-ext-rel2", &rel_tree);
@@ -1150,6 +1160,28 @@ fn scripts_resolve_only_referenced_external_occurrences_on_demand() {
     assert!(
         inspected.get("related_file_warnings").is_none(),
         "unreferenced missing data source should not have been opened: {inspected:#}"
+    );
+    // RootExt's occurrences of the files the reads above opened still name
+    // their data sources.
+    let occurrences = inspected["occurrences"].as_array().unwrap();
+    for (name, source) in [
+        ("RelOneTasks", "RelOne"),
+        ("RelTwoTasks", "RelTwo"),
+        ("MissingThreeTasks", "MissingThree"),
+    ] {
+        let occurrence = occurrences.iter().find(|o| o["name"] == name).unwrap();
+        assert_eq!(occurrence["data_source"], source, "{occurrence:#}");
+    }
+    // Its value lists are RootExt's own, under the id RootExt stores: not
+    // the lists of RelOne and RelTwo, which the reads above brought into
+    // the calculation schema under client-only ids.
+    assert_eq!(
+        inspected["value_lists"],
+        serde_json::json!([{
+            "ref": "value_list:1@RootExt.fmp12",
+            "id": 1,
+            "name": "Priorities",
+        }])
     );
 
     handle.shutdown(std::time::Duration::from_secs(2));
