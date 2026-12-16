@@ -1089,9 +1089,14 @@ impl Folder {
     /// since the older. The log keeps every segment from the one holding the
     /// entry after the older kept checkpoint (server-storage-format.md
     /// 3.10): after a compaction, what was published since the checkpoint
-    /// before it (the last compaction's, or an import's). Then the pages
-    /// waiting to die that the checkpoint lets go are freed. Nothing when
-    /// the store has stopped or holds entries not yet published. A
+    /// before it (the last compaction's, or an import's). The pages waiting
+    /// to die are settled first; the checkpoint itself then frees what it
+    /// lets go among the first 4,096 of them it examines, and the page file
+    /// frees the rest before it grows (`om_store::pagefile`'s reservations
+    /// reclaim when the free pages fall short), so the page file's size
+    /// does not depend on when they are freed (review of #1872, round 3,
+    /// P3-1: passes after the checkpoint freed nothing in any test). Nothing
+    /// when the store has stopped or holds entries not yet published. A
     /// checkpoint that fails stops the store.
     fn compact(&mut self) -> Result<Compacted, StoreError> {
         let mut done = Compacted::default();
@@ -1106,7 +1111,7 @@ impl Folder {
         // disk is one taken after it (server-storage-format.md 4.5,
         // "Holds"), which, settled only after this compaction's checkpoint,
         // is two compactions later, and a stop that takes no checkpoint
-        // after it leaves the next open to settle it again.
+        // after it leaves a later compaction to settle it again.
         done.freed = self.settle_dying()?;
         if self.newest_checkpoint() < entry {
             let taken = match self.store.checkpoint(None) {
@@ -1115,9 +1120,9 @@ impl Folder {
             };
             done.checkpoints = 1;
             done.retired = taken.retired;
-            // What the checkpoint lets go: the checkpoint it replaced was
-            // the last kept one to reach those pages.
-            done.freed += taken.freed + self.settle_dying()?;
+            // What the checkpoint let go and freed: the checkpoint it
+            // replaced was the last kept one to reach those pages.
+            done.freed += taken.freed;
         }
         debug_assert!(
             self.checkpoints_apart(),
@@ -1331,16 +1336,24 @@ impl Folder {
         }
     }
 
-    /// A checkpoint of the published entry, unless the newest kept one is
-    /// of it already: then no page of the newest version waits for one, and
-    /// a second at that entry would only put both kept checkpoints there
-    /// ([`Folder::compact`]).
+    /// A checkpoint of the published entry, for an import: when an append
+    /// finds the pages waiting for one past their budget (after a flush),
+    /// and after its publication past half of it ([`Folder::settle`]).
+    /// Those pages are written by entries published since the newest kept
+    /// checkpoint, so it is of a later entry, and the two kept checkpoints
+    /// stay apart ([`Folder::compact`]; review of #1872, round 3, P3-1: a
+    /// guard for a checkpoint at the newest kept one's entry was never
+    /// reached).
     fn checkpoint(&mut self) -> Result<(), StoreError> {
-        if self.newest_checkpoint() >= self.store.published().index {
-            return Ok(());
-        }
         match self.store.checkpoint(None) {
-            Ok(_) => Ok(()),
+            Ok(_) => {
+                debug_assert!(
+                    self.checkpoints_apart(),
+                    "two kept checkpoints at one entry: {:?}",
+                    self.store.checkpoints()
+                );
+                Ok(())
+            }
             Err(e) => Err(self.not_checkpointed(e)),
         }
     }

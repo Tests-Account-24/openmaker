@@ -6127,7 +6127,10 @@ commit's error, not 0.
   the pages whose references are not known yet, a level of the dropped
   tree at a time, server-storage-format.md 4.5), and that checkpoint,
   which replaces the one that reached the copy the run before replaced,
-  lets that one go, for the next import to reuse (the simulator's test,
+  lets that one go, for the next import to reuse: the checkpoint frees
+  what it lets go among the 4,096 dying pages it examines, and the page
+  file frees the rest before it grows, so its size does not depend on
+  when they are freed (the simulator's test,
   `a_file_imported_again_at_every_start_keeps_its_page_file_level`: a copy
   of 111 pages, all freed by the second stop after its replacement; the
   page file 1,216 pages from the fifth start, where round 2, whose every
