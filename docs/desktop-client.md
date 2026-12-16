@@ -1154,9 +1154,13 @@ Browse shows no authoring part tabs or object kind captions.
     calendar, checkbox or radio set, or container, of the layout's own
     table, a related field on the layout or in a portal row (the creation
     row too), each repetition, and a Find request's criterion, whether or
-    not the field can be entered.
+    not the field can be entered. A related field showing several
+    repetitions in a portal's creation row is one editor, so it hovers as
+    a whole.
   - The pointer test is focus+hover's: the field's frame, in its layer and
-    clip. In a portal or List view only the row under the pointer changes.
+    clip. In a portal or List view only the row under the pointer
+    changes, except on the one-pixel line two adjacent rows or repetitions
+    share, where both can draw Hover.
     A menu, list or dialog over the field keeps it Normal, but an object
     over it on the layout does not, an open popover included: a button
     over a field draws both in Hover
@@ -1175,9 +1179,9 @@ Browse shows no authoring part tabs or object kind captions.
   6.1).
 
   **Not covered**: a checkbox or radio set's items and markers, which keep
-  Normal (or Checked) under the pointer; the field's text and its
-  placeholder (placeholderhover, 19), which keep the Normal state's font
-  and color; Table view's cells
+  Normal (or Checked) under the pointer; the field's text, which keeps
+  the Normal state's font and color, and its placeholder, which keeps the
+  Placeholder state's (18), not placeholderhover (19); Table view's cells
   ([#2308](https://github.com/OpenMaker-Dev/openmaker/issues/2308)).
 - **Buttons under the pointer.** In Browse and Find mode, a button, a
   popover button or a button bar segment draws in its **Hover** state
