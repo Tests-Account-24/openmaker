@@ -1470,6 +1470,67 @@ fn report_cells_keep_the_starting_repetition_and_blank_slots() {
     assert_eq!(c.result(), "3|3");
     assert_eq!(std::fs::read(&path).unwrap(), formatted);
     assert_eq!(fake.jobs.lock().unwrap().len(), 5);
+
+    // #1388: a field decides Hide object when once, in its first displayed
+    // repetition (layout-model.md 5.4). A row, a single cell and a stack
+    // each start at repetition 2 ("Oak"); the upper conditions are false
+    // there and the lower ones true. Rows::Setting is a non-repeating
+    // global, as in FileMaker's third trial.
+    let mut jobs = 5;
+    for (upper, lower) in [
+        (
+            "Get ( CalculationRepetitionNumber ) = 0",
+            "Get ( CalculationRepetitionNumber ) = 2",
+        ),
+        (r#"Rows::Cells = "Skip""#, r#"Rows::Cells = "Oak""#),
+        ("IsEmpty ( Rows::Setting )", "not IsEmpty ( Rows::Setting )"),
+    ] {
+        let mut hiding = document();
+        let objects = &mut hiding.layout.objects.objects;
+        objects.truncate(2);
+        for (id, left, top, reps, source) in [
+            (3, 12.0, 86.0, -7, upper),
+            (4, 12.0, 112.0, -7, lower),
+            (5, 12.0, 140.0, 1, upper),
+            (6, 120.0, 140.0, 1, lower),
+            (7, 230.0, 140.0, 2, upper),
+            (8, 340.0, 140.0, 2, lower),
+        ] {
+            let width = if reps < 0 { 490.0 } else { 100.0 };
+            let mut cells = field(id, 14, rect(left, top, width, 26.0 * reps.max(1) as f64));
+            cells.style = Some(style(12.0, false, Some(CONDITION_FILL)));
+            let shown = cells.field_obj.as_mut().unwrap();
+            shown.num_of_reps = reps;
+            shown.field_spec.as_mut().unwrap().repetition = 2;
+            cells.flags |= 0x4;
+            cells.calcs.hide = Some(conditional_formula(source));
+            objects.push(cells);
+        }
+        hiding.layout.objects.root = objects.iter().map(|o| o.id).collect();
+        // A hidden field leaves nothing on the page, not even its fill.
+        let mut shown = hiding.clone();
+        let objects = &mut shown.layout.objects;
+        objects.objects.retain(|o| o.id < 3 || o.id % 2 == 1);
+        objects.root.retain(|id| *id < 3 || id % 2 == 1);
+        for object in &mut objects.objects {
+            object.flags &= !0x4;
+            object.calcs.hide = None;
+        }
+        let mut printed = Vec::new();
+        for report in [hiding, shown] {
+            c.server.lock().unwrap().refresh_render = Some(report);
+            c.session.s.file.rendered.clear();
+            c.run();
+            assert_eq!(c.result(), "0|0", "{upper}");
+            let saved = std::fs::read(&path).unwrap();
+            assert!(fake.jobs.lock().unwrap()[jobs].bytes == saved);
+            jobs += 1;
+            printed.push(saved);
+        }
+        let output = String::from_utf8_lossy(&printed[1]);
+        assert_eq!(text_origins(&output, 3, "Oak").len(), 27, "{upper}");
+        assert!(printed[0] == printed[1], "{upper}");
+    }
 }
 
 #[test]
@@ -2255,6 +2316,13 @@ fn conditional_formula(source: &str) -> om_data::formula::Formula {
     schema.add_field(
         5,
         FieldDef::data(14, "Cells", ValueType::Text).with_repetitions(8),
+    );
+    schema.add_field(
+        5,
+        FieldDef {
+            global: true,
+            ..FieldDef::data(2, "Setting", ValueType::Text)
+        },
     );
     let mut cx = om_data::formula::Context::new(schema.names());
     cx.support_self = true;
