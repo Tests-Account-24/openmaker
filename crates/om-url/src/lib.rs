@@ -2,11 +2,12 @@
 //! "Supported cURL options" that apply to HTTP: `-X`, `-H`, `-d`,
 //! `--data-ascii`, `--data-binary`, `--data-raw`, `--data-urlencode`, `-u`,
 //! `-L`, `-I`, `-D`, `-A`, `-e`, `-m`, `--connect-timeout`, `-S`, `-f`.
-//! A FileMaker variable stands in for a file (`-d @$data`, `-D $headers`);
-//! the runtime reads the named variables before the request and sets the
-//! written ones after it. A variable is sent as its text in the file's
-//! formats, as `GetAsText` gives it. Other options are ignored, as
-//! FileMaker ignores unsupported ones.
+//! A FileMaker variable stands in for a file (`-d @$data`, `-D $headers`,
+//! a repetition `$v[2]`, `om_scripts::runtime::curl`); the runtime reads the
+//! named variables before the request and sets the written ones after it.
+//! A variable is sent as its text in the file's formats, as `GetAsText`
+//! gives it. Other options are ignored, as FileMaker ignores unsupported
+//! ones.
 //!
 //! Errors are Claris's codes: 1626 protocol not supported, 1627
 //! authentication failed (a 401 without `--show-error`), 1628 SSL, 1629
@@ -14,8 +15,9 @@
 //! `--show-error`, any status of 400 or more), 1634 certificate
 //! verification. Other statuses are not errors; the body is the result.
 //! A request whose option values would split it (a method or header with
-//! CR or LF, framing headers that disagree with the body) or whose data
-//! names a container variable is not sent: 3 ([`fetch`]).
+//! CR or LF, framing headers that disagree with the body), whose data names
+//! a container variable, or which names a variable the runtime could not
+//! resolve or a file is not sent: 3 ([`fetch`]).
 //!
 //! The response becomes its target's value ([`response`]): text, or, into
 //! a container field (or a variable with `--FM-return-container-variable`)
@@ -36,7 +38,7 @@ use std::time::{Duration, Instant};
 use om_calc::{Container, Ctx, Date, Locale, Value};
 
 mod smtp;
-use om_scripts::runtime::{ErrorCode, UrlRequest, UrlResponse};
+use om_scripts::runtime::{curl, ErrorCode, UrlRequest, UrlResponse};
 pub use smtp::{
     send_smtp, smtp_parts, Account as SmtpAccount, Auth as SmtpAuth, Message as SmtpMessage,
     Security as SmtpSecurity, SmtpError,
@@ -87,6 +89,10 @@ struct Options {
     /// A data option names a variable holding a container, which the
     /// request does not send ([`value_text`]).
     container_data: bool,
+    /// An option names a variable the runtime did not resolve
+    /// (`om_scripts::runtime::curl::variable`: `$v[$i]`) or, after `@` in
+    /// `--data-urlencode`, a file, which the request cannot send or write.
+    unresolved: bool,
 }
 
 /// A transfer's outcome, before it becomes a value ([`response`]).
@@ -260,8 +266,9 @@ pub const MAX_FILE: u64 = MAX_BODY;
 /// all slots are held, a new transfer fails at once with 1631.
 ///
 /// A request is refused with 3 before anything is sent when its option
-/// values would split it (`check_request`) or its data names a variable
-/// holding a container (`value_text`).
+/// values would split it (`check_request`), its data names a variable
+/// holding a container (`value_text`), or an option names a variable the
+/// runtime did not resolve or a file (`parse_options`).
 pub fn fetch(
     request: &UrlRequest,
     deadline: Option<Instant>,
@@ -310,7 +317,7 @@ pub fn fetch(
             "GET".into()
         }
     });
-    if options.container_data {
+    if options.container_data || options.unresolved {
         return Err(ErrorCode::UNAVAILABLE);
     }
     check_request(
@@ -587,49 +594,13 @@ fn transport_error(error: &ureq::Transport) -> ErrorCode {
     })
 }
 
-/// Split cURL options as a shell would: whitespace separates, `"..."` and
-/// `'...'` quote, a backslash escapes the next character.
-fn tokens(options: &str) -> Vec<String> {
-    let mut out = Vec::new();
-    let mut current = String::new();
-    let mut started = false;
-    let mut quote: Option<char> = None;
-    let mut chars = options.chars();
-    while let Some(c) = chars.next() {
-        match (c, quote) {
-            ('\\', q) if q != Some('\'') => {
-                if let Some(next) = chars.next() {
-                    current.push(next);
-                    started = true;
-                }
-            }
-            (c, Some(q)) if c == q => quote = None,
-            (c, Some(_)) => current.push(c),
-            ('"' | '\'', None) => {
-                quote = Some(c);
-                started = true;
-            }
-            (c, None) if c.is_whitespace() => {
-                if started {
-                    out.push(std::mem::take(&mut current));
-                    started = false;
-                }
-            }
-            (c, None) => {
-                current.push(c);
-                started = true;
-            }
-        }
-    }
-    if started {
-        out.push(current);
-    }
-    out
-}
-
-/// A variable's text, for `@$name` and `$name` values.
-fn variable<'a>(variables: &'a [(String, Value)], name: &str) -> Option<&'a Value> {
-    variables.iter().find(|(n, _)| n == name).map(|(_, v)| v)
+/// The value the runtime read for a reference (`$v[2]` in `@$v[2]`), by its
+/// text as written.
+fn variable<'a>(variables: &'a [(String, Value)], reference: &str) -> Option<&'a Value> {
+    variables
+        .iter()
+        .find(|(r, _)| r == reference)
+        .map(|(_, v)| v)
 }
 
 /// The text a variable's value is sent as: its text form in the file's
@@ -651,15 +622,20 @@ fn parse_options(options: &str, variables: &[(String, Value)], locale: &Locale) 
     let today = Date::from_day(1).expect("day 1 is a date");
     let cx = Ctx::new(locale, today);
     let mut out = Options::default();
-    // The text `@$name` stands for; empty for a variable that is not set.
-    let content = |name: &str, out: &mut Options| match variable(variables, name) {
-        None => String::new(),
-        Some(value) => value_text(value, &cx).unwrap_or_else(|| {
+    // The text `@$name` stands for. The runtime reads every reference that
+    // names a variable, empty when it is not set; one it has no value for,
+    // or a file, cannot be sent.
+    let content = |reference: &str, out: &mut Options| {
+        let Some(value) = variable(variables, reference) else {
+            out.unresolved = true;
+            return String::new();
+        };
+        value_text(value, &cx).unwrap_or_else(|| {
             out.container_data = true;
             String::new()
-        }),
+        })
     };
-    let mut args = tokens(options).into_iter();
+    let mut args = curl::words(options).into_iter();
     while let Some(arg) = args.next() {
         // `--opt=value` is not cURL syntax; options take the next word.
         let mut value = || args.next().unwrap_or_default();
@@ -693,9 +669,11 @@ fn parse_options(options: &str, variables: &[(String, Value)], locale: &Locale) 
                             format!("{name}={}", percent(content))
                         }
                     }
+                    // `name@$var`; `name@file` names a file, which is not
+                    // read.
                     _ => match v.split_once('@') {
-                        Some((name, var)) => {
-                            let content = content(var, &mut out);
+                        Some((name, reference)) => {
+                            let content = content(reference, &mut out);
                             if name.is_empty() {
                                 percent(&content)
                             } else {
@@ -713,7 +691,10 @@ fn parse_options(options: &str, variables: &[(String, Value)], locale: &Locale) 
             "-D" | "--dump-header" => {
                 let v = value();
                 if v.starts_with('$') {
-                    out.dump_header = Some(v);
+                    match curl::variable(&v) {
+                        Some(_) => out.dump_header = Some(v),
+                        None => out.unresolved = true,
+                    }
                 }
             }
             "-A" | "--user-agent" => out.headers.push(("User-Agent".into(), value())),
@@ -1015,7 +996,6 @@ mod tests {
         assert_eq!(options.data, ["{\"a\":1}", "q=a%20b"]);
         assert_eq!(options.dump_header.as_deref(), Some("$$h"));
         assert!(options.location);
-        assert_eq!(tokens(r#"-d "say \"hi\"""#), ["-d", "say \"hi\""]);
         // A field's stored time is sent as the text it stored.
         let at = om_calc::Time::from_micros(48_600_000_000, om_calc::TimeStyle::TimeOfDay);
         let vars = vec![(
@@ -1047,6 +1027,43 @@ mod tests {
         let vars = vec![("$c".to_owned(), Value::Container(png))];
         assert!(parse_options("-d @$c", &vars, &en).container_data);
         assert!(parse_options("--data-urlencode c@$c", &vars, &en).container_data);
+        // The runtime reads each reference by its text: a repetition, a
+        // quoted name with a space, a global and an empty variable.
+        let vars = vec![
+            ("$v[2]".to_owned(), Value::number(42)),
+            ("$my file".to_owned(), Value::text("a b")),
+            ("$$g".to_owned(), Value::text("g")),
+            ("$e".to_owned(), Value::empty_text()),
+        ];
+        let options = parse_options(
+            r#"-d before -d @$v[2] --data-urlencode n@$v[2] -d "@$my file" -d @$$g -d @$e -d after -D $h[2]"#,
+            &vars,
+            &en,
+        );
+        assert_eq!(
+            options.data,
+            ["before", "42", "n=42", "a b", "g", "", "after"]
+        );
+        assert_eq!(options.dump_header.as_deref(), Some("$h[2]"));
+        assert!(!options.unresolved);
+        // What the runtime could not resolve, or a file, is refused (3,
+        // `fetch`) rather than sent as empty data.
+        for unresolved in [
+            "-d @$v[2]",
+            "-d @$v[$i]",
+            "--data-urlencode n@$v[x]",
+            "--data-urlencode n@file",
+            "-D $h[$i]",
+        ] {
+            assert!(
+                parse_options(unresolved, &[], &en).unresolved,
+                "{unresolved}"
+            );
+        }
+        // Options that name no variable are sent as written.
+        let options = parse_options("-d @file -d $v -d price=5$", &[], &en);
+        assert_eq!(options.data, ["@file", "$v", "price=5$"]);
+        assert!(!options.unresolved);
     }
 
     #[test]
@@ -1269,6 +1286,8 @@ mod tests {
             "-X \"GET /a HTTP/1.1\r\nX-Injected: yes\r\n\r\nDELETE\"",
             "-H \"Content-Length: 0\" -d \"GET /b HTTP/1.1\r\nHost: x\r\n\r\n\"",
             "-H \"Transfer-Encoding: Chunked\" -d \"0\r\n\r\nGET /b HTTP/1.1\r\n\r\n\"",
+            // A reference the runtime gave no value for is not sent empty.
+            "-d before -d @$v[2] -d after",
         ] {
             let refused = fetch(&request(url.clone(), options), None, &mut || false);
             assert_eq!(refused.unwrap_err(), ErrorCode::UNAVAILABLE, "{options:?}");

@@ -6370,7 +6370,15 @@ Steps
   (`42`, `12/16/2026`; Claris documents it as the variable's contents,
   and FileMaker's text for a number, date or time is unmeasured); one
   holding a container fails with 3 before anything is sent
-  (OpenMaker's choice, FileMaker unmeasured). The
+  (OpenMaker's choice, FileMaker unmeasured). OpenMaker reads the
+  reference after `@` (and `-D`'s) as a calculation reads a variable
+  (`om_scripts::runtime::curl`): `@$v[2]` is repetition 2, `"@$my file"`
+  the variable `$my file`, and one that is not set is empty (5.3: an
+  empty variable and a missing one are the same); `-D $h[2]` writes
+  repetition 2. A reference it cannot read that way (a calculated
+  repetition, `@$v[$i]`) and a file (`--data-urlencode n@file`) fail
+  with 3 before anything is sent (OpenMaker's choice). Whether FileMaker
+  takes a repetition or a name with spaces there is unmeasured. The
   step ends with 1629 at `-m` (else an hour), also during a DNS lookup,
   and its connect timeout is cut to that limit; in a server script
   neither outlasts the script's time limit, whatever `-m` asks (the

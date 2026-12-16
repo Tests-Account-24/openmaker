@@ -1699,18 +1699,22 @@ impl Runtime {
                 // but cannot change the chosen repetition (13.6).
                 let variable = self.result_variable(host, step);
                 let curl_options = self.slot_text(host, step, 1);
+                // Every reference the data makes that names a variable, by
+                // its text; one that does not gets no value, which refuses
+                // the request (3).
                 let variables = curl_options
                     .as_deref()
-                    .map(option_variables)
+                    .map(curl::references)
                     .unwrap_or_default()
                     .into_iter()
-                    .map(|name| {
+                    .filter_map(|reference| {
+                        let (name, repetition) = curl::variable(&reference)?;
                         let value = self
                             .variables(host, &name)
-                            .get(&name, 1)
+                            .get(&name, repetition)
                             .cloned()
                             .unwrap_or_else(Value::empty_text);
-                        (name, value)
+                        Some((reference, value))
                     })
                     .collect();
                 let request = UrlRequest {
@@ -1734,9 +1738,9 @@ impl Runtime {
                     Ok(response) => response,
                     Err(e) => return Exec::from_host(Err(e)),
                 };
-                for (name, value) in response.variables {
-                    if valid_variable_name(&name) {
-                        self.variables(host, &name).set(&name, 1, value);
+                for (reference, value) in response.variables {
+                    if let Some((name, repetition)) = curl::variable(&reference) {
+                        self.variables(host, &name).set(&name, repetition, value);
                     }
                 }
                 return self.write_target(host, step, response.body, insert, variable);
@@ -2270,33 +2274,6 @@ fn path_stream(bytes: &[u8]) -> Option<String> {
     (at == bytes.len()).then(|| lines.join("\r"))
 }
 
-/// The variables a cURL option string names (`$name`, `$$name`, also
-/// after `@` or `name@`), in order, without repeats.
-fn option_variables(options: &str) -> Vec<String> {
-    let mut names: Vec<String> = Vec::new();
-    let chars: Vec<char> = options.chars().collect();
-    let mut i = 0;
-    while i < chars.len() {
-        if chars[i] == '$' && (i == 0 || !chars[i - 1].is_alphanumeric()) {
-            let start = i;
-            i += 1;
-            if chars.get(i) == Some(&'$') {
-                i += 1;
-            }
-            while i < chars.len() && (chars[i].is_alphanumeric() || chars[i] == '_') {
-                i += 1;
-            }
-            let name: String = chars[start..i].iter().collect();
-            if valid_variable_name(&name) && !names.contains(&name) {
-                names.push(name);
-            }
-        } else {
-            i += 1;
-        }
-    }
-    names
-}
-
 /// A dialog input's target.
 enum DialogTarget {
     Variable(String, i64),
@@ -2454,15 +2431,6 @@ mod tests {
         ] {
             assert!(!valid_variable_name(bad), "{bad}");
         }
-    }
-
-    #[test]
-    fn curl_options_name_their_variables() {
-        assert_eq!(
-            option_variables("-X POST -d @$body -D $$headers --data-urlencode q@$q -d $body"),
-            ["$body", "$$headers", "$q"]
-        );
-        assert!(option_variables("--data price=5$").is_empty());
     }
 
     #[test]

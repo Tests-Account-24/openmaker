@@ -21,6 +21,7 @@
 //! choose, unlimited by default.
 
 mod calc;
+pub mod curl;
 pub mod data_files;
 mod debug;
 pub mod dynapdf;
