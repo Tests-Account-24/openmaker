@@ -2012,6 +2012,7 @@ impl WorkerHost<'_> {
                         }
                         // A replacement supersedes an earlier field save.
                         draft.typed.remove(&cell);
+                        draft.inserted.remove(&cell);
                         draft.saved.remove(&cell);
                         if let Some(baseline) = assigned {
                             draft.assigned_inputs.insert(cell, baseline);

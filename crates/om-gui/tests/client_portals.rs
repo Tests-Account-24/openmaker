@@ -4115,7 +4115,9 @@ fn a_later_insert_into_an_entered_portal_field_replaces_the_first() {
 /// to it, so a rule checked only during data entry does not refuse it,
 /// with Commit Records' "Skip data entry validation" or without. Once the
 /// user types another value into the field's editor, the value is the
-/// user's, and that rule refuses it (511)
+/// user's, and that rule refuses it (511). A Set Field into the cell ends
+/// the insert: the user's paste of the inserted text afterwards is the
+/// user's too (511)
 /// ([#1807](https://github.com/OpenMaker-Dev/openmaker/issues/1807)).
 #[test]
 fn an_insert_into_an_entered_portal_field_commits_under_a_scripts_rules() {
@@ -4169,6 +4171,11 @@ fn an_insert_into_an_entered_portal_field_commits_under_a_scripts_rules() {
         let mut left = enter();
         left.extend([insert("left"), show("\"left \" & Get ( LastError )")]);
         add_script(root, &fixture::script(126, "Insert only", left));
+        let replace = vec![
+            set_field(OTHER_TASKS, CODE, 0, "\"ok\""),
+            show("\"replaced \" & Get ( LastError )"),
+        ];
+        add_script(root, &fixture::script(128, "Replace", replace));
         let commit = vec![
             capture(),
             commit(false),
@@ -4197,6 +4204,24 @@ fn an_insert_into_an_entered_portal_field_commits_under_a_scripts_rules() {
             .role(egui::accesskit::Role::TextInput)
             .label("Other tasks::Code")
     };
+    // Set Field replaces the insert; the user then pastes the inserted
+    // text back over it.
+    expect(&mut app, "Insert only", "left 0");
+    expect(&mut app, "Replace", "replaced 0");
+    common::wait_until(&mut app, "the replacement in the editor", |app| {
+        app.state().is_settled()
+            && app.query(editor()).and_then(|e| e.value()).as_deref() == Some("ok")
+    });
+    app.query(editor()).unwrap().focus();
+    common::wait_until(&mut app, "focus in the editor", |app| {
+        app.state().is_settled() && app.query(editor()).is_some_and(|e| e.is_focused())
+    });
+    app.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    app.query(editor()).unwrap().type_text("left");
+    app.run_steps(2);
+    expect(&mut app, "Commit", "commit 511");
+    assert_eq!(code(&hosted).as_deref(), Some("five"));
+    // The user types over an insert still in the editor.
     expect(&mut app, "Insert only", "left 0");
     common::wait_until(&mut app, "the insert in the editor", |app| {
         app.state().is_settled()
