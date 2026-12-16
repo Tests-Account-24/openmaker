@@ -6768,7 +6768,9 @@ What the simulator checks of a copy and an install:
   four ticks for every page of the leader's state, and eight election
   timeouts for a copy that has to begin again.
 
-Of the 240 seeds, the members made 123 copies from 614 offers. Leaders
+Before the drawn damage of offers and rows (at `fc12ef4d0`, round 3 of
+#1896's review), of the 240 seeds, the members made 123 copies from 614
+offers. Leaders
 gave 584 pages, and 57 copies were installed, 2 of them by members that
 left repair on the install. Along the way, 45 power losses hit either
 side part way, 13 of them inside an install (in 12 seeds), 6 pages were
@@ -6776,14 +6778,18 @@ damaged in flight, 9 requests were held past a pin's bound, and 31 pins
 ended while their member was still behind. Two copies were pinned at
 once at most. 22 seeds left a deposed leader behind with a tail of its
 own, and in 8 a member began a copy with its own durable log at or past
-the offered entry. The longest install took 168 disk calls.
+the offered entry. The longest install took 168 disk calls. With it (at
+`a5722d261`), the 240 seeds changed 34 offers and 7 rows of a table in
+flight, and 2 complete copies were refused before their install wrote
+anything; every member that was behind still caught up.
 
 On `main` before this, 32 runs of the 240 ended with a member behind, 3
 (seeds 71, 74 and 169) with a member in repair and behind, and 28
 minority phases were passed only because a barrier excused them. Now
 none: every member behind recovers, and all 210 minority phases commit.
 
-Over 3,000 seeds not run before (11000000 to 11002999) the counts were:
+Over 3,000 seeds not run before (11000000 to 11002999, at `8d43d6472`,
+before the drawn damage of offers and rows) the counts were:
 - 6,541 offers, 1,334 copies, 6,373 pages given and 672 installs, 23 of
   them leaving repair;
 - 28 pages damaged in flight, 390 power losses part way (114 of them
