@@ -123,6 +123,12 @@ const FIRST_RESERVATION: u64 = 8;
 /// ([`PageFile::reclaim`]).
 const RECLAIM_AFTER_CHECKPOINT: usize = 4096;
 
+/// Why a plan or an acceptance of damage to the log is refused while an
+/// install under way discards that log (format section 6.8).
+const DISCARDS_UNREAD: &str =
+    "an install under way discards this log without reading it: open the \
+     store as usual, which finishes the install, with nothing of that log to accept";
+
 /// A version of the state the store has published or will publish: the
 /// entry, and the pin that keeps its pages.
 #[derive(Clone, Debug)]
@@ -1257,18 +1263,27 @@ impl Store {
     /// matches it.
     pub fn plan_damage(fs: Arc<dyn Fs>, config: Config) -> Result<log::DamagePlan, OpenError> {
         let mut recorded = Vec::new();
-        let planned = (|| {
-            let first = Store::first_steps(&fs, config, None, &mut recorded)?;
-            let start = start_of(&first.checkpoint);
-            Log::plan_damage(
-                &*fs,
-                &first.state,
-                config.log,
-                start,
-                &first.journal.earlier_moves(),
-            )
-            .map_err(log_error)
-        })();
+        let planned =
+            (|| {
+                let first = Store::first_steps(&fs, config, None, &mut recorded)?;
+                let start = start_of(&first.checkpoint);
+                // An install under way that discards the log: the plain open
+                // finishes it without reading that log.
+                let newest = first.pages.checkpoint_entry().0;
+                if first.state.values().install.is_some_and(|i| {
+                    !i.keep_log && i.checkpoint == newest && i.index == start.index
+                }) {
+                    return Err(OpenError::Refused(DISCARDS_UNREAD));
+                }
+                Log::plan_damage(
+                    &*fs,
+                    &first.state,
+                    config.log,
+                    start,
+                    &first.journal.earlier_moves(),
+                )
+                .map_err(log_error)
+            })();
         planned.map_err(|e| after_incidents(recorded, e))
     }
 
@@ -1469,12 +1484,26 @@ impl Store {
                 .update(|v| v.install = None)
                 .map_err(OpenError::State)?;
         }
-        if finish.is_some() && matches!(how, How::AcceptDamage(_)) {
-            return Err(OpenError::Refused(
-                "an install is under way: open the store first, which finishes it",
-            ));
+        // A record that keeps the log is settled before the log is judged:
+        // its last step needs nothing of the log past the entry, which the
+        // install found durable with its hash. The committed position is
+        // raised to the entry and the record cleared, in one update of both
+        // slots; a damaged log is then judged, and its damage accepted, as
+        // any log is. A record that discards the log is finished by the
+        // plain open, which never reads that log: there is no damage of it
+        // to accept.
+        if let Some(i) = finish.filter(|i| i.keep_log) {
+            state
+                .update(|v| {
+                    v.marker.committed = v.marker.committed.max(i.index);
+                    v.install = None;
+                })
+                .map_err(OpenError::State)?;
         }
         let discard = finish.filter(|i| !i.keep_log).is_some();
+        if discard && matches!(how, How::AcceptDamage(_)) {
+            return Err(OpenError::Refused(DISCARDS_UNREAD));
+        }
         // Planted (`consensus::Plant::InstallFinishedByShape`): a newest
         // checkpoint past the marker with no record taken for an install.
         #[cfg(test)]
@@ -1608,15 +1637,6 @@ impl Store {
                 (log, opened, None)
             }
         };
-        // An install that keeps its log, finished: the log holds the
-        // installed entry, which is committed; the record is cleared.
-        if finish.is_some_and(|i| i.keep_log) {
-            if log.committed() < start.index {
-                log.set_committed(start.index).map_err(OpenError::Log)?;
-            }
-            log.update_state(|v| v.install = None)
-                .map_err(OpenError::Log)?;
-        }
         match (how, log_opened.unreadable_end) {
             (How::GiveUp(named), Some(end)) => {
                 let durable = log.durable();

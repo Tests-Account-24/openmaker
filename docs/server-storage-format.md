@@ -3338,11 +3338,20 @@ therefore never obeyed but by the checkpoint it names.
 **An open that finishes an install** acts on the record alone, never on
 the shape of the disk. With the newest checkpoint of the recorded number
 (and at the recorded entry: index, term and hash), it does step 5 as the
-record says: it discards
-the log (`Log::open_discarding`), or it opens the log from the checkpoint
-as usual (6.2) and then records the committed position and clears the
-record. With any other checkpoint the newest, the install never took
-effect: the open clears the record and goes on as usual.
+record says, before it judges the log:
+- keeping the log: its last step needs nothing of the log past the
+  entry, which the install found durable with its hash, so one update of
+  `state`, both slots, raises the committed position to the entry and
+  clears the record; then the log is opened from the checkpoint as usual
+  (6.2), and a damaged log is judged, and its damage planned and
+  accepted, as any log is;
+- discarding the log: it discards the log (`Log::open_discarding`)
+  without reading it, so no damage of that log stops the open; a plan or
+  an acceptance of damage to it (6.2) is refused, saying that the plain
+  open finishes the install with nothing of that log to accept.
+
+With any other checkpoint the newest, the install never took effect: the
+open clears the record and goes on as usual.
 
 **Every way an install ends**, and where its record goes:
 - refused before step 0 (a batch open, a copy not complete or not past
@@ -3361,9 +3370,7 @@ effect: the open clears the record and goes on as usual.
   store stops; the next open finishes the install when its checkpoint is
   the newest, and clears the record otherwise;
 - a power loss or a panic at any point: the process is gone; the next
-  open does the same, by the table above. An open asked to
-accept damage to the log (6.2) is refused while a record names the
-newest checkpoint: the plain open finishes the install first.
+  open does the same, by the table above.
 
 The update that discards the log settles a mark of a passed-over copy
 with no repair recorded. A log the record discards did not hold the

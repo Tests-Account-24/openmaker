@@ -6099,6 +6099,144 @@ fn a_failed_install_leaves_no_record_a_later_checkpoint_can_match() {
     );
 }
 
+/// The store opens one way or another after a crash in an install and
+/// damage to its log after it (format section 6.8; the second review by
+/// experiment's finding 1). At every disk call of a copy and install that
+/// leaves its record in `state`, power lost with nothing lost, the log's
+/// last batch is damaged before the next open.
+/// - A record that keeps the log is settled before the log is judged, so
+///   the open that fails on the damage points to the acceptance, the plan
+///   is made, and the acceptance opens the store, on the installed
+///   checkpoint among the cases; the next open opens it again, no record
+///   left.
+/// - A record that discards the log is finished by the plain open, which
+///   never reads that log; a plan or an acceptance of damage to it is
+///   refused, saying so.
+#[test]
+fn a_damaged_log_after_a_crash_in_its_install_still_opens() {
+    let payloads = copy_payloads(40);
+    let leader = || copy_member(75, &payloads[..30]).2;
+    let damage_last_batch = |sim: &Sim| {
+        let (path, at) = sim
+            .image()
+            .into_iter()
+            .filter(|(p, _)| p.starts_with(crate::log::FOLDER))
+            .filter_map(|(p, b)| {
+                let b = b?;
+                let at = b.windows(8).rposition(|w| w == b"OMBATCH\0")?;
+                Some((p, at))
+            })
+            .max()
+            .unwrap();
+        sim.damage(&path, at as u64, 8).unwrap();
+    };
+    let recorded = |sim: &Sim| {
+        crate::state::copies_in(&sim.durable(crate::state::FILE).unwrap())
+            .iter()
+            .flatten()
+            .any(|(_, v)| v.install.is_some())
+    };
+    let calls = |build: &dyn Fn() -> (Sim, Arc<dyn Fs>, Store)| {
+        let mut l = leader();
+        let (sim, _, mut member) = build();
+        let begin = sim.steps();
+        copy_state(&mut l, &mut member, 16 << 10).unwrap().unwrap();
+        sim.steps() - begin
+    };
+    // Each crash point that leaves a record: the disk, the log damaged.
+    let disks = |build: &dyn Fn() -> (Sim, Arc<dyn Fs>, Store)| {
+        let mut out = Vec::new();
+        for step in 1..=calls(build) {
+            let mut l = leader();
+            let (sim, fs, mut member) = build();
+            sim.set_crash_fates(Fates::KeepAll);
+            sim.place(sim.steps() + step, Fault::Crash);
+            let _ = copy_state(&mut l, &mut member, 16 << 10);
+            drop(member);
+            sim.restart();
+            sim.set_crash_fates(Fates::Drawn);
+            if recorded(&sim) {
+                damage_last_batch(&sim);
+                out.push((step, sim, fs));
+            }
+        }
+        out
+    };
+    let new = leader().root_hashes();
+    // Keeps its log: entries 13 to 40 held, 12 committed.
+    let mut plan_of_keep = None;
+    let mut accepted_new = 0;
+    for (step, _sim, fs) in disks(&|| member_holding(76, &payloads, 12, 40)) {
+        if let Err(e) = Store::open_member(fs.clone(), CONFIG, Fencing::Kept) {
+            assert!(
+                matches!(e, OpenError::LogDamaged(_)),
+                "kept, step {step}: {e}"
+            );
+            let plan = Store::plan_damage(fs.clone(), CONFIG)
+                .unwrap_or_else(|e| panic!("kept, step {step}: the plan: {e}"));
+            let (accepted, _) = Store::accept_damage(fs.clone(), CONFIG, &plan)
+                .unwrap_or_else(|e| panic!("kept, step {step}: the acceptance: {e}"));
+            // On the installed checkpoint, at 30, its kept entries after.
+            let newest = accepted.checkpoints().iter().map(|c| c.entry.index).max();
+            accepted_new += u64::from(newest == Some(30));
+            drop(accepted);
+            plan_of_keep.get_or_insert(plan);
+        }
+        let (member, _) = Store::open_member(fs, CONFIG, Fencing::Kept)
+            .unwrap_or_else(|e| panic!("kept, step {step}: {e}"));
+        assert_eq!(
+            member.log.state().values().install,
+            None,
+            "kept, step {step}"
+        );
+        trees_whole(&member).unwrap_or_else(|e| panic!("kept, step {step}: {e}"));
+    }
+    assert!(
+        accepted_new > 0,
+        "no acceptance came up on the installed state"
+    );
+    let plan = plan_of_keep.unwrap();
+    // Discards its log: entries 13 to 20 held past its checkpoint at 12,
+    // short of the state, so that damage to its last batch can be given up.
+    let mut refused = 0;
+    for (step, _sim, fs) in disks(&|| member_holding(76, &payloads, 12, 20)) {
+        match Store::plan_damage(fs.clone(), CONFIG) {
+            Err(OpenError::Refused(why)) => {
+                assert_eq!(why, DISCARDS_UNREAD, "discarded, step {step}");
+                let accepted = Store::accept_damage(fs.clone(), CONFIG, &plan);
+                assert!(
+                    matches!(&accepted, Err(OpenError::Refused(w)) if *w == DISCARDS_UNREAD),
+                    "discarded, step {step}: {:?}",
+                    accepted.as_ref().err()
+                );
+                let (member, _) = Store::open_member(fs, CONFIG, Fencing::Kept)
+                    .unwrap_or_else(|e| panic!("discarded, step {step}: {e}"));
+                assert_eq!(member.root_hashes(), new, "discarded, step {step}");
+                refused += 1;
+            }
+            _ => {
+                // The record named no checkpoint on disk: the open clears it
+                // and judges the old log, the acceptance its damage.
+                if Store::open_member(fs.clone(), CONFIG, Fencing::Kept).is_err() {
+                    let plan = Store::plan_damage(fs.clone(), CONFIG)
+                        .unwrap_or_else(|e| panic!("discarded, step {step}: the plan: {e}"));
+                    drop(
+                        Store::accept_damage(fs.clone(), CONFIG, &plan)
+                            .unwrap_or_else(|e| panic!("discarded, step {step}: {e}")),
+                    );
+                }
+                let (member, _) = Store::open_member(fs, CONFIG, Fencing::Kept)
+                    .unwrap_or_else(|e| panic!("discarded, step {step}: {e}"));
+                assert_eq!(member.log.state().values().install, None);
+            }
+        }
+    }
+    assert!(
+        refused > 0,
+        "no disk with a discard record and its checkpoint"
+    );
+}
+
 /// An open whose newest checkpoint lies past what the copy of `state` it
 /// reads covers, with no install recorded, is not taken for an install: a
 /// member that wrote entries 19 to 25 in one batch, acknowledged them and

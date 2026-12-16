@@ -5205,7 +5205,12 @@ is marked as OpenMaker's decision, with its reason.
   state. A record is cleared when an install fails before its
   checkpoint, but one left in place would still never be obeyed: no
   other checkpoint carries its number, in the same process or, since an
-  open moves the sequence past a recorded number, after a restart.
+  open moves the sequence past a recorded number, after a restart. The
+  open settles a record before it judges the log: one that keeps the log
+  raises the committed position to the entry and is cleared, so a log
+  damaged after the crash is planned and accepted as any log is; one that
+  discards the log is finished by the plain open, which never reads that
+  log, and a plan or acceptance of damage to it is refused, saying so.
   The discard settles a mark of a passed-over copy with no repair
   recorded: a log the record discards did not hold the state's entry with
   its hash, so nothing it held past that entry was ever committed, and
@@ -6423,7 +6428,7 @@ install discards its log while its marker lies past the state. Whole,
 and with M's power lost at each of the last 60 disk calls of its copy
 and install, M starts again and catches up.
 
-The store's own tests cover seven more things:
+The store's own tests cover eight more things:
 - **A crash at every disk call** of a copy's pages, of an install and of
   the open that finishes one, under every fate of what was not flushed,
   for three members: one whose log ends before the installed entry, one
@@ -6447,6 +6452,14 @@ The store's own tests cover seven more things:
   Planted with that number shared too, the member's own checkpoint
   matches the record, and the open comes up at 30 out of repair, having
   lost 31 to 40, which were committed.
+- **A damaged log after a crash in its install still opens.** At every
+  disk call of a copy and install that leaves its record, the log's last
+  batch damaged after the crash: under a record that keeps the log, the
+  open that fails points to the acceptance, and the acceptance opens the
+  store (on the installed checkpoint at the crash points after it), then
+  the next open; under a record that discards it, the plain open
+  finishes the install, and a plan or acceptance of damage to that log is
+  refused, saying so.
 - **Abandoned copies give back their pages.** Copies dropped after each
   of their first answers leave the page file's end, held and promised
   pages where they were; planted, the pages stay held and the file grows.
