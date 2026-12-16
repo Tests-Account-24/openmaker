@@ -153,10 +153,8 @@ impl OpenFileDialog {
             ui.add_space(6.0);
             ui.horizontal(|ui| {
                 let label = ui.label("Path");
-                let field = ui
-                    .add(egui::TextEdit::singleline(&mut self.path).desired_width(400.0))
-                    .labelled_by(label.id);
-                if field.changed() {
+                let (field, edited) = text_field(ui, &mut self.path, 400.0, label.id);
+                if edited {
                     self.filled = None;
                 }
                 if field.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
@@ -292,9 +290,12 @@ pub(crate) struct SaveChooser {
     place_unedited: bool,
     /// The Save As field.
     pub name: String,
-    /// The real name of the file row last clicked, until Save As is edited
-    /// or another folder is shown: Save As shows it lossily when it is not
-    /// UTF-8, so until then this name is the one meant in the folder shown.
+    /// The real name of the file row last clicked, until Save As is edited:
+    /// until then this name is the one meant, as it is (not trimmed or
+    /// otherwise read as typed text). Save As shows it lossily when it is
+    /// not UTF-8, and then it is meant only in the folder it was picked in:
+    /// it is dropped when another folder is shown, and names no file while
+    /// Where names another one.
     picked: Option<OsString>,
     extension: &'static str,
     entries: Vec<Entry>,
@@ -337,15 +338,11 @@ impl SaveChooser {
         }
         self.place = folder.display().to_string();
         self.place_unedited = true;
-        // A row's name is its own folder's. One whose text is lossy is
-        // cleared rather than kept to name a file in another folder, where
-        // the text could be a lookalike's; an ordinary name stays.
-        if folder != self.folder
-            && self
-                .picked
-                .take()
-                .is_some_and(|picked| picked.to_str().is_none())
-        {
+        // A row's name whose text is lossy is cleared rather than kept to
+        // name a file in another folder, where the text could be a
+        // lookalike's; an ordinary name stays, as picked.
+        if folder != self.folder && self.picked.as_ref().is_some_and(|p| p.to_str().is_none()) {
+            self.picked = None;
             self.name.clear();
         }
         self.folder = folder;
@@ -360,23 +357,34 @@ impl SaveChooser {
     /// The file chosen: the name in the folder the Where field names, or
     /// the name itself when it is an absolute path. `None` without a name,
     /// or while Where names no existing folder: Save never writes to a
-    /// folder other than the one the field shows.
+    /// folder other than the one the field shows. `None` too for a row's
+    /// name that is not UTF-8 while Where names a folder other than the one
+    /// shown, until another name or row is chosen.
     pub fn chosen(&self) -> Option<PathBuf> {
         let folder = self.place_folder()?;
-        let name = if folder == self.folder {
-            self.file_name()?
-        } else {
-            self.typed_name()?
-        };
-        Some(folder.join(name))
+        if folder != self.folder
+            && self
+                .picked()
+                .is_some_and(|picked| picked.to_str().is_none())
+        {
+            return None;
+        }
+        Some(folder.join(self.file_name()?))
     }
 
-    /// The Save As name in the folder shown: the row clicked while the
-    /// field is unedited (and still shows its name), or else the text typed.
+    /// The row's name while Save As is unedited (and still shows it).
+    fn picked(&self) -> Option<&OsString> {
+        self.picked
+            .as_ref()
+            .filter(|picked| picked.to_string_lossy() == self.name)
+    }
+
+    /// The Save As name: the row clicked while the field is unedited, or
+    /// else the text typed.
     fn file_name(&self) -> Option<PathBuf> {
-        match &self.picked {
-            Some(picked) if picked.to_string_lossy() == self.name => Some(PathBuf::from(picked)),
-            _ => self.typed_name(),
+        match self.picked() {
+            Some(picked) => Some(PathBuf::from(picked)),
+            None => self.typed_name(),
         }
     }
 
@@ -416,10 +424,8 @@ impl SaveChooser {
             .num_columns(2)
             .show(ui, |ui| {
                 let label = ui.label("Save As:");
-                let field = ui
-                    .add(egui::TextEdit::singleline(&mut self.name).desired_width(380.0))
-                    .labelled_by(label.id);
-                if field.changed() {
+                let (field, edited) = text_field(ui, &mut self.name, 380.0, label.id);
+                if edited {
                     self.picked = None;
                 }
                 if field.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
@@ -428,10 +434,8 @@ impl SaveChooser {
                 ui.end_row();
                 let label = ui.label("Where:");
                 ui.horizontal(|ui| {
-                    let field = ui
-                        .add(egui::TextEdit::singleline(&mut self.place).desired_width(260.0))
-                        .labelled_by(label.id);
-                    if field.changed() {
+                    let (field, edited) = text_field(ui, &mut self.place, 260.0, label.id);
+                    if edited {
                         self.place_unedited = false;
                     }
                     if field.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
@@ -494,6 +498,63 @@ impl SaveChooser {
             self.show_folder(folder);
         }
         save
+    }
+}
+
+/// A one-line text field over `text`, and whether the input it handled
+/// this frame inserted or deleted any text. egui's `changed()` is no such
+/// test: it is also set by an edit that changes nothing, such as Delete at
+/// the end of the text (second review of #670). An edit that deletes and
+/// inserts back the same text does count: typed text means what it says.
+fn text_field(
+    ui: &mut egui::Ui,
+    text: &mut String,
+    width: f32,
+    label: egui::Id,
+) -> (egui::Response, bool) {
+    let mut edits = Edits {
+        text,
+        edited: false,
+    };
+    let field = ui
+        .add(egui::TextEdit::singleline(&mut edits).desired_width(width))
+        .labelled_by(label);
+    (field, edits.edited)
+}
+
+/// A field's text as its editor changes it, noting whether any insertion
+/// or deletion changed it.
+struct Edits<'a> {
+    text: &'a mut String,
+    edited: bool,
+}
+
+/// [`Edits`]'s `TextBuffer::type_id`, which needs a `'static` type.
+struct EditsBuffer;
+
+impl egui::TextBuffer for Edits<'_> {
+    fn is_mutable(&self) -> bool {
+        true
+    }
+
+    fn as_str(&self) -> &str {
+        self.text
+    }
+
+    fn insert_text(&mut self, text: &str, char_index: egui::text::CharIndex) -> usize {
+        let inserted = self.text.insert_text(text, char_index);
+        self.edited |= inserted > 0;
+        inserted
+    }
+
+    fn delete_char_range(&mut self, char_range: std::ops::Range<egui::text::CharIndex>) {
+        let before = self.text.len();
+        self.text.delete_char_range(char_range);
+        self.edited |= self.text.len() != before;
+    }
+
+    fn type_id(&self) -> std::any::TypeId {
+        std::any::TypeId::of::<EditsBuffer>()
     }
 }
 
@@ -887,6 +948,38 @@ mod tests {
         assert_eq!(dialog.folder, sub);
         let chooser = SaveChooser::new(sub.clone(), "a.fmp12".into(), "fmp12");
         assert_eq!(chooser.chosen(), Some(sub.join("a.fmp12")));
+        // Where naming another folder, before Enter: a row's ordinary name
+        // is kept as it is, and a lossy one names no file there (second
+        // review of #670: the row's text was taken as typed, dropping the
+        // leading space, or naming a lookalike that a PDF could replace).
+        let a = dir.join("A");
+        std::fs::create_dir_all(a.join("B")).unwrap();
+        for name in [
+            OsStr::new(" Report.fmp12"),
+            OsStr::from_bytes(b"Bad\xff.fmp12"),
+        ] {
+            std::fs::write(a.join(name), b"").unwrap();
+        }
+        // Rows: B/, " Report.fmp12", "Bad\u{FFFD}.fmp12".
+        let mut chooser = SaveChooser::new(a.clone(), String::new(), "fmp12");
+        for (row, place, chosen) in [
+            (1, "B", Some(a.join("B/ Report.fmp12"))),
+            (1, "B/..", Some(a.join("B/../ Report.fmp12"))),
+            (2, "B", None),
+            (2, "B/..", None),
+            (2, "", Some(a.join(OsStr::from_bytes(b"Bad\xff.fmp12")))),
+        ] {
+            chooser.show_folder(a.clone());
+            chooser.click(row);
+            if !place.is_empty() {
+                chooser.place = place.into();
+            }
+            assert_eq!(chooser.chosen(), chosen, "row {row}, Where {place:?}");
+        }
+        // And once that folder is shown.
+        chooser.click(1);
+        chooser.show_folder(a.join("B"));
+        assert_eq!(chooser.chosen(), Some(a.join("B/ Report.fmp12")));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -894,7 +987,9 @@ mod tests {
     /// once edited, even when the edit ends with the same text: pasting,
     /// retyping or undoing back to the shown `Bad\u{FFFD}.fmp12` names that
     /// file, not the row's `Bad\xff.fmp12` (review of #670: the row's path
-    /// was used while the text matched).
+    /// was used while the text matched). Delete at the end of the text
+    /// removes nothing and is no edit, though egui reports it as a change
+    /// (second review of #670: it named the lookalike).
     #[cfg(target_os = "linux")]
     #[test]
     fn an_edited_field_means_its_text_even_when_it_reads_the_same() {
@@ -902,11 +997,18 @@ mod tests {
         use egui_kittest::{kittest::Queryable, Harness};
         use std::ffi::OsStr;
         use std::os::unix::ffi::OsStrExt;
-        /// Select all in the field `label` and put `text` back in it by
-        /// `how`.
+        /// Put `text` back in the field `label` by `how`, all of it
+        /// selected first, or press End then Delete in it.
         fn edit<S>(app: &mut Harness<'_, S>, label: &str, text: &str, how: &str) {
             app.get_by_label(label).click();
             app.run_steps(2);
+            if how == "End, Delete" {
+                app.key_press(Key::End);
+                app.run_steps(1);
+                app.key_press(Key::Delete);
+                app.run_steps(2);
+                return;
+            }
             app.key_press_modifiers(Modifiers::COMMAND, Key::A);
             match how {
                 "paste" => app.event(Event::Paste(text.into())),
@@ -955,7 +1057,16 @@ mod tests {
                 },
                 SaveChooser::new(dir.clone(), String::new(), "fmp12"),
             );
-        for how in ["paste", "retype", "undo"] {
+        // Each way, and whether it edits the field: an edited one means its
+        // text, an unedited one the row's file or the folder shown.
+        for (how, edited) in [
+            ("paste", true),
+            ("retype", true),
+            ("undo", true),
+            ("End, Delete", false),
+        ] {
+            let pick =
+                |native: &PathBuf, text: &PathBuf| if edited { text } else { native }.clone();
             open.state_mut().0.click(3);
             open.run_steps(1);
             assert_eq!(open.state().0.typed(), Some(bad.clone()));
@@ -965,7 +1076,7 @@ mod tests {
             let action = open.state_mut().1.take();
             assert_eq!(
                 action,
-                Some(ChooserAction::Open(lookalike.clone())),
+                Some(ChooserAction::Open(pick(&bad, &lookalike))),
                 "{how}"
             );
 
@@ -975,7 +1086,7 @@ mod tests {
             save.run_steps(1);
             assert_eq!(save.state().chosen(), Some(bad.clone()));
             edit(&mut save, "Save As:", "Bad\u{FFFD}.fmp12", how);
-            assert_eq!(save.state().chosen(), Some(lookalike.clone()), "{how}");
+            assert_eq!(save.state().chosen(), Some(pick(&bad, &lookalike)), "{how}");
 
             let chooser = save.state_mut();
             chooser.show_folder(sub.clone());
@@ -985,7 +1096,7 @@ mod tests {
             edit(&mut save, "Where:", &sub.display().to_string(), how);
             assert_eq!(
                 save.state().chosen(),
-                Some(sub_lookalike.join("a.fmp12")),
+                Some(pick(&sub, &sub_lookalike).join("a.fmp12")),
                 "{how}"
             );
         }
