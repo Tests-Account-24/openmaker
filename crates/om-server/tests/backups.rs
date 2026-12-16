@@ -1335,10 +1335,9 @@ fn a_deletion_stays_in_the_folder_it_checked() {
     assert!(file.0.exists() && other.exists());
 }
 
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 #[test]
 fn container_data_that_cannot_be_read_fails_the_backup_and_keeps_the_last() {
-    use std::os::unix::fs::PermissionsExt;
     let folder = Folder::new("unreadable");
     let file = hosted_file(&folder);
     let containers = folder.0.join("db/RC_Data_FMS/Sample");
@@ -1350,12 +1349,27 @@ fn container_data_that_cannot_be_read_fails_the_backup_and_keeps_the_last() {
     move_to(&handle, &clock, at(9, 0));
     assert!(last_run(&handle, "Every").succeeded());
 
-    let mode = |bits| std::fs::set_permissions(&containers, std::fs::Permissions::from_mode(bits));
-    mode(0o000).unwrap();
-    // Root reads it anyway: nothing to see then.
-    let unreadable = std::fs::read_dir(&containers).is_err();
-    move_to(&handle, &clock, at(9, 1));
-    mode(0o755).unwrap();
+    #[cfg(unix)]
+    let unreadable = {
+        use std::os::unix::fs::PermissionsExt;
+        let mode =
+            |bits| std::fs::set_permissions(&containers, std::fs::Permissions::from_mode(bits));
+        mode(0o000).unwrap();
+        // Root reads it anyway: nothing to see then.
+        let unreadable = std::fs::read_dir(&containers).is_err();
+        move_to(&handle, &clock, at(9, 1));
+        mode(0o755).unwrap();
+        unreadable
+    };
+    #[cfg(windows)]
+    let unreadable = {
+        // An entry inside the tree can be a reparse point too.
+        let link = containers.join("nested");
+        directory_link(&folder.0, &link).unwrap();
+        move_to(&handle, &clock, at(9, 1));
+        unlink_directory(&link).unwrap();
+        true
+    };
     if unreadable {
         let failed = last_run(&handle, "Every");
         assert!(!failed.succeeded() && failed.error != 0, "{failed:?}");
@@ -1366,7 +1380,7 @@ fn container_data_that_cannot_be_read_fails_the_backup_and_keeps_the_last() {
     // backup fails rather than leave it out.
     let elsewhere = folder.0.join("elsewhere");
     std::fs::rename(&containers, &elsewhere).unwrap();
-    std::os::unix::fs::symlink(&elsewhere, &containers).unwrap();
+    directory_link(&elsewhere, &containers).unwrap();
     move_to(&handle, &clock, at(9, 2));
     let failed = last_run(&handle, "Every");
     assert!(!failed.succeeded() && failed.error != 0, "{failed:?}");

@@ -25,8 +25,6 @@ use std::fs::{File, Permissions};
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 
-use log::warn;
-
 /// How many bytes are copied between two checks for a cancel.
 const CHUNK: u64 = 8 << 20;
 
@@ -309,8 +307,8 @@ impl Walk<'_> {
 /// folder of the same names below `dest`, with their permissions. A
 /// folder that ends up without files is not kept. `None` when the folder
 /// is absent; a part that is a link or not a folder, or that cannot be
-/// read, is an error. Below it, links and other special entries are left
-/// out and logged. At most [`MAX_TREE_DEPTH`] folders deep and
+/// read, is an error. Below it, Unix logs and skips special entries.
+/// Windows refuses them. At most [`MAX_TREE_DEPTH`] folders deep and
 /// [`MAX_TREE_ENTRIES`] entries, or it fails. Returns how many files it
 /// copied. Every folder it keeps is flushed. `base` is the
 /// administrator's: links in its path are followed.
@@ -405,7 +403,20 @@ fn copy_entries(
                 )?;
                 walk.files += 1;
             }
-            Kind::Other => warn!(
+            // Windows uses reparse points for some data files too. A
+            // skipped file could cost the last complete backup at retention.
+            #[cfg(windows)]
+            Kind::Other => {
+                return Err(CopyError::Io(io::Error::new(
+                    io::ErrorKind::Unsupported,
+                    format!(
+                        "{}: reparse point or special container entry",
+                        name.to_string_lossy()
+                    ),
+                )));
+            }
+            #[cfg(not(windows))]
+            Kind::Other => log::warn!(
                 "{}: not backed up: a link or special file",
                 name.to_string_lossy()
             ),

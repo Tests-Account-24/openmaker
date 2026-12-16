@@ -161,10 +161,10 @@ const USAGE: &str = "usage: om-server [--bind <addr:port>] [--name <server name>
   --backup-folder   default folder for backups (default Backups in the state
                     folder, see --state-dir). Each backup is a folder
                     <schedule>_YYYY-MM-DD_HHMM holding backup.config and
-                    Databases/, as FileMaker Server writes them; files
-                    unchanged since the schedule's last backup are hard
-                    links to its copies. It holds whole databases: the
-                    server makes it owner-only when it makes it
+                    Databases/. Use a private folder. Windows copies every
+                    database and inherits folder permissions. On Unix the
+                    server creates owner-only folders and hard-links
+                    unchanged databases where supported
   --database-folder folder whose files the server hosts at startup: the
                     .fmp12 files at its root and in its subfolders, one
                     level deep, as FileMaker Server opens its database

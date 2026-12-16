@@ -1039,10 +1039,11 @@ tools carry over. Points marked (inf) are OpenMaker's decisions. Code:
   run, while FileMaker links those unchanged since the last backup (re 2.3,
   [#178](https://github.com/OpenMaker-Dev/openmaker/issues/178)).
 - **Reading container data.** The run walks the folder through open folder
-  handles, opening each name below the one above it without following a
-  link (`O_NOFOLLOW`), so a folder swapped for a link during the copy fails
-  it rather than lead it elsewhere (inf).
-  - Links and special files inside are left out and logged.
+  handles without following links. A folder swapped for a link during
+  the copy fails the run (inf).
+  - Unix logs and skips links and special files inside the tree. Windows
+    can use reparse points for data files as well as links. Any reparse
+    point or special entry inside the tree fails the run before retention.
   - A missing `RC_Data_FMS/<file>/` means the file has none.
   - If that folder, or `RC_Data_FMS`, is a link or cannot be read, the run
     fails before the backup is published. No older backup is deleted, and
@@ -1338,8 +1339,11 @@ tools carry over. Points marked (inf) are OpenMaker's decisions. Code:
 - **Windows.** Tested on local NTFS. Use a private backup folder. New files
   and folders inherit its access controls. OpenMaker does not copy the
   database's access control list. It refuses operations when it cannot
-  obtain directory handles or stable identities. A junction inside a backup
-  is never traversed during deletion. Network volumes, ReFS, recovery after
+  obtain directory handles or stable identities. This includes checking
+  the configured backup folder at startup even without a schedule. An open
+  file inside the unfinished backup can prevent publication. The run then
+  fails without retiring an older backup. A junction inside a backup is
+  never traversed during deletion. Network volumes, ReFS, recovery after
   power loss and parity with FileMaker Server on Windows are unverified.
 - **Moves during a deletion.** A hosted file moved into a backup folder
   while that folder is being deleted can go with it. Nothing can rule that

@@ -11,10 +11,10 @@
 //! below the deepest folder that holds every hosted file, so that copying
 //! it back restores them (inf). A file's externally stored container data
 //! (`RC_Data_FMS/<file>/` beside it) is copied beside its copy, where
-//! FileMaker Server puts it (re 2.1, read in its code). Links and special
-//! files in it are left out and logged, while a container folder that is
-//! a link, or one that cannot be read, fails the run (only a missing one
-//! means "none"). Every container file is copied on every run: FileMaker
+//! FileMaker Server puts it (re 2.1, read in its code). A linked or
+//! unreadable container folder fails the run. Inside it Unix logs and
+//! skips special entries, while Windows fails the run on reparse points.
+//! Every container file is copied on every run: FileMaker
 //! links those unchanged since the last backup (re 2.3, #493).
 //!
 //! **Through folder handles** (`fs`): each operation opens its target
@@ -2154,8 +2154,7 @@ fn remove_unfinished(
 /// (re 2.3, #493). Only a missing folder means the file has none: a folder
 /// that is a link (OpenMaker reads container data only through real
 /// folders, `scripts::host::files`), or that cannot be read, fails the
-/// backup rather than leave it without the data. Links and special files
-/// below it are left out and logged.
+/// backup rather than leave it without the data.
 fn back_up_container_data(
     hosted: &Hosted,
     into: &Folder,
