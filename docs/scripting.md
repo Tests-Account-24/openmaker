@@ -50,14 +50,20 @@ unclassified data. This can make design analysis report incomplete
 references and prevent placing the step on a button.
 
 For a [long stored concatenation](re/calc-encoding.md#long-concatenations),
-the decoder represents 151 to 1,000 consecutive prefix `&` operators as one
-call. The evaluator joins the values from left to right and checks the text
-size after each join. The encoder restores the binary operators. The upper
-bound is OpenMaker's own limit. Shorter runs, other operators and formulas
-compiled from source still have the usual nesting limit of 150. A caller
-requesting a lower depth limit gets the binary tree or a decode error.
-Only the local global Text trials were compared with FileMaker. Other uses
-of the shared decoder and evaluator are inferred.
+the decoder reads each run of consecutive prefix `&` operators whole,
+wherever it sits in the formula. It keeps the run's binary joins when they
+fit within the nesting limit of 150 from the run's position, counting the
+depth of each operand, so a formula within the limit decodes to binary joins
+alone. Otherwise it represents the run, of up to 1,000 operators, as one
+call one level deep, whose operands nest as they would under any other
+function. The evaluator joins the values from left to right and checks the
+text size after each join. The encoder restores the binary operators. The
+upper bound is OpenMaker's own limit. Other operators and formulas compiled
+from source still have the usual nesting limit of 150. A caller requesting
+a lower depth limit gets the binary tree or a decode error. Only the local
+global Text trials of runs at the top of a formula were compared with
+FileMaker. Runs nested in another expression, and other uses of the shared
+decoder and evaluator, are inferred.
 
 ## Oracles
 
