@@ -10,7 +10,9 @@
 //! list after its values (dividers ignored); ties to the next field, and
 //! finally to the record id. A sort field of another occurrence of a
 //! different table sorts by its first related record's value (Claris); an
-//! unstored calculation by its value on each record. Sort Records refuses
+//! unstored calculation by its value on each record; one of another table
+//! that no relationship reaches from the sorted occurrence is left out
+//! (`om_data::host::unreachable_sort_field`, #628). Sort Records refuses
 //! a self join's field (3, #610). Sorts nested more than 16 deep inside one
 //! another, through related sort fields, stop with 3
 //! (`om_data::host::SortNesting`). Value lists from
@@ -175,11 +177,10 @@ impl ServerHost {
         records: Vec<u64>,
         spec: &SortSpec,
     ) -> Result<Vec<u64>, ErrorCode> {
-        let levels = spec
-            .fields
-            .iter()
-            .map(|entry| self.level(occurrence, entry))
-            .collect::<Result<Vec<_>, _>>()?;
+        let levels = self.levels(occurrence, spec)?;
+        if levels.is_empty() {
+            return Ok(records);
+        }
         // A related sort field's related set may be sorted too.
         let _nesting = om_data::host::SortNesting::enter().ok_or(UNSUPPORTED)?;
         let mut keyed = Vec::with_capacity(records.len());
@@ -216,11 +217,7 @@ impl ServerHost {
         records: &[u64],
         spec: &SortSpec,
     ) -> Result<Vec<usize>, ErrorCode> {
-        let levels = spec
-            .fields
-            .iter()
-            .map(|entry| self.level(occurrence, entry))
-            .collect::<Result<Vec<_>, _>>()?;
+        let levels = self.levels(occurrence, spec)?;
         let cx = self.cx();
         let mut groups = Vec::with_capacity(records.len());
         let mut previous: Option<Vec<LevelKey>> = None;
@@ -242,7 +239,19 @@ impl ServerHost {
         Ok(groups)
     }
 
-    fn level(&self, occurrence: u64, entry: &SortEntry) -> Result<Level, ErrorCode> {
+    /// The levels of `spec`'s entries that `occurrence` can sort by.
+    fn levels(&self, occurrence: u64, spec: &SortSpec) -> Result<Vec<Level>, ErrorCode> {
+        spec.fields
+            .iter()
+            .filter_map(|entry| self.level(occurrence, entry).transpose())
+            .collect()
+    }
+
+    /// `None` for an entry whose field `occurrence` cannot reach, which
+    /// FileMaker ignores (`om_data::host::unreachable_sort_field`). The
+    /// result stays 0: Claris documents the entry as ignored, not as an
+    /// error, and FileMaker's code is unmeasured [I].
+    fn level(&self, occurrence: u64, entry: &SortEntry) -> Result<Option<Level>, ErrorCode> {
         if entry.summary.is_some() {
             return Err(UNSUPPORTED);
         }
@@ -251,6 +260,12 @@ impl ServerHost {
             .schema
             .field(field_occurrence, entry.field.field)
             .ok_or(ErrorCode::FIELD_MISSING)?;
+        let unreachable = self.calc_schema().is_some_and(|schema| {
+            om_data::host::unreachable_sort_field(schema, occurrence, field_occurrence)
+        });
+        if unreachable {
+            return Ok(None);
+        }
         let related =
             field_occurrence != occurrence && self.schema.table_of(occurrence) != Some(table);
         let file = Collation::of(self.locale.language);
@@ -267,7 +282,7 @@ impl ServerHost {
             None => None,
             Some(list) => Some(self.custom_values(list, collation)?),
         };
-        Ok(Level {
+        Ok(Some(Level {
             field: FieldRef {
                 occurrence: if related {
                     field_occurrence
@@ -281,7 +296,7 @@ impl ServerHost {
             collation,
             value_list,
             descending: entry.descending,
-        })
+        }))
     }
 
     /// The keys of a custom value list's values, in order, dividers left

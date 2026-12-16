@@ -80,7 +80,7 @@ pub use schema::{
     SummaryDef, SummaryKind, TableDef,
 };
 pub use session::{AccountInfo, OpenFile, Privileges, SessionInfo, WindowMode};
-pub use sort::{sort_records, SortNesting};
+pub use sort::{sort_records, unreachable_sort_field, SortNesting};
 pub use summary::{FoundGroups, GroupError, SummaryCache};
 pub use window::{Frame, WindowInfo};
 

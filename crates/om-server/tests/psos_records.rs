@@ -902,13 +902,36 @@ fn server_scripts_sort_with_stored_orders() {
     // sort by each task's first related task: refused with 3, the found set
     // left as it was, rather than sorted by each task's own Name (#610). An
     // occurrence of Tasks that no relationship leads to, as a sort kept from
-    // a layout of it names, sorts by the record's own Name.
+    // a layout of it names, sorts by the record's own Name. An occurrence
+    // of Notes that no relationship leads to cannot be evaluated from
+    // Tasks: its entry is left out and Name orders the tasks, with 0
+    // (Claris; #628).
     const MATES: u64 = 0xd0_0030;
     const ALIAS: u64 = 0xd0_0031;
+    const STRAY: u64 = 0xd0_0032;
     let mut joined = tree();
     fixture::add_occurrence(&mut joined, MATES, "Mates", TABLE);
     fixture::add_occurrence(&mut joined, ALIAS, "Alias", TABLE);
+    fixture::add_occurrence(&mut joined, STRAY, "Stray", NOTES);
     fixture::add_relationship(&mut joined, 30, (OCCURRENCE, COUNT), 1, (MATES, COUNT));
+    joined.put(
+        &[&[17], &[5], &uint_segment(21)],
+        script(
+            21,
+            "Stray",
+            vec![
+                sort(&spec(
+                    false,
+                    vec![
+                        entry(STRAY, BODY, false, None),
+                        entry(OCCURRENCE, NAME, false, None),
+                    ],
+                )),
+                exit_with(&format!("Get ( LastError ) & \"|\" & {COUNTS}")),
+            ],
+        )
+        .encode(),
+    );
     joined.put(
         &[&[17], &[5], &uint_segment(13)],
         script(
@@ -938,6 +961,7 @@ fn server_scripts_sort_with_stored_orders() {
     let (mut client, _) = server::logged_in(port, "client");
     assert_eq!(run(&mut client, 12), (3, "3|3,5,7,1".to_string()));
     assert_eq!(run(&mut client, 13), (0, "0|1,7,5,3".to_string()));
+    assert_eq!(run(&mut client, 21), (0, "0|1,7,5,3".to_string()));
 }
 
 #[test]

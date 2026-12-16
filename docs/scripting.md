@@ -1341,9 +1341,17 @@ Open items:
   stored sort can be refused there. A found set's sort carried to another
   layout is not run again: its order stays, and summaries read its fields
   from the record itself, as do relationship sorts, on both hosts (#610).
-  A sort entry the layout cannot reach fails the whole sort with 103 once
-  a record's key is read; on an empty found set no key is read and the
-  order is kept, as before
+  A sort entry whose field is in another table's occurrence that no
+  relationship reaches from the layout's is left out, and the rest of the
+  order applies, on both hosts and in relationship, portal and report
+  sorts (`om_data::host::unreachable_sort_field`), as Claris documents
+  (script-steps.md 11.1.4). The step gives 0, OpenMaker's reading of
+  "ignored"; FileMaker's error then is unmeasured. With every entry left
+  out the records keep their order, and the window keeps the order as its
+  sort [I]. An entry that is reachable but fails (a path the sort cannot
+  read, a value that cannot be read) still fails the sort, as do
+  relationships that did not all decode, where a missing path does not
+  show the tables unrelated
   ([#628](https://github.com/OpenMaker-Dev/openmaker/issues/628)). Sorts
   nested more than 16 deep inside one another, through related sort
   fields whose relationships sort by related fields, a finite chain as
