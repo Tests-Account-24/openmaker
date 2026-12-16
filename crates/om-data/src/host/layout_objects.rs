@@ -16,7 +16,7 @@ use om_calc::eval::{CalcHost, Context};
 use om_calc::{Ctx, Value};
 use om_layout::{Layout, LayoutObject, ObjectKind, PartKind, Rect};
 
-use super::schema::CalcSchema;
+use super::schema::{CalcSchema, LayoutEntry};
 use super::session::{SessionInfo, WindowMode};
 use super::window::points;
 
@@ -583,18 +583,17 @@ fn in_portal(layout: &Layout, object: &LayoutObject) -> bool {
 }
 
 /// The first object showing field `field` of occurrence `table` (of the
-/// layout's own occurrence when `table` is empty) on layout `layout_name`:
-/// the active field's object (`Get ( ActiveLayoutObjectName )`).
+/// layout's own occurrence when `table` is empty) on layout `entry`: the
+/// active field's object (`Get ( ActiveLayoutObjectName )`).
 pub fn focused_object<'s>(
-    schema: &'s CalcSchema,
-    layout_name: &str,
+    schema: &CalcSchema,
+    entry: &'s LayoutEntry,
     table: &str,
     field: &str,
 ) -> Option<&'s LayoutObject> {
     if field.is_empty() {
         return None;
     }
-    let entry = schema.layout_named(layout_name)?;
     let layout = entry.layout.as_deref()?;
     objects_in_order(layout).into_iter().find(|object| {
         let Some(spec) = object.field_spec() else {
@@ -905,14 +904,7 @@ pub fn answer(
             .map_or(0, |n| u32::try_from(n.max(0)).unwrap_or(u32::MAX))
     };
     let (name, attribute, repetition, row) = (text(0), text(1), number(2), number(3));
-    let entry = if attribute.eq_ignore_ascii_case("isFrontTabPanel")
-        || attribute.eq_ignore_ascii_case("isFrontPanel")
-    {
-        session.panel_layout(schema)
-    } else {
-        schema.layout_named(&session.layout_name)
-    };
-    let Some(entry) = entry else {
+    let Some(entry) = session.window_layout(schema) else {
         return Value::empty_text();
     };
     let Some(layout) = entry.layout.as_deref() else {
@@ -920,7 +912,7 @@ pub fn answer(
     };
     let focus = focused_object(
         schema,
-        &session.layout_name,
+        entry,
         &session.active_field_table_name,
         &session.active_field_name,
     )

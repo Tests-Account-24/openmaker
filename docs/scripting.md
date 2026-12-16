@@ -865,6 +865,12 @@ back. Changing the selection expires cached session results. These
 client rules are inferred. Server calculations still check the saved
 current panel first.
 
+`GetLayoutObjectAttribute` and `Get ( ActiveLayoutObjectName )` read
+the layout the window shows by its id, so a layout that shares its name
+with another answers for itself. A host without a window id reads the
+first listed layout of that name. How FileMaker treats layouts with the
+same name is unmeasured.
+
 All 140 Get selectors were measured on the server across 19 script
 states and in file context, where every Design function but
 `DatabaseNames` answers empty. calc-functions.md 6 holds the host matrix:
