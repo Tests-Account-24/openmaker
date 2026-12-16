@@ -988,6 +988,20 @@ fn focus_selection_and_the_records_open_state() {
                 "Code ( Get ( TriggerTargetPanel ) )",
                 "Get ( TriggerKeystroke )",
             ]),
+            // Set Selection in the new record's empty Name: 5, the
+            // insertion point at 1 (script-runtime.md 13.24).
+            {
+                let mut s = step(86);
+                s.flags |= flag::TURN_ON;
+                s
+            },
+            set_selection("Name", 1, 2),
+            probe(&[
+                "Get ( LastError )",
+                "Get ( ActiveSelectionStart )",
+                "Get ( ActiveSelectionSize )",
+                "Get ( ActiveFieldName )",
+            ]),
         ]),
     )];
     let (mut app, state) = open(scripts);
@@ -1028,6 +1042,7 @@ fn focus_selection_and_the_records_open_state() {
     // (#892): the record is closed, still found. A held record is removed
     // (client_conflicts).
     assert_eq!(all[5], ["0", "", "4", "2", "1300048", ""]);
+    assert_eq!(all[6], ["5", "1", "0", "Name"]);
 }
 
 /// The layout's calculations read the window's focus, the text typed so

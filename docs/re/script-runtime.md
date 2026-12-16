@@ -2693,6 +2693,12 @@ creating Attachments; its option word is 257.
   35 put the caret at 29. Selecting 2 through 1 put it at 2, and
   0 through 2 put it at 3. The empty field gave error 5, start 1
   and size 0 for all eleven, including 1 through 0.
+  [I] The range is kept inside the text: an end past it stops at the
+  last character, and a start past it puts the caret after the text.
+  A start of 0 puts the caret after the requested end, read from the
+  one row 0 through 2. [U] Negative starts, a start of 0 with an end
+  past the text, and whether FileMaker counts characters as UTF-16
+  units or as graphemes.
   [O] In two separate copies, Go to Field entered the populated
   field on the payments tab. Go to Next Field then selected the
   ten characters of the date in portal row 1. Go to Previous Field
