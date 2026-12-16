@@ -749,6 +749,9 @@ Browse shows no authoring part tabs or object kind captions.
   OpenMaker Server's scripts read such a relationship the same way,
   Go to Related Record included
   ([#1445](https://github.com/OpenMaker-Dev/openmaker/issues/1445)).
+  They still scan the related table for it, as for both equalities:
+  keys that share only their first 219 index bytes do not relate, and
+  a target indexed in a language the server cannot key is still read.
   FileMaker Pro returned the first matching Number in local files.
   Applying this to the full set, other returned fields, edits to the
   global, hosted reads, server scripts and OpenMaker Go is inferred;

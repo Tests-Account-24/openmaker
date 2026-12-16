@@ -894,17 +894,34 @@ fn multiline_text_keys_relate_the_same_records_during_an_edit() {
 /// Text constant holding Match: only the first equality applies, as in
 /// the client's read (#1438, #1445). The control, an indexed Text field
 /// holding Match in both notes, relates nothing: the related Number is
-/// empty and Go to Related Record gives 101. This is FileMaker Pro's
-/// local result (auto-entry.md, "Calculations over related fields");
-/// FileMaker Server is unmeasured.
+/// empty and Go to Related Record gives 101.
+///
+/// FileMaker Pro 26.1.1's local trials (auto-entry.md, "Calculations over
+/// related fields") measured the related Number with an empty calculation:
+/// the global's relationship returned it and the control's did not. Each
+/// first key there matched one related record, and Go to Related Record
+/// was not run, so the two related notes, b-note first, and both steps'
+/// results are inferred. FileMaker Server is unmeasured.
+///
+/// The global's relationship is read by scanning Notes, as it was with
+/// both predicates. Each row changes one thing:
+///
+/// - Long keys: task Ship and a-note keyed by 109 `X`s and `a`, b-note by
+///   109 `X`s and `b`. Only a-note relates, though the value index, which
+///   keeps a key's first 219 bytes, would relate b-note too (#2045).
+/// - Notes::Task indexed in German, which this server cannot key, with no
+///   stored index: both notes still relate, where a read through that
+///   index gives 3 (`server_scripts_follow_relationships`).
+///
+/// What FileMaker relates in these two rows is unmeasured.
 #[test]
 fn a_global_second_key_relates_by_the_first_key() {
-    let mut root = tree();
-    fixture::add_field(&mut root, TABLE, TOKEN, "Token", 2, 1, 0, 0x8000_0000, 0);
-    fixture::add_formula(&mut root, &names(), (TABLE, OCCURRENCE), TOKEN, 5, "Code");
-    fixture::add_field(&mut root, NOTES, GATE, "Gate", 1, 1, 0, 0x0001_0004, 0);
+    let mut base = tree();
+    fixture::add_field(&mut base, TABLE, TOKEN, "Token", 2, 1, 0, 0x8000_0000, 0);
+    fixture::add_formula(&mut base, &names(), (TABLE, OCCURRENCE), TOKEN, 5, "Code");
+    fixture::add_field(&mut base, NOTES, GATE, "Gate", 1, 1, 0, 0x0001_0004, 0);
     fixture::add_field(
-        &mut root,
+        &mut base,
         NOTES,
         MATCHED,
         "Matched",
@@ -914,15 +931,15 @@ fn a_global_second_key_relates_by_the_first_key() {
         0x8000_0000,
         0,
     );
-    fixture::add_field(&mut root, NOTES, AMOUNT, "Amount", 1, 2, 0, 0, 0);
-    let notes = uint_segment(NOTES);
-    root.put(
+    fixture::add_field(&mut base, NOTES, AMOUNT, "Amount", 1, 2, 0, 0, 0);
+    let (tasks, notes) = (uint_segment(TABLE), uint_segment(NOTES));
+    base.put(
         &[&notes, &[8], &uint_segment(GATE)],
         text_node(&[], "Match"),
     );
     for (record, amount) in [(2, "316"), (3, "752")] {
         for (field, text) in [(MATCHED, "Match"), (AMOUNT, amount)] {
-            root.put(
+            base.put(
                 &[&notes, &[5], &serial::encode(record), &uint_segment(field)],
                 text_node(&[], text),
             );
@@ -932,17 +949,17 @@ fn a_global_second_key_relates_by_the_first_key() {
         (48, BY_GLOBAL, "ByGlobal", GATE),
         (49, BY_INDEXED, "ByIndexed", MATCHED),
     ] {
-        fixture::add_occurrence(&mut root, occurrence, name, NOTES);
-        fixture::add_relationship(&mut root, id, (OCCURRENCE, NAME), 0, (occurrence, TASK));
+        fixture::add_occurrence(&mut base, occurrence, name, NOTES);
+        fixture::add_relationship(&mut base, id, (OCCURRENCE, NAME), 0, (occurrence, TASK));
         let mut predicate = vec![0];
         predicate.extend(key(TOKEN));
         predicate.extend(key(second));
-        root.put(
+        base.put(
             &[&[3], &[0xfb], &[5], &[id], &[3], &[2]],
             OwnedNode::leaf(Vec::new(), predicate),
         );
     }
-    root.put(
+    base.put(
         &[&[17], &[5], &uint_segment(14)],
         script(
             14,
@@ -966,13 +983,39 @@ fn a_global_second_key_relates_by_the_first_key() {
         )
         .encode(),
     );
-    let file = TempFile::from_tree("psos-related-global-key", &root);
-    let port = server::start(&file);
-    let (mut client, _) = server::logged_in(port, "client");
-    assert_eq!(
-        run(&mut client, 14),
-        (0, "316,|101,Tasks|0,2,b-note".to_string())
-    );
+    // Notes::Task's index language; the keys of task Ship, b-note and
+    // a-note; the script's result.
+    let long = |last: char| format!("{}{last}", "X".repeat(109));
+    let ship = || ["Ship".to_string(), "Ship".to_string(), "Ship".to_string()];
+    let rows: [(u32, [String; 3], &str); 3] = [
+        (21, ship(), "316,|101,Tasks|0,2,b-note"),
+        (
+            21,
+            [long('a'), long('b'), long('a')],
+            "752,|101,Tasks|0,1,a-note",
+        ),
+        (25, ship(), "316,|101,Tasks|0,2,b-note"),
+    ];
+    for (n, (language, keys, expected)) in rows.into_iter().enumerate() {
+        let mut root = base.clone();
+        fixture::set_field_language(&mut root, NOTES, TASK, language);
+        let cells = [(&tasks, 2, NAME), (&notes, 2, TASK), (&notes, 3, TASK)];
+        for ((table, record, field), text) in cells.into_iter().zip(&keys) {
+            root.put(
+                &[table, &[5], &serial::encode(record), &uint_segment(field)],
+                text_node(&[], text),
+            );
+        }
+        let file = TempFile::from_tree(&format!("psos-related-global-key-{n}"), &root);
+        let port = server::start(&file);
+        let (mut client, _) = server::logged_in(port, "client");
+        assert_eq!(
+            run(&mut client, 14),
+            (0, expected.to_string()),
+            "row {n}: {language} {}",
+            keys[1]
+        );
+    }
 }
 
 #[test]
