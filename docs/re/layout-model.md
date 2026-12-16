@@ -1202,18 +1202,13 @@ its empty marker as an 8 x 8 pt square with a 1 pt outline at (2, 2) from
 the field's top left. The square and its place were the same in a
 13 x 13, a 40 x 13 and a 40 x 21 pt field: unlike Browse's markers in
 OpenMaker, it does not move with the field's height. The 40 pt wide
-fields showed the item's label. [I] OpenMaker prints a square one point
-smaller than the font, 2 pt from each item's top and left, or centered in
-a field too small for that inset (or in its row, where the inset would
-cost a short field a row), and centers the label on it. It keeps
-the square large enough for a cross to show inside its border (at least
-6 pt with a 1 pt border), and refuses a field too small for one
-(portable-pdf.md, Checkbox sets). The size rule fits the one measured font
-size; how FileMaker sizes the marker for
-other fonts, where it puts the label, and how it spaces further rows and
-columns, padding, a checked mark and clipping are [U]. Browse keeps its
-own inferred geometry until it is compared
-([#289](https://github.com/OpenMaker-Dev/openmaker/issues/289)).
+fields showed the item's label. How FileMaker sizes the marker for other
+fonts, where it puts the label, and how it spaces further rows and
+columns, padding, a checked mark and clipping are [U]. OpenMaker still
+prints a set with Browse's inferred geometry (portable-pdf.md, Checkbox
+sets), not this measured one
+([#1353](https://github.com/OpenMaker-Dev/openmaker/issues/1353),
+[#289](https://github.com/OpenMaker-Dev/openmaker/issues/289)).
 
 Editing a set in Browse (OpenMaker's `document/options.rs`), as the help
 pages "Entering data into checkbox sets and radio button sets" (FileMaker

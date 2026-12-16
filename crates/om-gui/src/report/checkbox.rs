@@ -1,7 +1,5 @@
 //! Fixed-size checkbox sets. Keep Browse's item order, column breaks,
 //! marker styles and matching, measuring labels in the PDF's bundled face.
-//! Markers sit where FileMaker Pro prints them (`options::Markers::Printed`),
-//! not where Browse draws them.
 use super::*;
 use crate::document::options;
 use om_data::host::{CalcSchema, ValueListEntry};
@@ -108,9 +106,6 @@ pub(crate) struct Mark {
     /// its label is not drawn.
     pub item: Rect,
     pub value: String,
-    /// The label's box when it is drawn. Preview exposes an item only
-    /// where its marker or this label shows.
-    pub label: Option<Rect>,
 }
 
 pub(super) fn prepare(
@@ -179,29 +174,18 @@ pub(super) fn prepare(
         ..Default::default()
     };
     let mut text = Vec::new();
-    let places = styles.place(rect, &sizes, Some(size as f32), options::Markers::Printed);
-    // A field smaller than the least usable marker shrinks it. Refuse one
-    // whose checked cross would not show inside the checked border, as the
-    // checked and empty items would print alike, or whose empty outline
-    // would not fit it.
-    let [empty, crossed] = [false, true].map(|checked| options::marker(&styles, checked).1);
-    for (((item, lines), place), label) in items.into_iter().zip(labels).zip(places).zip(sizes) {
+    let places = styles.place(rect, &sizes, Some(size as f32));
+    for ((item, lines), place) in items.into_iter().zip(labels).zip(places) {
         if !place.bounds.is_positive() {
             continue;
         }
-        let side = place.mark.width();
-        if !options::shows_state(side, crossed as f32) {
-            return Err(ReportError::unsupported(
-                "A checkbox is too small to show whether it is checked",
-            ));
-        }
-        if empty > f64::from(side) {
+        let checked = options::checked(&value, item);
+        let (style, width, border, ink) = options::marker(&styles, checked);
+        if width > f64::from(place.mark.width()) {
             return Err(ReportError::unsupported(
                 "A checkbox border exceeds its marker",
             ));
         }
-        let checked = options::checked(&value, item);
-        let (style, width, border, ink) = options::marker(&styles, checked);
         for color in [style.background, Some(border), checked.then_some(ink)]
             .into_iter()
             .flatten()
@@ -216,8 +200,6 @@ pub(super) fn prepare(
             ink: checked.then_some(ink),
             item: points(place.bounds),
             value: item.to_owned(),
-            label: (visible && place.label_fits)
-                .then(|| points(egui::Rect::from_min_size(place.label, label))),
         });
         if visible && place.label_fits {
             for mut line in lines {
@@ -285,12 +267,11 @@ pub(super) fn encode(
         }
         if let Some(paint) = check.ink.map(paint).transpose()?.flatten() {
             let opened = open(c, &paint, alphas);
-            let inset = f64::from(options::CROSS_INSET);
             let (left, right, top, bottom) = (
-                (r.left + inset) as f32,
-                (r.right - inset) as f32,
-                (h - r.top - inset) as f32,
-                (h - r.bottom + inset) as f32,
+                (r.left + 1.0) as f32,
+                (r.right - 1.0) as f32,
+                (h - r.top - 1.0) as f32,
+                (h - r.bottom + 1.0) as f32,
             );
             c.set_stroke_rgb(paint.rgb[0], paint.rgb[1], paint.rgb[2])
                 .set_line_width(0.8)

@@ -745,17 +745,12 @@ pub(crate) fn paint(
                     // exposes a set the user may not change, it is checked or
                     // not and disabled. Only the part of an item that the
                     // field, its row and the part let show is exposed; an
-                    // item whose marker and drawn label are cut away
-                    // entirely, as in the next row or past the printable
-                    // width, is not, even where its blank inset shows.
-                    let clipped = |bounds: &om_layout::Rect| {
-                        visible(rect(bounds).intersect(r).intersect(rect(&part.bounds)))
-                    };
+                    // item cut away entirely, as in the next row or past the
+                    // printable width, is not.
                     for check in &object.checks {
-                        let drawn = clipped(&check.bounds).is_positive()
-                            || (check.label.as_ref()).is_some_and(|l| clipped(l).is_positive());
-                        let shown = clipped(&check.item);
-                        if !drawn || !shown.is_positive() {
+                        let shown =
+                            visible(rect(&check.item).intersect(r).intersect(rect(&part.bounds)));
+                        if !shown.is_positive() {
                             continue;
                         }
                         let response = ui.allocate_rect(shown, Sense::hover());

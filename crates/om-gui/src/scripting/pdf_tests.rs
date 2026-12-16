@@ -3557,189 +3557,15 @@ fn checkbox_sets_print_the_list_and_mark_each_records_choices() {
     let page = raster(&printed.bytes, 0);
     let pdf = String::from_utf8_lossy(&printed.bytes);
     let margins = &printed.plan.paper.margins;
-    // Each 11 pt marker's cross meets at its center, 2 pt from its row's top
-    // left; the rows are 14 pt apart.
     for (label, offset, expected) in [
         ("Red", 7, [true, true, false, false]),
         ("Blue", 21, [true, false, true, false]),
     ] {
         assert_eq!(text_origins(&pdf, 1, label).len(), 4);
         for (i, checked) in expected.into_iter().enumerate() {
-            let x = margins.left as u32 + 27;
+            let x = margins.left as u32 + 25;
             let y = margins.top as u32 + 40 * i as u32 + offset;
             assert_eq!(page.get_pixel(x, y)[0] < 180, checked, "{label} row {i}");
-        }
-    }
-    // In a 3 pt font the markers keep their least usable size, 6 pt with
-    // a 1 pt border, in rows tall enough for them: record 101's checked Red
-    // prints a cross that record 103's empty Red does not.
-    let mut small = layout.clone();
-    small.objects.objects[2].style = Some(style(3.0, false, None));
-    let printed = render(&small, &mut rows).unwrap();
-    let scene =
-        report::prepare_page(&small, &printed.plan, 0, &Default::default(), &mut rows).unwrap();
-    let sets: Vec<_> = (scene.parts.iter().flat_map(|part| &part.objects))
-        .filter(|object| !object.checks.is_empty())
-        .collect();
-    assert_eq!(sets.len(), 4);
-    for set in &sets[1..] {
-        let [red, blue] = &set.checks[..] else {
-            panic!("{set:?}")
-        };
-        assert_eq!((red.bounds.width(), red.bounds.height()), (6.0, 6.0));
-        assert!(blue.bounds.top >= red.bounds.bottom + 2.0, "{set:?}");
-    }
-    let (checked, empty) = (&sets[1].checks[0], &sets[3].checks[0]);
-    assert_eq!(
-        (checked.value.as_str(), empty.value.as_str()),
-        ("Red", "Red")
-    );
-    assert!(checked.checked() && !empty.checked());
-    let page = raster(&printed.bytes, 0);
-    let ink = |mark: &report::checkbox::Mark, x: u32, y: u32| {
-        page.get_pixel(mark.bounds.left as u32 + x, mark.bounds.top as u32 + y)[0]
-    };
-    let crossed = (0..6)
-        .flat_map(|y| (0..6).map(move |x| (x, y)))
-        .filter(|&(x, y)| ink(checked, x, y).abs_diff(ink(empty, x, y)) > 60)
-        .count();
-    assert!(crossed >= 4, "{crossed} pixels differ");
-    // Related fields that print both choices inside the field, in which
-    // record 102's checked Blue differs from record 103's empty Blue:
-    // - 21 x 14 pt at 5 pt: the 2 pt inset would leave one 8 pt row, so the
-    //   6 pt markers keep two 7 pt rows, each centered in its row;
-    // - 7 x 40 pt at 12 pt, marker only, with a 3 pt empty and a 1 pt
-    //   checked icon border: the checked cross shows inside its own border.
-    let mut compact = layout.clone();
-    compact.objects.objects[2].bounds = Some(rect(20., 0., 21., 14.));
-    compact.objects.objects[2].style = Some(style(5.0, false, None));
-    let mut bordered = layout.clone();
-    bordered.objects.objects[2].bounds = Some(rect(20., 0., 7., 40.));
-    let mut icon = style(12.0, false, None);
-    let icon_border = |state, width| om_layout::style::ComponentStyle {
-        component: 4,
-        state,
-        properties: (28..=31)
-            .map(|id| Property {
-                id,
-                length: Some(om_layout::Length {
-                    value: width,
-                    unit: 6,
-                    ..Default::default()
-                }),
-                ..Default::default()
-            })
-            .collect(),
-        ..Default::default()
-    };
-    (icon.local_styles.as_mut().unwrap().components)
-        .extend([icon_border(1, 3.0), icon_border(7, 1.0)]);
-    bordered.objects.objects[2].style = Some(icon);
-    for (case, layout) in [("compact", compact), ("bordered", bordered)] {
-        let printed = render(&layout, &mut rows).unwrap();
-        let scene = report::prepare_page(&layout, &printed.plan, 0, &Default::default(), &mut rows)
-            .unwrap();
-        let sets: Vec<_> = (scene.parts.iter().flat_map(|part| &part.objects))
-            .filter(|object| !object.checks.is_empty())
-            .collect();
-        let (blue, none) = (sets[2], sets[3]);
-        for set in [blue, none] {
-            let field = &set.bounds;
-            assert_eq!(set.checks.len(), 2, "{case}: {set:?}");
-            assert!(
-                set.checks.iter().all(|c| c.bounds.left >= field.left
-                    && c.bounds.top >= field.top
-                    && c.bounds.right <= field.right
-                    && c.bounds.bottom <= field.bottom),
-                "{case}: {set:?}"
-            );
-        }
-        assert!(blue.checks[1].checked() && !none.checks[1].checked());
-        let page = raster(&printed.bytes, 0);
-        let ink = |field: &Rect, x: u32, y: u32| {
-            page.get_pixel(field.left as u32 + x, field.top as u32 + y)[0]
-        };
-        let field = &blue.bounds;
-        let differ = (0..field.height() as u32)
-            .flat_map(|y| (0..field.width() as u32).map(move |x| (x, y)))
-            .filter(|&(x, y)| ink(&blue.bounds, x, y).abs_diff(ink(&none.bounds, x, y)) > 60)
-            .count();
-        assert!(differ >= 4, "{case}: {differ} pixels differ");
-    }
-    // A field too small for a marker that can show its cross refuses.
-    let mut tiny = layout.clone();
-    tiny.objects.objects[0].bounds = Some(rect(20., 0., 150., 3.));
-    assert_eq!(render(&tiny, &mut rows).unwrap_err().code, 3);
-
-    // FileMaker Pro 26.1.1 printed a one-item set in a 9 pt font, with no
-    // padding, as an 8 pt square with a 1 pt outline 2 pt from the field's
-    // top and left, at each of these heights; the wider fields showed the
-    // label (#1353). Preview draws the same marks.
-    rows.0.add_value_list(om_data::meta::ValueList {
-        id: 3,
-        name: "One".into(),
-        source: om_data::meta::ValueSource::Custom(vec!["1".into()]),
-        options: 0,
-        sort_locale: 0,
-        separator: " ".into(),
-    });
-    let frames = [(13., 13.), (40., 13.), (40., 21.)];
-    let mut measured = layout.clone();
-    measured.objects = ObjectStore {
-        root: vec![1, 2, 3],
-        objects: (frames.iter().zip(1..))
-            .map(|(&(width, height), id)| {
-                let mut set = self::field(id, 1, rect(20., 40. * id as f64, width, height));
-                set.style = Some(style(9.0, false, None));
-                let control = set.field_obj.as_mut().unwrap();
-                control.display_type = 3;
-                control.value_list_key = 3;
-                control.flags = 0x20;
-                set
-            })
-            .collect(),
-        ..Default::default()
-    };
-    let printed = render(&measured, &mut rows).unwrap();
-    let scene =
-        report::prepare_page(&measured, &printed.plan, 0, &Default::default(), &mut rows).unwrap();
-    let sets: Vec<_> = (scene.parts.iter().flat_map(|part| &part.objects))
-        .filter(|object| !object.checks.is_empty())
-        .collect();
-    assert_eq!(sets.len(), 3);
-    for (set, (width, _)) in sets.iter().zip(frames) {
-        let field = &set.bounds;
-        let mark = &set.checks[0].bounds;
-        assert!(!set.checks[0].checked());
-        assert_eq!(
-            (mark.left - field.left, mark.top - field.top),
-            (2.0, 2.0),
-            "{field:?}"
-        );
-        assert_eq!((mark.width(), mark.height()), (8.0, 8.0), "{field:?}");
-        assert_eq!(set.text.len(), usize::from(width > 13.0), "{field:?}");
-        for line in &set.text {
-            assert!(line.x >= mark.right, "{field:?}");
-        }
-    }
-    let page = raster(&printed.bytes, 0);
-    let ink = |x: f64, y: f64| page.get_pixel(x as u32, y as u32)[0];
-    for (set, _) in sets.iter().zip(frames) {
-        // The scene is in page coordinates, a pixel per point.
-        let (left, top) = (set.bounds.left, set.bounds.top);
-        for k in 2..=9 {
-            let k = f64::from(k);
-            // The outline, one point wide on each side.
-            for (x, y) in [(2., k), (9., k), (k, 2.), (k, 9.)] {
-                assert!(ink(left + x, top + y) < 100, "({x}, {y}) of {set:?}");
-            }
-            // Paper around it and inside it.
-            for (x, y) in [(1., k), (10., k), (k, 1.), (k, 10.)] {
-                assert!(ink(left + x, top + y) > 230, "({x}, {y}) of {set:?}");
-            }
-            if (3.0..=8.0).contains(&k) {
-                assert!(ink(left + k, top + 5.) > 230, "({k}, 5) of {set:?}");
-            }
         }
     }
     // Preview exposes each item it draws as a read-only checkbox, top to
@@ -3831,26 +3657,6 @@ fn checkbox_sets_print_the_list_and_mark_each_records_choices() {
     let edge = left + printed.plan.paper.printable_width() as f32;
     let cut = (items[0].2.right() - edge).abs() < 0.01;
     assert!(items[0].2.left() < edge && cut, "{:?}", items[0].2);
-    // Where only an item's blank inset shows, nothing of it is drawn and
-    // Preview does not expose it: Blue's column starts inside this field,
-    // its marker 2 pt later past the field's right, with no label.
-    let mut inset = layout.clone();
-    inset.objects.objects[0].bounds = Some(rect(20., 0., 42.5, 20.));
-    let plan = render(&inset, &mut rows).unwrap().plan;
-    let scene = report::prepare_page(&inset, &plan, 0, &Default::default(), &mut rows).unwrap();
-    let set = &scene.parts[0].objects[0];
-    let blue = &set.checks[1];
-    assert!(blue.item.width() > 0.0 && blue.bounds.left > set.bounds.right);
-    let (labels, items) = exposed(&inset, &mut rows);
-    assert_eq!(labels[0], 1);
-    assert_eq!(states(&items[..1]), [item("Red", true)]);
-    assert_eq!(states(&items[1..]), expected[2..]);
-    // The same for a field starting 1 pt before the printable width.
-    let mut edge = wide.clone();
-    let printable = printed.plan.paper.printable_width();
-    edge.objects.objects[0].bounds = Some(rect(printable - 1., 0., 150., 20.));
-    let (_, items) = exposed(&edge, &mut rows);
-    assert_eq!(states(&items), expected[2..]);
     // Denying the field, limiting the records or denying the list must
     // also guard a source that reads labels without reading field values.
     let mut access = super::print_tests::no_print_no_export();

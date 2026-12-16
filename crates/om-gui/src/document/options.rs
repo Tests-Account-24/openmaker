@@ -3,10 +3,8 @@
 //! left-aligned label; the field's text alignment does not center the
 //! labels. Items whose stored value is a line of the field's value are
 //! checked. Rows use at least their shaped labels' line height, including
-//! saved leading. Browse's marker size and the fallback label gap remain
-//! inferred where native component geometry is unmeasured (layout-model.md
-//! 12, item 8); printed markers follow FileMaker Pro's measured placement
-//! (`Markers::Printed`).
+//! saved leading. Marker size and the fallback label gap remain inferred
+//! where native component geometry is unmeasured (layout-model.md 12, item 8).
 //!
 //! An editable set is one focus stop. Clicking an item, or Space on the
 //! item the arrow keys or an item's first letter picked, changes the value
@@ -130,54 +128,6 @@ pub(crate) fn resolve(
     }
 }
 
-/// Where a set's markers sit in their items (layout-model.md 5.4).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Markers {
-    /// Browse [I, unmeasured]: a square two points smaller than the font,
-    /// clamped to 6-13 pt and centered in its row; a one-row control
-    /// centers it in the field.
-    Browse,
-    /// Preview, Save Records as PDF and Print: a square one point smaller
-    /// than the font, two points from its item's top and left whatever the
-    /// field's height, with the label centered on it. [O] FileMaker Pro
-    /// 26.1.1 printed 8 pt at (2, 2) for a 9 pt font in 13 x 13, 40 x 13 and
-    /// 40 x 21 pt fields; [I] how it changes with the font size, and where
-    /// the label sits, are unmeasured. The square has no upper clamp, and
-    /// is at least large enough for its cross to show `USABLE_CROSS` inside
-    /// its border (6 pt with a 1 pt border); rows are tall enough for it
-    /// and its inset, unless that would cost the field a row.
-    Printed,
-}
-
-/// The printed marker's distance from its item's top and left, in points.
-const PRINTED_INSET: f32 = 2.0;
-
-/// How far a checked marker's cross stays inside its square, in points,
-/// in Browse, Preview and PDF.
-pub(crate) const CROSS_INSET: f32 = 1.0;
-
-/// The cross a printed marker shows inside its border at least, unless
-/// the field is smaller: what Browse's smallest marker, 6 pt with a 1 pt
-/// border, shows [I].
-const USABLE_CROSS: f32 = 4.0;
-
-/// Below this much cross inside the border, a checked marker would not
-/// tell itself from an empty one, so a report refuses it [I].
-const VISIBLE_CROSS: f32 = 2.0;
-
-/// The side of a square whose cross shows `cross` points inside a
-/// `border` wide border: the cross starts `CROSS_INSET` from each edge, and
-/// the border covers any more of it.
-fn least_side(border: f32, cross: f32) -> f32 {
-    2.0 * border.max(CROSS_INSET) + cross
-}
-
-/// Whether a `side` point marker with a `border` wide border can show a
-/// checked item's cross.
-pub(crate) fn shows_state(side: f32, border: f32) -> bool {
-    side.is_finite() && side >= least_side(border, VISIBLE_CROSS) - 0.001
-}
-
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Placement {
     pub mark: Rect,
@@ -193,8 +143,6 @@ fn placements(
     text_sizes: &[Vec2],
     style: &ResolvedStyle,
     label_left: Option<f32>,
-    markers: Markers,
-    border: f32,
 ) -> Vec<Placement> {
     if !rect.is_finite() || !rect.is_positive() {
         return Vec::new();
@@ -211,12 +159,10 @@ fn placements(
         .font_size
         .filter(|s| s.is_finite() && *s > 0.0)
         .unwrap_or(12.0) as f32;
-    let side = match markers {
-        Markers::Browse => (size - 2.0).clamp(6.0, 13.0),
-        Markers::Printed => (size - 1.0).max(least_side(border, USABLE_CROSS)),
-    }
-    .min(rect.width())
-    .min(rect.height());
+    let side = (size - 2.0)
+        .clamp(6.0, 13.0)
+        .min(rect.width())
+        .min(rect.height());
     // Labels already carry the resolved font metrics and saved leading.
     // Advancing by the font size alone compresses tall line boxes and
     // places the click sensors above the later labels.
@@ -225,41 +171,12 @@ fn placements(
         .map(|text| text.y)
         .filter(|height| height.is_finite())
         .fold(size + 2.0, f32::max);
-    // A printed row keeps its marker's inset above it, so a marker larger
-    // than the font does not run into the next row's, unless the field
-    // would then hold fewer of its items' rows. Such a compact field keeps
-    // the rows that fit its markers alone and centers each marker in its
-    // row [I].
-    let rows = |pitch: f32| {
-        let fit = ((rect.height() + 0.001) / pitch).floor().max(1.0);
-        (fit as usize).min(text_sizes.len())
-    };
-    let (line_height, compact) = match markers {
-        Markers::Browse => (line_height, false),
-        Markers::Printed => {
-            let tight = line_height.max(side);
-            let spaced = line_height.max(PRINTED_INSET + side);
-            let compact = rows(spaced) < rows(tight);
-            (if compact { tight } else { spaced }, compact)
-        }
-    };
     let mut pitch = line_height.min(rect.height());
-    // A one-row control's items take the field's height; Browse centers
-    // its markers in it.
+    // A one-row control centers its markers in the field's height.
     if rect.height() < pitch * 2.0 {
         pitch = rect.height();
     }
-    // A printed marker keeps its inset at any field height. A field too
-    // small for the inset centers its marker instead [I], as does a
-    // compact field's row.
-    let inset = (markers == Markers::Printed).then(|| {
-        let height = if compact { pitch } else { rect.height() };
-        vec2(
-            PRINTED_INSET.min((rect.width() - side) / 2.0),
-            PRINTED_INSET.min((height - side) / 2.0),
-        )
-    });
-    let label_left = label_left.unwrap_or(inset.map_or(0.0, |inset| inset.x) + side + 2.0);
+    let label_left = label_left.unwrap_or(side + 2.0);
     let mut cursor = rect.min;
     let mut column_width = 0.0_f32;
     text_sizes
@@ -269,22 +186,11 @@ fn placements(
                 cursor = pos2(cursor.x + column_width, rect.top());
                 column_width = 0.0;
             }
-            let (mark, label_top) = match inset {
-                None => (
-                    Rect::from_min_size(
-                        cursor + vec2(0.0, (pitch - side) / 2.0),
-                        Vec2::splat(side),
-                    ),
-                    (pitch - text.y) / 2.0,
-                ),
-                Some(inset) => (
-                    Rect::from_min_size(cursor + inset, Vec2::splat(side)),
-                    inset.y + (side - text.y) / 2.0,
-                ),
-            };
-            let width = (mark.right() - cursor.x).max(label_left + text.x) + 4.0;
+            let width = side.max(label_left + text.x) + 4.0;
             column_width = column_width.max(width);
-            let label = cursor + vec2(label_left, label_top);
+            let mark =
+                Rect::from_min_size(cursor + vec2(0.0, (pitch - side) / 2.0), Vec2::splat(side));
+            let label = cursor + vec2(label_left, (pitch - text.y) / 2.0);
             let placement = Placement {
                 mark,
                 label,
@@ -351,29 +257,13 @@ fn marker_style(styles: &Styles, checked: bool) -> (ResolvedStyle, Stroke, Color
 }
 
 impl Styles {
-    pub(crate) fn place(
-        &self,
-        rect: Rect,
-        sizes: &[Vec2],
-        size: Option<f32>,
-        markers: Markers,
-    ) -> Vec<Placement> {
+    pub(crate) fn place(&self, rect: Rect, sizes: &[Vec2], size: Option<f32>) -> Vec<Placement> {
         placements(
             rect,
             sizes,
             &self.text,
             size.and_then(|size| self.label_left?.at(size)),
-            markers,
-            self.marker_border(),
         )
-    }
-
-    /// The wider of the empty and checked markers' borders, in points.
-    pub(crate) fn marker_border(&self) -> f32 {
-        [false, true]
-            .map(|checked| marker(self, checked).1 as f32)
-            .into_iter()
-            .fold(0.0, f32::max)
     }
 }
 
@@ -391,7 +281,7 @@ pub(crate) fn draw_checkbox(
     }
     painter.rect_stroke(mark, 0, border, egui::StrokeKind::Inside);
     if let Some(ink) = ink {
-        let inner = mark.shrink(CROSS_INSET * scale);
+        let inner = mark.shrink(scale);
         let stroke = Stroke::new(0.8 * scale, ink);
         painter.line_segment([inner.left_top(), inner.right_bottom()], stroke);
         painter.line_segment([inner.left_bottom(), inner.right_top()], stroke);
@@ -649,7 +539,7 @@ pub(super) fn show(
     for (index, ((item, galley), placement)) in items
         .iter()
         .zip(labels)
-        .zip(styles.place(rect, &sizes, size, Markers::Browse))
+        .zip(styles.place(rect, &sizes, size))
         .enumerate()
     {
         if !placement.bounds.is_positive() {
@@ -747,8 +637,6 @@ mod tests {
                 &[vec2(72.0, 9.0), vec2(23.0, 9.0), vec2(43.0, 9.0)],
                 &text(),
                 offset,
-                Markers::Browse,
-                1.0,
             );
             assert_eq!(placed.len(), 3);
             assert!(placed
@@ -764,7 +652,7 @@ mod tests {
     #[test]
     fn marker_only_fields_do_not_draw_clipped_labels() {
         let rect = Rect::from_min_size(Pos2::ZERO, vec2(12.0, 11.0));
-        let placed = placements(rect, &[vec2(6.0, 9.0)], &text(), None, Markers::Browse, 1.0);
+        let placed = placements(rect, &[vec2(6.0, 9.0)], &text(), None);
         assert!(rect.contains_rect(placed[0].mark));
         assert!(!placed[0].label_fits);
         assert_eq!(placed[0].mark.left(), 0.0);
@@ -778,8 +666,6 @@ mod tests {
             &[vec2(70.0, 9.0), vec2(10.0, 9.0), vec2(20.0, 9.0)],
             &text(),
             None,
-            Markers::Browse,
-            1.0,
         );
         assert_eq!(placed[1].mark.left(), placed[0].mark.left());
         assert!(placed[2].mark.left() > placed[0].label.x + 70.0);

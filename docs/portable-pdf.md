@@ -515,42 +515,13 @@ prints such values is unverified.
 
 Preview and PDF share the positions, marker styles and labels. They use
 Browse's column layout and omit a label that does not fit beside its box.
-Each box is a square one point smaller than the field's font, 2 points
-from its item's top and left whatever the field's height, as FileMaker Pro
-prints a 9 point set (layout-model.md 5.4). The label is centered on its
-box. Only the 9 point size is measured; the rest is OpenMaker's choice:
-
-- A box is at least large enough for its cross to show 4 points inside
-  its border: 6 points with a 1 point border, 2 points more for each
-  further point of border. Below a 7 point font (with a 1 point border)
-  the font no longer sets the size, and rows grow to keep the 2 point
-  inset between boxes. Where that would leave a field fewer rows than its
-  boxes alone fit, the rows keep the smaller pitch and each box is
-  centered in its row instead, so no choice moves past the field's edge.
-- A box has no upper limit. Browse's box, two points smaller than the
-  font, kept to 6-13 points and centered in its row, is not the printed
-  one: the two are the same up to a 7 point font, the printed box is a
-  point larger from 8 to 15 points, and larger still above that (23
-  points to Browse's 13 at 24 points).
-- A field smaller than a box shrinks the box to the field's width or
-  height, and centers it where the 2 point inset does not fit. A report
-  refuses (error 3) a set whose box would show less than 2 points of
-  cross inside the checked box's border (a box under 4 points with a
-  1 point border), since its checked and empty choices would print alike,
-  or whose empty box's border is wider than the box.
-
-Without a theme's label offset, a printed label starts 2 points after its
-box, so it sits the inset plus the difference in box size further right
-than in Browse: a printed set's columns are wider, and a label that Browse
-fits just inside the field's right edge may be omitted. Reports measure the labels in the embedded
-fonts, so column breaks can differ from Browse. Other font sizes, the
-label's place, further rows and columns, a checked box's mark and clipping
-in small fields are not compared with FileMaker Pro's printed output.
-
-Preview exposes each choice whose box or drawn label shows as a read-only
-checkbox, named by its value. A choice of which only the blank space
-before its box shows, past the field's edge or the printable width, is not
-exposed.
+Reports measure the labels in the embedded fonts, so column breaks can
+differ from Browse. FileMaker Pro was measured printing one 9 point set:
+its marker is an 8 point square 2 points from the field's top left,
+whatever the field's height (layout-model.md 5.4). OpenMaker does not
+print that geometry yet
+([#1353](https://github.com/OpenMaker-Dev/openmaker/issues/1353)); other
+sizes, spacing and clipping are unmeasured.
 
 Reports refuse sliding sets, repeated fields, fields from another file,
 tables with restricted record visibility, the single unlabelled option,
