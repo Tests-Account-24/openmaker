@@ -38,6 +38,8 @@ struct Server {
     events: Vec<String>,
     deny: bool,
     fail_rows_after_refresh: bool,
+    // The next record write is held for the user to resume or discard.
+    partial_write: bool,
     cancel: bool,
     startup: bool,
     /// Peer's opening layout names an external occurrence that its render
@@ -86,6 +88,7 @@ struct Provider {
     file: String,
     window: u32,
     working: Option<String>,
+    unsettled: Option<FieldChanges>,
     lost: bool,
     found: BTreeMap<u32, MemoryFoundSet>,
     /// The other host and port a file signed in to there is on: its
@@ -99,6 +102,7 @@ impl Provider {
             file: file.into(),
             window: 1,
             working: None,
+            unsettled: None,
             lost: false,
             found: BTreeMap::new(),
             there: None,
@@ -403,7 +407,31 @@ impl DataProvider for Provider {
         ));
         Ok(())
     }
+    fn unsettled_save(&mut self) -> Option<Vec<FileCommit>> {
+        self.unsettled.as_ref().map(|_| {
+            vec![FileCommit {
+                participant: None,
+                file: self.file.clone(),
+                outcome: FileOutcome::NotApplied,
+            }]
+        })
+    }
+    fn discard_save(&mut self) -> Result<(), DataError> {
+        self.unsettled.take().unwrap();
+        Ok(())
+    }
+    fn resume_save(&mut self) -> Result<(), DataError> {
+        let fields = self.unsettled.take().unwrap();
+        self.update_record(1, 1, fields).map(|_| ())
+    }
     fn update_record(&mut self, _: u32, _: i64, fields: FieldChanges) -> Result<Record, DataError> {
+        if std::mem::take(&mut self.server.lock().unwrap().partial_write) {
+            self.unsettled = Some(fields);
+            return Err(DataError::with_code(
+                301,
+                "Another file saved, this one did not.",
+            ));
+        }
         let value = fields
             .get("Text")
             .cloned()
@@ -775,7 +803,12 @@ impl LicenseStore for Store {
     }
 }
 fn calc(text: &str) -> Calculation {
-    let names = Provider::new(Arc::default(), "Root.fmp12")
+    calc_in(&Arc::default(), text)
+}
+/// `text` compiled with the names of Root's schema under `server`'s
+/// options, for a formula that names a field only an option adds.
+fn calc_in(server: &Arc<Mutex<Server>>, text: &str) -> Calculation {
+    let names = Provider::new(server.clone(), "Root.fmp12")
         .schema()
         .names()
         .clone();
@@ -964,6 +997,24 @@ impl Client {
             },
         );
     }
+    fn request(&mut self, window: u32, request: Request) {
+        let mut store = Store;
+        self.session.handle(
+            &mut Io {
+                provider: &mut self.provider,
+                files: &mut self.files,
+                store: &mut store,
+                jobs: &self.jobs,
+                responses: &self.responses,
+            },
+            Job {
+                epoch: 1,
+                window,
+                ctx: Default::default(),
+                request,
+            },
+        );
+    }
     fn result(&self) -> String {
         self.session
             .runtime
@@ -1142,22 +1193,7 @@ fn desktop_open_file_reuses_hidden_peers_and_resolves_a_cycle_to_root() {
     assert!(c.files.peers.values().all(|f| f.state.window.state.hidden));
     // Window > Show Window showed the peer's window: scripts find it shown.
     let window = c.files.peers.values().next().unwrap().state.window.id();
-    let mut store = Store;
-    c.session.handle(
-        &mut Io {
-            provider: &mut c.provider,
-            files: &mut c.files,
-            store: &mut store,
-            jobs: &c.jobs,
-            responses: &c.responses,
-        },
-        Job {
-            epoch: 1,
-            window,
-            ctx: Default::default(),
-            request: Request::ShowWindow(window),
-        },
-    );
+    c.request(window, Request::ShowWindow(window));
     assert_eq!(c.session.s.file.window.id(), window);
     assert!(!c.session.s.file.window.state.hidden);
 }
@@ -1536,18 +1572,7 @@ fn perform_script_in_a_file_on_another_host_asks_for_an_account_first() {
     }
 }
 
-#[test]
-fn desktop_open_file_close_peer_leaves_caller_and_reopen_has_fresh_variables() {
-    let mut c = Client::new(
-        vec![
-            open("Peer", false),
-            call("Peer source::Run"),
-            close("Peer"),
-            open("Peer", true),
-            exit("Get ( FileName ) & \"|\" & Get ( LastError )"),
-        ],
-        vec![var("$$mark", "\"old\""), exit("$$mark")],
-    );
+fn run_closing_peer(c: &mut Client) {
     let events = std::mem::replace(&mut c.events, mpsc::channel().1);
     let jobs = std::mem::replace(&mut c._keep_jobs, mpsc::channel().0);
     let preflight = std::thread::spawn(move || loop {
@@ -1570,6 +1595,72 @@ fn desktop_open_file_close_peer_leaves_caller_and_reopen_has_fresh_variables() {
     });
     c.run();
     preflight.join().unwrap();
+}
+
+#[test]
+fn closing_a_peer_does_not_write_a_settled_save_again() {
+    use worker::Settle;
+    for (settle, expected, writes) in [
+        (Settle::Resume, "edit", 1),
+        (Settle::Discard, "peer row", 0),
+    ] {
+        let mut c = Client::new(
+            vec![close("Peer"), exit("Get ( LastError )")],
+            vec![set(r#""edit""#), ScriptStep::new(75)],
+        );
+        let mut setup = script(vec![open("Peer", false), call("Peer source::Run")]);
+        setup.id = 2;
+        setup.name = "Set up".into();
+        {
+            let mut server = c.server.lock().unwrap();
+            server.scripts.get_mut("Root.fmp12").unwrap().push(setup);
+            server.partial_write = true;
+        }
+        c.start_in(
+            WindowState {
+                layout: Some(1),
+                record: Some(1),
+                ..Default::default()
+            },
+            Start::Script { id: 2 },
+        );
+        let peer = c.files.peers.values_mut().next().unwrap();
+        assert!(peer.provider.unsettled_save().is_some());
+        assert!(peer.state.window.is_modified());
+        let window = peer.state.window.id();
+        c.request(window, Request::SettleSave(settle));
+        assert!(c.provider.unsettled_save().is_none());
+        // A script in Root receives no fresh snapshot of Peer.
+        assert!(c.files.select(0, &mut c.provider, &mut c.session.s));
+        run_closing_peer(&mut c);
+        assert_eq!(c.result(), "0");
+        let server = c.server.lock().unwrap();
+        assert_eq!(server.rows["Peer.fmp12"], expected, "{settle:?}");
+        assert_eq!(
+            server
+                .events
+                .iter()
+                .filter(|e| *e == "Peer.fmp12:write")
+                .count(),
+            writes,
+            "{settle:?}"
+        );
+    }
+}
+
+#[test]
+fn desktop_open_file_close_peer_leaves_caller_and_reopen_has_fresh_variables() {
+    let mut c = Client::new(
+        vec![
+            open("Peer", false),
+            call("Peer source::Run"),
+            close("Peer"),
+            open("Peer", true),
+            exit("Get ( FileName ) & \"|\" & Get ( LastError )"),
+        ],
+        vec![var("$$mark", "\"old\""), exit("$$mark")],
+    );
+    run_closing_peer(&mut c);
     assert_eq!(c.result(), "Root|0");
     assert_eq!(c.files.peers.len(), 1);
     let id = *c.files.peers.keys().next().unwrap();

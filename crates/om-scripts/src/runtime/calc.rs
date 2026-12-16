@@ -197,8 +197,9 @@ impl CalcHost for ScriptCalc<'_> {
         field: u64,
         repetition: u32,
     ) -> Result<Value, CalcError> {
+        let variables = (&*self.locals, &*self.globals);
         self.host
-            .field_value_in_context(context, occurrence, record, field, repetition)
+            .field_value_with_variables(context, occurrence, record, field, repetition, variables)
     }
 
     fn relationship_origin(
@@ -319,7 +320,9 @@ impl CalcHost for ScriptCalc<'_> {
         summary: FieldId,
         break_field: FieldId,
     ) -> Result<Value, CalcError> {
-        self.host.summary(context, summary, break_field)
+        let variables = (&*self.locals, &*self.globals);
+        self.host
+            .summary_with_variables(context, summary, break_field, variables)
     }
 
     fn base_table_name(&self, occurrence: u64) -> Option<&str> {

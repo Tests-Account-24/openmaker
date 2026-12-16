@@ -3444,7 +3444,11 @@ script's steps:
   ([#274](https://github.com/OpenMaker-Dev/openmaker/issues/274)). A
   file whose script index lacks a part every file FileMaker made has is
   refused too, and so is one whose stored digest is not the one OpenMaker
-  computes for its scripts.
+  computes for its scripts. A new or renamed script is refused when the
+  index lists another member under a key OpenMaker does not compute for
+  its name; a second separator or folder end, listed under its key and
+  its own key segment, does not count, and its entry is kept as it is
+  ([#1465](https://github.com/OpenMaker-Dev/openmaker/issues/1465)).
 - **Elsewhere the catalog is read-only, with the host's reason:** FileMaker
   Server, a host without the extension, an account that may not author,
   a file opened read-only. Nothing is written there.

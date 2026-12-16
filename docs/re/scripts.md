@@ -108,7 +108,14 @@ registro relacionado": 27 primary weights, then `00 00 01 01 2f 01 ...
 syllables key as FileMaker's own weights (`76ee 9332`, the code points, for
 `目録`). How the list holds two scripts of one name is not established: no
 starter file has two (layouts and fonts of one name are listed under the
-key and the member's key segment, schema-path.md 5.6).
+key and the member's key segment, schema-path.md 5.6). Separators `-` and
+folder ends `--` are taken to be listed in that form, the one
+schema-path.md 5.6 gives for a name several members hold: one under the
+key, each other under the key and its own key segment (separator 4 under
+`0223 00 00 00 04`) [I for the script catalog: what FileMaker Pro writes
+for a second separator, and whether it re-keys the others when the one
+under the plain key goes, is unmeasured,
+[#1465](https://github.com/OpenMaker-Dev/openmaker/issues/1465)].
 
 **A script member** `[17, 5, S]` in the starter files has `04` and `05`
 (scripts only), `10`, `13` = 0, `d8` and `d9` (version-4 UUIDs), `f0` and
@@ -161,9 +168,21 @@ FileMaker Pro's own records were not compared key by key]:
   ASCII key included
   ([#274](https://github.com/OpenMaker-Dev/openmaker/issues/274); [I]:
   FileMaker Pro has not opened such a file since). Deletes, moves and
-  option changes write no name. New folders and separators
-  are not written: how the name list keys a second `--` or `-` is not
-  established.
+  option changes write no name. A new or renamed name is written only when
+  every member that stays, whose listing and key OpenMaker can both read,
+  is listed under the key OpenMaker computes for it. A separator or folder
+  end may instead be listed once, under that key and its own key segment,
+  when another member of that name that stays is listed under the key
+  alone; that entry is left byte for byte ([#1465](https://github.com/OpenMaker-Dev/openmaker/issues/1465);
+  [I]: FileMaker Pro has not opened a file OpenMaker added a script to
+  beside such an entry). Any other key, a second listing beside the shared
+  one, the shared form with no member under the key alone, or a script or
+  folder listed under its key and segment, refuses the save. A member with
+  no listing or no computable key is not checked. New folders and separators are
+  not written, and deleting a separator or folder end while another of
+  its name stays is refused: which one FileMaker lists under the plain key
+  after such a change is not established
+  ([#1993](https://github.com/OpenMaker-Dev/openmaker/issues/1993)).
 
 ## The script catalog's digest `[17, 1, 08]` (High: bin and six files, 2026-11-13)
 
