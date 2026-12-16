@@ -320,8 +320,14 @@ impl Folder {
     }
 
     /// Whether the open `file` is entry `name`, the entry not followed when
-    /// it is a link. Unsupported without inode identities (Windows).
+    /// it is a link.
     pub fn is_entry(&self, file: &File, name: &OsStr) -> io::Result<bool> {
+        #[cfg(windows)]
+        match crate::filelock::same_file(file, &self.dir.join(name)) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
+            result => result,
+        }
+        #[cfg(not(windows))]
         match (file_identity(file)?, self.entry(name)?) {
             (Some(open), Some(entry)) => Ok(entry.id == Some(open)),
             (Some(_), None) => Ok(false),

@@ -61,6 +61,11 @@ of its English Tasks starter
   locked and was read-only. Pro could then open the same path and create
   a record. That OpenMaker build releases the unlocked handle after
   reading the file.
+- In a second run OpenMaker held a Windows exclusive file lock, created
+  a record, changed a text field and committed it. While OpenMaker still
+  held the saved file, Pro refused to open it with "Permission Denied".
+  After OpenMaker closed it, Pro opened it and displayed the one record
+  and its text. After Pro closed it, OpenMaker showed the same text.
 
 [I] Keeping a writable handle open excludes Pro as a second writer on
 this volume. A save that replaces the file must already hold the new
@@ -797,22 +802,26 @@ client, reusing OpenMaker Server's engine (`om_server::LocalHost`) rather
 than a second reader and writer.
 
 - **Opening and locking.** The file's path is resolved (links followed) and
-  the file opened through one descriptor, which is then locked (`flock`):
-  exclusively when the file can be written, shared when it cannot. The lock
+  the file opened through one handle. OpenMaker takes a nonblocking lock
+  (`flock` on Unix, `File::try_lock` or `try_lock_shared` on Windows),
+  exclusive when the file can be written, shared when it cannot. The lock
   only counts while that descriptor is still the file at the path: one
   opened just before another OpenMaker renamed a new copy over the file
   holds the old file, whose lock is free once that save is done, so the
-  open checks the descriptor's device and inode against the path after
-  locking and opens again when they differ; a file that keeps changing, or
-  is locked by another window or process, is refused with FileMaker's error
-  300. Its bytes are read through the locked descriptor and decoded; a file
-  that is not HBAM7 is refused with 807, one that does not decode (damaged
-  or encrypted) with 805. Nothing is written before an admitted login.
+  open checks the file's identity against the path after locking and
+  opens again when they differ. On Unix the identity is the device and
+  inode. On Windows it is the volume serial number and file index, checked
+  through a second handle that does not follow a final reparse point.
+  A file that keeps changing, a conflicting lock or a Windows sharing
+  violation (1.2) gives error 300. OpenMaker reads and decodes the bytes
+  through the locked handle. A file that is not HBAM7 is refused with
+  807, one that does not decode (damaged or encrypted) with 805.
+  Nothing is written before an admitted login.
 - **Read-only files.** A file is opened read-only when it cannot be written
   safely: this user or its file system may not write it, its folder does not
   allow the new copy a save writes, it has other names (hard links, which
-  the renamed copy would leave with old contents), it cannot be locked here
-  (Windows; file systems without `flock`), or anything already has the
+  the renamed copy would leave with old contents), the file system lacks
+  locking or a usable file identity, or anything already has the
   name of a save's copy (`<file>.omsave`), a copy an earlier save left
   when it stopped part way included: nothing removes it, the user does
   (docs/server-storage.md 5, "A leftover copy"). A file also becomes
@@ -1075,12 +1084,12 @@ its own requirements.
   once; a file another OpenMaker window or process has open (300). How
   FileMaker Pro orders and caches alternatives, and what it does on a
   name collision, is not compared.
-- Writing files that are hard-linked, on Windows, or on file systems without
-  `flock`; encrypted (EAR) files; conversion of older formats, Recover, Save
+- Writing files that are hard-linked or on file systems without locks or
+  file identities; encrypted (EAR) files; conversion of older formats, Recover, Save
   a Copy As's dialog, clones and self-contained copies (4, "Save a Copy
   as") and sharing a local file with other clients.
-- Native comparison: nothing here was compared with FileMaker Pro opening
-  the same file. Copies of all 330 starter solutions of 2.2 open through
+- The concurrent open comparison in 1.2 covers one Windows starter.
+  Copies of all 330 starter solutions of 2.2 open through
   `om_server::LocalHost` as Admin with the empty password, a wrong password
   and "[Guest]" refused with 212, each copy left byte for byte as it was
   (one read-only probe, not a test in the repository); none was written by
