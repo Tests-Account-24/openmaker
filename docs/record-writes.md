@@ -879,6 +879,12 @@ Tabbing through the blank field without typing leaves it blank.
 Typing and deleting text in one visit to a blank field also counts
 as a clear, and a default that changes the field runs
 OnObjectValidate and OnObjectSave as an edit does; both are inferred.
+The default is an edit like typing: the record is locked for it
+before those triggers read it or a Commit saves it, and a click on
+the layout's background commits it. Only typing in the visit that
+ends counts. Ctrl+Up and Ctrl+Down keep the field active on another
+record and run no field exit, so a typed clear they leave stays
+blank and its record has nothing to save.
 The field-exit rule excludes related editors and tables in other files.
 The field must have one repetition, no validation, and option word
 `0x00000088` (None), `0x80000088` (Minimal) or `0xa0000088` (All).
@@ -897,7 +903,9 @@ one repetition and no validation can clamp a future value via
 `If ( Self > Get ( CurrentDate ) ; Get ( CurrentDate ) ; Self )`.
 New Record starts blank in an unsorted or sorted window. The resulting
 Date is visible after Set Field, Set Field by Name or leaving the typed
-Browse editor, and clears leave the cell absent on Commit. This covers
+Browse editor, and clears leave the cell absent on Commit. Typing that
+returns the field to a stored future date and leaving it clamps that
+date too (inferred). This covers
 the measured English MDY file format, valid dates and empty input.
 Related or portal writes to this Date field return error 3. FileMaker's
 behavior through a relationship remains unmeasured.
@@ -907,8 +915,10 @@ Sorted-window reorder timing remains outside the Date rule.
 With the same field options, the [Date Case with today as a minimum](re/auto-entry.md#date-self-with-today-as-a-minimum)
 fills the field with today at New Record. Set Field, Set Field by Name
 and leaving the Browse field replace an empty or earlier date with
-today. Later dates use the file's date format. A change to another
-field alone leaves an older date in place. The local desktop client
+today. Typing that returns the field to a stored blank or earlier date
+counts too, so leaving it fills in today (inferred). Later dates use
+the file's date format. A change to another field alone leaves an
+older date in place. The local desktop client
 accepts only the measured formula with a readable English MDY locale,
 slash separators and unpadded month and day. Both Set Field steps
 return error 3 for invalid dates, including spaces alone. Browse

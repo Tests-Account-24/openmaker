@@ -260,6 +260,14 @@ pub(crate) struct DocumentState {
     /// frame, and what this frame saw (object triggers).
     pub active: Option<String>,
     pub active_object: Option<u64>,
+    /// `active` with the layout and record it was drawn on, as of the
+    /// last frame's field exit (`track_visit`). The exit of that field is
+    /// resolved against it, whatever record the window shows by then.
+    visit: Option<(u64, i64, String)>,
+    /// The layout's background took a click this frame while the record
+    /// had nothing to commit: a field the click left can still give it
+    /// a change on exit, its default (`take_background_click`).
+    background_click: bool,
     seen_active: Option<String>,
     seen_object: Option<u64>,
     /// When `active` is a related field object's: which, and its row.
@@ -2001,6 +2009,7 @@ impl DocumentState {
     /// A frame starts: focus and edits are seen again.
     pub fn begin_frame(&mut self) {
         self.row_clicked = false;
+        self.background_click = false;
         self.selected_record_gone = false;
         self.edit_preparations
             .retain(|key, _| self.buffers.contains_key(key));
@@ -2237,7 +2246,9 @@ impl DocumentState {
 
     /// Apply an auto-entry to a typed draft, keeping its record version.
     /// Text typed back to its original counts; a field only passed
-    /// through does not. Whether the value changed.
+    /// through does not. Only the field's own visit counts: once the
+    /// window has moved to another layout or record, nothing is applied.
+    /// Whether the value changed.
     pub(crate) fn apply_typed_auto_entry(
         &mut self,
         layout: u32,
@@ -2245,10 +2256,11 @@ impl DocumentState {
         field: &str,
         transform: impl FnOnce(&str) -> Option<String>,
     ) -> bool {
-        let Some(buffer) = self
-            .buffers
-            .get_mut(&(u64::from(layout), record, field.to_owned()))
-        else {
+        let key = (u64::from(layout), record, field.to_owned());
+        if self.visit.as_ref() != Some(&key) {
+            return false;
+        }
+        let Some(buffer) = self.buffers.get_mut(&key) else {
             return false;
         };
         let typed_back = std::mem::take(&mut buffer.typed_back);
@@ -2263,6 +2275,29 @@ impl DocumentState {
         // record and is retained as typing is.
         buffer.ui_edited = true;
         true
+    }
+
+    /// This frame's field exit, if any, is resolved: the focus is now in
+    /// `active` on `current` (layout and record), or in no field. Text
+    /// typed back to its original anywhere else no longer waits for its
+    /// field's exit, as the visit it was typed in ended with the exit,
+    /// another record or layout, or another mode (#1475).
+    pub(crate) fn track_visit(&mut self, current: Option<(u32, i64)>) {
+        self.visit = current
+            .filter(|_| self.active_related.is_none())
+            .zip(self.active.clone())
+            .map(|((layout, record), field)| (u64::from(layout), record, field));
+        for (key, buffer) in &mut self.buffers {
+            if buffer.typed_back && Some(key) != self.visit.as_ref() {
+                buffer.typed_back = false;
+            }
+        }
+    }
+
+    /// Whether this frame's click on the layout's background found
+    /// nothing to commit (`background_click`).
+    pub(crate) fn take_background_click(&mut self) -> bool {
+        std::mem::take(&mut self.background_click)
     }
 
     /// What the editor of related field `field` holds, once it was drawn.
@@ -3667,8 +3702,12 @@ fn show_document(
                 Sense::click(),
             );
             show_list(ui, session, document, state, calc, actions);
-            if background.clicked() && !state.pending && !state.changes(session).is_empty() {
-                actions.push(Action::CommitRecord);
+            if background.clicked() && !state.pending {
+                if state.changes(session).is_empty() {
+                    state.background_click = true;
+                } else {
+                    actions.push(Action::CommitRecord);
+                }
             }
         });
         return;
@@ -3801,12 +3840,14 @@ fn show_document(
                 if background.clicked() {
                     state.selected_row = None;
                 }
-                if background.clicked()
-                    && state.find.is_none()
-                    && !state.pending
-                    && (!state.changes(session).is_empty() || state.related_edited(session))
-                {
-                    actions.push(Action::CommitRecord);
+                if background.clicked() && state.find.is_none() && !state.pending {
+                    if !state.changes(session).is_empty() || state.related_edited(session) {
+                        actions.push(Action::CommitRecord);
+                    } else {
+                        // The field the click leaves can still take its
+                        // default on exit: the window commits that.
+                        state.background_click = true;
+                    }
                 }
             });
             frame.hold(ui);
