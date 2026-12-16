@@ -44,7 +44,7 @@ pub struct RecordValues {
     /// host has none of yet (#892): the host's related sets from it are
     /// not its own ([`CachedSource`] scans them over a draft).
     pub held_new: bool,
-    /// Fields explicitly refused by a local window's pending read.
+    /// Fields a pending read refused or whose stored Text could not be decoded.
     pub unavailable_fields: Option<Arc<BTreeSet<u64>>>,
 }
 
@@ -1722,6 +1722,7 @@ pub type ScannedSets = HashMap<(u64, u64, u64), Arc<[u64]>>;
 /// fetches with its [`Fetch`] if it has one, else reads as error 1224
 /// ("record missing" for the calculation) until it has been fetched.
 pub struct CachedSource<'a> {
+    unavailable_read: Option<&'a Cell<bool>>,
     calculation_session: Option<&'a super::SessionInfo>,
     cache: &'a RefCell<CalcData>,
     fetch: Option<Fetch<'a>>,
@@ -1743,6 +1744,7 @@ pub struct CachedSource<'a> {
 impl<'a> CachedSource<'a> {
     pub fn new(cache: &'a RefCell<CalcData>) -> CachedSource<'a> {
         CachedSource {
+            unavailable_read: None,
             calculation_session: None,
             cache,
             fetch: None,
@@ -1760,6 +1762,13 @@ impl<'a> CachedSource<'a> {
     /// Metadata for source-side calculated relationship keys in a draft.
     pub fn with_calculation_session(mut self, session: &'a super::SessionInfo) -> Self {
         self.calculation_session = Some(session);
+        self
+    }
+
+    /// Remember an unavailable field read even when the calculation
+    /// handles its error and returns an ordinary value.
+    pub fn noting_unavailable(mut self, read: &'a Cell<bool>) -> Self {
+        self.unavailable_read = Some(read);
         self
     }
 
@@ -2043,6 +2052,7 @@ impl<'a> CachedSource<'a> {
     /// This source over the stored data alone: no overlays.
     fn without_overlays(&self) -> CachedSource<'a> {
         CachedSource {
+            unavailable_read: self.unavailable_read,
             calculation_session: self.calculation_session,
             cache: self.cache,
             fetch: self.fetch,
@@ -2106,6 +2116,12 @@ impl<'a> CachedSource<'a> {
 }
 
 impl CalcSource for CachedSource<'_> {
+    fn unavailable_read(&self, _table: u64, _record: u64, _field: u64) {
+        if let Some(read) = self.unavailable_read {
+            read.set(true);
+        }
+    }
+
     fn record(&self, table: u64, record: u64) -> Result<Option<Arc<RecordValues>>, CalcError> {
         if let Some(values) = self.overlay.get(&(table, record)) {
             return Ok(Some(Arc::clone(values)));
