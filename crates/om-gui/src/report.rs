@@ -2193,7 +2193,8 @@ fn rasterize_icon(
 }
 
 /// `object`'s printed lines for `text` in [`label_and_icon`]'s label box,
-/// none when it gives none, and a button's icon square.
+/// none when it gives none or leaves a button's text no room, and a
+/// button's icon square.
 fn label_text_and_icon(
     layout: &Layout,
     object: &LayoutObject,
@@ -2217,7 +2218,24 @@ fn label_text_and_icon(
         }),
         false => std::borrow::Cow::Borrowed(style),
     };
+    // A button's label shows only where its text padding leaves room, as
+    // in Browse (`paint_turned_text`); its print insets count here too.
+    // A label with room is laid out and cut to its box. Padding that is
+    // not a length is left for the layout to refuse.
+    let pad = style.padding.map(|p| p.unwrap_or(0.0));
+    let room = |r: &Rect| {
+        object.button.is_none()
+            || pad.iter().any(|p| !p.is_finite() || *p < 0.0)
+            || (r.width() - pad[1] - pad[3] > 0.0 && r.height() - pad[0] - pad[2] > 0.0)
+    };
     let height = |inner: &Rect| {
+        // A label without room does not print. Its box takes all the
+        // icon and its gap leave, as Browse's measure of it nearly always
+        // does: its padding fills the box, or at no width it sets a
+        // character a line.
+        if !room(inner) {
+            return Ok(f64::INFINITY);
+        }
         let (lines, needed, _) = prepare_object_text(
             layout,
             object,
@@ -2231,10 +2249,10 @@ fn label_text_and_icon(
     };
     let (label, icon) = label_and_icon(layout, object, bounds, &text.value, height)?;
     let lines = match label {
-        Some(label) => {
+        Some(label) if room(&label) => {
             prepare_object_text(layout, object, text, &label, &style, overflow, conditions)?.0
         }
-        None => Vec::new(),
+        _ => Vec::new(),
     };
     Ok((lines, icon))
 }
@@ -5679,6 +5697,12 @@ pub(crate) fn prepare_page(
                         .clamp(1.0, 1024.0) as u32;
                     let picture = pictures.icon(layout, object, button.library_key, tint, side)?;
                     Some((picture, square))
+                }
+                // Padding that leaves the icon no room prints none, but a
+                // missing or undecodable icon still refuses the report.
+                (None, Some(button)) if button.library_key != 0 => {
+                    pictures.icon(layout, object, button.library_key, None, 1)?;
+                    None
                 }
                 _ => None,
             };

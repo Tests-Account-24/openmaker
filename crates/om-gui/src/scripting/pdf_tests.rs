@@ -3442,9 +3442,56 @@ fn buttons_and_groups_print_and_other_containers_stay_refused() {
     let report = render(&narrow).unwrap();
     let pdf = String::from_utf8_lossy(&report.bytes).into_owned();
     assert!(text_origins(&pdf, 1, "Print button").is_empty());
+    // The page's shown strings, hex or literal.
+    let shown = |pdf: &str| {
+        pdf.split("endstream")
+            .next()
+            .unwrap()
+            .matches(" Tj")
+            .count()
+    };
+    let unlabeled = shown(&pdf);
     let page = raster(&report.bytes, 0);
     let p = *page.get_pixel((margins.left + 312.0) as u32, (margins.top + 136.0) as u32);
     assert!(near(p, [0.2, 0.3, 0.6]), "{p:?}");
+    // So does a 32-point type 4 button whose label's text has no room. Its
+    // inner right padding (component 2, property 102) leaves the label a
+    // box 1 point wide at 5 points, which the label's 1-point print inset
+    // uses up, and 2 points wide at 4, which 2 points of text left padding
+    // (component 3, property 104) use up, as in Browse. With 4 points of
+    // padding alone the label prints, a letter a line, cut to its box.
+    let pad = |o: &mut LayoutObject, component: i32, id: i32, value: f64| {
+        let style = o.style.as_mut().unwrap().local_styles.as_mut().unwrap();
+        style.components.push(om_layout::style::ComponentStyle {
+            component,
+            state: 1,
+            properties: vec![Property {
+                id,
+                length: Some(om_layout::Length {
+                    value,
+                    unit: 6,
+                    ..Default::default()
+                }),
+                ..Default::default()
+            }],
+            ..Default::default()
+        });
+    };
+    for (right, text_left, shows) in [(4.0, 0.0, true), (5.0, 0.0, false), (4.0, 2.0, false)] {
+        let mut layout = edited(30, &|o| {
+            icon(7, 4)(o);
+            o.bounds = Some(rect(300.0, 120.0, 32.0, 32.0));
+            pad(o, 2, 102, right);
+            pad(o, 3, 104, text_left);
+        });
+        layout.library_images = iconic.library_images.clone();
+        let report = render(&layout).unwrap();
+        let pdf = String::from_utf8_lossy(&report.bytes).into_owned();
+        assert_eq!(shown(&pdf) > unlabeled, shows, "{right}, {text_left}");
+        let page = raster(&report.bytes, 0);
+        let p = *page.get_pixel((margins.left + 314.0) as u32, (margins.top + 136.0) as u32);
+        assert!(near(p, [0.2, 0.3, 0.6]), "{right}, {text_left}: {p:?}");
+    }
     // A turned button prints as Browse draws it (#2365): laid out upright
     // with its frame's width and height exchanged for a quarter turn, then
     // its label and icon turned about the frame's center, 900
@@ -3541,6 +3588,14 @@ fn buttons_and_groups_print_and_other_containers_stay_refused() {
     );
     assert_eq!(
         refuse(&edited(30, &icon(8, 1))),
+        "The icon of report button 30 (library image 8) is missing"
+    );
+    // Also when the inner padding leaves it no room to print.
+    assert_eq!(
+        refuse(&edited(30, &|o| {
+            icon(8, 4)(o);
+            pad(o, 2, 102, 160.0);
+        })),
         "The icon of report button 30 (library image 8) is missing"
     );
     // Rounded corners print only when all four share an absolute radius.

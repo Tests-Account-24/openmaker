@@ -642,7 +642,9 @@ OpenMaker places report text as FileMaker Pro 26 does on the starters
   - A text object's is its frame less 1 point on every side.
   - A button label's is its label box ([Buttons and groups](#buttons-and-groups)),
     less 2 points at the top and 1 at the left on the sides where the
-    button's inner border stores no padding.
+    button's inner border stores no padding. When its text padding and
+    these points leave no width or height, the label does not print, as
+    Browse shows none there; the button's icon still prints.
 - **The first baseline** sits the font's ascent, rounded to a whole point,
   below the text box's top: 12 points for 13-point Arial, 14 for 16-point.
   Later lines follow at the same pitch as before.
@@ -948,7 +950,7 @@ the same code (`button_inner_box` and `button_icon_and_label` in
 - A button whose label shows first reserves its inner border's padding
   (component 2, properties 101-104, absolute lengths), and its icon and
   label go in the box that leaves. When the padding leaves nothing,
-  neither prints.
+  neither prints (the icon is still looked up: see the refusals below).
 - The icon is a square of the icon size, at most that box's smaller side.
 - **Type 1:** the square sits alone in the middle of the frame, and a label the
   object stores does not print. FileMaker Pro 26 prints Task Details' "Add
