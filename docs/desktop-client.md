@@ -3144,11 +3144,13 @@ document window's close button checks that window, File > Close checks the
 file's windows, and Quit checks every open file. A layout save awaiting
 the host also keeps the affected windows open.
 
-If the connection drops in Layout mode, OpenMaker keeps the draft and
-disables Save Layout and its shortcut. Trying to close the window explains
-both choices. Reconnect, then use Save Layout to send the changes, or
-choose Layouts > Revert Layout to discard them offline. FileMaker Pro's
-behavior here is unmeasured.
+If the connection drops, OpenMaker keeps the layout draft and disables
+Save Layout and its shortcut. To keep the changes, reconnect and save in
+Layout mode. To discard them offline, choose Layouts > Revert Layout.
+If a script left the window in Browse, Find or Preview with a draft,
+the [Layouts menu](https://github.com/OpenMaker-Dev/openmaker/issues/1147)
+offers only Revert Layout while offline. Reverting leaves the window
+open. FileMaker Pro's behavior here is unmeasured.
 
 The [Close Window script step](https://github.com/OpenMaker-Dev/openmaker/issues/978)
 checks the target and all its cards before closing any of them. A layout
