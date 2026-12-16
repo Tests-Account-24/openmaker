@@ -5030,8 +5030,11 @@ const PLANTS: [Plant; 38] = [
 /// offer and the store's test of a copy's declared pages); and a copy kept
 /// once the member's publishing reaches it, which needs a member that
 /// catches up by entries while it copies, rare in the seeds (its guard is
-/// the core test of taking an offer).
-const MEASURED: [Plant; 10] = [
+/// the core test of taking an offer); and an install's record left on a
+/// failed install, alone and with its checkpoint number shared, which
+/// needs a read that fails at a root's read-back and the member catching up
+/// by itself (their guard is the store's test of that history).
+const MEASURED: [Plant; 12] = [
     Plant::CountPastSent,
     Plant::SizeRefusalAtMatched,
     Plant::FenceServes,
@@ -5042,6 +5045,8 @@ const MEASURED: [Plant; 10] = [
     Plant::OfferUnbounded,
     Plant::CopyUncapped,
     Plant::CopyKeptWhenOvertaken,
+    Plant::RecordLeftOnFailure,
+    Plant::InstallNumberShared,
 ];
 
 /// Planted defects of leaving repair and of copies that need a history the
@@ -5280,6 +5285,12 @@ fn expected(plant: Plant) -> (&'static [Check], &'static [&'static str]) {
         Plant::CopyUncapped => (&[Check::Installed], &[]),
         // A copy kept once the member's publishing reaches it.
         Plant::CopyKeptWhenOvertaken => (&[Check::StateTaken], &[]),
+        // Held by the store's test of a failed install: a stale record
+        // finished at the open loses committed entries, which the record of
+        // the run sees as a member that does not hold them.
+        Plant::RecordLeftOnFailure | Plant::InstallNumberShared => {
+            (&[Check::Installed, Check::Start, Check::LogMatching], &[])
+        }
         // Held by the store's own tests: no cluster schedule reaches them.
         Plant::InstallFinishedByShape | Plant::KeptUnchecked => (&[Check::Installed], &[]),
         // What a member in repair stored counted as acknowledged, seen in

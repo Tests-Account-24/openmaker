@@ -40,8 +40,8 @@ and fall back to an older copy.
 
 ### 1.2 The body, version 5
 
-`L` is 188. Version 4 is the same body without the install record, its
-last four fields (`L` is 139); it is read with no install under way.
+`L` is 196. Version 4 is the same body without the install record, its
+last five fields (`L` is 139); it is read with no install under way.
 Version 5 takes a new number so that code that reads only version 4
 refuses a copy with the record as newer, rather than passing it over and
 opening on a checkpoint whose log it does not finish. Version 3 is
@@ -76,9 +76,10 @@ refuses it as newer. No store of this engine is in use yet.
 | 130 | 1 | the mark: 1 from an open that passed over a copy until the update that settles it, otherwise 0 (1.3) |
 | 131 | 8 | with the mark, the marker's index in the copy that open read; otherwise zero |
 | 139 | 1 | the install record (6.8): 0 with no install of a copied state under way; 1 while one is, keeping the log; 2 while one is, discarding the log (version 5 only) |
-| 140 | 8 | with the record, the index of the installed state's entry; otherwise zero |
-| 148 | 8 | with the record, that entry's term; otherwise zero |
-| 156 | 32 | with the record, that entry's hash; otherwise zeros |
+| 140 | 8 | with the record, the number of the checkpoint the install writes (4.2), reserved for it: no other checkpoint of the page file is given that number; otherwise zero |
+| 148 | 8 | with the record, the index of the installed state's entry; otherwise zero |
+| 156 | 8 | with the record, that entry's term; otherwise zero |
+| 164 | 32 | with the record, that entry's hash; otherwise zeros |
 
 A flag byte other than 0 or 1 (the repair flag: 0 to 2 in versions 4
 and 5, 0 or 1 before; the install record's: 0 to 2), an id, marked index
@@ -105,7 +106,9 @@ written to both slots: 0 to 1 or 2 when an install, its copy complete, is
 about to write its checkpoint (6.8); back to 0 in the install's last
 update of `state` (with the new run and the marker, when it discards the
 log), or when the install never took effect: an error before its
-checkpoint, or an open that finds another checkpoint the newest.
+checkpoint, or an open that finds another checkpoint the newest. A record
+that is not cleared is never obeyed but by its own checkpoint: it names a
+number that only that checkpoint carries (6.8).
 
 **The segments in use** are a contiguous run of numbered files: the log
 retires segments from its front and cuts them from its back
@@ -3278,8 +3281,10 @@ such a page: a crash leaves it free in every map, and the copy starts
 over.
 
 **The install**, in order:
-0. The install is recorded in `state`, both slots flushed (1.2, the
-   install record): the state's entry, and whether the log is kept,
+0. The install takes the number of the checkpoint it will write from the
+   page file's sequence (4.2), so that no other checkpoint is ever given
+   it, and is recorded in `state`, both slots flushed (1.2, the install
+   record): that number, the state's entry, and whether the log is kept,
    which it is when it holds that entry durable with the same term and
    hash, and is discarded otherwise. Pages of the published state waiting
    in memory are checkpointed first, as any checkpoint (6.6).
@@ -3290,9 +3295,9 @@ over.
 2. One unit at the state's entry (5.7) gives the trees their new roots,
    drops the trees the state does not hold, and releases what of the old
    trees is not kept. Nothing is written yet.
-3. A checkpoint of that version at the state's entry (4.6) writes its
-   meta stream, then its superblock copies into the pair the newest
-   checkpoint does not hold, each flushed. The copy's pages are on disk
+3. A checkpoint of that version at the state's entry (4.6), under the
+   number step 0 took, writes its meta stream, then its superblock copies
+   into the pair the newest checkpoint does not hold, each flushed. The copy's pages are on disk
    already, so the checkpoint writes only the pages still in memory that
    the new trees reach.
 4. Both slots of the other pair are cleared (zeros, 4.2), each flushed:
@@ -3312,20 +3317,51 @@ over.
 
 | A crash | leaves | and the next open |
 |---|---|---|
-| during step 0 | the old copy of `state` in one slot at least, or the record in one: the old checkpoints and log, whole | opens on the old state; a record it reads names an entry the newest checkpoint is not at, so it clears it (both slots) first |
+| during step 0 | the old copy of `state` in one slot at least, or the record in one: the old checkpoints and log, whole | opens on the old state; a record it reads names a checkpoint number the newest checkpoint does not carry, so it clears it (both slots) first |
 | after step 0, before step 3's first superblock copy | the record, the old checkpoints and log, whole; the copy's pages are free | the same |
 | during step 3 or 4 | the record, and the old newest checkpoint or the new one as the newest | on the old one, as above; on the new one, finishes the install |
 | after step 3 or 4, before step 5's update of `state` | the record, the new checkpoint the newest, the old log | finishes the install as the record says |
 | during step 5's update | the new run, marker and no record in one slot, or the record and the old log | reads the newer whole copy: the installed state and its new log; or, passing over a torn copy, the record, and finishes the install |
 | after step 5 | the installed state and its log | opens on it; segment files `state` no longer lists are removed (3.1) |
 
+**The record names its checkpoint by number.** The number step 0 takes
+is one past every number the page file has given, and the page file
+gives it to no other checkpoint: in the same process the sequence has
+moved past it, and an open that reads a record moves the sequence past
+its number before it writes anything. So no checkpoint but the install's
+own ever carries it. A checkpoint the member takes itself later, at the
+state's entry or any other, carries a higher number, and an index, term
+and hash cannot tell it from the install's (it is the same entry), but
+its number can. A record that was not cleared, for any reason, is
+therefore never obeyed but by the checkpoint it names.
+
 **An open that finishes an install** acts on the record alone, never on
-the shape of the disk. With the newest checkpoint at the recorded entry
-(index, term and hash), it does step 5 as the record says: it discards
+the shape of the disk. With the newest checkpoint of the recorded number
+(and at the recorded entry: index, term and hash), it does step 5 as the
+record says: it discards
 the log (`Log::open_discarding`), or it opens the log from the checkpoint
 as usual (6.2) and then records the committed position and clears the
-record. With another checkpoint the newest, the install never took
-effect: the open clears the record and goes on as usual. An open asked to
+record. With any other checkpoint the newest, the install never took
+effect: the open clears the record and goes on as usual.
+
+**Every way an install ends**, and where its record goes:
+- refused before step 0 (a batch open, a copy not complete or not past
+  the published entry, the numbers exhausted), or the copy dropped before
+  its install (another leader or term, a restart, a copy its own
+  publishing passed): no record is written;
+- an error writing the record: the store stops; whatever copy of `state`
+  holds the record names a number no checkpoint carries, and the next
+  open clears it;
+- a root that does not read back or a page file out of room (step 1):
+  the record is cleared, the copy dropped, and the store goes on; if that
+  clearing fails, the store stops and the next open clears it; if it were
+  left out, the record would still never be obeyed;
+- an error from step 2 on (the unit, the checkpoint, clearing the other
+  pair, step 5): the page file or the log latches its failure and the
+  store stops; the next open finishes the install when its checkpoint is
+  the newest, and clears the record otherwise;
+- a power loss or a panic at any point: the process is gone; the next
+  open does the same, by the table above. An open asked to
 accept damage to the log (6.2) is refused while a record names the
 newest checkpoint: the plain open finishes the install first.
 

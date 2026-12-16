@@ -244,6 +244,7 @@ impl Copy {
         mut self,
         trees: &[(TreeName, Root)],
         released: &[(PageNo, Hash, Release)],
+        number: Option<u64>,
     ) -> Result<Checkpointed, CopyError> {
         let refused = |why: String| Err(CopyError::Refused(why));
         #[cfg(test)]
@@ -397,7 +398,7 @@ impl Copy {
             inner.settle(died, &kept, &mut twice);
         }
         // 3. The checkpoint of that version at the entry.
-        let done = match self.file.checkpoint(self.entry, None) {
+        let done = match self.file.checkpoint_numbered(self.entry, None, number) {
             Ok(done) => done,
             Err(e) => {
                 self.file.lock().failed = true;

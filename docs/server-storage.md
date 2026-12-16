@@ -5153,20 +5153,26 @@ is marked as OpenMaker's decision, with its reason.
   disk). The copy's pages were never part of a version, and the map on
   disk counts them free.
 - **The install** (`Store::install`) is like a checkpoint, in this order:
-  0. The install is recorded in `state`, both slots flushed: the state's
-     entry, and whether the log is kept. It is kept when it holds the
-     state's entry durable with the same term and hash, and discarded
-     otherwise (OpenMaker's decision: the open after a crash must know
-     that an install was under way, and what it decided, from a record,
-     since the shape of the disk alone can be the same as a loss's).
+  0. The install takes the number of the checkpoint it will write, one
+     the page file gives no other checkpoint, and is recorded in
+     `state`, both slots flushed: that number, the state's entry, and
+     whether the log is kept. It is kept when it holds the state's entry
+     durable with the same term and hash, and discarded otherwise
+     (OpenMaker's decision: the open after a crash must know that an
+     install was under way, and what it decided, from a record, since
+     the shape of the disk alone can be the same as a loss's; and the
+     record must name what only the install writes, since a checkpoint
+     the member takes itself at the same entry has the same index, term
+     and hash).
   1. Every page of the copy is written and the file flushed. Each tree's
      new root is read back and checked.
   2. One unit at the state's entry gives the trees their new roots. Trees
      the state does not hold are dropped and new ones added. What the
      unit releases of the old trees, everything not kept, is freed as any
      release is.
-  3. A checkpoint of that version, at the entry, writes its meta stream
-     and its superblock into the pair the newest checkpoint does not hold.
+  3. A checkpoint of that version, at the entry and under the number
+     step 0 took, writes its meta stream and its superblock into the pair
+     the newest checkpoint does not hold.
   4. The other pair is cleared. This retires the older checkpoint, from
      which the log no longer leads to the installed entry (OpenMaker's
      decision: an open must never come up on it). The groups the
@@ -5192,10 +5198,14 @@ is marked as OpenMaker's decision, with its reason.
   and the install's checkpoint writes only what its new trees reach).
 
   The open acts on the record, never on the shape of the disk
-  (server-storage-format.md 6.8). With the newest checkpoint at the
-  recorded entry, the install took effect, and the open does step 5 as
-  the record says. With another checkpoint the newest, the install never
-  took effect: the open clears the record and comes up on the old state.
+  (server-storage-format.md 6.8). With the newest checkpoint of the
+  recorded number, the install took effect, and the open does step 5 as
+  the record says. With any other checkpoint the newest, the install
+  never took effect: the open clears the record and comes up on the old
+  state. A record is cleared when an install fails before its
+  checkpoint, but one left in place would still never be obeyed: no
+  other checkpoint carries its number, in the same process or, since an
+  open moves the sequence past a recorded number, after a restart.
   The discard settles a mark of a passed-over copy with no repair
   recorded: a log the record discards did not hold the state's entry with
   its hash, so nothing it held past that entry was ever committed, and
@@ -6413,7 +6423,7 @@ install discards its log while its marker lies past the state. Whole,
 and with M's power lost at each of the last 60 disk calls of its copy
 and install, M starts again and catches up.
 
-The store's own tests cover six more things:
+The store's own tests cover seven more things:
 - **A crash at every disk call** of a copy's pages, of an install and of
   the open that finishes one, under every fate of what was not flushed,
   for three members: one whose log ends before the installed entry, one
@@ -6428,6 +6438,15 @@ The store's own tests cover six more things:
   rather than discarding its log and forgetting what it acknowledged.
   With the open's finishing planted to go by that shape, the same disk
   comes up out of repair at the checkpoint, having forgotten 22 to 25.
+- **A failed install's record is never obeyed.** An install whose read
+  of a new root fails drops its copy; the member then appends the
+  leader's entries 13 to 40 itself, checkpoints at 30, the state's own
+  entry, and restarts, and opens at 40 with every entry. So it does with
+  the record left in place, and with a restart right after the failure:
+  the record names a checkpoint number no other checkpoint carries.
+  Planted with that number shared too, the member's own checkpoint
+  matches the record, and the open comes up at 30 out of repair, having
+  lost 31 to 40, which were committed.
 - **Abandoned copies give back their pages.** Copies dropped after each
   of their first answers leave the page file's end, held and promised
   pages where they were; planted, the pages stay held and the file grows.
@@ -6898,7 +6917,7 @@ first 10, and are required of the seeds. The plants:
   - the acknowledgement that follows the install sent before the clearing
     has run (the fenced answer check).
 
-Ten are measured but not required, and a fixed test holds each: an
+Twelve are measured but not required, and a fixed test holds each: an
 open that finishes an install by the shape of the disk with no record
 of one, and a page a copy keeps of the member's own without reading it,
 which no seed reaches (none loses a batch past a checkpoint with the
@@ -6910,7 +6929,12 @@ core test of taking an offer and the store test of a copy's declared
 pages; a copy kept once the member's own publishing reaches it, which
 needs a member that catches up by entries while it copies (seed 8000886
 of a run beyond the default's found it, before the core dropped such a
-copy) and the core test of taking an offer holds; a
+copy) and the core test of taking an offer holds; an install's record
+left on a failed install, alone and with its checkpoint number shared,
+which needs a read that fails at a new root's read-back and the member
+catching up by itself, and the store test of that history holds (the
+first alone loses nothing: the record names a number no other checkpoint
+carries); a
 leader counting a success past what it sent (only a member that lies
 claims more than it was sent), and a leader taking a size refusal of an
 entry the follower acknowledged (a follower that follows the protocol

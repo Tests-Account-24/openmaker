@@ -1822,6 +1822,25 @@ impl PageFile {
         self.lock().next_number
     }
 
+    /// Takes the next checkpoint number for one checkpoint written later
+    /// under it ([`PageFile::checkpoint_numbered`]): no other checkpoint of
+    /// this page file is given it, whether or not that one is ever written.
+    /// `None` when the numbers are exhausted.
+    pub fn reserve_checkpoint_number(&self) -> Option<u64> {
+        let mut inner = self.lock();
+        let number = inner.next_number;
+        inner.next_number = number.checked_add(1)?;
+        Some(number)
+    }
+
+    /// Gives no checkpoint from now on a number at or below `number`: an
+    /// open that finds a number reserved before it (an install's, recorded
+    /// in `state`) gives it to no checkpoint of its own.
+    pub fn skip_checkpoint_numbers(&self, number: u64) {
+        let mut inner = self.lock();
+        inner.next_number = inner.next_number.max(number.saturating_add(1));
+    }
+
     /// The trees that exist now, by name (the next checkpoint names exactly
     /// these).
     pub fn tree_names(&self) -> Vec<TreeName> {
@@ -2521,6 +2540,19 @@ impl PageFile {
         entry: EntryId,
         keep_as: Option<&str>,
     ) -> Result<Checkpointed, CheckpointError> {
+        self.checkpoint_numbered(entry, keep_as, None)
+    }
+
+    /// [`PageFile::checkpoint`], under `reserved` when given: a number
+    /// [`PageFile::reserve_checkpoint_number`] took, past the newest
+    /// checkpoint's, which only this checkpoint carries (an install's,
+    /// section 6.8 of the format).
+    pub(crate) fn checkpoint_numbered(
+        &self,
+        entry: EntryId,
+        keep_as: Option<&str>,
+        reserved: Option<u64>,
+    ) -> Result<Checkpointed, CheckpointError> {
         let _io = lock(&self.io);
         if let Some(name) = keep_as {
             if name.is_empty() || name.len() > MAX_RESTORE_NAME {
@@ -2544,7 +2576,7 @@ impl PageFile {
                     "a restore point is kept only while no reservation is open",
                 ));
             }
-            let number = inner.next_number;
+            let number = reserved.unwrap_or(inner.next_number);
             inner.fixed = Some(entry.index);
             inner.keeping = keep_as.map(|name| RestorePoint {
                 name: name.to_owned(),
@@ -2590,7 +2622,7 @@ impl PageFile {
         }
         let plan = {
             let mut inner = self.lock();
-            self.plan(&mut inner, entry, keep_as)?
+            self.plan(&mut inner, entry, keep_as, reserved)?
         };
         if let Err(e) = self.write_out(&plan) {
             self.lock().failed = true;
@@ -2653,6 +2685,7 @@ impl PageFile {
         inner: &mut Inner,
         entry: EntryId,
         keep_as: Option<&str>,
+        reserved: Option<u64>,
     ) -> Result<Plan, CheckpointError> {
         let refuse = |why| Err(CheckpointError::Refused(why));
         // Again, under the hold that plans: units of later entries may have
@@ -2663,8 +2696,17 @@ impl PageFile {
         // committed since the first check has refused the checkpoint above.
         let trees: Vec<(TreeName, Root)> =
             inner.trees.iter().map(|(n, r)| (n.clone(), *r)).collect();
-        let Some(after) = inner.next_number.checked_add(1) else {
-            return refuse("checkpoint numbers are exhausted");
+        // A reserved number is past the newest checkpoint's and below the
+        // next: taken, and given to nothing else. Otherwise the next.
+        let (number, after) = match reserved {
+            Some(n) if n > inner.newest.sb.number && n < inner.next_number => {
+                (n, inner.next_number)
+            }
+            Some(_) => return refuse("a checkpoint number not reserved past the newest"),
+            None => match inner.next_number.checked_add(1) {
+                Some(after) => (inner.next_number, after),
+                None => return refuse("checkpoint numbers are exhausted"),
+            },
         };
         // The pages to write: those in memory that the roots reach.
         let mut write: BTreeMap<PageNo, Arc<Page>> = BTreeMap::new();
@@ -2708,7 +2750,6 @@ impl PageFile {
         let mut twice = Vec::new();
         inner.settle(work, &kept, &mut twice);
 
-        let number = inner.next_number;
         let version = Version {
             entry: entry.index,
             step: number,

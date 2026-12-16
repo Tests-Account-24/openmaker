@@ -348,6 +348,12 @@ pub enum Plant {
     CopyUncapped,
     /// A member keeps a copy that its own publishing has reached.
     CopyKeptWhenOvertaken,
+    /// The install's record left in `state` when the install fails before
+    /// its checkpoint.
+    RecordLeftOnFailure,
+    /// The install's checkpoint number left free for the member's own next
+    /// checkpoint, and the record left on a failed install.
+    InstallNumberShared,
 }
 
 /// How a member's open keeps the fence, by the planted defect.
@@ -2831,6 +2837,8 @@ impl Member {
                 Some(Plant::CopyPagesKept) => Some(CopyPlant::PagesKept),
                 Some(Plant::KeptUnchecked) => Some(CopyPlant::KeptUnchecked),
                 Some(Plant::CopyUncapped) => Some(CopyPlant::Uncapped),
+                Some(Plant::RecordLeftOnFailure) => Some(CopyPlant::RecordLeft),
+                Some(Plant::InstallNumberShared) => Some(CopyPlant::NumberShared),
                 _ => None,
             };
             if let Some(copy) = copy {

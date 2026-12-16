@@ -816,6 +816,13 @@ pub(crate) enum CopyPlant {
     PagesKept,
     /// A kept page taken without reading and checking it.
     KeptUnchecked,
+    /// The record left in `state` when an install fails before its
+    /// checkpoint.
+    RecordLeft,
+    /// The install's checkpoint number not reserved, so that the member's
+    /// own next checkpoint may carry it, and the record left on a failed
+    /// install.
+    NumberShared,
     /// A copy takes pages past the count its offer declared.
     Uncapped,
 }
@@ -1436,16 +1443,27 @@ impl Store {
             passed_over_state,
         } = Store::first_steps(&fs, config, approval, recorded)?;
         let start = start_of(&checkpoint);
-        // An install `state` records as under way (format section 6.8). With
-        // the newest checkpoint at its entry, its checkpoint took effect,
-        // and the open finishes it as the record says: the log discarded,
-        // or kept and the record cleared once it is open. With another
-        // checkpoint the install never took effect: the record is cleared,
-        // and the open goes on with the old state. The open never takes an
-        // install from the shape of the disk alone.
+        // An install `state` records as under way (format section 6.8). It
+        // names its checkpoint by a number the page file gave no other
+        // checkpoint, and no checkpoint of this open or later is given it
+        // either. With the newest checkpoint of that number (and at the
+        // recorded entry), the install's checkpoint took effect, and the
+        // open finishes it as the record says: the log discarded, or kept
+        // and the record cleared once it is open. With any other checkpoint
+        // the newest, the install never took effect: the record is
+        // cleared, and the open goes on with the old state. The open never
+        // takes an install from the shape of the disk alone.
         let install = state.values().install;
-        let finish = install
-            .filter(|i| i.index == start.index && i.term == start.term && i.hash == start.hash);
+        let newest_number = pages.checkpoint_entry().0;
+        if let Some(i) = install {
+            pages.skip_checkpoint_numbers(i.checkpoint);
+        }
+        let finish = install.filter(|i| {
+            i.checkpoint == newest_number
+                && i.index == start.index
+                && i.term == start.term
+                && i.hash == start.hash
+        });
         if install.is_some() && finish.is_none() {
             state
                 .update(|v| v.install = None)

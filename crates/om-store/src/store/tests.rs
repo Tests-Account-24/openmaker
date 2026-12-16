@@ -6015,6 +6015,90 @@ fn a_copy_and_its_install_outlast_a_crash_at_every_disk_call() {
     }
 }
 
+/// An install that fails before its checkpoint leaves no record that an
+/// open would obey (format section 6.8; the second review by experiment's
+/// A7). A read of a new root fails at the install's read-back, and the
+/// install drops the copy. The member then appends the leader's entries 13
+/// to 40 itself, checkpoints at 30 (the state's own entry) and restarts: it
+/// opens at 40 with every entry. So it does with the record left in place
+/// (`consensus::Plant::RecordLeftOnFailure`), and with a restart right
+/// after the failure, since the record names a checkpoint number that no
+/// other checkpoint carries. Planted with that number shared too
+/// (`consensus::Plant::InstallNumberShared`), the member's own checkpoint
+/// at 30 matches the record, and the open finishes an install that never
+/// took effect: it comes up at 30, out of repair, having lost 31 to 40,
+/// which were committed.
+#[test]
+fn a_failed_install_leaves_no_record_a_later_checkpoint_can_match() {
+    let payloads = copy_payloads(40);
+    let run = |plant: Option<CopyPlant>, restart_first: bool| {
+        let (_, _, mut leader) = copy_member(97, &payloads[..30]);
+        let (sim, fs, mut member) = copy_member(98, &payloads[..12]);
+        if let Some(plant) = plant {
+            member.plant_copy(plant);
+        }
+        let to = member.server();
+        let offered = leader.offer_state(to, 1, 1).unwrap().unwrap();
+        assert!(member
+            .begin_state_copy(offered.at, offered.trees, offered.pages)
+            .unwrap());
+        loop {
+            let want = member.state_want().unwrap();
+            let give = leader.give_state(to, 1, &want, 16 << 10).unwrap();
+            if member.take_state(&give).unwrap().unwrap().1 {
+                break;
+            }
+        }
+        // The install's first read is a new root's read-back.
+        sim.place(sim.steps() + 1, Fault::FailRead);
+        assert!(
+            member.install_state().unwrap().is_none(),
+            "the install failed"
+        );
+        assert_eq!(sim.fired().get(&Fault::FailRead).copied(), Some(1));
+        let left = member.log.state().values().install.is_some();
+        let mut member = if restart_first {
+            drop(member);
+            sim.restart();
+            Store::open_member(fs.clone(), CONFIG, Fencing::Kept)
+                .unwrap()
+                .0
+        } else {
+            member
+        };
+        // The member catches up by itself, its own checkpoint at 30.
+        for (file, payload) in &payloads[12..40] {
+            member.propose(1, *file, payload).unwrap();
+            let d = member.flush_member(0).unwrap();
+            member.set_committed(d.index).unwrap();
+            member.publish(d.index).unwrap();
+            if d.index == 30 {
+                member.checkpoint_member().unwrap();
+            }
+        }
+        assert_eq!(member.published().index, 40);
+        drop(member);
+        sim.restart();
+        let (member, _) = Store::open_member(fs, CONFIG, Fencing::Kept).unwrap();
+        let after = (
+            member.published().index,
+            member.durable_entry().0,
+            member.repair_record().is_some(),
+            member.log.state().values().install.is_some(),
+        );
+        (left, after)
+    };
+    let whole = (40, 40, false, false);
+    assert_eq!(run(None, false), (false, whole));
+    assert_eq!(run(Some(CopyPlant::RecordLeft), false), (true, whole));
+    assert_eq!(run(Some(CopyPlant::RecordLeft), true), (true, whole));
+    // Planted: the stale record obeyed, 31 to 40 lost out of repair.
+    assert_eq!(
+        run(Some(CopyPlant::NumberShared), false),
+        (true, (30, 30, false, false))
+    );
+}
+
 /// An open whose newest checkpoint lies past what the copy of `state` it
 /// reads covers, with no install recorded, is not taken for an install: a
 /// member that wrote entries 19 to 25 in one batch, acknowledged them and

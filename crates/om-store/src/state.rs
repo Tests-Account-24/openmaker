@@ -97,7 +97,7 @@ const BODY_V3: usize = BODY_V2 + 9;
 /// well (a required end not yet known).
 const BODY_V4: usize = BODY_V3;
 /// The body of a version 5 copy: version 4's, then the install record.
-const BODY_V5: usize = BODY_V4 + 49;
+const BODY_V5: usize = BODY_V4 + 57;
 
 /// A server's id: 16 random bytes drawn when its store is created.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -138,12 +138,16 @@ pub struct Repair {
 
 /// An install of a copied state under way (server-storage.md 7.5, "State,
 /// as built"; format sections 1.2 and 6.8): recorded before the install's
-/// checkpoint, cleared by its last update of `state`. An open that finds it
-/// with the newest checkpoint at its entry finishes the install as the
-/// record says; with another checkpoint, the install never took effect,
-/// and the open clears it.
+/// checkpoint, cleared by its last update of `state`. It names that
+/// checkpoint by its number, which the page file gives no other checkpoint.
+/// An open that finds it with the newest checkpoint of that number
+/// finishes the install as the record says; with any other checkpoint the
+/// newest, the install never took effect, and the open clears it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Install {
+    /// The number of the checkpoint the install writes, reserved for it
+    /// before the record (`PageFile::reserve_checkpoint_number`).
+    pub checkpoint: u64,
     /// The state's entry: its index, term and hash.
     pub index: u64,
     pub term: u64,
@@ -767,13 +771,17 @@ fn encode(number: u64, values: &Values) -> Vec<u8> {
     out.push(u8::from(values.mark.is_some()));
     out.extend_from_slice(&values.mark.map_or(0, |m| m.marker).to_le_bytes());
     let (flag, install) = match values.install {
-        None => (0u8, (0, 0, [0u8; 32])),
-        Some(i) => (if i.keep_log { 1 } else { 2 }, (i.index, i.term, i.hash)),
+        None => (0u8, (0, 0, 0, [0u8; 32])),
+        Some(i) => (
+            if i.keep_log { 1 } else { 2 },
+            (i.checkpoint, i.index, i.term, i.hash),
+        ),
     };
     out.push(flag);
     out.extend_from_slice(&install.0.to_le_bytes());
     out.extend_from_slice(&install.1.to_le_bytes());
-    out.extend_from_slice(&install.2);
+    out.extend_from_slice(&install.2.to_le_bytes());
+    out.extend_from_slice(&install.3);
     debug_assert_eq!(out.len(), HEADER + BODY_V5);
     let hash = digest::digest(&digest::SHA256, &out);
     out.extend_from_slice(hash.as_ref());
@@ -855,11 +863,18 @@ fn decode(slot: &[u8]) -> Result<Decoded, Invalid> {
     let install = match version {
         1..=4 => None,
         _ => match body[139] {
-            0 if u64_at(140) == 0 && u64_at(148) == 0 && body[156..188] == [0; 32] => None,
+            0 if u64_at(140) == 0
+                && u64_at(148) == 0
+                && u64_at(156) == 0
+                && body[164..196] == [0; 32] =>
+            {
+                None
+            }
             flag @ (1 | 2) => Some(Install {
-                index: u64_at(140),
-                term: u64_at(148),
-                hash: body[156..188].try_into().expect("32 bytes"),
+                checkpoint: u64_at(140),
+                index: u64_at(148),
+                term: u64_at(156),
+                hash: body[164..196].try_into().expect("32 bytes"),
                 keep_log: flag == 1,
             }),
             _ => return Err(Invalid::Malformed),

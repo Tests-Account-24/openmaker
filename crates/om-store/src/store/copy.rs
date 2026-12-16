@@ -265,7 +265,29 @@ impl Store {
         let holds = holds
             || (self.copy_plant == Some(super::CopyPlant::KeptByIndex)
                 && at.index <= self.log.durable().index);
+        // The number of the install's checkpoint, taken now from the page
+        // file's sequence: no other checkpoint is ever given it, in this
+        // process or, after the open skips past a recorded number, in any
+        // later one. The record names it, so only the checkpoint this
+        // install writes can match the record, whatever was or was not
+        // cleared (format section 6.8). Planted
+        // (`consensus::Plant::InstallNumberShared`): the number left free
+        // for the member's own next checkpoint, and the record left on a
+        // failed install.
+        #[cfg(test)]
+        let shared = self.copy_plant == Some(super::CopyPlant::NumberShared);
+        #[cfg(not(test))]
+        let shared = false;
+        let number = if shared {
+            self.pages.next_checkpoint()
+        } else {
+            match self.pages.reserve_checkpoint_number() {
+                Some(n) => n,
+                None => return Err(WriteError::Rule("checkpoint numbers are exhausted")),
+            }
+        };
         let record = crate::state::Install {
+            checkpoint: number,
             index: at.index,
             term: at.term,
             hash: at.hash.0,
@@ -280,12 +302,24 @@ impl Store {
                 return Err(self.stop_log(format!("the install's record: {e}"), &e));
             }
         }
-        match r.into_copy().install(&trees, &released) {
+        match r
+            .into_copy()
+            .install(&trees, &released, (!shared).then_some(number))
+        {
             Ok(_) => {}
             Err(CopyError::Space(_) | CopyError::Root { .. }) if !self.pages.failed() => {
-                // The install never took effect: its record goes.
-                if let Err(e) = self.log.update_state(|v| v.install = None) {
-                    return Err(self.stop_log(format!("the install's record: {e}"), &e));
+                // The install never took effect: its record goes. Left in
+                // place, it is still never obeyed: it names a checkpoint
+                // number no checkpoint will carry. Planted
+                // (`consensus::Plant::RecordLeftOnFailure`): left.
+                #[cfg(test)]
+                let left = shared || self.copy_plant == Some(super::CopyPlant::RecordLeft);
+                #[cfg(not(test))]
+                let left = false;
+                if !left {
+                    if let Err(e) = self.log.update_state(|v| v.install = None) {
+                        return Err(self.stop_log(format!("the install's record: {e}"), &e));
+                    }
                 }
                 return Ok(None);
             }
