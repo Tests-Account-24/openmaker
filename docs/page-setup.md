@@ -28,10 +28,14 @@ Pro stored each of these at Page Setup's OK [O]. That Pro prints within
 them on papers other than US Letter is inferred: only US Letter's output
 was compared. A sheet within half a point of a paper's size each way is
 that paper, for the dialog's paper name, its margins and the printer's
-media. So the exact ISO sizes earlier OpenMaker versions offered and saved
+media. The sheet is measured as the page format stores it, its right and
+bottom edges as f32s, so it is the same paper after a save and a reopen.
+So the exact ISO sizes earlier OpenMaker versions offered and saved
 (595.2756 x 841.8898 for A4) still show as A4, A3 and A5. Such a sheet keeps
-its own size until a paper is chosen in the dialog; FileMaker Pro shows it
-under the paper's name too, and stores it as a custom paper at its next OK.
+its own size until a paper is chosen in the dialog or a size typed:
+Width, Height and Scale show at most two decimals, and leaving one
+without typing is no edit. FileMaker Pro shows such a sheet under the paper's
+name too, and stores it as a custom paper at its next OK.
 The margins do not turn with a landscape page, which Pro's do
 ([#2226](https://github.com/OpenMaker-Dev/openmaker/issues/2226)).
 Layout Setup's margin fields show the printer's margins for the file
@@ -132,12 +136,22 @@ Nothing is written when:
 In each of these cases the setup is the session's. A save that is refused
 or fails is logged.
 The `Comm` holds the sheet and the printer's margins on it (the table
-above), so for each paper it is byte for byte the `Comm` FileMaker Pro
-for macOS stores with Any Printer, and for any other sheet the one Pro
-stores for a custom paper of that size at its OK
-([file format](re/file-format.md) 3.8). A file whose ISO-size A4, A3 or
-A5 an earlier OpenMaker saved keeps it until a paper is chosen, and Pro
-resaves it as a custom paper at its next OK. How
+above). It is byte for byte the `Comm` FileMaker Pro for macOS stored
+with Any Printer for the settings that were measured
+([file format](re/file-format.md) 3.8,
+[#817](https://github.com/OpenMaker-Dev/openmaker/issues/817)): each
+paper and a 500 x 700 custom paper, portrait at 100%; A4 landscape at
+100% and 50%; and US Letter landscape at 100%, 60% and 40%. That other
+orientations and scales match is inferred from the same rule.
+
+A sheet near a paper's size, but not on it, gets that paper's margins.
+This is OpenMaker's choice: Pro stores such a sheet as a custom paper,
+with 18 points on every side. So the ISO-size A4 an earlier OpenMaker
+saved keeps its size, and an OK that changes only its scale or
+orientation writes it with A4's 41 points at the bottom (559.28 x 782.89
+printable at 100%), while Pro's OK stored the same sheet with 18
+(559.28 x 805.89; file-format.md 3.8, run P). Choosing A4 writes Pro's
+A4. How
 FileMaker Pro for Windows reads a page setup without its own record is
 unmeasured ([#955](https://github.com/OpenMaker-Dev/openmaker/issues/955)).
 
@@ -168,8 +182,11 @@ the page's own, so landscape stores it turned, and divided by the scale
 common chunk a FileMaker Pro 26 for macOS file stored at `[2, 87]` reads this
 way as US Letter portrait (the sheet -18, -18 to 594, 774 around a 576 x 734
 printable area), and one a Print Setup step stored as US Letter landscape (the
-same sheet around 734 x 576), so the big-endian float order holds for native
-bytes; other papers are still synthetic. The landscape chunk at 60% and 40%
+same sheet around 734 x 576), and the A4 portrait chunk Pro stored in
+run L of file-format.md 3.8 (the sheet -18, -18 to 577, 824 around
+559 x 783), which reads as A4 and re-encodes byte for byte. So the big-endian float order
+holds for native bytes. The other papers' chunks in the tests are built
+from the values file-format.md 3.8 measured. The landscape chunk at 60% and 40%
 is built from it the way [#817](https://github.com/OpenMaker-Dev/openmaker/issues/817)
 shows FileMaker stores those: the printable
 size 1223.33 x 960 and 1835 x 1440.
@@ -179,7 +196,8 @@ The tagged stream's big-endian u32 lengths follow the existing
 `docs/re/script-steps.md` 11.0/11.6. Common f32 values use big-endian order, inferred
 from the Swap-stream convention and the existing BE paragraph-style f32 decoder
 in `om-layout/src/rich_text.rs`. Native chunks confirm it: the US Letter
-portrait and landscape chunks above. No other native paper was compared.
+portrait and landscape chunks and the A4 chunk above. No other native paper's
+bytes were compared.
 Original key `87` bytes, including opaque `M_PM`, `M_PD`, `MMod`, printer names and
 unknown chunks, remain intact in the script codec and session source record. UI
 edits change the portable paper preference, not those source bytes. Undecoded
@@ -192,13 +210,15 @@ as Page Setup leaves it in FileMaker Pro.
 Four focused new checks cover literal common-format decoding/preservation/refusal,
 script restore + external-file ownership + vector PDF output, cancellation and
 invalid-restore preservation of dirty records, and actual menu/toolbar dialog
-accept/reopen with Preview repagination. The existing Preview isolation test also
+accept/reopen with Preview repagination, in a file storing an earlier
+OpenMaker's ISO A4: leaving Width, Height and Scale without typing saves
+nothing, and choosing A4 saves Pro's. The existing Preview isolation test also
 checks cached-plan replacement, same-file/new-window inheritance and peer-file
 isolation while retaining its stale-range/reload-error checks. These use the
 existing synthetic report/provider and literal synthetic page-format bytes, and
 the decoder check also reads the two native US Letter `Comm` chunks, portrait and
-landscape, and the landscape one at 60% and 40%. The synthetic landscape formats
-are turned the way FileMaker stores them, with the printable size swapped. A
+landscape, the landscape one at 60% and 40%, and the native A4 chunk. The
+synthetic landscape formats are turned the way FileMaker stores them, with the printable size swapped. A
 scale check saves the nine-record fixture as PDF on A4 at 100% (three pages)
 and, after Print Setup restores 50%, on one A4 page with its content scaled.
 
