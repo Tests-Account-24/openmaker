@@ -186,6 +186,15 @@ const MEDIA_WRITERS: usize = 2;
 const MEDIA_FAILED: &str = "This file could not be opened.";
 
 impl Pictures {
+    /// Pictures that know `data`'s page sizes, as the PDF worker reads
+    /// them, to show its PDF view without a worker.
+    #[cfg(test)]
+    pub(super) fn with_page_sizes(data: [u8; 16], sizes: &[[u32; 2]]) -> Self {
+        let mut pictures = Self::default();
+        pictures.page_sizes.insert(data, Some(sizes.into()));
+        pictures
+    }
+
     /// Results of finished decodes, as textures.
     fn collect(&mut self, ctx: &egui::Context) {
         if let Some((_, written)) = &self.media.written {
@@ -642,21 +651,32 @@ pub(super) fn paint_pdf_view(
         |ui| {
             ui.horizontal_centered(|ui| {
                 let previous = ui
-                    .add_enabled(shown > 0, egui::Button::new("‹").frame(false))
+                    .add_enabled(
+                        shown > 0,
+                        egui::Button::new(bar_text(ui, "‹", egui::TextStyle::Button)).frame(false),
+                    )
                     .on_hover_text("Previous page");
                 if previous.clicked() {
                     go = Some(shown - 1);
                 }
-                ui.label(format!("{} / {pages}", shown + 1))
-                    .widget_info(|| {
-                        egui::WidgetInfo::labeled(
-                            egui::Role::Label,
-                            true,
-                            format!("Page {} of {pages}", shown + 1),
-                        )
-                    });
+                let which = format!("{} / {pages}", shown + 1);
+                ui.add(egui::Label::new(bar_text(
+                    ui,
+                    &which,
+                    egui::TextStyle::Body,
+                )))
+                .widget_info(|| {
+                    egui::WidgetInfo::labeled(
+                        egui::Role::Label,
+                        true,
+                        format!("Page {} of {pages}", shown + 1),
+                    )
+                });
                 let next = ui
-                    .add_enabled(shown + 1 < pages, egui::Button::new("›").frame(false))
+                    .add_enabled(
+                        shown + 1 < pages,
+                        egui::Button::new(bar_text(ui, "›", egui::TextStyle::Button)).frame(false),
+                    )
                     .on_hover_text("Next page");
                 if next.clicked() {
                     go = Some(shown + 1);
@@ -673,6 +693,24 @@ pub(super) fn paint_pdf_view(
         ctx.data_mut(|d| d.insert_temp(jump_id, offset));
         ctx.request_repaint();
     }
+}
+
+/// The page bar's `text` for an egui widget whose font falls back to
+/// `font`: the text itself at 100%. Zoomed, it is the galley egui lays out
+/// for that widget in the bar's row, which does not wrap, with its glyphs
+/// rasterized at the zoom (`layer_galley`), as the layout's own text is.
+/// Its color is still the widget's, by its state.
+fn bar_text(ui: &Ui, text: &str, font: egui::TextStyle) -> egui::WidgetText {
+    if super::layer_scale(ui) == 1.0 {
+        return text.into();
+    }
+    let galley = egui::WidgetText::from(text).into_galley(
+        ui,
+        Some(egui::TextWrapMode::Extend),
+        f32::INFINITY,
+        font,
+    );
+    super::layer_galley(ui, (*galley.job).clone()).into()
 }
 
 /// Page `index` of the PDF view in `rect`: its drawing at the size it

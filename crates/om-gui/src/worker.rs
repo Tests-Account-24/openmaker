@@ -1890,6 +1890,225 @@ mod tests {
         );
     }
 
+    /// The mock with one script, Pause, then Set Variable `$$after`, whose
+    /// layouts read waits for the test once it is armed.
+    struct HeldRead {
+        mock: MockProvider,
+        armed: Arc<AtomicBool>,
+        started: Sender<()>,
+        release: Receiver<()>,
+    }
+
+    impl DataProvider for HeldRead {
+        fn list_files(&mut self, host: &str, port: u16) -> Result<Vec<HostedFile>, DataError> {
+            self.mock.list_files(host, port)
+        }
+        fn open(&mut self, connection: &Connection) -> Result<(), DataError> {
+            self.mock.open(connection)
+        }
+        fn layouts(&mut self) -> Result<Vec<LayoutInfo>, DataError> {
+            if self.armed.swap(false, Ordering::SeqCst) {
+                self.started.send(()).unwrap();
+                self.release.recv_timeout(Duration::from_secs(5)).unwrap();
+            }
+            self.mock.layouts()
+        }
+        fn records(
+            &mut self,
+            layout: u32,
+            offset: u64,
+            limit: u32,
+        ) -> Result<RecordPage, DataError> {
+            self.mock.records(layout, offset, limit)
+        }
+        fn scripts(&mut self) -> Result<ScriptCatalog, DataError> {
+            let mut after = om_data::ScriptStep::new(141);
+            after.set_text(0, Some("$$after"));
+            let one = crate::script_workspace::calculation::compile("1", None).unwrap();
+            after.set_calculation(1, Some(&one));
+            Ok(ScriptCatalog {
+                scripts: vec![Script {
+                    id: 1,
+                    name: "Pause".into(),
+                    steps: vec![om_data::ScriptStep::new(62), after],
+                    ..Default::default()
+                }],
+                ..Default::default()
+            })
+        }
+        fn close(&mut self) {
+            self.mock.close();
+        }
+    }
+
+    /// Esc in the frame that brings the lock of a field typed in during a
+    /// pause, after Continue: the UI sends Continue, with the typed text,
+    /// then sets the abort flag (`send_pause_answers` runs before
+    /// `abort_keys`). With another request ahead of Continue, the paused
+    /// worker took the flag first and ended the script with the window as
+    /// it paused, whose update then cleared the typed text (#2087). The
+    /// worker takes Continue's window first, then stops before the next
+    /// step.
+    #[test]
+    fn esc_after_continue_stops_once_the_paused_script_has_the_edit() {
+        use crate::scripting::{Answer, ScriptEvent, ScriptJob, Start, WindowState};
+        let ctx = egui::Context::default();
+        let armed = Arc::new(AtomicBool::new(false));
+        let (started, reading) = mpsc::channel();
+        let (release, held) = mpsc::channel();
+        let worker = Worker::spawn(Box::new(HeldRead {
+            mock: MockProvider::new(),
+            armed: Arc::clone(&armed),
+            started,
+            release: held,
+        }));
+        let connection = Connection {
+            host: "fms.example.com".into(),
+            port: 5003,
+            file: "Contacts.fmp12".into(),
+            account: "admin".into(),
+            password: "secret".into(),
+        };
+        let open = Request::Open {
+            connection,
+            use_saved_license: false,
+        };
+        worker.send(&ctx, 1, 1, open).unwrap();
+        assert!(matches!(wait(&worker).reply, Reply::Opened(Ok(_))));
+        let window = WindowState {
+            id: 1,
+            layout: Some(1),
+            record: Some(1),
+            ..WindowState::default()
+        };
+        let job = ScriptJob {
+            start: Start::Script { id: 1 },
+            window: window.clone(),
+            others: Vec::new(),
+            peer_windows: Default::default(),
+            context: Default::default(),
+        };
+        worker
+            .send(&ctx, 1, 1, Request::Script(Box::new(job)))
+            .unwrap();
+        while !matches!(
+            wait(&worker).reply,
+            Reply::Script(ScriptEvent::Paused { .. })
+        ) {}
+
+        // A request the paused worker serves ahead of Continue.
+        armed.store(true, Ordering::SeqCst);
+        worker.send(&ctx, 1, 1, Request::Layouts).unwrap();
+        reading.recv_timeout(Duration::from_secs(5)).unwrap();
+        let mut typed = window;
+        typed
+            .drafts
+            .insert("First Name".into(), Some("typed".into()));
+        let answer = Answer::Resume(Box::new(typed));
+        worker
+            .send(&ctx, 1, 1, Request::Answer { prompt: 0, answer })
+            .unwrap();
+        worker.abort_script();
+        release.send(()).unwrap();
+
+        let (finished, globals) = loop {
+            if let Reply::Script(ScriptEvent::Finished {
+                window, globals, ..
+            }) = wait(&worker).reply
+            {
+                break (window, globals);
+            }
+        };
+        assert_eq!(
+            finished.state.drafts.get("First Name"),
+            Some(&Some("typed".to_owned())),
+            "the stop went before the edit"
+        );
+        assert!(globals.get("$$after", 1).is_none(), "Esc did not stop it");
+    }
+
+    /// Esc set after the paused worker read the flag, with a Continue
+    /// queued in between: the stop waits for the next turn, behind the
+    /// Continue, so the script stops with the typed text (review of #2160:
+    /// the stop was taken at the swap, ahead of the Continue).
+    #[test]
+    fn esc_between_the_flag_read_and_the_stop_waits_for_continue() {
+        use crate::scripting::{Answer, ScriptEvent, ScriptJob, Start, WindowState};
+        let ctx = egui::Context::default();
+        let (started, _reading) = mpsc::channel();
+        let (_release, held) = mpsc::channel();
+        let worker = Worker::spawn(Box::new(HeldRead {
+            mock: MockProvider::new(),
+            armed: Arc::new(AtomicBool::new(false)),
+            started,
+            release: held,
+        }));
+        let connection = Connection {
+            host: "fms.example.com".into(),
+            port: 5003,
+            file: "Contacts.fmp12".into(),
+            account: "admin".into(),
+            password: "secret".into(),
+        };
+        let open = Request::Open {
+            connection,
+            use_saved_license: false,
+        };
+        worker.send(&ctx, 1, 1, open).unwrap();
+        assert!(matches!(wait(&worker).reply, Reply::Opened(Ok(_))));
+        let window = WindowState {
+            id: 1,
+            layout: Some(1),
+            record: Some(1),
+            ..WindowState::default()
+        };
+        let job = ScriptJob {
+            start: Start::Script { id: 1 },
+            window: window.clone(),
+            others: Vec::new(),
+            peer_windows: Default::default(),
+            context: Default::default(),
+        };
+        worker
+            .send(&ctx, 1, 1, Request::Script(Box::new(job)))
+            .unwrap();
+        while !matches!(
+            wait(&worker).reply,
+            Reply::Script(ScriptEvent::Paused { .. })
+        ) {}
+
+        // The worker reads the flag (clear) and stops there; Continue and
+        // then Esc arrive before it goes on.
+        let (reached, at_check) = mpsc::sync_channel(0);
+        crate::scripting::session::pause_check::hold(&worker.abort, reached);
+        let go = at_check.recv_timeout(Duration::from_secs(5)).unwrap();
+        let mut typed = window;
+        typed
+            .drafts
+            .insert("First Name".into(), Some("typed".into()));
+        let answer = Answer::Resume(Box::new(typed));
+        worker
+            .send(&ctx, 1, 1, Request::Answer { prompt: 0, answer })
+            .unwrap();
+        worker.abort_script();
+        go.send(()).unwrap();
+
+        let (finished, globals) = loop {
+            if let Reply::Script(ScriptEvent::Finished {
+                window, globals, ..
+            }) = wait(&worker).reply
+            {
+                break (window, globals);
+            }
+        };
+        assert_eq!(
+            finished.state.drafts.get("First Name"),
+            Some(&Some("typed".to_owned())),
+            "the stop went before the edit"
+        );
+        assert!(globals.get("$$after", 1).is_none(), "Esc did not stop it");
+    }
+
     struct HydratingProvider {
         closes: om_data::CloseRequests,
         started: Sender<()>,

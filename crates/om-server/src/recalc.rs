@@ -227,6 +227,21 @@ pub(crate) fn texts(record: &OwnedNode) -> BTreeMap<u64, String> {
         .collect()
 }
 
+/// The cells of a record with no character formatting that [`texts`]
+/// leaves out because it cannot read their text: bytes that are not
+/// masked SCSU, or chunks that disagree with their header
+/// (<https://github.com/OpenMaker-Dev/openmaker/issues/2041>). The desktop client marks the same cells for its record
+/// rules. A cell with character formatting is not among them: the server
+/// reads its text as empty for now (<https://github.com/OpenMaker-Dev/openmaker/issues/1428>).
+pub(crate) fn unread_cells(record: &OwnedNode) -> impl Iterator<Item = u64> + '_ {
+    record
+        .children
+        .iter()
+        .filter(|cell| cell.segment != [modcount::MOD_COUNT] && cell.child(&[0xff]).is_none())
+        .filter(|cell| !matches!(Cell::from_owned(cell).text(), Some(Ok(_))))
+        .filter_map(|cell| be_uint(&cell.segment))
+}
+
 /// What `Get` answers while record rules compute values on the server: the
 /// account (also the user name), the server's clock in the storage forms
 /// the rules read (en-US, as the desktop client's), and `uuid`. As the

@@ -22,6 +22,7 @@ use om_scripts::specs::{SortEntry, SortSpec};
 
 use super::data::CalcSource;
 use super::schema::{CalcSchema, FieldClass, TableDef};
+use crate::found::SortField;
 use crate::meta::ValueSource;
 
 /// How many sorts may run inside one another on one thread. A sort field
@@ -85,6 +86,30 @@ pub fn unreachable_sort_field(schema: &CalcSchema, occurrence: u64, field_occurr
         && !schema.is_pending(occurrence)
         && !schema.is_pending(field_occurrence)
         && schema.path(occurrence, field_occurrence).is_none()
+}
+
+/// `sort`, a found set's order by field name as the desktop's found sets
+/// keep it (a bare name for the sorted table's own field,
+/// `Occurrence::Field` for another occurrence's), without the entries a
+/// sort of `occurrence` leaves out ([`unreachable_sort_field`]): the order
+/// the records were sorted by. The desktop's found set and window keep it,
+/// as OpenMaker Server's window keeps its own, so that summaries' break
+/// fields and grouped exports follow the sort (#2120). The entries are
+/// judged here once, when the records are sorted, and not again on another
+/// layout.
+pub fn kept_sort_order(schema: &CalcSchema, occurrence: u64, sort: &[SortField]) -> Vec<SortField> {
+    sort.iter()
+        .filter(|entry| {
+            let field_occurrence = entry
+                .field
+                .split_once("::")
+                .and_then(|(name, _)| schema.occurrence_named(name));
+            !field_occurrence.is_some_and(|field_occurrence| {
+                unreachable_sort_field(schema, occurrence, field_occurrence.id)
+            })
+        })
+        .cloned()
+        .collect()
 }
 
 /// `records` of `occurrence`'s table ordered by `spec`. Sort fields are

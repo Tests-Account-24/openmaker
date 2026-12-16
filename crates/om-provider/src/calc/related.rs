@@ -639,10 +639,12 @@ struct HopPlan<'s> {
 }
 
 /// Whether one predicate can be narrowed by its target field's value index.
+/// `form` is the predicate's [`HopPlan::forms`] entry.
 fn predicate_indexable(
     op: CompareOp,
     left: &FieldDef,
     right: &FieldDef,
+    form: Option<TextKeys>,
     target: &Locale,
     cx: &Ctx,
 ) -> bool {
@@ -655,12 +657,20 @@ fn predicate_indexable(
                 // (`om_collate::text_key`), the form of an English index
                 // only: a target indexed in another language is scanned,
                 // in its own form (#2044). Language 0 is the field's
-                // file's own.
+                // file's own. A file whose locale record does not decode
+                // reads as English but its language is unknown, so its
+                // index form is too (`join_text_keys` is `None`):
+                // `NativeSource::lookup` gives no answer for it and one
+                // record's read scans, so a batch of records does too
+                // ([#2175](https://github.com/OpenMaker-Dev/openmaker/issues/2175)).
                 let language = match right.language {
                     0 => u32::from(target.language.id()),
                     language => language,
                 };
-                op == CompareOp::Eq && cx.locale.language.id() == 21 && language == 21
+                op == CompareOp::Eq
+                    && form == Some(TextKeys::Collated)
+                    && cx.locale.language.id() == 21
+                    && language == 21
             }
             ValueType::Number | ValueType::Date | ValueType::Time | ValueType::Timestamp => true,
             _ => false,
@@ -693,7 +703,7 @@ fn hop_plan<'s>(schema: &'s CalcSchema, hop: &Hop, cx: &Ctx) -> Option<HopPlan<'
     if fields.is_empty() {
         return None;
     }
-    let forms = fields
+    let forms: Vec<Option<TextKeys>> = fields
         .iter()
         .map(|(op, _, right)| {
             (*op == CompareOp::Eq)
@@ -708,8 +718,11 @@ fn hop_plan<'s>(schema: &'s CalcSchema, hop: &Hop, cx: &Ctx) -> Option<HopPlan<'
         .map_or(&schema.locale, |file| &file.locale);
     let indexed: Vec<usize> = fields
         .iter()
+        .zip(&forms)
         .enumerate()
-        .filter(|(_, (op, left, right))| predicate_indexable(*op, left, right, target, cx))
+        .filter(|(_, ((op, left, right), form))| {
+            predicate_indexable(*op, left, right, **form, target, cx)
+        })
         .map(|(i, _)| i)
         .collect();
     if indexed.is_empty() {

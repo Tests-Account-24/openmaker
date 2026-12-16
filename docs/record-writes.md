@@ -330,9 +330,10 @@ before the record commit writes it.
     unless it was written from a preview. A held new record still keeps
     what it read at creation: its creation defaults, the file's `$$`
     variables and other tables' globals
-    ([#1466](https://github.com/OpenMaker-Dev/openmaker/issues/1466)). Its
-    clock samples are kept only by its commit: a pending read does not
-    replay them ([#2032](https://github.com/OpenMaker-Dev/openmaker/issues/2032)).
+    ([#1466](https://github.com/OpenMaker-Dev/openmaker/issues/1466)), and
+    the `Get ( CurrentTimeUTCMilliseconds )` samples it has drawn, which a
+    pending read replays without drawing more
+    ([#2032](https://github.com/OpenMaker-Dev/openmaker/issues/2032)).
 
     A value of a pending record its commit may not store is unknown, field
     by field (`RecordPlan::pending_row`): a value its rules leave out (a
@@ -1137,8 +1138,17 @@ and scripted assignments to the measured global.
 A local Text or Number calculated auto-enter may read
 `Get ( CurrentTimeUTCMilliseconds )` at New Record, including through a
 custom function. Each field takes its own samples and replays them
-through later edits and commit of a held creation. Applying the same
-sampling to duplicate, import and portal creations is inferred.
+through later edits and commit of a held creation. Its pending values
+replay them too and draw none: a value that needs a sample not drawn
+yet, and every value computed from it, is unknown until a write draws
+it. A write's related-value-list check and the values the write holds
+draw from one copy of the record's samples, which the record keeps only
+when the write succeeds: the check judges the samples the write holds,
+and a refused or failed change leaves no sample for a later edit to save
+([#2032](https://github.com/OpenMaker-Dev/openmaker/issues/2032)). What
+FileMaker shows for such a field between edits of an uncommitted new
+record is unmeasured. Applying the same sampling to duplicate, import
+and portal creations is inferred.
 Evaluating a clock-dependent rule again on an existing record, and
 clock reads in hosted writes, validation and stored calculations, are
 outside this support.
@@ -1429,9 +1439,16 @@ OpenMaker reads the stream forms the
 [local history rule](#local-history-on-an-edit) accepts. That rule writes
 its own styles. A result that reads no formatted text replaces formatted
 text with plain text. That FileMaker Pro does the same is inferred.
-OpenMaker Server's own writes supply no stored formatting, so they write
+OpenMaker Server's own writes read no stored formatting, so they write
 calculated values as plain text; how they read formatted cells is
-[#1428](https://github.com/OpenMaker-Dev/openmaker/issues/1428). For a
+[#1428](https://github.com/OpenMaker-Dev/openmaker/issues/1428). A
+server script's write refuses, as the client does, a calculation that
+reads or replaces a cell with no formatting whose text it cannot read
+([#2041](https://github.com/OpenMaker-Dev/openmaker/issues/2041)), in
+the record as stored or as the script left it, a cell Duplicate Record
+copied included. The server's recalculation of stored values after a
+schema change still reads such a cell as empty
+([#2222](https://github.com/OpenMaker-Dev/openmaker/issues/2222)). For a
 styled Text global from another table, the client has no stored record
 cell to keep. That separate rule still requires plain session text.
 
@@ -2762,7 +2779,11 @@ How OpenMaker performs it:
   indexed in a language whose keys OpenMaker does not build (a
   tailoring, such as Swedish or German, or language 0 in a file whose
   language is unknown) is refused with error 3 too, unless a match value
-  is empty, which relates nothing. Neither the English key nor a scan in the calculation's
+  has no line: it is empty, or, between two Text fields, holds only line
+  separators. Such a value relates nothing in any language, so the write
+  applies the no-match option
+  ([#2204](https://github.com/OpenMaker-Dev/openmaker/issues/2204)).
+  Neither the English key nor a scan in the calculation's
   collation says which records such an index relates: an English file's
   scan finds `Øre` equal to `Ore`, which Swedish keys apart
   (query-program.md 7.2), and copying the wrong record's value, or
@@ -2815,9 +2836,10 @@ keys is blocked; only a relationship the expression actually follows
 demands another read, within the existing retry/cancellation budgets.
 A calculated source key whose evaluation has not settled is also blocked,
 and so is a relationship that compares a Text field indexed in a language
-whose keys OpenMaker does not build, unless a match value is empty: an
-expression that follows it refuses the write with 3, as such a lookup
-does ([#2100](https://github.com/OpenMaker-Dev/openmaker/issues/2100)).
+whose keys OpenMaker does not build, unless a match value has no line (as
+for a lookup, above): an expression that follows it refuses the write
+with 3, as such a lookup does
+([#2100](https://github.com/OpenMaker-Dev/openmaker/issues/2100)).
 A calculation skipped because all its inputs are empty with `0x20` clear
 has a final empty value; that is not an unfinished key.
 Deferred, missing, global, unstored, cyclic or unsupported inputs never
@@ -2854,8 +2876,11 @@ application creation plan.
   refused with 3 (see above,
   [#2100](https://github.com/OpenMaker-Dev/openmaker/issues/2100)).
   A key with no nonempty line, only separators, relates nothing on
-  either path. The scan does not reproduce the
-  index's collisions, so the index can still relate more: in English
+  either path, in a tailored language too
+  ([#2204](https://github.com/OpenMaker-Dev/openmaker/issues/2204)).
+  That is OpenMaker's reading of file-metadata.md 4.3; a FileMaker
+  lookup with such a key has not been measured. The scan does not
+  reproduce the index's collisions, so the index can still relate more: in English
   `ß¶B` finds `ss`, whose flattened weights are the same, and lines
   that share their first 219 key bytes (109 ASCII characters) match.
   A hosted FileMaker Server script has not been measured.

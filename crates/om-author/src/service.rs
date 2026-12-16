@@ -893,7 +893,7 @@ fn wire_frame(frame: &Rect) -> wire::Frame {
     [frame.top, frame.left, frame.bottom, frame.right]
 }
 
-fn object_kind(object: &LayoutObject) -> String {
+pub(crate) fn object_kind(object: &LayoutObject) -> String {
     let kind = match object.kind() {
         ObjectKind::Field => "field",
         ObjectKind::Text => "text",

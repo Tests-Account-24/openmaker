@@ -174,8 +174,7 @@ pub(super) enum ActiveRow {
 
 /// What painting a portal found.
 pub(super) struct Shown {
-    /// A row was clicked: the row takes the click from the record behind
-    /// it, which must still become the current record.
+    /// The row background took a click, even if the row was stale.
     pub clicked: bool,
     /// The related record of the row clicked, and the row's number.
     pub selected: Option<(u64, usize)>,
@@ -258,6 +257,11 @@ pub(super) fn show(
         paint,
     );
     shown.clicked = clicked.is_some();
+    // A stale click cancels an earlier click but cannot select a record
+    // that may have left the portal.
+    if pending {
+        return shown;
+    }
     // The clicked row's index counts from the portal's first row, before
     // its initial row.
     shown.selected = clicked.and_then(|(index, record)| Some((record?, index + 1)));
@@ -403,9 +407,7 @@ fn paint_rows(
             return;
         }
         // FileMaker's tab order does not stop on portal rows, so a row only
-        // senses clicks; Sense::click() would also make it focusable. A row
-        // shown while the records are read again takes no click: its
-        // record may have left the portal.
+        // senses clicks; Sense::click() would also make it focusable.
         let response = ui.interact(row_rect, id.with(record_index), Sense::CLICK);
         response.widget_info(|| {
             egui::WidgetInfo::labeled(
@@ -414,7 +416,7 @@ fn paint_rows(
                 format!("Portal Row {}", record_index + 1),
             )
         });
-        if response.clicked() && !stale {
+        if response.clicked() {
             clicked = Some((record_index, record));
         }
         let mut row_ui = ui.new_child(

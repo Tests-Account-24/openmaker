@@ -1613,7 +1613,28 @@ impl ScriptSession {
                 // The run loop finds the session interrupted and ends it.
                 return None;
             }
-            if self.s.abort.swap(false, Ordering::SeqCst) || cancel {
+            // Esc and Command-period stop the script after what the UI
+            // asked before them, as between steps (`abort_requested` serves
+            // the queue before it takes the flag). A Continue already sent
+            // carries the window's edits: taken first, the script stops
+            // with them, not with the window as it paused
+            // ([#2087](https://github.com/OpenMaker-Dev/openmaker/issues/2087)).
+            // The flag is read once: a stop set after this read waits for
+            // the next turn, behind whatever the UI queued before it.
+            // Taking it at the swap instead could stop ahead of a Continue
+            // queued in between (review of #2160).
+            let stopping = cancel || self.s.abort.load(Ordering::SeqCst);
+            let queued = if stopping && !cancel {
+                io.jobs.try_recv().ok()
+            } else {
+                None
+            };
+            #[cfg(test)]
+            pause_check::reached(&self.s.abort);
+            if stopping
+                && queued.is_none()
+                && (self.s.abort.swap(false, Ordering::SeqCst) || cancel)
+            {
                 let mut host = WorkerHost::new(io, &mut self.s);
                 if self.runtime.user_abort(&mut host) {
                     host.send(ScriptEvent::Started);
@@ -1629,17 +1650,25 @@ impl ScriptSession {
                 d.saturating_duration_since(Instant::now())
                     .min(CALLBACK_POLL)
             });
-            match io
-                .jobs
-                .recv_timeout(wait)
-                .map(|job| job.serve_license(io.store, io.responses))
-            {
+            let received = match queued {
+                Some(job) => Ok(job),
+                None => io.jobs.recv_timeout(wait),
+            };
+            match received.map(|job| job.serve_license(io.store, io.responses)) {
                 Ok(Some(job)) => match job.request {
                     Request::Answer {
                         answer: Answer::Resume(window),
                         ..
                     } => {
-                        io.route(&mut self.s, window.id);
+                        // A window of a file the session no longer has is
+                        // not taken: the paused file's writes would go to
+                        // its state. The paused window answers, as at the
+                        // end of the duration.
+                        if !io.route(&mut self.s, window.id) {
+                            deadline = None;
+                            window_prompt.get_or_insert_with(|| self.request_pause_window(io));
+                            continue;
+                        }
                         self.s.adopt_current(*window);
                         io.provider.use_window(self.s.file.window.id());
                         self.resume(io);
@@ -1725,6 +1754,26 @@ impl ScriptSession {
                     request => {
                         let file = self.s.file.id;
                         if !io.route(&mut self.s, job.window) {
+                            // The window's file is no longer open here. Its
+                            // edit's preparation is refused, not left
+                            // unanswered: an answer to the pause waits for
+                            // it ([#2087](https://github.com/OpenMaker-Dev/openmaker/issues/2087)),
+                            // and the typed text stays for the user to
+                            // discard.
+                            if let Request::PrepareRecordEdit(token, request) = request {
+                                let refused =
+                                    Err(DataError::new("This window's file is no longer open."));
+                                let reply =
+                                    worker::Reply::RecordEditPrepared(token, request, refused);
+                                let response = Response {
+                                    epoch: job.epoch,
+                                    window: job.window,
+                                    reply,
+                                };
+                                if io.responses.send(response).is_ok() {
+                                    job.ctx.request_repaint();
+                                }
+                            }
                             continue;
                         }
                         let reply = self.window_request(io, job.window, request);
@@ -2229,4 +2278,39 @@ pub(crate) fn sliding_fixture() -> (Box<dyn DataProvider>, impl Fn() -> Vec<Stri
 #[cfg(test)]
 pub(crate) fn sliding_metrics() -> (f64, f64, fn(i64) -> f64) {
     databases_tests::sliding_metrics()
+}
+
+/// A test's hold on a paused worker's loop between its one read of the
+/// abort flag and its stop, for the worker whose flag it names (review of
+/// #2160).
+#[cfg(test)]
+pub(crate) mod pause_check {
+    use std::sync::atomic::AtomicBool;
+    use std::sync::mpsc::{sync_channel, SyncSender};
+    use std::sync::{Arc, Mutex};
+
+    type Hold = (usize, SyncSender<SyncSender<()>>);
+    static HOLD: Mutex<Option<Hold>> = Mutex::new(None);
+
+    /// Hold the paused worker whose abort flag is `abort` once, after its
+    /// next read of the flag. `reached` receives a sender that lets it go.
+    pub(crate) fn hold(abort: &Arc<AtomicBool>, reached: SyncSender<SyncSender<()>>) {
+        *HOLD.lock().unwrap() = Some((Arc::as_ptr(abort) as usize, reached));
+    }
+
+    pub(super) fn reached(abort: &Arc<AtomicBool>) {
+        let held = {
+            let mut hold = HOLD.lock().unwrap();
+            match hold.as_ref() {
+                Some((id, _)) if *id == Arc::as_ptr(abort) as usize => hold.take(),
+                _ => None,
+            }
+        };
+        if let Some((_, reached)) = held {
+            let (go, wait) = sync_channel(0);
+            if reached.send(go).is_ok() {
+                let _ = wait.recv();
+            }
+        }
+    }
 }

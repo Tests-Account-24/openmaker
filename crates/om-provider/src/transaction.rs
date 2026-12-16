@@ -384,7 +384,8 @@ impl Held {
 /// record number when the change gives none, its creation defaults, its
 /// clock samples, the file's `$$` variables (#1105) and other tables'
 /// globals (#1466). Its pending values and its checks compute it with these
-/// too, except the clock samples, whose log they would add to (#2032).
+/// too. A pending read replays its clock samples without adding to them; a
+/// write's check draws into the write's [`ClockDraft`] (#2032).
 pub(crate) fn kept_from_creation(created: &WriteContext, context: WriteContext) -> WriteContext {
     WriteContext {
         record_number: context.record_number.or(created.record_number),
@@ -399,6 +400,49 @@ pub(crate) fn kept_from_creation(created: &WriteContext, context: WriteContext) 
             .or(context.creation_utc_clock),
         file_variables: created.file_variables.clone().or(context.file_variables),
         ..context
+    }
+}
+
+/// The `Get ( CurrentTimeUTCMilliseconds )` samples one write of a record
+/// draws (#2032), in a private copy of the log the record keeps (a held new
+/// record's, a preview's, or a new record's fresh one). The write's
+/// related-value-list check and the values the write holds compute with
+/// this one copy, so the check judges the values the write holds. The
+/// record keeps the samples only once the write succeeded
+/// ([`Self::keep`]): a refused or failed write leaves its log as it was.
+struct ClockDraft {
+    kept: om_data::rules::CreationUtcClock,
+    draft: om_data::rules::CreationUtcClock,
+}
+
+impl ClockDraft {
+    /// A draft of `context`'s clock, which `context` then draws into.
+    fn of(context: &mut WriteContext) -> Option<Self> {
+        let kept = context.creation_utc_clock.clone()?;
+        let draft = kept.private_copy();
+        context.creation_utc_clock = Some(draft.clone());
+        Some(Self { kept, draft })
+    }
+
+    /// `context`, drawing into `clock`'s draft when its clock is the log
+    /// the draft copies.
+    fn drawn(clock: Option<&Self>, context: WriteContext) -> WriteContext {
+        match clock {
+            Some(clock) if context.creation_utc_clock.as_ref() == Some(&clock.kept) => {
+                WriteContext {
+                    creation_utc_clock: Some(clock.draft.clone()),
+                    ..context
+                }
+            }
+            _ => context,
+        }
+    }
+
+    /// The write succeeded: its record keeps the samples it drew.
+    fn keep(clock: Option<Self>) {
+        if let Some(clock) = clock {
+            clock.kept.adopt(&clock.draft);
+        }
     }
 }
 
@@ -1384,6 +1428,9 @@ impl NativeProvider {
     /// Preview only records whose validation can reach a related file. Held
     /// entries still defer validation to commit; this checks the actual values
     /// their combined changes would generate, without reserving ids or locks.
+    ///
+    /// Returns the write's draft of the clock samples ([`ClockDraft`]): the
+    /// write computes its values with the samples the check drew.
     fn preflight_held(
         &mut self,
         table: &Table,
@@ -1392,7 +1439,16 @@ impl NativeProvider {
         cells: &Cells,
         mut entry: Entry,
         context: &WriteContext,
-    ) -> Result<(), DataError> {
+    ) -> Result<Option<ClockDraft>, DataError> {
+        // The check sees the values its commit will store: it computes them
+        // with the context hold() will keep, a new record's from creation
+        // (#1105, #1466).
+        let key = record.and_then(|id| Some((table.id, u64::try_from(id).ok()?)));
+        let mut context = match key.and_then(|key| self.transaction.as_ref()?.held.get(&key)) {
+            Some(held) => held.later_context(context.clone()),
+            None => context.clone(),
+        };
+        let clock = ClockDraft::of(&mut context);
         let schema = self.calc_schema_cached()?;
         let fields: BTreeSet<_> = table
             .fields
@@ -1404,9 +1460,8 @@ impl NativeProvider {
             .map(|field| field.id)
             .collect();
         if fields.is_empty() {
-            return Ok(());
+            return Ok(clock);
         }
-        let mut context = context.clone();
         let mut existing = BTreeMap::new();
         let mut changes = Cells::new();
         let mut serials = BTreeMap::new();
@@ -1421,14 +1476,6 @@ impl NativeProvider {
                 .cloned();
             if let Some(held) = &held {
                 entry.script |= held.script;
-                // The check sees the values its commit will store: it
-                // computes them with the context hold() will keep, a new
-                // record's from creation (#1105, #1466). Not the held clock
-                // samples: their log is shared, and a refused check must not
-                // leave a sample behind (#2032).
-                let clock = context.creation_utc_clock.clone();
-                context = held.later_context(context);
-                context.creation_utc_clock = clock;
             }
             match held.map(|held| held.change) {
                 Some(Change::Deleted) => {
@@ -1483,14 +1530,15 @@ impl NativeProvider {
         let mut environment = RecordEnvironment {
             serials,
             held: self.held_overlay(plan)?,
-            ..self.rule_environment(table.id, plan, context.clone())?
+            ..self.rule_environment(table.id, plan, context)?
         };
         if let Some(stamp) = stamp {
             stamp.apply(&mut environment);
         }
         let generated =
             plan.preview_entry(mode, &existing, &changes, &environment, entry, &fields)?;
-        self.refuse_related_lists(table, plan, entry, entered(&generated))
+        self.refuse_related_lists(table, plan, entry, entered(&generated))?;
+        Ok(clock)
     }
 
     /// New Record inside the transaction: op71 reserves and locks the id.
@@ -1503,15 +1551,17 @@ impl NativeProvider {
         let cells = Self::writable_values(&table, &plan, &values)?;
         let entry = self.held_entry();
         let context = self.write_context(&plan, Some(layout_id), CurrentSet::Account)?;
-        self.preflight_held(&table, &plan, (None, None), &cells, entry, &context)?;
-        self.hold_new(
+        let clock = self.preflight_held(&table, &plan, (None, None), &cells, entry, &context)?;
+        let held = self.hold_new(
             &table,
             &plan,
             entry,
             cells,
             om_data::RecordCreation::NewRecord,
-            (context, None, Some(layout_id)),
-        )
+            (context, None, Some(layout_id), clock.as_ref()),
+        )?;
+        ClockDraft::keep(clock);
+        Ok(held)
     }
 
     /// A new record of `table` holding `cells`: op71 reserves and locks
@@ -1520,7 +1570,9 @@ impl NativeProvider {
     /// op71 (write-path.md 1.1), and held with it: a script reads them
     /// before Commit Transaction. A record written from a preview
     /// (`prepared`, preview.rs) takes the serial numbers the preview
-    /// reserved instead, and keeps its clock and UUID for the commit.
+    /// reserved instead, and keeps its clock and UUID for the commit. Its
+    /// values draw clock samples into `clock`, the write's draft, which the
+    /// caller gives the record once the write succeeded.
     fn hold_new(
         &mut self,
         table: &Table,
@@ -1528,7 +1580,12 @@ impl NativeProvider {
         entry: Entry,
         mut cells: Cells,
         creation: om_data::RecordCreation,
-        (mut context, prepared, layout): (WriteContext, Option<om_data::PreparedId>, Option<u32>),
+        (mut context, prepared, layout, clock): (
+            WriteContext,
+            Option<om_data::PreparedId>,
+            Option<u32>,
+            Option<&ClockDraft>,
+        ),
     ) -> Result<Record, DataError> {
         if plan.has_commit_history()
             && creation == om_data::RecordCreation::NewRecord
@@ -1554,7 +1611,8 @@ impl NativeProvider {
                 ));
             }
             self.leave_single_root_recovery()?;
-            let environment = self.rule_environment(table.id, plan, context.clone())?;
+            let drawn = ClockDraft::drawn(clock, context.clone());
+            let environment = self.rule_environment(table.id, plan, drawn)?;
             self.new_record_defaults(plan, entry, &environment, creation, &cells)?
         } else {
             self.begin_single_root_proof(table.id, cells.keys().copied().collect(), layout);
@@ -1621,7 +1679,7 @@ impl NativeProvider {
                 ..entry
             },
             (&cells, &serials),
-            context.clone(),
+            ClockDraft::drawn(clock, context.clone()),
             reuse.as_ref().map(|(_, reuse)| &reuse.stamp),
         )?;
         if plan.has_commit_history() {
@@ -1670,7 +1728,7 @@ impl NativeProvider {
             context.commit_locals =
                 Some(om_data::rules::WriteFileVariables::new(Default::default()));
         }
-        self.preflight_held(
+        let clock = self.preflight_held(
             &table,
             &plan,
             (Some(record_id), None),
@@ -1678,11 +1736,21 @@ impl NativeProvider {
             entry,
             &context,
         )?;
-        self.hold_edit(&table, record_id, cells, false, (context, Some(layout_id)))
+        let held = self.hold_edit(
+            &table,
+            record_id,
+            cells,
+            false,
+            (context, Some(layout_id)),
+            clock.as_ref(),
+        )?;
+        ClockDraft::keep(clock);
+        Ok(held)
     }
 
     /// A change of `cells` of an existing record of `table` inside the
-    /// transaction: the first change locks the record.
+    /// transaction: the first change locks the record. A held new record's
+    /// values draw clock samples into `clock`, as for `hold_new`.
     fn hold_edit(
         &mut self,
         table: &Table,
@@ -1690,6 +1758,7 @@ impl NativeProvider {
         values: Cells,
         script: bool,
         (context, layout): (WriteContext, Option<u32>),
+        clock: Option<&ClockDraft>,
     ) -> Result<Record, DataError> {
         let supplied: BTreeSet<_> = values.keys().copied().collect();
         let record = u64::try_from(record_id).map_err(|_| DataError::new("Invalid record ID."))?;
@@ -1738,6 +1807,7 @@ impl NativeProvider {
                 cells,
                 script,
                 context.assignments.clone(),
+                clock,
             )?,
             _ => None,
         };
@@ -1795,13 +1865,15 @@ impl NativeProvider {
 
     /// Held new record `key`'s values (`Held::created`) computed again
     /// over `cells`, with the clock, UUID and serial numbers it was created
-    /// with; `None` for a record held without them.
+    /// with, drawing new clock samples into `clock`; `None` for a record
+    /// held without them.
     fn created_again(
         &mut self,
         key: (u64, u64),
         cells: &Cells,
         script: bool,
         assignments: Option<om_data::ScriptAssignments>,
+        clock: Option<&ClockDraft>,
     ) -> Result<Option<crate::preview::Created>, DataError> {
         let Some(transaction) = &self.transaction else {
             return Ok(None);
@@ -1815,7 +1887,7 @@ impl NativeProvider {
         let stamp = created.stamp.clone();
         let context = WriteContext {
             assignments,
-            ..held.context.clone()
+            ..ClockDraft::drawn(clock, held.context.clone())
         };
         let script = script || held.script;
         let serials = transaction.serials.get(&key).cloned().unwrap_or_default();
@@ -1867,7 +1939,8 @@ impl NativeProvider {
             self.unpark(table.id, id);
         }
         let context = self.origin_context(&plan, origin)?;
-        self.preflight_held(&table, &plan, (record, prepared), cells, entry, &context)?;
+        let clock =
+            self.preflight_held(&table, &plan, (record, prepared), cells, entry, &context)?;
         let held = match record {
             None => self.hold_new(
                 &table,
@@ -1875,10 +1948,18 @@ impl NativeProvider {
                 entry,
                 cells.clone(),
                 creation,
-                (context, prepared, layout),
+                (context, prepared, layout, clock.as_ref()),
             ),
-            Some(id) => self.hold_edit(&table, id, cells.clone(), true, (context, layout)),
+            Some(id) => self.hold_edit(
+                &table,
+                id,
+                cells.clone(),
+                true,
+                (context, layout),
+                clock.as_ref(),
+            ),
         }?;
+        ClockDraft::keep(clock);
         // Which of its held cells the user typed, as this write leaves them.
         let key = (table.id, u64::try_from(held.id).unwrap_or_default());
         if let Some(held) = self.transaction.as_mut().and_then(|t| t.held.get_mut(&key)) {
