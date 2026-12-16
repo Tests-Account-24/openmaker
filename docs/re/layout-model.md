@@ -855,13 +855,12 @@ No open popover is success without an event. These window, no-op and button
 entry rules are documented by Claris ([Close Popover](https://help.claris.com/en/pro-help/content/close-popover.html),
 [OnObjectEnter](https://help.claris.com/en/pro-help/content/onobjectenter.html));
 the generic field stages reuse the client's existing exit lifecycle, without
-a native desktop probe. The focused field gets OnObjectValidate and
-OnObjectSave only when it changed: a portal row's field only by the user's
-typing in its row, as when a step leaves it (script-runtime.md, desktop
-implementation notes, #1030), not by another row's or field's edit
-([#1807](https://github.com/OpenMaker-Dev/openmaker/issues/1807)). Other
-closing rules (a click elsewhere, Esc, a layout change) remain [U] and are
-not modelled.
+a native desktop probe. [I] A portal row's field gets OnObjectValidate and
+OnObjectSave only when it has an unsaved editor change, the rule a step
+leaving a field follows (script-runtime.md, desktop implementation notes,
+#1030; [#1807](https://github.com/OpenMaker-Dev/openmaker/issues/1807)).
+Other closing rules (a click elsewhere, Esc, a layout change) remain [U] and
+are not modelled.
 
 The wheel in Browse Form view: how FileMaker routes the mouse wheel and
 trackpad scrolling between a portal and its window is [U]; no capture records

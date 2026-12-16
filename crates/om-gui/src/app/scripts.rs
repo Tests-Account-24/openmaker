@@ -865,7 +865,7 @@ impl OpenMakerApp {
                 None => {
                     open.related.push(RelatedDraft {
                         first_totals: Default::default(),
-                        inserted_original: None,
+                        inserted: Default::default(),
                         line_display: Default::default(),
                         assigned_inputs: Default::default(),
                         key: crate::scripting::DraftKey::fresh(),
@@ -938,7 +938,7 @@ impl OpenMakerApp {
                 }
                 None => open.related.push(RelatedDraft {
                     first_totals: Default::default(),
-                    inserted_original: None,
+                    inserted: Default::default(),
                     line_display: Default::default(),
                     assigned_inputs: Default::default(),
                     key: crate::scripting::DraftKey::fresh(),
@@ -1123,7 +1123,7 @@ impl OpenMakerApp {
             .retain(|d| !(d.table == row.table && d.record == Some(row.record)));
         open.related.push(RelatedDraft {
             first_totals: Default::default(),
-            inserted_original: None,
+            inserted: Default::default(),
             line_display: Default::default(),
             assigned_inputs: Default::default(),
             key: crate::scripting::DraftKey::fresh(),
@@ -3573,39 +3573,37 @@ impl OpenMakerApp {
         if let Some((layout, parent, open)) = &mut self.w.uncommitted {
             for draft in open.related.iter_mut().filter(|d| !d.deleted) {
                 let occurrence = draft.occurrence;
-                let (row, inserted) = match (draft.record, draft.begun) {
+                let (row, inserts_only) = match (draft.record, draft.begun) {
                     (None, None) => {
                         let id = self.w.document.adopt_begun();
                         draft.begun = Some(id);
-                        (RelatedRow::New { occurrence, id }, None)
+                        (RelatedRow::New { occurrence, id }, false)
                     }
-                    (Some(record), _) => {
-                        let Some(original) = draft.inserted_original.as_ref() else {
-                            continue;
-                        };
-                        // A dialog can publish the draft before the insert.
-                        // Only skip an insert already shown, so a repeated
-                        // update cannot overwrite typing during a pause.
-                        if previous
-                            .uncommitted
-                            .related
-                            .iter()
-                            .any(|old| old.key == draft.key && old.inserted_original.is_some())
-                        {
-                            continue;
-                        }
-                        (RelatedRow::Record(record), Some(original))
+                    (Some(record), _) if !draft.inserted.is_empty() => {
+                        (RelatedRow::Record(record), true)
                     }
-                    (None, Some(_)) => continue,
+                    _ => continue,
                 };
                 // The first redraw reconciles typed cells with their editor
                 // buffers. An Insert left in the field needs a buffer too,
                 // or the redraw discards it before the user's save.
                 for &cell in &draft.typed {
-                    let original = match inserted {
-                        Some((id, text)) if *id == cell => text.as_str(),
-                        Some(_) => continue,
-                        None => "",
+                    let original = if inserts_only {
+                        let Some(entry) = draft.inserted.get(&cell) else {
+                            continue;
+                        };
+                        // A dialog can publish the draft before the insert.
+                        // Only skip an insert already shown, so a repeated
+                        // update cannot overwrite typing during a pause; a
+                        // later insert into the field has its own key.
+                        if previous.uncommitted.related.iter().any(|old| {
+                            old.key == draft.key && old.inserted.get(&cell) == Some(entry)
+                        }) {
+                            continue;
+                        }
+                        entry.original.as_str()
+                    } else {
+                        ""
                     };
                     let field = crate::document::RelatedField {
                         layout: u64::from(*layout),

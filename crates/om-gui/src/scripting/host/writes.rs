@@ -26,6 +26,7 @@ use om_data::runtime::{ErrorCode, FieldRef, HostError, HostResult, Mode};
 
 use super::portals::{InsertEditor, Target};
 use super::{data_error, WorkerHost, FIELD_LOCKED};
+use crate::scripting::{DraftKey, InsertedEntry};
 
 /// "Repetition number is invalid" (Set Field past the field's
 /// repetitions, as on FileMaker Server).
@@ -144,7 +145,7 @@ impl WorkerHost<'_> {
                     .file(|file| file.field_value(field.occurrence, record, field.field, 1))
                     .and_then(Result::ok)
                     .ok_or(HostError::Unsupported)?;
-                Some((field.field, self.text(&stored)))
+                Some(self.text(&stored))
             }
             Target::Create | Target::Draft(_) => None,
         };
@@ -155,7 +156,15 @@ impl WorkerHost<'_> {
             .related
             .get_mut(index)
             .ok_or(HostError::Unsupported)?;
-        draft.inserted_original = original;
+        if let Some(original) = original {
+            draft.inserted.insert(
+                field.field,
+                InsertedEntry {
+                    original,
+                    key: DraftKey::fresh(),
+                },
+            );
+        }
         draft.typed.insert(field.field);
         if matches!(target, Target::Draft(_)) {
             // Like typing over an assignment, keep the assigned value in
@@ -175,12 +184,55 @@ impl WorkerHost<'_> {
     }
 
     /// Other inserts with Select on require an existing related row.
+    /// Into the field entered on a saved row the insert is an entry in its
+    /// editor, as typing is: the field has an unsaved change that its
+    /// OnObjectValidate and OnObjectSave see when it is left, and the
+    /// window shows the entry in the editor. Set Field, or an insert into
+    /// another row or field, is not one
+    /// ([#1807](https://github.com/OpenMaker-Dev/openmaker/issues/1807)).
     pub(super) fn replace_related_text(&mut self, field: FieldRef, value: &Value) -> HostResult {
         let target = self.related_target(field.occurrence)?;
         if matches!(target, Target::Create) {
             return Err(HostError::Unsupported);
         }
-        self.write_field_to(field, value, Assignment::Other, Some(target))
+        let entered = match target {
+            Target::Record(record) if self.entered_row_field(field) == Some(record) => {
+                let table = self
+                    .schema()
+                    .and_then(|schema| schema.table_of(field.occurrence))
+                    .ok_or(HostError::Error(ErrorCode::FIELD_MISSING))?
+                    .id;
+                let repetition = field.repetition.max(1);
+                // The editor's original is the stored text, as when the
+                // user begins typing, not an earlier step's draft.
+                let stored = self
+                    .stored_values(table, record)
+                    .ok_or(HostError::Unsupported)?;
+                let original = stored
+                    .get(field.field, repetition)
+                    .map(|value| self.text(value))
+                    .unwrap_or_default();
+                Some((table, record, cell_of(field.field, repetition), original))
+            }
+            _ => None,
+        };
+        self.write_field_to(field, value, Assignment::Other, Some(target))?;
+        if let Some((table, record, cell, original)) = entered {
+            let related = &mut self.s.file.window.state.uncommitted.related;
+            let draft = related
+                .iter_mut()
+                .find(|d| !d.deleted && d.table == table && d.record == Some(record))
+                .ok_or(HostError::Unsupported)?;
+            draft.typed.insert(cell);
+            draft.inserted.insert(
+                cell,
+                InsertedEntry {
+                    original,
+                    key: DraftKey::fresh(),
+                },
+            );
+        }
+        Ok(())
     }
 
     fn write_field_to(

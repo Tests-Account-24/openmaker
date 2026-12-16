@@ -3843,13 +3843,18 @@ fn a_step_leaving_a_changed_field_runs_its_save_trigger() {
 }
 
 /// A popover button labeled "Notes popover", and the popover it opens,
-/// which holds the Notes portal.
+/// which holds the Notes portal and, below it, a one-row portal of Other
+/// tasks ([`add_other_tasks`]) named "Other portal", showing Other
+/// tasks::Code.
 const POPOVER_BUTTON: u64 = 30;
 const POPOVER: u64 = 31;
+const OTHER_PORTAL: u64 = 32;
+const OTHER_CODE: u64 = 33;
 
-/// The Notes portal in a popover. Bounds are relative to the object's
-/// container.
+/// The Notes and Other tasks portals in a popover. Bounds are relative to
+/// the object's container.
 fn popover_the_portal(root: &mut OwnedNode) {
+    add_other_tasks(root);
     let layout = uint_segment(PORTALS);
     let store = om_layout::encode::without_objects(&portal_store(PORTAL_FLAGS), &[PORTAL])
         .expect("the portal at the top level");
@@ -3867,11 +3872,21 @@ fn popover_the_portal(root: &mut OwnedNode) {
     uint(2, POPOVER, &mut popover);
     bytes(4, &rect(85.0, 5.0, 185.0, 425.0), &mut popover);
     uint(6, PORTAL, &mut popover);
+    uint(6, OTHER_PORTAL, &mut popover);
     bytes(18, &opener, &mut popover);
     let objects = [
         button,
         popover,
         portal_object(NOTES_OCCURRENCE, PORTAL_FLAGS, rect(5.0, 5.0, 75.0, 405.0)),
+        portal_with_children(
+            OTHER_PORTAL,
+            OTHER_TASKS,
+            PORTAL_FLAGS,
+            (1, 1),
+            rect(78.0, 5.0, 98.0, 405.0),
+            &[OTHER_CODE],
+        ),
+        field_object(OTHER_CODE, OTHER_TASKS, CODE, rect(0.0, 0.0, 20.0, 300.0)),
     ];
     let store = om_layout::encode::append_to_store(&store, &[POPOVER_BUTTON, POPOVER], &objects);
     root.put(
@@ -3890,14 +3905,28 @@ fn popover_the_portal(root: &mut OwnedNode) {
         ],
         OwnedNode::leaf(Vec::new(), calc("\"Notes popover\"").polish.unwrap()),
     );
+    root.put(
+        &[
+            &[4],
+            &[5],
+            &layout,
+            &[5],
+            &serial::encode(OTHER_PORTAL),
+            &[16],
+        ],
+        text_node(&[], "Other portal"),
+    );
 }
 
 /// Close Popover leaving a portal row's field runs its OnObjectValidate
-/// and OnObjectSave only when the user typed into that field, as a step
-/// leaving it does (#1030), and its OnObjectExit always
+/// and OnObjectSave only when the field has an unsaved editor change, as
+/// a step leaving it does (#1030), and its OnObjectExit always
 /// ([#1807](https://github.com/OpenMaker-Dev/openmaker/issues/1807)).
 /// Another row's Set Field, or a draft Delete Portal Row discarded,
-/// leaves the record changed but not the field.
+/// leaves the record changed but not the field. The user's typing changes
+/// it, and so does Insert Text replacing the contents of the field entered
+/// on a self-join portal's row, whose refusing OnObjectValidate then keeps
+/// the popover open (20). Insert Text into Notes::Body is not supported.
 #[test]
 fn close_popover_saves_a_portal_field_only_when_it_was_typed_into() {
     let close = |label: &str| {
@@ -3928,10 +3957,24 @@ fn close_popover_saves_a_portal_field_only_when_it_was_typed_into() {
                 (TriggerEvent::ObjectModify, 123),
             ],
         );
-        for (id, mark) in [(120, "V"), (121, "S"), (122, "F")] {
+        add_object_triggers(
+            root,
+            OTHER_CODE,
+            &[
+                (TriggerEvent::ObjectValidate, 120),
+                (TriggerEvent::ObjectSave, 121),
+                (TriggerEvent::ObjectExit, 122),
+            ],
+        );
+        // OnObjectValidate refuses while `$$veto` is set.
+        for (id, mark, result) in [
+            (120, "V", "IsEmpty ( $$veto )"),
+            (121, "S", "1"),
+            (122, "F", "1"),
+        ] {
             let log = vec![
                 note("$$trace", &format!("$$trace & \"{mark}\"")),
-                fixture::exit_with("1"),
+                fixture::exit_with(result),
             ];
             add_script(root, &hidden(fixture::script(id, mark, log)));
         }
@@ -3960,6 +4003,25 @@ fn close_popover_saves_a_portal_field_only_when_it_was_typed_into() {
             steps.push(without_dialog(51));
             add_script(root, &fixture::script(id, name, steps));
         }
+        // Insert Text replaces the entered field's text, as typing does.
+        let mut insert = ScriptStep::new(61);
+        insert.set_field_spec(0, Some(field_spec(OTHER_TASKS, CODE, 0)));
+        insert.set_text(0, Some("zz"));
+        insert.set_flag(flag::SELECT_ALL, true);
+        let mut steps = vec![
+            note("$$veto", "1"),
+            go_to_object("\"Other portal\""),
+            go_to_portal_row(1),
+            go_to_field(OTHER_TASKS, CODE),
+            insert,
+        ];
+        steps.extend(close("inserted"));
+        steps.extend([
+            note("$$veto", "\"\""),
+            without_dialog(51),
+            ScriptStep::new(169),
+        ]);
+        add_script(root, &fixture::script(127, "Close after insert", steps));
     });
     let mut app = open(&hosted);
     expect(&mut app, "Show portals", "on Portals");
@@ -3972,6 +4034,7 @@ fn close_popover_saves_a_portal_field_only_when_it_was_typed_into() {
         ("Close untouched", "untouched F:0"),
         ("Close clean row", "clean F:0"),
         ("Close after discard", "discarded F:0"),
+        ("Close after insert", "inserted V:20"),
     ] {
         open_popover(&mut app);
         expect(&mut app, script, expected);
@@ -3981,6 +4044,70 @@ fn close_popover_saves_a_portal_field_only_when_it_was_typed_into() {
     select_first_body(&mut app, "first");
     app.query_all(body_editor()).next().unwrap().type_text("x");
     expect_shown(&mut app, "typed VSF:0");
+}
+
+/// An Insert Text left in the field entered on a self-join portal's row
+/// is that field's editor entry: the window keeps it after the script,
+/// a later script's insert replaces it, and the commit stores the last
+/// one. Each insert shows once, so the window must not keep the first
+/// one's editor text over the second
+/// ([#1807](https://github.com/OpenMaker-Dev/openmaker/issues/1807)).
+#[test]
+fn a_later_insert_into_an_entered_portal_field_replaces_the_first() {
+    let insert = |text: &str| {
+        let mut step = ScriptStep::new(61);
+        step.set_field_spec(0, Some(field_spec(OTHER_TASKS, CODE, 0)));
+        step.set_text(0, Some(text));
+        step.set_flag(flag::SELECT_ALL, true);
+        step
+    };
+    let report = |label: &str| show(&format!("\"{label} \" & Get ( LastError )"));
+    let hosted = host_with("insert-left-entered", |root| {
+        popover_the_portal(root);
+        let first = vec![
+            go_to_object("\"Other portal\""),
+            go_to_portal_row(1),
+            go_to_field(OTHER_TASKS, CODE),
+            insert("zz"),
+            report("first"),
+        ];
+        add_script(root, &fixture::script(124, "Insert first", first));
+        let again = vec![insert("yy"), report("again")];
+        add_script(root, &fixture::script(125, "Insert again", again));
+        let commit = vec![without_dialog(75), report("commit")];
+        add_script(root, &fixture::script(126, "Commit", commit));
+    });
+    let mut app = open(&hosted);
+    expect(&mut app, "Show portals", "on Portals");
+    app.get_by_role_and_label(egui::accesskit::Role::Button, "Notes popover")
+        .click();
+    wait_for_first_body(&mut app, "first");
+    let code = |app: &common::App| {
+        app.query(
+            By::new()
+                .role(egui::accesskit::Role::TextInput)
+                .label("Other tasks::Code"),
+        )
+        .and_then(|editor| editor.value())
+    };
+    expect(&mut app, "Insert first", "first 0");
+    common::wait_until(&mut app, "the first insert in the editor", |app| {
+        app.state().is_settled() && code(app).as_deref() == Some("zz")
+    });
+    expect(&mut app, "Insert again", "again 0");
+    common::wait_until(&mut app, "the second insert in the editor", |app| {
+        app.state().is_settled() && code(app).as_deref() == Some("yy")
+    });
+    expect(&mut app, "Commit", "commit 0");
+    let codes = stored(&hosted, TABLE, &[(CODE, 1)]);
+    assert_eq!(
+        codes
+            .iter()
+            .find(|(id, _)| *id == 2)
+            .map(|(_, c)| c.as_slice()),
+        Some(&["yy".to_owned()][..]),
+        "{codes:?}"
+    );
 }
 
 /// A trigger that refuses the user's exit from a portal row's field gives

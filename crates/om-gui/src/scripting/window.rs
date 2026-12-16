@@ -90,10 +90,11 @@ pub(crate) struct RelatedDraft {
     pub typed: BTreeSet<u64>,
     /// Numeric readings for line inputs and calculated amounts.
     pub first_totals: BTreeMap<u64, FirstTotals>,
-    /// A saved field first edited by Insert Calculated Result or Insert
-    /// Text, and the original text its editor needs if the script leaves
-    /// the edit open.
-    pub inserted_original: Option<(u64, String)>,
+    /// The saved record's cells an insert step entered into their field's
+    /// editor (Insert Calculated Result, Insert Text), as typing does:
+    /// the editor the window shows for each if the script leaves the edit
+    /// open.
+    pub inserted: BTreeMap<u64, InsertedEntry>,
     /// Editor baselines on a saved line. On a new line, the inputs
     /// visible to calculations at assignment. Commit takes `cells`.
     pub assigned_inputs: Cells,
@@ -172,6 +173,18 @@ pub(crate) struct PreparedDraft {
     /// when either changed.
     pub over: Cells,
     pub context: Option<Vec<om_data::PendingRecord>>,
+}
+
+/// An insert step's entry into a saved related field's editor
+/// ([`RelatedDraft::inserted`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct InsertedEntry {
+    /// The field's stored text: the editor's original.
+    pub original: String,
+    /// This entry's own key. The window shows each entry once, so a
+    /// repeated update cannot overwrite what the user typed since, and a
+    /// later insert into the same field still shows.
+    pub key: DraftKey,
 }
 
 /// A related draft's identity ([`RelatedDraft::key`]), unique in the

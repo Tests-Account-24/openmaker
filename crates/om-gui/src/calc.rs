@@ -4754,7 +4754,7 @@ mod tests {
             cells: [(cell, Some("37".into()))].into(),
             typed: [cell].into(),
             first_totals: Default::default(),
-            inserted_original: None,
+            inserted: Default::default(),
             assigned_inputs: Default::default(),
             line_display: Default::default(),
             reserved: None,

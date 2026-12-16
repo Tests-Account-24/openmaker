@@ -377,7 +377,7 @@ impl WorkerHost<'_> {
                         || !key.matches(draft)
                         || !draft.typed.is_empty()
                         || !draft.saved.is_empty()
-                        || draft.inserted_original.is_some()
+                        || !draft.inserted.is_empty()
                         || draft.related_self.is_some()
                         || draft.cells.len() != 1
                         || draft.cells.contains_key(&field.field)
@@ -1686,7 +1686,7 @@ impl WorkerHost<'_> {
                 related.retain(|d| !removed(d));
                 related.push(RelatedDraft {
                     first_totals: Default::default(),
-                    inserted_original: None,
+                    inserted: Default::default(),
                     line_display: Default::default(),
                     assigned_inputs: Default::default(),
                     key: crate::scripting::DraftKey::fresh(),
@@ -2021,7 +2021,7 @@ impl WorkerHost<'_> {
                     }
                     None => related.push(RelatedDraft {
                         first_totals: Default::default(),
-                        inserted_original: None,
+                        inserted: Default::default(),
                         line_display: Default::default(),
                         assigned_inputs: assigned.into_iter().map(|v| (cell, v)).collect(),
                         key: crate::scripting::DraftKey::fresh(),
@@ -2080,7 +2080,7 @@ impl WorkerHost<'_> {
                     .related
                     .push(RelatedDraft {
                         first_totals: Default::default(),
-                        inserted_original: None,
+                        inserted: Default::default(),
                         line_display: Default::default(),
                         assigned_inputs: Default::default(),
                         key,
