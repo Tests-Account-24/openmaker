@@ -745,6 +745,88 @@ mod completeness {
             .any(|b| b.how == NameUse::LayoutByCalculation));
     }
 
+    /// A Perform Script, in a script or a layout button, uses the script
+    /// the runtime performs (`ScriptStep::script_target`): By name with no
+    /// name calculation falls back to the stored key, and an older name
+    /// calculation in slot 1, read for its references, wins over a key in
+    /// a button's `mReserved` without `kScriptKey`, which is read only when
+    /// there is no name.
+    #[test]
+    fn a_perform_script_uses_the_script_the_runtime_performs() {
+        const BUTTON: u64 = 2;
+        let key = StoredKey::from_serial_id(SCRIPT).unwrap();
+        let field_a = ObjectId::Field {
+            table: TABLE,
+            field: A,
+        };
+        // A button performing `step`, its unflagged `mReserved` holding
+        // the script's key.
+        let with_button = |root: &mut OwnedNode, step: &ScriptStep| {
+            let l = uint_segment(LAYOUT);
+            let mut reserved = [0u8; 14];
+            reserved[..6].copy_from_slice(&key.0);
+            let stored = root
+                .child(&[4])
+                .and_then(|n| n.child(&[5]))
+                .and_then(|n| n.child(&l))
+                .and_then(|n| n.child(&[7]))
+                .and_then(|n| n.value.clone())
+                .unwrap();
+            let button =
+                encode::button_object(BUTTON, &object_bounds(), 1, 0, step.flags, &reserved);
+            put(
+                root,
+                &[&[4], &[5], &l, &[7]],
+                encode::append_to_store(&stored, &[BUTTON], &[button]),
+            );
+            let o = serial::encode(BUTTON);
+            text(root, &[&[4], &[5], &l, &[5], &o, &[0x10]], "");
+            if let Some(data) = &step.data {
+                root.put(&[&[4], &[5], &l, &[5], &o, &[0x11]], data.encode(&[0x11]));
+            }
+        };
+        let mut older_name = ScriptStep::new(1);
+        older_name.set_calculation(1, Some(&step_calculation("\"Server \" & A")));
+        let mut by_name_only = ScriptStep::new(1);
+        by_name_only.set_list_value(1, Some(1));
+        by_name_only.set_script_key(Some(key));
+        // (case, step, in a button, uses of the script, by name)
+        for (case, step, button, uses, by_name) in [
+            ("By name, no name", by_name_only, false, 1, false),
+            ("an older name", older_name.clone(), false, 0, true),
+            ("a button's older name", older_name, true, 0, true),
+            ("a button's key", ScriptStep::new(1), true, 1, false),
+        ] {
+            let mut root = base();
+            if button {
+                with_button(&mut root, &step);
+            } else {
+                with_step(&mut root, step);
+            }
+            let graph = graph(&root);
+            assert!(
+                graph.coverage().read_cleanly(),
+                "{case}: {:#?}",
+                graph.coverage()
+            );
+            assert_eq!(
+                graph.uses_of(ObjectId::Script(SCRIPT)).len(),
+                uses,
+                "{case}: {:#?}",
+                graph.uses()
+            );
+            let named = graph.coverage().by_name.iter().any(|b| {
+                b.how == NameUse::ScriptByName && b.place.part.ends_with("Specify by name")
+            });
+            assert_eq!(named, by_name, "{case}");
+            let name_reads_a = graph
+                .uses_of(field_a)
+                .iter()
+                .any(|u| u.place.part.ends_with("Specify by name"));
+            assert_eq!(name_reads_a, by_name, "{case}");
+        }
+    }
+
     /// A reference to a layout the file does not have is broken only while
     /// every layout was listed: a member whose key does not read leaves it
     /// unresolved.

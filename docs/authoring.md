@@ -1943,6 +1943,21 @@ name can be:
 | Design functions | by function: value lists, scripts, layouts and their objects, fields, tables and occurrences | calc-functions.md, Design functions |
 | Plug-in functions | anything | not knowable |
 
+Perform Script, Perform Script on Server and Perform Script on Server
+with Callback, in a script or a layout button, name the script the
+runtime performs, picked as the runtime and `get_layout`'s button
+actions pick it (`ScriptStep::script_target`, script-runtime.md 3.6): By
+name's calculation in slot 2; else a name calculation in slot 1 when the
+step stores no script key (an older by-name form), read for its
+references like slot 2's; else the stored key, which a button's step is
+read for whatever its `kScriptKey` flag says, of another file when
+`kFileReference` is set. Only what is picked counts: By name with no
+calculation is a use of its stored key, not a reference by name, and a
+key beside a name calculation is not a use. A step storing a slot-1 name
+without a script key, and By name with no calculation, come from damaged
+or unusual files; FileMaker has not been measured on either, so for them
+the analysis agrees with OpenMaker's runtime, not verified parity.
+
 A step that names objects in its own parameters is counted, as Execute
 FileMaker Data API is. A request a step sends over the network to any
 server, this file's host included (Insert from URL, Execute URL, Open URL

@@ -20,8 +20,8 @@ use om_hbam::{serial, OwnedNode};
 use om_scripts::display::{step_text_fidelity, MAX_PASTE_STEPS};
 use om_scripts::specs::{self, SortSpec, SpecField};
 use om_scripts::{
-    flag, FieldSpec as StepFieldSpec, Item, Location, ParamKind, Script, ScriptStep, SlotKind,
-    StepData, Unclassified,
+    flag, node_bytes, FieldSpec as StepFieldSpec, Item, Location, ParamKind, Script, ScriptStep,
+    ScriptTarget, SlotKind, StepData, Unclassified,
 };
 use om_transfer::spec::{ExportOptions, FieldFlags, FieldSpec, ImportOptions, Mapping};
 
@@ -517,20 +517,25 @@ fn read_step(
     // Names looked up when the step runs (script-steps.md 11.8, 12.1, 12.4;
     // script-runtime.md 3.6; script-step-params.csv; the by-name table in
     // docs/authoring.md gives each one's source).
-    let choice = step.list_value(1);
-    let script_by_name = match id {
-        PERFORM_SCRIPT => choice == Some(1),
-        // The canonical slot-2 form, or the older name calculation in slot 1.
-        SERVER_SCRIPT | SERVER_SCRIPT_WITH_CALLBACK => {
-            choice == Some(1) || has_calculation(step, 1)
-        }
-        _ => false,
-    };
-    if matches!(
+    //
+    // The script a Perform Script-like step performs, picked as the runtime
+    // and `get_layout`'s button actions pick it (`ScriptStep::script_target`):
+    // a name calculation, else the stored key, which a layout button's step
+    // is read for whatever its flag says. Only what is picked is a use: not
+    // a key stored beside the name, nor a stale key in a button's
+    // `mReserved` beside an older name calculation.
+    let target = matches!(
         id,
         PERFORM_SCRIPT | SERVER_SCRIPT | SERVER_SCRIPT_WITH_CALLBACK
-    ) && choice.is_some_and(|c| c > 1)
-    {
+    )
+    .then(|| step.script_target(in_button));
+    let named_slot = match target {
+        Some(ScriptTarget::Named(slot)) => Some(slot),
+        _ => None,
+    };
+    let script_by_name = named_slot.is_some();
+    let choice = step.list_value(1);
+    if target.is_some() && choice.is_some_and(|c| c > 1) {
         b.unread(
             holder,
             place("Specify by name"),
@@ -542,15 +547,25 @@ fn read_step(
             &[Kind::Script, Kind::DataSource],
         );
     }
-    if script_by_name {
+    if let Some(slot) = named_slot {
         // `script` or `datasource::script` (script-runtime.md 3.6).
+        let at = place("Specify by name");
         b.by_name(
             holder,
-            place("Specify by name"),
+            at.clone(),
             NameUse::ScriptByName,
             None,
             vec![Kind::Script, Kind::DataSource],
         );
+        // The older name calculation in slot 1 is in no location of the
+        // step's schema, which has slot 2's: read here.
+        let calculation = Location::Slot {
+            slot,
+            kind: SlotKind::Calculation,
+        };
+        if !schema.has(&calculation) {
+            slot_calculation(b, &mut cache, step, holder, &at, &place, slot);
+        }
     }
     // Go to Layout and Go to Related Record: 1 the original layout, 3 and
     // 4 a name or number calculation, otherwise the stored key
@@ -748,24 +763,7 @@ fn read_step(
                         kind: SlotKind::Calculation,
                     },
                     _,
-                ) => {
-                    let Some(node) = slot_child(step, slot, SLOT_CALCULATION) else {
-                        continue;
-                    };
-                    b.visit(Structure::StepCalculation);
-                    let found = shared(
-                        b,
-                        &mut cache,
-                        step,
-                        Shared::Calculation(slot),
-                        holder,
-                        &at,
-                        || owned_size(node),
-                        || calculation_found(step, slot),
-                    );
-                    b.count("formulas");
-                    apply(b, holder, &at, &place, &found);
-                }
+                ) => slot_calculation(b, &mut cache, step, holder, &at, &place, slot),
                 (
                     Location::Slot {
                         slot,
@@ -848,10 +846,14 @@ fn read_step(
             }
         }
     }
-    // A layout button's Perform Script names its script whatever its flags
-    // say, as the runtime reads it (`ScriptStep::target_script_id`).
-    if in_button && id == PERFORM_SCRIPT && !script_by_name && step.script_id().is_none() {
-        if let Some(script_id) = step.target_script_id() {
+    // The picked key when the Script parameter, which reads only a key with
+    // `kScriptKey`, did not: a layout button's, whatever its flags say.
+    if let Some(ScriptTarget::Key {
+        id: Some(script_id),
+        ..
+    }) = target
+    {
+        if step.script_key().is_none() {
             script(b, holder, place("Script"), Some(script_id), external);
         }
     }
@@ -879,7 +881,14 @@ fn read_step(
             apply(b, holder, &at, &place, &found);
         }
     }
-    if let Some((reason, detail)) = check_data(b, &mut cache, step, holder, &place("stored data")) {
+    if let Some((reason, detail)) = check_data(
+        b,
+        &mut cache,
+        step,
+        holder,
+        &place("stored data"),
+        named_slot,
+    ) {
         b.unread(
             holder,
             place("stored data"),
@@ -893,17 +902,21 @@ fn read_step(
 
 /// What a step stores that it does not read: data no parameter of its
 /// schema explains (`ScriptStep::unclassified`, but flag bits and the
-/// step value, which hold no reference, and the import and export specs
-/// [`transfer`] reads), and each stored place of a parameter that does not
-/// read (a list choice of the wrong length, text that does not decode). As
-/// one detail, its length bounded. Read once per descriptor (which names
-/// the data), its cost charged first; a cache hit does no work.
+/// step value, which hold no reference, the import and export specs
+/// [`transfer`] reads, and the name calculation in slot `named` that
+/// [`read_step`] reads outside the schema, of which only what a
+/// calculation does not hold), and each stored place of a parameter that
+/// does not read (a list choice of the wrong length, text that does not
+/// decode). As one detail, its length bounded. Read once per descriptor
+/// (which names the data, and so fixes `named`), its cost charged first;
+/// a cache hit does no work.
 fn check_data(
     b: &mut Builder,
     cache: &mut Option<&mut StepCache>,
     step: &ScriptStep,
     holder: ObjectId,
     place: &Place,
+    named: Option<u16>,
 ) -> Option<(UnreadReason, Rc<str>)> {
     let descriptor = step.descriptor();
     if let Some(found) = cache
@@ -922,6 +935,12 @@ fn check_data(
         .filter(|u| !matches!(u, Unclassified::Key(key) if TRANSFER_KEYS.contains(key)))
         // The count beside a slot's several keys, read with them.
         .filter(|u| !matches!(u, Unclassified::SlotChild(n, SLOT_COUNT) if has_aliases(step, *n)))
+        .flat_map(|u| match u {
+            Unclassified::SlotChild(n, SLOT_CALCULATION) if Some(n) == named => {
+                calculation_extras(step, n)
+            }
+            u => vec![u],
+        })
         .take(UNEXPLAINED_SHOWN + 1)
         .map(|u| u.to_string())
         .collect();
@@ -989,6 +1008,50 @@ fn check_data(
         cache.unexplained.insert(descriptor, found.clone());
     }
     found
+}
+
+/// What the calculation in slot `slot` holds besides its streams `04` to
+/// `06`, as `ScriptStep::unclassified` reports it of a calculation the
+/// step's schema has.
+fn calculation_extras(step: &ScriptStep, slot: u16) -> Vec<Unclassified> {
+    let Some(calculation) = slot_child(step, slot, SLOT_CALCULATION) else {
+        return Vec::new();
+    };
+    calculation
+        .children
+        .iter()
+        .filter(|c| !matches!(c.segment.as_slice(), [0x04..=0x06]) || node_bytes(c).is_none())
+        .map(|c| Unclassified::CalculationChild(slot, c.segment.clone()))
+        .collect()
+}
+
+/// The calculation in slot `slot`, read once per data key for the
+/// references it holds, recorded at `at`.
+fn slot_calculation(
+    b: &mut Builder,
+    cache: &mut Option<&mut StepCache>,
+    step: &ScriptStep,
+    holder: ObjectId,
+    at: &Place,
+    place: &dyn Fn(&str) -> Place,
+    slot: u16,
+) {
+    let Some(node) = slot_child(step, slot, SLOT_CALCULATION) else {
+        return;
+    };
+    b.visit(Structure::StepCalculation);
+    let found = shared(
+        b,
+        cache,
+        step,
+        Shared::Calculation(slot),
+        holder,
+        at,
+        || owned_size(node),
+        || calculation_found(step, slot),
+    );
+    b.count("formulas");
+    apply(b, holder, at, place, &found);
 }
 
 /// A step calculation's references (slot `slot`).
