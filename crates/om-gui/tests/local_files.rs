@@ -4588,7 +4588,10 @@ fn field_steps_rewrite_dates_and_stamps_and_duplicate_keeps_a_time_only_stamp() 
 /// ([#1990](https://github.com/OpenMaker-Dev/openmaker/issues/1990)).
 /// Plain text stays an unformatted cell, and so does an auto-entered
 /// account name that replaces styled text of its length. A styled global
-/// is refused too, even set to itself, keeping its stored color.
+/// is refused too, even set to itself, keeping its stored color. Insert
+/// Calculated Result joins its styled text to the field's text, plain or
+/// styled, in the draft or stored, and a face is 3, leaving the draft
+/// ([#2389](https://github.com/OpenMaker-Dev/openmaker/issues/2389)).
 #[test]
 fn set_field_saves_a_color_or_size_and_refuses_other_styles() {
     use fixture::{COUNT, NAME, SETTING, TABLE};
@@ -4599,10 +4602,21 @@ fn set_field_saves_a_color_or_size_and_refuses_other_styles() {
     const BIG: u64 = 41;
     const LOUD: u64 = 42;
     const WHO: u64 = 43;
+    const LINE: u64 = 44;
+    const MORE: u64 = 45;
     let folder = Folder::new("styled-set-field");
     let mut commit = om_scripts::ScriptStep::new(75);
     commit.flags |= om_scripts::flag::NO_INTERACT;
     let error = |name: &str| fixture::set_variable(name, "Get ( LastError )");
+    // Insert Calculated Result [Tasks::field; text], at the field's end.
+    let insert = |field, text: &str| {
+        let set = fixture::set_field(field, text);
+        let mut step = om_scripts::ScriptStep::new(77);
+        step.set_field_spec(0, set.field_spec());
+        step.set_calculation(0, set.calculation(0).as_ref());
+        step
+    };
+    let blue = r#"TextColor ( "blue" ; RGB ( 0 ; 0 ; 255 ) )"#;
     let script = fixture::script(
         1,
         "Style",
@@ -4626,6 +4640,15 @@ fn set_field_saves_a_color_or_size_and_refuses_other_styles() {
             fixture::set_field(WHO, r#"TextColor ( "Hello" ; RGB ( 255 ; 0 ; 0 ) )"#),
             fixture::set_field(SETTING, "Tasks::Setting"),
             error("$global"),
+            // Into plain text, then into the styled text it left.
+            fixture::set_field(LINE, r#""Plain ""#),
+            insert(LINE, blue),
+            insert(LINE, r#"TextSize ( "!" ; 24 )"#),
+            // Into the stored "Red" in red.
+            insert(MORE, blue),
+            error("$inserted"),
+            insert(MORE, r#"TextStyleAdd ( "x" ; Bold )"#),
+            error("$face"),
             commit.clone(),
             error("$saved"),
             // A new record is held in the window's record session.
@@ -4633,14 +4656,20 @@ fn set_field_saves_a_color_or_size_and_refuses_other_styles() {
             fixture::set_field(NOTE, r#"TextColor ( "New" ; RGB ( 255 ; 0 ; 0 ) )"#),
             commit,
             show(
-                r#"$red & "|" & $big & "|" & $bold & "|" & $number & "|" & $restyled & "|" & $global & "|" & PatternCount ( GetAsCSS ( Tasks::Setting ) ; "FF0000" ) & "|" & $saved & "|" & Get ( LastError )"#,
+                r#"$red & "|" & $big & "|" & $bold & "|" & $number & "|" & $restyled & "|" & $global & "|" & PatternCount ( GetAsCSS ( Tasks::Setting ) ; "FF0000" ) & "|" & $inserted & "|" & $face & "|" & $saved & "|" & Get ( LastError )"#,
             ),
         ],
     );
     let mut root = fixture::tree(&[script], true);
     fixture::add_local_accounts(&mut root);
     add_name_field(&mut root);
-    for (id, name) in [(NOTE, "Note"), (BIG, "Big"), (LOUD, "Loud")] {
+    for (id, name) in [
+        (NOTE, "Note"),
+        (BIG, "Big"),
+        (LOUD, "Loud"),
+        (LINE, "Line"),
+        (MORE, "More"),
+    ] {
         fixture::add_field(&mut root, TABLE, id, name, 1, 1, 0, 0, 0);
     }
     // Modification account name (variable 9).
@@ -4660,6 +4689,22 @@ fn set_field_saves_a_color_or_size_and_refuses_other_styles() {
     setting.put(&[&[0xff], &[1]], OwnedNode::leaf(Vec::new(), runs));
     root.put(
         &[&uint_segment(TABLE), &[8], &uint_segment(SETTING)],
+        setting.clone(),
+    );
+    // Record 1's More holds it too, as a record's cell holds text: masked
+    // SCSU, under the header the record writer reads its runs with (the
+    // byte and character counts, then 5).
+    let header = [3u32, 3, 5].map(u32::to_be_bytes).concat();
+    setting.put(&[&[0]], OwnedNode::leaf(Vec::new(), header));
+    let red_text = om_scsu::encode_scsu("Red");
+    setting.put(&[&[1]], OwnedNode::leaf(Vec::new(), red_text));
+    root.put(
+        &[
+            &uint_segment(TABLE),
+            &[5],
+            &om_hbam::serial::encode(1),
+            &uint_segment(MORE),
+        ],
         setting,
     );
     fixture::write_tree(&folder.file(), &root);
@@ -4671,7 +4716,7 @@ fn set_field_saves_a_color_or_size_and_refuses_other_styles() {
     wait_open(&mut app);
     common::open_menu(&mut app, "Scripts");
     common::click(&mut app, "Style");
-    common::wait_for_label(&mut app, "0|0|3|3|3|3|1|0|0");
+    common::wait_for_label(&mut app, "0|0|3|3|3|3|1|0|3|0|0");
     common::click(&mut app, "OK");
     let rows = om_hbam::HbamFile::open(folder.file())
         .unwrap()
@@ -4692,9 +4737,23 @@ fn set_field_saves_a_color_or_size_and_refuses_other_styles() {
         styled(0, NOTE),
         ("Overdue".into(), vec![(0..7, red.clone())])
     );
-    assert_eq!(styled(0, BIG), ("Big".into(), vec![(0..3, size)]));
+    assert_eq!(styled(0, BIG), ("Big".into(), vec![(0..3, size.clone())]));
     assert_eq!(styled(0, NAME), ("Plain".into(), Vec::new()));
     assert_eq!(styled(0, WHO), (fixture::ACCOUNT.into(), Vec::new()));
+    let blue = vec![0, 4, 0, 0, 0, 0, 0, 12, 0, 0, 255, 255, 0];
+    // Unformatted text in a formatted cell takes its default style.
+    let plain = vec![0, 0, 0, 0, 0, 0, 0, 12, 0, 0, 0, 255, 0];
+    assert_eq!(
+        styled(0, LINE),
+        (
+            "Plain blue!".into(),
+            vec![(0..6, plain), (6..10, blue.clone()), (10..11, size)]
+        )
+    );
+    assert_eq!(
+        styled(0, MORE),
+        ("Redblue".into(), vec![(0..3, red.clone()), (3..7, blue)])
+    );
     assert_eq!(styled(2, NOTE), ("New".into(), vec![(0..3, red)]));
     assert!(!rows[0].cells.contains_key(&LOUD));
     assert_eq!(rows[0].text(COUNT).unwrap().unwrap(), "3");

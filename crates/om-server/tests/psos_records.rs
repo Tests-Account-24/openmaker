@@ -2300,18 +2300,37 @@ fn a_calculation_over_a_cell_the_server_cannot_read_is_refused() {
 /// the field keeping its value, since the server's writes store text
 /// alone; a global keeps the styled value for the session
 /// ([#1990](https://github.com/OpenMaker-Dev/openmaker/issues/1990)).
+/// Insert Calculated Result appends it the same way, after a global's own
+/// styled text
+/// ([#2389](https://github.com/OpenMaker-Dev/openmaker/issues/2389)).
 #[test]
 fn a_styled_value_is_refused_in_a_record_and_kept_in_a_global() {
     let mut root = tree();
     let red = r#"TextColor ( "Red" ; RGB ( 255 ; 0 ; 0 ) )"#;
+    let blue = r#"TextColor ( "blue" ; RGB ( 0 ; 0 ; 255 ) )"#;
+    // Insert Calculated Result [Tasks::field; text], at the field's end.
+    let insert = |field, text: &str| {
+        let set = fixture::set_field(field, text);
+        let mut step = ScriptStep::new(77);
+        step.set_field_spec(0, set.field_spec());
+        step.set_calculation(0, set.calculation(0).as_ref());
+        step
+    };
+    let css = |color: &str| format!(r#"PatternCount ( GetAsCSS ( Tasks::Setting ) ; "{color}" )"#);
     let steps = vec![
         fixture::on(86, true),
         fixture::set_field(NAME, red),
         set_var("$name", "Get ( LastError )"),
         fixture::set_field(fixture::SETTING, red),
-        exit_with(
-            r#"$name & "|" & Get ( LastError ) & "|" & Tasks::Name & "|" & PatternCount ( GetAsCSS ( Tasks::Setting ) ; "FF0000" )"#,
-        ),
+        set_var("$global", "Get ( LastError )"),
+        insert(NAME, blue),
+        set_var("$inserted", "Get ( LastError )"),
+        insert(fixture::SETTING, blue),
+        exit_with(&format!(
+            r#"$name & "|" & $global & "|" & $inserted & "|" & Get ( LastError ) & "|" & Tasks::Name & "|" & Tasks::Setting & "|" & {} & "|" & {}"#,
+            css("FF0000"),
+            css("0000FF"),
+        )),
     ];
     root.put(
         &[&[17], &[5], &uint_segment(8)],
@@ -2320,7 +2339,7 @@ fn a_styled_value_is_refused_in_a_record_and_kept_in_a_global() {
     let file = TempFile::from_tree("psos-styled-value", &root);
     let port = server::start(&file);
     let (mut client, _) = server::logged_in(port, "client");
-    assert_eq!(run(&mut client, 8).1, "3|0|Write tests|1");
+    assert_eq!(run(&mut client, 8).1, "3|0|3|0|Write tests|Redblue|1|1");
 }
 
 /// A new record's looked-up value read before its commit (#474) is not

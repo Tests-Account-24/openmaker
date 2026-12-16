@@ -3566,6 +3566,10 @@ impl<'a> WorkerHost<'a> {
                 if value.is_invalid() || self.text(&value).is_empty() {
                     return Err(HostError::Unsupported);
                 }
+                // A related record takes no character styles (#1990).
+                if !self.styled_text(&value).is_plain() {
+                    return Err(ErrorCode::UNAVAILABLE.into());
+                }
                 let window = &self.s.file.window;
                 if let Some(row) = window
                     .state
@@ -3596,10 +3600,28 @@ impl<'a> WorkerHost<'a> {
         self.insert(target, value)
     }
 
-    /// `current` with `inserted` in place of what an insert replaces: all
-    /// of it with Select; in the focused field its selection, all of it
-    /// when a step selected it, else nothing at its end; in another field
-    /// nothing at its end. Also the selection after it: the insertion
+    /// The characters of a field's text, `len` of them, that an insert
+    /// replaces, as the first and how many: all of it with Select; in the
+    /// focused field its selection, all of it when a step selected it,
+    /// else nothing at its end; in another field nothing at its end.
+    fn replaced(&self, len: usize, select_all: bool, focused: bool) -> (usize, usize) {
+        let state = &self.s.file.window.state;
+        match (select_all, focused) {
+            (true, _) => (0, len),
+            (false, true) => match state.selection {
+                Some((start, size)) => {
+                    let start = (start as usize).saturating_sub(1).min(len);
+                    (start, (size as usize).min(len - start))
+                }
+                None if state.select => (0, len),
+                None => (len, 0),
+            },
+            (false, false) => (len, 0),
+        }
+    }
+
+    /// `current` with `inserted` in place of what an insert replaces
+    /// ([`Self::replaced`]). Also the selection after it: the insertion
     /// point after the inserted text, `None` at the end.
     fn splice(
         &self,
@@ -3608,25 +3630,42 @@ impl<'a> WorkerHost<'a> {
         select_all: bool,
         focused: bool,
     ) -> (String, Option<(u64, u64)>) {
-        let state = &self.s.file.window.state;
         let chars: Vec<char> = current.chars().collect();
-        let (start, size) = match (select_all, focused) {
-            (true, _) => (0, chars.len()),
-            (false, true) => match state.selection {
-                Some((start, size)) => {
-                    let start = (start as usize).saturating_sub(1).min(chars.len());
-                    (start, (size as usize).min(chars.len() - start))
-                }
-                None if state.select => (0, chars.len()),
-                None => (chars.len(), 0),
-            },
-            (false, false) => (chars.len(), 0),
-        };
+        let (start, size) = self.replaced(chars.len(), select_all, focused);
         let mut text: String = chars[..start].iter().collect();
         text.push_str(inserted);
         text.extend(&chars[start + size..]);
         let caret = start + inserted.chars().count();
         let at_end = start + size == chars.len();
+        (text, (!at_end).then_some((caret as u64 + 1, 0)))
+    }
+
+    /// [`Self::splice`] of text with character styles
+    /// ([#2389](https://github.com/OpenMaker-Dev/openmaker/issues/2389)):
+    /// the inserted text keeps its own runs and the text around it its
+    /// own, equal neighbours joined as `&` joins them. FileMaker's styles
+    /// for inserted text are unmeasured.
+    fn splice_styled(
+        &self,
+        current: &om_data::calc::Text,
+        inserted: &om_data::calc::Text,
+        select_all: bool,
+        focused: bool,
+    ) -> (om_data::calc::Text, Option<(u64, u64)>) {
+        let whole = current.as_str();
+        // The byte offset of each character, and of the end.
+        let at: Vec<usize> = whole
+            .char_indices()
+            .map(|(at, _)| at)
+            .chain([whole.len()])
+            .collect();
+        let chars = at.len() - 1;
+        let (start, size) = self.replaced(chars, select_all, focused);
+        let mut text = current.slice(0..at[start]);
+        text.push(inserted);
+        text.push(&current.slice(at[start + size]..whole.len()));
+        let caret = start + inserted.as_str().chars().count();
+        let at_end = start + size == chars;
         (text, (!at_end).then_some((caret as u64 + 1, 0)))
     }
 
@@ -3684,6 +3723,11 @@ impl<'a> WorkerHost<'a> {
             || self.text(value).is_empty()
         {
             return Err(HostError::Unsupported);
+        }
+        // The row's record takes no character styles (#1990): 3 rather
+        // than the text alone spliced into the row's text (#2389).
+        if !self.styled_text(value).is_plain() {
+            return Err(ErrorCode::UNAVAILABLE.into());
         }
         let selection = if select_all {
             self.replace_related_text(field, value)?;
@@ -6633,7 +6677,6 @@ impl Fields for WorkerHost<'_> {
         if self.s.file.window.state.mode == Mode::Browse && self.is_container_field(&name) {
             return Err(ErrorCode::UNAVAILABLE.into());
         }
-        let inserted = self.written_text(target.field, &name, &value);
         let focused = self.s.file.window.state.focus.as_deref() == Some(name.as_str());
         let current = {
             let (window, provider) = self.wp();
@@ -6642,8 +6685,24 @@ impl Fields for WorkerHost<'_> {
                 .map_err(data_error)?
                 .unwrap_or_default()
         };
-        let (text, selection) = self.splice(&current, &inserted, target.select_all, focused);
-        self.write_named(&name, text)?;
+        let selection = match self.styled_insert(&name, &value, &current)? {
+            // Text with character styles goes in with them, written as
+            // Set Field writes it, or the step is 3 and the field is
+            // unchanged (#2389).
+            Some((field, held, inserted)) => {
+                let (text, selection) =
+                    self.splice_styled(&held, &inserted, target.select_all, focused);
+                self.write_field(field, &Value::Text(text), writes::Assignment::Other)?;
+                selection
+            }
+            None => {
+                let inserted = self.written_text(target.field, &name, &value);
+                let (text, selection) =
+                    self.splice(&current, &inserted, target.select_all, focused);
+                self.write_named(&name, text)?;
+                selection
+            }
+        };
         if focused {
             let state = &mut self.s.file.window.state;
             state.typing = Some(name);

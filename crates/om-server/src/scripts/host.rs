@@ -5532,9 +5532,20 @@ impl FieldSteps for ServerHost {
         } else {
             let old = self.value_of(field).unwrap_or_else(|_| Value::empty_text());
             let cx = self.cx();
-            let mut text = old.to_text(&cx).into_string();
-            text.push_str(value.to_text(&cx).as_str());
-            Value::text(text)
+            let inserted = value.to_text(&cx);
+            if inserted.is_plain() {
+                let mut text = old.to_text(&cx).into_string();
+                text.push_str(inserted.as_str());
+                Value::text(text)
+            } else {
+                // Text with character styles keeps them after the field's
+                // own styled text: a record's field refuses it (3,
+                // [`Self::store_value`]) rather than store the text alone,
+                // and a global keeps it (#2389).
+                let mut text = old.to_text(&cx);
+                text.push(&inserted);
+                Value::Text(text)
+            }
         };
         self.store_value(field, value)
     }
