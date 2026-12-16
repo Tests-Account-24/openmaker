@@ -456,10 +456,8 @@ mod tests {
             path: std::path::PathBuf::new(),
             current_record: false,
         };
-        // The bundled fonts have no U+FFFD: it is drawn as a box.
         let mut app = Harness::builder()
             .with_context_setup(crate::theme::install)
-            .allow_missing_glyphs()
             .build_ui_state(
                 |ui, (d, answer): &mut (PdfDialog, Option<Answer>)| {
                     if let Some(chosen) = pdf(ui, d) {
