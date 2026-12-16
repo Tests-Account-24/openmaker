@@ -2373,12 +2373,18 @@ fn conditional_color_overrides_character_colors_but_not_placeholders() {
     common::wait_until(&mut empty, "placeholder", |app| {
         rendered_text(app, "Given name").is_some()
     });
-    assert!(rendered_text(&empty, "Given name")
-        .unwrap()
-        .job
-        .sections
-        .iter()
-        .all(|section| section.format.color != Color32::GREEN));
+    let placeholder_color = |app: &common::App| {
+        rendered_text(app, "Given name").unwrap().job.sections[0]
+            .format
+            .color
+    };
+    let at_rest = placeholder_color(&empty);
+    assert_ne!(at_rest, Color32::GREEN);
+    // With the keyboard, the empty field's editor keeps the placeholder in
+    // its placeholder style's color, not egui's hint color.
+    common::text_field(&empty, "Given").focus();
+    empty.run_steps(4);
+    assert_eq!(placeholder_color(&empty), at_rest);
 }
 
 #[test]

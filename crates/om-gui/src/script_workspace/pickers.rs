@@ -861,8 +861,11 @@ pub(super) enum FieldTarget {
         field: u64,
         repetition: i16,
     },
-    /// A variable target (`$name`, `$$name`).
-    Variable(String),
+    /// Insert File shares its repetition with the variable target.
+    Variable {
+        name: String,
+        repetition: Option<i16>,
+    },
 }
 
 /// Specify Field: the table occurrence pop-up and its table's fields,
@@ -876,9 +879,9 @@ pub(super) struct SpecifyField {
     occurrence: Option<u64>,
     field: Option<u64>,
     repetition: String,
-    /// A spec's repetition 0 (the repetition is a calculation, slot 10),
-    /// answered again while the repetition shown (1) is not edited.
-    calculated_repetition: bool,
+    /// Keep the stored formula until the user replaces it with a number.
+    calculated_repetition: Option<String>,
+    shared_repetition: bool,
     /// Give the first field the keyboard once.
     focus: bool,
 }
@@ -896,7 +899,8 @@ impl SpecifyField {
             occurrence: first_occurrence,
             field: None,
             repetition: "1".into(),
-            calculated_repetition: false,
+            calculated_repetition: None,
+            shared_repetition: false,
             focus: true,
         };
         match current {
@@ -907,16 +911,31 @@ impl SpecifyField {
             }) => {
                 picker.occurrence = Some(occurrence);
                 picker.field = Some(field);
-                picker.repetition = repetition.max(1).to_string();
-                picker.calculated_repetition = repetition == 0;
+                picker.set_repetition(repetition);
             }
-            Some(FieldTarget::Variable(name)) if target => {
+            Some(FieldTarget::Variable { name, repetition }) if target => {
                 picker.variable = true;
                 picker.variable_name = name;
+                if let Some(n) = repetition {
+                    picker.set_repetition(n);
+                }
             }
             _ => {}
         }
         picker
+    }
+
+    fn set_repetition(&mut self, n: i16) {
+        self.repetition = n.max(1).to_string();
+        self.calculated_repetition = (n == 0).then(|| self.repetition.clone());
+    }
+
+    pub(super) fn inline_repetition(&mut self, shared: bool, formula: Option<String>) {
+        self.shared_repetition = shared;
+        if let (Some(stored), Some(text)) = (&mut self.calculated_repetition, formula) {
+            self.repetition.clone_from(&text);
+            *stored = text;
+        }
     }
 
     pub fn title(&self) -> &'static str {
@@ -952,19 +971,35 @@ impl SpecifyField {
     }
 
     fn answer(&self) -> Option<FieldTarget> {
+        let repetition = || {
+            if self.calculated_repetition.as_ref() == Some(&self.repetition) {
+                Some(0)
+            } else {
+                self.repetition
+                    .trim()
+                    .parse::<i16>()
+                    .ok()
+                    .filter(|r| *r >= 1)
+            }
+        };
         if self.variable {
             let name = self.variable_name.trim();
-            return (name.starts_with('$') && name.len() > 1 && name != "$$")
-                .then(|| FieldTarget::Variable(name.to_owned()));
+            if !name.starts_with('$') || name.len() <= 1 || name == "$$" {
+                return None;
+            }
+            return Some(FieldTarget::Variable {
+                name: name.to_owned(),
+                repetition: if self.shared_repetition {
+                    Some(repetition()?)
+                } else {
+                    None
+                },
+            });
         }
-        let repetition = match self.repetition.trim() {
-            "1" if self.calculated_repetition => 0,
-            text => text.parse::<i16>().ok().filter(|r| *r >= 1)?,
-        };
         Some(FieldTarget::Field {
             occurrence: self.occurrence?,
             field: self.field?,
-            repetition,
+            repetition: repetition()?,
         })
     }
 
@@ -1010,6 +1045,7 @@ impl SpecifyField {
             }
             ui.add_space(10.0);
             let (row, _) = ui.allocate_exact_size(vec2(full, CONTROL_HEIGHT), Sense::hover());
+            let repetition_enabled = field_enabled || self.shared_repetition;
             let label_rect =
                 Rect::from_min_size(row.min + vec2(indent, 0.0), vec2(80.0, CONTROL_HEIGHT));
             left_label(
@@ -1017,22 +1053,26 @@ impl SpecifyField {
                 label_rect,
                 "Repetition:",
                 body(),
-                if field_enabled {
+                if repetition_enabled {
                     theme::TEXT
                 } else {
                     theme::DISABLED
                 },
             );
+            let width = match self.calculated_repetition.as_deref() {
+                None | Some("1") => 60.0,
+                _ => full - indent - 80.0,
+            };
             let rep_rect = Rect::from_min_size(
                 pos2(label_rect.left() + 80.0, row.top()),
-                vec2(60.0, CONTROL_HEIGHT),
+                vec2(width, CONTROL_HEIGHT),
             );
             text_field(
                 ui,
                 rep_rect,
                 &mut self.repetition,
                 "Field Repetition",
-                field_enabled,
+                repetition_enabled,
             );
             if self.target {
                 ui.add_space(14.0);
@@ -1387,24 +1427,49 @@ mod tests {
         picker.variable_name = "$$count".into();
         assert_eq!(
             picker.answer(),
-            Some(FieldTarget::Variable("$$count".into()))
+            Some(FieldTarget::Variable {
+                name: "$$count".into(),
+                repetition: None
+            })
         );
         let fields = SpecifyField::new(
             names.clone(),
-            Some(FieldTarget::Variable("$x".into())),
+            Some(FieldTarget::Variable {
+                name: "$x".into(),
+                repetition: None,
+            }),
             false,
         );
         assert!(!fields.variable);
-        // A calculated repetition (spec repetition 0) shows 1 and stays 0
-        // until the repetition is edited.
+        // Insert File keeps the index when switching to a variable. A
+        // literal 1 replaces the formula even though it is the default.
         let calculated = FieldTarget::Field {
             occurrence: 0xd00002,
             field: 1,
             repetition: 0,
         };
-        let mut picker = SpecifyField::new(names, Some(calculated.clone()), false);
-        assert_eq!(picker.repetition, "1");
+        let mut picker = SpecifyField::new(names, Some(calculated.clone()), true);
+        picker.inline_repetition(true, Some("$i".into()));
+        assert_eq!(picker.repetition, "$i");
         assert_eq!(picker.answer(), Some(calculated));
+        picker.variable = true;
+        picker.variable_name = "$out".into();
+        assert!(matches!(
+            picker.answer(),
+            Some(FieldTarget::Variable {
+                repetition: Some(0),
+                ..
+            })
+        ));
+        picker.repetition = "1".into();
+        assert!(matches!(
+            picker.answer(),
+            Some(FieldTarget::Variable {
+                repetition: Some(1),
+                ..
+            })
+        ));
+        picker.variable = false;
         picker.repetition = "2".into();
         assert!(matches!(
             picker.answer(),

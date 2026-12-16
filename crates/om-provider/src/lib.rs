@@ -2253,10 +2253,12 @@ impl NativeProvider {
             .table(table)
             .and_then(|table| table.fields.get(&field))
             .ok_or_else(|| DataError::with_code(102, "The field is missing."))?;
-        let options = self
+        let catalog = self
             .catalog
             .table(table)
-            .and_then(|table| table.field(field))
+            .ok_or_else(|| DataError::with_code(102, "The field is missing."))?;
+        let options = catalog
+            .field(field)
             .and_then(om_hbam::Field::decoded_options);
         let date = om_data::rules::global_date_assignment(
             &schema,
@@ -2270,7 +2272,7 @@ impl NativeProvider {
             Some(date) => date,
             None => om_data::rules::global_text_assignment(
                 &schema,
-                table,
+                catalog,
                 definition,
                 options.as_ref(),
                 local,
@@ -3589,13 +3591,12 @@ impl NativeProvider {
         if self.external.route(table).is_none() {
             self.require_delete(table, record_id)?;
         }
-        // The record this window's editing locked (`record.prepare_edit`)
-        // is deleted under that lock; a session holding more (a related
-        // record's write, container data) goes first, which lets it go.
+        // Delete under the edit lock. When the session holds other work,
+        // send only the deletion and discard the drafts after readback.
         if let Ok(record) = u64::try_from(record_id) {
             match self.session_edit(table, record) {
                 Some(true) => return self.delete_edited(table, record_id),
-                Some(false) => om_data::DataProvider::revert_record_session(self)?,
+                Some(false) => return self.delete_with_drafts(table, record),
                 None => {}
             }
         }
@@ -5562,7 +5563,7 @@ impl DataProvider for NativeProvider {
         &mut self,
         change: om_data::layout_placement::PartsChange,
     ) -> Result<om_data::layout_objects::FramedObjects, DataError> {
-        use om_data::layout_placement::PartChange;
+        use om_data::layout_placement::{self, PartChange};
         self.require_writable()?;
         let (action, part, part_type, size) = match change.change {
             PartChange::Add { part_type, size } => {
@@ -5597,6 +5598,31 @@ impl DataProvider for NativeProvider {
         let refreshed = self.refresh_layout_downloads();
         let set = set?;
         refreshed?;
+        // The host recognizes an addition by kind and height. Another
+        // client could have added that same part after moving its top.
+        // Check the refreshed member, without another network request.
+        if let (false, PartChange::Add { part_type, size }, Some(top)) =
+            (set.changed, change.change, change.added_top)
+        {
+            let matches = download_tree(&self.layout_downloads)?
+                .at(&[4, 5, u64::from(change.layout)])
+                .is_some_and(|member| {
+                    let member = member.to_owned_node();
+                    om_protocol::authoring::layout_revision(&member) == set.revision
+                        && layout_placement::parts(&member).is_ok_and(|parts| {
+                            parts.iter().any(|p| {
+                                p.part_type == part_type && p.top == top && p.height == size
+                            })
+                        })
+                });
+            if !matches {
+                return Err(DataError::with_code(
+                    layout_placement::CONFLICT,
+                    "The layout changed. OpenMaker couldn't verify the part's position. \
+                     Check the layout before trying again.",
+                ));
+            }
+        }
         Ok(set)
     }
 

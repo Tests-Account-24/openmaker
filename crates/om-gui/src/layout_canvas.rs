@@ -469,6 +469,9 @@ pub(crate) struct CanvasState {
     /// A layout read again no longer has objects that unsaved control or
     /// text changes were made to; the changes are kept.
     orphaned_drafts: bool,
+    /// Save Layout places one field at a time, then sends its control.
+    /// Keep the host's key until a read can confirm the field is still there.
+    placed_control: Option<u64>,
     /// The objects of the layout as last read (kept while it is read
     /// again): an object is deleted when a read lacks one of them, not when
     /// a read is older than an object just placed.
@@ -816,6 +819,29 @@ impl CanvasState {
         &self.controls
     }
 
+    pub(crate) fn set_placed_control(
+        &mut self,
+        key: u64,
+        control: (u32, Option<u64>),
+        revision: om_data::layout_placement::Revision,
+    ) {
+        self.set_control(key, control, (0, 0), Some(revision));
+        self.placed_control = self.controls.objects.contains_key(&key).then_some(key);
+    }
+
+    /// Only a fresh reply can tell us this field disappeared. The canvas
+    /// may still show the layout from before placement, and a deletion
+    /// can leave the next geometry identical to that one.
+    pub(crate) fn check_placed_control(&mut self, geometry: &LayoutGeometry) {
+        if let Some(key) = self.placed_control.take() {
+            if geometry.objects.iter().any(|object| object.key == key) {
+                self.known_keys.insert(key);
+            } else if self.controls.objects.contains_key(&key) {
+                self.orphaned_drafts = true;
+            }
+        }
+    }
+
     /// Show object `key`'s field as `control` with value list `value_list`
     /// (`None`: as stored), set on the layout at `revision` (the first
     /// change's revision is kept, as for [`Self::set_frame`]). The control
@@ -851,6 +877,7 @@ impl CanvasState {
 
     /// Revert Layout, or the host's answer to Save Layout.
     pub(crate) fn drop_controls(&mut self) {
+        self.placed_control = None;
         self.controls = ControlChanges::default();
     }
 

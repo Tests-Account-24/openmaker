@@ -69,6 +69,10 @@ const MATCHED: u64 = 7;
 const AMOUNT: u64 = 8;
 const BY_GLOBAL: u64 = 0xd0_0048;
 const BY_INDEXED: u64 = 0xd0_0049;
+/// The occurrence of Notes related by Tasks::Setting = Task, of
+/// `a_stored_global_match_field_relates_until_the_session_sets_it` and
+/// `an_unreadable_global_key_gives_3_and_repetitions_above_255_relate`.
+const BY_SETTING: u64 = 0xd0_004a;
 
 fn names() -> NameTable {
     let mut names = fixture::names();
@@ -95,6 +99,7 @@ fn names() -> NameTable {
         (BY_LINE, "ByLine"),
         (BY_GLOBAL, "ByGlobal"),
         (BY_INDEXED, "ByIndexed"),
+        (BY_SETTING, "BySetting"),
     ] {
         names.add_occurrence(occurrence, name, NOTES);
     }
@@ -812,10 +817,26 @@ fn a_stored_time_matches_text_and_numbers_by_its_value() {
 ///   are not `B` and `A`.
 /// - A key of a CR alone has no line: it relates nothing, not the records
 ///   whose key is empty (Hi) or also a CR (b-note).
+///
+/// The last three rows hold keys that are equal in the value index alone,
+/// whose candidates the read checks again as the scan compares (#2045):
+///
+/// - English `ß` and `ss` have the same flattened weights: task 1
+///   (`ß¶B`) relates a-note (`ß`) and w (`B`), task 2 (`ss`) b-note alone.
+/// - 109 `X`s and `a`, and 109 `X`s and `b`, share the first 219 bytes
+///   of their keys, all the index keeps (query-program.md 7.1): each task
+///   relates the notes of its own key.
+/// - A line of U+0000, which has no primary weight, keys as the empty
+///   text: it relates nothing, not the records whose key is empty (Hi).
+///
+/// What FileMaker relates in these three rows is unmeasured.
 #[test]
 fn multiline_text_keys_relate_the_same_records_during_an_edit() {
-    type Row = (u32, [&'static str; 2], [&'static str; 3], &'static str);
-    let rows: [Row; 3] = [
+    type Row<'a> = (u32, [&'a str; 2], [&'a str; 3], &'a str);
+    let long = |last: char| format!("{}{last}", "X".repeat(109));
+    let (long_a, long_b) = (long('a'), long('b'));
+    let long_listed = format!("C\r{long_a}");
+    let rows: [Row; 6] = [
         (
             21,
             ["A\rB", "B"],
@@ -829,6 +850,24 @@ fn multiline_text_keys_relate_the_same_records_during_an_edit() {
             "a-note|a-note/a-note|a-note",
         ),
         (21, ["\r", "B"], ["\r", "A\rB", "C\rA"], "|a-note/|a-note"),
+        (
+            21,
+            ["ß\rB", "ss"],
+            ["ss", "ß", "B"],
+            "a-note,w|b-note/a-note,w|b-note",
+        ),
+        (
+            21,
+            [&long_a, &long_b],
+            [&long_b, &long_a, &long_listed],
+            "a-note,w|b-note/a-note,w|b-note",
+        ),
+        (
+            21,
+            ["\u{0}", "\u{0}\rB"],
+            ["B", "A\rB", "C\rA"],
+            "|b-note,a-note/|b-note,a-note",
+        ),
     ];
     for (n, (language, tasks_keys, notes_keys, expected)) in rows.into_iter().enumerate() {
         let mut root = tree();
@@ -907,8 +946,8 @@ fn multiline_text_keys_relate_the_same_records_during_an_edit() {
 /// both predicates. Each row changes one thing:
 ///
 /// - Long keys: task Ship and a-note keyed by 109 `X`s and `a`, b-note by
-///   109 `X`s and `b`. Only a-note relates, though the value index, which
-///   keeps a key's first 219 bytes, would relate b-note too (#2045).
+///   109 `X`s and `b`. Only a-note relates, though b-note's key shares
+///   the first 219 bytes a value index keeps (#2045).
 /// - Notes::Task indexed in German, which this server cannot key, with no
 ///   stored index: both notes still relate, where a read through that
 ///   index gives 3 (`server_scripts_follow_relationships`).
@@ -1016,6 +1055,174 @@ fn a_global_second_key_relates_by_the_first_key() {
             keys[1]
         );
     }
+}
+
+/// A global match field relates by the session's value, which starts as
+/// the file's stored one
+/// (<https://github.com/OpenMaker-Dev/openmaker/issues/2103>).
+/// Tasks::Setting, a global with two repetitions, stores `Ship` and
+/// `Write tests`: Go to Related Record shows the notes whose Task is
+/// either, b-note, a-note and w, with no Set Field first. A repetition the
+/// session sets wins over its stored value, an empty one too: with
+/// repetition 2 emptied only the two Ship notes relate. With repetition 1
+/// stored as bytes this server cannot decode (a lone surrogate), the step
+/// gives 3 rather than relate by repetition 2 alone; once the session sets
+/// repetition 1, its stored bytes no longer count.
+///
+/// FileMaker's result is inferred from Claris's description of global
+/// fields; a FileMaker Server script over a stored global match field is
+/// unmeasured.
+#[test]
+fn a_stored_global_match_field_relates_until_the_session_sets_it() {
+    let mut base = tree();
+    let tasks = uint_segment(TABLE);
+    base.put(
+        &[&tasks, &[3], &[5], &uint_segment(fixture::SETTING), &[2]],
+        OwnedNode::leaf(Vec::new(), definition(1, 1, 0x1_0000, 2)),
+    );
+    base.put(
+        &[&tasks, &[8], &uint_segment(fixture::SETTING * 256 + 2)],
+        text_node(&[], "Write tests"),
+    );
+    fixture::add_occurrence(&mut base, BY_SETTING, "BySetting", NOTES);
+    fixture::add_relationship(
+        &mut base,
+        50,
+        (OCCURRENCE, fixture::SETTING),
+        0,
+        (BY_SETTING, TASK),
+    );
+    let related = "Substitute ( List ( BySetting::Body ) ; ¶ ; \",\" )";
+    base.put(
+        &[&[17], &[5], &uint_segment(14)],
+        script(
+            14,
+            "Global match",
+            vec![
+                fixture::on(86, true),
+                fixture::go_to_record(1),
+                go_to_related(BY_SETTING, NOTES_LAYOUT),
+                set_var("$r", "Get ( LastError ) & \",\" & Get ( FoundCount )"),
+                fixture::go_to_layout(fixture::LAYOUT),
+                ScriptStep::new(23),
+                fixture::go_to_record(1),
+                set_field(fixture::SETTING, 1, "\"Ship\""),
+                set_var("$r", &format!("$r & \"|\" & {related}")),
+                set_field(fixture::SETTING, 2, "\"\""),
+                exit_with(&format!("$r & \"|\" & {related}")),
+            ],
+        )
+        .encode(),
+    );
+    // Repetition 1's stored cell, and the script's result.
+    let rows: [(OwnedNode, &str); 2] = [
+        (text_node(&[], "Ship"), "0,3|b-note,a-note,w|b-note,a-note"),
+        (
+            OwnedNode::leaf(Vec::new(), vec![0x54, 0x82, 0x5a]),
+            "3,4|b-note,a-note,w|b-note,a-note",
+        ),
+    ];
+    for (n, (cell, expected)) in rows.into_iter().enumerate() {
+        let mut root = base.clone();
+        root.put(&[&tasks, &[8], &uint_segment(fixture::SETTING)], cell);
+        let file = TempFile::from_tree(&format!("psos-related-stored-global-{n}"), &root);
+        let port = server::start(&file);
+        let (mut client, _) = server::logged_in(port, "client");
+        assert_eq!(run(&mut client, 14), (0, expected.to_string()), "row {n}");
+    }
+}
+
+/// Tasks::Setting as in
+/// `a_stored_global_match_field_relates_until_the_session_sets_it`, with
+/// 256 repetitions and repetition 1 stored as bytes this server cannot
+/// decode, joined to Notes with Tasks::Tags (empty on task 1) by four
+/// two-key relationships: `Tags = Task` and `Setting = Body` in both
+/// orders, read through the value index, and `Tags ≠ Task` with
+/// `Setting = Body`, `Setting ≠ Body` with `Tags = Task`, read by a scan.
+/// Go to Related Record from task 1 gives 3 for each, before any note is
+/// compared, although the empty Tags would relate nothing. Once a step
+/// sets Setting[1] empty, the same four give 101. Then with only
+/// Setting[256] set to `Ship`, a repetition whose stored cell the server
+/// does not know (#2260), Setting = Task relates b-note and a-note.
+///
+/// Refusing with 3 whatever the other keys hold is OpenMaker's choice;
+/// what FileMaker Server does with these keys is unmeasured.
+#[test]
+fn an_unreadable_global_key_gives_3_and_repetitions_above_255_relate() {
+    let mut root = tree();
+    let tasks = uint_segment(TABLE);
+    root.put(
+        &[&tasks, &[3], &[5], &uint_segment(fixture::SETTING), &[2]],
+        OwnedNode::leaf(Vec::new(), definition(1, 1, 0x1_0000, 256)),
+    );
+    root.put(
+        &[&tasks, &[8], &uint_segment(fixture::SETTING)],
+        OwnedNode::leaf(Vec::new(), vec![0x54, 0x82, 0x5a]),
+    );
+    fixture::add_occurrence(&mut root, BY_SETTING, "BySetting", NOTES);
+    fixture::add_relationship(
+        &mut root,
+        50,
+        (OCCURRENCE, fixture::SETTING),
+        0,
+        (BY_SETTING, TASK),
+    );
+    // Each relationship's id and occurrence of Notes, and its two
+    // predicates (`op`, Tasks field, Notes field), `op` 0 `=`, 1 `≠`.
+    type Relationship = (u8, u64, [(u8, u64, u64); 2]);
+    let (tags, setting) = (TAGS, fixture::SETTING);
+    let keys: [Relationship; 4] = [
+        (51, 0xd0_004b, [(0, tags, TASK), (0, setting, BODY)]),
+        (52, 0xd0_004c, [(0, setting, BODY), (0, tags, TASK)]),
+        (53, 0xd0_004d, [(1, tags, TASK), (0, setting, BODY)]),
+        (54, 0xd0_004e, [(1, setting, BODY), (0, tags, TASK)]),
+    ];
+    let mut steps = vec![fixture::on(86, true), fixture::go_to_record(1)];
+    for readable in [false, true] {
+        if readable {
+            steps.push(set_field(fixture::SETTING, 1, "\"\""));
+        }
+        for (n, (_, occurrence, _)) in keys.iter().enumerate() {
+            let separator = if n == 0 { "|" } else { "," };
+            steps.push(go_to_related(*occurrence, NOTES_LAYOUT));
+            steps.push(set_var(
+                "$r",
+                &format!("$r & \"{separator}\" & Get ( LastError )"),
+            ));
+        }
+    }
+    for (id, occurrence, [(op, left, right), second]) in keys {
+        fixture::add_occurrence(&mut root, occurrence, &format!("Keys{id}"), NOTES);
+        fixture::add_relationship(&mut root, id, (OCCURRENCE, left), op, (occurrence, right));
+        let (op, left, right) = second;
+        let mut predicate = vec![op];
+        predicate.extend(key(left));
+        predicate.extend(key(right));
+        root.put(
+            &[&[3], &[0xfb], &[5], &[id], &[3], &[2]],
+            OwnedNode::leaf(Vec::new(), predicate),
+        );
+    }
+    steps.extend([
+        set_field(fixture::SETTING, 256, "\"Ship\""),
+        set_var(
+            "$r",
+            "$r & \"|\" & Substitute ( List ( BySetting::Body ) ; ¶ ; \",\" )",
+        ),
+        go_to_related(BY_SETTING, NOTES_LAYOUT),
+        exit_with("$r & \"|\" & Get ( LastError ) & \",\" & Get ( FoundCount )"),
+    ]);
+    root.put(
+        &[&[17], &[5], &uint_segment(14)],
+        script(14, "Global keys", steps).encode(),
+    );
+    let file = TempFile::from_tree("psos-related-global-keys", &root);
+    let port = server::start(&file);
+    let (mut client, _) = server::logged_in(port, "client");
+    assert_eq!(
+        run(&mut client, 14),
+        (0, "|3,3,3,3|101,101,101,101|b-note,a-note|0,2".to_string())
+    );
 }
 
 #[test]
@@ -1472,19 +1679,28 @@ fn a_value_entered_over_a_new_records_preview_stays_entered() {
 fn server_scripts_validate_every_repetition() {
     // Code (validated Always by `Length ( Self ) <= 3`) gets three
     // repetitions; Name, two, at most 11 characters, validated Always;
-    // Tags (three repetitions, value-indexed) unique values, Always.
+    // Tags (three repetitions, value-indexed) unique values, Always; Due
+    // (date), At (time) and Stamp (timestamp) at most 6, 5 and 14
+    // characters, Always.
     let mut steps = vec![
         fixture::on(86, true),
         fixture::go_to_record(1),
         set_var("$r", "\"\""),
     ];
-    let probes: [(u64, i16, &str); 6] = [
+    let probes: [(u64, i16, &str); 13] = [
         (fixture::CODE, 2, "\"toolong\""),
         (fixture::CODE, 3, "\"abcd\""),
         (fixture::CODE, 2, "\"abc\""),
         (NAME, 2, "\"twelve chars\""),
         (NAME, 2, "\"eleven char\""),
         (TAGS, 3, "\"red\""),
+        (fixture::DUE, 1, "\"1/2/26\""),
+        (fixture::DUE, 1, "739618"),
+        (AT, 1, "\"13:30\""),
+        (AT, 1, "60"),
+        (STAMP, 1, "\"1/2/2026 13:30\""),
+        (STAMP, 1, "\"1/2/26 13:30\""),
+        (STAMP, 1, "60"),
     ];
     for (field, repetition, text) in probes {
         steps.extend(commit_repetition(field, repetition, text));
@@ -1499,11 +1715,31 @@ fn server_scripts_validate_every_repetition() {
     ] {
         steps.extend(commit_repetition(field, repetition, text));
     }
-    steps.push(exit_with(
+    steps.push(set_var(
+        "$r",
         "$r & Tasks::Tags[2] & \"|\" & GetNthRecord ( Tasks::Code[2] ; 1 ) & \"|\" & \
-         GetNthRecord ( Tasks::Name[2] ; 1 ) & \"|\" & GetNthRecord ( Tasks::Name ; 1 )",
+         GetNthRecord ( Tasks::Name[2] ; 1 ) & \"|\" & GetNthRecord ( Tasks::Name ; 1 ) & \
+         \"|\" & GetNthRecord ( Tasks::Due ; 1 ) & \"|\" & GetNthRecord ( Tasks::At ; 1 ) & \
+         \"|\" & GetNthRecord ( Tasks::Stamp ; 1 ) & \"|\" & \
+         GetAsNumber ( GetNthRecord ( Tasks::At ; 1 ) ) & \"|\" & \
+         GetAsNumber ( GetNthRecord ( Tasks::Stamp ; 1 ) )",
     ));
+    // The kept spellings are found by value.
+    for (field, criterion) in [(AT, "13:30:00"), (STAMP, "1/2/2026 1:30 PM")] {
+        steps.push(find(28, &[(false, &[(OCCURRENCE, field, criterion)])]));
+        steps.push(set_var(
+            "$r",
+            "$r & \"|\" & Get ( LastError ) & \"/\" & Get ( FoundCount )",
+        ));
+    }
+    steps.push(exit_with("$r"));
     let mut root = tree();
+    fixture::add_field(&mut root, TABLE, AT, "At", 1, 4, 0, 0, 0);
+    fixture::add_field(&mut root, TABLE, STAMP, "Stamp", 1, 5, 0, 0, 0);
+    for (field, limit) in [(fixture::DUE, 6), (AT, 5), (STAMP, 14)] {
+        fixture::set_field_validation(&mut root, TABLE, field, 0x600);
+        fixture::set_field_byte_limit(&mut root, TABLE, field, limit);
+    }
     root.put(
         &[&[17], &[5], &uint_segment(8)],
         script(8, "Validation", steps).encode(),
@@ -1520,12 +1756,21 @@ fn server_scripts_validate_every_repetition() {
     // calculation checks each repetition on its own value (507); Set Field
     // refuses a value over the maximum number of characters itself (511,
     // the commit has nothing to refuse); a unique value may be in no
-    // repetition of another record (504).
+    // repetition of another record (504). A date, time or timestamp
+    // whose spelling in the file's format is over the limit keeps the
+    // text given when it is the same value under the same index key
+    // (`13:30`, `1/2/2026 13:30`), which the commit accepts too; else Set
+    // Field refuses it (511) and the field keeps its value: `1/2/26` has
+    // no date key, and a number is seconds or days where its text is
+    // hours or no date (FileMaker is unmeasured,
+    // [#2002](https://github.com/OpenMaker-Dev/openmaker/issues/2002)).
     assert_eq!(
         run(&mut client, 8),
         (
             0,
-            "0/507,0/507,0/0,511/0,0/0,0/0,0/504,0/0,0/0,green|abc|eleven char|Write tests"
+            "0/507,0/507,0/0,511/0,0/0,0/0,511/0,511/0,0/0,511/0,0/0,511/0,511/0,\
+             0/504,0/0,0/0,green|abc|eleven char|Write tests|10/1/2026|13:30|\
+             1/2/2026 13:30|48600|63902957400|0/1|0/1"
                 .to_string()
         )
     );
