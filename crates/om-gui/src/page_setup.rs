@@ -360,6 +360,15 @@ pub(crate) mod tests {
             assert_eq!(paper.paper().map_or("Custom", |p| p.name), name);
             assert_eq!(paper.common_format()[..], pro[..], "{name}");
         }
+        // A sheet is the paper it reads back as: 595.49999 wide stores the
+        // right edge 577.5 and reads back 595.5, no A4 either way.
+        let edge = PaperSettings {
+            width: 595.49999,
+            height: 842.0,
+            ..PaperSettings::default()
+        };
+        let back = Settings::restored(&edge.common_format()).unwrap().paper;
+        assert_eq!((edge.paper(), back.paper()), (None, None));
         // The same at 60% and 40%: FileMaker Pro stores the printable size
         // divided by the scale, 1223.33 x 960 and 1835 x 1440 (#817).
         for (scale, printable) in [(0.6, (1223.33, 960.0)), (0.4, (1835.0, 1440.0))] {

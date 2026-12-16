@@ -4,7 +4,7 @@ use crate::{pagination::PageSize, Layout, Rect};
 /// A paper Page Setup names, as FileMaker Pro 26 for macOS stores it with
 /// "Format For" Any Printer (file-format.md 3.8): the upright sheet in
 /// whole points, and the printer's bottom margin on it. The printer's
-/// other margins are 18 points.
+/// other margins are [`SIDE_MARGIN`].
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Paper {
     pub name: &'static str,
@@ -12,6 +12,10 @@ pub struct Paper {
     pub height: f64,
     pub bottom_margin: f64,
 }
+
+/// The printer's top, left and right margins on every paper, in points
+/// (file-format.md 3.8).
+const SIDE_MARGIN: f64 = 18.0;
 
 /// Page Setup's papers, in its menu's order. Every size and margin is
 /// what Pro stored for it at Page Setup's OK [O,
@@ -42,7 +46,17 @@ impl Paper {
     /// they round to, as Pro too names them (file-format.md 3.8; Pro then
     /// stores them as custom papers at its next OK). No two papers are
     /// within a point of each other.
+    ///
+    /// The sheet is measured as a page format stores it, its right and
+    /// bottom edges f32s [`SIDE_MARGIN`] inside its width and height
+    /// ([`PaperSettings::common_format`]), so a sheet names the paper it
+    /// reads back as, and keeps that paper's margins across a save and a
+    /// reopen: 595.49999 wide stores the edge 577.5 and reads back 595.5,
+    /// so it is no A4 before the save either. The sheet itself is not
+    /// rounded.
     pub fn of(width: f64, height: f64) -> Option<&'static Paper> {
+        let stored = |side: f64| f64::from((side - SIDE_MARGIN) as f32) + SIDE_MARGIN;
+        let (width, height) = (stored(width), stored(height));
         PAPERS
             .iter()
             .find(|p| (width - p.width).abs() < 0.5 && (height - p.height).abs() < 0.5)
@@ -129,10 +143,12 @@ impl PaperSettings {
     /// ([#2226](https://github.com/OpenMaker-Dev/openmaker/issues/2226)).
     pub fn printer_margins(&self) -> Rect {
         Rect {
-            top: 18.0,
-            left: 18.0,
-            bottom: self.paper().map_or(18.0, |paper| paper.bottom_margin),
-            right: 18.0,
+            top: SIDE_MARGIN,
+            left: SIDE_MARGIN,
+            bottom: self
+                .paper()
+                .map_or(SIDE_MARGIN, |paper| paper.bottom_margin),
+            right: SIDE_MARGIN,
             ..Rect::default()
         }
     }
