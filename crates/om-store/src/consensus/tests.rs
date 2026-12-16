@@ -388,11 +388,10 @@ struct Coverage {
     installs: u64,
     left_by_install: u64,
     page_damage: u64,
-    /// Offers and rows of a copy's table changed in flight within their
-    /// bounds ([`World::tamper`]), and the complete copies their members
-    /// refused before the install wrote anything.
-    offer_damage: u64,
-    row_damage: u64,
+    /// The copy's messages damaged in flight ([`World::tamper`]), by kind;
+    /// and the complete copies their members refused before the install
+    /// wrote anything.
+    damage: BTreeMap<&'static str, u64>,
     copies_refused: u64,
     /// Copies dropped as their table was taken, its digest not the
     /// offer's; and rows given the receiving member's own root of their
@@ -496,8 +495,9 @@ impl Coverage {
         self.installs += o.installs;
         self.left_by_install += o.left_by_install;
         self.page_damage += o.page_damage;
-        self.offer_damage += o.offer_damage;
-        self.row_damage += o.row_damage;
+        for (kind, n) in &o.damage {
+            *self.damage.entry(kind).or_default() += n;
+        }
         self.copies_refused += o.copies_refused;
         self.digest_drops += o.digest_drops;
         self.own_root_damage += o.own_root_damage;
@@ -808,12 +808,11 @@ struct World {
     /// A fixed schedule's fault: the next answer of a copy that carries a
     /// page below a root has that page damaged as it is sent.
     damage_give: bool,
-    /// In one schedule in four, a field of an offer or of a row of a
-    /// copy's table changed in flight within its bounds, while faults are
-    /// drawn: the offer's entry (its index, its term, its hash), a row's
-    /// name or its root's hash. Drawn from a stream of its own, so that
-    /// the other schedules are the ones they would be without it; the
-    /// member must never install such a state, nor elect on one.
+    /// In one schedule in two, while faults are drawn, the messages of
+    /// copies damaged in flight ([`World::tamper`]). Drawn from a stream
+    /// of its own, so that the other schedules are the ones they would be
+    /// without it; the member must never install a state other than the
+    /// one its leader pinned, nor elect on one.
     tamper: Option<Rng>,
     /// A fixed schedule's fault: the next answer of a copy that carries
     /// rows has the first row whose name its member holds under another
@@ -837,6 +836,9 @@ struct World {
     tables: BTreeMap<u64, Vec<(TreeName, Hash)>>,
     /// Each state a member installed: the member, the entry, its trees.
     installed: Vec<InstalledState>,
+    /// The latest answers of copies sent to each member, as they left the
+    /// leader: what the drawn damage replays and mixes ([`World::tamper`]).
+    gives_sent: BTreeMap<usize, VecDeque<Message>>,
     /// A fixed schedule's fault: every answer of a copy is lost.
     lose_gives: bool,
     /// A fixed schedule's fault: every answer of a copy is delivered this
@@ -949,7 +951,7 @@ impl World {
             damage_give: false,
             tamper: {
                 let mut r = Rng::stream(seed, 19);
-                r.one_in(4).then_some(r)
+                r.one_in(2).then_some(r)
             },
             own_root_rows: false,
             hold_rows: false,
@@ -959,6 +961,7 @@ impl World {
             pin_timeouts: None,
             tables: BTreeMap::new(),
             installed: Vec::new(),
+            gives_sent: BTreeMap::new(),
             lose_gives: false,
             delay_gives: 0,
             cov: Coverage {
@@ -1518,9 +1521,6 @@ impl World {
                             }
                         }
                     }
-                    if self.faults {
-                        self.tamper(&mut m);
-                    }
                     match &mut m.body {
                         Body::StateOffer { .. } => self.cov.offers += 1,
                         Body::StateGive { give, .. } => {
@@ -1621,6 +1621,13 @@ impl World {
                         (&m.body, self.wants_sent.as_mut())
                     {
                         log.push((i, *copy, want.clone()));
+                    }
+                    // Damage in flight, once what the member sent is
+                    // checked against its disk.
+                    if self.faults {
+                        for x in self.tamper(&mut m) {
+                            self.send(x);
+                        }
                     }
                     let want = matches!(m.body, Body::StateWant { .. });
                     let give = matches!(m.body, Body::StateGive { .. });
@@ -3118,40 +3125,270 @@ impl World {
     /// entry; the log begins after it or holds it with its hash. Its root
     /// hashes are compared with every other member's at that entry as an
     /// applied entry's are ([`World::check_applied`]).
-    /// The drawn damage of a copy's messages in flight ([`World::tamper`]):
-    /// one offer in four has its entry's index raised by one, its term
-    /// raised within the sender's, or a bit of its hash flipped; one answer
-    /// in four that carries rows of the table has a row's name or its
-    /// root's hash changed by a bit.
-    fn tamper(&mut self, m: &mut Message) {
+    /// The drawn damage of a copy's messages in flight, in one schedule in
+    /// two, from a stream of its own (section 7.1, "Trust"; the narrow
+    /// re-check of #1896's round 4). Half the answers that carry rows have
+    /// one row's hash replaced by the receiving member's own root of that
+    /// name, where it holds one ([`World::own_root`]): the value that
+    /// passes every check of pages. Otherwise one message of a copy in
+    /// three, an offer, a request or an answer, has one field changed,
+    /// drawn among all of them, or is replayed, mixed or doubled: besides a
+    /// bit flipped, an earlier answer to the same member, of any copy and
+    /// pin, sent again under this answer's copy number, and the rows of
+    /// this answer replaced by an earlier answer's of another copy at the
+    /// same positions. The
+    /// envelope's term is raised or lowered by one, and its start lowered:
+    /// a start raised makes the receiver pass over the sender until its
+    /// next start passes it, a rule of every message that only the
+    /// transport's authentication guards (section 7.1), so it is not
+    /// drawn. What is sent besides the message, by kind, counted.
+    fn tamper(&mut self, m: &mut Message) -> Vec<Message> {
+        let to = self.who(m.to);
         let Some(r) = self.tamper.as_mut() else {
-            return;
+            return Vec::new();
         };
-        let term = m.term;
-        match &mut m.body {
-            Body::StateOffer { at, hash, .. } if r.one_in(4) => {
-                match r.below(3) {
-                    0 if at.index < crate::log::MAX_INDEX => at.index += 1,
-                    1 if at.term < term => at.term += 1,
-                    _ => hash[r.below(32) as usize] ^= 1 << r.below(8),
-                }
-                self.cov.offer_damage += 1;
-            }
-            Body::StateGive { give, .. } if !give.rows.is_empty() && r.one_in(4) => {
-                let k = r.below(give.rows.len() as u64) as usize;
-                let row = &mut give.rows[k];
-                if r.one_in(2) {
-                    let mut name = row.name.as_bytes().to_vec();
-                    let last = name.len() - 1;
-                    name[last] ^= 1 << r.below(3);
-                    row.name = TreeName::new(name).expect("a name of the same length");
-                } else {
-                    row.hash.0[r.below(32) as usize] ^= 1 << r.below(8);
-                }
-                self.cov.row_damage += 1;
-            }
-            _ => {}
+        let copy_message = matches!(
+            m.body,
+            Body::StateOffer { .. } | Body::StateWant { .. } | Body::StateGive { .. }
+        );
+        if !copy_message {
+            return Vec::new();
         }
+        let honest = m.clone();
+        let mut extra = Vec::new();
+        let mut kind = None;
+        // Half the answers that carry rows get the receiver's own root in
+        // one, where it holds a tree of that name under another root: the
+        // value a check of pages alone passes, drawn often enough that a
+        // check of the table left out is found by seeds.
+        let rows = matches!(&m.body, Body::StateGive { give, .. } if !give.rows.is_empty());
+        if rows && r.one_in(2) {
+            if let Body::StateGive { give, .. } = &mut m.body {
+                kind = self
+                    .own_root(to, give)
+                    .map(|_| "answer: a row given the member's own root");
+            }
+        }
+        let r = self.tamper.as_mut().expect("drawn above");
+        if kind.is_none() && r.one_in(3) {
+            let bit = |r: &mut Rng, bits: u64| 1u64 << r.below(bits);
+            let envelope = r.one_in(8);
+            if envelope {
+                kind = Some(match r.below(3) {
+                    0 if m.term < MAX_TERM => {
+                        m.term += 1;
+                        "envelope: term raised"
+                    }
+                    1 if m.term > 1 => {
+                        m.term -= 1;
+                        "envelope: term lowered"
+                    }
+                    _ if m.start > 0 => {
+                        m.start -= 1;
+                        "envelope: start lowered"
+                    }
+                    _ => {
+                        m.term += 1;
+                        "envelope: term raised"
+                    }
+                });
+            } else {
+                let term = m.term;
+                kind = match &mut m.body {
+                    Body::StateOffer {
+                        start,
+                        copy,
+                        at,
+                        hash,
+                        format,
+                        trees,
+                        pages,
+                        digest,
+                    } => Some(match r.below(9) {
+                        0 => {
+                            *start ^= bit(r, 8);
+                            "offer: member's start"
+                        }
+                        1 => {
+                            *copy ^= bit(r, 8);
+                            "offer: copy number"
+                        }
+                        2 if at.index < crate::log::MAX_INDEX => {
+                            at.index += 1;
+                            "offer: entry's index"
+                        }
+                        3 if at.term < term => {
+                            at.term += 1;
+                            "offer: entry's term"
+                        }
+                        4 => {
+                            *format ^= 1 << r.below(8);
+                            "offer: tree format"
+                        }
+                        5 => {
+                            *trees ^= 1 << r.below(12);
+                            "offer: number of trees"
+                        }
+                        6 => {
+                            *pages ^= bit(r, 16);
+                            "offer: pages declared"
+                        }
+                        7 => {
+                            digest[r.below(32) as usize] ^= 1 << r.below(8);
+                            "offer: digest"
+                        }
+                        _ => {
+                            hash[r.below(32) as usize] ^= 1 << r.below(8);
+                            "offer: entry's hash"
+                        }
+                    }),
+                    Body::StateWant { copy, want } => Some(match r.below(5) {
+                        0 => {
+                            *copy ^= bit(r, 8);
+                            "request: copy number"
+                        }
+                        1 => {
+                            want.rows = match want.rows {
+                                Some(k) if r.one_in(2) => Some(k ^ (1 << r.below(12))),
+                                Some(_) => None,
+                                None => Some(r.below(8) as u32),
+                            };
+                            "request: rows from"
+                        }
+                        2 if !want.places.is_empty() => {
+                            let k = r.below(want.places.len() as u64) as usize;
+                            want.places[k].tree ^= 1 << r.below(4);
+                            "request: a place's tree"
+                        }
+                        3 if !want.places.is_empty() => {
+                            let k = r.below(want.places.len() as u64) as usize;
+                            let path = &mut want.places[k].path;
+                            match path.last_mut() {
+                                Some(step) => *step ^= 1 << r.below(4),
+                                None => path.push(r.below(4) as u16),
+                            }
+                            "request: a place's path"
+                        }
+                        _ if !want.places.is_empty() => {
+                            let k = r.below(want.places.len() as u64) as usize;
+                            want.places.remove(k);
+                            "request: a place left out"
+                        }
+                        _ => {
+                            *copy ^= 1;
+                            "request: copy number"
+                        }
+                    }),
+                    Body::StateGive { copy, give } => {
+                        let rows = !give.rows.is_empty();
+                        let pages = !give.pages.is_empty();
+                        match 1 + r.below(10) {
+                            1 => {
+                                *copy ^= bit(r, 8);
+                                Some("answer: copy number")
+                            }
+                            2 if rows => {
+                                let k = r.below(give.rows.len() as u64) as usize;
+                                give.rows[k].index ^= 1 << r.below(12);
+                                Some("answer: a row's position")
+                            }
+                            3 if rows => {
+                                let k = r.below(give.rows.len() as u64) as usize;
+                                let row = &mut give.rows[k];
+                                let mut name = row.name.as_bytes().to_vec();
+                                let last = name.len() - 1;
+                                name[last] ^= 1 << r.below(3);
+                                row.name = TreeName::new(name).expect("a name of the same length");
+                                Some("answer: a row's name")
+                            }
+                            4 if rows => {
+                                let k = r.below(give.rows.len() as u64) as usize;
+                                give.rows[k].hash.0[r.below(32) as usize] ^= 1 << r.below(8);
+                                Some("answer: a row's hash")
+                            }
+                            5 if rows => {
+                                if r.one_in(2) {
+                                    give.rows.pop();
+                                } else {
+                                    give.rows.remove(0);
+                                }
+                                Some("answer: a row left out")
+                            }
+                            6 if pages => {
+                                let k = r.below(give.pages.len() as u64) as usize;
+                                let place = &mut give.pages[k].0;
+                                match place.path.last_mut() {
+                                    Some(step) if r.one_in(2) => *step ^= 1 << r.below(4),
+                                    _ => place.tree ^= 1 << r.below(4),
+                                }
+                                Some("answer: a page's place")
+                            }
+                            7 => {
+                                // An earlier answer to this member, of any
+                                // copy and pin, under this one's number.
+                                let past = self.gives_sent.get(&to).filter(|p| !p.is_empty());
+                                past.map(|p| {
+                                    let mut again = p[r.below(p.len() as u64) as usize].clone();
+                                    if let Body::StateGive { copy: c, .. } = &mut again.body {
+                                        *c = *copy;
+                                    }
+                                    again.term = honest.term;
+                                    again.start = honest.start;
+                                    extra.push(again);
+                                    "answer: an earlier one replayed under this copy"
+                                })
+                            }
+                            8 if rows => {
+                                // The rows of an earlier answer of another
+                                // copy at the same positions.
+                                let first = give.rows[0].index;
+                                let other = self.gives_sent.get(&to).and_then(|p| {
+                                    p.iter().rev().find_map(|x| match &x.body {
+                                        Body::StateGive { copy: c, give: g }
+                                            if *c != *copy
+                                                && g.rows
+                                                    .first()
+                                                    .is_some_and(|w| w.index == first) =>
+                                        {
+                                            Some(g.rows.clone())
+                                        }
+                                        _ => None,
+                                    })
+                                });
+                                other.and_then(|rows| {
+                                    let n = rows.len().min(give.rows.len());
+                                    let cut = 1 + r.below(n as u64) as usize;
+                                    (give.rows[..cut] != rows[..cut]).then(|| {
+                                        give.rows[..cut].clone_from_slice(&rows[..cut]);
+                                        "answer: rows mixed with another copy's"
+                                    })
+                                })
+                            }
+                            9 => {
+                                extra.push(honest.clone());
+                                Some("answer: doubled")
+                            }
+                            _ => {
+                                *copy ^= 1;
+                                Some("answer: copy number")
+                            }
+                        }
+                    }
+                    _ => None,
+                };
+            }
+        }
+        if let Some(kind) = kind {
+            *self.cov.damage.entry(kind).or_default() += 1;
+        }
+        if matches!(honest.body, Body::StateGive { .. }) {
+            let past = self.gives_sent.entry(to).or_default();
+            past.push_back(honest);
+            if past.len() > 16 {
+                past.pop_front();
+            }
+        }
+        extra
     }
 
     /// Records the table of the checkpoint leader `i` pinned for the member
@@ -5129,9 +5366,14 @@ fn run_all(name: &str, seeds: Vec<u64>, steps: u64) {
     // The seeds that cut an install short, that began a copy over the
     // member's own log, and that left a deposed leader behind with a tail.
     let mut met = [0u64; 3];
+    // The seeds that drew each kind of damage of a copy's messages.
+    let mut drew: BTreeMap<&'static str, u64> = BTreeMap::new();
     for seed in seeds {
         match run(seed, setup(seed, steps, None)) {
             Ok(cov) => {
+                for kind in cov.damage.keys() {
+                    *drew.entry(kind).or_default() += 1;
+                }
                 met[0] += u64::from(cov.installs_cut_short > 0);
                 met[1] += u64::from(cov.copies_over_own_log > 0);
                 met[2] += u64::from(cov.tails_behind > 0);
@@ -5156,6 +5398,22 @@ fn run_all(name: &str, seeds: Vec<u64>, steps: u64) {
          with a deposed leader's tail left behind {}",
         met[0], met[1], met[2]
     );
+    eprintln!(
+        "{name}: copies: {} offers, {} begun, {} installs, {} installs cut short, {} copies \
+         dropped by their digest, {} complete copies refused before the record",
+        total.offers,
+        total.copies,
+        total.installs,
+        total.installs_cut_short,
+        total.digest_drops,
+        total.copies_refused
+    );
+    for (kind, n) in &total.damage {
+        eprintln!(
+            "{name}: damage {kind}: {n} times, in {} seeds",
+            drew.get(kind).copied().unwrap_or(0)
+        );
+    }
     assert!(total.elections > 0 && total.committed > 0, "{total:?}");
     // Every steady phase ends with a verdict on every member, or the run
     // fails.
@@ -5222,7 +5480,7 @@ fn long_clusters_keep_the_rules_of_consensus() {
 }
 
 /// The planted defects a seed of the default run must find.
-const PLANTS: [Plant; 38] = [
+const PLANTS: [Plant; 39] = [
     Plant::VoteUnflushed,
     Plant::CountOlderTerm,
     Plant::CommitUnchecked,
@@ -5261,6 +5519,9 @@ const PLANTS: [Plant; 38] = [
     Plant::MarkerNotMoved,
     Plant::PinReleasedEarly,
     Plant::PinNeverReleased,
+    // Also required of its fixed schedules (`SCHEDULED`): the seeds find
+    // it through the drawn damage of copies ([`World::tamper`]).
+    Plant::DigestUnchecked,
 ];
 
 /// Planted defects measured but not required, each held by a fixed test
@@ -5661,8 +5922,12 @@ fn planted_defects_are_found() {
 fn planted_defects_found_by_how_many_seeds() {
     // `OM_PLANT=<name>[,<name>...]` measures those defects alone.
     let only = std::env::var("OM_PLANT").ok();
+    let mut measured = BTreeSet::new();
     for plant in PLANTS.into_iter().chain(SCHEDULED).chain(MEASURED) {
         let name = format!("{plant:?}");
+        if !measured.insert(name.clone()) {
+            continue;
+        }
         if only
             .as_ref()
             .is_some_and(|o| !o.split(',').any(|n| n == name))
