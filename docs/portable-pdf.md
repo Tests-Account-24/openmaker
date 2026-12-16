@@ -141,12 +141,19 @@ read.
   relative Documents paths and Create folders convention. With dialog On (or no
   output path), a desktop modal offers the file as a save panel does (Save As
   and Where, opening on the step's own output file or Untitled.pdf in
-  Documents), the record scope, Save and Cancel. The file chosen is a native
-  path, given to the step in FileMaker's form (`files::chosen_path`, as Export
-  Records' dialog does): `/private/tmp/report.pdf` on macOS is
-  `file:/Macintosh HD/private/tmp/report.pdf` (script-runtime.md, Files). The
-  panel is OpenMaker's own chooser, not the platform's, and was not compared
-  with FileMaker Pro's.
+  Documents), the record scope, Save and Cancel. The file chosen is the
+  native path the step saves to, as the system names it. Its FileMaker path,
+  which is text, is made only for the checks below, never to save to: a
+  name that is not UTF-8 would become one with U+FFFD and save over another
+  file. It is not resolved either: a path that is not absolute
+  (`C:report.pdf` on Windows) or has a `..` part is 826, since `..` folded on the text can leave the folder a symbolic
+  link led the panel to, so Where `A/link/..` saves nothing. What a typed
+  path refuses (a NUL, a `:` in a Windows name, a macOS volume that is not
+  mounted) is refused too (script-runtime.md, Files). The panel is
+  OpenMaker's own chooser, not the platform's, and was not compared with
+  FileMaker Pro's; how FileMaker Pro treats a chosen name that
+  is not UTF-8 is unmeasured (macOS refuses such names, and FileMaker Pro
+  does not run on Linux).
   File > Save/Send Records As > PDF and the toolbars' Save as PDF run this step
   with its dialog ([desktop client](desktop-client.md#export-records-and-savesend-records-as)).
   Automatically open uses the existing system-open helper after successful saving.

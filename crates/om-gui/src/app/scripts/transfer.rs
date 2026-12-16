@@ -419,8 +419,8 @@ pub(super) fn pdf(ui: &mut egui::Ui, d: &mut crate::scripting::PdfDialog) -> Opt
             answer = Some(Answer::Pdf(None));
         }
         let save = widgets::dialog_button(ui, "Save", true, chosen.is_some()).clicked();
-        if let (true, Some(path)) = (save || enter, &chosen) {
-            d.path = path.display().to_string();
+        if let (true, Some(path)) = (save || enter, chosen) {
+            d.path = path;
             answer = Some(Answer::Pdf(Some(d.clone())));
         }
     });
