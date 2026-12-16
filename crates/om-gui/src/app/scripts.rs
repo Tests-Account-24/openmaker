@@ -334,6 +334,26 @@ impl OpenMakerApp {
         }
     }
 
+    // A found-set portal uses the current record's named editor.
+    // Keep the portal context only for that exact field and record.
+    fn entered_found_row(&self) -> Option<crate::scripting::PortalRow> {
+        let (layout, parent, row) = self.w.portal?;
+        let session = self.w.session.as_ref()?;
+        let field = self.w.document.active_object?;
+        (self.w.document.active.is_some()
+            && session.layout == Some(layout)
+            && session.current_record()?.1.id == parent
+            && session.current.checked_add(1) == Some(row.row)
+            && crate::calc::layout_occurrence(session) == Some(row.occurrence)
+            && row.field == Some(field)
+            && row.repetition == 1
+            && row.identity
+                == Some(crate::scripting::PortalIdentity::Record(
+                    u64::try_from(parent).ok()?,
+                )))
+        .then_some(row)
+    }
+
     /// A script can hand off a portal field before the editor on the
     /// previous row loses focus. Keep the worker's row and its identity
     /// together until the new editor takes over (script-runtime.md 13.24).
@@ -370,6 +390,7 @@ impl OpenMakerApp {
         // A field entered outside the portal supersedes a remembered row.
         let row = if document.active.is_some() || document.active_related.is_some() {
             self.focused_portal_row()
+                .or_else(|| self.entered_found_row())
         } else {
             remembered.map(|(_, _, row)| row)
         };
@@ -2075,6 +2096,7 @@ impl OpenMakerApp {
         // editor supersedes a click on a protected field. Neither row
         // should return after the new editor loses focus.
         if to.is_some()
+            && self.entered_found_row().is_none()
             && self.w.document.portal_focus.is_none()
             && (self
                 .w
@@ -3270,6 +3292,7 @@ impl OpenMakerApp {
                         parent: record,
                         row: row.row,
                         field,
+                        repetition: row.repetition,
                         select: state.select,
                     });
                 }

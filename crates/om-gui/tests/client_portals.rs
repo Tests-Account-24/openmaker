@@ -1989,6 +1989,70 @@ fn a_found_set_portal_commits_only_when_moving_to_another_record() {
 }
 
 #[test]
+fn a_paused_script_edits_the_current_record_in_a_found_set_portal() {
+    let hosted = host_with("found-editor", |root| {
+        root.put(
+            &[&[4], &[5], &uint_segment(PORTALS), &[7]],
+            OwnedNode::leaf(Vec::new(), portal_only_store(OCCURRENCE, NAME)),
+        );
+        for (id, script, step) in [(91, "Discard entry", 51), (92, "Keep entry", 75)] {
+            add_script(
+                root,
+                &fixture::script(
+                    id,
+                    script,
+                    vec![
+                        fixture::on(86, true),
+                        fixture::go_to_layout(PORTALS),
+                        fixture::go_to_record(1),
+                        go_to_portal_row_number("2"),
+                        ScriptStep::new(62),
+                        note(
+                            "$entered",
+                            r#"Get ( RecordNumber ) & "/" & Get ( ActivePortalRowNumber ) &
+                               "/" & Get ( ActiveFieldName ) & "/" & Get ( ActiveFieldContents ) &
+                               "/" & Tasks::Name"#,
+                        ),
+                        without_dialog(step),
+                        show(
+                            r#""entered " & $entered & "/" & Get ( LastError ) & "/" & Tasks::Name"#,
+                        ),
+                    ],
+                ),
+            );
+        }
+    });
+    let mut app = open(&hosted);
+    let mut expected = stored(&hosted, TABLE, &[(NAME, 1)]);
+    for (script, saved) in [("Discard entry", "Ship"), ("Keep entry", "edited")] {
+        run_to_pause(&mut app, script);
+        let name = || {
+            By::new()
+                .role(egui::accesskit::Role::TextInput)
+                .label("Name")
+        };
+        common::wait_until(&mut app, "row 2's Name editor", |app| {
+            app.query_all(name())
+                .any(|node| node.is_focused() && node.value().as_deref() == Some("Ship"))
+        });
+        assert_eq!(app.query_all(name()).count(), 1);
+        app.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+        app.event(egui::Event::Text("edited".into()));
+        common::wait_until(&mut app, "the edited name", |app| {
+            app.query_all(name())
+                .any(|node| node.is_focused() && node.value().as_deref() == Some("edited"))
+        });
+        common::click(&mut app, "Continue");
+        expect_shown(
+            &mut app,
+            &format!("entered 2/2/Name/edited/edited/0/{saved}"),
+        );
+        expected[1].1[0] = saved.into();
+        assert_eq!(stored(&hosted, TABLE, &[(NAME, 1)]), expected);
+    }
+}
+
+#[test]
 fn quick_find_needs_every_word_in_a_searched_field() {
     let hosted = host("quick");
     let mut app = open(&hosted);

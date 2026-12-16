@@ -464,8 +464,13 @@ and OnWindowTransaction, as FileMaker Server's engine answered them
   In a [found-set portal](https://github.com/OpenMaker-Dev/openmaker/issues/1873)
   on a saved record in Browse, Go to Portal Row makes the requested
   record current. With Select on, the script selects the whole row.
-  With Select off, the script reports an active field, but during a pause
-  the desktop can leave it [without an editor](https://github.com/OpenMaker-Dev/openmaker/issues/1879).
+  With Select off, the script activates a field. During a pause, the
+  desktop gives [keyboard focus](https://github.com/OpenMaker-Dev/openmaker/issues/1879)
+  to an editable text box on the current row when its record ID and
+  position match the current record. This covers the first repetition
+  of a field on the layout's own occurrence. Continue passes the typed
+  text to the script for Commit or Revert. FileMaker Pro activated a
+  field in the local comparison. Typing during a pause is unmeasured.
   Next and Previous count from the current record. Selecting it leaves an
   edit open. A number outside the found set returns 101 and keeps the
   selection. Moving to another record commits pending edits. In the
