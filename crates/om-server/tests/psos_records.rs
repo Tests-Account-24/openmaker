@@ -70,7 +70,8 @@ const AMOUNT: u64 = 8;
 const BY_GLOBAL: u64 = 0xd0_0048;
 const BY_INDEXED: u64 = 0xd0_0049;
 /// The occurrence of Notes related by Tasks::Setting = Task, of
-/// `a_stored_global_match_field_relates_until_the_session_sets_it`.
+/// `a_stored_global_match_field_relates_until_the_session_sets_it` and
+/// `a_global_match_field_relates_above_255_and_in_any_key_order`.
 const BY_SETTING: u64 = 0xd0_004a;
 
 fn names() -> NameTable {
@@ -1095,6 +1096,110 @@ fn a_stored_global_match_field_relates_until_the_session_sets_it() {
         let (mut client, _) = server::logged_in(port, "client");
         assert_eq!(run(&mut client, 14), (0, expected.to_string()), "row {n}");
     }
+}
+
+/// Tasks::Setting as in
+/// `a_stored_global_match_field_relates_until_the_session_sets_it`, with
+/// 256 repetitions and repetition 1 stored as bytes this server cannot
+/// decode, joined to Notes with Tasks::Tags (empty on task 1) by four
+/// two-key relationships: `Tags = Task` and `Setting = Body` in both
+/// orders, read through the value index, and `Tags ≠ Task` with
+/// `Setting = Body`, `Setting ≠ Body` with `Tags = Task`, read by a scan.
+/// Go to Related Record from task 1 gives, for each:
+///
+/// - Tags empty: 101 in every order. An empty key relates nothing,
+///   whatever the unreadable Setting holds.
+/// - Tags `Ship`: 3. Notes whose Task is Ship (b-note, a-note) or is not
+///   (w) remain, and the unreadable value decides which of them relate.
+/// - Tags `Nothing`: 101 where Tags must equal Task, since no note
+///   remains; 3 for `Tags ≠ Task`, which every note passes.
+///
+/// Then with Setting[1] set empty and only Setting[256] set to `Ship`, a
+/// repetition with no stored cell, Setting = Task relates b-note and
+/// a-note.
+///
+/// Refusing with 3 is OpenMaker's choice; what FileMaker Server does with
+/// these keys is unmeasured.
+#[test]
+fn a_global_match_field_relates_above_255_and_in_any_key_order() {
+    let mut root = tree();
+    let tasks = uint_segment(TABLE);
+    root.put(
+        &[&tasks, &[3], &[5], &uint_segment(fixture::SETTING), &[2]],
+        OwnedNode::leaf(Vec::new(), definition(1, 1, 0x1_0000, 256)),
+    );
+    root.put(
+        &[&tasks, &[8], &uint_segment(fixture::SETTING)],
+        OwnedNode::leaf(Vec::new(), vec![0x54, 0x82, 0x5a]),
+    );
+    fixture::add_occurrence(&mut root, BY_SETTING, "BySetting", NOTES);
+    fixture::add_relationship(
+        &mut root,
+        50,
+        (OCCURRENCE, fixture::SETTING),
+        0,
+        (BY_SETTING, TASK),
+    );
+    // Each relationship's id and occurrence of Notes, and its two
+    // predicates (`op`, Tasks field, Notes field), `op` 0 `=`, 1 `≠`.
+    type Relationship = (u8, u64, [(u8, u64, u64); 2]);
+    let (tags, setting) = (TAGS, fixture::SETTING);
+    let keys: [Relationship; 4] = [
+        (51, 0xd0_004b, [(0, tags, TASK), (0, setting, BODY)]),
+        (52, 0xd0_004c, [(0, setting, BODY), (0, tags, TASK)]),
+        (53, 0xd0_004d, [(1, tags, TASK), (0, setting, BODY)]),
+        (54, 0xd0_004e, [(1, setting, BODY), (0, tags, TASK)]),
+    ];
+    let mut steps = vec![fixture::on(86, true), fixture::go_to_record(1)];
+    for tags in ["", "Ship", "Nothing"] {
+        if !tags.is_empty() {
+            steps.push(set_field(TAGS, 1, &format!("\"{tags}\"")));
+        }
+        for (n, (_, occurrence, _)) in keys.iter().enumerate() {
+            let separator = if n == 0 { "|" } else { "," };
+            steps.push(go_to_related(*occurrence, NOTES_LAYOUT));
+            steps.push(set_var(
+                "$r",
+                &format!("$r & \"{separator}\" & Get ( LastError )"),
+            ));
+        }
+    }
+    for (id, occurrence, [(op, left, right), second]) in keys {
+        fixture::add_occurrence(&mut root, occurrence, &format!("Keys{id}"), NOTES);
+        fixture::add_relationship(&mut root, id, (OCCURRENCE, left), op, (occurrence, right));
+        let (op, left, right) = second;
+        let mut predicate = vec![op];
+        predicate.extend(key(left));
+        predicate.extend(key(right));
+        root.put(
+            &[&[3], &[0xfb], &[5], &[id], &[3], &[2]],
+            OwnedNode::leaf(Vec::new(), predicate),
+        );
+    }
+    steps.extend([
+        set_field(fixture::SETTING, 1, "\"\""),
+        set_field(fixture::SETTING, 256, "\"Ship\""),
+        set_var(
+            "$r",
+            "$r & \"|\" & Substitute ( List ( BySetting::Body ) ; ¶ ; \",\" )",
+        ),
+        go_to_related(BY_SETTING, NOTES_LAYOUT),
+        exit_with("$r & \"|\" & Get ( LastError ) & \",\" & Get ( FoundCount )"),
+    ]);
+    root.put(
+        &[&[17], &[5], &uint_segment(14)],
+        script(14, "Global keys", steps).encode(),
+    );
+    let file = TempFile::from_tree("psos-related-global-keys", &root);
+    let port = server::start(&file);
+    let (mut client, _) = server::logged_in(port, "client");
+    assert_eq!(
+        run(&mut client, 14),
+        (
+            0,
+            "|101,101,101,101|3,3,3,3|101,101,3,101|b-note,a-note|0,2".to_string()
+        )
+    );
 }
 
 #[test]

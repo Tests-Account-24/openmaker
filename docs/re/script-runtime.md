@@ -5126,14 +5126,18 @@ Server engine (11.3, 11.5)
   matched by scanning every record of the right table. A global match
   field matches by the session's value of every repetition: the one a
   step set (empty included), else the file's stored value
-  (file-metadata.md 4.3, inferred). A stored value the server cannot
-  read as text (it does not decode, or has character styles) makes the
-  read 3 rather than an empty value that relates nothing, though a
-  calculation still reads it as empty
-  ([#2250](https://github.com/OpenMaker-Dev/openmaker/issues/2250));
-  once a step sets that repetition, the stored bytes no longer count.
-  The related set is in creation order, or in the relationship's sort
-  order when the bit of
+  (file-metadata.md 4.3, inferred). The server reads stored global cells
+  for repetitions 1 to 255 only, whose cell ids are specified; a higher
+  repetition matches only by a value a step set. A stored value the
+  server cannot read as text (it does not decode, or has character
+  styles) makes the read 3 rather than an empty value that relates
+  nothing, though a calculation still reads it as empty
+  ([#2250](https://github.com/OpenMaker-Dev/openmaker/issues/2250)). It
+  is 3 only when the hop's other keys leave a record that value could
+  relate; when another key is empty or leaves none, the hop relates
+  nothing, in any key order and by index or scan alike. Once a step sets
+  that repetition, the stored bytes no longer count. The related set is
+  in creation order, or in the relationship's sort order when the bit of
   the direction travelled is set (`0x40` from left, `0x80` from right; the
   sort specs follow the occurrence keys in `[3, fb, 5, R, 02]`); over a path
   the last relationship's order counts (Claris, inferred). Custom functions

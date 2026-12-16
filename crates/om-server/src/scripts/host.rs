@@ -3352,11 +3352,12 @@ impl ServerHost {
     /// values"), which every session starts from, as on FileMaker Server
     /// (no other session's changes are seen).
     /// The session's values of `table`'s global fields, laid out like a
-    /// record: those a step set, the file's stored ones otherwise. A
-    /// container global carries its text only. A stored value that does
-    /// not read as text (it does not decode, or has character styles)
-    /// reads as empty, and its field is listed unavailable, so that a
-    /// relationship does not match by it as empty ([`related`]).
+    /// record: those a step set, the file's stored ones otherwise (a
+    /// repetition above 255, which has no stored cell, only when a step
+    /// set it). A container global carries its text only. A stored value
+    /// that does not read as text (it does not decode, or has character
+    /// styles) reads as empty, and its field is listed unavailable, so that
+    /// a relationship does not match by it as empty ([`related`]).
     fn session_globals(&self, table: u64) -> Arc<RecordValues> {
         let mut values = RecordValues::default();
         let Some(def) = self.schema.catalog.table(table) else {
@@ -3389,8 +3390,20 @@ impl ServerHost {
             .unwrap_or_default();
         let (globals, named) = stored;
         let mut unreadable = BTreeSet::new();
+        let mut set = |f: &Field, rep: u32, value: Value| {
+            if f.data_type != DataType::Container {
+                values.set(f.id, rep, value);
+            } else if let Value::Container(c) = value {
+                let text = om_calc::Container {
+                    text: c.text,
+                    ..Default::default()
+                };
+                values.set(f.id, rep, Value::Container(text));
+            }
+        };
         for f in def.fields.iter().filter(|f| ServerHost::is_global(f)) {
-            for rep in 1..=ServerHost::repetitions(f).min(255) {
+            let repetitions = ServerHost::repetitions(f);
+            for rep in 1..=repetitions.min(255) {
                 let cell = cell_id(f.id, rep)
                     .and_then(|cell| globals.as_ref()?.child(&uint_segment(cell)));
                 if !self.globals.contains_key(&(table, f.id, rep))
@@ -3400,21 +3413,18 @@ impl ServerHost {
                 {
                     unreadable.insert(f.id);
                 }
-                let value = self.session_global(table, f, rep, globals.as_ref(), &named);
-                if f.data_type == DataType::Container {
-                    if let Value::Container(c) = &value {
-                        values.set(
-                            f.id,
-                            rep,
-                            Value::Container(om_calc::Container {
-                                text: c.text.clone(),
-                                ..Default::default()
-                            }),
-                        );
-                    }
-                    continue;
-                }
-                values.set(f.id, rep, value);
+                set(
+                    f,
+                    rep,
+                    self.session_global(table, f, rep, globals.as_ref(), &named),
+                );
+            }
+            // A repetition above 255 has no stored cell ([`cell_id`]): only
+            // the value a step set.
+            for (&(_, _, rep), value) in self.globals.iter().filter(|((t, id, rep), _)| {
+                *t == table && *id == f.id && (256..=repetitions).contains(rep)
+            }) {
+                set(f, rep, value.clone());
             }
         }
         if !unreadable.is_empty() {
