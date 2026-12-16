@@ -219,12 +219,13 @@ impl ServerHost {
     /// `GetSummary ( summary ; break )` on the context's record: over the
     /// record's group when the window's found set is sorted by the break
     /// field, over the whole found set when the break field is the summary
-    /// itself, else empty.
+    /// itself, else empty. No break field requests an export's grand
+    /// summary, which also gives a fraction without a sort (x05 gu).
     pub(super) fn get_summary(
         &self,
         context: &Context,
         summary: FieldId,
-        break_field: FieldId,
+        break_field: Option<FieldId>,
     ) -> Result<Value, CalcError> {
         let (table, def) = self
             .schema
@@ -238,6 +239,11 @@ impl ServerHost {
             return Ok(Value::invalid());
         };
         let input = self.summary_input(summary.occurrence, table, &definition, 1)?;
+        let cx = self.cx();
+        let Some(break_field) = break_field else {
+            let value = definition.export_grand(&input.found(), &cx)?;
+            return Ok(value.convert_declared(values::value_type(def.data_type), &cx));
+        };
         let in_table = context
             .occurrence
             .and_then(|o| self.schema.table_of(o))
@@ -261,7 +267,6 @@ impl ServerHost {
                 None => Break::Unsorted,
             }
         };
-        let cx = self.cx();
         let value = definition.group_value(&input.found(), position, by, &cx)?;
         Ok(value.convert_declared(values::value_type(def.data_type), &cx))
     }

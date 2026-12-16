@@ -20,7 +20,10 @@
 //! record ([`ExportSource::record_summaries`]): a total or count the found
 //! set's on every row, a running total so far and a fraction of total the
 //! record's own (measured on FileMaker Pro 26.0.3 without restart or
-//! subtotal); one with a break field is empty.
+//! subtotal); one with a break field is empty. A summary by a requested
+//! group field missing from the sort is omitted. With no sort at all,
+//! such an export still has one row per record but shows grand summaries
+//! on the first row only (x05 gu, gk).
 
 mod dbf;
 mod delimited;
@@ -112,9 +115,9 @@ pub trait ExportSource {
     ) -> Result<Vec<Vec<ExportValue>>>;
 
     /// A summary field's value over `records`: the found set's grand
-    /// summary (`by` none; `GetSummary ( s ; s )`, a running total's total
-    /// and a fraction's 1, as FileMaker Pro 26.0.3 writes a grouped
-    /// export's first row) or the group of records sharing the break field
+    /// summary (`by` none; a running total's total and a fraction's 1
+    /// for a nonzero total, even without the subtotal field in the sort)
+    /// or the group of records sharing the break field
     /// `by` (the found set is sorted by it; `records` are the group's, the
     /// first starts it).
     fn summary(
@@ -410,6 +413,7 @@ pub(crate) fn build(source: &mut dyn ExportSource, request: &ExportRequest) -> R
         };
         let role = if info.kind == FieldKind::Summary {
             match by_ids {
+                Some(b) if group_by.contains(&b) && !levels.contains(&b) => continue,
                 Some(b) => levels
                     .iter()
                     .position(|l| *l == b)
@@ -439,7 +443,9 @@ pub(crate) fn build(source: &mut dyn ExportSource, request: &ExportRequest) -> R
     let records = source.records()?;
     let formatting = options.formatting;
     let mut rows = Vec::new();
-    if levels.is_empty() {
+    // With a group request but no matching level, a different sort
+    // gives record values (x05 gk), no sort gives grand summaries (gu).
+    if levels.is_empty() && (group_by.is_empty() || !sort.is_empty()) {
         // Each summary column's value on every row's record, read at once.
         let ids: Vec<RecordId> = records.iter().map(|r| r.id).collect();
         let mut summaries: Vec<Vec<ExportValue>> = vec![Vec::new(); columns.len()];
@@ -491,10 +497,10 @@ pub(crate) fn build(source: &mut dyn ExportSource, request: &ExportRequest) -> R
             }
             keys.push(k);
         }
-        // The finest groups: runs of equal keys.
+        // Without a sort each record gets its own row.
         let mut starts = Vec::new();
         for i in 0..records.len() {
-            if i == 0 || keys[i] != keys[i - 1] {
+            if levels.is_empty() || i == 0 || keys[i] != keys[i - 1] {
                 starts.push(i);
             }
         }
