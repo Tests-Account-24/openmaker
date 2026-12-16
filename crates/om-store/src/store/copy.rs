@@ -266,11 +266,13 @@ impl Store {
             || (self.copy_plant == Some(super::CopyPlant::KeptByIndex)
                 && at.index <= self.log.durable().index);
         // The number of the install's checkpoint, taken now from the page
-        // file's sequence: no other checkpoint is ever given it, in this
-        // process or, after the open skips past a recorded number, in any
-        // later one. The record names it, so only the checkpoint this
-        // install writes can match the record, whatever was or was not
-        // cleared (format section 6.8). Planted
+        // file's sequence: no other checkpoint of this process is given it,
+        // whether or not this install writes its checkpoint. The record
+        // names it, so in this process only the checkpoint this install
+        // writes can match the record, whether or not a failed install
+        // cleared it; after a restart, the open clears a record whose
+        // checkpoint is not the newest before it takes any checkpoint
+        // (format section 6.8). Planted
         // (`consensus::Plant::InstallNumberShared`): the number left free
         // for the member's own next checkpoint, and the record left on a
         // failed install.

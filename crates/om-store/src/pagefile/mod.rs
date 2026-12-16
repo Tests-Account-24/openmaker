@@ -1833,14 +1833,6 @@ impl PageFile {
         Some(number)
     }
 
-    /// Gives no checkpoint from now on a number at or below `number`: an
-    /// open that finds a number reserved before it (an install's, recorded
-    /// in `state`) gives it to no checkpoint of its own.
-    pub fn skip_checkpoint_numbers(&self, number: u64) {
-        let mut inner = self.lock();
-        inner.next_number = inner.next_number.max(number.saturating_add(1));
-    }
-
     /// Retires the older checkpoint (format section 6.8, an install's step
     /// 4): zeros over both slots of the pair the newest checkpoint does not
     /// hold, each flushed, whatever they show, and nothing keeps that

@@ -5161,7 +5161,7 @@ is marked as OpenMaker's decision, with its reason.
   disk counts them free.
 - **The install** (`Store::install`) is like a checkpoint, in this order:
   0. The install takes the number of the checkpoint it will write, one
-     the page file gives no other checkpoint, and is recorded in
+     no other checkpoint of its process is given, and is recorded in
      `state`, both slots flushed: that number, the state's entry, and
      whether the log is kept. It is kept when it holds the state's entry
      durable with the same term and hash, and discarded otherwise
@@ -5228,17 +5228,22 @@ is marked as OpenMaker's decision, with its reason.
   leaves them). Then step 5, as the record says. The record stays until
   step 5's update of `state`, and each try writes the same, so a crash at
   any call of that open leaves a disk the next open finishes the same way.
-  With any other checkpoint the newest, the install
-  never took effect: the open clears the record and comes up on the old
-  state. A record is cleared when an install fails before its
-  checkpoint, but one left in place would still never be obeyed: no
-  other checkpoint carries its number, in the same process or, since an
-  open moves the sequence past a recorded number, after a restart. The
-  open settles a record before it judges the log: one that keeps the log
-  raises the committed position to the entry and is cleared, so a log
-  damaged after the crash is planned and accepted as any log is; one that
-  discards the log is finished by the plain open, which never reads that
-  log, and a plan or acceptance of damage to it is refused, saying so.
+  With any other checkpoint the newest, the install never took effect:
+  the open clears the record, in both slots, before it touches the log or
+  takes any checkpoint, and comes up on the old state. A record is
+  cleared when an install fails before its checkpoint, but one left in
+  place would still never be obeyed: no other checkpoint of the same
+  process carries its number, and after a restart the open's clearing
+  comes before any checkpoint that could take it. A record that keeps the
+  log raises the committed position to the entry and is cleared before
+  the open judges the log; neither a plan nor an acceptance of damage
+  refuses it, which is what lets a log damaged after the crash be planned
+  and accepted as any log is. Settling it first is a choice of order
+  (OpenMaker's decision; settled after the log, the same disks open the
+  same way): every route then judges the log with no record left, as it
+  does without an install. A record that discards the log is finished by
+  the plain open, which never reads that log, and a plan or acceptance of
+  damage to it is refused, saying so.
   The discard settles a mark of a passed-over copy with no repair
   recorded: a log the record discards did not hold the state's entry with
   its hash, so nothing it held past that entry was ever committed, and
@@ -6530,7 +6535,9 @@ The store's own tests cover ten more things:
   leader's entries 13 to 40 itself, checkpoints at 30, the state's own
   entry, and restarts, and opens at 40 with every entry. So it does with
   the record left in place, and with a restart right after the failure:
-  the record names a checkpoint number no other checkpoint carries.
+  no checkpoint of the install's process takes the number the record
+  names, and the open after a restart clears the record before any
+  checkpoint can.
   Planted with that number shared too, the member's own checkpoint
   matches the record, and the open comes up at 30 out of repair, having
   lost 31 to 40, which were committed.
@@ -7035,8 +7042,9 @@ pages; an install's record
 left on a failed install, alone and with its checkpoint number shared,
 which needs a read that fails at a new root's read-back and the member
 catching up by itself, and the store test of that history holds (the
-first alone loses nothing: the record names a number no other checkpoint
-carries); a
+first alone loses nothing: no checkpoint of the install's process takes
+the number the record names, and the next open clears the record before
+any checkpoint can); a
 leader counting a success past what it sent (only a member that lies
 claims more than it was sent), and a leader taking a size refusal of an
 entry the follower acknowledged (a follower that follows the protocol

@@ -76,7 +76,7 @@ refuses it as newer. No store of this engine is in use yet.
 | 130 | 1 | the mark: 1 from an open that passed over a copy until the update that settles it, otherwise 0 (1.3) |
 | 131 | 8 | with the mark, the marker's index in the copy that open read; otherwise zero |
 | 139 | 1 | the install record (6.8): 0 with no install of a copied state under way; 1 while one is, keeping the log; 2 while one is, discarding the log (version 5 only) |
-| 140 | 8 | with the record, the number of the checkpoint the install writes (4.2), reserved for it: no other checkpoint of the page file is given that number; otherwise zero |
+| 140 | 8 | with the record, the number of the checkpoint the install writes (4.2), reserved for it: no other checkpoint of the process that wrote the record is given that number (6.8); otherwise zero |
 | 148 | 8 | with the record, the index of the installed state's entry; otherwise zero |
 | 156 | 8 | with the record, that entry's term; otherwise zero |
 | 164 | 32 | with the record, that entry's hash; otherwise zeros |
@@ -3282,8 +3282,8 @@ over.
 
 **The install**, in order:
 0. The install takes the number of the checkpoint it will write from the
-   page file's sequence (4.2), so that no other checkpoint is ever given
-   it, and is recorded in `state`, both slots flushed (1.2, the install
+   page file's sequence (4.2), so that no other checkpoint of its process
+   is given it, and is recorded in `state`, both slots flushed (1.2, the install
    record): that number, the state's entry, and whether the log is kept,
    which it is when it holds that entry durable with the same term and
    hash, and is discarded otherwise. Pages of the published state waiting
@@ -3329,11 +3329,15 @@ over.
 | after step 5 | the installed state and its log | opens on it; segment files `state` no longer lists are removed (3.1) |
 
 **The record names its checkpoint by number.** The number step 0 takes
-is one past every number the page file has given, and the page file
-gives it to no other checkpoint: in the same process the sequence has
-moved past it, and an open that reads a record moves the sequence past
-its number before it writes anything. So no checkpoint but the install's
-own ever carries it. A checkpoint the member takes itself later, at the
+is one past every number the page file has given. In the same process
+the sequence has moved past it, so no other checkpoint of that process
+carries it, whether or not the install writes its checkpoint. After a
+restart, the guard is the open's clearing: an open that reads a record
+whose checkpoint is not the newest clears it, in both slots, before it
+touches the log or takes any checkpoint, and a clearing that fails fails
+the open; a record whose checkpoint is the newest names a number the
+page file never gives again, since an open's sequence starts past every
+number on disk. So no checkpoint but the install's own ever carries it. A checkpoint the member takes itself later, at the
 state's entry or any other, carries a higher number, and an index, term
 and hash cannot tell it from the install's (it is the same entry), but
 its number can. A record that was not cleared, for any reason, is
@@ -3357,12 +3361,16 @@ from the older checkpoint on, committed ones among them. The install's
 step 4 does not ask whether the log is kept, and neither does the open.
 
 Step 5, the log, as the record says:
-- keeping the log: its last step needs nothing of the log past the
-  entry, which the install found durable with its hash, so one update of
-  `state`, both slots, raises the committed position to the entry and
-  clears the record; then the log is opened from the checkpoint as usual
-  (6.2), and a damaged log is judged, and its damage planned and
-  accepted, as any log is;
+- keeping the log: one update of `state`, both slots, raises the
+  committed position to the entry and clears the record; it needs nothing
+  of the log past the entry, which the install found durable with its
+  hash. Then the log is opened from the checkpoint as usual (6.2). A
+  damaged log is judged, and its damage planned and accepted, as any log
+  is, because neither a plan nor an acceptance refuses a record that keeps
+  the log. The update's place before the log is a choice of order, not
+  what makes such a disk open (settled after the log, the same disks open
+  the same way): it comes first so that every route judges the log with
+  no record left in `state`, by the code it runs without an install;
 - discarding the log: it discards the log (`Log::open_discarding`)
   without reading it, so no damage of that log stops the open; a plan or
   an acceptance of damage to it (6.2) is refused, saying that the plain

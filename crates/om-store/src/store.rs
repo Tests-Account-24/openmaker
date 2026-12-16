@@ -1459,21 +1459,22 @@ impl Store {
         } = Store::first_steps(&fs, config, approval, recorded)?;
         let start = start_of(&checkpoint);
         // An install `state` records as under way (format section 6.8). It
-        // names its checkpoint by a number the page file gave no other
-        // checkpoint, and no checkpoint of this open or later is given it
-        // either. With the newest checkpoint of that number (and at the
-        // recorded entry), the install's checkpoint took effect, and the
-        // open does every step the install had left, in its order: step 4,
-        // the older checkpoint retired, then step 5, the log as the record
-        // says. With any other checkpoint the newest, the install never
-        // took effect: the record is cleared, and the open goes on with the
-        // old state. The open never takes an install from the shape of the
-        // disk alone.
+        // names its checkpoint by a number its process reserved, which no
+        // other checkpoint of that process took. With the newest checkpoint
+        // of that number (and at the recorded entry), the install's
+        // checkpoint took effect, and the open does every step the install
+        // had left, in its order: step 4, the older checkpoint retired,
+        // then step 5, the log as the record says. With any other
+        // checkpoint the newest, the install never took effect: the record
+        // is cleared, in both slots, before the open touches the log or
+        // takes a checkpoint, and a clearing that fails fails the open.
+        // That clearing is what keeps a checkpoint of this process from
+        // taking the number of a record an open can read: `State::open` has
+        // already written over the copy it did not read, and the newest
+        // checkpoint's number is never given again. The open never takes an
+        // install from the shape of the disk alone.
         let install = state.values().install;
         let newest_number = pages.checkpoint_entry().0;
-        if let Some(i) = install {
-            pages.skip_checkpoint_numbers(i.checkpoint);
-        }
         let finish = install.filter(|i| {
             i.checkpoint == newest_number
                 && i.index == start.index
@@ -1508,14 +1509,20 @@ impl Store {
                 .map(|(rp, _)| (rp.name, rp.checkpoint))
                 .collect();
         }
-        // A record that keeps the log is settled before the log is judged:
-        // its last step needs nothing of the log past the entry, which the
-        // install found durable with its hash. The committed position is
+        // Step 5 for a record that keeps the log: the committed position
         // raised to the entry and the record cleared, in one update of both
-        // slots; a damaged log is then judged, and its damage accepted, as
-        // any log is. A record that discards the log is finished by the
-        // plain open, which never reads that log: there is no damage of it
-        // to accept.
+        // slots. It needs nothing of the log past the entry, which the
+        // install found durable with its hash. What lets a log damaged
+        // after the crash be planned and accepted as any log is, is that
+        // neither `Store::plan_damage` nor the acceptance refuses a record
+        // that keeps the log. Settling it here, before the log is judged,
+        // is a choice of order, not a guard (settled after the log, the
+        // same disks open the same way): every route then judges the log
+        // with no record left, by the code it runs without an install, and
+        // the open does the install's steps together, in the install's
+        // order. A record that discards the log is finished by the plain
+        // open, which never reads that log: there is no damage of it to
+        // accept.
         if let Some(i) = finish.filter(|i| i.keep_log) {
             state
                 .update(|v| {
