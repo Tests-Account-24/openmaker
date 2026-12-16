@@ -1452,8 +1452,13 @@ These return error 3 and write nothing:
 - a calculation that reads or replaces a stored cell whose text
   OpenMaker cannot read exactly, formatted or not: bytes that are not
   masked SCSU, or a header that does not match its text chunks
-  ([#2012](https://github.com/OpenMaker-Dev/openmaker/issues/2012)). It
-  is not read as empty. This covers the ordered Date rules, each one the
+  ([#2012](https://github.com/OpenMaker-Dev/openmaker/issues/2012)).
+  A validation that follows a relationship also needs the match fields
+  on the record being edited. An unreadable key stops the write with
+  error 3 even if the formula catches the error. A branch that skips
+  the relationship needs no key
+  ([#2111](https://github.com/OpenMaker-Dev/openmaker/issues/2111)).
+  The check also covers the ordered Date rules, each one the
   edit triggers with its own cell and its limits; the history rule's
   inputs, which its helper reads by name; and a repeated filename, whose
   cell and source are checked in the repetition that changes, a clear

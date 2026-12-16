@@ -1343,8 +1343,9 @@ struct RuleSource<'a> {
     /// (`RecordPlan::answers_own`).
     own: u64,
     containers: Option<&'a (dyn ContainerReader + Send + Sync)>,
-    /// Occurrences whose related records were read with keys the write has
-    /// computed since (#1035): following one fails, and it is `followed`.
+    /// Occurrences whose related records cannot be used, for example
+    /// because a key changed or was unreadable. Only a branch that follows
+    /// one fails, and the occurrence is recorded in `followed`.
     blocked: BTreeSet<u64>,
     followed: std::cell::RefCell<BTreeSet<u64>>,
     /// Whether the evaluation read a field `mark_formatting` made
@@ -8021,10 +8022,6 @@ impl RecordPlan {
         let today = session.today();
         let cx = Ctx::new(&self.schema.locale, today);
         let containers = session.containers.as_deref();
-        let mut values = self.row_values(row, &cx, containers);
-        self.mark_formatting(&mut values, row, session, unknown);
-        let mut inner = MemorySource::new();
-        inner.put_record(self.table, 0, values);
         // The first related record of each occurrence the formula reads
         // through from its context, as the write's lookups read it: the
         // scan then finds it as it finds a related record in a host's
@@ -8034,10 +8031,11 @@ impl RecordPlan {
         let occurrences: BTreeSet<u64> = expression.related.iter().map(|(o, _)| *o).collect();
         let reads = self.related_reads();
         let mut records: BTreeMap<(u64, u64), RecordValues> = BTreeMap::new();
-        // Reads whose keys the write has computed since (#1035), and their
-        // occurrences, which the evaluation then may not follow.
+        // Keep the reason for blocking each relationship until we know
+        // which ones the formula actually followed.
         let mut stale = Vec::new();
         let mut unfinished = BTreeSet::new();
+        let mut unreadable = BTreeSet::new();
         let mut blocked = BTreeSet::new();
         // Occurrences related through an index OpenMaker does not key
         // (`unbuilt_index`), by that field.
@@ -8046,6 +8044,13 @@ impl RecordPlan {
             let Some(read) = reads.get(&(context, occurrence)) else {
                 continue;
             };
+            // A validation need not name the match field it uses. Check
+            // it before a missing key below defaults to a blank.
+            if read.matches.iter().any(|key| unknown.contains(key)) {
+                unreadable.insert(occurrence);
+                blocked.insert(occurrence);
+                continue;
+            }
             if read.matches.iter().any(|key| {
                 self.fields.get(key).is_some_and(|f| f.stored_calculation())
                     && !session.settled.contains(key)
@@ -8145,6 +8150,10 @@ impl RecordPlan {
                 }
             }
         }
+        let mut values = self.row_values(row, &cx, containers);
+        self.mark_formatting(&mut values, row, session, unknown);
+        let mut inner = MemorySource::new();
+        inner.put_record(self.table, 0, values);
         for ((table, record), values) in records {
             inner.put_record(table, record, values);
         }
@@ -8309,6 +8318,9 @@ impl RecordPlan {
         })?;
         let followed = source.followed.take();
         if !followed.is_empty() {
+            if !followed.is_disjoint(&unreadable) {
+                return Err(RunError::Unread(self.unknown_text(field)));
+            }
             let name = self.fields.get(&field).map_or("", |f| f.name.as_str());
             if let Some(through) = followed.iter().find_map(|o| unbuilt.get(o)) {
                 return Err(RunError::Unread(DataError::with_code(
@@ -13010,6 +13022,74 @@ mod tests {
             assert_eq!(failure.code, Some(code), "{case}");
             assert_eq!(failure.message.contains("cannot read"), refused, "{case}");
         }
+    }
+
+    #[test]
+    fn a_related_validation_distinguishes_an_unreadable_key_from_a_blank_one() {
+        use crate::host::{JoinOp, JoinPredicate, RelationshipDef};
+
+        let mut table = table();
+        table.fields.retain(|f| f.id == 1);
+        let always = VALIDATE_BY_CALCULATION | VALIDATE_CALCULATION_ALWAYS | VALIDATE_ALWAYS;
+        table
+            .fields
+            .push(field(17, FieldKind::Normal, DataType::Text, 0, 0, always));
+        let mut file = CalcSchema::new("Example", Locale::en_us());
+        file.add_occurrence(0xd0_0002, "Example", table.id);
+        file.add_occurrence(0xd0_0003, "Samples", 0x8003);
+        file.add_field(0x8003, FieldDef::data(1, "Code", ValueType::Text));
+        file.add_field(0x8003, FieldDef::data(3, "Price", ValueType::Number));
+        file.add_relationship(RelationshipDef::new(
+            1,
+            0xd0_0002,
+            0xd0_0003,
+            vec![JoinPredicate {
+                op: JoinOp::Equal,
+                left: 1,
+                right: 1,
+            }],
+        ));
+        let mut cx = om_formula::Context::new(file.names());
+        cx.occurrence = Some(0xd0_0002);
+        cx.support_self = true;
+        let formula = r#"If ( Self = "skip" ; 1 ; IsEmpty ( Samples::Price ) )"#;
+        let code = om_formula::polish::encode(&om_formula::compile(formula, &cx).unwrap().expr);
+        let mut tree = KeyTree::default();
+        for (key, value) in [(&[4][..], CONTEXT), (&[6][..], code.as_slice())] {
+            let path = [&[0x80, 2][..], &[3], &[5], &[17], &[0x19], key].map(KeySegment);
+            tree.insert(&path, om_hbam::slot::ChunkKind::Leaf, Some(value))
+                .unwrap();
+        }
+        let plan = RecordPlan::from_desktop_file_schema(&table, &tree, &file, true).unwrap();
+        let mut source = MemorySource::new();
+        let mut sample = RecordValues::default();
+        sample.set(1, 1, Value::text("A"));
+        sample.set(3, 1, Value::number(316));
+        source.put_record(0x8003, 1, sample);
+        let update = |row: &BTreeMap<u64, String>, unknown: bool, text: &str| {
+            let mut env = environment();
+            if unknown {
+                let cells = BTreeMap::from([(1, StoredCell::Unknown)]);
+                env.context.stored_formatting = Some(StoredFormatting::new(cells, 1));
+            }
+            let changes = BTreeMap::from([(17, Some(text.to_owned()))]);
+            env.lookups = plan
+                .read_lookups(WriteMode::Update, row, &changes, Entry::default(), &source)
+                .unwrap();
+            plan.prepare(WriteMode::Update, row, &changes, &env)
+        };
+        let matching = BTreeMap::from([(1, "A".to_owned())]);
+        let blank = BTreeMap::new();
+        assert_eq!(
+            update(&matching, false, "check").err().and_then(|e| e.code),
+            Some(error::VALIDATION_CALCULATION)
+        );
+        assert!(update(&blank, false, "check").is_ok());
+        assert!(update(&blank, true, "skip").is_ok());
+        assert_eq!(
+            update(&blank, true, "check").err().and_then(|e| e.code),
+            Some(error::UNAVAILABLE)
+        );
     }
 
     #[test]
