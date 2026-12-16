@@ -9034,7 +9034,7 @@ fn paint_label_icon(
     ui: &Ui,
     cache: &layout_cache::LayoutCache,
     (layout, object): (&Layout, &LayoutObject),
-    rect: Rect,
+    mut rect: Rect,
     (text, text_style, rich): (&str, &ResolvedStyle, Option<&om_layout::StyledText>),
     mode: ButtonIconMode<'_>,
     (state, border): (i32, Option<Color>),
@@ -9060,6 +9060,21 @@ fn paint_label_icon(
     // Browse supplies its visible label. Layout keeps an authored
     // image-only button image-only even when its library key is missing.
     let label_shows = !matches!(mode, ButtonIconMode::Layout) || direction != 1;
+    let has_label = label_shows && !text.is_empty();
+    // The inner border reserves space inside the button, even when the
+    // icon is missing. Keep the frame used for painting and clicks intact
+    // (layout-model.md 5.6.1).
+    let padding = if has_label {
+        cache.formatted_style(layout, object, &[], 2, state).padding
+    } else {
+        [None; 4]
+    };
+    let [top, right, bottom, left] = padding.map(|p| p.unwrap_or(0.0).max(0.0) as f32);
+    rect.min += vec2(left, top);
+    rect.max -= vec2(right, bottom);
+    if !rect.is_positive() {
+        return (None, false);
+    }
     let full_label = label_shows.then_some(rect);
     let svg = match mode {
         ButtonIconMode::Browse(svg) => svg,
@@ -9079,26 +9094,24 @@ fn paint_label_icon(
         };
         Some(source)
     };
+    // Without a stored inset, leave the usual six points at the icon
+    // edge. An explicit zero allows the icon to reach that edge.
+    let edge = if direction == 5 { 1 } else { 3 };
+    let icon_inset = if padding[edge].is_none() { 6.0 } else { 0.0 };
     let size = (size.max(1) as f32).min(rect.width()).min(rect.height());
-    let (at, label) = button_icon_and_label(
-        rect,
-        size,
-        direction,
-        label_shows && !text.is_empty(),
-        || {
-            let [top, right, bottom, left] = text_style.padding.map(|p| p.unwrap_or(0.0) as f32);
-            ui.fonts_mut(|fonts| {
-                let job = rich_text::layout_job(
-                    fonts,
-                    text,
-                    text_style,
-                    rich,
-                    (rect.width() - left - right).max(0.0),
-                );
-                fonts.layout_job(job).size().y + top + bottom
-            })
-        },
-    );
+    let (at, label) = button_icon_and_label(rect, size, direction, has_label, icon_inset, || {
+        let [top, right, bottom, left] = text_style.padding.map(|p| p.unwrap_or(0.0) as f32);
+        ui.fonts_mut(|fonts| {
+            let job = rich_text::layout_job(
+                fonts,
+                text,
+                text_style,
+                rich,
+                (rect.width() - left - right).max(0.0),
+            );
+            fonts.layout_job(job).size().y + top + bottom
+        })
+    });
     if let Some(svg) = svg {
         paint_calculated_icon(ui, svg, at, tint);
     } else if let Some(image) = library {
@@ -9116,6 +9129,7 @@ fn button_icon_and_label(
     size: f32,
     display_type: i32,
     has_label: bool,
+    icon_inset: f32,
     label_height: impl FnOnce() -> f32,
 ) -> (Rect, Rect) {
     let mut label = rect;
@@ -9144,12 +9158,12 @@ fn button_icon_and_label(
                 pos2(rect.center().x, icon_top + size / 2.0)
             }
             5 => {
-                label.max.x -= size + 10.0;
-                pos2(rect.right() - size / 2.0 - 6.0, rect.center().y)
+                label.max.x -= icon_inset + size + 4.0;
+                pos2(rect.right() - icon_inset - size / 2.0, rect.center().y)
             }
             _ => {
-                label.min.x += size + 10.0;
-                pos2(rect.left() + size / 2.0 + 6.0, rect.center().y)
+                label.min.x += icon_inset + size + 4.0;
+                pos2(rect.left() + icon_inset + size / 2.0, rect.center().y)
             }
         }
     };
@@ -10445,8 +10459,8 @@ mod tests {
     #[test]
     fn button_icon_above_or_below_leaves_the_full_width_for_the_label() {
         let frame = Rect::from_min_size(pos2(20.0, 40.0), vec2(100.0, 90.0));
-        let (above, below_label) = button_icon_and_label(frame, 48.0, 2, true, || 18.0);
-        let (below, above_label) = button_icon_and_label(frame, 48.0, 3, true, || 18.0);
+        let (above, below_label) = button_icon_and_label(frame, 48.0, 2, true, 0.0, || 18.0);
+        let (below, above_label) = button_icon_and_label(frame, 48.0, 3, true, 0.0, || 18.0);
         assert_eq!(below_label.width(), frame.width());
         assert_eq!(above_label.width(), frame.width());
         assert_eq!(above.center().x, frame.center().x);
@@ -10459,6 +10473,7 @@ mod tests {
         frame: Rect,
         button: om_layout::ButtonObject,
         has_library_image: bool,
+        style: Option<om_layout::ObjectStyle>,
     ) -> (Option<Rect>, bool) {
         let mut layout = Layout::default();
         if has_library_image {
@@ -10472,6 +10487,7 @@ mod tests {
         }
         let object = LayoutObject {
             button: Some(button),
+            style,
             ..Default::default()
         };
         let cache = layout_cache::LayoutCache::default();
@@ -10506,7 +10522,7 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(
-            layout_button_icon(frame, button, false),
+            layout_button_icon(frame, button, false, None),
             (Some(frame), false)
         );
     }
@@ -10519,7 +10535,7 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(
-            layout_button_icon(button_frame(), button, false),
+            layout_button_icon(button_frame(), button, false, None),
             (None, false)
         );
     }
@@ -10533,9 +10549,9 @@ mod tests {
             display_type: 1,
             ..Default::default()
         };
-        let (label, has_icon) = layout_button_icon(frame, button, true);
+        let (label, has_icon) = layout_button_icon(frame, button, true, None);
         assert_eq!((label, has_icon), (None, true));
-        let (icon, _) = button_icon_and_label(frame, 48.0, 1, label.is_some(), || {
+        let (icon, _) = button_icon_and_label(frame, 48.0, 1, label.is_some(), 0.0, || {
             panic!("an image-only button does not measure a label")
         });
         assert_eq!(icon.center(), frame.center());
@@ -10552,9 +10568,47 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(
-            layout_button_icon(frame, button, true),
+            layout_button_icon(frame, button, true, None),
             (Some(frame), false)
         );
+    }
+
+    #[test]
+    fn button_label_clears_the_space_reserved_for_another_control() {
+        let button = om_layout::ButtonObject {
+            library_key: 7,
+            icon_size: 8,
+            display_type: 5,
+            ..Default::default()
+        };
+        let style = om_layout::ObjectStyle {
+            object_type_id: 80,
+            local_styles: Some(om_layout::StyleSet {
+                components: vec![om_layout::style::ComponentStyle {
+                    component: 2,
+                    state: 1,
+                    properties: vec![om_layout::Property {
+                        id: 104,
+                        length: Some(om_layout::Length {
+                            value: 25.0,
+                            unit: 6,
+                            ..Default::default()
+                        }),
+                        ..Default::default()
+                    }],
+                    ..Default::default()
+                }],
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let frame = button_frame();
+        let (label, icon) = layout_button_icon(frame, button, true, Some(style));
+        assert!(icon);
+        let label = label.unwrap();
+        assert_eq!(label.left(), frame.left() + 25.0);
+        // No right padding, so reserve the usual inset, icon and gap.
+        assert_eq!(label.right(), frame.right() - 6.0 - 8.0 - 4.0);
     }
 
     #[test]

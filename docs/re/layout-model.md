@@ -1807,6 +1807,21 @@ clip the text while the icon keeps its size. A popover button with the
 icon above matched the ordinary button.
 [Native Browse check](https://github.com/OpenMaker-Dev/openmaker/issues/1016#issuecomment-7185360328).
 
+**Button padding.** [O] In a macOS Browse comparison
+([#1921](https://github.com/OpenMaker-Dev/openmaker/issues/1921)), four
+left-aligned buttons with merge fields and an 8 pt icon on the right
+(`displayType` 5) stored 25 pt of left padding on `inner_border`
+(component 2, property 104). Each shared its left edge with a separate
+23 or 25 pt minus button. FileMaker Pro drew all four labels about 25 pt
+inside the frame, clear of the minus buttons. Right padding was 3 or
+5 pt, with the chevrons inset from that edge.
+[I] The four padding properties 101-104 on this component inset the box
+for the label and its icon before the two are positioned. A stored
+inset, including zero, sets the distance from the edge to the icon.
+[U] The screenshot did not establish the exact icon gap or Pro version.
+Label-only buttons, segments, other directions, popover buttons and
+nonzero vertical padding were not compared in this check.
+
 OpenMaker's Browse and Layout mode share these placement directions for
 buttons and popover buttons. Browse supplies evaluated calculated icons.
 Layout mode supplies stored library icons. An image-only button keeps its
