@@ -1226,9 +1226,11 @@ impl CalcSource for NativeSource<'_> {
     /// connection holding the table and in its file's date order. A text's
     /// finder is made from its index key, not read as find text, so `#`,
     /// `.` or quotes in it are its own characters (#1068); a text of
-    /// several lines is several index keys and is not looked up. A find
-    /// the host refuses (an error) or cannot answer from an existing value
-    /// index ([`crate::found::indexed_find`]) leaves the query to scan.
+    /// several lines is several index keys and is not looked up, nor is a
+    /// text in an index whose form OpenMaker does not build
+    /// ([#2100](https://github.com/OpenMaker-Dev/openmaker/issues/2100)).
+    /// A find the host refuses (an error) or cannot answer from an existing
+    /// value index ([`crate::found::indexed_find`]) leaves the query to scan.
     fn lookup(&self, table: u64, field: u64, text: &str) -> Result<Option<Arc<[u64]>>, CalcError> {
         self.check_sort_read()?;
         let key = (table, field, Arc::from(text));
@@ -1248,6 +1250,20 @@ impl CalcSource for NativeSource<'_> {
             }
             let by = match def.value_type {
                 ValueType::Text => {
+                    // An index in a language whose keys OpenMaker does not
+                    // build (a tailoring), or of a file whose language is
+                    // unknown, need not hold a text under its English key
+                    // (Swedish keys `Øre` otherwise): finding nothing there
+                    // is no answer, and a write's lookup would apply its
+                    // no-match option over the stored value
+                    // ([#2100](https://github.com/OpenMaker-Dev/openmaker/issues/2100)).
+                    let file_language = match self.schema.table_context(table) {
+                        Some(file) => file.file_language(),
+                        None => self.schema.file_language(),
+                    };
+                    if om_data::rules::value_text_keys(def.language, file_language).is_none() {
+                        return Ok(None);
+                    }
                     let text = text.trim();
                     if text.is_empty()
                         || text

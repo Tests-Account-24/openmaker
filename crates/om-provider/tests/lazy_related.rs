@@ -304,6 +304,63 @@ fn a_key_with_find_operators_reads_the_index_not_the_table() {
     );
 }
 
+/// A write's lookup through a match field indexed in a language whose keys
+/// OpenMaker does not build (Swedish, 41) does not ask that index for an
+/// English key, which it need not hold
+/// ([#2100](https://github.com/OpenMaker-Dev/openmaker/issues/2100)). The
+/// index holds two notes' `Øre` under the key FileMaker Server writes in
+/// Swedish (index-key-vectors.tsv), not English's. The scan relates both,
+/// so the lookup copies the first; it must not find no match and put its
+/// blank "use" value over the stored `prior`.
+#[test]
+fn a_lookup_through_a_tailored_index_does_not_clear_the_stored_value() {
+    use om_data::field_options::{Lookup, NoMatch};
+    const COPIED: u64 = 21;
+    let mut root = matching(NAME);
+    fixture::set_field_language(&mut root, NOTES, BODY, 41);
+    let notes: om_hbam::RidList = (1..=2).collect();
+    for note in notes.iter() {
+        put(&mut root, NOTES, note, BODY, "Øre");
+    }
+    root.put(&[&uint_segment(NOTES), &[0x0d]], notes.to_node(Vec::new()));
+    // The value index `[T, 01, F, 00, key]` and its counts, entries then
+    // distinct keys (query-program.md 7.1).
+    let (table, field) = (uint_segment(NOTES), uint_segment(BODY));
+    let swedish = [0x01, 0x14, 0xb0, 0x13, 0xda, 0x12, 0x6b];
+    assert_ne!(om_collate::text_key("Øre"), swedish);
+    root.put(
+        &[&table, &[1], &field, &[0], &swedish],
+        notes.to_node(Vec::new()),
+    );
+    let counts = [2u64.to_be_bytes(), 1u64.to_be_bytes()].concat();
+    root.put(
+        &[&table, &[1], &field, &[0x10]],
+        OwnedNode::leaf(Vec::new(), counts),
+    );
+    fixture::add_field(&mut root, TABLE, COPIED, "Copied", 1, 1, 0, 0x400, 0);
+    let lookup = Lookup {
+        from: OCCURRENCE,
+        to: NOTES_OCCURRENCE,
+        copied: BODY,
+        copy_empty: true,
+        no_match: NoMatch::Constant(String::new()),
+    };
+    let copied = uint_segment(COPIED);
+    root.put(
+        &[&uint_segment(TABLE), &[3], &[5], &copied, &[8]],
+        OwnedNode::leaf([], lookup.encode().unwrap()),
+    );
+    put(&mut root, TABLE, 1, COPIED, "prior");
+    let host = Host::new("s4-tailored-lookup", vec![(FILE, root)]);
+    host.open(FILE)
+        .update_record(1, 1, changes("Name", "Øre"))
+        .unwrap();
+    let page = host.open(FILE).records(1, 0, 10).unwrap();
+    let copied = page.fields.iter().position(|f| f.name == "Copied").unwrap();
+    let task = page.records.iter().find(|r| r.id == 1).unwrap();
+    assert_eq!(task.values[copied].as_deref(), Some("Øre"));
+}
+
 /// An indexed relationship's related set is put in creation order, the
 /// record ids' order (file-metadata.md 4.3), by sorting what the index
 /// gives: neither one record's read nor a batch of records' reads the

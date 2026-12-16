@@ -2705,8 +2705,16 @@ How OpenMaker performs it:
   it (battery s42), or in creation order through an unsorted one (battery
   s41 measured "also to the value it had"). The source is the provider's
   calculation source, whose value index narrows the candidates, or
-  OpenMaker Server's session records. Plain keys can be read before the
-  write is computed. A calculated source key is computed first; the
+  OpenMaker Server's session records. A Text match field indexed in a
+  language whose keys OpenMaker does not build (a tailoring, such as
+  Swedish or German) is not narrowed by its index: that index need not
+  hold the value's English key (Swedish keys `Øre` apart from English),
+  and finding nothing there would apply the lookup's no-match option
+  over the stored value. The provider scans the related table instead,
+  as its own related reads do
+  ([#2100](https://github.com/OpenMaker-Dev/openmaker/issues/2100)).
+  Plain keys can be read before the write is computed. A calculated
+  source key is computed first; the
   evaluator demands a read with that final key before copying or running
   dependent calculations. Lookup match dependencies participate in cycle
   detection and previews. Missing or deferred computed keys never become
