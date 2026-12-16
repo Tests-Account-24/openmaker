@@ -19,10 +19,10 @@ use std::borrow::Cow;
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
-use om_calc::ops::{self, CompareOp};
 use om_calc::{CalcError, Ctx, Value, ValueType};
 use om_data::host::{
-    relationship_missing, CalcSchema, CalcSource, FieldClass, Hop, JoinOp, RecordValues, TableDef,
+    join_compare_op, join_matches, relationship_missing, CalcSchema, CalcSource, FieldClass, Hop,
+    JoinOp, RecordValues, TableDef,
 };
 use om_hbam::slot::{be_uint, uint_segment};
 use om_hbam::{FieldKind, RidList};
@@ -32,13 +32,14 @@ use super::{values, FindSource, ServerHost, Window, INDEXES, VALUE_INDEX};
 use crate::engine::NO_LIMIT;
 use crate::modcount;
 
-/// A stored time or timestamp as its plain value, for a relationship's keys
-/// and comparisons. A time stored as `13:30` matches a text or number field
-/// by its formatted value (`13:30:00`, `133000`), as it did before values
-/// kept their stored text, so an existing file's relationships still select
-/// the same related records. Against a time or timestamp field the time
-/// itself is compared either way. What FileMaker matches across these types
-/// is unmeasured.
+/// A stored time or timestamp as its plain value, for a relationship's index
+/// keys ([`ServerHost::index_lookup`]); the scan compares it the same way
+/// ([`join_matches`]). A time stored as `13:30` matches a text or number
+/// field by its formatted value (`13:30:00`, `133000`), as it did before
+/// values kept their stored text, so an existing file's relationships still
+/// select the same related records. Against a time or timestamp field the
+/// time itself is compared either way. What FileMaker matches across these
+/// types is unmeasured.
 fn plain_temporal(value: &Value) -> Cow<'_, Value> {
     match value {
         Value::TimeText(time, _) => Cow::Owned(Value::Time(*time)),
@@ -152,7 +153,11 @@ impl SessionSource<'_> {
     /// comparing every record of its table as the session sees it: any
     /// operator, with the field types' comparison (file-metadata.md 4.3,
     /// `om_data::host::related_by_scan` for one hop). The right side reads
-    /// stored values only.
+    /// stored values only. Each pair of repetitions is compared as the
+    /// client's scan compares it ([`join_matches`]): Text equality holds
+    /// when the two share a line, as the value index of a Text field,
+    /// keyed by line, finds it ([`Self::by_index`]), so that a relationship
+    /// relates the same records whichever answers it.
     fn by_scan(
         &self,
         schema: &CalcSchema,
@@ -184,21 +189,12 @@ impl SessionSource<'_> {
                 .collect::<Result<Vec<_>, _>>()?;
             let matches = keys.iter().any(|ours| {
                 hop.predicates.iter().enumerate().all(|(i, p)| {
-                    let op = match p.op {
-                        JoinOp::Cartesian => return true,
-                        JoinOp::Equal => CompareOp::Eq,
-                        JoinOp::NotEqual => CompareOp::Ne,
-                        JoinOp::Less => CompareOp::Lt,
-                        JoinOp::LessEqual => CompareOp::Le,
-                        JoinOp::Greater => CompareOp::Gt,
-                        JoinOp::GreaterEqual => CompareOp::Ge,
+                    let Some(op) = join_compare_op(p.op) else {
+                        return true;
                     };
-                    ours[i].iter().any(|a| {
-                        let a = plain_temporal(a);
-                        theirs[i]
-                            .iter()
-                            .any(|b| ops::compare_op(&a, op, &plain_temporal(b), cx).is_true(cx))
-                    })
+                    ours[i]
+                        .iter()
+                        .any(|a| theirs[i].iter().any(|b| join_matches(a, op, b, cx)))
                 })
             });
             if matches {
