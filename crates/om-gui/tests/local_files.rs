@@ -4030,7 +4030,7 @@ fn field_steps_rewrite_dates_and_stamps_and_duplicate_keeps_a_time_only_stamp() 
     const SOURCE: u64 = 44;
     let folder = Folder::new("timestamp-copy");
     let read = r#"GetAsText ( GetField ( "Tasks::Stamp" ) )"#;
-    let due = r#"GetAsText ( GetField ( "Tasks::Due" ) )"#;
+    let due = r#"GetAsText ( GetField ( "Tasks::Deadline" ) )"#;
     let limited = r#"GetAsText ( GetField ( "Tasks::Short" ) )"#;
     let into = |field: &str, text: &str| {
         let mut step = ScriptStep::new(147);
@@ -4039,7 +4039,7 @@ fn field_steps_rewrite_dates_and_stamps_and_duplicate_keeps_a_time_only_stamp() 
         step.set_calculation(1, Some(&fixture::calc(&format!(r#""Tasks::{field}""#))));
         step
     };
-    let by_name = |text: &str| into("Due", text);
+    let by_name = |text: &str| into("Deadline", text);
     let mut commit = ScriptStep::new(75);
     commit.flags |= om_scripts::flag::NO_INTERACT;
     let script = fixture::script(
@@ -4088,7 +4088,8 @@ fn field_steps_rewrite_dates_and_stamps_and_duplicate_keeps_a_time_only_stamp() 
     add_name_field(&mut root);
     // A non-replacing auto-entry is copied from the original record.
     fixture::add_field(&mut root, TABLE, STAMP, "Stamp", 1, 5, 0, 8, 0);
-    fixture::add_field(&mut root, TABLE, DUE, "Due", 1, 3, 0, 0, 0);
+    // A table's field names are unique; the fixture has a Due (3).
+    fixture::add_field(&mut root, TABLE, DUE, "Deadline", 1, 3, 0, 0, 0);
     // At most six characters, validated Always.
     fixture::add_field(&mut root, TABLE, SHORT, "Short", 1, 3, 0, 0, 0x600);
     fixture::set_field_byte_limit(&mut root, TABLE, SHORT, 6);
