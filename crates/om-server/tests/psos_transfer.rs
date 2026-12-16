@@ -922,15 +922,25 @@ fn imports_and_exports_stop_at_the_scripts_time_limit() {
 
 /// Sort Records [Restore; No dialog] by Tasks fields, ascending.
 fn sort(fields: &[u64]) -> ScriptStep {
+    let entries: Vec<_> = fields
+        .iter()
+        .map(|&field| (fixture::OCCURRENCE, field))
+        .collect();
+    sort_by(&entries)
+}
+
+/// Sort Records [Restore; No dialog] by (occurrence, field) entries,
+/// ascending.
+fn sort_by(entries: &[(u64, u64)]) -> ScriptStep {
     use om_scripts::specs::{SortEntry, SortSpec, SpecField};
     let spec = SortSpec {
         keep_sorted: true,
         blanks_last: false,
-        fields: fields
+        fields: entries
             .iter()
-            .map(|&field| SortEntry {
+            .map(|&(occurrence, field)| SortEntry {
                 field: SpecField {
-                    occurrence: Some(fixture::OCCURRENCE),
+                    occurrence: Some(occurrence),
                     field,
                     repetition: 1,
                 },
@@ -954,10 +964,14 @@ fn sort(fields: &[u64]) -> ScriptStep {
 /// row starting its group; the grand total on the first row. Then, on a
 /// copy whose running total does not restart and whose fraction is not
 /// subtotaled, the grand summaries without a break field as FileMaker Pro
-/// 26.0.3 wrote them on the first row only (#373).
+/// 26.0.3 wrote them on the first row only (#373). A sort entry left out,
+/// a field of an occurrence of Notes that no relationship reaches from
+/// Tasks, stays out of the export's groups: the same rows, with 0 (#628).
+/// Before, the export read that entry's key and failed with 103.
 #[test]
 fn grouped_exports_summarize_each_group() {
     use fixture::{RUNNING, SHARE, STATUS, TOTAL};
+    const STRAY: u64 = 0xd0_0032;
     use om_transfer::spec::{ExportField, ExportOptions, FieldSpec};
     let at = |field| FieldSpec::new(fixture::OCCURRENCE, field);
     let column = |field, by: Option<u64>| ExportField {
@@ -979,21 +993,39 @@ fn grouped_exports_summarize_each_group() {
         use_name_alias: Some(1),
         field_names: None,
     };
-    let scripts = vec![script(
-        1,
-        "Export",
-        vec![
-            fixture::on(86, true),
-            sort(&[STATUS, NAME]),
-            set_variable("$p", "Get ( DocumentsPath ) & \"grouped.tab\""),
-            transfer::export_with(&["$p"], options, FileType::TabSeparated),
-            fixture::exit_with("Get ( LastError )"),
-        ],
-    )];
+    let scripts = vec![
+        script(
+            1,
+            "Export",
+            vec![
+                fixture::on(86, true),
+                sort(&[STATUS, NAME]),
+                set_variable("$p", "Get ( DocumentsPath ) & \"grouped.tab\""),
+                transfer::export_with(&["$p"], options.clone(), FileType::TabSeparated),
+                fixture::exit_with("Get ( LastError )"),
+            ],
+        ),
+        script(
+            2,
+            "Export left out",
+            vec![
+                fixture::on(86, true),
+                sort_by(&[
+                    (STRAY, fixture::BODY),
+                    (fixture::OCCURRENCE, STATUS),
+                    (fixture::OCCURRENCE, NAME),
+                ]),
+                set_variable("$p", "Get ( DocumentsPath ) & \"left-out.tab\""),
+                transfer::export_with(&["$p"], options, FileType::TabSeparated),
+                fixture::exit_with("Get ( LastError )"),
+            ],
+        ),
+    ];
     let layout = Layout::new("grouped");
     let mut root = fixture::tree(&scripts, true);
     fixture::add_tasks(&mut root, 3..=6);
     fixture::add_calculated(&mut root);
+    fixture::add_occurrence(&mut root, STRAY, "Stray", fixture::NOTES);
     let t = om_hbam::slot::uint_segment(fixture::TABLE);
     for id in 1..=6u64 {
         let status = if id % 2 == 1 { "Open" } else { "Done" };
@@ -1014,9 +1046,15 @@ fn grouped_exports_summarize_each_group() {
     assert_eq!(run(&mut client, 1), (0, "0".into()));
     // Done: Ship 5, Task 4 4, Task 6 6; Open: Task 3 3, Task 5 5, Write
     // tests 3.
+    let grouped = "Done\tShip\t15\t15\t1\t26\rOpen\tTask 3\t11\t11\t1\t\r";
     assert_eq!(
         std::fs::read_to_string(layout.0.join("Documents").join("grouped.tab")).unwrap(),
-        "Done\tShip\t15\t15\t1\t26\rOpen\tTask 3\t11\t11\t1\t\r"
+        grouped
+    );
+    assert_eq!(run(&mut client, 2), (0, "0".into()));
+    assert_eq!(
+        std::fs::read_to_string(layout.0.join("Documents").join("left-out.tab")).unwrap(),
+        grouped
     );
 
     // The native case: values 10, 20, 30 in groups A, A, B, sorted by the

@@ -171,7 +171,7 @@ pub enum LocalHostError {
     NotAFile(PathBuf),
     /// The file cannot be read (permissions).
     Unreadable(io::Error),
-    /// Another OpenMaker window or process has the file open.
+    /// Another window or application has the file open.
     InUse(PathBuf),
     /// Not a FileMaker Pro 12 (`.fmp12`) file.
     NotFileMaker,
@@ -881,7 +881,7 @@ fn open_locked(
                 continue;
             }
             Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
-            // No file identity here (Windows): the file has no lock either.
+            // A lock without a file identity cannot protect a replacement.
             Err(e) if e.kind() == io::ErrorKind::Unsupported => {
                 read_only = read_only.or(Some(ReadOnly::NoLocks));
             }
@@ -901,6 +901,9 @@ fn open_locked(
 /// it is read-only.
 fn open_file(path: &Path) -> Result<(File, Option<ReadOnly>), LocalHostError> {
     let missing = |e: io::Error| match e.kind() {
+        // FileMaker Pro denies write sharing before we can try the lock.
+        #[cfg(windows)]
+        _ if e.raw_os_error() == Some(32) => LocalHostError::InUse(path.to_path_buf()),
         io::ErrorKind::NotFound => LocalHostError::Missing(path.to_path_buf()),
         _ => LocalHostError::Unreadable(e),
     };
@@ -923,7 +926,7 @@ fn open_file(path: &Path) -> Result<(File, Option<ReadOnly>), LocalHostError> {
     }
 }
 
-#[cfg(all(test, unix))]
+#[cfg(all(test, any(unix, windows)))]
 mod tests {
     use super::*;
 
