@@ -347,6 +347,12 @@ fn executes_sql_against_the_hosted_file() {
     assert_eq!(candidates.len(), 3);
     page(&mut provider.borrow_mut());
     assert_eq!([before, counts()], [["3", "3"], ["3", "3"]]);
+    // The host's index still lists record 2 under Ship.
+    provider
+        .borrow_mut()
+        .delete_record_in_script(layout, 2)
+        .unwrap();
+    assert_eq!(counts(), ["2", "2"]);
     provider.borrow_mut().revert_transaction().unwrap();
     assert_eq!(counts(), ["1", "1"]);
     assert_eq!(

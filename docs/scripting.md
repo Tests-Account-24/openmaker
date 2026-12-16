@@ -535,14 +535,14 @@ and OnWindowTransaction, as FileMaker Server's engine answered them
   just as a scan does. In every window of the file, both script and
   page queries include [new records](https://github.com/OpenMaker-Dev/openmaker/issues/2396)
   and skip [deleted records](https://github.com/OpenMaker-Dev/openmaker/issues/2387)
-  in the script transaction. This holds even when a calculation queries
+  in the script transaction. A script's SQL scan gets its own list when
+  a transaction adds or removes records. Portal navigation still uses
+  the original table list to rebuild a relationship, so inserting a file
+  in a new portal row leaves the next creation row available.
+  A page query sees the additions and deletions even when it reads
   another table before the window has displayed it. A new record in an
   ordinary record session stays in its own window. These query results
   are unmeasured in FileMaker Pro.
-  A script's SQL scan gets its own candidate list when a transaction
-  adds or removes records. Portal navigation still uses the original
-  table list to rebuild a relationship, so inserting a file in a new
-  portal row leaves the next creation row available.
   Until Commit Transaction, a staged record's
   [stored calculations](https://github.com/OpenMaker-Dev/openmaker/issues/2007)
   keep their stored values, and its related sets follow its stored match
