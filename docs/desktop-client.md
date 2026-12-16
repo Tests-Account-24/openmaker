@@ -733,6 +733,15 @@ Browse shows no authoring part tabs or object kind captions.
   fixed named month and weekday presets in month-first English (see
   data-format.md). OpenMaker takes names from the file's locale for
   those presets. Short System Date is still displayed as entered.
+- A `{{CurrentTime}}` symbol left As entered shows `Get ( CurrentTime )`
+  in the file's time-of-day format. In a 12-hour English file Browse
+  shows its seconds and AM/PM marker (`4:31:08 AM`), and the `hhmm`
+  preset `4:31 AM`, as FileMaker Pro 26.1.1 showed them (data-format.md).
+  A reading at zero seconds leaves them out (`4:31 AM`), as the
+  function's text does in OpenMaker. Preview and printed output show the
+  As entered text as Browse does, and afternoon readings, a symbol in a
+  button label and other locales follow the file's format the same way
+  [I: unmeasured for the symbol].
 - A text, number, date, time or timestamp value stored with character
   styles (a chunked value beside a style subtree `ff`, calc-values.md
   implementation notes) shows its text; a nested form the provider cannot
