@@ -1718,8 +1718,11 @@ Inferred, unmeasured in Pro:
   events wait behind it. The macOS Edit menu targets a particular
   editor, so its field commands are unavailable during the move.
 
-  Between editors in the same portal, OnObjectEnter waits until the
-  previous field's exit triggers approve the move. In the
+  When Tab moves between portal editors, OnObjectEnter waits for
+  the previous field's exit triggers to approve the move. If the exit
+  refreshes the window, queued typing still reaches the destination,
+  even in [another portal](https://github.com/OpenMaker-Dev/openmaker/issues/1733).
+  In the
   [invoice comparison](https://github.com/OpenMaker-Dev/openmaker/issues/1680),
   pressing Tab in cost and typing 4 appended it to the price in both
   Pro and OpenMaker, even when both triggers refreshed the window.
@@ -1746,8 +1749,6 @@ Inferred, unmeasured in Pro:
   [redirects Tab to a third field](https://github.com/OpenMaker-Dev/openmaker/issues/1736),
   the intermediate field may run its exit without its enter whether
   the script approves or refuses the move.
-  An exit can interrupt the hold on a move to
-  [another portal](https://github.com/OpenMaker-Dev/openmaker/issues/1733).
   Redirects, moves between rows or portals, refusal during validation
   or save and OnObjectModify are unverified in Pro.
 - **Not handled:** a field whose "Go to next object using" has Tab turned

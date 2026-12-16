@@ -275,11 +275,24 @@ fn portal_object(occurrence: u64, flags: u64, bounds: Vec<u8>) -> Vec<u8> {
 }
 
 /// The portal with the given number of visible rows and initial row.
-fn portal_object_rows(
+fn portal_object_rows(occurrence: u64, flags: u64, rows: (u32, u64), bounds: Vec<u8>) -> Vec<u8> {
+    portal_with_children(
+        PORTAL,
+        occurrence,
+        flags,
+        rows,
+        bounds,
+        &[PORTAL_BODY, PORTAL_EXTRA, ROW_BUTTON],
+    )
+}
+
+fn portal_with_children(
+    id: u64,
     occurrence: u64,
     flags: u64,
     (rows, initial): (u32, u64),
     bounds: Vec<u8>,
+    children: &[u64],
 ) -> Vec<u8> {
     let mut portal_obj = Vec::new();
     uint(2, alias(occurrence), &mut portal_obj);
@@ -290,11 +303,11 @@ fn portal_object_rows(
     double(6, f64::from(rows), &mut portal_obj);
     let mut portal = Vec::new();
     uint(1, 9, &mut portal);
-    uint(2, PORTAL, &mut portal);
+    uint(2, id, &mut portal);
     bytes(4, &bounds, &mut portal);
-    uint(6, PORTAL_BODY, &mut portal);
-    uint(6, PORTAL_EXTRA, &mut portal);
-    uint(6, ROW_BUTTON, &mut portal);
+    for &child in children {
+        uint(6, child, &mut portal);
+    }
     bytes(15, &portal_obj, &mut portal);
     portal
 }
@@ -4867,48 +4880,99 @@ fn a_tab_right_after_entering_a_row_starts_from_that_row() {
     assert!(typed[2..].iter().any(|v| v == "X"), "{typed:?}");
 }
 
-/// An exit can read the portal again before the next column's enter
-/// script starts. The key sent with Tab belongs to that column.
-#[test]
-fn typing_through_a_portal_exit_reaches_the_next_column() {
-    let hosted = host_with("tab-columns", |root| {
-        add_object_triggers(root, PORTAL_BODY, &[(TriggerEvent::ObjectExit, BODY_ENTER)]);
-        add_object_triggers(
-            root,
-            PORTAL_EXTRA,
-            &[(TriggerEvent::ObjectEnter, BODY_ENTER)],
-        );
-        tab_places(root, &[(PORTAL_BODY, 1), (PORTAL_EXTRA, 2)]);
-    });
-    let mut app = open(&hosted);
-    expect(&mut app, "Show portals", "on Portals");
-    let column = |label: &'static str| {
-        By::new()
-            .role(egui::accesskit::Role::TextInput)
-            .label(label)
-    };
-    app.query_all(column("Notes::Body")).next().unwrap().focus();
-    app.run_steps(2);
-    app.input_mut().events.extend([
-        egui::Event::Key {
-            key: egui::Key::Tab,
-            physical_key: None,
-            pressed: true,
-            repeat: false,
-            modifiers: egui::Modifiers::NONE,
-        },
-        egui::Event::Text("X".into()),
-    ]);
-    common::wait_until(&mut app, "typing in Extra", |app| {
-        app.query_all(column("Notes::Extra"))
-            .next()
-            .is_some_and(|node| node.is_focused() && node.value().as_deref() == Some("X"))
-    });
-    expect(
-        &mut app,
-        "Object triggers",
-        "objects [Body:1:first][Extra:1:]||",
+/// Put Body and Extra in separate one-row portals. Tab leaves the
+/// second record of the first portal for the first record of the next.
+fn separate_portals(root: &mut OwnedNode) {
+    let mut store = Vec::new();
+    for (id, child, field, top, initial) in [
+        (PORTAL, PORTAL_BODY, BODY, 20., 2),
+        (8, PORTAL_EXTRA, EXTRA, 90., 1),
+    ] {
+        let bounds = rect(top, 10., top + 30., 410.);
+        let portal = portal_with_children(id, NOTES_OCCURRENCE, 0, (1, initial), bounds, &[child]);
+        uint(1, id, &mut store);
+        bytes(2, &portal, &mut store);
+        let editor = field_object(child, NOTES_OCCURRENCE, field, rect(0., 0., 20., 300.));
+        bytes(2, &editor, &mut store);
+    }
+    root.put(
+        &[&[4], &[5], &uint_segment(PORTALS), &[7]],
+        OwnedNode::leaf(Vec::new(), store),
     );
+}
+
+/// An exit can read the portal again before the next editor's enter
+/// script starts. The key sent with Tab belongs to that next editor.
+#[test]
+fn typing_through_a_portal_exit_reaches_the_next_editor() {
+    for (separate, approve) in [(false, true), (true, true), (true, false)] {
+        let hosted = host_with("tab-columns", |root| {
+            if separate {
+                separate_portals(root);
+            }
+            let exit = if approve { BODY_ENTER } else { COMMIT_VETO };
+            add_object_triggers(root, PORTAL_BODY, &[(TriggerEvent::ObjectExit, exit)]);
+            add_object_triggers(
+                root,
+                PORTAL_EXTRA,
+                &[
+                    (TriggerEvent::ObjectEnter, BODY_ENTER),
+                    (TriggerEvent::ObjectExit, BODY_ENTER),
+                ],
+            );
+            tab_places(root, &[(PORTAL_BODY, 1), (PORTAL_EXTRA, 2)]);
+        });
+        let mut app = open(&hosted);
+        expect(&mut app, "Show portals", "on Portals");
+        let body = if separate { "second" } else { "first" };
+        select_first_body(&mut app, body);
+        app.run_steps(2);
+        let started = app.state().scripts_started().len();
+        let extra = By::new()
+            .role(egui::accesskit::Role::TextInput)
+            .label("Notes::Extra");
+        app.input_mut().events.extend([
+            egui::Event::Key {
+                key: egui::Key::Tab,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            },
+            egui::Event::Text("X".into()),
+        ]);
+        let target = if approve { extra } else { body_editor() };
+        common::wait_until(&mut app, "typing after Tab", |app| {
+            app.state().is_settled()
+                && app
+                    .query_all(target.clone())
+                    .next()
+                    .is_some_and(|node| node.is_focused() && node.value().as_deref() == Some("X"))
+        });
+        if !approve {
+            // Extra never took focus. Neither of its triggers should run.
+            assert_eq!(
+                &app.state().scripts_started()[started..],
+                [format!("ObjectExit {COMMIT_VETO}")]
+            );
+            continue;
+        }
+        assert_eq!(
+            app.query_all(body_editor())
+                .next()
+                .unwrap()
+                .value()
+                .as_deref(),
+            Some(body)
+        );
+        // Opening the Scripts menu leaves Extra with the typed value.
+        let trace = if separate {
+            "objects [Body:2:second][Extra:1:][Extra:1:X]||"
+        } else {
+            "objects [Body:1:first][Extra:1:][Extra:1:X]||"
+        };
+        expect(&mut app, "Object triggers", trace);
+    }
 }
 
 /// Type through two more rows while the first one's OnObjectEnter runs.
