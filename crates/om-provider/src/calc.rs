@@ -2223,9 +2223,13 @@ impl NativeProvider {
         // even before a page has supplied their ids. A window can see
         // new records even when it sees no edits to existing ones.
         let mut created = BTreeMap::new();
-        for (&table, ids) in &mut data.tables {
+        for (&table, ids) in &data.tables {
             let new = held::new_ids(self, table);
-            held::include_ids(ids, new.iter());
+            let mut candidates = Arc::clone(ids);
+            held::include_ids(&mut candidates, new.iter());
+            if !Arc::ptr_eq(ids, &candidates) {
+                data.sql_tables.insert(table, candidates);
+            }
             created.insert(table, new);
         }
         for (&(table, field, _), found) in &mut data.lookups {
