@@ -5051,6 +5051,25 @@ Server engine (11.3, 11.5)
   before, empty), as a FileMaker Server session does; no other session
   sees them. Set Field into a calculation or summary field is 201; into a
   field of another occurrence (a related record) 3.
+- A stored cell whose text the server cannot read (bytes that are not
+  masked SCSU, or a header that does not match its chunks; not a cell with
+  character formatting,
+  [#1428](https://github.com/OpenMaker-Dev/openmaker/issues/1428)) reads
+  as empty in a calculation. A step whose calculations read one through a
+  field reference, of the record, a related record or a stored global, in
+  the repetition read, writes no field afterwards: Set Field, Set Field by
+  Name, Insert Calculated Result, Insert Text without Select (which reads
+  the text it appends to) and Replace Field Contents fail with 3, and the
+  cell keeps its bytes
+  ([#2235](https://github.com/OpenMaker-Dev/openmaker/issues/2235)).
+  Replace Field Contents stops at the record whose calculation read one,
+  the records before it replaced. A step that reads no such cell, Insert
+  Text with Select among them, writes as usual. FileMaker reads these
+  cells; the refusal is OpenMaker's (AGENTS.md rule 5), and what FileMaker
+  Server does with such a cell is unmeasured. Not covered: a value read in
+  an earlier step and carried in a variable, and a relationship's match
+  field or ExecuteSQL, which still read the cell as empty
+  ([#2275](https://github.com/OpenMaker-Dev/openmaker/issues/2275)).
 - Containers (2026-10-29; containers.md "Implementation notes"): a
   calculation reads a container field as the data of the library member
   its stored reference names: the member's file name (`FNAM`) as the text

@@ -1083,6 +1083,10 @@ pub(crate) struct ServerHost {
     /// How deep unstored calculations and summaries are being read inside
     /// one another ([`calculated`]).
     reading: Cell<u32>,
+    /// A calculation of the current step read a stored cell whose text
+    /// the server cannot read, as empty ([`Self::note_unread`]): the step
+    /// writes no field ([`Self::store_value`]).
+    read_unreadable: Cell<bool>,
     /// Container data steps set that no commit stored yet ([`containers`]).
     pending: containers::Pending,
     /// Whether a read of the file failed, which ends the run and stops the
@@ -1160,6 +1164,7 @@ impl ServerHost {
             data_files: files::DataFiles::default(),
             plans: HashMap::new(),
             reading: Cell::new(0),
+            read_unreadable: Cell::new(false),
             pending: containers::Pending::default(),
             reads,
             unread,
@@ -2965,6 +2970,14 @@ impl ServerHost {
         if !settable {
             return Err(FIELD_LOCKED.into());
         }
+        // Since the step began, its calculations (Insert's read of the
+        // text it appends to included) read a stored cell whose text the
+        // server cannot read, as empty: the value may be computed from
+        // that, so nothing is written (OpenMaker's choice; FileMaker reads
+        // the text).
+        if self.read_unreadable.get() {
+            return Err(ErrorCode::UNAVAILABLE.into());
+        }
         let ty = values::value_type(def.data_type);
         // A stored time or timestamp keeps its spelling only in a field of
         // its own type or text.
@@ -3340,8 +3353,22 @@ impl ServerHost {
         });
         match read {
             Ok((_, Some(named))) => Value::Container(named),
-            Ok((cell, None)) => self.stored_value(table, def, cell.as_ref()),
+            Ok((cell, None)) => {
+                self.note_unread(cell.as_ref());
+                self.stored_value(table, def, cell.as_ref())
+            }
             Err(_) => Value::empty(values::value_type(def.data_type)),
+        }
+    }
+
+    /// Note that a calculation read `cell` if its text cannot be read
+    /// ([`crate::recalc::unread`]), which it reads as empty. The step
+    /// then writes no field: its value may be computed from that empty
+    /// text, and writing it back would replace the stored bytes
+    /// (<https://github.com/OpenMaker-Dev/openmaker/issues/2235>).
+    fn note_unread(&self, cell: Option<&OwnedNode>) {
+        if cell.is_some_and(crate::recalc::unread) {
+            self.read_unreadable.set(true);
         }
     }
 
@@ -4551,6 +4578,7 @@ impl ServerHost {
         };
         if self.holds_record(table, record) {
             let cell = self.cell(table, record, id);
+            self.note_unread(cell.as_ref());
             return Ok(self.stored_value(table, def, cell.as_ref()));
         }
         // The file's record: its cell and the member a container names,
@@ -4666,6 +4694,7 @@ impl ScriptHost for ServerHost {
         #[cfg(test)]
         self.hosted.read_fault.note(|| "step".into());
         self.refresh_schema();
+        self.read_unreadable.set(false);
     }
 
     /// 802 once a read of the file failed ([`ServerHost::read`]): the run

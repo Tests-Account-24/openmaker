@@ -69,6 +69,8 @@ const MATCHED: u64 = 7;
 const AMOUNT: u64 = 8;
 const BY_GLOBAL: u64 = 0xd0_0048;
 const BY_INDEXED: u64 = 0xd0_0049;
+/// Tasks::Memo, plain text that no rule reads, where a test adds it.
+const MEMO: u64 = 48;
 
 fn names() -> NameTable {
     let mut names = fixture::names();
@@ -88,6 +90,7 @@ fn names() -> NameTable {
     names.add_field(NOTES, GATE, "Gate");
     names.add_field(NOTES, MATCHED, "Matched");
     names.add_field(NOTES, AMOUNT, "Amount");
+    names.add_field(TABLE, MEMO, "Memo");
     for (occurrence, name) in [
         (BY_TEXT, "ByText"),
         (BY_NUMBER, "ByNumber"),
@@ -1964,6 +1967,13 @@ fn an_entered_value_a_replacing_calculation_empties_reads_as_stored() {
 /// not masked SCSU. Set Field into Name fails at the commit with 3, and
 /// Log keeps its bytes. So does a duplicate of record 4, which holds the
 /// copied bytes. Record 1, whose Log is empty, takes the value.
+///
+/// A step's own calculation is not refused by the rules: Memo, which no
+/// rule reads, holds the lone surrogate on record 1. Set Field of Memo to
+/// `Memo & "suffix"`, and Insert Calculated Result into Memo without
+/// Select, which appends to what Memo holds, fail with 3, and Memo keeps
+/// its bytes (<https://github.com/OpenMaker-Dev/openmaker/issues/2235>).
+/// Setting Name there, which reads no such cell, still commits.
 #[test]
 fn a_calculation_over_a_cell_the_server_cannot_read_is_refused() {
     const LOG: u64 = 47;
@@ -1991,10 +2001,29 @@ fn a_calculation_over_a_cell_the_server_cannot_read_is_refused() {
     );
     let surrogate = [0x0e, 0xd8, 0].map(|b| b ^ 0x5a).to_vec();
     assert!(om_scsu::decode_scsu(&surrogate).is_err());
-    let undecodable = OwnedNode::leaf(uint_segment(LOG), surrogate);
-    for (record, cell) in [(3, &chunked), (4, &undecodable)] {
+    let undecodable = OwnedNode::leaf(uint_segment(LOG), surrogate.clone());
+    fixture::add_field(&mut root, TABLE, MEMO, "Memo", 1, 1, 0, 0, 0);
+    let memo = OwnedNode::leaf(uint_segment(MEMO), surrogate);
+    for (record, cell) in [(3, &chunked), (4, &undecodable), (1, &memo)] {
         let key = [uint_segment(TABLE), vec![5], serial::encode(record)];
         root.put(&[&key[0], &key[1], &key[2], &cell.segment], cell.clone());
+    }
+    // Insert Calculated Result [Memo; "suffix"], Select off.
+    let mut insert = set_field(MEMO, 1, "\"suffix\"");
+    insert.opcode = 77;
+    for (id, step) in [(12, set_field(MEMO, 1, "Memo & \"suffix\"")), (13, insert)] {
+        let steps = vec![
+            fixture::on(86, true),
+            fixture::go_to_record(1),
+            step,
+            set_var("$step", "Get ( LastError )"),
+            ScriptStep::new(75),
+            exit_with("$step & \"|\" & Get ( LastError )"),
+        ];
+        root.put(
+            &[&[17], &[5], &uint_segment(id)],
+            script(id, "Read Memo", steps).encode(),
+        );
     }
     // Go to Record First, Last, and Last then Previous.
     for (id, to) in [(8, &[1][..]), (9, &[2, 3]), (10, &[2])] {
@@ -2024,22 +2053,27 @@ fn a_calculation_over_a_cell_the_server_cannot_read_is_refused() {
     let file = TempFile::from_tree("psos-unread-cell", &root);
     let port = server::start(&file);
     let (mut client, _) = server::logged_in(port, "client");
-    // Record `id`'s Log as the server stores it.
-    let stored = |client: &mut Session, id: u64| {
+    // Record `id`'s cell of `field` as the server stores it.
+    let stored = |client: &mut Session, id: u64, field: u64| {
         let (table, record) = (uint_segment(TABLE), serial::encode(id));
         let path: [&[u8]; 3] = [&table, &[5], &record];
         let reply = client.download(&path).unwrap();
         let base = path.iter().map(|s| om_hbam::KeySegment(s)).collect();
         let reader = om_hbam::SlotReader::with_path(&reply.slots, base);
         let tree = om_hbam::KeyTree::from_slots(reader).unwrap();
-        let log = tree.node(&path).and_then(|n| n.child(&uint_segment(LOG)));
-        log.map(om_hbam::Cell::from_node)
+        let cell = tree.node(&path).and_then(|n| n.child(&uint_segment(field)));
+        cell.map(om_hbam::Cell::from_node)
     };
     for (script, record, cell) in [(9, 3, &chunked), (10, 4, &undecodable)] {
         let kept = Some(om_hbam::Cell::from_owned(cell));
-        assert_eq!(stored(&mut client, record), kept, "{record}");
+        assert_eq!(stored(&mut client, record, LOG), kept, "{record}");
         assert_eq!(run(&mut client, script).1, format!("{record}|3"));
-        assert_eq!(stored(&mut client, record), kept, "{record}");
+        assert_eq!(stored(&mut client, record, LOG), kept, "{record}");
+    }
+    let memo = Some(om_hbam::Cell::from_owned(&memo));
+    for script in [12, 13] {
+        assert_eq!(run(&mut client, script), (0, "3|0".into()), "{script}");
+        assert_eq!(stored(&mut client, 1, MEMO), memo, "{script}");
     }
     assert_eq!(run(&mut client, 11).1, "3");
     let records = server::records_of(&mut client, TABLE);
@@ -2049,6 +2083,7 @@ fn a_calculation_over_a_cell_the_server_cannot_read_is_refused() {
     assert_eq!(run(&mut client, 8), (0, "1|0".into()));
     let records = server::records_of(&mut client, TABLE);
     assert_eq!(server::cell(&records, 1, LOG), Some("Bob\r"));
+    assert_eq!(stored(&mut client, 1, MEMO), memo);
 }
 
 /// A new record's looked-up value read before its commit (#474) is not
