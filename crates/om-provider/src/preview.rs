@@ -825,9 +825,18 @@ impl NativeProvider {
                             let context = match replaced {
                                 // As in hold(), the edit supplies the current
                                 // context, but what the record read at
-                                // creation stays (#1105, #1466).
+                                // creation stays (#1105, #1466). Its clock
+                                // samples do not: their log is shared with
+                                // the held record, and a pending read that
+                                // drew a new one would change what it saves
+                                // (#2032).
                                 true => {
-                                    crate::transaction::kept_from_creation(&context, window(self)?)
+                                    let fresh = window(self)?;
+                                    let clock = fresh.creation_utc_clock.clone();
+                                    WriteContext {
+                                        creation_utc_clock: clock,
+                                        ..crate::transaction::kept_from_creation(&context, fresh)
+                                    }
                                 }
                                 false => context,
                             };
