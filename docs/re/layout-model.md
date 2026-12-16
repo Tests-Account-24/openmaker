@@ -1126,10 +1126,10 @@ Serialize` 0x4790b0 writes it as field 1, `textFlags` at + 0x18c as field
 | Bit | Meaning |
 |---|---|
 | `0x2` | the label is a calculation (`KLabelCalc`, 5.5) rather than stored text |
-| `0x4` | "Calculated icon" (26.1.1): the icon is the SVG text a calculation returns, `KButtonIconSvgCalc` (`91`) in the object's attribute record `[4, 5, L, 5, O]`; without it the icon is the library image `libraryKey` |
+| `0x4` | "Calculated icon" (26.1.1): the icon is the SVG text a calculation returns, `KButtonIconSvgCalc` (`0x91`, decimal 145) in the object's attribute record `[4, 5, L, 5, O]`; without it the icon is the library image `libraryKey` |
 
 `SetButtonIconSvgCalcText` (0x45858c) stores the formula with
-`DBCalcFormula::Set` under the object key and `91`, with no context
+`DBCalcFormula::Set` under the object key and `0x91`, with no context
 occurrence (`KUnknown`), as the other object calculations of 5.5. The
 functions are on `ButtonLayoutObject`, the class of buttons, button bar
 segments and popover buttons; Claris documents the option in Button Setup
@@ -1611,7 +1611,7 @@ through FMEngine's GOT bindings and Ghidra cross-references):
 | Field entry calc | `KFieldEntryCalc` | `FieldLayoutObject::GetFieldEntryCalc` |
 | Button label, popover title, tab panel label (calcs) | `KLabelCalc` | `ButtonLayoutObject::GetLabelCalc`, `PopoverLayoutObject::GetTitleCalc`, `TabLayoutObject::Panel::GetPanelCalc` |
 | Active button bar segment (calc) | `KActiveObjectCalc` | `SegmentedBarLayoutObject::GetActiveSegmentCalc` |
-| Calculated button icon (SVG calc, 26.1.1) | `KButtonIconSvgCalc` (`91`) | `ButtonLayoutObject::GetButtonIconSvgCalc` @0x458326, `SetButtonIconSvgCalcText` @0x45858c (26.1.1 FMEngine); applies with `buttonObj.flags` `0x4` (5.3.4) |
+| Calculated button icon (SVG calc, 26.1.1) | `KButtonIconSvgCalc` (`0x91`, decimal 145; stored `02 01 91`, [catalogs/hbkey-constants.csv](catalogs/hbkey-constants.csv)) | `ButtonLayoutObject::GetButtonIconSvgCalc` @0x458326, `SetButtonIconSvgCalcText` @0x45858c (26.1.1 FMEngine); applies with `buttonObj.flags` `0x4` (5.3.4) |
 | Text content, merge fields, layout calculations | `KLayoutCalcs`, `KTempTextLayoutCalc` | `LayoutObject::LayCalc_StoreTextAsDBCalc`, `GetLayoutCalculationResult` |
 | Web viewer and chart settings | `KExternalOptions` | `ExternalLayoutObject::GetExternalProperties` @0x3d961e |
 
@@ -4796,7 +4796,7 @@ name 26.0.3.307a.
 15. For the other 26.1.1 options (5.3.2, 5.3.4, 5.4.1): a layout saved by
     FileMaker Pro 26.1.1, to confirm the bits as stored; whether popover
     buttons offer the calculated icon; what FileMaker Pro 26.0 shows for
-    each (the bits and `91` have no reader there [I]).
+    each (the bits and `0x91` have no reader there [I]).
 
 ## 13. Implications for OpenMaker
 

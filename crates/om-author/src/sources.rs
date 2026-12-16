@@ -34,7 +34,9 @@ use om_data::meta::CustomFunctionEntry;
 use om_data::{DataProvider, DatabaseSchema, SchemaField, SchemaFieldKind, ScriptKind};
 use om_formula::formatted::Token;
 use om_provider::ScriptDefinitions;
-use om_scripts::display::{calculation_text, step_depths, step_text_fidelity, Fidelity, StepNames};
+use om_scripts::display::{
+    calculation_text_into, step_depths, step_text_fidelity, Fidelity, StepNames,
+};
 use om_scripts::{Calculation, ScriptStep};
 use serde_json::{json, Value};
 
@@ -283,14 +285,31 @@ enum Body<'a> {
     Steps(&'a [ScriptStep]),
     /// A text the schema read: a field's formula.
     Text(&'a str),
-    /// A custom function's body or a layout formula, its formatted stream
-    /// decoded.
-    Tokens(Vec<Token>),
-    /// A layout formula whose formatted stream does not decode, shown from
-    /// its Polish stream by `calculation_text`.
-    Calc(&'a Calculation),
+    /// A custom function's body or a layout formula.
+    Formula(Formula<'a>),
     /// A button's step, as `get_layout`'s action text.
     Step(&'a ScriptStep),
+}
+
+/// A formula printed with the file's names.
+enum Formula<'a> {
+    /// Its formatted stream, decoded.
+    Tokens(Vec<Token>),
+    /// A layout formula whose formatted stream does not decode, shown from
+    /// its Polish stream as `calculation_text` shows it.
+    Calc(&'a Calculation),
+}
+
+impl Formula<'_> {
+    /// The text, written to `out` a piece at a time: an error from `out`
+    /// stops the printing, so a text a few stored bytes expand into (a
+    /// long name repeated many times) is never built whole.
+    fn print(&self, names: &dyn StepNames, out: &mut dyn fmt::Write) -> fmt::Result {
+        match self {
+            Formula::Tokens(tokens) => print_body(tokens, names, out),
+            Formula::Calc(calc) => calculation_text_into(calc, names, out),
+        }
+    }
 }
 
 /// One text of an object.
@@ -512,11 +531,8 @@ fn render(object: &Object<'_>, names: &dyn StepNames, room: usize, stop: bool) -
                     }
                 }
             }
-            Body::Tokens(tokens) => {
-                let _ = print_body(tokens, names, &mut kept);
-            }
-            Body::Calc(calc) => {
-                let _ = kept.write_str(&calculation_text(calc, names));
+            Body::Formula(formula) => {
+                let _ = formula.print(names, &mut kept);
             }
             Body::Step(step) => {
                 let _ = kept.write_str(&step_text_fidelity(step, names).0);
@@ -599,8 +615,9 @@ struct Loaded {
     /// Where each script and field is: its place in the catalog, or its
     /// table's and its own in the schema.
     at: BTreeMap<Key, (usize, usize)>,
-    /// The occurrences' names, by id.
-    occurrences: BTreeMap<u64, String>,
+    /// The occurrences' names, by id, each with its size in a JSON string
+    /// (between the quotes), measured once.
+    occurrences: BTreeMap<u64, (String, usize)>,
     functions: BTreeMap<u64, CustomFunctionEntry>,
     layouts: Layouts,
     /// Every object with source, in listing order.
@@ -641,7 +658,7 @@ impl Loaded {
                 let function = &self.functions[&id];
                 let body = match &function.formatted {
                     Ok(formatted) => om_formula::formatted::decode(formatted)
-                        .map(Body::Tokens)
+                        .map(|tokens| Body::Formula(Formula::Tokens(tokens)))
                         .map_err(|_| "the body's stored text does not decode"),
                     Err(reason) => Err(*reason),
                 };
@@ -672,7 +689,9 @@ impl Loaded {
         }
     }
 
-    /// `object`'s formulas as `get_source` lists them, their texts empty.
+    /// `object`'s formulas as `get_source` lists them, their texts empty
+    /// and their contexts' names null: [`Self::named_len`] measures them
+    /// named, and [`Self::name_contexts`] names them.
     fn formulas(&self, object: &Object<'_>) -> Vec<Value> {
         let formulas = object.parts.iter().map(|part| {
             let mut formula = json!({"part": part.name});
@@ -692,12 +711,45 @@ impl Loaded {
         formulas.collect()
     }
 
-    /// An occurrence's reference and name.
+    /// An occurrence's reference, and its name null.
     fn occurrence(&self, id: u64) -> Value {
         json!({
             "ref": reference("occurrence", id, &self.file),
-            "name": self.occurrences.get(&id),
+            "name": null,
         })
+    }
+
+    /// The named contexts of `object`'s formulas: each formula's place in
+    /// its skeleton's `formulas`, and its occurrence's name and size.
+    fn named_contexts<'s>(
+        &'s self,
+        object: &'s Object<'_>,
+    ) -> impl Iterator<Item = (usize, &'s (String, usize))> + 's {
+        let has_formulas = matches!(object.key, Key::Field(..) | Key::Layout(..));
+        let parts = object.parts.iter().filter(move |_| has_formulas);
+        parts.enumerate().filter_map(|(n, part)| {
+            if matches!(part.body, Ok(Body::Step(_))) {
+                return None;
+            }
+            Some((n, self.occurrences.get(&part.context?)?))
+        })
+    }
+
+    /// The size of `object`'s skeleton, `unnamed` bytes with its contexts'
+    /// names null, once they are named: each name's size measured once,
+    /// so a page does not copy a name repeated by many formulas before
+    /// it knows the object fits.
+    fn named_len(&self, object: &Object<'_>, unnamed: usize) -> usize {
+        let null = "null".len();
+        self.named_contexts(object)
+            .fold(unnamed, |len, (_, (_, size))| len - null + size + 2)
+    }
+
+    /// Name the contexts in `item`, `object`'s skeleton.
+    fn name_contexts(&self, object: &Object<'_>, item: &mut Value) {
+        for (n, (name, _)) in self.named_contexts(object) {
+            item["formulas"][n]["context"]["name"] = json!(name);
+        }
     }
 
     /// `object` as `get_source` lists it with its texts empty: a script's
@@ -806,8 +858,8 @@ fn layout_part(source: &layout_sources::Source) -> Part<'_> {
                 om_formula::polish::decode(stream).ok()
             };
             let body = match tokens {
-                Some(tokens) => Ok(Body::Tokens(tokens)),
-                None if polish().is_some() => Ok(Body::Calc(calc)),
+                Some(tokens) => Ok(Body::Formula(Formula::Tokens(tokens))),
+                None if polish().is_some() => Ok(Body::Formula(Formula::Calc(calc))),
                 None => Err("the formula's text is not stored or does not decode"),
             };
             (body, context(calc))
@@ -1322,20 +1374,15 @@ fn search_object<'a>(
                 digest.write(text.as_bytes());
                 search_text(&mut hits, rank, text, needle, &mut ring);
             }
-            Body::Tokens(tokens) => {
+            Body::Formula(formula) => {
                 let mut kept = Kept::new(MAX_SEARCHED_BYTES, true);
-                if print_body(tokens, names, &mut kept).is_err() || kept.cut {
+                if formula.print(names, &mut kept).is_err() || kept.cut {
                     let reason = "the text is too long to search (16 MiB)";
                     hits.not_searched.push((part.name, part.index, reason));
                     continue;
                 }
                 digest.write(kept.text.as_bytes());
                 search_text(&mut hits, rank, &kept.text, needle, &mut ring);
-            }
-            Body::Calc(calc) => {
-                let text = calculation_text(calc, names);
-                digest.write(text.as_bytes());
-                search_text(&mut hits, rank, &text, needle, &mut ring);
             }
             Body::Step(step) => {
                 let text = step_text_fidelity(step, names).0;
@@ -1498,7 +1545,7 @@ impl Service {
             for occurrence in &schema.occurrences {
                 occurrences
                     .entry(occurrence.id)
-                    .or_insert_with(|| occurrence.name.clone());
+                    .or_insert_with(|| (occurrence.name.clone(), escaped(&occurrence.name)));
             }
         }
         let mut by_id = BTreeMap::new();
@@ -1512,7 +1559,7 @@ impl Service {
             if let Ok(Stored::Formula(calc)) = &source.stored {
                 if let Some(id) = context(calc).filter(|id| !occurrences.contains_key(id)) {
                     if let Some(name) = om_formula::Names::occurrence_name(names.names(), id) {
-                        occurrences.insert(id, name.to_owned());
+                        occurrences.insert(id, (name.to_owned(), escaped(name)));
                     }
                 }
             }
@@ -1606,7 +1653,7 @@ impl Service {
                 let mut item = loaded.skeleton(svc, &object);
                 let first = items.is_empty();
                 let comma = usize::from(!first);
-                let skeleton = json_len(&item);
+                let skeleton = loaded.named_len(&object, json_len(&item));
                 let what = || format!("the summary of {}", key.reference(&loaded.file));
                 let Some(room) = max_bytes.checked_sub(used + comma + skeleton) else {
                     if first {
@@ -1615,6 +1662,7 @@ impl Service {
                     stopped_by = Some("max_bytes");
                     break;
                 };
+                loaded.name_contexts(&object, &mut item);
                 let texts = Service::render_with_names(opened, &mut names, |recording| {
                     render(&object, recording, room, !first)
                 })?;

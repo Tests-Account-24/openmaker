@@ -2012,14 +2012,18 @@ fn bulk_source_pages_fit_max_bytes_and_cursors_hold() {
 /// A layout object's formulas are source: `search_source` finds a field's
 /// name in the Name field's hide condition and conditional format, each
 /// placed by the object's reference, its part and the format's index, and
+/// in a button's calculated icon (`KButtonIconSvgCalc`, key `0x91`), and
 /// `get_source` lists them with their context.
 #[test]
 fn bulk_source_reads_layout_formulas() {
     use om_author::api::{SearchSourceParams, SourceKind, SourceParams};
     use om_hbam::slot::uint_segment;
+    use om_layout::encode;
     use serde_json::json;
 
     const OBJECT: &str = "layout_object:1.2@Tasks.fmp12";
+    const ICON_BUTTON: u64 = 4;
+    const BUTTON: &str = "layout_object:1.4@Tasks.fmp12";
     let mut root = form_tree();
     let names = fixture::names();
     let mut ctx = om_formula::Context::new(&names);
@@ -2043,6 +2047,29 @@ fn bulk_source_reads_layout_formulas() {
     root.put(
         &[&attributes[..], &[&[0x8a], &[0, 1], &[5]]].concat(),
         formula("Length ( Tasks::Name ) > 20"),
+    );
+    // A button with the "Calculated icon" flag 0x4 (layout-model.md
+    // 5.3.4), its icon formula at 0x91.
+    let store_path: [&[u8]; 4] = [&[4], &[5], &layout, &[7]];
+    let store = root.at(&store_path).and_then(|n| n.value.clone()).unwrap();
+    let mut flags = Vec::new();
+    encode::uint(1, 0x4, &mut flags);
+    let mut button = Vec::new();
+    encode::uint(1, u64::from(encode::BUTTON), &mut button);
+    encode::uint(2, ICON_BUTTON, &mut button);
+    encode::bytes(16, &flags, &mut button);
+    let store = encode::append_to_store(&store, &[ICON_BUTTON], &[button]);
+    root.put(&store_path, om_hbam::OwnedNode::leaf(Vec::new(), store));
+    root.put(
+        &[
+            &[4],
+            &[5],
+            &layout,
+            &[5],
+            &serial::encode(ICON_BUTTON),
+            &[0x91],
+        ],
+        formula("\"<svg/>\" & Tasks::Name"),
     );
     let file = TempFile::from_tree("author-bulk-layouts", &root);
     let host = host(&file, "OpenMaker Server test");
@@ -2077,24 +2104,178 @@ fn bulk_source_reads_layout_formulas() {
                     "line_text": "IsEmpty ( Tasks::Name )"}),
         ]
     );
+    let on_button: Vec<&Value> = found.iter().filter(|m| m["ref"] == BUTTON).collect();
+    assert_eq!(
+        on_button,
+        [
+            &json!({"ref": BUTTON, "kind": "layout_object", "name": null, "layout": "Tasks",
+                 "part": "calculated_icon", "line": 1, "column": 12,
+                 "line_text": "\"<svg/>\" & Tasks::Name"})
+        ]
+    );
 
     let listed = ok(service.handle(&Command::GetSource(SourceParams {
         include: Some(vec![SourceKind::Layouts]),
         ..SourceParams::default()
     })));
     let tasks = json!({"ref": "occurrence:13631489@Tasks.fmp12", "name": "Tasks"});
-    assert_eq!(listed["totals"]["layout_objects"], 1);
+    assert_eq!(listed["totals"]["layout_objects"], 2);
+    let layout = json!({"ref": "layout:1@Tasks.fmp12", "name": "Tasks"});
     assert_eq!(
         listed["items"],
         json!([{
             "kind": "layout_object", "ref": OBJECT, "key": NAME_FIELD, "name": null,
-            "object_kind": "field",
-            "layout": {"ref": "layout:1@Tasks.fmp12", "name": "Tasks"},
+            "object_kind": "field", "layout": layout,
             "formulas": [
                 {"part": "conditional_format", "index": 1, "context": tasks,
                  "text": "Length ( Tasks::Name ) > 20"},
                 {"part": "hide_condition", "context": tasks, "text": "IsEmpty ( Tasks::Name )"},
             ],
+        }, {
+            "kind": "layout_object", "ref": BUTTON, "key": ICON_BUTTON, "name": null,
+            "object_kind": "button", "layout": layout,
+            "formulas": [
+                {"part": "calculated_icon", "context": tasks,
+                 "text": "\"<svg/>\" & Tasks::Name"},
+            ],
         }])
+    );
+}
+
+/// What a bulk read of layouts bounds: a formula stored without its
+/// formatted text whose names print it past 16 MiB is not searched; a
+/// trigger whose event is not keyed by two bytes is listed with no index
+/// and not searched, so it takes no other trigger's place; a layout of
+/// more than 100,000 objects is counted, not decoded, and said so.
+#[test]
+fn bulk_source_bounds_layout_formulas() {
+    use om_author::api::{SearchSourceParams, SourceKind, SourceParams};
+    use om_hbam::slot::uint_segment;
+    use om_layout::encode;
+    use serde_json::json;
+
+    const TASKS: &str = "layout:1@Tasks.fmp12";
+    const RECTANGLE: &str = "layout_object:1.3@Tasks.fmp12";
+    const NOTES: &str = "layout:2@Tasks.fmp12";
+    const LENGTHY: u64 = 40;
+    let mut root = form_tree();
+    let mut names = fixture::names();
+    // Compiled with a short name, read with its stored one.
+    names.add_field(fixture::TABLE, LENGTHY, "Lengthy");
+    let mut ctx = om_formula::Context::new(&names);
+    ctx.occurrence = Some(fixture::OCCURRENCE);
+    let context = Some(om_formula::Key::from_id(fixture::OCCURRENCE).0);
+    let formula = |text: &str| {
+        let compiled = om_formula::compile(text, &ctx).unwrap();
+        om_scripts::Calculation {
+            context: context.clone(),
+            formatted: Some(om_formula::formatted::encode(&compiled.tokens)),
+            polish: Some(om_formula::polish::encode(&compiled.expr)),
+        }
+        .encode(&[])
+    };
+    let tasks = uint_segment(fixture::LAYOUT);
+    let notes = uint_segment(fixture::NOTES_LAYOUT);
+
+    // The rectangle hides when a field of 20,000 characters, named 900
+    // times, is empty: 18,000,000 bytes as text, from a formula stored
+    // without its formatted text.
+    let lengthy = format!("Lengthy{}", "x".repeat(19_993));
+    fixture::add_field(&mut root, fixture::TABLE, LENGTHY, &lengthy, 1, 1, 0, 0, 0);
+    let group = format!("( {} )", vec!["Lengthy"; 30].join(" & "));
+    let compiled = om_formula::compile(&vec![group; 30].join(" & "), &ctx).unwrap();
+    let compiled_only = om_scripts::Calculation {
+        context: context.clone(),
+        formatted: None,
+        polish: Some(om_formula::polish::encode(&compiled.expr)),
+    };
+    root.put(
+        &[
+            &[4],
+            &[5],
+            &tasks,
+            &[5],
+            &serial::encode(FOOT_RECTANGLE),
+            &[0x8d],
+        ],
+        compiled_only.encode(&[]),
+    );
+    // The Tasks layout's OnLayoutEnter (`00 65`) and an event keyed by one
+    // byte (`65`), each with the parameter "Ping".
+    for event in [&[0, 0x65][..], &[0x65]] {
+        root.put(
+            &[&[4], &[5], &tasks, &[0x30], &[5], event, &[0x31]],
+            formula("\"Ping\""),
+        );
+    }
+    // The Notes layout with 100,001 rectangles, about 800 KB, the first
+    // hidden by a formula that holds "Ping".
+    let mut store = Vec::new();
+    for key in 1..=100_001u64 {
+        let mut object = Vec::new();
+        encode::uint(1, 5, &mut object);
+        encode::uint(2, key, &mut object);
+        encode::bytes(2, &object, &mut store);
+    }
+    root.put(
+        &[&[4], &[5], &notes, &[7]],
+        om_scripts::bytes_node(&[], &store),
+    );
+    root.put(
+        &[&[4], &[5], &notes, &[5], &serial::encode(1), &[0x8d]],
+        formula("\"Ping\" = \"\""),
+    );
+    let file = TempFile::from_tree("author-bulk-layout-bounds", &root);
+    let host = host(&file, "OpenMaker Server test");
+    let mut service = Service::new(target(&host, ACCOUNT, PASSWORD));
+
+    let page = ok(service.handle(&Command::SearchSource(SearchSourceParams {
+        text: "Ping".into(),
+        include: Some(vec![SourceKind::Layouts]),
+        ..SearchSourceParams::default()
+    })));
+    assert_eq!(
+        page["matches"],
+        json!([{"ref": TASKS, "kind": "layout", "name": "Tasks", "part": "script_trigger",
+                "index": 101, "event": "OnLayoutEnter", "line": 1, "column": 2,
+                "line_text": "\"Ping\""}])
+    );
+    assert_eq!(page["total"], 1);
+    let malformed = "the trigger's event is not keyed by two bytes, so its parameter was not read";
+    let many = "the layout has more than 100,000 objects, so their formulas were not read";
+    assert_eq!(
+        page["not_searched"],
+        json!({"total": 3, "texts": [
+            {"ref": TASKS, "part": "script_trigger", "reason": malformed},
+            {"ref": RECTANGLE, "part": "hide_condition",
+             "reason": "the text is too long to search (16 MiB)"},
+            {"ref": NOTES, "part": "objects", "reason": many},
+        ]})
+    );
+
+    let first = ok(service.handle(&Command::GetSource(SourceParams {
+        include: Some(vec![SourceKind::Layouts]),
+        limit: Some(1),
+        ..SourceParams::default()
+    })));
+    let tasks_context = json!({"ref": "occurrence:13631489@Tasks.fmp12", "name": "Tasks"});
+    assert_eq!(
+        first["items"][0]["formulas"],
+        json!([
+            {"part": "script_trigger", "context": null, "text": null, "unreadable": malformed},
+            {"part": "script_trigger", "index": 101, "event": "OnLayoutEnter",
+             "context": tasks_context, "text": "\"Ping\""},
+        ])
+    );
+    let notes_page = ok(service.handle(&Command::GetSource(SourceParams {
+        include: Some(vec![SourceKind::Layouts]),
+        cursor: Some(RECTANGLE.into()),
+        ..SourceParams::default()
+    })));
+    assert_eq!(
+        notes_page["items"],
+        json!([{"kind": "layout", "ref": NOTES, "id": 2, "name": "Notes",
+                "formulas": [{"part": "objects", "context": null, "text": null,
+                              "unreadable": many}]}])
     );
 }

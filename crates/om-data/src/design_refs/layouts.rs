@@ -49,8 +49,8 @@ const PART_OBJECTS: u64 = 0x07;
 /// `om_layout::calcs`): the text `01`, label `02`, tooltip `03`, older
 /// button text `04`, placeholder `06`, tab order `07`, portal sort `0a`,
 /// format `0d`, step data or items `11`, filter `25`, triggers `30`,
-/// calculated icon `5b`, conditional formatting `8a`, hide condition
-/// `8d`, active segment `8e`, and the web address under `00 00`.
+/// conditional formatting `8a`, hide condition `8d`, active segment `8e`,
+/// calculated icon `91`, and the web address under `00 00`.
 const TEXT: u64 = 0x01;
 const LABEL: u64 = 0x02;
 const TOOLTIP: u64 = 0x03;
@@ -61,10 +61,10 @@ const PORTAL_SORT: u64 = 0x0a;
 const FORMAT: u64 = 0x0d;
 const ITEMS: u64 = 0x11;
 const FILTER: u64 = 0x25;
-const ICON: u64 = 0x5b;
 const CONDITIONS: u64 = 0x8a;
 const HIDE: u64 = 0x8d;
 const ACTIVE_SEGMENT: u64 = 0x8e;
+const ICON: u64 = 0x91;
 /// The web address's node `00 00` reads as id 0; its formula is `05`.
 const WEB_ADDRESS: u64 = 0;
 const WEB_ADDRESS_FORMULA: u64 = 5;

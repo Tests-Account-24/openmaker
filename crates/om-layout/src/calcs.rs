@@ -12,10 +12,10 @@
 //! | `10` | `KSortOrder`: a portal's stored `DBSortSpec` |
 //! | `17/0/5` | the parameter of a button's Perform Script action |
 //! | `37` | `KFilter`: a portal's row filter |
-//! | `91` | `KButtonIconSvgCalc`: a button's calculated SVG icon (FileMaker Pro 26.1, used with `buttonObj.flags` `0x4`) |
 //! | `138/<n>` | `KCFConditions`: `5` the formula, `13` a `CFCondition`, `1` its predefined kind |
 //! | `141` | `KHideCondition` |
 //! | `142` | `KActiveObjectCalc`: the active button bar segment |
+//! | `145` | `KButtonIconSvgCalc` (`0x91`): a button's calculated SVG icon (FileMaker Pro 26.1, used with `buttonObj.flags` `0x4`) |
 //! | `00 00/5` | a web viewer's web address (a two-byte key, layout-model.md 9.6) |
 
 use om_formula::Formula;
@@ -54,9 +54,10 @@ const MAX_WEB_ADDRESS_SOURCE_BYTES: usize = 64 * 1024;
 pub const PORTAL_FILTER: u64 = 37;
 const PORTAL_SORT: u64 = 10;
 /// `KButtonIconSvgCalc`, a button's calculated icon (layout-model.md
-/// 5.3.4): its attribute key, also when its formula does not decode
+/// 5.3.4): its attribute key `0x91` (145; hbkey-constants.csv stores it as
+/// `02 01 91`), also when its formula does not decode
 /// ([`ObjectCalcs::undecodable`]).
-pub const BUTTON_ICON: u64 = 91;
+pub const BUTTON_ICON: u64 = 0x91;
 /// The formula of each item and each conditional format.
 pub const ENTRY_FORMULA: u64 = 5;
 /// Within a conditional formatting entry.
@@ -276,7 +277,7 @@ mod tests {
             (vec![10], vec![0, 0, 0, 0]),
             (vec![6, 6], vec![0xff]),
             // A 26.1 calculated button icon (`KButtonIconSvgCalc`).
-            (vec![91, 6], compile("\"<svg/>\" & Score")),
+            (vec![0x91, 6], compile("\"<svg/>\" & Score")),
         ];
         // The tree takes keys in order.
         let mut entries: Vec<(Vec<u8>, Vec<u8>)> = entries

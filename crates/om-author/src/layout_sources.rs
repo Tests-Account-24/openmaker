@@ -11,6 +11,12 @@
 //! its button step's data. A formula is kept as stored and shown as
 //! `om_scripts::display::calculation_text` shows it; a button's step as
 //! `get_layout`'s action `text`.
+//!
+//! What is kept is bounded: a layout's objects are counted before they
+//! are decoded, and a layout of more than [`MAX_LAYOUT_OBJECTS`] is not
+//! read; a layout whose sources would take those kept past
+//! [`MAX_SOURCES`] is not read, nor any after it. A layout not read is
+//! listed with an `objects` source that says why.
 
 use std::collections::BTreeMap;
 
@@ -27,9 +33,21 @@ use crate::service::object_kind;
 /// Layout catalog member flags of folders, their ends and separators
 /// (file-metadata.md 1.1): not layouts.
 const NOT_A_LAYOUT: u64 = 0x1 | 0x2 | 0x10;
-/// A member's name, and a layout's object attributes `[4, 5, L, 5]`.
+/// A member's name, a layout's object attributes `[4, 5, L, 5]` and its
+/// object store `[4, 5, L, 7]`, whose objects are its field 2
+/// (layout-model.md 5).
 const NAME: u8 = 0x10;
 const ATTRIBUTES: u8 = 0x05;
+const OBJECT_STORE: u8 = 0x07;
+const STORED_OBJECT: u32 = 2;
+
+/// The most objects a layout may have for them to be decoded, each a
+/// `LayoutObject` far larger than its stored bytes; a layout with more
+/// is not read. OpenMaker's own bound.
+const MAX_LAYOUT_OBJECTS: usize = 100_000;
+/// The most formulas and actions kept from all layouts; the layouts past
+/// it are not read. OpenMaker's own bound.
+const MAX_SOURCES: usize = 1_000_000;
 
 /// What a source holds.
 pub(crate) enum Stored {
@@ -66,10 +84,14 @@ pub(crate) struct Layouts {
 }
 
 /// The sources of the layouts in `snapshot`; folders and separators are
-/// left out. A layout whose objects do not decode is listed with an
-/// `objects` source that says so.
+/// left out. A layout whose objects do not decode, or are not read (see
+/// the module's bounds), is listed with an `objects` source that says so.
 pub(crate) fn read(snapshot: &LayoutCatalogSnapshot) -> Layouts {
     let mut out = Layouts::default();
+    let mut budget = Budget {
+        left: MAX_SOURCES,
+        passed: false,
+    };
     for (&id, member) in &snapshot.members {
         let flags = layout_catalog::layout_word(
             Some(member),
@@ -85,30 +107,46 @@ pub(crate) fn read(snapshot: &LayoutCatalogSnapshot) -> Layouts {
             .and_then(om_scripts::node_text)
             .unwrap_or_default();
         let mut own = Vec::new();
-        match layout_placement::decode(member) {
-            Some(layout) => {
+        let mut items = Vec::new();
+        let read = if budget.passed {
+            Err(PAST_SOURCES)
+        } else if object_count(member, MAX_LAYOUT_OBJECTS) > MAX_LAYOUT_OBJECTS {
+            Err("the layout has more than 100,000 objects, so their formulas were not read")
+        } else {
+            layout_placement::decode(member)
+                .ok_or("the layout's objects do not decode, so their formulas were not read")
+        };
+        match read {
+            Ok(layout) => {
                 for object in &layout.objects.objects {
+                    if budget.passed {
+                        break;
+                    }
                     let key = serial::encode(object.id);
                     let attributes = member.at(&[&[ATTRIBUTES], &key]);
-                    let sources = object_sources(object, attributes);
-                    // The first of a repeated key is listed.
+                    let sources = object_sources(object, attributes, &mut budget);
                     if !sources.is_empty() {
                         let item = Item {
                             name: object.name.clone(),
                             kind: Some(object_kind(object)),
                             sources,
                         };
-                        out.items.entry((id, Some(object.id))).or_insert(item);
+                        items.push((object.id, item));
                     }
                 }
             }
-            None => own.push(Source {
-                part: "objects",
-                index: None,
-                stored: Err("the layout's objects do not decode, so their formulas were not read"),
-            }),
+            Err(reason) => own.push(not_read_because(reason)),
         }
-        trigger_sources(member, &mut own);
+        trigger_sources(member, &mut own, &mut budget);
+        if budget.passed {
+            // A layout is read whole or not at all.
+            items.clear();
+            own = vec![not_read_because(PAST_SOURCES)];
+        }
+        for (key, item) in items {
+            // The first of a repeated key is listed.
+            out.items.entry((id, Some(key))).or_insert(item);
+        }
         if !own.is_empty() {
             let item = Item {
                 name: Some(name.clone()),
@@ -120,6 +158,58 @@ pub(crate) fn read(snapshot: &LayoutCatalogSnapshot) -> Layouts {
         out.names.insert(id, name);
     }
     out
+}
+
+/// Why a trigger's parameter was not read: its event's key is not two
+/// bytes.
+const NOT_AN_EVENT: &str =
+    "the trigger's event is not keyed by two bytes, so its parameter was not read";
+
+/// Why a layout's formulas were not read once the layouts' passed
+/// [`MAX_SOURCES`].
+const PAST_SOURCES: &str = "the layouts' formulas and actions passed 1,000,000, the most one \
+                            read keeps, so this layout's were not read";
+
+/// The sources still to be kept, and whether a layout passed them.
+struct Budget {
+    left: usize,
+    passed: bool,
+}
+
+impl Budget {
+    /// Keep `source` in `out` while the budget lasts.
+    fn keep(&mut self, out: &mut Vec<Source>, source: impl FnOnce() -> Source) {
+        match self.left.checked_sub(1) {
+            Some(left) if !self.passed => {
+                self.left = left;
+                out.push(source());
+            }
+            _ => self.passed = true,
+        }
+    }
+}
+
+/// A layout's `objects` source: why its objects' formulas were not read.
+fn not_read_because(reason: &'static str) -> Source {
+    Source {
+        part: "objects",
+        index: None,
+        stored: Err(reason),
+    }
+}
+
+/// How many objects `member`'s object store holds, counted without
+/// decoding them, up to one past `most`.
+fn object_count(member: &OwnedNode, most: usize) -> usize {
+    let Some(store) = member.child(&[OBJECT_STORE]).and_then(OwnedNode::assembled) else {
+        return 0;
+    };
+    let fields = om_layout::wire::Fields::new(&store, "LayoutObjectStore");
+    fields
+        .map_while(Result::ok)
+        .filter(|field| field.number == STORED_OBJECT)
+        .take(most.saturating_add(1))
+        .count()
 }
 
 /// The formula `node` holds as `part`.
@@ -141,20 +231,29 @@ fn listed(
     key: u64,
     keep: impl Fn(&OwnedNode) -> bool,
     out: &mut Vec<Source>,
+    budget: &mut Budget,
 ) {
     let entries = node
         .into_iter()
         .flat_map(|n| &n.children)
         .filter(|e| keep(e));
     for (n, entry) in entries.enumerate() {
+        if budget.passed {
+            return;
+        }
         if let Some(node) = entry.child(&uint_segment(key)) {
-            out.push(formula(part, Some(n as u64 + 1), node));
+            budget.keep(out, || formula(part, Some(n as u64 + 1), node));
         }
     }
 }
 
-/// An object's formulas, from its `attributes`, and its button action.
-fn object_sources(object: &LayoutObject, attributes: Option<&OwnedNode>) -> Vec<Source> {
+/// An object's formulas, from its `attributes`, and its button action,
+/// as far as `budget` lasts.
+fn object_sources(
+    object: &LayoutObject,
+    attributes: Option<&OwnedNode>,
+    budget: &mut Budget,
+) -> Vec<Source> {
     let mut out = Vec::new();
     let step = object.script_step();
     if let Some(attributes) = attributes {
@@ -176,26 +275,34 @@ fn object_sources(object: &LayoutObject, attributes: Option<&OwnedNode>) -> Vec<
             (calcs::BUTTON_ICON, "calculated_icon", calculated_icon),
         ] {
             if let Some(node) = at(key).filter(|_| active) {
-                out.push(formula(part, None, node));
+                budget.keep(&mut out, || formula(part, None, node));
             }
         }
         // A button's items are its step's data, read with its step.
         let entry = calcs::ENTRY_FORMULA;
         if step.is_none() {
-            listed("item", at(calcs::ITEMS), entry, |_| true, &mut out);
+            let items = at(calcs::ITEMS);
+            listed("item", items, entry, |_| true, &mut out, budget);
         }
         // Each format is keyed by two bytes; their count beside them by one.
         let format = |entry: &OwnedNode| entry.segment.len() == 2;
         let conditions = at(calcs::CONDITIONS);
-        listed("conditional_format", conditions, entry, format, &mut out);
+        listed(
+            "conditional_format",
+            conditions,
+            entry,
+            format,
+            &mut out,
+            budget,
+        );
         let web = attributes.child(calcs::WEB_ADDRESS);
         if let Some(node) = web.and_then(|w| w.child(&uint_segment(calcs::WEB_ADDRESS_FORMULA))) {
-            out.push(formula("web_address", None, node));
+            budget.keep(&mut out, || formula("web_address", None, node));
         }
-        trigger_sources(attributes, &mut out);
+        trigger_sources(attributes, &mut out, budget);
     }
     if let Some(step) = step {
-        out.push(Source {
+        budget.keep(&mut out, || Source {
             part: "action",
             index: None,
             stored: ScriptStep::from_layout(step)
@@ -207,16 +314,28 @@ fn object_sources(object: &LayoutObject, attributes: Option<&OwnedNode>) -> Vec<
 }
 
 /// The parameter of each script trigger in `holder`'s trigger cache, by
-/// event id.
-fn trigger_sources(holder: &OwnedNode, out: &mut Vec<Source>) {
+/// event id. An event is keyed by two bytes (file-metadata.md 7.1): an
+/// entry keyed otherwise is listed with no index and not read, so it
+/// neither takes nor shares another trigger's place.
+fn trigger_sources(holder: &OwnedNode, out: &mut Vec<Source>, budget: &mut Budget) {
     let entries = holder.at(&[
         &uint_segment(triggers::CACHE),
         &uint_segment(triggers::ENTRIES),
     ]);
     for entry in entries.into_iter().flat_map(|n| &n.children) {
-        let parameter = entry.child(&uint_segment(triggers::PARAMETER));
-        if let (Some(event), Some(node)) = (be_uint(&entry.segment), parameter) {
-            out.push(formula("script_trigger", Some(event), node));
+        let Some(node) = entry.child(&uint_segment(triggers::PARAMETER)) else {
+            continue;
+        };
+        if budget.passed {
+            return;
         }
+        budget.keep(out, || match &entry.segment[..] {
+            event @ [_, _] => formula("script_trigger", be_uint(event), node),
+            _ => Source {
+                part: "script_trigger",
+                index: None,
+                stored: Err(NOT_AN_EVENT),
+            },
+        });
     }
 }

@@ -1034,7 +1034,7 @@ Browse shows no authoring part tabs or object kind captions.
   Image-only buttons keep their icon centered in the whole frame.
 - A button with FileMaker Pro 26.1's "Calculated icon" (`buttonObj.flags`
   `0x4`, layout-model.md 5.3.4) shows in Browse the SVG text its
-  `KButtonIconSvgCalc` formula (`91`) gives on the record, in the library
+  `KButtonIconSvgCalc` formula (`0x91`) gives on the record, in the library
   icon's place, drawn by the same SVG worker. "Image only" hides its label,
   as for a library icon. Text the worker cannot draw, or none, shows a
   warning sign, as FileMaker Pro shows a warning icon for SVG it does not

@@ -1586,13 +1586,24 @@ stored name, parameter names and body are read up to 1 KiB, 64 KiB and
 1 MiB, and a catalog's up to 64 MiB and 1,048,576 parameter names in all
 (`om_data::meta::custom_functions`); its parameters are listed only when
 their stored count and names agree, else `parameters` is null with
-`parameters_unreadable`. A body or layout formula longer than 16 MiB as
-text is not searched, and is listed in `not_searched`. The layout catalog
-is downloaded whole, as `get_layout` downloads it, and each layout is
-decoded one at a time; what is kept of it is its formulas' stored streams
-and its buttons' steps, no larger than the catalog. The text of a single
-step or formula is still built whole: a file whose names repeat many
-times in one formula expands as it does for `get_script`
+`parameters_unreadable`. A custom function's body and a layout formula,
+from its formatted stream or its compiled one, are written a piece at a
+time too: one longer than 16 MiB as text is not searched, and is listed
+in `not_searched`. An object's summary is measured before it is built,
+each context occurrence's name measured once, so a summary that does not
+fit is never built with its names. The layout catalog is downloaded
+whole, as `get_layout` downloads it, up to 512 MiB: a larger one fails
+the read (`connection`), for `get_layout` too. Its layouts are read one
+at a time, each layout's objects counted before they are decoded: a
+layout of more than 100,000 objects is not decoded, and once the
+layouts' formulas and actions kept reach 1,000,000, no more layouts are
+read (a layout is read whole or not at all). A layout not read is listed
+with an `objects` part, its text null and the reason, and named in a
+search's `not_searched`. What is kept of a layout is its formulas'
+stored streams and its buttons' steps, no larger than the catalog. A
+step's text, a script's or a button's, and a field's formula are still
+built whole: a file whose names repeat many times in one of them expands
+as it does for `get_script`
 ([#2010](https://github.com/OpenMaker-Dev/openmaker/issues/2010)).
 
 **Cursors.** A cursor names the last object by its kind and ids, not by
@@ -1625,17 +1636,21 @@ segment's, panel's or chart item's label), `action` (a button's or
 grouped button's step, whose data is the object's `17`, so its items are
 not listed apart), `portal_filter` (`37`), `conditional_format`
 (`138/n/5`), `hide_condition` (`141`), `active_segment` (`142`),
-`calculated_icon` (`91`), `web_address` (`00 00/5`) and `script_trigger`
+`calculated_icon` (`145`), `web_address` (`00 00/5`) and `script_trigger`
 (`48/5/event/49`). Items and conditional formats have an `index`, their
 place from 1 in stored order; a trigger's `index` is its event id, with
-the event's name in `event`. As the runtime and the design analysis read
+the event's name in `event`. An event is keyed by two bytes
+(file-metadata.md section 7.1): a trigger keyed otherwise is listed with
+no `index`, its text null and the reason, and is not searched, so it
+never takes another trigger's place in a cursor. As the runtime and the design analysis read
 them, a tooltip is listed only with the object's tooltip flag and a
 calculated icon only with its button's flag: FileMaker keeps either
 without its flag and never evaluates it, and such a formula is not
 listed. Each formula has its `context` occurrence; an action has none. A
 layout whose objects do not decode lists an `objects` part with text
-null and the reason. The objects of a layout's table view keep triggers
-of their own (`[4, 5, L, 0d]`), which are not listed.
+null and the reason, as does a layout not read (see Bounds). The objects
+of a layout's table view keep triggers of their own (`[4, 5, L, 0d]`),
+which are not listed.
 
 **Search.** `text` is matched as a plain substring within each line of
 each text, so it holds no line break; lines end at CR, LF or CRLF.
