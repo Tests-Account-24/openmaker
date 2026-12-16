@@ -803,7 +803,12 @@ impl LicenseStore for Store {
     }
 }
 fn calc(text: &str) -> Calculation {
-    let names = Provider::new(Arc::default(), "Root.fmp12")
+    calc_in(&Arc::default(), text)
+}
+/// `text` compiled with the names of Root's schema under `server`'s
+/// options, for a formula that names a field only an option adds.
+fn calc_in(server: &Arc<Mutex<Server>>, text: &str) -> Calculation {
+    let names = Provider::new(server.clone(), "Root.fmp12")
         .schema()
         .names()
         .clone();

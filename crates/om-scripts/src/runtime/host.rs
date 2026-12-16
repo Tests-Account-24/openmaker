@@ -30,8 +30,8 @@
 
 use std::sync::Arc;
 
-use om_calc::eval::{CalcHost, Context, FieldInfo, Storage, Variables};
-use om_calc::{Value, ValueType};
+use om_calc::eval::{CalcHost, Context, FieldId, FieldInfo, Storage, Variables};
+use om_calc::{CalcError, Value, ValueType};
 use om_hbam::OwnedNode;
 
 use super::error::ErrorCode;
@@ -725,6 +725,36 @@ pub trait ScriptHost:
     /// occurrence, current record and portal row (script-steps.md 4.3).
     fn calc_context(&mut self) -> Context {
         Context::new()
+    }
+
+    /// [`CalcHost::field_value_in_context`] in a calculation the runtime
+    /// evaluates (a step's, a trigger's), whose `$` and `$$` variables are
+    /// the runtime's (`variables`), not the host's: a summary field's
+    /// unstored inputs read them, as the calculation's own reads of those
+    /// inputs do (#615). The default reads with the host's.
+    fn field_value_with_variables(
+        &self,
+        context: &Context,
+        occurrence: u64,
+        record: u64,
+        field: u64,
+        repetition: u32,
+        _variables: (&Variables, &Variables),
+    ) -> Result<Value, CalcError> {
+        self.field_value_in_context(context, occurrence, record, field, repetition)
+    }
+
+    /// [`CalcHost::summary`] (`GetSummary`) in a calculation the runtime
+    /// evaluates, with its variables, as for
+    /// [`Self::field_value_with_variables`].
+    fn summary_with_variables(
+        &self,
+        context: &Context,
+        summary: FieldId,
+        break_field: FieldId,
+        _variables: (&Variables, &Variables),
+    ) -> Result<Value, CalcError> {
+        self.summary(context, summary, break_field)
     }
 
     /// The MBS plug-in subset's state (`runtime::plugins`). A host without

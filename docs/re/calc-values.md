@@ -1804,11 +1804,23 @@ templates).
   [#615](https://github.com/OpenMaker-Dev/openmaker/issues/615)), so what one
   input assigns the next sees and it is dropped after [I: that a summary's
   inputs see the caller's variables at all, and what becomes of their
-  assignments, are unmeasured in FileMaker]. The summary cache keys
+  assignments, are unmeasured in FileMaker]. In a calculation a script
+  runs (a step's, a trigger's), the caller's are the running script's `$`
+  variables and its file's `$$` variables, which the runtime hands the
+  desktop's script host with each summary read
+  (`ScriptHost::summary_with_variables`, `field_value_with_variables`), so
+  `Set Variable [ $t ; Total ]` totals what the step's own reads of the
+  inputs show. The summary cache keys
   each result by the copy's `Variables::revision` pair (every assignment
   takes a new one), so a total read again after an assignment in the same
   evaluation is read again. A `FileCalc` used without a host reads with no
-  variables. Nested reads the host starts itself
+  variables, as ExecuteSQL's summary columns do
+  ([#1997](https://github.com/OpenMaker-Dev/openmaker/issues/1997)). Export
+  Records' unstored values and summaries
+  ([#1998](https://github.com/OpenMaker-Dev/openmaker/issues/1998)), and
+  OpenMaker Server scripts' summaries
+  ([#1999](https://github.com/OpenMaker-Dev/openmaker/issues/1999)), do not
+  read the running script's variables. Nested reads the host starts itself
   (a summary of an unstored calculation that reads a summary) stop at 32
   levels with `?`, as only a circular, broken file gets there.
 - **Summaries [O-run, I].** `om_data::summary` computes them for the

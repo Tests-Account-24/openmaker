@@ -28,7 +28,7 @@ use om_data::formula::Names;
 use om_data::found::{code, FindRequest, FoundSetChange, SortField, SortOrder};
 use om_data::host::{
     stored_value, CachedSource, CalcData, CalcNeed, CalcSchema, FieldClass, FileCalc, SessionInfo,
-    Vars, WindowMode, NO_RECORD,
+    VariableSnapshot, Vars, WindowMode, NO_RECORD,
 };
 use om_data::runtime::*;
 use om_data::{Calculation, DataError, DataProvider, FieldChanges, Script};
@@ -345,14 +345,36 @@ impl<'a> WorkerHost<'a> {
     /// A copy of the variables this host's own calculations read
     /// (`variables`), for what `FileCalc` evaluates itself: a summary's
     /// inputs and a sort's keys (#615). `None` without any.
-    pub(super) fn variable_snapshot(
-        &self,
-        report: bool,
-    ) -> Option<om_data::host::VariableSnapshot> {
-        if let (true, Some((locals, globals))) = (report, &self.lent) {
-            return om_data::host::VariableSnapshot::of(locals, globals);
+    pub(super) fn variable_snapshot(&self, report: bool) -> Option<VariableSnapshot> {
+        let (locals, globals) = self.own_variables(report);
+        VariableSnapshot::of(locals, globals)
+    }
+
+    /// The variables this host's own calculations read (`variables`): the
+    /// script's lent ones while a report row is evaluated (`report`), else
+    /// the worker's scratch store.
+    fn own_variables(&self, report: bool) -> (&Variables, &Variables) {
+        match (report, &self.lent) {
+            (true, Some((locals, globals))) => (locals, globals),
+            _ => (&self.s.file.variables, &self.s.file.variables),
         }
-        om_data::host::VariableSnapshot::of(&self.s.file.variables, &self.s.file.variables)
+    }
+
+    /// `read` over the file ([`Self::file`]) with a copy of `variables`,
+    /// which what `FileCalc` evaluates itself reads (#615); `None` copies
+    /// none. Each attempt copies them afresh, so a read retried over a
+    /// schema that grew starts from the caller's variables, not from what
+    /// the first attempt's inputs assigned.
+    fn file_with_variables<R>(
+        &self,
+        variables: Option<(&Variables, &Variables)>,
+        read: impl Fn(FileCalc<'_>) -> R,
+    ) -> Option<R> {
+        self.file(|file| {
+            let snapshot =
+                variables.and_then(|(locals, globals)| VariableSnapshot::of(locals, globals));
+            read(file.with_variables(snapshot.as_ref()))
+        })
     }
 
     /// The open file window `window` belongs to.
@@ -3970,6 +3992,76 @@ pub(crate) fn data_error(error: DataError) -> HostError {
     HostError::Error(code)
 }
 
+impl WorkerHost<'_> {
+    /// [`CalcHost::field_value_in_context`], where a summary field's
+    /// unstored inputs read `variables`, a calculation's the runtime
+    /// evaluates (`ScriptHost::field_value_with_variables`), or with `None`
+    /// this host's own (#615).
+    fn field_value_reading(
+        &self,
+        context: &Context,
+        occurrence: u64,
+        record: u64,
+        field: u64,
+        repetition: u32,
+        variables: Option<(&Variables, &Variables)>,
+    ) -> Result<Value, CalcError> {
+        if let Some(value) = self.begun_value(occurrence, record, field, repetition) {
+            return value;
+        }
+        // Find mode's criterion, as `field_value` reads it.
+        if record == NO_RECORD {
+            if let Some(criterion) = self.criterion(occurrence, field, repetition) {
+                return Ok(Value::text(criterion));
+            }
+        }
+        if repetition == 1 {
+            if let Some((_, text)) = self.line_calculation(context, occurrence, record, field) {
+                let cx = Ctx::new(
+                    &self.schema().ok_or(CalcError::FIELD_MISSING)?.locale,
+                    self.today,
+                );
+                return Ok(stored_value(&text, ValueType::Number, &cx));
+            }
+        }
+        // Only a summary reads unstored calculations itself. Each attempt
+        // asks its own schema: a read retried once a related file opened
+        // knows that file's occurrences, the first one does not.
+        let (locals, globals) =
+            variables.unwrap_or_else(|| self.own_variables(self.report_record.is_some()));
+        self.file(|file| {
+            let summary = file
+                .schema
+                .field(occurrence, field)
+                .is_some_and(|def| def.class == FieldClass::Summary);
+            let snapshot = summary
+                .then(|| VariableSnapshot::of(locals, globals))
+                .flatten();
+            file.with_variables(snapshot.as_ref())
+                .field_value_in_context(context, occurrence, record, field, repetition)
+        })
+        .unwrap_or_else(|| self.field_value(occurrence, record, field, repetition))
+    }
+
+    /// [`CalcHost::summary`], whose unstored inputs read `variables` as for
+    /// [`Self::field_value_reading`].
+    fn summary_reading(
+        &self,
+        context: &Context,
+        summary: FieldId,
+        break_field: FieldId,
+        variables: Option<(&Variables, &Variables)>,
+    ) -> Result<Value, CalcError> {
+        let context = without_begun(context);
+        let variables =
+            variables.unwrap_or_else(|| self.own_variables(self.report_record.is_some()));
+        self.file_with_variables(Some(variables), |file| {
+            file.summary(&context, summary, break_field)
+        })
+        .unwrap_or(Err(CalcError::NOT_SUPPORTED))
+    }
+}
+
 impl CalcHost for WorkerHost<'_> {
     fn locale(&self) -> &Locale {
         match self.schema() {
@@ -4099,35 +4191,7 @@ impl CalcHost for WorkerHost<'_> {
         field: u64,
         repetition: u32,
     ) -> Result<Value, CalcError> {
-        if let Some(value) = self.begun_value(occurrence, record, field, repetition) {
-            return value;
-        }
-        // Find mode's criterion, as `field_value` reads it.
-        if record == NO_RECORD {
-            if let Some(criterion) = self.criterion(occurrence, field, repetition) {
-                return Ok(Value::text(criterion));
-            }
-        }
-        if repetition == 1 {
-            if let Some((_, text)) = self.line_calculation(context, occurrence, record, field) {
-                let cx = Ctx::new(
-                    &self.schema().ok_or(CalcError::FIELD_MISSING)?.locale,
-                    self.today,
-                );
-                return Ok(stored_value(&text, ValueType::Number, &cx));
-            }
-        }
-        // Only a summary reads unstored calculations itself (#615).
-        let summary = (self.schema().and_then(|s| s.field(occurrence, field)))
-            .is_some_and(|def| def.class == om_data::host::FieldClass::Summary);
-        let snapshot = summary
-            .then(|| self.variable_snapshot(self.report_record.is_some()))
-            .flatten();
-        self.file(|file| {
-            file.with_variables(snapshot.as_ref())
-                .field_value_in_context(context, occurrence, record, field, repetition)
-        })
-        .unwrap_or_else(|| self.field_value(occurrence, record, field, repetition))
+        self.field_value_reading(context, occurrence, record, field, repetition, None)
     }
 
     fn relationship_origin(&self, context: &Context, related: u64) -> Option<(u64, u64)> {
@@ -4587,13 +4651,7 @@ impl CalcHost for WorkerHost<'_> {
         summary: FieldId,
         break_field: FieldId,
     ) -> Result<Value, CalcError> {
-        let context = without_begun(context);
-        let snapshot = self.variable_snapshot(self.report_record.is_some());
-        self.file(|f| {
-            f.with_variables(snapshot.as_ref())
-                .summary(&context, summary, break_field)
-        })
-        .unwrap_or(Err(CalcError::NOT_SUPPORTED))
+        self.summary_reading(context, summary, break_field, None)
     }
 
     fn base_table_name(&self, occurrence: u64) -> Option<&str> {
@@ -4926,6 +4984,35 @@ impl ScriptHost for WorkerHost<'_> {
         variables: om_data::runtime::StepVariables<'_>,
     ) -> HostResult<Option<Value>> {
         self.lend(variables, |host| host.other_step(call))
+    }
+
+    fn field_value_with_variables(
+        &self,
+        context: &Context,
+        occurrence: u64,
+        record: u64,
+        field: u64,
+        repetition: u32,
+        variables: (&Variables, &Variables),
+    ) -> Result<Value, CalcError> {
+        self.field_value_reading(
+            context,
+            occurrence,
+            record,
+            field,
+            repetition,
+            Some(variables),
+        )
+    }
+
+    fn summary_with_variables(
+        &self,
+        context: &Context,
+        summary: FieldId,
+        break_field: FieldId,
+        variables: (&Variables, &Variables),
+    ) -> Result<Value, CalcError> {
+        self.summary_reading(context, summary, break_field, Some(variables))
     }
 
     /// Print held for a trigger prints here, with the script's variables
