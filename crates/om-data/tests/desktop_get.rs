@@ -897,11 +897,16 @@ fn o5_layout_objects_in_screen_points() {
         ],
     );
     // Two layouts named Twin, each with its own Target: First Name at 10,
-    // 10 on layout 7; Last Name at 200, 10, hidden, on layout 8. The
+    // 10 on layout 7 of Contacts; Last Name at 200, 10, hidden, on layout
+    // 8 of Phone Numbers, whose fields `FieldNames ( "" ; "" )` lists. The
     // window's layout id picks its own in either list order (#1379); a
     // host without one reads the first listed. FileMaker unmeasured.
     let twin = |id: u32| {
-        let (left, field) = if id == 7 { (10.0, 1) } else { (200.0, 2) };
+        let (left, field, occurrence) = if id == 7 {
+            (10.0, 1, CONTACTS)
+        } else {
+            (200.0, 2, PHONES)
+        };
         let mut target = field_object(
             40,
             Some("Target"),
@@ -923,11 +928,18 @@ fn o5_layout_objects_in_screen_points() {
                 },
                 ..Layout::default()
             })),
-            ..LayoutEntry::new(id, "Twin", Some(CONTACTS))
+            ..LayoutEntry::new(id, "Twin", Some(occurrence))
         }
     };
-    let on_7 = ["110 235 210 255 0", "1", "0", "Target"];
-    let on_8 = ["300 235 400 255 0", "0", "1", ""];
+    let on_7 = [
+        "110 235 210 255 0",
+        "1",
+        "0",
+        "Target",
+        "First Name\rLast Name\rCompany\rzOut",
+        "1\r2\r5\r14",
+    ];
+    let on_8 = ["300 235 400 255 0", "0", "1", "", "Number", "1"];
     for order in [[7, 8], [8, 7]] {
         let mut schema = schema();
         for id in order {
@@ -948,6 +960,8 @@ fn o5_layout_objects_in_screen_points() {
                 "GetLayoutObjectAttribute ( \"Target\" ; \"hasFocus\" )",
                 "GetLayoutObjectAttribute ( \"Target\" ; \"isObjectHidden\" )",
                 "Get ( ActiveLayoutObjectName )",
+                "FieldNames ( \"\" ; \"\" )",
+                "FieldIDs ( \"\" ; \"\" )",
             ]
             .map(|e| eval_in(&schema, &source, &window, &on_record(), e));
             assert_eq!(got, want, "order {order:?}, window layout {id:?}");
@@ -1081,6 +1095,7 @@ fn o6_design_functions_name_other_open_files() {
         file_name: "Tasks".into(),
         window_name: "Tasks".into(),
         layout_name: "Task List".into(),
+        window_layout_id: Some(2),
         other_files: vec![OpenFile {
             schema: Arc::clone(&contacts),
         }],
@@ -1114,6 +1129,9 @@ fn o6_design_functions_name_other_open_files() {
             "Contact List\rContact Details",
         ),
         ("LayoutIDs ( \"Contacts\" )", "2\r3"),
+        // The window's layout is Tasks' layout 2, not Contacts' [I].
+        ("FieldNames ( \"Contacts\" ; \"\" )", ""),
+        ("FieldNames ( \"\" ; \"\" )", "Task"),
         ("TableNames ( \"Tasks\" )", "Tasks"),
         ("Get ( FileName )", "Tasks"),
         ("Get ( WindowName )", "Tasks"),

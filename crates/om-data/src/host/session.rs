@@ -711,9 +711,8 @@ impl SessionInfo {
             LAYOUT_VIEW_STATE => optional(
                 self.layout_view_state
                     .or_else(|| {
-                        let flags = file
-                            .schema
-                            .layout_named(&self.layout_name)?
+                        let flags = self
+                            .window_layout(file.schema)?
                             .layout
                             .as_ref()?
                             .def

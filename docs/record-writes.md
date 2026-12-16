@@ -2782,8 +2782,17 @@ application creation plan.
   is inferred. Other operators and mixed types keep their whole-value
   comparison ([#1441](https://github.com/OpenMaker-Dev/openmaker/issues/1441)).
   Restrictions on unequal self-joins still apply. In a server script,
-  a pending edit can force a separate scan that still compares whole
-  Text values ([#1440](https://github.com/OpenMaker-Dev/openmaker/issues/1440)).
+  the scan a pending edit forces splits Text keys into lines as the
+  value index does
+  ([#1440](https://github.com/OpenMaker-Dev/openmaker/issues/1440)).
+  Two lines are equal when the calculation's collation and the right
+  field's index form both find them equal, so a Unicode raw index
+  compares code units. A key with no nonempty line, only separators,
+  relates nothing on either path. The scan does not reproduce the
+  index's collisions, so the index can still relate more: in English
+  `ß¶B` finds `ss`, whose flattened weights are the same, and lines
+  that share their first 219 key bytes (109 ASCII characters) match.
+  A hosted FileMaker Server script has not been measured.
 - **A second equality to a global on the related side.** On the local
   desktop, a single, unvalidated Number field with auto-entry
   `0x00000008` can directly read another table's stored Number data
