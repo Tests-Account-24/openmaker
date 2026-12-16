@@ -701,8 +701,11 @@ Browse shows no authoring part tabs or object kind captions.
   whole object. Its precedence in FileMaker is unmeasured.
 - A text object's layout calculation (`<<ƒ:formula>>`, calc-values.md
   "Layout calculations") shows its result in Browse, Preview and printed
-  output, in the run's style, and Layout mode shows the marker. What Find
-  mode shows is unchecked, in OpenMaker and in FileMaker. OpenMaker
+  output, in the run's style, and Layout mode shows the marker. Find mode
+  shows the text as written, marker and formula included, as it shows a
+  merge variable or symbol [I: FileMaker's Find mode is unmeasured]. On a
+  layout whose records the account's set gives no access each shows
+  `<No Access>` in Browse, as a merge field there does [I]. OpenMaker
   compiles the formula from its text in the window's occurrence, as
   `Evaluate` does, on the object's record or portal row: the compiled form
   FileMaker stores beside it is not decoded, so a renamed field or
@@ -3802,7 +3805,8 @@ Limits:
   there. Cut puts the selection on the clipboard before it is refused.
 - **Records without access through a layout** the set shows (#707):
   the account opens, and on that layout every record-bound field object,
-  related field, portal cell and merge field shows `<No Access>`, with no
+  related field, portal cell and merge field shows `<No Access>` (a text
+  object's layout calculation too [I]), with no
   editor and no Tab stop, while the layout's labels and shapes draw and
   the found set's count shows, as FileMaker Pro 26.0.3 draws it. No hide
   condition, conditional format, calculated label or tooltip is evaluated

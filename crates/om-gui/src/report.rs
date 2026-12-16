@@ -4271,7 +4271,7 @@ fn part_objects<'s, 'a>(
 ///   the page number in an object whose data format presents numbers,
 ///   dates or times: FileMaker formats merge fields with it
 ///   (data-format.md), but whether it formats these too is unmeasured, and
-///   Browse does not.
+///   Browse formats only a symbol's or calculation's date or time result.
 fn merged_refusal(object: &LayoutObject) -> Result<(), ReportError> {
     use om_data::host::layout::{merged, Merged};
     let formats = object.data_format.as_ref().is_some_and(|format| {

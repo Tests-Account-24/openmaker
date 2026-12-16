@@ -9982,6 +9982,10 @@ fn object_text_with_substitutions(
     let record = session
         .record_at(record_index)
         .and_then(|(_, r)| u64::try_from(r.id).ok());
+    // A layout whose records the set gives no access shows `<No Access>`
+    // for a merge field (#707's reading), and for a layout calculation as
+    // for the merge field it may read [I: unmeasured in FileMaker].
+    let masked = calc.is_some_and(Evaluator::layout_masked);
     let merged = |text: &str, track_substitutions| {
         calc.and_then(|calc| {
             calc.merge_text_in_portal(
@@ -9989,12 +9993,17 @@ fn object_text_with_substitutions(
                 record,
                 portal,
                 object.data_format.as_ref(),
+                masked.then_some(NO_ACCESS),
                 track_substitutions,
             )
         })
-        .unwrap_or_else(|| {
-            let text = om_data::host::layout::without_calculations(text);
-            (text, Vec::new())
+        .unwrap_or_else(|| match values {
+            // Find mode has no evaluator and shows the text as written.
+            false => (text.to_owned(), Vec::new()),
+            true => (
+                om_data::host::layout::without_calculations(text),
+                Vec::new(),
+            ),
         })
     };
     if object.text_runs.is_empty() {
@@ -10006,9 +10015,7 @@ fn object_text_with_substitutions(
     let field_value = |name: &str| {
         if !values {
             String::new()
-        } else if calc.is_some_and(Evaluator::layout_masked) {
-            // A layout whose records the set gives no access shows
-            // `<No Access>` for a merge field (#707's reading).
+        } else if masked {
             NO_ACCESS.to_owned()
         } else {
             if let (Some(calc), Some(record)) = (calc, record) {

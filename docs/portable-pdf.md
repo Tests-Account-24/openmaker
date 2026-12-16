@@ -53,11 +53,16 @@ Browse reads them. Refused with 3:
   `{{PageNumber}}`, in an object whose data format presents numbers, dates or
   times (other than General or as entered): FileMaker formats an object's
   merge fields with it ([data formats](re/data-format.md)), but whether it
-  formats variables, calculations and symbols is unmeasured, and Browse does
-  not.
-- A symbol, variable or layout calculation whose evaluation fails (one that
-  does not compile among them), waits for data that cannot be read, or gives
-  `?`: the report is refused, as for a field, where Browse shows `?`.
+  formats variables, calculations and symbols is unmeasured. Browse formats
+  only a symbol's or a layout calculation's date or time result, with the
+  object's date or time format, and never a number or a merge variable.
+
+A symbol, variable or layout calculation whose evaluation fails, waits for data
+that cannot be read, or gives `?` refuses the report too, as a field does, where
+Browse shows `?`. That refusal carries the evaluation's own error code, such as
+1204 for a layout calculation that does not compile; Save Records as PDF and
+Print return 3 only when the evaluation gives no code, as for `?` or a pending
+read.
 
 ## Supported layout and output contract
 

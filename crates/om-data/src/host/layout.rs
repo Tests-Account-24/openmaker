@@ -405,7 +405,7 @@ pub fn merge_text_with_symbols(
     context: &Context,
     format_symbol: impl FnMut(ValueType, String) -> String,
 ) -> String {
-    merge_text_with_substitutions(host, text, context, format_symbol, |_| {})
+    merge_text_with_substitutions(host, text, context, None, format_symbol, |_| {})
 }
 
 /// The corresponding UTF-8 byte ranges before and after a token is filled in.
@@ -415,16 +415,28 @@ pub struct TextSubstitution {
 }
 
 /// Substitute layout text and report each evaluated token's source and
-/// display byte ranges, including tokens that display as empty.
+/// display byte ranges, including tokens that display as empty. Each
+/// layout calculation shows `calculations` instead of its value when that
+/// is given, and is then not evaluated.
 pub fn merge_text_with_substitutions(
     host: &mut dyn CalcHost,
     text: &str,
     context: &Context,
+    calculations: Option<&str>,
     format_symbol: impl FnMut(ValueType, String) -> String,
     substituted: impl FnMut(TextSubstitution),
 ) -> String {
     // Unchecked, nothing fails: a failed value shows as `display` shows it.
-    merge(host, text, context, false, format_symbol, substituted).unwrap_or_default()
+    merge(
+        host,
+        text,
+        context,
+        false,
+        calculations,
+        format_symbol,
+        substituted,
+    )
+    .unwrap_or_default()
 }
 
 /// [`merge_text`] for output that must not show a failed value, such as a
@@ -436,7 +448,7 @@ pub fn merge_text_checked(
     text: &str,
     context: &Context,
 ) -> Result<String, i32> {
-    merge(host, text, context, true, |_, text| text, |_| {})
+    merge(host, text, context, true, None, |_, text| text, |_| {})
 }
 
 fn merge(
@@ -444,6 +456,7 @@ fn merge(
     text: &str,
     context: &Context,
     checked: bool,
+    calculations: Option<&str>,
     mut format_symbol: impl FnMut(ValueType, String) -> String,
     mut substituted: impl FnMut(TextSubstitution),
 ) -> Result<String, i32> {
@@ -452,17 +465,28 @@ fn merge(
     for piece in pieces(text) {
         // A symbol's or a calculation's value takes `format_symbol`'s
         // presentation [I for a calculation: FileMaker's is unmeasured].
-        let (formula, raw, symbol) = match piece {
-            Piece::Text(text) => {
+        let (formula, raw, symbol) = match (piece, calculations) {
+            (Piece::Text(text), _) => {
                 out.push_str(text);
                 source += text.len();
                 continue;
             }
-            Piece::Merge { inner, raw } => {
+            (Piece::Merge { inner, raw }, _) => {
                 (is_variable_reference(inner).then_some(inner), raw, false)
             }
-            Piece::Symbol { inner, raw } => (symbol_selector(inner), raw, true),
-            Piece::Calculation { formula, raw } => (Some(formula), raw, true),
+            (Piece::Symbol { inner, raw }, _) => (symbol_selector(inner), raw, true),
+            // Shown as the caller gives it, and not evaluated.
+            (Piece::Calculation { raw, .. }, Some(shown)) => {
+                let start = out.len();
+                out.push_str(shown);
+                substituted(TextSubstitution {
+                    source: source..source + raw.len(),
+                    display: start..out.len(),
+                });
+                source += raw.len();
+                continue;
+            }
+            (Piece::Calculation { formula, raw }, None) => (Some(formula), raw, true),
         };
         match formula {
             Some(formula) => {
