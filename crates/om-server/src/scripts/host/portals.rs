@@ -589,11 +589,14 @@ impl ServerHost {
         self.focus = None;
     }
 
-    /// Keep the active portal and row number if they still exist. Row 0
-    /// selects the portal object itself, so it needs no related records.
-    pub(super) fn revalidate_portal(&mut self) -> bool {
+    /// Keep the active portal and row number if they still exist, else
+    /// leave them (101). Row 0 selects the portal object itself, so it
+    /// needs no related records. A related read that the script's abort or
+    /// time limit stopped leaves them too, since whether the row exists is
+    /// not known, and is the abort's 1, not 101.
+    pub(super) fn revalidate_portal(&mut self) -> HostResult {
         let Some(active) = self.window.as_ref().and_then(|w| w.portal.as_ref()) else {
-            return true;
+            return Ok(());
         };
         let portal = self
             .decoded_layout()
@@ -603,22 +606,26 @@ impl ServerHost {
                     .into_iter()
                     .find(|p| p.object == active.object && p.occurrence == active.occurrence)
             });
-        let valid = portal.as_ref().is_some_and(|portal| {
-            active.row == 0
-                || self
-                    .portal_rows(portal)
-                    .is_ok_and(|(_, rows)| active.row <= rows)
-        });
-        if !valid {
+        let kept = match &portal {
+            None => Err(ErrorCode::RECORD_MISSING),
+            Some(_) if active.row == 0 => Ok(()),
+            Some(portal) => match self.portal_rows(portal) {
+                Ok((_, rows)) if active.row <= rows => Ok(()),
+                Err(HostError::Error(ErrorCode::CANCELED)) => Err(ErrorCode::CANCELED),
+                _ => Err(ErrorCode::RECORD_MISSING),
+            },
+        };
+        if kept.is_err() {
             self.leave_field();
             self.clear_portal();
         }
-        valid
+        kept.map_err(HostError::from)
     }
 
     /// Go to Record keeps the active row's number on the record it went
     /// to, and the field entered in it, `focus` (s35): a record without
-    /// that row has none active, and the move is 101.
+    /// that row has none active, and the move is 101 (1 when the script's
+    /// stop ended the related read, [`Self::revalidate_portal`]).
     pub(super) fn keep_portal_row(&mut self, focus: Option<Focus>) -> HostResult {
         let Some(window) = self.window.as_ref().filter(|w| w.mode == Mode::Browse) else {
             return Ok(());
@@ -627,9 +634,7 @@ impl ServerHost {
             return Ok(());
         };
         let occurrence = active.occurrence;
-        if !self.revalidate_portal() {
-            return Err(ErrorCode::RECORD_MISSING.into());
-        }
+        self.revalidate_portal()?;
         if focus.as_ref().is_some_and(|f| f.occurrence == occurrence) {
             self.focus = focus;
         }
