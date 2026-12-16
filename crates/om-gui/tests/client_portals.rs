@@ -3170,7 +3170,9 @@ fn follow_the_active_portal_row_to_its_related_item() {
 /// Nor may a read through a row the window cannot identify pass for the
 /// creation row's: its note and items fail (3), while the creation row,
 /// clicked or chosen by Go to Portal Row [Last], reads empty with no
-/// items, as the sort cannot move it. A write there is still refused.
+/// items, as the sort cannot move it. A write there is still refused,
+/// also when the step runs from the OnObjectEnter of the user's focus in
+/// that row's field.
 #[test]
 fn refreshing_a_portal_never_redirects_a_write_to_the_first_item() {
     let mut refresh = ScriptStep::new(180);
@@ -3250,7 +3252,25 @@ fn refreshing_a_portal_never_redirects_a_write_to_the_first_item() {
             set_field(NOTES_OCCURRENCE, BODY, 0, r#""blank""#),
             note("$write", "Get ( LastError )"),
             without_dialog(75),
+            // Arm the creation row field's OnObjectEnter for the user's focus.
+            note("$$oops", "1"),
             show(r#""selected " & $step & " " & $only & " " & $third & " " & $write"#),
+        ];
+        // With the user's focus in the creation row's field, Go to Portal
+        // Row [Last] without Select keeps the field there but takes the row
+        // by its number, as with Select: a write is still refused.
+        let enter = vec![
+            fixture::on(86, true),
+            fixture::with_calc(68, "$$oops"),
+            note("$$oops", r#""""#),
+            go_to_portal_row(2),
+            note("$step", "Get ( LastError )"),
+            read("$read"),
+            set_field(NOTES_OCCURRENCE, BODY, 0, r#""oops""#),
+            note("$write", "Get ( LastError )"),
+            without_dialog(75),
+            show(r#""entered " & $step & " " & $read & " " & $write & " " & Get ( LastError )"#),
+            ScriptStep::new(70),
         ];
         let scripts = [
             fixture::script(
@@ -3264,9 +3284,15 @@ fn refreshing_a_portal_never_redirects_a_write_to_the_first_item() {
             ),
             fixture::script(ROW_BUTTON_SCRIPT, "Refresh and write", steps),
             fixture::script(ROW_BUTTON_SCRIPT + 1, "Select blank rows", blank),
+            fixture::script(ROW_BUTTON_SCRIPT + 2, "Enter blank row", enter),
         ];
         let hosted = host_note_tasks(tag, &scripts, |root| {
             add_portal_layout(root);
+            add_object_triggers(
+                root,
+                PORTAL_BODY,
+                &[(TriggerEvent::ObjectEnter, ROW_BUTTON_SCRIPT + 2)],
+            );
             allow_creation(root);
             append_notes(root, &[(2, "Write tests"), (3, "Ship")]);
             display_sorted(root);
@@ -3312,6 +3338,16 @@ fn refreshing_a_portal_never_redirects_a_write_to_the_first_item() {
             "Select blank rows",
             &format!("selected 0/0 1//0/0 3//0/0 {write}"),
         );
+        if !readable {
+            // The user's focus in the creation row's Notes::Body, after
+            // "Write tests"'s two notes.
+            common::wait_until(&mut app, "the creation row's editor", |app| {
+                app.state().is_settled() && app.query_all(body_editor()).count() == 3
+            });
+            app.query_all(body_editor()).nth(2).unwrap().focus();
+            expect_shown(&mut app, "entered 0 3//0/0 3 0");
+            assert_eq!(stored(&hosted, NOTES, &[(BODY, 1)]), notes, "{tag}");
+        }
     }
 }
 

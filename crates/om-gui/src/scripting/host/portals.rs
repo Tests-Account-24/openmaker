@@ -1128,6 +1128,15 @@ impl WorkerHost<'_> {
                 r.occurrence == portal.occurrence && r.row == row && r.identity == identity
             })
         {
+            // In an order that does not read, the move below binds the
+            // creation row by its number, so a write there is refused (3).
+            // Keeping the user's click binding would let Set Field create
+            // a record through it.
+            if !found && portal.ordered {
+                if let Some(active) = self.s.file.window.state.portal.as_mut() {
+                    active.binding = crate::scripting::PortalBinding::Position;
+                }
+            }
             return Ok(true);
         }
         let target = PortalRow {
