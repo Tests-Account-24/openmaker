@@ -43,6 +43,12 @@ use windows::platform_show;
 use std::path::PathBuf;
 use std::sync::mpsc;
 
+/// The app samples the keys at launch and again when accepting a path.
+/// On Windows Alt+O activates Open, so only Shift requests an account.
+pub(crate) fn asks_for_account(ctx: &egui::Context) -> bool {
+    ctx.input(|i| i.modifiers.shift || (!cfg!(windows) && i.modifiers.alt))
+}
+
 /// What a panel asks for.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Request {
@@ -59,9 +65,9 @@ pub(crate) struct Request {
     pub folder: Option<PathBuf>,
     /// The save panel's proposed name ("Untitled.fmp12").
     pub name: String,
-    /// The answer says whether Shift or Option (Alt) was held as the user
-    /// chose ([`Answer::Chosen`]'s `asking`); otherwise it says no.
+    /// Report the account modifier at acceptance in [`Answer::Chosen`].
     pub modifiers: bool,
+    /// Start Insert Picture with the All Pictures filter selected.
     #[cfg(target_os = "windows")]
     pub pictures: bool,
 }
@@ -163,8 +169,8 @@ impl Parent {
 pub(crate) enum Answer {
     Chosen {
         path: PathBuf,
-        /// Shift or Option (Alt) was held as the panel answered:
-        /// FileMaker's gesture for choosing the account a file opens with
+        /// The user held the key for choosing an account as the panel
+        /// answered (Shift on Windows, Shift or Option/Alt elsewhere)
         /// (docs/re/local-files.md 3.1). The panel has the keyboard, so the
         /// window's own input cannot see it.
         asking: bool,

@@ -365,8 +365,14 @@ then cancelled each dialog without choosing a file.
   filters. Store only a reference to the file is unchecked. There is
   no Compress checkbox.
 
-[U] The rule for the starting folder and whether changing the filter
-affects the next dialog.
+[O] In a separate run on the same version, I chose a disposable file
+with automatic login in Open File and pressed Alt+O. Pro opened the
+file without asking for an account. Shift is the documented Windows
+key for requesting an account ([local files](local-files.md), 3.1).
+
+[U] The rule for the starting folder, whether changing the filter
+affects the next dialog, and the file type lists for Insert PDF and
+Insert Audio/Video.
 
 ### Other dialogs
 

@@ -110,19 +110,23 @@ macOS `NSOpenPanel` and `NSSavePanel`, beside the window; on Linux the
 desktop's own file chooser (GTK's, GNOME's or KDE's), asked through the
 xdg-desktop-portal FileChooser interface on the session bus, parented to
 the window on X11 and unparented on Wayland. Windows uses the system
-Open and Save dialogs, owned by the requesting window. Each runs on its
-own thread, which dismisses the dialog if the request is dropped.
+Open and Save dialogs. Each runs on its own thread, which dismisses the
+dialog if the request is dropped. The main window owns the dialog even
+when Insert runs in another document window. This can leave the picker
+behind a Dialog-style window
+([#2354](https://github.com/OpenMaker-Dev/openmaker/issues/2354)).
 If the system dialog is unavailable (for example, no portal on the
 session bus or no native window in a GUI test), OpenMaker's own chooser
 lists subfolders and FileMaker files and accepts a typed path. A portal
 that does not take the request within 30 seconds, or leaves the bus
 before the user answers, counts as none.
 
-What follows a choice is the same either way. Shift or Option (Alt) held
-as Open is chosen, in Home or the File menu, asks for an account
-([local-files](re/local-files.md) 3.1); so do those keys held as the
-panel's own Open is clicked, which OpenMaker reads as the panel answers
-(on Linux from the X server, so not on a Wayland session). While a panel is up, Open, Create and the other commands
+Holding Shift while choosing Open in Home, the File menu or the panel
+asks for an account ([local files](re/local-files.md), 3.1). On Windows,
+Alt+O accepts the selection without requesting an account. On macOS
+and Linux, Option (Alt) also requests an account. On Linux the panel
+reads the keys from the X server, so it cannot check them on Wayland.
+While a panel is up, Open, Create and the other commands
 that start from no file are unavailable, the File menu showing them
 disabled, Home takes no keys and, without Home, Open Network File steps
 aside, as for the Create an App sheet and OpenMaker's own choosers, so no

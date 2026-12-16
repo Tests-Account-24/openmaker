@@ -160,8 +160,10 @@ needs no open file.
   identity fence cannot hold (over 1004 UTF-8 bytes, `/` or a line break),
   makes no file; whether Pro accepts such names for a new file is
   unmeasured.
-- A name already taken is refused in the save panel, not offered to
-  replace as Pro's panel does.
+- On Windows, [Pro's Save As](re/client-ui.md#windows-file-dialogs)
+  starts with an empty file name. OpenMaker proposes "Untitled.fmp12".
+  Even if the user confirms replacement in the system dialog, OpenMaker
+  refuses an existing name and leaves the file unchanged.
 - Only the 11 locales OpenMaker has records of (`Locale::for_tag`) are
   taken from the system; any other gets English (United States).
 - FileMaker Pro's Create an App sheet also offers Convert and the starter

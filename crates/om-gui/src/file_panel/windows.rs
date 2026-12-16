@@ -107,10 +107,7 @@ fn ask(request: &Request, thread: u32, id: isize, cancel: Arc<AtomicBool>) -> Op
     let cookie = if request.modifiers {
         let held = asking.clone();
         events.OnFileOk(move |_| {
-            held.store(
-                w::GetAsyncKeyState(co::VK::SHIFT) || w::GetAsyncKeyState(co::VK::MENU),
-                Ordering::Relaxed,
-            );
+            held.store(w::GetAsyncKeyState(co::VK::SHIFT), Ordering::Relaxed);
             Ok(())
         });
         Some(panel.Advise(&events).ok()?)
