@@ -211,10 +211,11 @@ unmeasured:
   files are open. Close them first: Window > Show Window lists them,
   hidden ones too.", the Save Layout or Revert Layout alert, or Reconnect
   or File > Close). FileMaker shows Home in a window of its own and closes
-  nothing, so it has no such alert: the wording is OpenMaker's. A file a
-  script opened hidden (a close trigger's too) stays open behind Home once
-  the visible file closes; Window > Show Window shows it in Home's place,
-  and File > Close then closes it.
+  nothing, so the alert wording is OpenMaker's. When the last visible file
+  closes, files a script hid stay open behind Home. This includes the
+  [first file opened from Home](https://github.com/OpenMaker-Dev/openmaker/issues/877).
+  Window > Show Window brings the chosen window forward in Home's place.
+  Quit closes hidden files through their usual saves and close triggers.
 - A local file's location is its path, without FileMaker's `/Volumes/`
   prefix on macOS. A hosted file's location adds its port when that is not
   5003.
