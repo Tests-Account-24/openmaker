@@ -24,8 +24,9 @@
 //!   first record of a sorted found set, where FileMaker gives 0.
 //! - `GetSummary ( s ; b )` is the summary over the record's group when the
 //!   found set is sorted by `b` and empty otherwise; `GetSummary ( s ; s )`
-//!   is the summary over the whole found set. For a running summary it is
-//!   the running value at the end of the group.
+//!   is the summary over the whole found set. A running summary gives
+//!   its value at the end of a group, but its grand total or count
+//!   includes every group even when the running value restarts.
 
 use std::ops::Range;
 
@@ -226,7 +227,18 @@ impl Summary {
         let count = found.values.len();
         let range = match by {
             Break::Unsorted => return Ok(self.empty()),
-            Break::All => 0..count,
+            Break::All => {
+                // The grand summary has no group boundary (x05). A
+                // subtotaled fraction still needs its break field sorted,
+                // but both sides of the division cover the whole set.
+                if self.operation == Operation::Fraction && count != 0 {
+                    if self.has(Self::OPTION) && found.additional_groups.is_none() {
+                        return Ok(self.empty());
+                    }
+                    return self.fraction_of(found, 0..count, None, cx);
+                }
+                return self.aggregate(found, 0..count, cx);
+            }
             Break::Groups(groups) => match position.filter(|p| *p < count) {
                 Some(at) => group_range(groups, at),
                 None => return Ok(self.empty()),
@@ -337,7 +349,7 @@ impl Summary {
                                 total
                             }
                         };
-                        or_invalid(self.fraction_of(found, start..end, &total, cx))?
+                        or_invalid(self.fraction_of(found, start..end, Some(&total), cx))?
                     }
                 }
             } else {
@@ -401,15 +413,16 @@ impl Summary {
             0..found.values.len()
         };
         let total = aggregate("Sum", &found.values[denominator], cx)?;
-        self.fraction_of(found, range, &total, cx)
+        self.fraction_of(found, range, Some(&total), cx)
     }
 
-    /// The fraction of the records in `range` over `total`.
+    /// The fraction of the records in `range` over `total`. For the
+    /// grand summary (`None`), sum the records just once.
     fn fraction_of(
         &self,
         found: &Found<'_>,
         range: Range<usize>,
-        total: &Value,
+        total: Option<&Value>,
         cx: &Ctx,
     ) -> Result<Value, CalcError> {
         let part = aggregate("Sum", &found.values[range.clone()], cx)?;
@@ -420,6 +433,7 @@ impl Summary {
                 self.empty()
             });
         }
+        let total = total.unwrap_or(&part);
         if total.is_empty() || total.to_number(cx).is_zero() {
             return Ok(self.empty());
         }
@@ -650,6 +664,10 @@ mod tests {
             .value(&found, Some(0), &cx)
             .unwrap()
             .is_empty());
+        assert!(summary(7, 1)
+            .group_value(&found, Some(0), Break::All, &cx)
+            .unwrap()
+            .is_empty());
         // GetSummary: the grand summary, or empty when not sorted.
         let total = summary(1, 0);
         assert_eq!(
@@ -663,6 +681,34 @@ mod tests {
             .group_value(&found, Some(2), Break::Unsorted, &cx)
             .unwrap()
             .is_empty());
+    }
+
+    /// FileMaker Server 26.0.3, transfer oracle x05, gets s and g_tab.
+    /// N sorted by B then K, with the empty value in the last group.
+    #[test]
+    fn grand_summaries_cover_every_group_even_with_restart_or_subtotal() {
+        let locale = Locale::en_us();
+        let cx = Ctx::new(&locale, Date::from_ymd(2026, 10, 29).unwrap());
+        let values = numbers(&[Some(1), Some(2), Some(5), Some(4), None, Some(3)]);
+        let found = Found {
+            values: &values,
+            weights: &[],
+            additional_groups: Some(&[0, 0, 1, 1, 2, 2]),
+            sorted: true,
+        };
+        let grand = |op, flags| {
+            let summary = Summary::decode(&definition(op, flags, 1, Some((0xd0_0001, 3))));
+            text(
+                summary
+                    .group_value(&found, Some(0), Break::All, &cx)
+                    .unwrap(),
+                &cx,
+            )
+        };
+        assert_eq!(
+            [grand(1, 0x14), grand(3, 0x14), grand(7, 1)],
+            ["15", "5", "1"]
+        );
     }
 
     /// The probe sorted by Status, N: b 2, d 4 (Done), then ∅, a 1, c 3,

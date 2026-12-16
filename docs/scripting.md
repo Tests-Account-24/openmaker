@@ -1020,17 +1020,19 @@ dBase, and for imports Excel 97-2004 `.xls` too.
 - Exports cover related fields, repetitions, group-by summaries, every
   export character set and FileMaker's line endings and quoting.
 - Without group-by fields each row holds its record's summaries, read in
-  one pass over the found set (`om_data::summary::Summary::values`): a
-  total or count on every row, the running total so far and the record's
-  fraction of total, as FileMaker Pro 26.0.3 wrote them without restart
-  or subtotal. Restarting running totals, subtotaled fractions, running
-  counts and FileMaker Server's own values follow the same rule but are
-  unmeasured (script-steps.md, "Implementation notes (import/export)",
-  Exports). In a grouped export a summary without a break field shows
-  `GetSummary ( s ; s )` on the first row only, in server scripts as on
-  the desktop: a running total's found-set total and a fraction's 1, as
-  FileMaker Pro 26.0.3 wrote them without restart or subtotal. Restart,
-  subtotal and FileMaker Server's own values are unmeasured.
+  one pass over the found set (`om_data::summary::Summary::values`).
+  The total or count repeats on every row. A running summary shows the
+  result so far and can restart at each sorted break. A fraction uses
+  the found set's total, or the group's total when subtotaled by a
+  sorted break field.
+- In an export grouped by a sort field, a summary without a break field
+  shows `GetSummary ( s ; s )` on the first row only. Even when the
+  running values restart, the grand total or count covers every group.
+  A fraction of a nonzero total is 1, including a subtotaled fraction
+  when sorted by its break field. These rules match FileMaker Server
+  26.0.3's x05 results. Grouped exports with restart or subtotal remain
+  unmeasured in FileMaker Pro. Grouping by a field outside the sort
+  order [still differs](https://github.com/OpenMaker-Dev/openmaker/issues/194).
 - A group's summary its values cannot give (the sample standard
   deviation of a group with one value) is `?` in that group only, written
   as FileMaker Server writes it: nothing in tab, an unquoted empty field
