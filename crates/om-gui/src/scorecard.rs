@@ -1116,9 +1116,9 @@ fn calendar_gap(
 }
 
 /// What Browse does not draw or open of `object` as FileMaker does, read
-/// from `paint_object` (document.rs): it turns only Text labels, paints no chart's or
-/// plug-in object's content (only its styling) and no unknown kind; a
-/// web viewer's page needs the `web-viewer` feature and shows in Form view on the current record only
+/// from `paint_object` (document.rs): it turns only Text labels and buttons
+/// (`LabelTurn`), paints no chart's or plug-in object's content (only its
+/// styling) and no unknown kind; a web viewer's page needs the `web-viewer` feature and shows in Form view on the current record only
 /// (#278). Containers draw their picture or a file icon (`container.rs`);
 /// whether FileMaker would show a media player or an interactive PDF
 /// there instead depends on an object option OpenMaker does not read.

@@ -2374,6 +2374,13 @@ The exact pivot, rotation of the frame's decorations, the effect of
 2700 on Text and precedence over a nonzero object rotation remain
 unmeasured.
 
+[I] A turned button turns as a whole, as the Text caption does: its
+label, icon and frame about the frame's center, in the same direction,
+the saved frame being what it covers and where it takes clicks.
+FileMaker Pro's direction, icon position, frame sides, clipping and
+click area for buttons are unmeasured
+([#2138](https://github.com/OpenMaker-Dev/openmaker/issues/2138)).
+
 **Font stretch (66).** [O] In four disposable local copies, FileMaker Pro
 26.1.1 on macOS saved PDFs of an upright Optima label (50 pt in a 241 by
 63 pt frame) and edit box (24 pt in 295 by 63 pt). The copies differed

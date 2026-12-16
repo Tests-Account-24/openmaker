@@ -3221,9 +3221,13 @@ fn report_object<'a>(
     // 5.5.2).
     let hide = object.flags & 0x4 != 0;
     let options = object.flags & !printed_flags(object.kind()) & !alignment_flags(layout, object);
+    // Browse also turns buttons, and Text and buttons by a half turn;
+    // reports turn only Text by a quarter turn.
     let unsupported_turn = match LabelTurn::read(object) {
         None if !clockwise_picture(object) => true,
         Some(LabelTurn::Upright) => false,
+        Some(LabelTurn::Half) => true,
+        Some(_) if object.kind() != ObjectKind::Text => true,
         _ => in_portal.is_some() || sliding_way(layout, object, part).is_some(),
     };
     let unsupported = if unsupported_turn {
