@@ -78,6 +78,13 @@ impl StepNames for CalcSchema {
         Lookup::by_name(self.tables().map(|t| (t.id, t.name.as_str())), name)
     }
 
+    fn find_data_source(&self, name: &str) -> Lookup {
+        Lookup::by_name(
+            self.data_sources().iter().map(|(id, n)| (*id, n.as_str())),
+            name,
+        )
+    }
+
     fn find_value_list(&self, name: &str) -> Lookup {
         Lookup::by_name(
             self.value_lists().iter().map(|l| (l.id, l.name.as_str())),

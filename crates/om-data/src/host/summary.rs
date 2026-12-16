@@ -609,12 +609,19 @@ impl<'a> FileCalc<'a> {
             .map(|(groups, _)| groups),
             _ => None,
         };
+        let sort = self.summary_sort(occurrence, related_from);
+        // A found set sorted by no field, every entry of its sort left out,
+        // is still sorted, as on OpenMaker Server (#2120). A related set
+        // counts as sorted by its relationship's keys of the related table
+        // only.
+        let sorted = match related_from {
+            None => sort.is_some(),
+            Some(_) => sort.is_some_and(|sort| !sort.is_empty()),
+        };
         Ok(Some(SummaryRun {
             summary,
             value_type: def.value_type,
-            sorted: self
-                .summary_sort(occurrence, related_from)
-                .is_some_and(|sort| !sort.is_empty()),
+            sorted,
             records,
             values,
             weights,

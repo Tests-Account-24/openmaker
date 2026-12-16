@@ -292,8 +292,8 @@ pub struct RecordCapabilities {
     pub delete: bool,
     pub editable_fields: Option<std::collections::BTreeSet<String>>,
     /// The fields of related records Browse may edit, by the table
-    /// occurrence they are reached through (one relationship from the
-    /// layout's) and field id: those the occurrence's table's own rules
+    /// occurrence they are reached through (one or more relationships from
+    /// the layout's) and field id: those the occurrence's table's own rules
     /// let a user edit. An occurrence missing here takes no edits.
     pub related: std::collections::BTreeMap<u64, std::collections::BTreeSet<u64>>,
     /// The fields Browse would let the user edit but the account's

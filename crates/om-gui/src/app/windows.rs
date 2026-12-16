@@ -314,6 +314,17 @@ impl Doc {
         self.layout_workspace.has_changes() || self.layout_workspace.saving
     }
 
+    /// Quit can reach a disconnected file behind a connected window.
+    /// Give the choices available in the window that holds the draft.
+    pub(super) fn layout_close_refusal(&self) -> Option<&'static str> {
+        self.layout_unsaved()
+            .then_some(if self.connection_lost.is_some() {
+                super::LAYOUT_OFFLINE
+            } else {
+                super::LAYOUT_UNSAVED
+            })
+    }
+
     /// Whether the window holds changes made on layout `layout` that the
     /// host has not saved: the layout's own draft in Layout mode, or a
     /// record's edits made through it, the user's or what scripts left.
@@ -783,11 +794,12 @@ impl OpenMakerApp {
             // Always answer, even if the script's own window has gone.
             // A pause can leave a different window with a new layout draft.
             Reply::Script(ScriptEvent::CheckCloseWindow { id, windows }) => {
-                let blocked = self
+                let refusal = self
                     .docs()
-                    .any(|doc| windows.contains(&doc.id) && doc.layout_unsaved());
-                let result = if blocked {
-                    Err(super::LAYOUT_UNSAVED.into())
+                    .filter(|doc| windows.contains(&doc.id))
+                    .find_map(Doc::layout_close_refusal);
+                let result = if let Some(message) = refusal {
+                    Err(message.into())
                 } else {
                     self.script.closing_windows = windows;
                     Ok(())
@@ -877,7 +889,7 @@ impl OpenMakerApp {
                 let id = update.state.id;
                 if self.closed_windows.contains(&id) {
                     self.script.running = false;
-                    self.script.paused = None;
+                    self.script.end_pause();
                     self.script.prompt = None;
                     self.presentation = None;
                     // A close or Quit the script asked for still goes on.
@@ -975,7 +987,7 @@ impl OpenMakerApp {
                 self.script.discard_pending_close();
                 self.script.running = false;
                 self.script.owner_file = None;
-                self.script.paused = None;
+                self.script.end_pause();
                 self.script.prompt = None;
             }
             Reply::Script(event @ ScriptEvent::ClosePopover { .. }) => {

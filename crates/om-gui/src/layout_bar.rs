@@ -42,7 +42,7 @@ pub(crate) struct LayoutBarContext<'a> {
     pub find: &'a FindState,
     /// Visible, or None when Allow Formatting Bar is off.
     pub formatting: Option<bool>,
-    /// The account may enter Layout mode (`App::design_allowed`).
+    /// Entering Layout mode and opening Layout Setup require a connection and design access.
     pub design: bool,
     /// The layout menu can be used: not under Minimum menus
     /// (session-identity.md 2.3), which leave the bar nothing.
@@ -96,17 +96,27 @@ pub(crate) fn show(ui: &mut Ui, context: &LayoutBarContext<'_>, actions: &mut Ve
 fn left(ui: &mut Ui, context: &LayoutBarContext<'_>, actions: &mut Vec<Action>) {
     layout_popup(ui, context.session, context.mode, actions);
     if context.mode == Mode::Layout {
-        let (rect, response) = ui.allocate_exact_size(vec2(16.0, 16.0), Sense::click());
+        let enabled = context.design && ui.is_enabled();
+        let sense = if enabled {
+            Sense::click()
+        } else {
+            Sense::hover()
+        };
+        let (rect, response) = ui.allocate_exact_size(vec2(16.0, 16.0), sense);
         crate::icons::paint(
             ui.painter(),
             rect.shrink(1.0),
             Icon::Pencil,
-            theme::ICON,
+            if enabled {
+                theme::ICON
+            } else {
+                theme::DISABLED
+            },
             theme::LAYOUT_BAR_BG,
         );
         response
-            .widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Layout Setup"));
-        if response.clicked() {
+            .widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, "Layout Setup"));
+        if enabled && response.clicked() {
             actions.push(Action::LayoutSetup);
         }
         ui.add_space(2.0);
