@@ -680,7 +680,8 @@ and OnWindowTransaction, as FileMaker Server's engine answered them
   calculation's result is stored. Other styles, and styled text into a
   global, a related or non-Text field or inside a script's transaction,
   return 3 with the field unchanged ([record-writes.md](record-writes.md),
-  [#1990](https://github.com/OpenMaker-Dev/openmaker/issues/1990);
+  [#1990](https://github.com/OpenMaker-Dev/openmaker/issues/1990),
+  [#2390](https://github.com/OpenMaker-Dev/openmaker/issues/2390);
   inferred, FileMaker is unmeasured).
 - New Window opens an OS window with its own layout, found set, mode and
   record; Select Window and Close Window work by name.

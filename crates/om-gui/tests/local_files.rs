@@ -4582,8 +4582,9 @@ fn field_steps_rewrite_dates_and_stamps_and_duplicate_keeps_a_time_only_stamp() 
 }
 
 /// Set Field keeps a color or a size it gives a Text field's new text,
-/// stored as a calculation's are (record-writes.md), and refuses a face
-/// and a style on a Number field with 3, leaving the field as it was
+/// stored as a calculation's are (record-writes.md), and refuses a face,
+/// a style on a Number field and the stored text in a new style alone
+/// with 3, leaving the field as it was
 /// ([#1990](https://github.com/OpenMaker-Dev/openmaker/issues/1990)).
 /// Plain text stays an unformatted cell.
 #[test]
@@ -4602,6 +4603,8 @@ fn set_field_saves_a_color_or_size_and_refuses_other_styles() {
         "Style",
         vec![
             fixture::on(86, true),
+            // Twice: the second sets the value the draft already holds.
+            fixture::set_field(NOTE, r#"TextColor ( "Overdue" ; RGB ( 255 ; 0 ; 0 ) )"#),
             fixture::set_field(NOTE, r#"TextColor ( "Overdue" ; RGB ( 255 ; 0 ; 0 ) )"#),
             error("$red"),
             fixture::set_field(BIG, r#"TextSize ( "Big" ; 24 )"#),
@@ -4610,6 +4613,9 @@ fn set_field_saves_a_color_or_size_and_refuses_other_styles() {
             error("$bold"),
             fixture::set_field(COUNT, "TextColor ( 5 ; RGB ( 255 ; 0 ; 0 ) )"),
             error("$number"),
+            // The stored text in a new style alone.
+            fixture::set_field(NAME, "TextColor ( Tasks::Name ; RGB ( 255 ; 0 ; 0 ) )"),
+            error("$restyled"),
             fixture::set_field(NAME, r#""Plain""#),
             commit.clone(),
             error("$saved"),
@@ -4618,7 +4624,7 @@ fn set_field_saves_a_color_or_size_and_refuses_other_styles() {
             fixture::set_field(NOTE, r#"TextColor ( "New" ; RGB ( 255 ; 0 ; 0 ) )"#),
             commit,
             show(
-                r#"$red & "|" & $big & "|" & $bold & "|" & $number & "|" & $saved & "|" & Get ( LastError )"#,
+                r#"$red & "|" & $big & "|" & $bold & "|" & $number & "|" & $restyled & "|" & $saved & "|" & Get ( LastError )"#,
             ),
         ],
     );
@@ -4637,7 +4643,7 @@ fn set_field_saves_a_color_or_size_and_refuses_other_styles() {
     wait_open(&mut app);
     common::open_menu(&mut app, "Scripts");
     common::click(&mut app, "Style");
-    common::wait_for_label(&mut app, "0|0|3|3|0|0");
+    common::wait_for_label(&mut app, "0|0|3|3|3|0|0");
     common::click(&mut app, "OK");
     let rows = om_hbam::HbamFile::open(folder.file())
         .unwrap()

@@ -303,7 +303,8 @@ impl WorkerHost<'_> {
                 return Err(ErrorCode(FIELD_LOCKED).into());
             }
             // The session's global values are text.
-            if self.new_styles(field, written)?.is_some() {
+            let current = self.field_value_of(field).ok();
+            if self.new_styles(written, current.as_ref())?.is_some() {
                 return Err(ErrorCode::UNAVAILABLE.into());
             }
             self.p()
@@ -352,8 +353,20 @@ impl WorkerHost<'_> {
         // The record writer stores styles on the current record's Text
         // fields only, and a script's transaction would hold them with its
         // latest write alone (`DataProvider::write_record`). A history
-        // assignment below writes its own style.
-        let styled = self.new_styles(field, written);
+        // assignment below writes its own style. The commit compares the
+        // current record's styles with its stored cell, a new record's
+        // with none; elsewhere only the value the field holds is written.
+        let state = &self.s.file.window.state;
+        let saved = state.record.filter(|_| !state.uncommitted.new);
+        let compared = if related || target.is_some() {
+            self.field_value_of(field).ok()
+        } else {
+            saved
+                .and_then(|record| u64::try_from(record).ok())
+                .and_then(|record| self.stored_values(table, record))
+                .and_then(|stored| stored.get(def.id, repetition).cloned())
+        };
+        let styled = self.new_styles(written, compared.as_ref());
         if !matches!(styled, Ok(None))
             && (def.value_type != om_data::calc::ValueType::Text
                 || related
@@ -549,24 +562,24 @@ impl WorkerHost<'_> {
         value.to_text(&Ctx::new(CalcHost::locale(self), CalcHost::today(self)))
     }
 
-    /// The styled text `value` gives `field` for its commit to write
-    /// (`ScriptWrite::styled`, #1990): `None` for text with no styles, or
-    /// text and styles the field already reads as, which a write leaves as
-    /// stored. Refused (3): the field's own text in other styles, as a
-    /// calculation that changes only the formatting of its text is
-    /// (record-writes.md), and a style the record writer cannot store on
-    /// new text (`rules::new_style`).
-    fn new_styles(&mut self, field: FieldRef, value: &Value) -> HostResult<Option<Text>> {
+    /// The styled text `value` gives a field for its commit to write
+    /// (`ScriptWrite::styled`, #1990), compared with `held`, what the field
+    /// holds: `None` for text with no styles, or the text and styles it
+    /// holds, which a write leaves as they are. Refused (3): the held text
+    /// in other styles, as a calculation that changes only the formatting
+    /// of its text is (record-writes.md), and a style the record writer
+    /// cannot store on new text (`rules::new_style`).
+    fn new_styles(&self, value: &Value, held: Option<&Value>) -> HostResult<Option<Text>> {
         let styled = self.styled_text(value);
         if styled.is_plain() {
             return Ok(None);
         }
-        if let Ok(current) = self.field_value_of(field) {
-            let current = self.styled_text(&current);
-            if current == styled {
+        if let Some(held) = held {
+            let held = self.styled_text(held);
+            if held == styled {
                 return Ok(None);
             }
-            if current.as_str() == styled.as_str() {
+            if held.as_str() == styled.as_str() {
                 return Err(ErrorCode::UNAVAILABLE.into());
             }
         }
