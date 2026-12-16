@@ -113,25 +113,20 @@ impl Settings {
 /// The same unrotated sheet, orientation and scale editor works on a
 /// file preference in Page Setup and on a private copy in Print.
 pub(crate) fn paper_controls(ui: &mut egui::Ui, paper: &mut PaperSettings) {
-    let sizes = [
-        ("US Letter", 612.0, 792.0),
-        ("US Legal", 612.0, 1008.0),
-        ("Tabloid", 792.0, 1224.0),
-        ("A4", 595.2756, 841.8898),
-        ("A3", 841.8898, 1190.5512),
-        ("A5", 419.5276, 595.2756),
-    ];
-    let selected = sizes
-        .iter()
-        .find(|(_, w, h)| (paper.width - w).abs() < 0.1 && (paper.height - h).abs() < 0.1)
-        .map_or("Custom", |s| s.0);
+    // A stored sheet within half a point of a paper shows as it, so a
+    // file holding the exact ISO A4 an earlier OpenMaker stored still
+    // shows A4; the sheet changes only when a paper is chosen.
+    let selected = paper.paper().map_or("Custom", |p| p.name);
     egui::ComboBox::from_label("Paper size")
         .selected_text(selected)
         .show_ui(ui, |ui| {
-            for (name, width, height) in sizes {
-                if ui.selectable_label(selected == name, name).clicked() {
-                    paper.width = width;
-                    paper.height = height;
+            for choice in &om_layout::paper::PAPERS {
+                if ui
+                    .selectable_label(selected == choice.name, choice.name)
+                    .clicked()
+                {
+                    paper.width = choice.width;
+                    paper.height = choice.height;
                 }
             }
         });
@@ -236,6 +231,12 @@ pub(crate) mod tests {
     /// the page's own, 734 x 576 (#817).
     const STORED_LETTER_LANDSCAPE: &[u8] = b"Comm\x00\x00\x00\x1d\x02\x3f\x80\x00\x00\xc1\x90\x00\x00\xc1\x90\x00\x00\x44\x14\x80\x00\x44\x41\x80\x00\x44\x37\x80\x00\x44\x10\x00\x00";
 
+    /// The `Comm` chunk FileMaker Pro 26 for macOS stored for A4 portrait
+    /// at 100% with Any Printer (#876's run L): the sheet -18, -18 to 577,
+    /// 824, so 595 x 842, around a 559 x 783 printable area, the bottom
+    /// margin 41 points.
+    const STORED_A4: &[u8] = b"Comm\x00\x00\x00\x1d\x00\x3f\x80\x00\x00\xc1\x90\x00\x00\xc1\x90\x00\x00\x44\x10\x40\x00\x44\x4e\x00\x00\x44\x0b\xc0\x00\x44\x43\xc0\x00";
+
     /// `format` (one `Comm` chunk first) turned landscape the way FileMaker
     /// stores it: the orientation byte, and the printable size swapped.
     pub(crate) fn landscape(format: &[u8]) -> Vec<u8> {
@@ -317,6 +318,39 @@ pub(crate) mod tests {
         let back = Settings::restored(&a4.common_format()).unwrap().paper;
         assert_eq!((back.orientation, back.scale), (a4.orientation, a4.scale));
         assert!((back.width - a4.width).abs() < 0.001 && (back.height - a4.height).abs() < 0.001);
+        // FileMaker Pro's A4 is Page Setup's A4, and OpenMaker saves it as
+        // Pro does. The exact ISO A4 an earlier OpenMaker saved still
+        // shows as A4.
+        let pro_a4 = Settings::restored(STORED_A4).unwrap().paper;
+        assert_eq!(pro_a4.paper().map(|p| p.name), Some("A4"));
+        assert_eq!(pro_a4.common_format(), STORED_A4);
+        assert_eq!(a4.paper().map(|p| p.name), Some("A4"));
+        // Each other paper's `Comm` is the one Pro stores for it, a custom
+        // paper's too: the sheet within the paper's printer margins
+        // (file-format.md 3.8, runs A and P).
+        for (name, (width, height), printable) in [
+            ("US Legal", (612.0, 1008.0), [576.0, 950.0]),
+            ("Tabloid", (792.0, 1224.0), [756.0, 1188.0]),
+            ("A3", (842.0, 1191.0), [806.0, 1155.0]),
+            ("A5", (420.0, 595.0), [384.0, 559.0]),
+            ("Custom", (500.0, 700.0), [464.0, 664.0]),
+        ] {
+            let paper = PaperSettings {
+                width,
+                height,
+                ..PaperSettings::default()
+            };
+            let mut pro = STORED_LETTER.to_vec();
+            for (at, value) in [21, 25, 29, 33].into_iter().zip(
+                [width as f32 - 18.0, height as f32 - 18.0]
+                    .into_iter()
+                    .chain(printable),
+            ) {
+                pro[at..at + 4].copy_from_slice(&value.to_be_bytes());
+            }
+            assert_eq!(paper.paper().map_or("Custom", |p| p.name), name);
+            assert_eq!(paper.common_format()[..], pro[..], "{name}");
+        }
         // The same at 60% and 40%: FileMaker Pro stores the printable size
         // divided by the scale, 1223.33 x 960 and 1835 x 1440 (#817).
         for (scale, printable) in [(0.6, (1223.33, 960.0)), (0.4, (1835.0, 1440.0))] {
@@ -379,9 +413,11 @@ pub(crate) mod tests {
         let mut landscape = settings.paper.clone();
         landscape.orientation = Orientation::Landscape;
         // Stored margins apply only with "Use fixed page margins" on, flag
-        // 0x40 (#609): off, the page uses the printer's.
+        // 0x40 (#609): off, the page uses the printer's, A4's for this
+        // sheet within half a point of it.
         let page = landscape.for_layout(&layout).unwrap();
-        assert_eq!(page.margins, om_layout::paper::printer_margins());
+        let m = page.margins;
+        assert_eq!((m.top, m.left, m.bottom, m.right), (18.0, 18.0, 41.0, 18.0));
         layout.def.as_mut().unwrap().flags |= om_layout::paper::FIXED_PAGE_MARGINS;
         let page = landscape.for_layout(&layout).unwrap();
         let m = page.margins;

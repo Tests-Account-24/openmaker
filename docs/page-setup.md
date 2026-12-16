@@ -6,11 +6,38 @@ Legal, Tabloid, A3/A4/A5, custom width/height in points (72 points = one inch), 
 portrait/landscape. Custom dimensions are the unrotated sheet, 1–200 inches on each
 axis. Landscape swaps the axes once. A layout prints within its stored fixed margins
 when Layout Setup's "Use fixed page margins" is checked, and otherwise within
-OpenMaker's printer margins, 18 / 40 / 18 / 18 points (top, bottom, left,
-right) for every paper ([portable PDF](portable-pdf.md#supported-layout-and-output-contract), #609).
-FileMaker Pro for macOS with Any Printer uses a 41-point bottom margin
-on A4 and 18 points on A3, A5 and Tabloid in the measured setups
-([file format](re/file-format.md) 3.8).
+the printer's margins ([portable PDF](portable-pdf.md#supported-layout-and-output-contract), #609).
+
+Each paper is FileMaker Pro for macOS's with "Format For" Any Printer
+(`om_layout::paper::PAPERS`; [file format](re/file-format.md) 3.8,
+[#960](https://github.com/OpenMaker-Dev/openmaker/issues/960)): the sheet
+in whole points, and the printer's margins on it, top, bottom, left and
+right:
+
+| Paper | Sheet, points | Printer's margins, points |
+|---|---|---|
+| US Letter | 612 x 792 | 18 / 40 / 18 / 18 |
+| US Legal | 612 x 1008 | 18 / 40 / 18 / 18 |
+| Tabloid | 792 x 1224 | 18 / 18 / 18 / 18 |
+| A4 | 595 x 842 | 18 / 41 / 18 / 18 |
+| A3 | 842 x 1191 | 18 / 18 / 18 / 18 |
+| A5 | 420 x 595 | 18 / 18 / 18 / 18 |
+| any other sheet (Custom) | as entered | 18 / 18 / 18 / 18 |
+
+Pro stored each of these at Page Setup's OK [O]. That Pro prints within
+them on papers other than US Letter is inferred: only US Letter's output
+was compared. A sheet within half a point of a paper's size each way is
+that paper, for the dialog's paper name, its margins and the printer's
+media. So the exact ISO sizes earlier OpenMaker versions offered and saved
+(595.2756 x 841.8898 for A4) still show as A4, A3 and A5. Such a sheet keeps
+its own size until a paper is chosen in the dialog; FileMaker Pro shows it
+under the paper's name too, and stores it as a custom paper at its next OK.
+The margins do not turn with a landscape page, which Pro's do
+([#2226](https://github.com/OpenMaker-Dev/openmaker/issues/2226)).
+Layout Setup's margin fields show the printer's margins for the file
+session's paper with "Use fixed page margins" off, as Pro's do
+([layout model](re/layout-model.md) 4.2).
+
 Page Setup does not edit margins or layout metadata; a layout's fixed
 page margins are Layout Setup's (Printing tab; [desktop
 client](desktop-client.md), "Layout Setup"). A paper choice can leave a
@@ -30,7 +57,7 @@ magnified, as zooming in does. Save Records as PDF writes the sheet as each
 page's media box and scales the page's content onto it; Print sends that
 PDF on the sheet. Pictures, SVGs and button icons are sampled for the size
 they print at. The printer's margins scale with the page, so they stay
-18 / 40 / 18 / 18 points on paper. Inferred, unverified parity
+the same on paper. Inferred, unverified parity
 ([#871](https://github.com/OpenMaker-Dev/openmaker/issues/871)): the 1%–1000%
 bounds are OpenMaker's (FileMaker Pro's are unmeasured; Claris documents scale
 only as a macOS Page Setup option), and so are a layout's fixed page margins
@@ -104,10 +131,13 @@ Nothing is written when:
 
 In each of these cases the setup is the session's. A save that is refused
 or fails is logged.
-The `Comm` carries OpenMaker's sheet sizes and printer margins, 18 / 40 /
-18 / 18, which Pro reads as they are. Pro resaves OpenMaker's A4, A3 and A5,
-which are not its own sizes, as custom papers of the same size at its next
-OK ([#960](https://github.com/OpenMaker-Dev/openmaker/issues/960)). How
+The `Comm` holds the sheet and the printer's margins on it (the table
+above), so for each paper it is byte for byte the `Comm` FileMaker Pro
+for macOS stores with Any Printer, and for any other sheet the one Pro
+stores for a custom paper of that size at its OK
+([file format](re/file-format.md) 3.8). A file whose ISO-size A4, A3 or
+A5 an earlier OpenMaker saved keeps it until a paper is chosen, and Pro
+resaves it as a custom paper at its next OK. How
 FileMaker Pro for Windows reads a page setup without its own record is
 unmeasured ([#955](https://github.com/OpenMaker-Dev/openmaker/issues/955)).
 

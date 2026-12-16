@@ -549,7 +549,7 @@ fn static_pictures_embed_once_in_pdf_and_fake_print_and_bad_images_refuse_atomic
     assert_eq!(text.matches("/SMask").count(), 1);
     // The header PNG's unit square, top row first, covers its whole frame
     // (layout 320, 16 to 480, 64, inside the printer's margins).
-    let margins = om_layout::paper::printer_margins();
+    let margins = om_layout::paper::PaperSettings::default().printer_margins();
     assert!(text.contains(&format!(
         "160 0 0 48 {} {} cm",
         margins.left + 320.0,
@@ -1607,8 +1607,8 @@ fn sliding_address_blocks_close_up_and_resize_parts_in_pdf_print_and_preview_pag
     )
     .unwrap();
     assert_eq!(fixed.pages.len(), 3);
-    // The printer's margins (`printer_margins`), a 40-point header and footer.
-    let margins = om_layout::paper::printer_margins();
+    // US Letter's printer margins, a 40-point header and footer.
+    let margins = om_layout::paper::PaperSettings::default().printer_margins();
     let (first, footer) = (margins.top + 40.0, 792.0 - margins.bottom - 40.0);
     let mut tops = Vec::new();
     let mut top = first;

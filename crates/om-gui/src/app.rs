@@ -7248,6 +7248,7 @@ impl OpenMakerApp {
             (name, occurrence),
             def,
             in_menus,
+            &session.paper.clone().unwrap_or_default(),
         ));
     }
 

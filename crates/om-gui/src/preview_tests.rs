@@ -1082,8 +1082,7 @@ fn page_setup_menu_toolbar_round_trip_changes_preview_without_record_writes() {
     let session = app.state().w.session.as_ref().unwrap();
     assert_eq!(session.preview_position(), Some((0, 5)));
     let plan = session.report_plan().unwrap().unwrap();
-    assert!((plan.paper.width - 841.8898).abs() < 0.01);
-    assert!((plan.paper.height - 595.2756).abs() < 0.01);
+    assert_eq!((plan.paper.width, plan.paper.height), (842.0, 595.0));
     assert_eq!(session.page.as_ref().unwrap().key, key);
     shot(&mut app, "page-setup-a4-landscape");
     click(&mut app, "Page Setup");
@@ -1127,8 +1126,8 @@ fn page_setup_menu_toolbar_round_trip_changes_preview_without_record_writes() {
     );
     assert_eq!(session.preview_position(), Some((0, 2)));
     let plan = session.report_plan().unwrap().unwrap();
-    assert_eq!(plan.paper.sheet(), (841.8898, 595.2756));
-    assert!((plan.paper.width - 2.0 * 841.8898).abs() < 0.01);
+    assert_eq!(plan.paper.sheet(), (842.0, 595.0));
+    assert_eq!(plan.paper.width, 2.0 * 842.0);
     shot(&mut app, "page-setup-a4-landscape-50");
     assert!(!events().iter().any(|e| e.ends_with(":write")));
     assert_eq!(
@@ -1144,8 +1143,8 @@ fn page_setup_menu_toolbar_round_trip_changes_preview_without_record_writes() {
 
     fn session_paper() -> om_layout::paper::PaperSettings {
         om_layout::paper::PaperSettings {
-            width: 595.2756,
-            height: 841.8898,
+            width: 595.0,
+            height: 842.0,
             orientation: om_layout::paper::Orientation::Landscape,
             scale: 1.0,
         }

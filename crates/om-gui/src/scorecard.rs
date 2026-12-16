@@ -899,7 +899,7 @@ fn report_card(layout: &Layout, schema: &CalcSchema) -> ReportCard {
         refuse(ReportError::unsupported(error));
         default_paper = true;
         om_layout::pagination::PageSize {
-            margins: om_layout::paper::printer_margins(),
+            margins: om_layout::paper::PaperSettings::default().printer_margins(),
             ..Default::default()
         }
     });
