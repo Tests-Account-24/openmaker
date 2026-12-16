@@ -991,6 +991,50 @@ impl Client {
             })
             .unwrap_or_default()
     }
+    /// Act as the desktop for one Close Window. An omitted edit should
+    /// stop the step before it asks about layouts. Listen even then so
+    /// an unexpected question fails the test instead of hanging it.
+    fn answer_window_close(
+        &mut self,
+        expected: Option<Vec<u32>>,
+        result: Result<(), String>,
+    ) -> std::thread::JoinHandle<Vec<ScriptEvent>> {
+        let events = std::mem::replace(&mut self.events, mpsc::channel().1);
+        let jobs = std::mem::replace(&mut self._keep_jobs, mpsc::channel().0);
+        std::thread::spawn(move || {
+            let mut seen = Vec::new();
+            let mut answer = expected.map(|windows| (windows, result));
+            loop {
+                let response = events
+                    .recv_timeout(std::time::Duration::from_secs(30))
+                    .unwrap();
+                let worker::Reply::Script(event) = response.reply else {
+                    continue;
+                };
+                match event {
+                    ScriptEvent::CheckCloseWindow { id, windows } => {
+                        let (expected, result) = answer.take().expect("unexpected close check");
+                        assert_eq!(windows, expected);
+                        jobs.send(Job {
+                            epoch: response.epoch,
+                            window: response.window,
+                            ctx: Default::default(),
+                            request: Request::Answer {
+                                prompt: id,
+                                answer: crate::scripting::Answer::CloseWindow(result),
+                            },
+                        })
+                        .unwrap();
+                    }
+                    ScriptEvent::Finished { .. } => {
+                        assert!(answer.is_none());
+                        return seen;
+                    }
+                    other => seen.push(other),
+                }
+            }
+        })
+    }
     fn events(&mut self) -> Vec<ScriptEvent> {
         self.events
             .try_iter()
@@ -2427,9 +2471,10 @@ fn an_external_close_window_respects_new_and_resolved_hidden_edits() {
             ..entry_window()
         };
         let peers = HashMap::from([((peer.id, target), desktop)]);
+        let check = c.answer_window_close((!pending).then_some(vec![target]), Ok(()));
         c.start_with_peers(entry_window(), Vec::new(), Start::Script { id: 1 }, peers);
         assert_eq!(c.result(), if pending { "3" } else { "0" });
-        let events = c.events();
+        let events = check.join().unwrap();
         if pending {
             // Entering the peer publishes its window before Close Window.
             // This update must leave the desktop's original edit alone.
@@ -2463,19 +2508,19 @@ fn an_external_close_window_respects_new_and_resolved_hidden_edits() {
 }
 
 /// Close Window must check both the named parent and its card before it
-/// commits or closes either. The desktop alone still has record 17's edit.
+/// commits or closes either. The desktop holds a layout draft or an omitted edit.
 #[test]
-fn close_window_keeps_the_parent_and_card_when_either_has_an_omitted_edit() {
+fn close_window_checks_the_parent_and_card_before_closing_either() {
     let mut close = ScriptStep::new(121);
     close.value = 1;
     close.flags |= flag::MENU_SELECTION;
     close.set_calculation(0, Some(&calc("\"Parent\"")));
-    for held in [1, 2] {
+    for held in [Some(1), Some(2), None] {
         let mut client = Client::new(vec![close.clone(), exit("Get ( LastError )")], vec![]);
         let parent = WindowState {
             id: 2,
             title: Some("Parent".into()),
-            omitted_edit: (held == 2).then_some((1, 17, 0)),
+            omitted_edit: (held == Some(2)).then_some((1, 17, 0)),
             ..entry_window()
         };
         let card = WindowState {
@@ -2488,15 +2533,19 @@ fn close_window_keeps_the_parent_and_card_when_either_has_an_omitted_edit() {
                 width: None,
                 height: None,
             }),
-            omitted_edit: (held == 1).then_some((1, 17, 0)),
+            omitted_edit: (held == Some(1)).then_some((1, 17, 0)),
             ..entry_window()
         };
+        let check = client.answer_window_close(
+            held.is_none().then_some(vec![2, 1]),
+            Err("unsaved layout".into()),
+        );
         client.start_with(card, vec![parent], Start::Script { id: 1 });
-        assert_eq!(client.result(), "3", "edit in window {held}");
+        assert_eq!(client.result(), "3", "omitted edit in {held:?}");
         assert_eq!(client.session.s.file.window.id(), 1);
         assert_eq!(client.session.s.file.others[0].id(), 2);
-        assert!(!client
-            .events()
+        let events = check.join().unwrap();
+        assert!(!events
             .iter()
             .any(|event| matches!(event, ScriptEvent::CloseWindow(_) | ScriptEvent::CloseFile)));
     }

@@ -235,6 +235,8 @@ pub(super) struct ScriptUi {
     /// The file a script's own Close File closes once the script has ended
     /// (`close_after_script`).
     close_file: Option<u64>,
+    /// Layout editing stays off between approval and the worker's last close.
+    pub(super) closing_windows: Vec<u32>,
     /// The peer whose layout editing is held for an approved scripted close.
     pub(super) closing_peer: Option<u64>,
     /// What started each script sent to the worker, oldest first and at
@@ -2402,6 +2404,8 @@ impl OpenMakerApp {
         match event {
             ScriptEvent::FileOpened(_)
             | ScriptEvent::FileClosed(_)
+            | ScriptEvent::CheckCloseWindow { .. }
+            | ScriptEvent::WindowCloseDone
             | ScriptEvent::FileCloseRefused(_)
             | ScriptEvent::Globals { .. }
             | ScriptEvent::RequestPauseWindow { .. }
@@ -2584,6 +2588,7 @@ impl OpenMakerApp {
                 globals,
                 message,
             } => {
+                self.script.closing_windows.clear();
                 self.script.closing_peer = None;
                 self.script.running = false;
                 self.script.owner_file = None;
@@ -2707,6 +2712,7 @@ impl OpenMakerApp {
             ScriptEvent::Failed(message) => {
                 self.w.document.release_related_focus();
                 self.script.entered_during_exit = None;
+                self.script.closing_windows.clear();
                 self.script.closing_peer = None;
                 self.script.running = false;
                 self.script.owner_file = None;
@@ -2983,6 +2989,7 @@ impl OpenMakerApp {
     pub(super) fn stop_scripts(&mut self) {
         self.w.timer = None;
         self.script.queued.clear();
+        self.script.closing_windows.clear();
         self.script.entered_during_exit = None;
         self.script.held.clear();
         self.script.resumes.clear();

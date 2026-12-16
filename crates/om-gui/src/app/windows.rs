@@ -780,6 +780,21 @@ impl OpenMakerApp {
             // asked (perhaps one closed since).
             Reply::Reconnected(result) => self.reconnected(ctx, *result),
             Reply::Script(ScriptEvent::FileOpened(opened)) => self.opened_peer(ctx, *opened),
+            // Always answer, even if the script's own window has gone.
+            // A pause can leave a different window with a new layout draft.
+            Reply::Script(ScriptEvent::CheckCloseWindow { id, windows }) => {
+                let blocked = self
+                    .docs()
+                    .any(|doc| windows.contains(&doc.id) && doc.layout_unsaved());
+                let result = if blocked {
+                    Err(super::LAYOUT_UNSAVED.into())
+                } else {
+                    self.script.closing_windows = windows;
+                    Ok(())
+                };
+                self.answer(ctx, id, crate::scripting::Answer::CloseWindow(result));
+            }
+            Reply::Script(ScriptEvent::WindowCloseDone) => self.script.closing_windows.clear(),
             Reply::Script(ScriptEvent::FileCloseRefused(file)) => {
                 self.release_peer_close(file);
             }

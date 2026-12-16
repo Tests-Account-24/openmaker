@@ -654,16 +654,22 @@ and OnWindowTransaction, as FileMaker Server's engine answered them
   user cannot close the window or quit while the edit remains. There is
   no separate discard command
   ([#1907](https://github.com/OpenMaker-Dev/openmaker/issues/1907)).
-- The Close Window script step returns error 3 if the desktop left a
-  hidden edit out of the script's copy of the target window or any of
-  its cards. The step checks all of them before switching windows,
-  committing or closing anything. This applies to the current window,
-  a named window and the last window of a file. At the start of a new
-  script run, the worker also checks windows in other files. If either
-  copy of a window marks an edit as hidden, the worker takes the
-  desktop's copy before a script in that file can update or close the
-  window ([#1916](https://github.com/OpenMaker-Dev/openmaker/issues/1916)).
-  A change during the run can still leave the check out of date.
+- Before the Close Window script step switches windows, commits a
+  record or closes a card, it checks the target window and all its
+  cards. A [layout draft or a layout save in progress](https://github.com/OpenMaker-Dev/openmaker/issues/978)
+  in any of them gives error 3. The desktop checks at the time of the
+  step, so this includes changes made while a script was paused.
+
+  The step also returns 3 if the desktop left a hidden record edit out
+  of the script's copy of any of those windows. Both checks apply to
+  the current window, a named window and the last window of a file.
+  At the start of a new run, the worker also checks windows in other
+  files. If either copy of a window marks an edit as hidden, the
+  worker takes the desktop's copy before a script in that file can
+  update or close the window
+  ([#1916](https://github.com/OpenMaker-Dev/openmaker/issues/1916)).
+  A change during the run can still leave the hidden edit check out
+  of date.
   This is an OpenMaker safeguard, unmeasured in FileMaker Pro
   ([#1912](https://github.com/OpenMaker-Dev/openmaker/issues/1912)).
 - A script on the visible record starts without the hidden edit. Even
