@@ -10631,6 +10631,32 @@ fn paint_box(ui: &Ui, rect: Rect, style: &ResolvedStyle, kind: ObjectKind) {
             painter.rect_filled(rect, CornerRadius::same(radius), fill);
         }
     }
+    let border = |side| {
+        let width = border_width(style, side)?;
+        let tint = style.border_color[side]
+            .map(color)
+            .unwrap_or(Color32::BLACK);
+        Some(Stroke::new(width, tint))
+    };
+    // One solid stroke follows the fill around the corners, inside the
+    // frame as in reports. Keep partial and differing edges independent.
+    if radius > 0
+        && kind != ObjectKind::Oval
+        && style
+            .border_style
+            .iter()
+            .all(|s| matches!(s, None | Some(5)))
+    {
+        if let Some(stroke) = border(0).filter(|s| (1..4).all(|i| border(i) == Some(*s))) {
+            painter.rect_stroke(
+                rect,
+                CornerRadius::same(radius),
+                stroke,
+                egui::StrokeKind::Inside,
+            );
+            return;
+        }
+    }
     let segments = [
         [rect.left_top(), rect.right_top()],
         [rect.right_top(), rect.right_bottom()],
@@ -10638,16 +10664,8 @@ fn paint_box(ui: &Ui, rect: Rect, style: &ResolvedStyle, kind: ObjectKind) {
         [rect.left_top(), rect.left_bottom()],
     ];
     for (side, points) in segments.into_iter().enumerate() {
-        if let Some(width) = border_width(style, side) {
-            painter.line_segment(
-                points,
-                Stroke::new(
-                    width,
-                    style.border_color[side]
-                        .map(color)
-                        .unwrap_or(Color32::BLACK),
-                ),
-            );
+        if let Some(stroke) = border(side) {
+            painter.line_segment(points, stroke);
         }
     }
 }
