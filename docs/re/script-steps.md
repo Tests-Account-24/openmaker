@@ -2027,10 +2027,14 @@ B, `g2` by B and K, `gu`, `gk` grouped by B but unsorted or sorted by K:
   - a running total or count: its value at the end of the group (with
     restart, the group's own);
   - a fraction of total: the group's share of the found set's total;
-  - a subtotaled fraction: 1;
+  - a subtotaled fraction: 1 when grouped by its subtotal field and
+    the group's total is nonzero;
   - any other operation: over the group.
 
   With two levels each summary is by its own level (`g2`, B and K).
+  On record 5, which has no N and starts group c, FileMaker Server
+  wrote 1 for SFS by B and an empty cell for SFS by K (`x5_g2_tab`).
+  The same record's own SFS was 0 (`x5_s_tab`).
 - A summary of a repeating field that summarizes repetitions individually,
   with repetitions of its own, holds per repetition the summary over that
   repetition. Exports write every repetition: without groups the record's
@@ -2116,7 +2120,10 @@ for x05. The following differences were recorded in that run.
   The shared summary calculation now gives 15, 5 and 1 for SRT, SRCR and
   SFS in the sorted `gets s` case, checked against the recorded values
   without rerunning the server battery.
-- a subtotaled fraction of an empty value that starts its group ([#192](https://github.com/OpenMaker-Dev/openmaker/issues/192));
+- a subtotaled fraction of an empty value that starts its group
+  ([#192](https://github.com/OpenMaker-Dev/openmaker/issues/192)).
+  The shared calculation now matches SF and SFS on all six records
+  unsorted and in the three recorded sorts. The server battery was not rerun.
 - invalid summaries, error 15 and no file ([#193](https://github.com/OpenMaker-Dev/openmaker/issues/193);
   OpenMaker now writes them in the forms above, checked by unit tests,
   without a rerun of x05);
