@@ -1172,14 +1172,14 @@ impl Folder {
     /// entry after the older kept checkpoint (server-storage-format.md
     /// 3.10): after a compaction, what was published since the checkpoint
     /// before it (the last compaction's, or an import's). The pages waiting
-    /// to die are settled first; the checkpoint itself then frees what it
-    /// lets go among the first 4,096 of them it examines, and the page file
-    /// frees the rest before it grows (`om_store::pagefile`'s reservations
-    /// reclaim when the free pages fall short), so the page file's size
-    /// does not depend on when they are freed (review of #1872, round 3,
-    /// P3-1: passes after the checkpoint freed nothing in any test). Nothing
-    /// when the store has stopped or holds entries not yet published. A
-    /// checkpoint that fails stops the store.
+    /// to die are settled first; the checkpoint frees what it lets go among
+    /// the 4,096 of them it examines, and passes after it free the rest: a
+    /// later checkpoint takes free pages for what it writes and grows the
+    /// page file when they fall short, without reclaiming first (review of
+    /// #1872, round 3, P3-1: a 99 MB file imported again at every start
+    /// grew the page file to 809.6 MB without them). Nothing when the store
+    /// has stopped or holds entries not yet published. A checkpoint that
+    /// fails stops the store.
     fn compact(&mut self) -> Result<Compacted, StoreError> {
         let mut done = Compacted::default();
         if self.store.stopped().is_some() || self.store.unpublished() > 0 {
@@ -1202,9 +1202,13 @@ impl Folder {
             };
             done.checkpoints = 1;
             done.retired = taken.retired;
-            // What the checkpoint let go and freed: the checkpoint it
-            // replaced was the last kept one to reach those pages.
-            done.freed += taken.freed;
+            // What the checkpoint lets go: the checkpoint it replaced was
+            // the last kept one to reach those pages. Its own freeing
+            // examines at most 4,096 dying pages; the passes free the rest
+            // now, where the next checkpoint would grow the page file for
+            // what it writes rather than reclaim them (review of #1872,
+            // round 3, P3-1).
+            done.freed += taken.freed + self.settle_dying()?;
         }
         debug_assert!(
             self.checkpoints_apart(),

@@ -1673,6 +1673,63 @@ fn a_file_imported_again_at_every_start_keeps_its_page_file_level() {
     );
 }
 
+/// A compaction frees every page its checkpoint lets go, also past the
+/// 4,096 dying pages the checkpoint's own freeing examines (review of
+/// #1872, round 3, P3-1: without the passes after the checkpoint those
+/// waited, and the next checkpoint, which takes free pages for what it
+/// writes and grows the page file when they fall short, grew it instead of
+/// reusing them). 4,400 values of 15,000 bytes, a page each, are written to
+/// a file's tree and checkpointed by a clean stop, then removed and
+/// settled by the next; the stop after that, whose checkpoint replaces the
+/// last one to reach them, frees them all.
+#[test]
+fn a_compaction_frees_every_page_its_checkpoint_lets_go() {
+    const PAGES: u32 = 4_400;
+    let mut config = unhurried();
+    config.log.segment_size = 8 << 20;
+    config.log.max_payload = 2 << 20;
+    let open = |sim: &Sim| {
+        StoreFolder::open_with(Arc::new(sim.fs()), &sim.random(), config)
+            .unwrap()
+            .with_batch(PARTS)
+    };
+    let key = |i: u32| vec![[&[0x7e_u8][..], &i.to_be_bytes()].concat()];
+    let all: Vec<u32> = (0..PAGES).collect();
+    let sim = Sim::new(37);
+    let folder = open(&sim);
+    let id = folder
+        .hold(NAME, Cursor::new(file("store-many-pages", 20)))
+        .unwrap()
+        .id;
+    for chunk in all.chunks(100) {
+        let puts = chunk.iter().map(|&i| Edit::Put {
+            path: key(i),
+            node: Node::Value(vec![i as u8; 15_000]),
+        });
+        folder.change(id, puts.collect());
+    }
+    folder.close();
+    for chunk in all.chunks(500) {
+        folder.change(id, chunk.iter().map(|&i| Edit::delete(key(i))).collect());
+    }
+    folder.close();
+    let waiting = folder.space().dying;
+    drop(folder);
+    sim.restart();
+    let folder = open(&sim);
+    let freed = folder.compact_at_stop().freed;
+    let space = folder.space();
+    eprintln!(
+        "{waiting} pages waiting; the stop freed {freed}, {} wait after it",
+        space.dying
+    );
+    assert!(waiting >= u64::from(PAGES), "{waiting}");
+    assert!(
+        freed >= u64::from(PAGES) && space.dying < 64,
+        "{freed} {space:?}"
+    );
+}
+
 /// A compaction that fails at an open (a full disk, or a write or a flush
 /// the disk fails, at each disk call of the open's compaction in turn)
 /// refuses the start in the server's words for an open: the folder named,

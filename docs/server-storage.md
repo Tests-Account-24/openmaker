@@ -6174,14 +6174,21 @@ commit's error, not 0.
   tree at a time, server-storage-format.md 4.5), and that checkpoint,
   which replaces the one that reached the copy the run before replaced,
   lets that one go, for the next import to reuse: the checkpoint frees
-  what it lets go among the 4,096 dying pages it examines, and the page
-  file frees the rest before it grows, so its size does not depend on
-  when they are freed (the simulator's test,
-  `a_file_imported_again_at_every_start_keeps_its_page_file_level`: a copy
-  of 111 pages, all freed by the second stop after its replacement; the
-  page file 1,216 pages from the fifth start, where round 2, whose every
-  open took a checkpoint that freed it before the import, kept it at 961;
-  on a real disk, [store-folder.md](performance/store-folder.md)). A start
+  what it lets go among the 4,096 dying pages it examines, and the
+  compaction's passes after it free the rest. Without those passes the
+  rest waited, and the next checkpoint, which takes free pages for what it
+  writes and grows the page file when they fall short without reclaiming
+  first, grew it (review of
+  [#1872](https://github.com/OpenMaker-Dev/openmaker/pull/1872), round 3,
+  P3-1: a 99 MB file imported again at every start, 809.6 MB;
+  `a_compaction_frees_every_page_its_checkpoint_lets_go`). In the
+  simulator's test,
+  `a_file_imported_again_at_every_start_keeps_its_page_file_level`, a copy
+  is 111 pages, all freed by the second stop after its replacement, and
+  the page file holds 1,216 pages from the fifth start, where round 2,
+  whose every open took a checkpoint that freed it before the import,
+  kept it at 961; on a real disk,
+  [store-folder.md](performance/store-folder.md). A start
   killed during an import leaves them to the open that discards its
   group, whose checkpoint lets them go. Round 1's compaction settled them
   only after its checkpoints, and a page that a map on disk records
