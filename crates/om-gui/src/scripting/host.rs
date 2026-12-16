@@ -3614,10 +3614,14 @@ impl<'a> WorkerHost<'a> {
         // An empty value can be a calculation that is missing (the
         // runtime gives it as empty text) or failed. As the selected
         // row's editor does (`insert_portal_value`), refuse it rather
-        // than erase the saved value or a selection in it.
+        // than erase the saved value or a selection in it. A calculation
+        // that cannot be read (no formula stream, or one that does not
+        // decode) gives the invalid value, whose text is `?`: refuse it
+        // too, so it never replaces saved text. Literal text "?" is valid.
         if self.s.file.window.state.mode != Mode::Browse
             || matches!(value, Value::Container(_))
             || container
+            || value.is_invalid()
             || self.text(value).is_empty()
         {
             return Err(HostError::Unsupported);

@@ -9361,8 +9361,10 @@ fn insert_text_select_commits_to_the_related_occurrence_of_the_same_table() {
 /// Select on replaces its text. Revert Record drops the insert, which a
 /// second insert and Commit Records then store. Set Field with no target
 /// does not take this path: it fails with 3, which error capture
-/// catches, and writes nothing. Insert Calculated Result without its
-/// calculation, which gives empty text, must not erase the saved `7`.
+/// catches, and writes nothing. Insert Calculated Result must not
+/// replace the saved `7` without its calculation, which gives empty text,
+/// nor with a calculation that has only its context, which gives the
+/// invalid value (`?`).
 #[test]
 fn insert_text_writes_the_field_entered_on_a_saved_portal_row() {
     const AMOUNT: u64 = 3;
@@ -9482,14 +9484,26 @@ fn insert_text_writes_the_field_entered_on_a_saved_portal_row() {
             add_script(root, &fixture::script(id, name, steps));
         }
         // Insert Calculated Result [Select; Notes::Amount] with no
-        // calculation, then Commit Records.
-        let mut missing = ScriptStep::new(77);
-        missing.set_field_spec(0, Some(field_spec(NOTES_OCCURRENCE, AMOUNT, 0)));
-        missing.set_flag(flag::SELECT_ALL, true);
-        let mut steps = start();
-        steps.extend(enter(AMOUNT));
-        steps.extend([missing, without_dialog(75)]);
-        add_script(root, &fixture::script(144, "Missing", steps));
+        // calculation, or one with neither formula stream, then Commit
+        // Records.
+        let unreadable = om_scripts::Calculation {
+            context: Some(om_scripts::Calculation::NO_CONTEXT.to_vec()),
+            formatted: None,
+            polish: None,
+        };
+        for (id, name, calculation) in [
+            (144, "Missing", None),
+            (145, "Unreadable", Some(&unreadable)),
+        ] {
+            let mut step = ScriptStep::new(77);
+            step.set_field_spec(0, Some(field_spec(NOTES_OCCURRENCE, AMOUNT, 0)));
+            step.set_flag(flag::SELECT_ALL, true);
+            step.set_calculation(0, calculation);
+            let mut steps = start();
+            steps.extend(enter(AMOUNT));
+            steps.extend([step, without_dialog(75)]);
+            add_script(root, &fixture::script(id, name, steps));
+        }
     });
     // Row 2's stored value of `field`.
     let saved = |field: u64| {
@@ -9498,18 +9512,20 @@ fn insert_text_writes_the_field_entered_on_a_saved_portal_row() {
         row.map(|(_, v)| v[0].clone())
     };
     let mut app = open(&hosted);
-    // The step refuses the empty result and stops the script before the
-    // commit. The Number case after it reads the 7 again.
-    run_script(&mut app, "Missing");
-    common::wait_until(&mut app, "the refused empty insert", |app| {
-        !app.state().script_running()
-            && app
-                .state()
-                .error()
-                .is_some_and(|e| e.contains("(Insert Calculated Result) is not supported"))
-    });
-    common::click(&mut app, "OK");
-    assert_eq!(saved(AMOUNT).as_deref(), Some("7"));
+    // The step refuses the empty or invalid result and stops the script
+    // before the commit. The Number case after them reads the 7 again.
+    for script in ["Missing", "Unreadable"] {
+        run_script(&mut app, script);
+        common::wait_until(&mut app, "the refused insert", |app| {
+            !app.state().script_running()
+                && app
+                    .state()
+                    .error()
+                    .is_some_and(|e| e.contains("(Insert Calculated Result) is not supported"))
+        });
+        common::click(&mut app, "OK");
+        assert_eq!(saved(AMOUNT).as_deref(), Some("7"), "{script}");
+    }
     for (_, name, field, _, _, _, reads, text) in cases {
         expect(&mut app, name, &format!("{name} 0/1 {reads} 0"));
         assert_eq!(saved(field).as_deref(), Some(text), "{name}");
