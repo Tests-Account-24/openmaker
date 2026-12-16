@@ -7,6 +7,7 @@ use std::cell::Cell;
 use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::mpsc::{channel, Receiver, Sender};
+use std::time::{Duration, Instant};
 
 use raw_window_handle::HasWindowHandle;
 use winsafe::{HRGN, HWND, RECT};
@@ -84,9 +85,14 @@ struct Page {
     child: HWND,
     generation: Rc<Cell<u64>>,
     active: Rc<Cell<u64>>,
+    issued: Instant,
     document: Rc<Cell<u64>>,
     loading: Rc<Cell<bool>>,
 }
+
+// As on macOS, allow a navigation that raises no load events to settle.
+// Only the wait for NavigationStarting is bounded, never the network load.
+const SETTLE: Duration = Duration::from_millis(250);
 
 // Treat calculated literal HTML as a document. Navigating to it as a
 // URL loses everything after a CSS hash and makes the entire page the
@@ -94,7 +100,13 @@ struct Page {
 fn load(web: &WebView, url: &str) -> wry::Result<()> {
     if let Some((header, html)) = url.split_once(',') {
         if header.eq_ignore_ascii_case("data:text/html") && html.trim_start().starts_with('<') {
-            return web.load_html(html);
+            // NavigateToString receives the payload after URL decoding.
+            // A literal percent (such as a CSS width) stays intact.
+            let decoded = percent_encoding::percent_decode_str(html).decode_utf8_lossy();
+            if decoded.contains('\0') {
+                return web.load_html(&decoded.replace('\0', "\u{fffd}"));
+            }
+            return web.load_html(&decoded);
         }
     }
     web.load_url(if allowed(url) && !url.contains('\0') {
@@ -186,6 +198,8 @@ impl WindowsBackend {
         let loading = Rc::new(Cell::new(true));
         let requested = generation.clone();
         let started = active.clone();
+        let target = generation.clone();
+        let navigating = active.clone();
         let committed = document.clone();
         let busy = loading.clone();
         let events = self.events.clone();
@@ -196,7 +210,16 @@ impl WindowsBackend {
             .with_visible(false)
             .with_browser_accelerator_keys(false)
             .with_default_context_menus(false)
-            .with_navigation_handler(|url| allowed(&url))
+            .with_navigation_handler(move |url| {
+                if !allowed(&url) {
+                    return false;
+                }
+                // Downloads and HTTP 204 finish without ContentLoading.
+                // Adopt the request here, but keep the document's identity
+                // until WebView2 actually starts replacing its contents.
+                navigating.set(target.get());
+                true
+            })
             .with_new_window_req_handler(|_, _| wry::NewWindowResponse::Deny)
             .with_download_started_handler(|_, _| false)
             .with_permission_handler(|_| wry::PermissionResponse::Deny)
@@ -265,6 +288,7 @@ impl WindowsBackend {
             child,
             generation,
             active,
+            issued: Instant::now(),
             document,
             loading,
         };
@@ -329,7 +353,7 @@ impl Backend for WindowsBackend {
     }
 
     fn navigate(&mut self, view: u64, generation: u64, navigation: Navigation) -> bool {
-        let Some(page) = self.pages.get(&view) else {
+        let Some(page) = self.pages.get_mut(&view) else {
             // Set Web Viewer can run before the frame first flushes.
             if let Some(p) = self.pending.iter_mut().find(|p| p.view == view) {
                 p.commands.push((generation, navigation));
@@ -352,6 +376,8 @@ impl Backend for WindowsBackend {
             return true;
         }
         page.loading.set(true);
+        page.issued = Instant::now();
+        self.events.ctx.request_repaint_after(SETTLE);
         let result = match navigation {
             Navigation::Load(url) => load(web, &url),
             Navigation::Reload => web.reload(),
@@ -375,11 +401,20 @@ impl Backend for WindowsBackend {
             return false;
         };
         let events = self.events.clone();
-        page.web
+        if page
+            .web
             .evaluate_script_with_callback(&script, move |result| {
                 events.send(Event::Evaluated { view, call, result });
             })
-            .is_ok()
+            .is_err()
+        {
+            self.events.send(Event::Evaluated {
+                view,
+                call,
+                result: String::new(),
+            });
+        }
+        true
     }
 
     fn destroy(&mut self, view: u64) {
@@ -396,14 +431,28 @@ impl Backend for WindowsBackend {
     }
 
     fn poll(&mut self) -> Vec<Event> {
+        for (&view, page) in &self.pages {
+            let generation = page.generation.get();
+            if page.active.get() != generation {
+                // A fragment change or a same-document history move can
+                // skip both NavigationStarting and NavigationCompleted.
+                let left = SETTLE.saturating_sub(page.issued.elapsed());
+                if left.is_zero() {
+                    page.active.set(generation);
+                    page.loading.set(false);
+                    self.events.send(Event::Loaded { view, generation });
+                } else {
+                    self.events.ctx.request_repaint_after(left);
+                }
+            }
+        }
         self.rx
             .try_iter()
             .filter_map(|(event, document)| {
                 if let Event::Message { view, body } = &event {
                     self.budget.release(body);
                     let page = self.pages.get(view)?;
-                    if page.document.get() != document || page.active.get() != page.generation.get()
-                    {
+                    if page.document.get() != document {
                         return None;
                     }
                 }

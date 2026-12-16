@@ -4923,6 +4923,7 @@ dependencies = [
  "om-transfer",
  "om-url",
  "pdf-writer",
+ "percent-encoding",
  "quick-xml",
  "raw-window-handle",
  "rcgen 0.13.2",

@@ -527,6 +527,8 @@ pub(crate) fn unavailable_note(reason: Unavailable) -> &'static str {
         Unavailable::Build => "Web viewer: this OpenMaker build has no web viewer support.",
         Unavailable::Window => "Web viewer: this window has no native window to show it in.",
         Unavailable::Platform => "Web viewer: unavailable on this display.",
+        #[cfg(all(windows, feature = "web-viewer"))]
+        Unavailable::Runtime => "Web viewer: the Microsoft Edge WebView2 Runtime is unavailable.",
     }
 }
 
@@ -537,6 +539,8 @@ pub(crate) fn media_note(reason: Unavailable) -> &'static str {
         Unavailable::Build => "No media player in this build.",
         Unavailable::Window => "Plays only in the file's first window.",
         Unavailable::Platform => "No media player on this display.",
+        #[cfg(all(windows, feature = "web-viewer"))]
+        Unavailable::Runtime => "The media player requires the Microsoft Edge WebView2 Runtime.",
     }
 }
 
@@ -551,6 +555,8 @@ pub(crate) enum Unavailable {
     Window,
     /// The backend could not start (no X11 display, a Wayland session).
     Platform,
+    #[cfg(all(windows, feature = "web-viewer"))]
+    Runtime,
 }
 
 /// Who a view belongs to.
@@ -763,7 +769,7 @@ fn native_backend(ctx: &egui::Context) -> Result<Box<dyn Backend>, Unavailable> 
     }
     #[cfg(all(feature = "web-viewer", windows))]
     {
-        wry::webview_version().map_err(|_| Unavailable::Platform)?;
+        wry::webview_version().map_err(|_| Unavailable::Runtime)?;
         Ok(Box::new(webview2::WindowsBackend::new(ctx)))
     }
     #[cfg(not(all(

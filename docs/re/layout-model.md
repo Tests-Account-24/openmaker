@@ -3126,9 +3126,15 @@ OpenMaker's runtime (`om-gui` `web_viewer`, the `web-viewer` feature):
 - On Windows (`web_viewer/webview2.rs`) the UI thread creates each
   WebView2 child hidden, attaches it to the viewport's window, and sets
   its clipping region in physical pixels. With interaction off the child
-  is disabled. For literal `data:text/html,` markup, WebView2 receives the
-  document through `NavigateToString` (its address is `about:blank`).
-  Encoded URLs still navigate as URLs. With script integration enabled
+  is disabled. For literal `data:text/html,` markup, OpenMaker decodes
+  percent escapes once and passes the document to `NavigateToString`
+  (its address is `about:blank`). Encoded URLs still navigate as URLs.
+  A navigation can finish without replacing the page, as with HTTP 204
+  or a refused download. Fragment and same-page history changes can
+  raise no navigation events. If no start arrives within 250 ms,
+  OpenMaker treats the current page as loaded. That delay is OpenMaker's
+  choice. It does not limit a request once WebView2 reports its start.
+  With script integration enabled
   the main document gets the FileMaker functions. Its WebMessageReceived
   handler passes messages to the app, which drops messages from replaced
   documents and closed views. The Windows native tests invoke a page's

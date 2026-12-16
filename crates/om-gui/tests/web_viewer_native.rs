@@ -184,6 +184,33 @@ fn scripts(port: u16, frame_port: u16) -> ScriptCatalog {
             68,
             &[(0, "Left ( Get ( ScriptParameter ) ; 5 ) = \"http:\"")],
         ),
+    ]);
+    #[cfg(windows)]
+    {
+        // Neither a fragment nor a 204 replaces the current document.
+        // Each must still accept a call and be able to call back.
+        for (path, label) in [("page.html#kept", "fragment"), ("empty", "empty")] {
+            let address = format!("\"http://127.0.0.1:{port}/{path}\"");
+            let mut pause = step(62, &[(0, "0.6")]);
+            pause.set_flag(om_data::flag::CALCULATION, true);
+            record.extend([
+                step(146, &[(0, "\"wv\""), (1, &address)]),
+                pause,
+                perform_javascript("\"report\"", &[&format!("\"{label}\"")]),
+                step(68, &[(0, "Get ( LastError ) <> 0")]),
+            ]);
+            record.extend(set_given("\"after:\" & Get ( LastError )"));
+            record.extend([
+                ScriptStep::new(70),
+                ScriptStep::new(70),
+                step(
+                    68,
+                    &[(0, &format!("Get ( ScriptParameter ) = \"{label}:#kept\""))],
+                ),
+            ]);
+        }
+    }
+    record.extend([
         go_to_other,
         perform_javascript("\"show\"", &["\"gone\"", "0"]),
     ]);
@@ -507,9 +534,10 @@ impl DataProvider for Provider {
 /// What the loopback server for Set Web Viewer answers: a page that calls
 /// back on load and, too late, from a timer.
 const HTTP_PAGE: &str = "<!doctype html><html><body><p id='m'>http page</p><script>\
+    function report(label) { FileMaker.PerformScript('Record', label + ':' + location.hash); }\
     window.addEventListener('load', function () {\
     FileMaker.PerformScript('Record', 'http:' + location.host + location.pathname);\
-    setTimeout(function () { FileMaker.PerformScript('Record', 'late'); }, 1500);\
+    setTimeout(function () { FileMaker.PerformScript('Record', 'late'); }, 2500);\
     });</script></body></html>";
 
 /// What the second loopback server answers, as a frame of another origin
@@ -521,6 +549,8 @@ const FRAME_PAGE: &str = "<!doctype html><html><body><p>other origin</p><script>
     try { window.webkit.messageHandlers.openmaker.postMessage(\
     'openmaker-perform-script&s=Record&p=forged-frame&o=0'); tried.push('handler:posted'); }\
     catch (e) { tried.push('handler:' + e.name); }\
+    if (window.chrome && window.chrome.webview) { window.chrome.webview.postMessage(\
+    'openmaker-perform-script&s=Record&p=forged-frame&o=0'); tried.push('webview:sent'); }\
     try { parent.FileMaker.PerformScript('Record', 'forged-frame'); tried.push('parent:called'); }\
     catch (e) { tried.push('parent:' + e.name); }\
     new Image().src = '/tried?' + tried.join(',');\
@@ -549,7 +579,12 @@ fn serve(body: &'static str) -> (u16, Arc<Mutex<Vec<String>>>) {
                 .next()
                 .unwrap_or_default()
                 .to_owned();
+            let empty = line.starts_with("GET /empty ");
             seen.lock().unwrap().push(line);
+            if empty {
+                let _ = stream.write_all(b"HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n");
+                continue;
+            }
             let _ = write!(
                 stream,
                 "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\n\
@@ -987,11 +1022,14 @@ mod native {
             // from another process, leaving the event loop free to answer.
             use std::os::windows::process::CommandExt;
             let script = r#"
+                $ErrorActionPreference = 'Stop'
                 Add-Type -AssemblyName UIAutomationClient
                 $root = [System.Windows.Automation.AutomationElement]::FromHandle([IntPtr]::new(CHILD))
                 $condition = New-Object System.Windows.Automation.PropertyCondition(
                     [System.Windows.Automation.AutomationElement]::NameProperty, 'Send')
                 $button = $root.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $condition)
+                # On an unfocused page Invoke can just focus the button.
+                $button.SetFocus()
                 $button.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
             "#.replace("CHILD", &child.to_string());
             std::thread::spawn(move || {
@@ -1102,6 +1140,8 @@ impl Driver {
                 let requests = self.frame_requests.lock().unwrap().clone();
                 if let Some(tried) = requests.iter().find(|r| r.starts_with("GET /tried")) {
                     println!("the other origin's frame: {tried}");
+                    #[cfg(windows)]
+                    assert!(tried.contains("webview:sent"), "{tried}");
                     if tried.contains(":posted") || tried.contains(":called") {
                         fail(format!(
                             "the other origin's frame reached the bridge: {tried}"
@@ -1128,8 +1168,20 @@ impl Driver {
                 if !history.contains(&expected_http) {
                     fail(format!("no http callback in {history:?}"));
                 }
+                #[cfg(windows)]
+                if !self
+                    .requests
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .any(|r| r.starts_with("GET /empty "))
+                {
+                    fail(format!("missing HTTP 204 request in {history:?}"));
+                }
                 if given != "after:116" {
-                    fail(format!("Perform JavaScript on the destroyed view: {given}"));
+                    fail(format!(
+                        "unexpected script result: {given}, history {history:?}"
+                    ));
                 }
                 println!(
                     "http requests {:?}; Set Web Viewer page called back; after layout change {given}",
