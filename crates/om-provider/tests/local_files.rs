@@ -4537,6 +4537,74 @@ fn local_new_record_keeps_utc_clock_samples_through_commit() {
 }
 
 #[test]
+fn local_new_record_check_and_write_share_one_uuid() {
+    use fixture::{LAYOUT, NAME, OCCURRENCE};
+    use om_data::ScriptWrite;
+    use om_hbam::OwnedNode;
+
+    // A new record held without a preview: its related-value-list check and
+    // the values it holds read one UUID and clock (#2186). Code is blank for
+    // a UUID starting with 0 and "Ship" for another, and is checked always
+    // against a value list of a related file's field, which refuses any
+    // value (error 3). The test gives the UUIDs: the first passes the
+    // check, and any later draw would hold "Ship", which the commit
+    // refuses. A later edit's check reads the record's UUID too.
+    const PASS: &str = "00000000-0000-4000-8000-000000000000";
+    const SHIP: &str = "10000000-0000-4000-8000-000000000000";
+    let folder = Folder::new("held-create-uuid");
+    let path = folder.file("Stamps.fmp12", PASSWORD, |root| {
+        related::reference(root, (PEER_ROWS, "Peer rows"), 0x8001, "Peer");
+        let names = fixture::names();
+        fixture::code_in_list_of(root, NAME);
+        let list = [&[0x21][..], &[5], &[5], &[2]];
+        let mut definition = root.at(&list).unwrap().value.clone().unwrap();
+        definition[5..8].copy_from_slice(&[0xd0, 0, 0x40]);
+        root.put(&list, OwnedNode::leaf(Vec::new(), definition));
+        fixture::set_field_options(root, TABLE, fixture::CODE, 0x88);
+        let code = "If ( Left ( Get ( UUID ) ; 1 ) = \"0\" ; \"\" ; \"Ship\" )";
+        fixture::add_formula(root, &names, (TABLE, OCCURRENCE), fixture::CODE, 5, code);
+    });
+    folder.file("Peer.fmp12", PASSWORD, |_| {});
+    let mut provider = opened(&path);
+    let mut saved = Vec::new();
+    // A script's write (`hold_script`), then New Record (`hold_create`).
+    for (by_script, name) in [(true, "Scripted"), (false, "Created")] {
+        provider.begin_record_commit().unwrap();
+        let later = std::iter::repeat_n(SHIP.to_owned(), 64);
+        om_data::rules::script_record_uuids(std::iter::once(PASS.to_owned()).chain(later));
+        let write = |record, name: &str| ScriptWrite {
+            layout: LAYOUT as u32,
+            record,
+            cells: [(NAME, Some(name.to_owned()))].into(),
+            ..Default::default()
+        };
+        let held = if by_script {
+            provider.write_record(&write(None, "New")).unwrap()
+        } else {
+            let values = [("Name".to_owned(), Some("New".to_owned()))].into();
+            provider.create_record(LAYOUT as u32, values).unwrap()
+        };
+        provider
+            .write_record(&write(Some(held.id), name))
+            .unwrap_or_else(|e| panic!("{name}, edit: {e:?}"));
+        provider
+            .commit_record_session(false)
+            .unwrap_or_else(|e| panic!("{name}: {e:?}"));
+        om_data::rules::script_record_uuids([]);
+        saved.push((held.id, name));
+    }
+    provider.close();
+    let file = om_hbam::HbamFile::open(&path).unwrap();
+    let records = file.records(TABLE).unwrap();
+    for (held, name) in saved {
+        let stored = records.iter().find(|r| r.id == held as u64).unwrap();
+        let text = |field| stored.text(field).transpose().unwrap();
+        assert_eq!(text(NAME).as_deref(), Some(name));
+        assert_eq!(text(fixture::CODE), None, "{name}");
+    }
+}
+
+#[test]
 fn a_local_number_serial_keeps_its_prefix_but_checks_the_number() {
     use fixture::LAYOUT;
     use om_data::ScriptWrite;

@@ -840,29 +840,19 @@ impl NativeProvider {
     }
 
     pub(super) fn record_environment(&self) -> Result<RecordEnvironment, DataError> {
-        let now = chrono::Local::now();
-        let mut uuid = [0u8; 16];
-        getrandom::getrandom(&mut uuid)
-            .map_err(|_| DataError::new("Cannot obtain randomness for a new UUID."))?;
-        uuid[6] = (uuid[6] & 0x0f) | 0x40;
-        uuid[8] = (uuid[8] & 0x3f) | 0x80;
-        let hex: String = uuid.iter().map(|byte| format!("{byte:02X}")).collect();
-        let date = now.format("%-m/%-d/%Y").to_string();
-        let time = now.format("%-I:%M:%S %p").to_string();
+        let crate::preview::Stamp {
+            uuid,
+            date,
+            time,
+            timestamp,
+        } = crate::preview::Stamp::draw()?;
         Ok(RecordEnvironment {
             account_name: self.account_name.clone(),
             user_name: om_data::host::machine::user_name(),
-            timestamp: format!("{date} {time}"),
+            timestamp,
             date,
             time,
-            uuid: format!(
-                "{}-{}-{}-{}-{}",
-                &hex[..8],
-                &hex[8..12],
-                &hex[12..16],
-                &hex[16..20],
-                &hex[20..]
-            ),
+            uuid,
             containers: None,
             interrupted: None,
             limits: om_data::calc::eval::CalcLimits::DEFAULT,

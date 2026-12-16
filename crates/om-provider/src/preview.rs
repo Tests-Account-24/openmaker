@@ -148,13 +148,29 @@ struct Snapshot {
 /// drawn once by a preview and kept by its held record.
 #[derive(Clone, Debug)]
 pub(crate) struct Stamp {
-    uuid: String,
-    date: String,
-    time: String,
-    timestamp: String,
+    pub(crate) uuid: String,
+    pub(crate) date: String,
+    pub(crate) time: String,
+    pub(crate) timestamp: String,
 }
 
 impl Stamp {
+    /// A new UUID and the local clock read now, as a write's rules read
+    /// them unless its record keeps a stamp of its own.
+    pub(crate) fn draw() -> Result<Self, DataError> {
+        let uuid = om_data::rules::record_uuid()
+            .ok_or_else(|| DataError::new("Cannot obtain randomness for a new UUID."))?;
+        let now = chrono::Local::now();
+        let date = now.format("%-m/%-d/%Y").to_string();
+        let time = now.format("%-I:%M:%S %p").to_string();
+        Ok(Self {
+            uuid,
+            timestamp: format!("{date} {time}"),
+            date,
+            time,
+        })
+    }
+
     pub(crate) fn of(environment: &RecordEnvironment) -> Self {
         Self {
             uuid: environment.uuid.clone(),
