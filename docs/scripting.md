@@ -1234,6 +1234,10 @@ Open items:
   does. The write commits with the current record. Partial insertion,
   implicit creation of a related record, and clipboard, index and last
   visited steps with explicit related record targets fail with error 3.
+  For a field in another table, only Insert Calculated Result and
+  Insert Text with Select can enter a portal row's Number (see
+  [portal focus](#portal-focus-between-desktop-scripts)). Other inserts
+  fail with error 3.
   Shared globals still address the session's value. The related insertion
   limits are OpenMaker's. FileMaker Pro 26.1.1 has not been compared for
   these cases ([#531](https://github.com/OpenMaker-Dev/openmaker/issues/531)).
@@ -2299,9 +2303,23 @@ line leaves the count at 1. Changing another line brings it to 2.
 Changing one line and deleting another brings it to 3. The desktop
 uses the current window's edits for both scripts and layout calculations.
 Counts during typing, across windows and through multiple relationships
-are inferred. In two further trials, OpenMaker stopped at
+are inferred.
+
 [Insert Text with Select](https://github.com/OpenMaker-Dev/openmaker/issues/1809)
-on a saved or blank row before it could report a count.
+on a selected saved row enters the related Number as Insert Calculated
+Result does, under the same conditions (see
+[a saved related row](#aggregates-on-a-saved-related-row)). As in the
+local comparison, inserts on saved rows 2 then 1 each return 0 and
+give state and count 2/2 then 2/3. Revert returns them to 0/0 and
+leaves the stored records unchanged. On the blank creation row the
+step still stops with error 3. FileMaker read 2/1 there while the
+price stayed entered, but OpenMaker would count the new line at once,
+and a second insert into that line is not supported
+([#2017](https://github.com/OpenMaker-Dev/openmaker/issues/2017)).
+Insert Text into a line begun by Set Field follows Insert Calculated
+Result's rule for that case, which is inferred for Insert Text. Empty
+text on a portal row is refused (3). Commit after these inserts and
+the OnRecordRevert timing are unmeasured.
 
 [Deleting the only draft](https://github.com/OpenMaker-Dev/openmaker/issues/1803)
 leaves the parent open with state 2 and count 1. Commit Records or

@@ -1148,6 +1148,18 @@ pub trait Fields {
             value,
         )
     }
+    /// Insert Text (61) with a named field and Select on. A desktop
+    /// portal can enter a selected row's field for this step, as for
+    /// Insert Calculated Result, but not its creation row.
+    fn insert_text(&mut self, field: FieldRef, value: Value) -> HostResult {
+        self.insert(
+            InsertTarget {
+                field: Some(field),
+                select_all: true,
+            },
+            value,
+        )
+    }
     /// Insert from Index (11) and Insert from Last Visited (12).
     fn insert_from(&mut self, _target: InsertTarget, _last_visited: bool) -> HostResult {
         Err(HostError::Unsupported)

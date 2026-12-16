@@ -79,13 +79,15 @@ pub(crate) struct RelatedDraft {
     /// match fields are among `cells`).
     pub record: Option<u64>,
     pub cells: Cells,
-    /// Cells edited in Browse or entered by Insert Calculated Result on
-    /// a portal row. These take entry validation (`ScriptWrite::typed`).
+    /// Cells edited in Browse or entered by Insert Calculated Result or
+    /// Insert Text on a portal row. These take entry validation
+    /// (`ScriptWrite::typed`).
     pub typed: BTreeSet<u64>,
     /// Numeric readings for line inputs and calculated amounts.
     pub first_totals: BTreeMap<u64, FirstTotals>,
-    /// A saved field first edited by Insert Calculated Result, and the
-    /// original text its editor needs if the script leaves the edit open.
+    /// A saved field first edited by Insert Calculated Result or Insert
+    /// Text, and the original text its editor needs if the script leaves
+    /// the edit open.
     pub inserted_original: Option<(u64, String)>,
     /// Editor baselines on a saved line. On a new line, the inputs
     /// visible to calculations at assignment. Commit takes `cells`.

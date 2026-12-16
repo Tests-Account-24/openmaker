@@ -2843,6 +2843,46 @@ fn related_totals_read_the_first_draft_then_the_saved_amount_until_commit() {
                & "|" & Last ( Notes::Amount ) & "|" & Last ( Notes::Extended )"#,
         )),
     );
+    // Insert Text with Select enters the price on saved rows 2 then 1
+    // and stops at the creation row (script-runtime.md 13.24).
+    let typed_prices = {
+        let amount = fixture::set_field_in(NOTES_OCCURRENCE, AMOUNT, "0").field_spec();
+        let typed = |text| {
+            let mut step = ScriptStep::new(61);
+            step.flags |= flag::SELECT_ALL;
+            step.set_field_spec(0, amount);
+            step.set_text(0, Some(text));
+            step
+        };
+        let mut row = ScriptStep::new(99);
+        row.flags |= flag::MENU_SELECTION | flag::NO_INTERACT | flag::SELECT_ALL;
+        let mut last = row.clone();
+        last.value = 2;
+        row.value = 5;
+        let mut revert = ScriptStep::new(51);
+        revert.flags |= flag::NO_INTERACT;
+        let mut enter = ScriptStep::new(17);
+        enter.set_field_spec(0, amount);
+        let log = fixture::set_variable(
+            "$log",
+            r#"$log & Get ( LastError ) & "/" & Get ( RecordOpenState ) & "/"
+               & Get ( RecordOpenCount ) & ";""#,
+        );
+        let mut steps = vec![fixture::on(86, true), enter.clone()];
+        for (number, text) in [("2", "11"), ("1", "13")] {
+            row.set_calculation(0, Some(&fixture::calc(number)));
+            steps.extend([row.clone(), typed(text), log.clone()]);
+        }
+        steps.extend([
+            revert,
+            log,
+            show(r#""typed " & $log"#),
+            enter,
+            last,
+            typed("11"),
+        ]);
+        steps
+    };
     let mut root = related_tree(&[
         fixture::script(1, "Related total", steps),
         fixture::script(2, "Report on save", vec![report, allow]),
@@ -2880,6 +2920,7 @@ fn related_totals_read_the_first_draft_then_the_saved_amount_until_commit() {
             "Read saved price",
             vec![reading(r#""saved " & Sum ( Notes::Amount )"#)],
         ),
+        fixture::script(19, "Insert typed prices", typed_prices),
     ]);
     fixture::add_field(
         &mut root,
@@ -3532,6 +3573,34 @@ fn related_totals_read_the_first_draft_then_the_saved_amount_until_commit() {
             .as_deref(),
         Some("8")
     );
+
+    // FileMaker Pro 26.1.1 gave 2/2 then 2/3 and Revert closed the
+    // record. Leaving row 2 runs its OnObjectSave dialog.
+    let amounts = || {
+        let rows = om_hbam::HbamFile::open(folder.file())
+            .unwrap()
+            .records(NOTES)
+            .unwrap();
+        rows.iter()
+            .map(|row| row.text(AMOUNT).transpose().unwrap())
+            .collect::<Vec<_>>()
+    };
+    let before = amounts();
+    common::open_menu(&mut app, "Scripts");
+    common::click(&mut app, "Insert typed prices");
+    common::wait_for_label(&mut app, "Saving in state 2");
+    common::click(&mut app, "OK");
+    common::wait_for_label(&mut app, "typed 0/2/2;0/2/3;0/0/0;");
+    common::click(&mut app, "OK");
+    common::wait_until(&mut app, "the refused creation row", |app| {
+        !app.state().script_running()
+            && app
+                .state()
+                .error()
+                .is_some_and(|e| e.contains("not supported here yet"))
+    });
+    assert!(!common::unsaved(&app));
+    assert_eq!(amounts(), before);
 }
 
 fn local_first_related(probe: RelatedProbe) {

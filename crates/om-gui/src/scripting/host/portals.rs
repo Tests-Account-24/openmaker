@@ -300,7 +300,7 @@ impl WorkerHost<'_> {
     }
 
     /// Resolve the selected row and its Number editor together
-    /// (Insert Calculated Result, script-runtime.md 13.24).
+    /// (Insert Calculated Result and Insert Text, script-runtime.md 13.24).
     pub(super) fn insert_editor(&mut self, field: FieldRef) -> Option<InsertEditor> {
         let file = &self.s.file;
         let state = &file.window.state;

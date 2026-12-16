@@ -3446,6 +3446,53 @@ impl<'a> WorkerHost<'a> {
                 .is_some_and(|def| !def.global)
     }
 
+    /// Insert Calculated Result or Insert Text with Select into a named
+    /// field: a related Number on the selected portal row is entered as
+    /// the step's editor (script-runtime.md 13.24). Only Insert
+    /// Calculated Result may begin a line on the creation row. FileMaker
+    /// left the line Insert Text began there out of RecordOpenCount while
+    /// the field stayed entered, but a draft here counts once it exists
+    /// ([#2017](https://github.com/OpenMaker-Dev/openmaker/issues/2017)).
+    fn insert_selecting(&mut self, field: FieldRef, value: Value, creates: bool) -> HostResult {
+        // A related field in another table has no name on the layout's
+        // own record. Resolve its editor before asking for that name.
+        if !matches!(value, Value::Container(_)) {
+            if let Some(editor) = self.insert_editor(field) {
+                if !creates && matches!(editor.target, portals::Target::Create) {
+                    return Err(HostError::Unsupported);
+                }
+                let window = &self.s.file.window;
+                if let Some(row) = window
+                    .state
+                    .portal
+                    .filter(|row| row.field.is_some_and(|object| object != editor.object))
+                {
+                    if self.text(&value).is_empty() {
+                        return Err(HostError::Unsupported);
+                    }
+                    return self.run_act(
+                        Act::InsertAssigned {
+                            window: window.id(),
+                            layout: window.state.layout.ok_or(HostError::Unsupported)?,
+                            row,
+                            field,
+                            value,
+                        },
+                        0,
+                    );
+                }
+                return self.insert_portal_value(field, editor, &value);
+            }
+        }
+        self.insert(
+            InsertTarget {
+                field: Some(field),
+                select_all: true,
+            },
+            value,
+        )
+    }
+
     fn named_insert_target(&mut self, field: Option<FieldRef>) -> HostResult<String> {
         if field.is_some_and(|field| self.related_insert(field)) {
             return Err(HostError::Unsupported);
@@ -6175,40 +6222,11 @@ impl Fields for WorkerHost<'_> {
     }
 
     fn insert_calculated(&mut self, field: FieldRef, value: Value) -> HostResult {
-        // A related field in another table has no name on the layout's
-        // own record. Resolve its editor before asking for that name.
-        if !matches!(value, Value::Container(_)) {
-            if let Some(editor) = self.insert_editor(field) {
-                let window = &self.s.file.window;
-                if let Some(row) = window
-                    .state
-                    .portal
-                    .filter(|row| row.field.is_some_and(|object| object != editor.object))
-                {
-                    if self.text(&value).is_empty() {
-                        return Err(HostError::Unsupported);
-                    }
-                    return self.run_act(
-                        Act::InsertAssigned {
-                            window: window.id(),
-                            layout: window.state.layout.ok_or(HostError::Unsupported)?,
-                            row,
-                            field,
-                            value,
-                        },
-                        0,
-                    );
-                }
-                return self.insert_portal_value(field, editor, &value);
-            }
-        }
-        self.insert(
-            InsertTarget {
-                field: Some(field),
-                select_all: true,
-            },
-            value,
-        )
+        self.insert_selecting(field, value, true)
+    }
+
+    fn insert_text(&mut self, field: FieldRef, value: Value) -> HostResult {
+        self.insert_selecting(field, value, false)
     }
 
     /// Insert Text and the other insert steps: into the focused field the
