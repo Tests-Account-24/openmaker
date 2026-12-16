@@ -514,8 +514,10 @@ pub(crate) struct Window {
     pub early_line_totals: HashMap<(u64, u64, FieldId), Vec<NumericAggregate>>,
     /// The record of the active portal row, by its occurrence, as the
     /// step's calculations read it (`Rel::Field` is that row's value;
-    /// `None` on the creation row, where it reads empty).
-    pub row_record: Option<(u64, Option<u64>)>,
+    /// `None` on the creation row, where it reads empty). A row the host
+    /// could not identify is the error its reads fail with: it is not
+    /// the creation row, and an empty read would pass for a verified one.
+    pub row_record: Option<(u64, Result<Option<u64>, om_data::calc::CalcError>)>,
     /// Fallback for Go to Layout [original layout] outside the script's
     /// starting window or without a script frame.
     pub original_layout: Option<u32>,

@@ -1746,9 +1746,9 @@ impl WorkerHost<'_> {
     }
 
     /// A scalar read and Go to Related Record must agree on which row
-    /// the script chose. In a related portal a stale position has no
-    /// value and cannot supply the destination record. A found-set
-    /// portal still reads by position.
+    /// the script chose. In a related portal a stale position cannot be
+    /// read and cannot supply the destination record. A found-set portal
+    /// still reads by position.
     pub(super) fn active_row_target(&mut self, occurrence: u64) -> HostResult<Option<Row>> {
         let Some((portal, active)) = self.active_row(occurrence) else {
             return Ok(None);
@@ -2443,7 +2443,7 @@ impl WorkerHost<'_> {
             // OnObjectSave reads the new value before its stage completes.
             let saving = (self.s.file.window.id(), TriggerEvent::ObjectSave.id());
             if !self.s.firing.values().any(|f| *f == saving)
-                || self.calculation_row(occurrence, record) != Some((related, Some(row)))
+                || self.calculation_row(occurrence, record) != Some((related, Ok(Some(row))))
             {
                 return None;
             }
@@ -2815,17 +2815,21 @@ impl WorkerHost<'_> {
         Some(cache)
     }
 
+    /// The active line while OnObjectSave runs. A row the host could not
+    /// identify is none of the lines.
     fn saving_line(&self, parent: u64, current: u64) -> Option<(u64, Option<u64>)> {
         let saving = (
             self.s.file.window.id(),
             om_data::runtime::TriggerEvent::ObjectSave.id(),
         );
-        self.s
+        let (portal, row) = self
+            .s
             .firing
             .values()
             .any(|f| *f == saving)
             .then(|| self.calculation_row(parent, current))
-            .flatten()
+            .flatten()?;
+        Some((portal, row.ok()?))
     }
 
     /// A total can be read in a different script before there is any
