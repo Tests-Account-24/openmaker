@@ -14,6 +14,7 @@ use om_formula::Names;
 
 use super::host::{ScriptHost, StepVariables};
 use super::trigger::TriggerInfo;
+use super::FrameValue;
 
 /// `Get` selectors the runtime answers (catalogs/get-selectors.csv).
 pub mod selector {
@@ -42,8 +43,8 @@ pub mod selector {
 #[derive(Clone, Debug, Default)]
 pub(crate) struct ScriptState {
     pub script_name: Option<Arc<str>>,
-    pub parameter: Option<Arc<Value>>,
-    pub result: Option<Arc<Value>>,
+    pub parameter: Option<Arc<FrameValue>>,
+    pub result: Option<Arc<FrameValue>>,
     pub last_error: i32,
     pub last_error_detail: String,
     pub last_error_location: String,
@@ -59,12 +60,13 @@ pub(crate) struct ScriptState {
 
 impl ScriptState {
     /// The runtime's answer to `Get ( selector )`, or `None` for the host.
-    fn get(&self, selector: u8) -> Option<Value> {
+    fn get(&self, selector: u8, host: &dyn ScriptHost) -> Option<Value> {
         use selector::*;
         let flag = |b: bool| Some(Value::boolean(b));
         let text = |t: Option<&str>| Some(Value::text(t.unwrap_or_default()));
-        let shared =
-            |v: &Option<Arc<Value>>| Some(v.as_deref().cloned().unwrap_or_else(Value::empty_text));
+        let shared = |v: &Option<Arc<FrameValue>>| {
+            Some(v.as_ref().map_or_else(Value::empty_text, |v| v.read(host)))
+        };
         let trigger = self.trigger.as_deref();
         match selector {
             LAST_ERROR => Some(Value::number(i64::from(self.last_error))),
@@ -343,7 +345,7 @@ impl CalcHost for ScriptCalc<'_> {
     }
 
     fn get(&mut self, selector: u8, context: &om_calc::eval::Context) -> Result<Value, CalcError> {
-        match self.state.get(selector) {
+        match self.state.get(selector, self.host) {
             Some(value) => Ok(value),
             None => self.host.get(selector, context),
         }

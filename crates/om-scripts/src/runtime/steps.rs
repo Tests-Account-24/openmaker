@@ -3,8 +3,6 @@
 //! runtime handles itself, and the decoding of every other step's
 //! parameters into a [`ScriptHost`] call.
 
-use std::sync::Arc;
-
 use om_calc::eval::{Repetition, VarScope};
 use om_calc::{Ctx, Value, ValueType};
 
@@ -258,7 +256,7 @@ impl Runtime {
                 .rposition(|f| matches!(f.kind, FrameKind::Script { .. }));
             match caller {
                 _ if is_final => self.final_result = Some(value.clone()),
-                Some(i) => self.stack[i].result = Some(Arc::new(value.clone())),
+                Some(i) => self.stack[i].result = Some(FrameValue::calculated(host, value.clone())),
                 None => {}
             }
         }
@@ -619,7 +617,7 @@ impl Runtime {
             _ => None,
         };
         let parameter = match self.eval_slot(host, step, 0) {
-            Some(e) => Some(e.value),
+            Some(e) => Some(FrameValue::calculated(host, e.value)),
             None => button.clone().flatten(),
         };
         let parent_full_access = self.stack.last().is_some_and(|f| f.full_access);
@@ -675,7 +673,9 @@ impl Runtime {
         };
         match host.perform_script_on_server(&call) {
             Ok(reply) => {
-                let result = reply.result.map(|v| Arc::new(self.as_text(host, &v)));
+                let result = reply
+                    .result
+                    .map(|v| FrameValue::supplied(self.as_text(host, &v)));
                 if let Some(frame) = self.stack.last_mut() {
                     frame.result = result;
                 }
@@ -694,6 +694,11 @@ impl Runtime {
         let parameter = self
             .eval_slot(host, step, 0)
             .map(|e| self.as_text(host, &e.value));
+        // A server parameter travels as text. Refuse the call before
+        // sending a substitute the other end cannot distinguish from data.
+        if host.unavailable_input().is_some_and(|flag| flag.get()) {
+            return Err(ErrorCode::UNAVAILABLE);
+        }
         if parameter
             .as_ref()
             .is_some_and(|p| self.text_of(host, p).chars().count() > PSOS_LIMIT)
