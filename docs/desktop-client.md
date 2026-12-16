@@ -3000,8 +3000,14 @@ choosing New Layout/Report brings up an alert asking for Save Layout or
 Revert Layout. The desktop close controls check the affected drafts. A
 document window's close button checks that window, File > Close checks the
 file's windows, and Quit checks every open file. A layout save awaiting
-the host also keeps the affected windows open. After a connection drops,
-Revert Layout can still discard the local draft so the window can close.
+the host also keeps the affected windows open.
+
+If the connection drops in Layout mode, OpenMaker keeps the draft and
+disables Save Layout and its shortcut. Trying to close the window explains
+both choices. Reconnect, then use Save Layout to send the changes, or
+choose Layouts > Revert Layout to discard them offline. FileMaker Pro's
+behavior here is unmeasured.
+
 The [Close Window script step](https://github.com/OpenMaker-Dev/openmaker/issues/978)
 checks the target and all its cards before closing any of them. A layout
 draft or a save in progress keeps them all open and returns error 3.

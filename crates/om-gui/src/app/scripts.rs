@@ -1817,8 +1817,8 @@ impl OpenMakerApp {
     }
 
     fn check_peer_close(&self, file: u64, mut edits: CloseFileEdits) -> Result<(), String> {
-        if self.has_unsaved_layouts(Some(file)) {
-            return Err(super::LAYOUT_UNSAVED.into());
+        if let Some(message) = self.unsaved_layout_message(Some(file)) {
+            return Err(message.into());
         }
         for doc in self.docs().filter(|d| d.file_id == file) {
             let pending = doc.uncommitted.as_ref().map(|&(l, r, _)| (l, r));
