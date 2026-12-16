@@ -436,8 +436,12 @@ pub(crate) fn chosen_file(path: &Path) -> Result<PathBuf, ErrorCode> {
             )
         });
     // An absolute path's FileMaker text starts with `/`: no Documents
-    // folder is read.
-    let line = format!("file:{}", filemaker_path(path, false));
+    // folder is read. The text is checked with the path's redundant `.`
+    // parts and separators dropped, as its components read: the
+    // resolver must see `/Volumes/./Missing` as the volume `Missing`
+    // (review of #2127). The path saved to stays as chosen.
+    let checked: PathBuf = path.components().collect();
+    let line = format!("file:{}", filemaker_path(&checked, false));
     match resolve(&line, Path::new("")) {
         Ok(Some(_)) if exact => Ok(path.to_owned()),
         Err(e) => Err(e),
@@ -894,8 +898,17 @@ mod tests {
             assert_eq!(chosen_file(&stream), Err(ErrorCode(code::INVALID_PATH)));
         }
         if THIS == Platform::Mac {
-            let unmounted = Path::new("/Volumes/No Such Volume 1234/report.pdf");
-            assert_eq!(chosen_file(unmounted), Err(ErrorCode(code::INVALID_PATH)));
+            for unmounted in [
+                "/Volumes/No Such Volume 1234/report.pdf",
+                "/Volumes/./No Such Volume 1234/report.pdf",
+            ] {
+                let unmounted = Path::new(unmounted);
+                assert_eq!(chosen_file(unmounted), Err(ErrorCode(code::INVALID_PATH)));
+            }
+            // A mounted volume behind repeated separators is still that
+            // volume, and the path saved to is the one chosen.
+            let mounted = PathBuf::from(format!("/Volumes///{}/report.pdf", boot_volume()));
+            assert_eq!(chosen_file(&mounted), Ok(mounted.clone()));
         }
     }
 

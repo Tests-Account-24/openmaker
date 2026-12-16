@@ -149,11 +149,11 @@ Browse reads them. Refused with 3:
   output path), a desktop modal offers the file as a save panel does (Save As
   and Where, opening on the step's own output file or Untitled.pdf in
   Documents), the record scope, Save and Cancel. The file chosen is the
-  native path the step saves to, as the system names it, and is never turned
-  into a FileMaker path, which is text: a name that is not UTF-8 would become
-  one with U+FFFD and save over another file. It is not resolved either: a
-  path that is not absolute (`C:report.pdf` on Windows) or has a `..` part
-  is 826, since `..` folded on the text can leave the folder a symbolic
+  native path the step saves to, as the system names it. Its FileMaker path,
+  which is text, is made only for the checks below, never to save to: a
+  name that is not UTF-8 would become one with U+FFFD and save over another
+  file. It is not resolved either: a path that is not absolute
+  (`C:report.pdf` on Windows) or has a `..` part is 826, since `..` folded on the text can leave the folder a symbolic
   link led the panel to, so Where `A/link/..` saves nothing. What a typed
   path refuses (a NUL, a `:` in a Windows name, a macOS volume that is not
   mounted) is refused too (script-runtime.md, Files). The panel is
