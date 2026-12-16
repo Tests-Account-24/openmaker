@@ -16992,6 +16992,8 @@ mod tests {
             (ValueType::Date, "1/2/26", "1/2/2026", false),
             (ValueType::Date, "1/2", "1/2/2026", false),
             (ValueType::Date, "1/3/2026", "1/2/2026", false),
+            // Read as the same date, but the index keys neither spelling.
+            (ValueType::Date, "02,01,2026", "2,1,2026", false),
             (ValueType::Time, "13:30", "13:30:00", true),
             (
                 ValueType::Timestamp,
