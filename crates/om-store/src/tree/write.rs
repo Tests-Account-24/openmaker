@@ -16,13 +16,23 @@
 //! while the bytes so far are equal, and never read whole except where the
 //! rules need the bytes (the boundary keys of a leaf split, and the first
 //! and last keys a delete removes).
+//!
+//! A search of the working copy goes as a cursor's seek goes ([`first_from`],
+//! [`last_before`]): where the separators route the key, then on into the
+//! next leaf by the first child at each level (the last, going back) where
+//! that leaf holds nothing further; so a lookup enters the leaves a read of
+//! the key enters. Every leaf the entry reads from a page, by a search or
+//! to copy it, is held to the range the working copy's pages above it give
+//! it, as a cursor holds a leaf it enters (`Pages::in_range`): on a tree
+//! whose pages disagree the entry fails as malformed, naming the leaf
+//! (format section 2.6, "What a write sees").
 
 use std::cmp::Ordering;
 use std::sync::Arc;
 
 use super::key;
-use super::read::{partition, KeyAt, Pages, Result};
-use super::{check_edits, fault, Edit, Error, Node, Root};
+use super::read::{partition, Fence, Fences, KeyAt, Pages, Result, Way};
+use super::{check_edits, fault, kept, Check, Edit, Error, Node, Root};
 use crate::page::{
     self, Builder, EntryPages, Fault, Hash, Page, PageKind, PageNo, PageStore, Release,
     CHILD_FOOTPRINT, KIND_BOTH, KIND_LIST, KIND_VALUE, MAX_LEVEL, OVERFLOW_DATA, SPILL_INLINE,
@@ -138,7 +148,7 @@ pub(crate) fn apply_with<S: PageStore + ?Sized, E: EntryPages>(
         return Ok(root);
     }
     // Every entry that changes the tree rewrites its root.
-    materialize(&mut cx, &mut tree.slot, tree.level, true)?;
+    materialize(&mut cx, &mut tree.slot, tree.level, true, Way::ROOT)?;
     let new = write_slot(entry, out, tree.slot, tree.level)?;
     for (number, hash, how) in &cx.released {
         out.release(*number, hash, *how)?;
@@ -350,6 +360,56 @@ impl WSep {
             WSep::Kept(page, i) => pages.cmp_separator(page, *i, key),
         }
     }
+
+    fn fence(&self) -> Fence<'_> {
+        match self {
+            WSep::New(own) => Fence::Made(own),
+            WSep::Kept(page, i) => Fence::Held(page, *i),
+        }
+    }
+}
+
+/// The range a working index node whose separators are `seps` gives its
+/// child `c`, as [`Fences::of`] gives it for a page.
+fn fences_of(seps: &[WSep], c: usize) -> Fences<'_> {
+    Fences {
+        below: c.checked_sub(1).map(|s| seps[s].fence()),
+        above: seps.get(c).map(WSep::fence),
+    }
+}
+
+/// An item a search of the working tree found: one of a working node, or
+/// one of a page the entry has not copied.
+#[derive(Clone)]
+enum Hit<'w> {
+    Working(&'w WItem),
+    Stored(Arc<Page>, usize),
+}
+
+impl Hit<'_> {
+    /// How its key compares with `key`.
+    fn cmp<S: PageStore + ?Sized>(&self, pages: &Pages<'_, S>, key: &[u8]) -> Result<Ordering> {
+        match self {
+            Hit::Working(item) => item.cmp(pages, key),
+            Hit::Stored(page, i) => pages.cmp_item(page, *i, key),
+        }
+    }
+
+    /// Its key, whole.
+    fn key<S: PageStore + ?Sized>(self, pages: &Pages<'_, S>) -> Result<Vec<u8>> {
+        match self {
+            Hit::Working(item) => pages.key_at(&item.at()),
+            Hit::Stored(page, i) => pages.item_key(&page, i),
+        }
+    }
+
+    /// Its node.
+    fn node<S: PageStore + ?Sized>(&self, cx: &Cx<'_, S>) -> Result<Node> {
+        match self {
+            Hit::Working(item) => node_of(cx, item),
+            Hit::Stored(page, i) => cx.pages.item_node(page, *i),
+        }
+    }
 }
 
 /// How many of `items` have a key below `key` (or equal to it).
@@ -476,17 +536,23 @@ fn page_of<S: PageStore + ?Sized>(
     cx.pages.at(r.page, r.hash, r.stamp, level, !root)
 }
 
-/// The working node in `slot`, reading and copying its page first if the
-/// entry has not touched it yet.
+/// The working node in `slot`, which `way` reaches, reading and copying
+/// its page first if the entry has not touched it yet. A leaf read is held
+/// to the range the working copy above it gives it first, as a cursor
+/// holds a leaf it enters (`Pages::in_range`).
 fn materialize<'a, S: PageStore + ?Sized>(
     cx: &mut Cx<'_, S>,
     slot: &'a mut Slot,
     level: u8,
     root: bool,
+    way: Way<'_>,
 ) -> Result<&'a mut WNode> {
     if let Slot::Clean(r) = slot {
         let r = *r;
         let page = page_of(cx, r, level, root)?;
+        if level == 0 && kept(Check::WriteRange) {
+            cx.pages.in_range(way.fences(), &page)?;
+        }
         let node = decode(&page)?;
         cx.released.push((r.page, r.hash, Release::Copied));
         *slot = Slot::Dirty(Box::new(node));
@@ -576,7 +642,30 @@ fn drop_slot<S: ?Sized>(cx: &mut Cx<'_, S>, slot: Slot) {
 
 // Reading the working tree. Untouched subtrees are read from their pages.
 
+/// The node at `key` in the working tree: the first item at or after it,
+/// found as a cursor's seek of the key finds it ([`first_from`]), when that
+/// item is the key's. So a lookup enters the leaves a read of the key
+/// enters, the next leaf too where the key's own holds nothing at or after
+/// it, and holds each to its range.
 fn existing<S: PageStore + ?Sized>(
+    cx: &Cx<'_, S>,
+    tree: &Work,
+    key: &[u8],
+) -> Result<Option<Node>> {
+    #[cfg(test)]
+    if !kept(Check::WriteSeek) {
+        return looked_up(cx, &tree.slot, tree.level, true, key);
+    }
+    match first_from(cx, &tree.slot, tree.level, true, Way::ROOT, Some(key))? {
+        Some(hit) if hit.cmp(&cx.pages, key)? == Ordering::Equal => Ok(Some(hit.node(cx)?)),
+        _ => Ok(None),
+    }
+}
+
+/// The lookup before #1656, for a test that leaves [`Check::WriteSeek`]
+/// out: down where the separators route `key`, and no further.
+#[cfg(test)]
+fn looked_up<S: PageStore + ?Sized>(
     cx: &Cx<'_, S>,
     slot: &Slot,
     level: u8,
@@ -595,7 +684,7 @@ fn existing<S: PageStore + ?Sized>(
                     return Ok(None);
                 }
                 let c = ix.child_for(&cx.pages, key)?;
-                existing(cx, &ix.children[c], level - 1, false, key)
+                looked_up(cx, &ix.children[c], level - 1, false, key)
             }
         },
     }
@@ -609,27 +698,50 @@ fn node_of<S: PageStore + ?Sized>(cx: &Cx<'_, S>, item: &WItem) -> Result<Node> 
     Ok(Node::from_kind(item.kind, value))
 }
 
-fn first_from<S: PageStore + ?Sized>(
+/// The first item at or above `lo` (`None`: the first item) in the subtree
+/// of `slot`, which `way` reaches, as a cursor's seek finds it: where the
+/// separators route `lo`, then on through the next children from their
+/// first items (`Pages::first_from` below a page the entry has not copied,
+/// which holds each leaf it enters to its range).
+fn first_from<'w, S: PageStore + ?Sized>(
     cx: &Cx<'_, S>,
-    slot: &Slot,
+    slot: &'w Slot,
     level: u8,
     root: bool,
-    lo: &[u8],
-) -> Result<Option<KeyAt>> {
+    way: Way<'_>,
+    lo: Option<&[u8]>,
+) -> Result<Option<Hit<'w>>> {
     match slot {
-        Slot::Clean(r) => cx.pages.first_from(&page_of(cx, *r, level, root)?, lo),
+        Slot::Clean(r) => {
+            let page = page_of(cx, *r, level, root)?;
+            let found = cx.pages.first_from(&page, way, lo)?;
+            Ok(found.map(|(page, i)| Hit::Stored(page, i)))
+        }
         Slot::Dirty(node) => match &**node {
             WNode::Leaf(leaf) => {
-                let i = items_below(&cx.pages, &leaf.items, lo, false)?;
-                Ok(leaf.items.get(i).map(WItem::at))
+                let i = match lo {
+                    Some(lo) => items_below(&cx.pages, &leaf.items, lo, false)?,
+                    None => 0,
+                };
+                Ok(leaf.items.get(i).map(Hit::Working))
             }
             WNode::Index(ix) => {
                 if ix.children.is_empty() {
                     return Ok(None);
                 }
-                for child in &ix.children[ix.child_for(&cx.pages, lo)?..] {
-                    if let Some(key) = first_from(cx, child, level - 1, false, lo)? {
-                        return Ok(Some(key));
+                let c = match lo {
+                    Some(lo) => ix.child_for(&cx.pages, lo)?,
+                    None => 0,
+                };
+                for (k, child) in ix.children.iter().enumerate().skip(c) {
+                    let from = if k == c || !kept(Check::WriteSeek) {
+                        lo
+                    } else {
+                        None
+                    };
+                    let below = way.below(fences_of(&ix.seps, k));
+                    if let Some(hit) = first_from(cx, child, level - 1, false, below, from)? {
+                        return Ok(Some(hit));
                     }
                 }
                 Ok(None)
@@ -638,22 +750,29 @@ fn first_from<S: PageStore + ?Sized>(
     }
 }
 
-fn last_before<S: PageStore + ?Sized>(
+/// The last item below `hi` (`None`: the last item) in the subtree of
+/// `slot`, which `way` reaches: [`first_from`] the other way.
+fn last_before<'w, S: PageStore + ?Sized>(
     cx: &Cx<'_, S>,
-    slot: &Slot,
+    slot: &'w Slot,
     level: u8,
     root: bool,
+    way: Way<'_>,
     hi: Option<&[u8]>,
-) -> Result<Option<KeyAt>> {
+) -> Result<Option<Hit<'w>>> {
     match slot {
-        Slot::Clean(r) => cx.pages.last_before(&page_of(cx, *r, level, root)?, hi),
+        Slot::Clean(r) => {
+            let page = page_of(cx, *r, level, root)?;
+            let found = cx.pages.last_before(&page, way, hi)?;
+            Ok(found.map(|(page, i)| Hit::Stored(page, i)))
+        }
         Slot::Dirty(node) => match &**node {
             WNode::Leaf(leaf) => {
                 let n = match hi {
                     Some(hi) => items_below(&cx.pages, &leaf.items, hi, false)?,
                     None => leaf.items.len(),
                 };
-                Ok(n.checked_sub(1).map(|i| leaf.items[i].at()))
+                Ok(n.checked_sub(1).map(|i| Hit::Working(&leaf.items[i])))
             }
             WNode::Index(ix) => {
                 if ix.children.is_empty() {
@@ -663,9 +782,17 @@ fn last_before<S: PageStore + ?Sized>(
                     Some(hi) => ix.seps_below(&cx.pages, hi, false)?,
                     None => ix.children.len() - 1,
                 };
-                for child in ix.children[..=last].iter().rev() {
-                    if let Some(key) = last_before(cx, child, level - 1, false, hi)? {
-                        return Ok(Some(key));
+                for k in (0..=last).rev() {
+                    let to = if k == last || !kept(Check::WriteSeek) {
+                        hi
+                    } else {
+                        None
+                    };
+                    let below = way.below(fences_of(&ix.seps, k));
+                    if let Some(hit) =
+                        last_before(cx, &ix.children[k], level - 1, false, below, to)?
+                    {
+                        return Ok(Some(hit));
                     }
                 }
                 Ok(None)
@@ -674,17 +801,19 @@ fn last_before<S: PageStore + ?Sized>(
     }
 }
 
-/// Whether the subtree of a child holds a key in `[lo, hi)`.
+/// Whether the subtree of a child, which `way` reaches, holds a key in
+/// `[lo, hi)`.
 fn has_keys<S: PageStore + ?Sized>(
     cx: &Cx<'_, S>,
     slot: &Slot,
     level: u8,
+    way: Way<'_>,
     lo: &[u8],
     hi: Option<&[u8]>,
 ) -> Result<bool> {
-    match first_from(cx, slot, level, false, lo)? {
-        Some(key) => match hi {
-            Some(hi) => Ok(cx.pages.cmp_at(&key, hi)? == Ordering::Less),
+    match first_from(cx, slot, level, false, way, Some(lo))? {
+        Some(hit) => match hi {
+            Some(hi) => Ok(hit.cmp(&cx.pages, hi)? == Ordering::Less),
             None => Ok(true),
         },
         None => Ok(false),
@@ -843,7 +972,7 @@ fn append<S: PageStore + ?Sized>(
         match last {
             Some(last) if ancestor.as_slice() < last => {
                 if depth > lists {
-                    match existing(cx, &tree.slot, tree.level, true, &ancestor)? {
+                    match existing(cx, tree, &ancestor)? {
                         Some(Node::List | Node::Both(_)) => lists = depth,
                         _ => return Ok(false),
                     }
@@ -899,7 +1028,7 @@ fn put<S: PageStore + ?Sized>(
     let mut key = Vec::new();
     for segment in ancestors {
         key::push_segment(&mut key, segment);
-        match existing(cx, &tree.slot, tree.level, true, &key)? {
+        match existing(cx, tree, &key)? {
             None => set(
                 cx,
                 tree,
@@ -921,7 +1050,7 @@ fn put<S: PageStore + ?Sized>(
     below.push(0);
     let end = key::subtree_end(&key);
     delete(cx, tree, &below, end.as_deref())?;
-    if existing(cx, &tree.slot, tree.level, true, &key)?.as_ref() != Some(node) {
+    if existing(cx, tree, &key)?.as_ref() != Some(node) {
         let value = node.value().to_vec();
         set(cx, tree, Op::Set(WItem::new(key, node.kind(), value)))?;
     }
@@ -959,7 +1088,7 @@ struct Change {
 
 fn set<S: PageStore + ?Sized>(cx: &mut Cx<'_, S>, tree: &mut Work, op: Op) -> Result<()> {
     cx.changed = true;
-    let change = set_in(cx, &mut tree.slot, tree.level, true, op)?;
+    let change = set_in(cx, &mut tree.slot, tree.level, true, Way::ROOT, op)?;
     fix_root(cx, tree, change.hint)
 }
 
@@ -968,9 +1097,10 @@ fn set_in<S: PageStore + ?Sized>(
     slot: &mut Slot,
     level: u8,
     root: bool,
+    way: Way<'_>,
     op: Op,
 ) -> Result<Change> {
-    let node = materialize(cx, slot, level, root)?;
+    let node = materialize(cx, slot, level, root, way)?;
     match node {
         WNode::Leaf(leaf) => {
             let found = find(&cx.pages, &leaf.items, op.key())?;
@@ -1002,8 +1132,9 @@ fn set_in<S: PageStore + ?Sized>(
         WNode::Index(ix) => {
             let before = ix.footprint();
             let c = ix.child_for(&cx.pages, op.key())?;
-            let change = set_in(cx, &mut ix.children[c], level - 1, false, op)?;
-            let fixed = fix_child(cx, ix, c, change)?;
+            let below = way.below(fences_of(&ix.seps, c));
+            let change = set_in(cx, &mut ix.children[c], level - 1, false, below, op)?;
+            let fixed = fix_child(cx, ix, c, way, change)?;
             Ok(Change {
                 hint: fixed.split_hint(),
                 shrank: ix.footprint() < before,
@@ -1020,41 +1151,46 @@ fn delete<S: PageStore + ?Sized>(
     lo: &[u8],
     hi: Option<&[u8]>,
 ) -> Result<bool> {
-    let Some(first) = first_from(cx, &tree.slot, tree.level, true, lo)? else {
-        return Ok(false);
-    };
-    if let Some(hi) = hi {
-        if cx.pages.cmp_at(&first, hi)? != Ordering::Less {
+    // The first and last keys removed, as cursors' seeks of the range's
+    // ends find them, read whole: the last step finds the leaves for them
+    // by their keys.
+    let (first, last) = {
+        let Some(first) = first_from(cx, &tree.slot, tree.level, true, Way::ROOT, Some(lo))? else {
             return Ok(false);
+        };
+        if let Some(hi) = hi {
+            if first.cmp(&cx.pages, hi)? != Ordering::Less {
+                return Ok(false);
+            }
         }
-    }
-    let last = last_before(cx, &tree.slot, tree.level, true, hi)?.unwrap_or_else(|| first.clone());
-    // The last step finds the leaves for these by their keys: the first and
-    // last keys removed, read whole.
-    let first = cx.pages.key_at(&first)?;
-    let last = cx.pages.key_at(&last)?;
+        let last = last_before(cx, &tree.slot, tree.level, true, Way::ROOT, hi)?
+            .unwrap_or_else(|| first.clone());
+        (first.key(&cx.pages)?, last.key(&cx.pages)?)
+    };
     cx.changed = true;
-    delete_in(cx, &mut tree.slot, tree.level, true, lo, hi)?;
+    delete_in(cx, &mut tree.slot, tree.level, true, Way::ROOT, lo, hi)?;
     fix_root(cx, tree, None)?;
     // The deleted keys' places now belong to the leaves around them, which
     // may be pages this primitive did not otherwise touch: they are
     // rewritten so that their stamps cover the deletion (format section
     // 2.8).
-    touch(cx, &mut tree.slot, tree.level, true, &first)?;
-    touch(cx, &mut tree.slot, tree.level, true, &last)?;
+    touch(cx, &mut tree.slot, tree.level, true, Way::ROOT, &first)?;
+    touch(cx, &mut tree.slot, tree.level, true, Way::ROOT, &last)?;
     Ok(true)
 }
 
-/// Deletes `[lo, hi)` from the subtree in `slot`, which holds keys in it.
+/// Deletes `[lo, hi)` from the subtree in `slot`, which `way` reaches and
+/// which holds keys in it.
 fn delete_in<S: PageStore + ?Sized>(
     cx: &mut Cx<'_, S>,
     slot: &mut Slot,
     level: u8,
     root: bool,
+    way: Way<'_>,
     lo: &[u8],
     hi: Option<&[u8]>,
 ) -> Result<Change> {
-    let node = materialize(cx, slot, level, root)?;
+    let node = materialize(cx, slot, level, root, way)?;
     match node {
         WNode::Leaf(leaf) => {
             let start = items_below(&cx.pages, &leaf.items, lo, false)?;
@@ -1091,14 +1227,13 @@ fn delete_in<S: PageStore + ?Sized>(
             }
             let right = (j > i).then_some(i + 1);
             let mut changed = Vec::new();
-            if has_keys(cx, &ix.children[i], level - 1, lo, hi)? {
-                let change = delete_in(cx, &mut ix.children[i], level - 1, false, lo, hi)?;
-                changed.push((i, change));
-            }
-            if let Some(r) = right {
-                if has_keys(cx, &ix.children[r], level - 1, lo, hi)? {
-                    let change = delete_in(cx, &mut ix.children[r], level - 1, false, lo, hi)?;
-                    changed.push((r, change));
+            for c in std::iter::once(i).chain(right) {
+                let below = way.below(fences_of(&ix.seps, c));
+                if has_keys(cx, &ix.children[c], level - 1, below, lo, hi)? {
+                    let below = way.below(fences_of(&ix.seps, c));
+                    let change =
+                        delete_in(cx, &mut ix.children[c], level - 1, false, below, lo, hi)?;
+                    changed.push((c, change));
                 }
             }
             // Fix the changed children left to right. Fixing the left one
@@ -1110,7 +1245,7 @@ fn delete_in<S: PageStore + ?Sized>(
                     Some(f) if c >= f.start => continue,
                     _ => c,
                 };
-                done = Some(fix_child(cx, ix, c, change)?);
+                done = Some(fix_child(cx, ix, c, way, change)?);
             }
             Ok(Change {
                 hint: None,
@@ -1120,15 +1255,17 @@ fn delete_in<S: PageStore + ?Sized>(
     }
 }
 
-/// Copies every page on the way to the leaf whose range holds `key`.
+/// Copies every page on the way to the leaf whose range holds `key`, in
+/// the subtree of `slot`, which `way` reaches.
 fn touch<S: PageStore + ?Sized>(
     cx: &mut Cx<'_, S>,
     slot: &mut Slot,
     level: u8,
     root: bool,
+    way: Way<'_>,
     key: &[u8],
 ) -> Result<()> {
-    let node = materialize(cx, slot, level, root)?;
+    let node = materialize(cx, slot, level, root, way)?;
     match node {
         WNode::Leaf(_) => Ok(()),
         WNode::Index(ix) => {
@@ -1136,7 +1273,8 @@ fn touch<S: PageStore + ?Sized>(
                 return Ok(());
             }
             let c = ix.child_for(&cx.pages, key)?;
-            touch(cx, &mut ix.children[c], level - 1, false, key)
+            let below = way.below(fences_of(&ix.seps, c));
+            touch(cx, &mut ix.children[c], level - 1, false, below, key)
         }
     }
 }
@@ -1169,11 +1307,12 @@ fn dirty(slot: &mut Slot) -> Result<&mut WNode> {
 
 /// Brings child `c` of `ix`, which a primitive just changed, back within the
 /// rules: split it if it is over capacity; join it with a sibling if it
-/// shrank below a quarter of a page or is empty.
+/// shrank below a quarter of a page or is empty. `way` reaches `ix`.
 fn fix_child<S: PageStore + ?Sized>(
     cx: &mut Cx<'_, S>,
     ix: &mut WIndex,
     c: usize,
+    way: Way<'_>,
     change: Change,
 ) -> Result<Fixed> {
     let child = dirty(&mut ix.children[c])?;
@@ -1193,7 +1332,7 @@ fn fix_child<S: PageStore + ?Sized>(
     let empty = child.is_empty();
     if change.shrank && (empty || footprint < MIN_FILL) {
         if ix.children.len() > 1 {
-            let mut fixed = join(cx, ix, c)?;
+            let mut fixed = join(cx, ix, c, way)?;
             // Two empty siblings join into an empty node, which does not
             // stay: it is joined again, or removed when it is alone.
             while fixed.new == 1 && dirty(&mut ix.children[fixed.start])?.is_empty() {
@@ -1203,7 +1342,7 @@ fn fix_child<S: PageStore + ?Sized>(
                     fixed.new = 0;
                     break;
                 }
-                let again = join(cx, ix, fixed.start)?;
+                let again = join(cx, ix, fixed.start, way)?;
                 fixed = Fixed {
                     start: again.start.min(fixed.start),
                     old: fixed.old + 1,
@@ -1247,18 +1386,25 @@ fn replace(ix: &mut WIndex, start: usize, old: usize, parts: Vec<(Option<WSep>, 
     ix.recount();
 }
 
-/// Joins child `c` with its right sibling, or its left one if it is the
-/// last child. The joined node is split again (at its middle) if it is over
-/// capacity.
-fn join<S: PageStore + ?Sized>(cx: &mut Cx<'_, S>, ix: &mut WIndex, c: usize) -> Result<Fixed> {
+/// Joins child `c` of `ix`, which `way` reaches, with its right sibling, or
+/// its left one if it is the last child. The joined node is split again
+/// (at its middle) if it is over capacity.
+fn join<S: PageStore + ?Sized>(
+    cx: &mut Cx<'_, S>,
+    ix: &mut WIndex,
+    c: usize,
+    way: Way<'_>,
+) -> Result<Fixed> {
     let (l, r) = if c + 1 < ix.children.len() {
         (c, c + 1)
     } else {
         (c - 1, c)
     };
     let level = ix.level - 1;
-    materialize(cx, &mut ix.children[l], level, false)?;
-    materialize(cx, &mut ix.children[r], level, false)?;
+    for side in [l, r] {
+        let below = way.below(fences_of(&ix.seps, side));
+        materialize(cx, &mut ix.children[side], level, false, below)?;
+    }
     let sep = ix.seps.remove(r - 1);
     let Slot::Dirty(right) = ix.children.remove(r) else {
         return Err(internal("joining an unread child"));
@@ -2122,6 +2268,9 @@ mod tests {
         /// from their pages, the append path gives what the general put
         /// gives. Each case's first put takes the general put, which looks
         /// at the tree; later ones append once the greatest key is proven.
+        /// Since #1656 a leaf the entry enters outside the range its
+        /// separators give it fails both alike, naming the leaf: the right
+        /// leaf below its separator.
         #[test]
         fn trees_the_writer_never_makes_give_what_the_general_put_gives() {
             let key = |path: &[&[u8]]| crate::tree::key::encode(path);
@@ -2251,25 +2400,40 @@ mod tests {
                 let seps: Vec<&[u8]> = seps.iter().map(Vec::as_slice).collect();
                 let general = MemStore::new(Numbering::Sequential);
                 let root = crate::tree::built::tree(&general, &leaves, &seps).root;
-                let expected = from_memory(&general, Some(root), &edits, &[], false);
+                let tried = |store: &MemStore, root, appends| {
+                    let mut unit = store.begin().unwrap();
+                    let new = apply_with(store, &mut unit, Some(root), 2, &edits, appends)?;
+                    unit.commit().unwrap();
+                    Ok::<_, crate::tree::Error>(new)
+                };
+                let expected = tried(&general, root, false);
                 let store = MemStore::new(Numbering::Sequential);
                 let root = crate::tree::built::tree(&store, &leaves, &seps).root;
-                let (got, made) = appended(|| from_memory(&store, Some(root), &edits, &[], true));
-                let hashes = |roots: &[Root]| roots.iter().map(|r| r.hash).collect::<Vec<_>>();
-                assert_eq!(hashes(&got), hashes(&expected), "{name}");
+                let (got, made) = appended(|| tried(&store, root, true));
+                let hash =
+                    |root: &Result<Root, _>| root.as_ref().map(|r| r.hash).map_err(Clone::clone);
+                assert_eq!(hash(&got), hash(&expected), "{name}");
                 assert_eq!(made, appends, "{name}: puts the append path made");
-                // The roots #759's `apply` gives for round 2's inputs, run
-                // at deaee759a.
-                let at_759 = match name {
-                    "spilled keys out of order, one put again" => Some("Hash(9412f12652d6ccf1)"),
-                    "a right leaf below its separator, split" => Some("Hash(449b12a0dfa00030)"),
-                    _ => None,
-                };
-                if let (Some(at_759), Some(last)) = (at_759, expected.last()) {
-                    assert_eq!(format!("{:?}", last.hash), at_759, "{name}");
+                // The root #759's `apply` gave for round 2's first input,
+                // run at deaee759a.
+                if name == "spilled keys out of order, one put again" {
+                    let root = expected.as_ref().unwrap();
+                    assert_eq!(
+                        format!("{:?}", root.hash),
+                        "Hash(9412f12652d6ccf1)",
+                        "{name}"
+                    );
+                }
+                if name == "a right leaf below its separator, split" {
+                    let top = store.read(root.page, &root.hash).unwrap();
+                    let leaf = top.child(1);
+                    let outside = crate::page::Fault::Malformed("a key outside its separators");
+                    let want = crate::tree::fault(leaf.number, leaf.hash, outside);
+                    assert_eq!(got, Err(want), "{name}");
                 }
                 if name == "a key without its parent, split up to the root" {
-                    let top = store.read(got[0].page, &got[0].hash).unwrap();
+                    let got = got.unwrap();
+                    let top = store.read(got.page, &got.hash).unwrap();
                     assert_eq!(top.level(), 2, "{name}: the root index split");
                 }
             }

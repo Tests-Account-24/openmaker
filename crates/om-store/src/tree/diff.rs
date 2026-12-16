@@ -12,11 +12,12 @@
 //! such subtrees hold every difference: an item in a shared subtree is the
 //! same item in both versions.
 
-use std::collections::HashSet;
+use std::cell::Cell;
+use std::collections::HashMap;
 use std::sync::Arc;
 
-use super::read::Pages;
-use super::{fault, key, Error, Node};
+use super::read::{Fences, Pages, NOT_FOLLOWING};
+use super::{fault, kept, key, Check, Direction, Error, Node};
 use crate::page::{Fault, Hash, Page, PageKind, PageNo, PageStore, Root};
 
 type Result<T> = std::result::Result<T, Error>;
@@ -24,20 +25,39 @@ type Result<T> = std::result::Result<T, Error>;
 /// A page, by number and hash.
 pub(crate) type PageId = (PageNo, Hash);
 
+/// The subtrees two versions share ([`shared`]), by their top pages, each
+/// with the walks ([`Outside`]) that have passed it: a mark of each
+/// version's, kept in the one lookup a walk makes of each child anyway.
+pub(crate) struct Shared {
+    pages: HashMap<PageId, Cell<u8>>,
+}
+
+impl Shared {
+    fn contains(&self, id: &PageId) -> bool {
+        self.pages.contains_key(id)
+    }
+}
+
+/// Which version a walk ([`outside`]) reads: the one a draft began on, or
+/// the draft's.
+#[derive(Clone, Copy)]
+pub(crate) enum Side {
+    Before = 1,
+    After = 2,
+}
+
 /// The subtrees the version `after` shares with the version it was made
 /// from, all of whose pages were written at or before entry `since`:
 /// each child of a page written after `since` whose own stamp is at or
 /// before it. Reads only the index pages written after `since`.
-pub(crate) fn shared<S: PageStore + ?Sized>(
-    store: &S,
-    after: Root,
-    since: u64,
-) -> Result<HashSet<PageId>> {
+pub(crate) fn shared<S: PageStore + ?Sized>(store: &S, after: Root, since: u64) -> Result<Shared> {
     let pages = Pages { store };
     let top = pages.root(after)?;
-    let mut out = HashSet::new();
+    let mut out = Shared {
+        pages: HashMap::new(),
+    };
     if top.written() <= since {
-        out.insert((after.page, after.hash));
+        out.pages.insert((after.page, after.hash), Cell::new(0));
         return Ok(out);
     }
     let mut stack = vec![top];
@@ -48,7 +68,7 @@ pub(crate) fn shared<S: PageStore + ?Sized>(
         for i in 0..page.count() {
             let child = page.child(i);
             if child.stamp <= since {
-                out.insert((child.number, child.hash));
+                out.pages.insert((child.number, child.hash), Cell::new(0));
             } else if page.level() > 1 {
                 stack.push(pages.child(&page, i)?);
             }
@@ -118,27 +138,48 @@ pub(crate) fn node_of<S: PageStore + ?Sized>(store: &S, raw: &Raw) -> Result<Nod
 /// order, each read in place ([`Raw`]). Reads the index pages on the way to
 /// them and their leaves (and the overflow pages of keys that spill),
 /// nothing else.
+///
+/// It holds what it reads to a read's rules (format section 2.6), and
+/// fails as malformed, naming the page, where the version's pages
+/// disagree: each leaf it enters lies in the range the pages above it give
+/// it ([`Pages::in_range`], as a cursor enters a leaf); each item follows
+/// the one it gave before, across leaves and the subtrees it passes as
+/// well ([`Pages::follows`], as a cursor steps; within a leaf whose bytes
+/// prove its keys in order it does by construction); and it passes each
+/// shared subtree at one place only. So the items it gives are in key
+/// order, which the merge of the net edits relies on, and a subtree it
+/// passes is not also reached elsewhere (one page at two places), which
+/// would leave items of the version unseen.
 pub(crate) struct Outside<'a, S: ?Sized> {
     pages: Pages<'a, S>,
-    shared: &'a HashSet<PageId>,
+    shared: &'a Shared,
+    side: Side,
     /// Index pages on the way, each with its next child.
     stack: Vec<(Arc<Page>, usize)>,
     /// The leaf being read, and its next item.
     leaf: Option<(Arc<Page>, usize)>,
+    /// The last item of the last leaf read, for the next leaf's first item
+    /// to follow.
+    last: Option<(Arc<Page>, usize)>,
     failed: bool,
 }
 
+/// The walk of the version `root` names, the `side` of the two that
+/// share `shared`.
 pub(crate) fn outside<'a, S: PageStore + ?Sized>(
     store: &'a S,
     root: Root,
-    shared: &'a HashSet<PageId>,
+    shared: &'a Shared,
+    side: Side,
 ) -> Result<Outside<'a, S>> {
     let pages = Pages { store };
     let mut walk = Outside {
         pages,
         shared,
+        side,
         stack: Vec::new(),
         leaf: None,
+        last: None,
         failed: false,
     };
     if !shared.contains(&(root.page, root.hash)) {
@@ -161,6 +202,36 @@ impl<S: PageStore + ?Sized> Outside<'_, S> {
         Ok(Raw { page, i, spilled })
     }
 
+    /// Holds item `at` of `leaf` to the item given before it: the one
+    /// before it in the leaf, or for the leaf's first the last of the leaf
+    /// read before.
+    fn follows(&mut self, leaf: &Arc<Page>, at: usize) -> Result<()> {
+        if kept(Check::WalkOrder) {
+            let follows = match (at, &self.last) {
+                (0, None) => true,
+                (0, Some((before, i))) => {
+                    self.pages
+                        .follows(before, *i, leaf, 0, Direction::Forward)?
+                }
+                _ if leaf.keys_ordered() => true,
+                _ => self
+                    .pages
+                    .follows(leaf, at - 1, leaf, at, Direction::Forward)?,
+            };
+            if !follows {
+                return Err(fault(
+                    leaf.number(),
+                    leaf.hash(),
+                    Fault::Malformed(NOT_FOLLOWING),
+                ));
+            }
+        }
+        if at + 1 == leaf.count() {
+            self.last = Some((Arc::clone(leaf), at));
+        }
+        Ok(())
+    }
+
     fn step(&mut self) -> Result<Option<Raw>> {
         loop {
             if let Some((leaf, i)) = &mut self.leaf {
@@ -168,6 +239,7 @@ impl<S: PageStore + ?Sized> Outside<'_, S> {
                     let at = *i;
                     *i += 1;
                     let leaf = Arc::clone(leaf);
+                    self.follows(&leaf, at)?;
                     return self.item(leaf, at).map(Some);
                 }
                 self.leaf = None;
@@ -182,13 +254,27 @@ impl<S: PageStore + ?Sized> Outside<'_, S> {
             let at = *i;
             *i += 1;
             let entry = page.child(at);
-            if self.shared.contains(&(entry.number, entry.hash)) {
+            let id = (entry.number, entry.hash);
+            if let Some(passed) = self.shared.pages.get(&id) {
+                let side = self.side as u8;
+                if passed.get() & side != 0 && kept(Check::WalkOnce) {
+                    let why = Fault::Malformed("a page its tree reaches at two places");
+                    return Err(fault(id.0, id.1, why));
+                }
+                passed.set(passed.get() | side);
                 continue;
             }
             let page = Arc::clone(page);
             let child = self.pages.child(&page, at)?;
             match child.kind() {
-                PageKind::Leaf => self.leaf = Some((child, 0)),
+                PageKind::Leaf => {
+                    if kept(Check::WalkRange) {
+                        let fences = self.stack.iter().rev();
+                        let fences = fences.map(|(page, next)| Fences::of(page, next - 1));
+                        self.pages.in_range(fences, &child)?;
+                    }
+                    self.leaf = Some((child, 0));
+                }
                 _ => self.stack.push((child, 0)),
             }
         }
