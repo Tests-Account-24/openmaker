@@ -692,10 +692,9 @@ with a custom web address (operation 28, planned with
   name begins, with a colon, which would show as `Occurrence:::Field`, and
   fields whose occurrence or field name another one of the file shares
   (older files can hold two fields named alike), whose text could stand
-  for either. Some
-  valid addresses are refused too, where OpenMaker's printer does not give
-  the same tokens back: names written as `${...}` and numbers whose
-  precision changes when printed. The address has no context of its own
+  for either. Some valid addresses are refused too, where OpenMaker's
+  printer does not give the same tokens back: names written as `${...}`.
+  The address has no context of its own
   (`01 00`, as Pro stores it), so each field is stored with its occurrence
   (`Occurrence::Field`, as Pro stored W1's): `place_web_viewer` qualifies
   the fields it compiles, and the host refuses a field stored without its
