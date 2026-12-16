@@ -5932,9 +5932,10 @@ Globals (2026-10-29; Claris "Global fields")
   entry's file-locale parser completes dates or refuses invalid text (500
   for Date/Timestamp, 501 for Time) before changing the global. Scripts keep
   the permissive `set_global` operation. Complete Date text retains its
-  accepted spelling (`DateText`). Time/Timestamp readback uses the file's
-  locale and the layout object's data format, as ordinary temporal display
-  does; the exact original spelling is not retained in calculation values.
+  accepted spelling in calculation values (`DateText`), and Time and
+  Timestamp text theirs (`TimeText`, `TimestampText`, calc-values.md
+  implementation notes). Their display uses the file's locale and the
+  layout object's data format, as ordinary temporal display does.
   This is an inferred implementation choice, not a measured global-entry
   result in Pro. Claris documents that
   [field formatting](https://help.claris.com/en/pro-help/content/formatting-fields.html)

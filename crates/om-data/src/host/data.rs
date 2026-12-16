@@ -63,14 +63,16 @@ impl RecordValues {
 }
 
 /// The value of stored text in a field of `ty`: numbers keep their text
-/// (`12abc` is 12, calc-values.md 6.5); a date, time or timestamp that does
-/// not parse stays text, as the field holds it.
+/// (`12abc` is 12, calc-values.md 6.5), and so do dates, times and
+/// timestamps that parse (`13:30` is not shown as `13:30:00`); a date, time
+/// or timestamp that does not parse stays text, as the field holds it.
 pub fn stored_value(text: &str, ty: ValueType, cx: &Ctx) -> Value {
     stored_text(Text::plain(text), ty, cx)
 }
 
-/// A stored value with its character styles. Stored dates retain the
-/// original text as well as the parsed day, unlike an explicit GetAsDate.
+/// A stored value with its character styles. Stored dates, times and
+/// timestamps retain the original text as well as the parsed value, unlike
+/// an explicit GetAsDate, GetAsTime or GetAsTimestamp.
 pub fn stored_text(text: Text, ty: ValueType, cx: &Ctx) -> Value {
     if text.is_empty() {
         return Value::empty(ty);
@@ -78,7 +80,7 @@ pub fn stored_text(text: Text, ty: ValueType, cx: &Ctx) -> Value {
     match ty {
         ValueType::Text => Value::Text(text),
         ValueType::Timestamp => match Timestamp::parse_stored(text.as_str(), cx.locale, cx.today) {
-            Ok(Some(stamp)) => Value::Timestamp(stamp),
+            Ok(Some(stamp)) => Value::TimestampText(stamp, text),
             Ok(None) => Value::empty(ty),
             Err(_) => Value::Text(text),
         },
@@ -95,6 +97,7 @@ pub fn stored_text(text: Text, ty: ValueType, cx: &Ctx) -> Value {
         _ => match Value::Text(text.clone()).convert_declared(ty, cx) {
             v if v.is_invalid() => Value::Text(text),
             Value::Date(date) => Value::DateText(date, text),
+            Value::Time(time) => Value::TimeText(time, text),
             v => v,
         },
     }
@@ -520,9 +523,11 @@ pub fn scan_values_bytes(values: &[Vec<Value>]) -> usize {
     let value = |v: &Value| -> usize {
         std::mem::size_of::<Value>()
             + match v {
-                Value::Text(t) | Value::NumberText(_, t) | Value::DateText(_, t) => {
-                    t.as_str().len()
-                }
+                Value::Text(t)
+                | Value::NumberText(_, t)
+                | Value::DateText(_, t)
+                | Value::TimeText(_, t)
+                | Value::TimestampText(_, t) => t.as_str().len(),
                 Value::Container(c) => {
                     c.text.as_str().len() + c.streams.iter().map(|(_, b)| b.len()).sum::<usize>()
                 }

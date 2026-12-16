@@ -1280,6 +1280,11 @@ lookups; the values are then read through it:
   Server run the lookup kept the copied text. The run included no dates
   with short years.
 - An empty related value is copied as empty (asset 2's date and time).
+- Unmeasured: what a lookup copies from a time or timestamp whose stored
+  text is not in the file's own form (`13:30` or `1/2/2026 13:30`, which
+  Browse entry stores, write-path.md 1.4), and what it copies from a time
+  or timestamp into a text field. This run copied a time into a time
+  field only.
 
 In a local English MDY FileMaker Pro 26.1.1 file, a value-indexed Date
 lookup from stored Text expanded `2/3/24` to `2/3/2024`, copied

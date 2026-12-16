@@ -3747,13 +3747,17 @@ fn matching_text(value: &Value, cx: &Ctx) -> Option<String> {
     let whole = |micros: i128| micros.rem_euclid(1_000_000) == 0;
     Some(match value {
         Value::Number(n) | Value::NumberText(n, _) => n.to_plain_text_with('.'),
-        Value::Time(t) if whole(t.micros()) => clock(t.micros()),
-        Value::Timestamp(t) if whole(t.time_of_day().micros()) => format!(
-            "{} {}",
-            t.date().format(cx.locale),
-            clock(t.time_of_day().micros())
-        ),
-        Value::Time(_) | Value::Timestamp(_) => return None,
+        Value::Time(t) | Value::TimeText(t, _) if whole(t.micros()) => clock(t.micros()),
+        Value::Timestamp(t) | Value::TimestampText(t, _) if whole(t.time_of_day().micros()) => {
+            format!(
+                "{} {}",
+                t.date().format(cx.locale),
+                clock(t.time_of_day().micros())
+            )
+        }
+        Value::Time(_) | Value::TimeText(..) | Value::Timestamp(_) | Value::TimestampText(..) => {
+            return None
+        }
         other => other.to_text(cx).into_string(),
     })
 }

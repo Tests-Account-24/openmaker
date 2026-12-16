@@ -366,7 +366,7 @@ const ERAS: [Era; 5] = [
 fn year_name_day(v: &Value, cx: &Ctx) -> Option<i64> {
     match v {
         Value::Date(d) | Value::DateText(d, _) => Some(d.day_number()),
-        Value::Timestamp(t) => Some(t.date().day_number()),
+        Value::Timestamp(t) | Value::TimestampText(t, _) => Some(t.date().day_number()),
         Value::Number(n) | Value::NumberText(n, _) => n.int().to_i64().filter(|&d| d >= 1),
         Value::Text(t) => match Date::parse(t.as_str(), cx.locale, cx.today) {
             Ok(d) => d.map(Date::day_number),
@@ -377,7 +377,7 @@ fn year_name_day(v: &Value, cx: &Ctx) -> Option<i64> {
             }
         },
         Value::Container(c) => year_name_day(&Value::Text(c.text.clone()), cx),
-        Value::Time(_) | Value::Empty(_) => None,
+        Value::Time(_) | Value::TimeText(..) | Value::Empty(_) => None,
     }
 }
 
@@ -391,7 +391,7 @@ fn year_name(args: &[Value], cx: &Ctx) -> Result<Value, CalcError> {
     if v.is_empty() {
         return Ok(v.clone());
     }
-    if let Value::Time(_) = v {
+    if let Value::Time(_) | Value::TimeText(..) = v {
         return Ok(Value::Empty(crate::ValueType::Time));
     }
     let format = args[1]

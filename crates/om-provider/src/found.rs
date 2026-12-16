@@ -1647,9 +1647,9 @@ fn sort_text(value: &om_data::calc::Value, cx: &Ctx) -> String {
     use om_data::calc::Value;
     match value {
         Value::Number(n) | Value::NumberText(n, _) => plain_number(&n.to_text_with('.')),
-        Value::Time(t) => clock(t.micros()),
+        Value::Time(t) | Value::TimeText(t, _) => clock(t.micros()),
         Value::Date(d) | Value::DateText(d, _) => date_text(*d, cx.locale.date_order),
-        Value::Timestamp(t) => format!(
+        Value::Timestamp(t) | Value::TimestampText(t, _) => format!(
             "{} {}",
             date_text(t.date(), cx.locale.date_order),
             clock(t.time_of_day().micros())

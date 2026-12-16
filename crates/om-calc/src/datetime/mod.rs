@@ -365,6 +365,11 @@ impl Timestamp {
         Timestamp { sep, ..self }
     }
 
+    /// A stored time alone, without a date ([`Timestamp::parse_stored`]).
+    pub(crate) fn is_time_only(self) -> bool {
+        self.time_only
+    }
+
     /// Explicit conversion supplies the date even for a time-only field.
     pub(crate) fn with_date(self) -> Timestamp {
         Timestamp {

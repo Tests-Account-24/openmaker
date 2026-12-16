@@ -94,8 +94,8 @@ pub fn computed_text(v: &Value) -> String {
         Value::Text(t) | Value::NumberText(_, t) => t.as_str().to_owned(),
         Value::Number(n) => number_text(n),
         Value::Date(d) | Value::DateText(d, _) => date_text(*d),
-        Value::Time(t) => time_text(*t),
-        Value::Timestamp(t) => timestamp_text(*t),
+        Value::Time(t) | Value::TimeText(t, _) => time_text(*t),
+        Value::Timestamp(t) | Value::TimestampText(t, _) => timestamp_text(*t),
         Value::Container(c) => c.text.as_str().to_owned(),
         Value::Empty(_) => String::new(),
     }
@@ -242,14 +242,14 @@ impl ExportValue {
 
     fn time(&self, locale: &Locale) -> Option<Time> {
         match self {
-            ExportValue::Computed(Value::Time(t)) => Some(*t),
+            ExportValue::Computed(Value::Time(t) | Value::TimeText(t, _)) => Some(*t),
             _ => parse_time(&self.text(), locale),
         }
     }
 
     fn timestamp(&self, locale: &Locale) -> Option<Timestamp> {
         match self {
-            ExportValue::Computed(Value::Timestamp(t)) => Some(*t),
+            ExportValue::Computed(Value::Timestamp(t) | Value::TimestampText(t, _)) => Some(*t),
             _ => parse_timestamp(&self.text(), locale),
         }
     }

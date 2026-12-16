@@ -239,7 +239,18 @@ pub enum Value {
     /// presentation. Explicit casts and arithmetic produce ordinary dates.
     DateText(Date, Text),
     Time(Time),
+    /// A stored time with the text the record holds (`13:30`, which
+    /// FileMaker Pro stores as typed, write-path.md 1.4; `01:02:03.500`).
+    /// As [`Value::DateText`]: text reads keep the stored text, time
+    /// operations use the time, and explicit casts and arithmetic produce
+    /// ordinary times.
+    TimeText(Time, Text),
     Timestamp(Timestamp),
+    /// A stored timestamp with the text the record holds (`1/2/2026
+    /// 13:30`, write-path.md 1.4), as [`Value::TimeText`]. A stored time
+    /// alone reads as its text, and declaring it a timestamp supplies
+    /// 1/1/0001 (auto-entry.md, "Get ( CurrentTimeUTCMilliseconds )").
+    TimestampText(Timestamp, Text),
     Container(Container),
     /// An empty date, time, timestamp or container (`Timestamp(date; "")`,
     /// `GetAsTime(" ")`); it keeps its type in arithmetic (spec 6.4).
@@ -397,8 +408,8 @@ impl Value {
             Value::Text(_) => ValueType::Text,
             Value::Number(_) | Value::NumberText(..) => ValueType::Number,
             Value::Date(_) | Value::DateText(..) => ValueType::Date,
-            Value::Time(_) => ValueType::Time,
-            Value::Timestamp(_) => ValueType::Timestamp,
+            Value::Time(_) | Value::TimeText(..) => ValueType::Time,
+            Value::Timestamp(_) | Value::TimestampText(..) => ValueType::Timestamp,
             Value::Container(_) => ValueType::Container,
             Value::Empty(ty) => *ty,
         }
@@ -412,7 +423,12 @@ impl Value {
             Value::Number(n) => n.is_empty(),
             Value::Container(c) => c.is_empty(),
             Value::Empty(_) => true,
-            Value::Date(_) | Value::DateText(..) | Value::Time(_) | Value::Timestamp(_) => false,
+            Value::Date(_)
+            | Value::DateText(..)
+            | Value::Time(_)
+            | Value::TimeText(..)
+            | Value::Timestamp(_)
+            | Value::TimestampText(..) => false,
         }
     }
 
@@ -428,9 +444,11 @@ impl Value {
             // The text form is plain text: a parsed-JSON mark stays with the
             // value, not its text (`JSONParsedState ( GetAsText ( JSONParse
             // ( "[1]" ) ) )` = 0).
-            Value::Text(t) | Value::NumberText(_, t) | Value::DateText(_, t) => {
-                t.clone().with_json_state(0)
-            }
+            Value::Text(t)
+            | Value::NumberText(_, t)
+            | Value::DateText(_, t)
+            | Value::TimeText(_, t)
+            | Value::TimestampText(_, t) => t.clone().with_json_state(0),
             Value::Number(n) => Text::plain(n.to_text_with(cx.locale.decimal_separator)),
             Value::Date(d) => Text::plain(d.format(cx.locale)),
             Value::Time(t) => Text::plain(t.format(cx.locale)),
@@ -447,8 +465,8 @@ impl Value {
             Value::Text(t) => parse_number(t.as_str(), cx.locale),
             Value::Number(n) | Value::NumberText(n, _) => n.clone(),
             Value::Date(d) | Value::DateText(d, _) => d.to_number(),
-            Value::Time(t) => t.to_number(),
-            Value::Timestamp(t) => t.to_number(),
+            Value::Time(t) | Value::TimeText(t, _) => t.to_number(),
+            Value::Timestamp(t) | Value::TimestampText(t, _) => t.to_number(),
             // Container data is 0 as a number, whatever its name (`GetAsNumber
             // ( HexDecode ( "3132" ; "99" ) )` = 0); a bare reference reads
             // its text.
@@ -488,8 +506,8 @@ impl Value {
                 }
             }
             Value::Date(d) | Value::DateText(d, _) => Ok(Some(*d)),
-            Value::Time(_) => Err(CalcError::INVALID_DATE),
-            Value::Timestamp(t) => Ok(Some(t.date())),
+            Value::Time(_) | Value::TimeText(..) => Err(CalcError::INVALID_DATE),
+            Value::Timestamp(t) | Value::TimestampText(t, _) => Ok(Some(t.date())),
             Value::Empty(_) => Ok(None),
         }
     }
@@ -513,8 +531,8 @@ impl Value {
             Value::Date(d) | Value::DateText(d, _) => {
                 Ok(Time::from_seconds(&d.to_timestamp().to_number()))
             }
-            Value::Time(t) => Ok(Some(*t)),
-            Value::Timestamp(t) => Ok(Some(t.time_of_day())),
+            Value::Time(t) | Value::TimeText(t, _) => Ok(Some(*t)),
+            Value::Timestamp(t) | Value::TimestampText(t, _) => Ok(Some(t.time_of_day())),
             Value::Empty(_) => Ok(None),
         }
     }
@@ -536,11 +554,11 @@ impl Value {
                 }
             }
             Value::Date(d) | Value::DateText(d, _) => Ok(Some(d.to_timestamp())),
-            Value::Time(t) => t
+            Value::Time(t) | Value::TimeText(t, _) => t
                 .to_timestamp(TimeStyle::TimeOfDay)
                 .map(Some)
                 .ok_or(CalcError::INVALID_DATE),
-            Value::Timestamp(t) => Ok(Some(t.with_date())),
+            Value::Timestamp(t) | Value::TimestampText(t, _) => Ok(Some(t.with_date())),
             Value::Empty(_) => Ok(None),
         }
     }
@@ -552,8 +570,8 @@ impl Value {
     pub fn is_true(&self, cx: &Ctx) -> bool {
         match self {
             Value::Date(_) | Value::DateText(..) => true,
-            Value::Time(t) => t.micros() != 0,
-            Value::Timestamp(t) => t.micros() != 0,
+            Value::Time(t) | Value::TimeText(t, _) => t.micros() != 0,
+            Value::Timestamp(t) | Value::TimestampText(t, _) => t.micros() != 0,
             other => other.to_number(cx).is_true(),
         }
     }
@@ -582,7 +600,15 @@ impl Value {
                 Value::Empty(_) => Value::Number(Number::empty()),
                 other => Value::Number(other.to_number(cx)),
             },
+            // A stored date, time or timestamp declared as its own type keeps
+            // its stored text, except a timestamp's time alone, which gets
+            // its date (auto-entry.md, "Get ( CurrentTimeUTCMilliseconds )":
+            // a Timestamp auto-entry copying it holds 1/1/0001).
             ValueType::Date if matches!(self, Value::DateText(..)) => self.clone(),
+            ValueType::Time if matches!(self, Value::TimeText(..)) => self.clone(),
+            ValueType::Timestamp if matches!(self, Value::TimestampText(t, _) if !t.is_time_only()) => {
+                self.clone()
+            }
             ValueType::Date => match self.to_date(cx) {
                 Ok(Some(d)) => Value::Date(d),
                 Ok(None) => Value::empty(ty),
@@ -594,7 +620,9 @@ impl Value {
                 Err(_) => Value::invalid(),
             },
             ValueType::Timestamp => match self {
-                Value::Time(t) => or_invalid(t.to_timestamp(t.style()).map(Value::Timestamp)),
+                Value::Time(t) | Value::TimeText(t, _) => {
+                    or_invalid(t.to_timestamp(t.style()).map(Value::Timestamp))
+                }
                 _ => match self.to_timestamp(cx) {
                     Ok(Some(t)) => Value::Timestamp(t),
                     Ok(None) => Value::empty(ty),

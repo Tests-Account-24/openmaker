@@ -1650,8 +1650,26 @@ templates).
   casts and arithmetic produce a plain date. Comparisons, date functions,
   SQL values, lookup keys and typed exports use its parsed day, not the
   entered text. `om_data::host::stored_text` accepts decoded styled text;
-  `stored_value` is the plain-text entry point. Stored time/timestamp
-  presentation remains unsupported.
+  `stored_value` is the plain-text entry point.
+- **Stored time and timestamp text [I, implementation].** FileMaker Pro
+  stores Browse entry of a time or timestamp as typed (`13:30`, `1/2/2026
+  13:30` in an en-US file, write-path.md 1.4), and FileMaker Server's
+  engine writes times in the file's own formats (`01:02:03.5`,
+  index-key-vectors.tsv), so a record's text need not be the evaluation
+  locale's form. Both hosts read a stored time as `TimeText` and a stored
+  timestamp as `TimestampText`, which keep that text as `DateText` does:
+  a field read, `&` and `GetAsText` give the stored text (`01:02:03.500`,
+  not `1:02:03.5`), and declaring the value as its own type keeps it, so
+  a value read and written back keeps its exact text. `GetAsTime`,
+  `GetAsTimestamp`, arithmetic, comparisons, time functions, SQL values,
+  relationship keys and typed exports use the parsed value. A timestamp
+  field holding a time alone (`9:41:43 AM`) is the exception that is
+  measured: declared as a timestamp it gets the date 1/1/0001
+  (auto-entry.md, "Get ( CurrentTimeUTCMilliseconds )"). That FileMaker
+  reads a time's or timestamp's stored text in calculations is inferred
+  from the date observation above; it is unmeasured for times, as is what
+  a lookup copies from them. Character styles of stored times and
+  timestamps are not read.
 - **Stored character-style reads [implementation].** The desktop
   provider decodes record and stored-global character runs with the
   existing layout style-stream reader. Font IDs resolve through the

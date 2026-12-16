@@ -1114,8 +1114,8 @@ and portal-row creation are inferred. OpenMaker refuses to resample
 the clock when editing an existing record. Other Timestamp formulas
 using this clock remain unsupported.
 
-A Timestamp cell holding a time alone reads as a time in the file's
-clock format. Its number counts seconds since midnight. A stored date,
+A Timestamp cell holding a time alone reads as the time it holds, its
+stored text. Its number counts seconds since midnight. A stored date,
 including 1/1/0001, remains visible. Explicit `GetAsTimestamp`, a
 Timestamp auto-entry copying that field and a script assigning a bare
 time to a record's Timestamp field supply the date 1/1/0001. The desktop
@@ -2456,17 +2456,17 @@ the starting occurrence, must be as FileMaker Pro writes them. It holds:
   auto-entry, copying a single-repetition stored Text, Number or Date
   value (a data field or a stored calculation), or a stored Date copying
   a stored Date under the same conditions. They retain the stored text,
-  as FileMaker Server did in battery s43 (auto-entry.md, Lookups). These
-  are the types both hosts read with their stored text. A related date
-  field holding text that is no date refuses the write with error 3 (the
-  desktop reads it as text, OpenMaker Server's scripts as `?`; FileMaker
-  copies the text). Times and timestamps lose their stored text when read
-  (`01:02:03.500` reads as `1:02:03.5`), and a date field holding other
-  text reads as text in calculations where FileMaker reads an invalid
-  date (`+ 1` gives 1/1/0001). Lookups of times and timestamps and of
-  numbers into a date field keep the table read-only. Text into Date
-  also keeps it read-only outside the local cases below ([#235](https://github.com/OpenMaker-Dev/openmaker/issues/235),
-  [#236](https://github.com/OpenMaker-Dev/openmaker/issues/236));
+  as FileMaker Server did in battery s43 (auto-entry.md, Lookups). A
+  related date field holding text that is no date refuses the write with
+  error 3 (the desktop reads it as text, OpenMaker Server's scripts as
+  `?`; FileMaker copies the text), and a date field holding other text
+  reads as text in calculations where FileMaker reads an invalid date
+  (`+ 1` gives 1/1/0001). Both hosts also read times and timestamps with
+  their stored text (calc-values.md, "Stored time and timestamp text"),
+  but what a lookup copies from them is unmeasured: lookups of times and
+  timestamps, and of numbers into a date field, keep the table read-only
+  ([#39](https://github.com/OpenMaker-Dev/openmaker/issues/39)). Text into
+  Date also keeps it read-only outside the local cases below ([#235](https://github.com/OpenMaker-Dev/openmaker/issues/235));
 - on the local desktop, a Text lookup (`0x00000400`) through one
   unsorted equality from a Number with a non-replacing auto-enter
   calculation (`0x00000008`) to an indexed stored Text calculation
