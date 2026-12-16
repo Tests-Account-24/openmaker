@@ -1183,8 +1183,30 @@ and system both used en-US in all three trials on 2026-12-13.
 [I] CurrentTime uses the file's time-of-day format. Its numeric value
 counts seconds since midnight.
 
+[O] The table shows that a clock time held in a local variable keeps
+its format when a number is added to it or subtracted from it on the
+right, whether the number is a literal (`+ 0`, `+ 1`) or a function
+result (`- Seconds ( t )`). With the clock time on the right (`0 + t`)
+the sum is elapsed. A time of day taken from a timestamp has the same
+text but loses its format in all four sums. Text parsed with AM/PM
+loses it when zero is added (`GetAsTime ( "1:30 PM" ) + 0` =
+`13:30:00`, [calc-values.md 4.5](calc-values.md#45-display-formats-o-run));
+[I] that it loses it in the other three sums too is inferred.
+
+[I] The format belongs to the clock reading, not to its text, and the
+result of a sum that keeps it is again a clock time, so
+`Get ( CurrentTime ) + 1 + 1` keeps it too. OpenMaker keeps a sum that
+leaves the day (below 0, or 24 hours and more) elapsed, because the
+clock form would show another time of day (`24:00:00` as `12:00 AM`,
+which a Time field reads back as 0). FileMaker's text for such a sum
+is unmeasured.
+
 [U] Which format wins when the file and system differ, other locales,
-arithmetic across midnight, hosted execution and mobile clients.
+arithmetic across midnight, hosted execution and mobile clients. Also
+unmeasured: a clock time plus or minus text, a time or an empty value,
+other operators and functions on a clock time (`Abs`, `Round`,
+`GetAsTime`), chained sums, and a clock time stored in a field and read
+back.
 
 ### 6.2 Open on FileMaker Pro
 

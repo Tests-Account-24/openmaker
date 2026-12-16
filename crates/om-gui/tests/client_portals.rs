@@ -2773,6 +2773,82 @@ fn a_pause_keeps_the_selected_row_after_leaving_a_portal_field() {
     assert_eq!(stored(&hosted, NOTES, &[(BODY, 1)]), before);
 }
 
+/// A script that leaves the portal altogether once the row's editor has
+/// the keyboard: Continue must not hand that row back
+/// ([#1789](https://github.com/OpenMaker-Dev/openmaker/issues/1789)). A
+/// row the user enters during the pause is still the one Continue reports.
+#[test]
+fn a_pause_keeps_the_portal_left_after_leaving_a_portal_field() {
+    let leaves = [
+        ("Leave by field", ScriptStep::new(17)),
+        ("Leave by object", go_to_object(r#""Missing""#)),
+    ];
+    let hosted = host_with("pause-left-portal", |root| {
+        for (id, (name, leave)) in (90..).zip(leaves.iter().cloned()) {
+            // Long enough that only Continue ends it: the editor keeps
+            // the keyboard until the test has seen it, however slow the
+            // frames are.
+            let mut timed = ScriptStep::new(62);
+            timed.set_calculation(0, Some(&calc("60")));
+            add_script(
+                root,
+                &fixture::script(
+                    id,
+                    name,
+                    vec![
+                        fixture::on(86, true),
+                        go_to_field(NOTES_OCCURRENCE, BODY),
+                        timed,
+                        leave,
+                        note("$row", "Get ( ActivePortalRowNumber )"),
+                        ScriptStep::new(62),
+                        show(r#""left " & $row & "/" & Get ( ActivePortalRowNumber )"#),
+                    ],
+                ),
+            );
+        }
+    });
+    let mut app = open(&hosted);
+    expect(&mut app, "Show portals", "on Portals");
+    let body = By::new()
+        .role(egui::accesskit::Role::TextInput)
+        .label("Notes::Body");
+    for (name, entered, expected) in [
+        ("Leave by field", None, "left 0/0"),
+        ("Leave by object", None, "left 0/0"),
+        ("Leave by field", Some(1), "left 0/2"),
+    ] {
+        run_to_pause(&mut app, name);
+        common::wait_until(&mut app, "the first note to take focus", |app| {
+            app.query_all(body.clone())
+                .next()
+                .is_some_and(|n| n.is_focused())
+        });
+        app.query_all(
+            By::new()
+                .role(egui::accesskit::Role::Button)
+                .label("Continue"),
+        )
+        .next()
+        .unwrap()
+        .click_accesskit();
+        common::wait_until(&mut app, "the first pause to end", |app| {
+            !app.state().script_paused()
+        });
+        common::wait_for_label(&mut app, "Script paused");
+        if let Some(row) = entered {
+            app.query_all(body.clone()).nth(row).unwrap().click();
+            common::wait_until(&mut app, "the clicked note to take focus", |app| {
+                app.query_all(body.clone())
+                    .nth(row)
+                    .is_some_and(|n| n.is_focused())
+            });
+        }
+        common::click(&mut app, "Continue");
+        expect_shown(&mut app, expected);
+    }
+}
+
 /// A different note, the creation row or nothing can take the place
 /// of the saved note the script selected before it paused.
 #[test]

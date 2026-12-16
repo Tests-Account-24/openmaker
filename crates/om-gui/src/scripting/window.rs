@@ -283,6 +283,9 @@ pub(crate) struct Uncommitted {
     /// The cells scripts set, repetitions too (first repetitions are also
     /// drafts by name, which the UI shows).
     pub cells: Cells,
+    /// Named editors can override a pending first repetition even by
+    /// restoring its stored text. Keep the binding across worker updates.
+    pub named_cells: BTreeMap<String, u64>,
     /// Exactly one script step set a field in an otherwise clean edit.
     pub single_field_step: bool,
     /// Assignment order for local GetField and Date entry rules.
@@ -871,6 +874,9 @@ impl Window {
             open.assigned_history = None;
         }
         open.cells.insert(cell, value);
+        if let Some(name) = name {
+            open.named_cells.insert(name.to_owned(), cell);
+        }
         if let Some(table) = self.table {
             self.forget_typed_cell(table, cell);
         }
