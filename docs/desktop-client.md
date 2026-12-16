@@ -3157,6 +3157,14 @@ label about 5 pt higher than FileMaker Pro 26.1.1
 ([#1165](https://github.com/OpenMaker-Dev/openmaker/issues/1165)). Other
 themes are unverified.
 
+If the connection to a hosted file drops, OpenMaker disables New Layout /
+Report, Duplicate Layout, Delete Layout, Layout Setup, Manage Layouts and
+Part Setup until the window reconnects. This includes the toolbar buttons,
+the setup pencil and keyboard shortcuts. The other File > Manage commands,
+Edit Layout and Script Workspace also require a connection. Undo, Redo and
+Revert Layout remain available for local changes. FileMaker Pro's behavior
+during a disconnect is unmeasured.
+
 Manage Layouts opens from File > Manage > Layouts, Layouts > Manage Layouts
 and the Layout mode Manage button. Search, row selection, double-click,
 Open, Close, Enter and Escape work; Open goes to the chosen layout through

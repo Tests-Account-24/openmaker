@@ -68,8 +68,7 @@ pub(crate) struct MenuContext<'a> {
     /// prepared (`om_data::scripts::relookup::available`). A related field
     /// leaves it off: the step does not look up through one (3).
     pub relookup: bool,
-    /// The account may change the file's design: File > Manage's dialogs,
-    /// Layout mode and Script Workspace (`App::design_allowed`).
+    /// The account has design access and the window is connected.
     pub design: bool,
     pub export_records: bool,
     /// The account may print (File > Print, Page Setup; session-identity.md
@@ -1214,7 +1213,7 @@ fn layouts_menu(rows: &mut dyn MenuRows, context: &MenuContext<'_>, actions: &mu
         "New Layout / Report...",
         command(CMD, Key::N),
         false,
-        context.open(),
+        context.open() && context.design,
     ) {
         actions.push(Action::NewLayout);
     }
@@ -1250,7 +1249,12 @@ fn layouts_menu(rows: &mut dyn MenuRows, context: &MenuContext<'_>, actions: &mu
     ) {
         actions.push(Action::LayoutSetup);
     }
-    if rows.item("Manage Layouts...", None, false, true) {
+    if rows.item(
+        "Manage Layouts...",
+        None,
+        false,
+        context.open() && context.design,
+    ) {
         actions.push(Action::ManageLayouts);
     }
     if rows.item(
