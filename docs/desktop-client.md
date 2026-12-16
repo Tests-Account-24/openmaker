@@ -688,7 +688,8 @@ Browse shows no authoring part tabs or object kind captions.
   direction is measured only for Text at 900: the turned button, its
   icon, frame sides and click area, and the half turn follow the same
   rule by inference ([#2138](https://github.com/OpenMaker-Dev/openmaker/issues/2138)).
-  Preview and print refuse turned buttons and half turns. Other angles,
+  Preview and print refuse turned buttons and half turns
+  ([#2365](https://github.com/OpenMaker-Dev/openmaker/issues/2365)). Other angles,
   a turned button bar or group, a separate object rotation and rotated
   fields still draw upright.
 
