@@ -21,12 +21,12 @@ use crate::host::{
 };
 use crate::meta::{self, SummaryDef};
 
-/// Option bits of the field definition (schema-path.md 5.5).
-/// A serial number generated on creation (`0x2`) or on commit (`0x200`).
 /// The longest data source name, in stored bytes, that step text shows: far
 /// above the names FileMaker makes, small enough that a script naming one
 /// source in many steps stays within the text limits.
 const MAX_SOURCE_NAME_BYTES: usize = 1024;
+/// Option bits of the field definition (schema-path.md 5.5).
+/// A serial number generated on creation (`0x2`) or on commit (`0x200`).
 const AUTO_ENTER_SERIAL: u32 = 0x202;
 const AUTO_ENTER_CALCULATION: u32 = 0x8;
 const GLOBAL: u32 = 0x1_0000;
