@@ -1126,10 +1126,15 @@ output keeps the assigned text, as FileMaker Pro did, when the rule is
 the measured one: a local single-repetition Text output with no
 validation, whose input is a plain Text field of the same table, local
 or global, with no auto-entry or validation, read through an occurrence
-of that table. New Record accepts the same rule and applies it as the
-paragraphs above describe: it refuses with 3 only when it would evaluate
-nonempty input. An `Evaluate` of any other input, such as a calculation,
-refuses with 3 in both.
+that resolves to that table. New Record accepts the same rule and applies
+it as the paragraphs above describe: it refuses with 3 only when it would
+evaluate nonempty input. Where the formula's occurrence is missing from
+the catalog, Set Field refuses with 3, but New Record's planner still
+reduces a plain row-local input to blank and can succeed. An `Evaluate`
+of any other input, such as a calculation, refuses with 3 in New Record,
+and in Set Field when the assignment would run the calculation: with a
+non-replacing output (`0x00010008`), a non-empty assignment keeps the
+assigned text without evaluating, and only clearing the field refuses.
 
 A local desktop global Date can use the replacing rule
 `If ( D = "?" or IsEmpty ( D ) ; Get ( CurrentDate ) ; D )`.
