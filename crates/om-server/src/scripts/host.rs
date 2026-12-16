@@ -4289,7 +4289,7 @@ impl CalcHost for ServerHost {
         if !self.may_view() {
             return Err(CalcError::from_code(NO_PRIVILEGES).expect("nonzero"));
         }
-        self.get_summary(context, summary, break_field)
+        self.get_summary(context, summary, Some(break_field))
     }
 
     fn base_table_name(&self, occurrence: u64) -> Option<&str> {

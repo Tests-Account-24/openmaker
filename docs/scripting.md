@@ -1026,17 +1026,23 @@ dBase, and for imports Excel 97-2004 `.xls` too.
   script's variables. FileMaker Pro's behavior here is unmeasured.
   Server scripts have a [separate limitation](https://github.com/OpenMaker-Dev/openmaker/issues/1999).
 - Without group-by fields each row holds its record's summaries, read in
-  one pass over the found set (`om_data::summary::Summary::values`): a
-  total or count on every row, the running total so far and the record's
-  fraction of total, as FileMaker Pro 26.0.3 wrote them without restart
-  or subtotal. Restarting running totals, subtotaled fractions, running
-  counts and FileMaker Server's own values follow the same rule but are
-  unmeasured (script-steps.md, "Implementation notes (import/export)",
-  Exports). In a grouped export a summary without a break field shows
-  `GetSummary ( s ; s )` on the first row only, in server scripts as on
-  the desktop: a running total's found-set total and a fraction's 1, as
-  FileMaker Pro 26.0.3 wrote them without restart or subtotal. Restart,
-  subtotal and FileMaker Server's own values are unmeasured.
+  one pass over the found set (`om_data::summary::Summary::values`).
+  The total or count repeats on every row. A running summary shows the
+  result so far and can restart at each sorted break. A fraction uses
+  the found set's total, or the group's total when subtotaled by a
+  sorted break field.
+- In a grouped export a summary without a break field shows the grand
+  summary on the first row only. Running totals and counts cover every
+  group. A fraction of a nonzero total is 1, even when the subtotal
+  field is missing from the sort.
+- If the [requested group field is missing from the sort](https://github.com/OpenMaker-Dev/openmaker/issues/194),
+  the export omits columns summarized by it. With no remaining groups,
+  each record gets a row. An unsorted found set keeps the grand summaries
+  on the first row only. A different sort gives each record its own
+  summary values. These cases match FileMaker Server 26.0.3's x05 tab
+  exports. Mixed matching and missing group fields and other formats
+  follow the same rule by inference. FileMaker Pro's behavior with a
+  missing group field is unmeasured.
 - A group's summary its values cannot give (the sample standard
   deviation of a group with one value) is `?` in that group only, written
   as FileMaker Server writes it: nothing in tab, an unquoted empty field

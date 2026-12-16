@@ -837,7 +837,7 @@ impl ExportSource for GuiExport<'_, '_> {
         }
         let summary = FieldId { occurrence, field };
         let context = Context::record(self.occurrence, first);
-        self.read(|f| om_data::summary::or_invalid(f.summary(&context, summary, summary)))
+        self.read(|f| om_data::summary::or_invalid(f.export_grand_summary(&context, summary)))
             .map(ExportValue::Computed)
     }
 

@@ -1869,10 +1869,10 @@ Rows and values (all formats):
   without a break field show the grand summary on the first row only, as
   in a grouped export.
 
-Summary fields [O: x05 on FileMaker Server's engine unless marked; every
-value written equals the script engine's value of the field, or of
-`GetSummary`, in the same found set; the summary rules are file-metadata.md
-5.3]. x05's probes are named here by their scripts without `x5_` and the
+Summary fields [O: x05 on FileMaker Server's engine unless marked].
+The summary rules are in file-metadata.md 5.3. In particular, the grand
+fraction in the unsorted grouped export differs from `GetSummary` below.
+x05's probes are named here by their scripts without `x5_` and the
 format: `u`, `s`, `k` without groups, unsorted, sorted by the break field B
 and by K only; `ub`, `sb`, `kb` the same with summaries by B; `g` grouped by
 B, `g2` by B and K, `gu`, `gk` grouped by B but unsorted or sorted by K:
@@ -2045,7 +2045,11 @@ generated for x05, differs in:
 - invalid summaries, error 15 and no file ([#193](https://github.com/OpenMaker-Dev/openmaker/issues/193);
   OpenMaker now writes them in the forms above, checked by unit tests,
   without a rerun of x05);
-- group-by fields the found set is not sorted by ([#194](https://github.com/OpenMaker-Dev/openmaker/issues/194));
+- group-by fields the found set is not sorted by
+  ([#194](https://github.com/OpenMaker-Dev/openmaker/issues/194)).
+  Desktop and server scripts now match the recorded K, B, N, S, SRT,
+  SRCR, SFS and SA columns in `gu` and `gk` on a six-record test file.
+  This check did not cover repeating summaries.
 - summaries by a break field without groups, sorted by other fields
   ([#195](https://github.com/OpenMaker-Dev/openmaker/issues/195));
 - Excel and dBase with repeating fields, no file ([#196](https://github.com/OpenMaker-Dev/openmaker/issues/196)).
