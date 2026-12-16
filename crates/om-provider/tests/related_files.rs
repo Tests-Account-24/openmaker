@@ -937,8 +937,8 @@ fn imported_layout_sort_uses_owner_types_subset_and_stable_multifield_order() {
             .unwrap()
             .id;
         assert_eq!(
-            data.sorts[&REMOTE].as_ref(),
-            &[field],
+            data.sorts[&REMOTE].as_deref(),
+            Some(&[field][..]),
             "qualified keys expose native field ids"
         );
     }
@@ -1093,7 +1093,7 @@ fn imported_layout_sort_refusal_preserves_sorted_windows_and_caller_context() {
                 table,
             }])
             .unwrap();
-        assert_eq!(data.sorts[&REMOTE].as_ref(), &[COUNT]);
+        assert_eq!(data.sorts[&REMOTE].as_deref(), Some(&[COUNT][..]));
         assert_eq!(provider.calc_schema().unwrap().unwrap().file_name, "Root");
     }
     provider.use_window(2);

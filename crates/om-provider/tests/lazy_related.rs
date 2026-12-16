@@ -1060,7 +1060,10 @@ fn refresh_window_flushes_join_candidates_but_keeps_found_order_and_held_edits()
         }])
         .unwrap();
     assert_eq!(&*found.found[&OCCURRENCE], &[2, 1]);
-    assert_eq!(&*found.sorts[&OCCURRENCE], &[fixture::COUNT]);
+    assert_eq!(
+        found.sorts[&OCCURRENCE].as_deref(),
+        Some(&[fixture::COUNT][..])
+    );
     let name = page.fields.iter().position(|f| f.name == "Name").unwrap();
     assert_eq!(page.records[0].values[name].as_deref(), Some("Held edit"));
     assert_eq!(

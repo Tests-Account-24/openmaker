@@ -1338,9 +1338,11 @@ step then gives 0, FileMaker's error being unmeasured
 The found set and the window keep the order without that entry, judged
 once when the sort runs: summaries, sub-summary parts and a grouped
 export break by the fields after it, and a layout of the table whose
-occurrence reaches the field does not take it up again. Sort Records
-without a stored order sorts by that kept order; the Sort Records dialog
-shows the stored order as accepted, the entry included
+occurrence reaches the field does not take it up again. With every entry
+left out the found set is sorted by no field: no break field, but
+sorted. Sort Records without a stored order sorts by the kept order,
+also an empty one; the Sort Records dialog shows the stored order as
+accepted, the entry included
 ([#2120](https://github.com/OpenMaker-Dev/openmaker/issues/2120)).
 Fail with 3:
 - a related field of an imported table, or of another occurrence of the

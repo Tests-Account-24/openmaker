@@ -2697,6 +2697,7 @@ fn projected_pages_keep_sort_context_for_lazy_summaries() {
 
     let file = file_with("projected-sort", &[], |root| {
         fixture::add_calculated(root);
+        fixture::add_part(root);
         // An occurrence of Notes that no relationship links to Tasks.
         fixture::add_occurrence(root, 0xd0_0006, "Loose notes", fixture::NOTES);
         let table = uint_segment(TABLE);
@@ -2739,7 +2740,10 @@ fn projected_pages_keep_sort_context_for_lazy_summaries() {
             },
         ])
         .unwrap();
-    assert_eq!(data.sorts[&OCCURRENCE].as_ref(), &[fixture::STATUS]);
+    assert_eq!(
+        data.sorts[&OCCURRENCE].as_deref(),
+        Some(&[fixture::STATUS][..])
+    );
     let cache = RefCell::new(data);
     let today = Date::from_ymd(2026, 10, 29).unwrap();
     let summary = FieldId {
@@ -2778,23 +2782,25 @@ fn projected_pages_keep_sort_context_for_lazy_summaries() {
     provider
         .change_found_set(tasks, FoundSetChange::Sort(vec![loose.clone(), by_status]))
         .unwrap();
-    let data = provider
-        .calc_data(&[
-            CalcNeed::FoundSet {
-                occurrence: OCCURRENCE,
-                table: TABLE,
-            },
-            CalcNeed::Record {
-                table: TABLE,
-                record: 1,
-            },
-            CalcNeed::Record {
-                table: TABLE,
-                record: 2,
-            },
-        ])
-        .unwrap();
-    assert_eq!(data.sorts[&OCCURRENCE].as_ref(), &[fixture::STATUS]);
+    let needs = [
+        CalcNeed::FoundSet {
+            occurrence: OCCURRENCE,
+            table: TABLE,
+        },
+        CalcNeed::Record {
+            table: TABLE,
+            record: 1,
+        },
+        CalcNeed::Record {
+            table: TABLE,
+            record: 2,
+        },
+    ];
+    let data = provider.calc_data(&needs).unwrap();
+    assert_eq!(
+        data.sorts[&OCCURRENCE].as_deref(),
+        Some(&[fixture::STATUS][..])
+    );
     {
         let cache = RefCell::new(data);
         let cached = CachedSource::new(&cache);
@@ -2807,11 +2813,24 @@ fn projected_pages_keep_sort_context_for_lazy_summaries() {
         assert_eq!(groups.breaks, [Some((0, vec![0, 1]))]);
     }
     // With every entry left out the records keep their order, sorted by no
-    // field (#628).
+    // field (#628): no break field, yet sorted, so Part, a fraction of
+    // empty values, is 0 on the first record, as on OpenMaker Server
+    // (#2120). Before, the found set's calculations read it as unsorted:
+    // Part was empty.
     let only_loose = provider
         .change_found_set(tasks, FoundSetChange::Sort(vec![loose]))
         .unwrap();
     assert!(only_loose.sorted);
+    let part = |cache: &RefCell<_>| {
+        let cached = CachedSource::new(cache);
+        let file = FileCalc::new(&schema, &cached, today);
+        let part = file.field_value(OCCURRENCE, 1, fixture::PART, 1).unwrap();
+        part.to_text(&file.cx()).into_string()
+    };
+    assert_eq!(
+        part(&RefCell::new(provider.calc_data(&needs).unwrap())),
+        "0"
+    );
     provider
         .change_found_set(tasks, FoundSetChange::Unsort)
         .unwrap();
@@ -2824,10 +2843,11 @@ fn projected_pages_keep_sort_context_for_lazy_summaries() {
             table: TABLE,
         }])
         .unwrap();
-    assert!(unsorted.sorts[&OCCURRENCE].is_empty());
+    assert_eq!(unsorted.sorts.get(&OCCURRENCE), Some(&None));
     cache.borrow_mut().merge(unsorted);
+    assert_eq!(part(&cache), "");
     let cached = CachedSource::new(&cache);
-    assert!(cached.found_sort(OCCURRENCE).unwrap().is_empty());
+    assert!(cached.found_sort(OCCURRENCE).is_none());
     let file = FileCalc::new(&schema, &cached, today);
     let running = file
         .field_value(OCCURRENCE, 2, fixture::RUNNING, 1)

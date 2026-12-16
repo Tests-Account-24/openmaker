@@ -1380,7 +1380,10 @@ Open items:
   cannot reach it; reading it there fails with 103
   ([#2149](https://github.com/OpenMaker-Dev/openmaker/issues/2149)). With
   every entry left out the records keep their order and the window counts
-  as sorted, by no field [I]. An
+  as sorted, by no field, on both hosts: summaries have no break field
+  but read the found set as sorted (a fraction of total is 0 on an empty
+  first record), and on the desktop Sort Records without a stored order
+  repeats that sort [I]. An
   entry that is reachable but fails (a path the sort cannot read, a value
   that cannot be read) still fails the sort, as do relationships that did
   not all decode, where a missing path does not show the tables unrelated

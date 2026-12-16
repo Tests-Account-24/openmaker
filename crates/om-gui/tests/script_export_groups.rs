@@ -52,6 +52,14 @@ fn sort_by(entries: &[(u64, u64)]) -> ScriptStep {
     step
 }
 
+/// Sort Records [No dialog] without a stored order: the window's last
+/// order again.
+fn sort_again() -> ScriptStep {
+    let mut step = ScriptStep::new(39);
+    step.flags |= flag::MENU_SELECTION | flag::NO_INTERACT;
+    step
+}
+
 /// Export Records [No dialog; tab-separated UTF-8; grouped by Status] to
 /// `$p`.
 fn export_grouped() -> ScriptStep {
@@ -109,8 +117,8 @@ fn set_variable(name: &str, text: &str) -> ScriptStep {
 const STRAY: u64 = 0xd0_0032;
 
 /// The hosted Tasks file with `scripts`, Status Open for odd ids and Done
-/// for even ones, and the occurrence [`STRAY`], opened in the desktop
-/// client.
+/// for even ones, Hours and Part ([`fixture::add_part`]) and the
+/// occurrence [`STRAY`], opened in the desktop client.
 fn open_tasks(
     name: &str,
     scripts: &[om_scripts::Script],
@@ -118,6 +126,7 @@ fn open_tasks(
     let mut root = fixture::tree(scripts, true);
     fixture::add_tasks(&mut root, 3..=6);
     fixture::add_calculated(&mut root);
+    fixture::add_part(&mut root);
     fixture::add_occurrence(&mut root, STRAY, "Stray", fixture::NOTES);
     let t = uint_segment(TABLE);
     for id in 1..=6u64 {
@@ -178,6 +187,13 @@ fn export_to(name: &str) -> ScriptStep {
 /// same rows, and GetSummary by Status reads the first record's group,
 /// Done (#2120). Before, the window kept the whole order: that export
 /// failed with 1224 and GetSummary was empty.
+///
+/// Sorted by Stray::Body alone, the window is sorted by no field: Part,
+/// a fraction of total of empty values, is 0 on the first record, as on
+/// OpenMaker Server. After Unsort Records and Go to Record [Last], Sort
+/// Records without a stored order sorts by that empty order again: the
+/// records keep their order, sorted, the first one current. Before, Part
+/// was empty and the second sort did nothing (SortState 0, record 6).
 #[test]
 fn a_grouped_export_summarizes_each_group() {
     let name = format!("om-gui-grouped-{}.tab", std::process::id());
@@ -212,6 +228,23 @@ fn a_grouped_export_summarizes_each_group() {
                 ),
             ],
         ),
+        fixture::script(
+            3,
+            "Left out all",
+            vec![
+                fixture::on(86, true),
+                sort_by(&[(STRAY, fixture::BODY)]),
+                set_variable("$r", "Get ( SortState ) & \" [\" & Tasks::Part & \"]\""),
+                ScriptStep::new(21),
+                fixture::go_to_record(2),
+                sort_again(),
+                show(
+                    "\"all \" & $r & \" / \" & Get ( LastError ) & \" \" & \
+                     Get ( SortState ) & \" \" & Get ( RecordNumber ) & \" [\" & \
+                     Tasks::Part & \"]\"",
+                ),
+            ],
+        ),
     ];
     let (mut app, _hosted, _file) = open_tasks("grouped-export", &scripts);
     run(&mut app, "Export groups", "exported 0");
@@ -221,6 +254,7 @@ fn a_grouped_export_summarizes_each_group() {
     assert_eq!(take_export(&name), grouped);
     run(&mut app, "Export left out", "left out 0 15");
     assert_eq!(take_export(&left_out), grouped);
+    run(&mut app, "Left out all", "all 1 [0] / 0 1 1 [0]");
 }
 
 /// A found set sorted by one script and saved as Excel by another (as

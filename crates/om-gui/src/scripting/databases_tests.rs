@@ -524,7 +524,7 @@ impl DataProvider for Provider {
             source.set_found_set(
                 5,
                 &rows.iter().map(|id| *id as u64).collect::<Vec<_>>(),
-                Some(&sort),
+                (!sort.is_empty()).then_some(&sort[..]),
             );
         }
         if let Some(table) = schema.table_of(90) {

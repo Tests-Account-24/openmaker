@@ -17,13 +17,14 @@
 //! forms (10.3) on the client.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 use om_collate::DateOrder;
 use om_data::calc::Ctx;
 use om_data::found::{
     self, code, FindKind, FindRequest, Findable, FoundSet, FoundSetChange, SortField,
 };
-use om_data::host::{CalcSource, FileCalc, Hop, SortNesting};
+use om_data::host::{CalcSchema, CalcSource, FileCalc, Hop, SortNesting};
 use om_data::{DataError, Record};
 use om_hbam::{RidList, Table};
 use om_query::find::{
@@ -83,16 +84,20 @@ pub(crate) struct SavedFound {
 }
 
 impl NativeProvider {
-    /// The names of the fields `table`'s found set is sorted by, in
-    /// priority order and as requested (`Occurrence::Field` or a bare
-    /// field name), less the entries the sort left out; empty when
-    /// unsorted.
-    pub(crate) fn found_sort(&self, table: u64) -> Vec<String> {
-        self.found
-            .get(&table)
-            .and_then(|f| f.sort.as_ref())
-            .map(|sort| sort.iter().map(|s| s.field.clone()).collect())
-            .unwrap_or_default()
+    /// The fields `table`'s found set is sorted by, less the entries the
+    /// sort left out, as calculations read them
+    /// ([`CalcSource::found_sort`]): `None` when unsorted, an empty list
+    /// when sorted by no field (#2120). A key of an occurrence of another
+    /// table keeps its place as unresolved
+    /// ([`CalcSchema::sort_key_field`]), so later keys never group
+    /// without it.
+    pub(crate) fn found_sort(&self, schema: &CalcSchema, table: u64) -> Option<Arc<[u64]>> {
+        let sort = self.found.get(&table)?.sort.as_ref()?;
+        Some(
+            sort.iter()
+                .map(|key| schema.sort_key_field(table, &key.field))
+                .collect(),
+        )
     }
 
     /// Whether `table`'s found set is sorted, if by no field.
