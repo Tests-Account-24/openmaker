@@ -2539,7 +2539,8 @@ impl OpenMakerApp {
                                 content::LayoutPanels {
                                     inspector: self.w.inspector,
                                     objects: self.w.objects,
-                                    closing: self.script.closing_peer == Some(self.w.file_id),
+                                    closing: self.script.closing_peer == Some(self.w.file_id)
+                                        || self.script.closing_windows.contains(&self.w.id),
                                 },
                                 (
                                     &placeable,
@@ -7446,6 +7447,7 @@ impl OpenMakerApp {
                 Err(PollError::Stopped) => {
                     if !self.worker_stopped {
                         self.worker_stopped = true;
+                        self.script.closing_windows.clear();
                         self.script.closing_peer = None;
                         // No answer will come for what waits on one.
                         self.part_setup = None;
@@ -9842,9 +9844,7 @@ mod tests {
         }
     }
 
-    #[test]
-    fn layout_close_protects_drafts_in_affected_windows() {
-        let ctx = egui::Context::default();
+    fn layout_draft_behind() -> OpenMakerApp {
         let mut app = two_record_windows();
         app.w.file_id = 1;
         let draft = &mut app.windows[0];
@@ -9864,6 +9864,91 @@ mod tests {
                 revision: None,
             },
         );
+        app
+    }
+
+    #[test]
+    fn scripted_close_window_gets_its_answer_behind_a_disconnected_file() {
+        use crate::scripting::{Answer, ScriptEvent};
+        let ctx = egui::Context::default();
+        let mut app = two_record_windows();
+        let (worker, jobs) = worker::Worker::capture_jobs();
+        app.worker = worker;
+        app.w.file_id = 9;
+        app.w.connection_lost = Some("offline".into());
+        let epoch = app.epoch;
+        let response = |event| worker::Response {
+            epoch,
+            window: 2,
+            reply: Reply::Script(event),
+        };
+        app.on_response(
+            &ctx,
+            response(ScriptEvent::CheckCloseWindow {
+                id: 7,
+                windows: vec![2],
+            }),
+        );
+        assert_eq!(app.script.closing_windows, [2]);
+        let job = jobs.try_recv().expect("answer to Close Window");
+        assert_eq!(job.window, 2);
+        assert!(matches!(
+            job.request,
+            Request::Answer {
+                prompt: 7,
+                answer: Answer::CloseWindow(Ok(())),
+            }
+        ));
+        app.on_response(&ctx, response(ScriptEvent::WindowCloseDone));
+        assert!(app.script.closing_windows.is_empty());
+    }
+
+    #[test]
+    fn scripted_close_window_keeps_layout_drafts_and_pending_saves() {
+        use om_data::formula::{polish, Expr, Text};
+        use std::time::{Duration, Instant};
+        let ctx = egui::Context::default();
+        for saving in [false, true] {
+            let mut app = if saving {
+                two_record_windows()
+            } else {
+                layout_draft_behind()
+            };
+            let target = &mut app.windows[0];
+            target.title = Some("Design".into());
+            target.mode = Mode::Layout;
+            let mut step = om_data::ScriptStep::new(121);
+            step.value = 1;
+            step.flags |= om_data::scripts::flag::MENU_SELECTION;
+            let literal = polish::encode(&Expr::Text(Text::plain("Design")));
+            step.set_calculation(0, Some(&om_data::Calculation::new(None, literal)));
+            app.run_command(&ctx, step);
+            // The second case starts saving after the worker took its
+            // window snapshots but before the desktop answers the check.
+            app.windows[0].layout_workspace.saving = saving;
+            let deadline = Instant::now() + Duration::from_secs(15);
+            while app.script.running && app.script.prompt.is_none() {
+                app.poll_worker(&ctx);
+                assert!(Instant::now() < deadline, "waiting for Close Window");
+                std::thread::sleep(Duration::from_millis(2));
+            }
+            assert_eq!(app.window_ids(), [1, 2]);
+            assert!(app.windows[0].layout_unsaved());
+            assert_eq!(app.windows[0].layout_workspace.saving, saving);
+            assert!(
+                app.error()
+                    .is_some_and(|text| text.contains(LAYOUT_UNSAVED)),
+                "{:?}",
+                app.error()
+            );
+            assert!(app.script.closing_windows.is_empty());
+        }
+    }
+
+    #[test]
+    fn layout_close_protects_drafts_in_affected_windows() {
+        let ctx = egui::Context::default();
+        let mut app = layout_draft_behind();
         app.apply(&ctx, Action::CloseFile);
         assert_eq!(app.error.as_deref(), Some(LAYOUT_UNSAVED));
         assert_eq!(app.window_ids(), [1, 2]);

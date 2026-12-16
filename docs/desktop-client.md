@@ -2989,8 +2989,10 @@ document window's close button checks that window, File > Close checks the
 file's windows, and Quit checks every open file. A layout save awaiting
 the host also keeps the affected windows open. After a connection drops,
 Revert Layout can still discard the local draft so the window can close.
-A script's Close Window step targeting another window can still discard
-its draft ([#978](https://github.com/OpenMaker-Dev/openmaker/issues/978)).
+The [Close Window script step](https://github.com/OpenMaker-Dev/openmaker/issues/978)
+checks the target and all its cards before closing any of them. A layout
+draft or a save in progress keeps them all open and returns error 3.
+This refusal is OpenMaker's choice, unmeasured in FileMaker Pro.
 Explicit saving, the handle sizes and the outline are OpenMaker's choices.
 FileMaker Pro saves layout changes when the user leaves or confirms them.
 
