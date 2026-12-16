@@ -1784,7 +1784,7 @@ pub(crate) fn session_info(
         },
         layout_table_name,
         found_count: session.total(),
-        page_number: session.preview_position().map(|p| p.0 + 1),
+        page_number: session.planned_preview_position().map(|p| p.0 + 1),
         active_record_number: session
             .total()
             .filter(|t| *t > 0)

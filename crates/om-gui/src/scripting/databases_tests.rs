@@ -19,6 +19,8 @@ use std::sync::{mpsc, Mutex};
 struct Server {
     refresh_render: Option<RenderLayout>,
     pdf_rows: Vec<i64>,
+    /// Root's second layout, [`unprintable_document`].
+    unprintable_layout: bool,
     /// The page setup the file stores (`[2, 87]`).
     page_format: Option<Vec<u8>>,
     report_grands: bool,
@@ -262,6 +264,9 @@ impl Provider {
             "Entry",
             Some(if pending_peer { 90 } else { 5 }),
         );
+        if self.server.lock().unwrap().unprintable_layout {
+            schema.add_layout(2, "Unprintable", Some(5));
+        }
         if pending_peer {
             schema.add_external_occurrence(om_data::host::ExternalOccurrence {
                 id: 90,
@@ -320,10 +325,17 @@ impl DataProvider for Provider {
         Ok(vec![])
     }
     fn layouts(&mut self) -> Result<Vec<LayoutInfo>, DataError> {
-        Ok(vec![LayoutInfo {
+        let mut layouts = vec![LayoutInfo {
             id: self.layout(),
             name: "Entry".into(),
-        }])
+        }];
+        if self.server.lock().unwrap().unprintable_layout {
+            layouts.push(LayoutInfo {
+                id: 2,
+                name: "Unprintable".into(),
+            });
+        }
+        Ok(layouts)
     }
     fn scripts(&mut self) -> Result<ScriptCatalog, DataError> {
         Ok(ScriptCatalog {
@@ -549,11 +561,14 @@ impl DataProvider for Provider {
         data.deferred = deferred;
         Ok(data)
     }
-    fn render_layout(&mut self, _: u32) -> Result<Option<RenderLayout>, DataError> {
+    fn render_layout(&mut self, layout: u32) -> Result<Option<RenderLayout>, DataError> {
         let pending_peer =
             self.file == "Peer.fmp12" && self.server.lock().unwrap().peer_pending_table;
         if pending_peer {
             self.server.lock().unwrap().peer_table_loaded = true;
+        }
+        if layout == 2 && self.server.lock().unwrap().unprintable_layout {
+            return Ok(Some(unprintable_document()));
         }
         if let Some(render) = &self.server.lock().unwrap().refresh_render {
             return Ok(Some(render.clone()));
@@ -3676,8 +3691,23 @@ fn refresh_window_retains_cleared_draft_originals_after_reload_failure() {
     );
 }
 
+/// The ordinary report's rows, with a second layout no page of which can
+/// be drawn ([`unprintable_document`]).
 pub(super) fn preview_fixture() -> (Box<dyn DataProvider>, impl Fn() -> Vec<String>) {
-    report_fixture(false, None)
+    let (provider, events, server) = report_server(false, None);
+    server.lock().unwrap().unprintable_layout = true;
+    (provider, events)
+}
+
+/// The ordinary report as layout 2, its Text field showing two repetitions
+/// of the field's one: Preview refuses the second on every record (#1368).
+fn unprintable_document() -> RenderLayout {
+    let mut render = pdf_tests::document();
+    render.layout.id = 2;
+    render.layout.name = "Unprintable".into();
+    let text = render.layout.objects.objects.iter_mut().find(|o| o.id == 3);
+    text.and_then(|o| o.field_obj.as_mut()).unwrap().num_of_reps = 2;
+    render
 }
 
 pub(super) fn title_grand_fixture() -> (Box<dyn DataProvider>, impl Fn() -> Vec<String>) {

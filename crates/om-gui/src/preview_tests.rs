@@ -1,6 +1,9 @@
 //! Focused synthetic acceptance, using the existing PDF ordinary report fixture.
 use super::*;
-use egui_kittest::{kittest::Queryable, Harness};
+use egui_kittest::{
+    kittest::{NodeT, Queryable},
+    Harness,
+};
 use std::time::{Duration, Instant};
 
 struct Store;
@@ -734,6 +737,46 @@ fn preview_found_set_pages_render_and_controls_preserve_browse_context() {
     assert_eq!(
         app.state().w.session.as_ref().unwrap().preview_position(),
         Some((2, 3))
+    );
+    // A layout none of whose pages draws (#1368). While the next pages'
+    // records are not in they might draw, and the navigator goes on to
+    // them; once every page failed it offers none, until a layout that
+    // draws.
+    let refused = "Unsupported repetition or field type in a repeating report field";
+    app.state_mut().apply(&ctx, Action::SelectLayout(2));
+    shows(
+        &mut app,
+        &format!("Preview unavailable for page 1: {refused}"),
+    );
+    click(&mut app, "Next");
+    shows(
+        &mut app,
+        &format!("Preview unavailable for page 2: {refused}"),
+    );
+    shot(&mut app, "preview-page-unavailable");
+    assert_eq!(
+        app.state().w.session.as_ref().unwrap().preview_position(),
+        Some((1, 3))
+    );
+    click(&mut app, "Next");
+    shows(&mut app, &format!("Preview unavailable: {refused}"));
+    shot(&mut app, "preview-unavailable");
+    assert_eq!(
+        app.state().w.session.as_ref().unwrap().preview_position(),
+        None
+    );
+    assert_eq!(app.get_by_label("Page Number").value().as_deref(), Some(""));
+    assert!(app.get_by_label("Previous").accesskit_node().is_disabled());
+    app.state_mut().apply(&ctx, Action::SelectLayout(1));
+    shows(&mut app, "Row 07 - café / record 1");
+    shot(&mut app, "preview-recovered");
+    assert_eq!(
+        app.state().w.session.as_ref().unwrap().preview_position(),
+        Some((0, 3))
+    );
+    assert_eq!(
+        app.get_by_label("Page Number").value().as_deref(),
+        Some("1")
     );
     let session = app.state().w.session.as_ref().unwrap();
     assert_eq!(session.current, 2);

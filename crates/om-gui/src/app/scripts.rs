@@ -345,7 +345,7 @@ impl OpenMakerApp {
                 .w
                 .session
                 .as_ref()
-                .and_then(crate::session::Session::preview_position)
+                .and_then(crate::session::Session::planned_preview_position)
                 .map_or(0, |p| p.0),
             mode: self.w.mode.runtime(),
             view: match self.w.view {
