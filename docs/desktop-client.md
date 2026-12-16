@@ -498,11 +498,12 @@ and 0 from the Commit Records after them (a relay capture of 2026-11-26,
 client's scripts get the same: `record.prepare_edit` refuses Set Field
 with 6 before a record session opens or the record is locked, so Commit
 Records has nothing to commit
-([#921](https://github.com/OpenMaker-Dev/openmaker/issues/921)). Two Set
-Fields still answer 0 and leave the refusal to Commit Records (6): one
-that sets a field to the value it holds, which opens no edit, and one into
-a related record's field, which is written only at the commit; FileMaker
-Pro's answers to these are not measured
+([#921](https://github.com/OpenMaker-Dev/openmaker/issues/921)). A Set
+Field that sets a field to the value it holds, which opens no edit, and
+one into a related record's field, which a related draft keeps until the
+commit, ask the provider whether the file can be written
+(`DataProvider::refuse_read_only`) and answer 6 too. FileMaker Pro's
+answers to these two are inferred from the measured one, not measured
 ([#2033](https://github.com/OpenMaker-Dev/openmaker/issues/2033)). On a
 local file that cannot be written FileMaker Pro's answers are inferred to
 be the same, not measured. The host's word counts at Open only: a file
