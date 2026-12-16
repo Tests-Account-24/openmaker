@@ -649,6 +649,9 @@ impl ImportSourceDialog {
 /// chosen by path, absolute or relative to the Documents folder.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct ContainerFileDialog {
+    /// Insert Picture offers image filters in the Windows file dialog.
+    #[cfg(target_os = "windows")]
+    pub pictures: bool,
     /// The step's name: "Insert Picture", "Export Field Contents".
     pub title: String,
     /// The field, as `Table::Field`.

@@ -3264,7 +3264,7 @@ impl OpenMakerApp {
         // own may not be seen (a Wayland session). They were read as the
         // command was chosen, before any close of the front file.
         let asking = matches!(launch, Launch::OpenFile { asking: true })
-            || ctx.input(|i| i.modifiers.shift || i.modifiers.alt);
+            || crate::file_panel::asks_for_account(ctx);
         let wake = ctx.clone();
         let shown =
             crate::file_panel::FilePanel::show(request, parent, move || wake.request_repaint());
@@ -3319,7 +3319,7 @@ impl OpenMakerApp {
     fn open_chosen(&mut self, ctx: &egui::Context, path: std::path::PathBuf, asking: bool) {
         self.open_file = None;
         if self.status == ConnectStatus::Idle && self.w.session.is_none() {
-            let ask = asking || ctx.input(|i| i.modifiers.shift || i.modifiers.alt);
+            let ask = asking || crate::file_panel::asks_for_account(ctx);
             self.open_local_with(
                 ctx,
                 om_data::LocalFile {
@@ -5608,7 +5608,7 @@ impl OpenMakerApp {
             Action::ShowOpenFile => {
                 // Read now: a close of the front file comes first, and the
                 // keys may be let go meanwhile.
-                let asking = ctx.input(|i| i.modifiers.shift || i.modifiers.alt);
+                let asking = crate::file_panel::asks_for_account(ctx);
                 self.launch(ctx, Launch::OpenFile { asking });
             }
             Action::ShowHome(tab) => self.launch(ctx, Launch::Home(tab)),

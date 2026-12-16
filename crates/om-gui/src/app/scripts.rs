@@ -2789,6 +2789,11 @@ impl OpenMakerApp {
                         let ctx = ctx.clone();
                         let message = format!("Into field {}", dialog.field);
                         let request = crate::file_panel::Request::open(&dialog.title, &message);
+                        #[cfg(target_os = "windows")]
+                        let request = crate::file_panel::Request {
+                            pictures: dialog.pictures,
+                            ..request
+                        };
                         crate::file_panel::FilePanel::show(&request, parent, move || {
                             ctx.request_repaint()
                         })
