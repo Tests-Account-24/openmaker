@@ -108,6 +108,9 @@ pub(crate) struct Mark {
     /// its label is not drawn.
     pub item: Rect,
     pub value: String,
+    /// The label's box when it is drawn. Preview exposes an item only
+    /// where its marker or this label shows.
+    pub label: Option<Rect>,
 }
 
 pub(super) fn prepare(
@@ -177,17 +180,21 @@ pub(super) fn prepare(
     };
     let mut text = Vec::new();
     let places = styles.place(rect, &sizes, Some(size as f32), options::Markers::Printed);
-    for ((item, lines), place) in items.into_iter().zip(labels).zip(places) {
+    // A field smaller than the least usable marker shrinks it. Refuse one
+    // whose cross would not show, as the checked and empty items would
+    // print alike.
+    let thickest = styles.marker_border();
+    for (((item, lines), place), label) in items.into_iter().zip(labels).zip(places).zip(sizes) {
         if !place.bounds.is_positive() {
             continue;
         }
-        let checked = options::checked(&value, item);
-        let (style, width, border, ink) = options::marker(&styles, checked);
-        if width > f64::from(place.mark.width()) {
+        if !options::shows_state(place.mark.width(), thickest) {
             return Err(ReportError::unsupported(
-                "A checkbox border exceeds its marker",
+                "A checkbox is too small to show whether it is checked",
             ));
         }
+        let checked = options::checked(&value, item);
+        let (style, width, border, ink) = options::marker(&styles, checked);
         for color in [style.background, Some(border), checked.then_some(ink)]
             .into_iter()
             .flatten()
@@ -202,6 +209,8 @@ pub(super) fn prepare(
             ink: checked.then_some(ink),
             item: points(place.bounds),
             value: item.to_owned(),
+            label: (visible && place.label_fits)
+                .then(|| points(egui::Rect::from_min_size(place.label, label))),
         });
         if visible && place.label_fits {
             for mut line in lines {
@@ -269,11 +278,12 @@ pub(super) fn encode(
         }
         if let Some(paint) = check.ink.map(paint).transpose()?.flatten() {
             let opened = open(c, &paint, alphas);
+            let inset = f64::from(options::CROSS_INSET);
             let (left, right, top, bottom) = (
-                (r.left + 1.0) as f32,
-                (r.right - 1.0) as f32,
-                (h - r.top - 1.0) as f32,
-                (h - r.bottom + 1.0) as f32,
+                (r.left + inset) as f32,
+                (r.right - inset) as f32,
+                (h - r.top - inset) as f32,
+                (h - r.bottom + inset) as f32,
             );
             c.set_stroke_rgb(paint.rgb[0], paint.rgb[1], paint.rgb[2])
                 .set_line_width(0.8)

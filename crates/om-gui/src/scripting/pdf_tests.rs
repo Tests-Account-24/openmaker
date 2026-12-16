@@ -3570,6 +3570,45 @@ fn checkbox_sets_print_the_list_and_mark_each_records_choices() {
             assert_eq!(page.get_pixel(x, y)[0] < 180, checked, "{label} row {i}");
         }
     }
+    // In a 3 pt font the markers keep their least usable size, 6 pt with
+    // a 1 pt border, in rows tall enough for them: record 101's checked Red
+    // prints a cross that record 103's empty Red does not.
+    let mut small = layout.clone();
+    small.objects.objects[2].style = Some(style(3.0, false, None));
+    let printed = render(&small, &mut rows).unwrap();
+    let scene =
+        report::prepare_page(&small, &printed.plan, 0, &Default::default(), &mut rows).unwrap();
+    let sets: Vec<_> = (scene.parts.iter().flat_map(|part| &part.objects))
+        .filter(|object| !object.checks.is_empty())
+        .collect();
+    assert_eq!(sets.len(), 4);
+    for set in &sets[1..] {
+        let [red, blue] = &set.checks[..] else {
+            panic!("{set:?}")
+        };
+        assert_eq!((red.bounds.width(), red.bounds.height()), (6.0, 6.0));
+        assert!(blue.bounds.top >= red.bounds.bottom + 2.0, "{set:?}");
+    }
+    let (checked, empty) = (&sets[1].checks[0], &sets[3].checks[0]);
+    assert_eq!(
+        (checked.value.as_str(), empty.value.as_str()),
+        ("Red", "Red")
+    );
+    assert!(checked.checked() && !empty.checked());
+    let page = raster(&printed.bytes, 0);
+    let ink = |mark: &report::checkbox::Mark, x: u32, y: u32| {
+        page.get_pixel(mark.bounds.left as u32 + x, mark.bounds.top as u32 + y)[0]
+    };
+    let crossed = (0..6)
+        .flat_map(|y| (0..6).map(move |x| (x, y)))
+        .filter(|&(x, y)| ink(checked, x, y).abs_diff(ink(empty, x, y)) > 60)
+        .count();
+    assert!(crossed >= 4, "{crossed} pixels differ");
+    // A field too small for a marker that can show its cross refuses.
+    let mut tiny = layout.clone();
+    tiny.objects.objects[0].bounds = Some(rect(20., 0., 150., 3.));
+    assert_eq!(render(&tiny, &mut rows).unwrap_err().code, 3);
+
     // FileMaker Pro 26.1.1 printed a one-item set in a 9 pt font, with no
     // padding, as an 8 pt square with a 1 pt outline 2 pt from the field's
     // top and left, at each of these heights; the wider fields showed the
@@ -3730,6 +3769,26 @@ fn checkbox_sets_print_the_list_and_mark_each_records_choices() {
     let edge = left + printed.plan.paper.printable_width() as f32;
     let cut = (items[0].2.right() - edge).abs() < 0.01;
     assert!(items[0].2.left() < edge && cut, "{:?}", items[0].2);
+    // Where only an item's blank inset shows, nothing of it is drawn and
+    // Preview does not expose it: Blue's column starts inside this field,
+    // its marker 2 pt later past the field's right, with no label.
+    let mut inset = layout.clone();
+    inset.objects.objects[0].bounds = Some(rect(20., 0., 42.5, 20.));
+    let plan = render(&inset, &mut rows).unwrap().plan;
+    let scene = report::prepare_page(&inset, &plan, 0, &Default::default(), &mut rows).unwrap();
+    let set = &scene.parts[0].objects[0];
+    let blue = &set.checks[1];
+    assert!(blue.item.width() > 0.0 && blue.bounds.left > set.bounds.right);
+    let (labels, items) = exposed(&inset, &mut rows);
+    assert_eq!(labels[0], 1);
+    assert_eq!(states(&items[..1]), [item("Red", true)]);
+    assert_eq!(states(&items[1..]), expected[2..]);
+    // The same for a field starting 1 pt before the printable width.
+    let mut edge = wide.clone();
+    let printable = printed.plan.paper.printable_width();
+    edge.objects.objects[0].bounds = Some(rect(printable - 1., 0., 150., 20.));
+    let (_, items) = exposed(&edge, &mut rows);
+    assert_eq!(states(&items), expected[2..]);
     // Denying the field, limiting the records or denying the list must
     // also guard a source that reads labels without reading field values.
     let mut access = super::print_tests::no_print_no_export();
