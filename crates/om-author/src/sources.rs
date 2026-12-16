@@ -1398,7 +1398,7 @@ impl Service {
                     stopped_by = Some("max_bytes");
                     break;
                 };
-                let texts = Service::with_related_names(opened, &mut names, |recording| {
+                let texts = Service::render_with_names(opened, &mut names, |recording| {
                     render(&object, recording, room, !first)
                 })?;
                 let texts = if !texts.cut() {
@@ -1432,7 +1432,7 @@ impl Service {
                         )
                         .into());
                     };
-                    let texts = Service::with_related_names(opened, &mut names, |recording| {
+                    let texts = Service::render_with_names(opened, &mut names, |recording| {
                         render(&object, recording, room, false)
                     })?;
                     let kept = texts.parts.iter().flatten();
@@ -1545,7 +1545,7 @@ impl Service {
             let mut last = None;
             for key in keys {
                 let object = loaded.object(*key);
-                let hits = Service::with_related_names(opened, &mut names, |recording| {
+                let hits = Service::render_with_names(opened, &mut names, |recording| {
                     search_object(&object, recording, &needle, after, room, &loaded.file)
                 })?;
                 if let Some(error) = hits.error {

@@ -197,6 +197,8 @@ pub fn concat_within(a: Value, b: Value, cx: &Ctx) -> Result<Value, CalcError> {
         Value::Text(t)
         | Value::NumberText(_, t)
         | Value::DateText(_, t)
+        | Value::TimeText(_, t)
+        | Value::TimestampText(_, t)
         | Value::InvalidDate(t) => t.with_json_state(0),
         other => other.to_text(cx),
     };
@@ -315,7 +317,9 @@ pub fn compare_op(a: &Value, op: CompareOp, b: &Value, cx: &Ctx) -> Value {
 /// 1:00:00) and gives a number otherwise; empty input stays empty.
 pub fn abs(a: &Value, cx: &Ctx) -> Value {
     match a {
-        Value::Time(t) => Value::Time(Time::from_micros(t.micros().abs(), TimeStyle::Elapsed)),
+        Value::Time(t) | Value::TimeText(t, _) => {
+            Value::Time(Time::from_micros(t.micros().abs(), TimeStyle::Elapsed))
+        }
         v if v.is_empty() => v.clone(),
         v => Value::Number(v.numeric_operand(cx).abs()),
     }

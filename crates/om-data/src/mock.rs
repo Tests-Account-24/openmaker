@@ -392,30 +392,42 @@ fn contact_details() -> LayoutGeometry {
         top,
         height,
     };
-    let object = |kind_name: &str, top: f64, left: f64, bottom: f64, right: f64| ObjectGeom {
-        kind_name: kind_name.into(),
-        rect: GeomRect {
-            top,
-            left,
-            bottom,
-            right,
-        },
-        field_name: None,
-        ..Default::default()
+    // Every object is at the top level, so Select All can pick it by kind.
+    let object = |kind: om_layout::ObjectKind, top: f64, left: f64, bottom: f64, right: f64| {
+        use om_layout::ObjectKind::*;
+        ObjectGeom {
+            kind_name: match kind {
+                Text => "Text",
+                Button => "Button",
+                Rectangle => "Rectangle",
+                _ => "Field",
+            }
+            .into(),
+            rect: GeomRect {
+                top,
+                left,
+                bottom,
+                right,
+            },
+            field_name: None,
+            selection: crate::layout_selection::Target::Object(kind),
+            ..Default::default()
+        }
     };
+    use om_layout::ObjectKind::{Button, Field, Rectangle, Text};
     let mut objects = vec![
-        object("Text", 18.0, 20.0, 42.0, 240.0),
-        object("Button", 18.0, 440.0, 42.0, 540.0),
-        object("Rectangle", 72.0, 12.0, 236.0, 548.0),
+        object(Text, 18.0, 20.0, 42.0, 240.0),
+        object(Button, 18.0, 440.0, 42.0, 540.0),
+        object(Rectangle, 72.0, 12.0, 236.0, 548.0),
     ];
     for (row, right) in [420.0, 420.0, 420.0, 300.0].into_iter().enumerate() {
         let top = 92.0 + row as f64 * 36.0;
-        objects.push(object("Text", top, 24.0, top + 22.0, 124.0));
-        let mut field = object("Field", top, 132.0, top + 22.0, right);
+        objects.push(object(Text, top, 24.0, top + 22.0, 124.0));
+        let mut field = object(Field, top, 132.0, top + 22.0, right);
         field.field_name = Some(["First Name", "Last Name", "Email", "Created"][row].into());
         objects.push(field);
     }
-    objects.push(object("Text", 258.0, 20.0, 278.0, 200.0));
+    objects.push(object(Text, 258.0, 20.0, 278.0, 200.0));
     LayoutGeometry {
         revision: None,
         width: 560.0,

@@ -58,7 +58,7 @@ use om_layout::object::AutosizingAnchors;
 use om_layout::{LayoutObject, ObjectKind, PartKind, Rect};
 use om_protocol::authoring::{self as wire, status};
 use om_provider::{Authoring, AuthoringError, NativeProvider, ScriptDefinitions};
-use om_scripts::display::{Lookup, StepNames, MAX_PASTE_BYTES, MAX_PASTE_STEPS};
+use om_scripts::display::{Lookup, NoStepNames, StepNames, MAX_PASTE_BYTES, MAX_PASTE_STEPS};
 use serde_json::{json, Value};
 
 use crate::api::{
@@ -71,6 +71,7 @@ use crate::api::{
     PlacePortalParams, PlaceTextParams, PlaceWebViewerParams, PlacementParams, RunScriptParams,
     ScriptParams, TextParams, ValueListParams, ValueListValuesParams, API_VERSION,
 };
+use crate::button_action;
 use crate::catalog::{self, CommandSpec, Grant, Needs};
 use crate::refs::{self, reference};
 use crate::source::{self, Compiled};
@@ -105,7 +106,7 @@ impl From<AuthorError> for ReadRetry {
 /// A `StepNames` + `om_formula::Names` adapter over a [`CalcSchema`] that
 /// records any pending external occurrences whose names or fields are queried,
 /// so the caller opens only the related files a script actually references.
-pub(crate) struct RecordingNames<'a> {
+struct RecordingNames<'a> {
     schema: &'a CalcSchema,
     needed: RefCell<BTreeSet<u64>>,
 }
@@ -173,6 +174,10 @@ impl om_formula::Names for RecordingNames<'_> {
 
     fn find_custom_function(&self, name: &str) -> Option<u64> {
         self.schema.names().find_custom_function(name)
+    }
+
+    fn custom_function_shared(&self, name: &str) -> bool {
+        self.schema.names().custom_function_shared(name)
     }
 
     fn plugin_function(
@@ -1225,18 +1230,16 @@ impl Service {
         names: &mut Arc<CalcSchema>,
         steps: &[om_scripts::ScriptStep],
     ) -> Result<(String, Vec<source::StepText>), AuthorError> {
-        Self::with_related_names(opened, names, |recording| {
-            source::script_text(steps, recording)
-        })
+        Self::render_with_names(opened, names, |names| source::script_text(steps, names))
     }
 
-    /// `render` with the file's names, run again after opening the
-    /// external occurrences whose names or fields it looked up, until it
-    /// looks up no other.
-    pub(crate) fn with_related_names<T>(
+    /// Run `render` with the file's `names`, opening the external
+    /// occurrences whose names or fields it asked for and running it again,
+    /// until it asks for none it has not had.
+    pub(crate) fn render_with_names<T>(
         opened: &mut Opened,
         names: &mut Arc<CalcSchema>,
-        render: impl Fn(&RecordingNames<'_>) -> T,
+        render: impl Fn(&dyn StepNames) -> T,
     ) -> Result<T, AuthorError> {
         let mut tried = BTreeSet::new();
         loop {
@@ -2070,15 +2073,31 @@ impl Service {
             out["data_sources"] = json!(sources);
             probed = true;
         }
+        if wanted(Part::Occurrences) || wanted(Part::DataSources) {
+            // From the file's own data source definitions, never from what
+            // this connection's earlier reads met opening related files (it
+            // opens them on demand), so the same file gives the same
+            // warnings whatever was asked before. No related file is opened
+            // to find out whether it is hosted or admits the account.
+            let warnings = opened.data_source_warnings().map_err(Self::read_error)?;
+            probed = true;
+            // They check the data sources of the occurrences this connection
+            // last read, at its open when only data sources are asked for.
+            // Another client's change since then, or between the reads
+            // above, has notified the connection by now: a new connection
+            // answers instead, as for the schema above.
+            if reused && opened.take_host_changes() {
+                return Err(ReadRetry::Stale);
+            }
+            if !warnings.is_empty() {
+                out["related_file_warnings"] = json!(warnings);
+            }
+        }
         if !probed && reused {
             opened.probe_host().map_err(Self::read_error)?;
             if opened.take_host_changes() {
                 return Err(ReadRetry::Stale);
             }
-        }
-        let warnings = opened.related_file_warnings().to_vec();
-        if !warnings.is_empty() {
-            out["related_file_warnings"] = json!(warnings);
         }
         Ok(out)
     }
@@ -4818,6 +4837,49 @@ impl Service {
             .find(|f| f.id == id)
     }
 
+    /// The action of each of `decoded`'s objects, in their stored order:
+    /// one for each button, button bar segment, grouped button and popover
+    /// button ([`button_action`]). Kept by position, not by key, as a
+    /// damaged layout can give two objects the same key. The file's names
+    /// are read only when one performs a step.
+    fn button_actions(
+        &self,
+        layout: &mut LoadedLayout,
+        decoded: &om_layout::Layout,
+    ) -> Result<Vec<Option<Value>>, AuthorError> {
+        let stored: Vec<Option<button_action::Stored>> = decoded
+            .objects
+            .objects
+            .iter()
+            .map(button_action::stored)
+            .collect();
+        let (file, layout_id) = (self.file(), layout.id);
+        let render = |names: &dyn StepNames| {
+            let mut budget = button_action::Budget::default();
+            stored
+                .iter()
+                .map(|action| {
+                    let action = action.as_ref()?;
+                    Some(button_action::action_json(
+                        action,
+                        layout_id,
+                        &file,
+                        names,
+                        &mut budget,
+                    ))
+                })
+                .collect()
+        };
+        if !stored.iter().flatten().any(button_action::Stored::is_step) {
+            return Ok(render(&NoStepNames));
+        }
+        // Without the file's names every reference shows as `<unknown>`.
+        match layout.opened.calc_schema().map_err(Self::read_error)? {
+            Some(mut names) => Self::render_with_names(&mut layout.opened, &mut names, render),
+            None => Ok(render(&NoStepNames)),
+        }
+    }
+
     /// An object as `get_layout` and the placements list it.
     fn object_json(
         &self,
@@ -4913,11 +4975,19 @@ impl Service {
                 })
             })
             .collect();
+        let actions = self.button_actions(&mut layout, &decoded)?;
         let objects: Vec<Value> = decoded
             .objects
             .objects
             .iter()
-            .map(|o| self.object_json(&layout, &decoded, o))
+            .zip(actions)
+            .map(|(o, action)| {
+                let mut value = self.object_json(&layout, &decoded, o);
+                if let Some(action) = action {
+                    value["action"] = action;
+                }
+                value
+            })
             .collect();
         let stack: Vec<String> = decoded
             .objects

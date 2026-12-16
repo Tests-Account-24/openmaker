@@ -14,7 +14,7 @@ mod common;
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
-use egui_kittest::kittest::Queryable;
+use egui_kittest::kittest::{NodeT as _, Queryable};
 use om_data::calc::{Ctx, Date, Locale, ValueType};
 use om_data::formula::{compile, formatted, polish, Context, NameTable};
 use om_data::found::{FoundSet, FoundSetChange, MemoryFoundSet};
@@ -1349,6 +1349,62 @@ fn menu_transfers_obey_commit_veto_and_provider_refusal() {
         assert!(app.query_by_label(dialog).is_none());
         common::click(&mut app, "OK");
         wait_idle(&mut app);
+    }
+}
+
+/// During Pause/Resume Script the File menu keeps Print and Save/Send
+/// Records As > PDF, and turns off Import Records > File, Export Records
+/// and Excel under submenu headings that stay on. Continue gives them
+/// back (FileMaker Pro 26.1.1, script-runtime.md 6.2).
+#[test]
+fn a_pause_turns_off_the_file_menus_transfers_but_not_print_or_pdf() {
+    let pause = script(1002, "Pause", vec![step(62)]);
+    let (mut app, _state) = open_with(State {
+        scripts: ScriptCatalog {
+            scripts: vec![pause],
+            ..Default::default()
+        },
+        ..Default::default()
+    });
+    // Each submenu's items, and whether a pause leaves each on.
+    let menus = [
+        (
+            None,
+            &[("Print...", true), ("Export Records...", false)][..],
+        ),
+        (
+            Some(("Import Records", "import")),
+            &[("File...", false)][..],
+        ),
+        (
+            Some(("Save/Send Records As", "save")),
+            &[("Excel...", false), ("PDF...", true)][..],
+        ),
+    ];
+    run(&mut app, "Pause");
+    common::wait_until(&mut app, "the pause", |app| app.state().script_paused());
+    for paused in [true, false] {
+        common::open_menu(&mut app, "File");
+        for (submenu, items) in menus {
+            if let Some((submenu, name)) = submenu {
+                let heading = app.get_by_label(submenu);
+                assert!(!heading.accesskit_node().is_disabled(), "{submenu}");
+                heading.hover();
+                app.run_steps(2);
+                if paused {
+                    shot(&mut app, &format!("paused-file-menu-{name}"));
+                }
+            }
+            for &(item, at_pause) in items {
+                let on = !app.get_by_label(item).accesskit_node().is_disabled();
+                assert_eq!(on, at_pause || !paused, "{item}, paused {paused}");
+            }
+        }
+        common::open_menu(&mut app, "File");
+        if paused {
+            common::click(&mut app, "Continue");
+            wait_idle(&mut app);
+        }
     }
 }
 

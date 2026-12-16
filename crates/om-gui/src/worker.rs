@@ -1848,6 +1848,7 @@ mod tests {
             start: Start::Script { id: 1 },
             window: window.clone(),
             others: Vec::new(),
+            peer_windows: Default::default(),
             context: Default::default(),
         };
         worker

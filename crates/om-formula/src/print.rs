@@ -70,13 +70,13 @@ pub fn print_into(tokens: &[Token], ctx: &Context<'_>, out: &mut dyn Write) -> f
                     .id()
                     .and_then(|id| names.custom_function(id))
                     .map(|f| f.name);
-                name_or(name, FUNCTION_MISSING, out)?;
+                catalog_name(name, FUNCTION_MISSING, out)?;
             }
             Token::PluginFunction(id) => {
                 let name = catalog::builtin(*id)
                     .map(|b| b.name)
                     .or_else(|| names.plugin_function(*id).map(|f| f.name));
-                name_or(name, FUNCTION_MISSING, out)?;
+                catalog_name(name, FUNCTION_MISSING, out)?;
             }
             Token::Op(op) => out.write_str(op.name().unwrap_or(FUNCTION_MISSING))?,
         }
@@ -119,13 +119,23 @@ fn field(f: &Field, names: &dyn Names, out: &mut dyn Write) -> fmt::Result {
     let occurrence = f.occurrence.id();
     if f.flags & Field::TABLE_PRESENT != 0 {
         let name = occurrence.and_then(|o| names.occurrence_name(o));
-        name_or(name, TABLE_MISSING, out)?;
+        catalog_name(name, TABLE_MISSING, out)?;
         out.write_str("::")?;
     }
     let name = occurrence
         .zip(f.field.id())
         .and_then(|(o, id)| names.field_name(o, id));
-    name_or(name, FIELD_MISSING, out)
+    catalog_name(name, FIELD_MISSING, out)
+}
+
+/// The current name of a field, occurrence or function the formula refers
+/// to by id, or `missing`. `${...}` ends at the first `}`, so a name
+/// holding one cannot be written to read back as itself: it shows as
+/// missing, a text that does not compile, rather than as one that would
+/// compile to another reference (OpenMaker's choice; no text names it in
+/// FileMaker either, calc-encoding.md 6.1).
+fn catalog_name(name: Option<&str>, missing: &str, out: &mut dyn Write) -> fmt::Result {
+    name_or(name.filter(|name| !name.contains('}')), missing, out)
 }
 
 fn name_or(name: Option<&str>, missing: &str, out: &mut dyn Write) -> fmt::Result {

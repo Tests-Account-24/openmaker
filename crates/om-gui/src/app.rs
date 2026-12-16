@@ -254,6 +254,16 @@ pub(crate) mod shortcuts {
     pub const REDO: KeyboardShortcut = KeyboardShortcut::new(CMD.plus(Modifiers::SHIFT), Key::Z);
     pub const MINIMIZE: KeyboardShortcut = KeyboardShortcut::new(CMD, Key::M);
     pub const SELECT_ALL: KeyboardShortcut = KeyboardShortcut::new(CMD, Key::A);
+    /// Layout mode's Select Same: Command-Option-A on macOS, Ctrl+Shift+A
+    /// on Windows (Claris's keyboard shortcut lists), and here elsewhere.
+    pub const SELECT_SAME: KeyboardShortcut = KeyboardShortcut::new(
+        if cfg!(target_os = "macos") {
+            CMD.plus(Modifiers::ALT)
+        } else {
+            CMD.plus(Modifiers::SHIFT)
+        },
+        Key::A,
+    );
     pub const ZOOM_IN: KeyboardShortcut = KeyboardShortcut::new(CMD, Key::Plus);
     pub const ZOOM_IN_ALTERNATE: KeyboardShortcut = KeyboardShortcut::new(CMD, Key::Equals);
     pub const ZOOM_OUT: KeyboardShortcut = KeyboardShortcut::new(CMD, Key::Minus);
@@ -339,12 +349,25 @@ impl LayoutTool {
         )
     }
 
+    /// What Edit > Select All selects with this tool: everything with the
+    /// Selection tool, otherwise the objects of the tool's default kind
+    /// (Claris: "Click the tool for the type of object to select, then
+    /// choose Edit menu > Select All"). Only the Selection and Rectangle
+    /// tools were measured. Without sub-tools, Shape Tools stands for the
+    /// Rectangle tool. Charts, web viewers and plug-in objects share one
+    /// stored kind, and the Panel tools' controls are selected through
+    /// their panels, so those tools have no Select All here.
     fn select_all_filter(self) -> Option<om_data::layout_selection::SelectAll> {
         use om_data::layout_selection::SelectAll;
+        use om_layout::ObjectKind;
         match self {
             Self::Selection => Some(SelectAll::Layout),
-            Self::Shape => Some(SelectAll::Kind(om_layout::ObjectKind::Rectangle)),
-            _ => None,
+            Self::Text => Some(SelectAll::Kind(ObjectKind::Text)),
+            Self::Shape => Some(SelectAll::Kind(ObjectKind::Rectangle)),
+            Self::Field => Some(SelectAll::Kind(ObjectKind::Field)),
+            Self::Button => Some(SelectAll::Kind(ObjectKind::Button)),
+            Self::Portal => Some(SelectAll::Kind(ObjectKind::Portal)),
+            Self::Panel | Self::Chart | Self::WebViewer | Self::FormatPainter | Self::Part => None,
         }
     }
 }
@@ -672,6 +695,9 @@ pub(crate) enum Action {
     RevertLayout,
     /// Edit > Select All in Layout mode changes the window's selection.
     SelectAllLayoutObjects,
+    /// Select Same: Edit > Select All with Option (macOS) or Shift held,
+    /// or its own shortcut, selects the objects of the selected kinds.
+    SelectSameLayoutObjects,
     /// An arrow key moves the selection in the current layout draft.
     NudgeLayoutObjects(Delta),
     /// Delete or Edit > Clear in Layout mode: delete the selected object,
@@ -694,6 +720,8 @@ pub(crate) enum Action {
     EditValueList(u64),
     /// Edit Value List's OK: save the list's values.
     SetValueListValues(om_data::value_lists::ValuesChange),
+    /// Explicit confirmation from the stopped close, including its target.
+    DiscardHiddenEdit(scripts::HiddenEdit),
     DismissAlert,
     /// Close the host administrator's message shown (`host_message`).
     DismissHostMessage,
@@ -1991,6 +2019,17 @@ impl OpenMakerApp {
                 (false, false)
             },
             layout_select_all: input && self.can_select_all_layout_objects(ctx),
+            // FileMaker's menu choice for Select Same: Option on macOS,
+            // Shift on Windows.
+            layout_select_same_held: input
+                && ctx.input(|input| {
+                    if cfg!(target_os = "macos") {
+                        input.modifiers.alt
+                    } else {
+                        input.modifiers.shift
+                    }
+                }),
+            layout_select_same: input && self.can_select_same_layout_objects(ctx),
             layout_delete: self.w.mode == Mode::Layout
                 && self.design_allowed()
                 && self.w.session.as_ref().is_some_and(|session| {
@@ -3894,6 +3933,16 @@ impl OpenMakerApp {
         self.w.tool.select_all_filter().is_some() && self.layout_selection_session(ctx).is_some()
     }
 
+    /// Select Same works from the Selection tool's selection ("with the
+    /// arrow pointer, click an object"), when a selected object has a kind
+    /// to match.
+    fn can_select_same_layout_objects(&self, ctx: &egui::Context) -> bool {
+        self.w.tool == LayoutTool::Selection
+            && self
+                .layout_selection_session(ctx)
+                .is_some_and(|session| !self.w.layout_workspace.same_kinds(session).is_empty())
+    }
+
     /// A dialog, alert or confirmation of the app's is open: the host's
     /// message waits for it ([`Self::host_message_shown`]).
     fn dialog_open(&self) -> bool {
@@ -4141,6 +4190,14 @@ impl OpenMakerApp {
                         {
                             has_selection = true;
                             Action::SelectAllLayoutObjects
+                        }
+                        _ if layout_keys
+                            && has_selection
+                            && self.w.tool == LayoutTool::Selection
+                            && *key == shortcuts::SELECT_SAME.logical_key
+                            && modifiers.matches_exact(shortcuts::SELECT_SAME.modifiers) =>
+                        {
+                            Action::SelectSameLayoutObjects
                         }
                         Key::Delete | Key::Backspace
                             if has_selection && !typing && modifiers.is_none() =>
@@ -4464,6 +4521,12 @@ impl OpenMakerApp {
             (None, Some(error)) => (error.clone(), Action::DismissAlert),
             (None, None) => return,
         };
+        let offer = self
+            .script
+            .discard_offer
+            .as_ref()
+            .filter(|(_, text)| self.forced_alert.is_none() && *text == message)
+            .map(|(target, _)| *target);
         let frame = egui::Frame::new()
             .fill(theme::DIALOG_BG)
             .stroke(egui::Stroke::new(1.0, theme::BORDER))
@@ -4474,7 +4537,7 @@ impl OpenMakerApp {
             .frame(frame)
             .backdrop_color(theme::SCRIM)
             .show(ctx, |ui| {
-                ui.set_width(260.0);
+                ui.set_width(if offer.is_some() { 300.0 } else { 260.0 });
                 ui.vertical_centered(|ui| {
                     let (rect, _) = ui.allocate_exact_size(vec2(52.0, 52.0), egui::Sense::hover());
                     ui.painter()
@@ -4511,9 +4574,7 @@ impl OpenMakerApp {
                             });
                         });
                     ui.add_space(14.0);
-                    let ok = widgets::dialog_button(ui, "OK", true, true);
-                    // Alerts are modal: only OK, Return or Escape dismiss
-                    // them, never a click outside. Only a new press: the
+                    // Return and Escape always keep the edit. Only a new press: the
                     // repeats of a key held since an earlier alert do not
                     // dismiss the next one too (#859).
                     let key = ui.input(|input| {
@@ -4529,7 +4590,30 @@ impl OpenMakerApp {
                             )
                         })
                     });
-                    if ok.clicked() || key {
+                    if let Some(target) = offer {
+                        ui.horizontal(|ui| {
+                            let discard = widgets::dialog_button(
+                                ui,
+                                "Discard Changes",
+                                false,
+                                !self.script.running,
+                            );
+                            ui.with_layout(
+                                egui::Layout::right_to_left(egui::Align::Center),
+                                |ui| {
+                                    let keep =
+                                        widgets::dialog_button(ui, "Keep Changes", true, true);
+                                    if key || keep.clicked() {
+                                        actions.push(dismiss.clone());
+                                    } else if discard.clicked()
+                                        && !ui.input(|i| i.key_pressed(Key::Enter))
+                                    {
+                                        actions.push(Action::DiscardHiddenEdit(target));
+                                    }
+                                },
+                            );
+                        });
+                    } else if widgets::dialog_button(ui, "OK", true, true).clicked() || key {
                         actions.push(dismiss.clone());
                     }
                 });
@@ -4859,14 +4943,16 @@ impl OpenMakerApp {
 
     /// The Save Records as commands the menus and toolbars offer: those
     /// that can run, while the window takes `input` and no script or dialog
-    /// is in the way.
+    /// is in the way. A paused script leaves PDF alone (script-runtime.md
+    /// 6.2).
     fn save_records_enabled(&self, input: bool) -> Vec<SaveFormat> {
         if !input || self.script.busy() || self.script.prompt.is_some() {
             return Vec::new();
         }
+        let commands = self.browse_commands();
         SaveFormat::ALL
             .into_iter()
-            .filter(|format| self.can_save_records(*format))
+            .filter(|format| commands.allows(format.step_id()) && self.can_save_records(*format))
             .collect()
     }
 
@@ -4936,12 +5022,19 @@ impl OpenMakerApp {
             action => action,
         };
         // A deferred menu command may already have run field-exit triggers.
-        // Stop it or a shortcut before a save or its commit triggers.
+        // Stop it or a shortcut before a save or its commit triggers. A
+        // transfer the user chose before the pause, resuming after its save
+        // (`bypass`, as when an OnWindowTransaction script paused during
+        // that save), still runs: only one chosen during the pause stops.
         if self.w.mode == Mode::Browse && self.script_paused() {
+            let transfer = !self.script.bypass;
             let step = match &action {
                 Action::NewRecord => Some(steps::NEW_RECORD),
                 Action::DuplicateRecord => Some(steps::DUPLICATE_RECORD),
                 Action::DeleteRecord => Some(steps::DELETE_RECORD),
+                Action::ImportRecords if transfer => Some(steps::IMPORT_RECORDS),
+                Action::ExportRecords if transfer => Some(steps::EXPORT_RECORDS),
+                Action::SaveRecordsAs(format) if transfer => Some(format.step_id()),
                 Action::Step(id, _) => Some(*id),
                 _ => None,
             };
@@ -5739,6 +5832,14 @@ impl OpenMakerApp {
                     let session = self.w.session.as_ref().expect("checked layout");
                     self.w.layout_workspace.select_all(session, filter);
                     self.w.tool = LayoutTool::Selection;
+                    self.w.layout_workspace.field_tool_locked = false;
+                    ctx.request_repaint();
+                }
+            }
+            Action::SelectSameLayoutObjects => {
+                if self.can_select_same_layout_objects(ctx) {
+                    let session = self.w.session.as_ref().expect("checked layout");
+                    self.w.layout_workspace.select_same(session);
                     ctx.request_repaint();
                 }
             }
@@ -5892,7 +5993,9 @@ impl OpenMakerApp {
                     self.request_page(ctx, key);
                 }
             }
+            Action::DiscardHiddenEdit(target) => self.discard_hidden_edit(ctx, target),
             Action::DismissAlert => {
+                self.script.discard_offer = None;
                 if self.waiting_alerts.front() == self.error.as_ref() {
                     self.waiting_alerts.pop_front();
                 }
@@ -10152,6 +10255,7 @@ mod tests {
         let save = egui::RawInput {
             events: vec![
                 key(Key::A, Modifiers::COMMAND),
+                key(Key::A, shortcuts::SELECT_SAME.modifiers),
                 key(Key::ArrowRight, Modifiers::NONE),
                 key(Key::S, Modifiers::COMMAND),
             ],
@@ -10164,6 +10268,7 @@ mod tests {
                 actions,
                 [
                     Action::SelectAllLayoutObjects,
+                    Action::SelectSameLayoutObjects,
                     Action::NudgeLayoutObjects(Delta { dx: 1.0, dy: 0.0 }),
                     Action::SaveLayout
                 ]

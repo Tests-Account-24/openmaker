@@ -31,7 +31,11 @@
 //!   Linux the WebKit web process exits too; macOS runs its web processes
 //!   as system services, not as the app's children, so it is not checked.
 //! - On Linux it all runs with `WAYLAND_DISPLAY` set, as in a Wayland
-//!   session, so `om_gui::native_options` must choose winit's X11 backend.
+//!   session, so `om_gui::native_options` must choose winit's X11 backend,
+//!   and with `GDK_SCALE=2`, as some desktops set it for X11 apps: the
+//!   page must still be the object's size in CSS pixels at the window's
+//!   scale, or the click misses the button. The window's scale is winit's
+//!   (1 on Xvfb unless `WINIT_X11_SCALE_FACTOR` sets another).
 //!
 //! `tools/xvfb-run.sh cargo test -p om-gui --features web-viewer --test
 //! web_viewer_native` on Linux, skipped without a display;
@@ -606,6 +610,9 @@ mod native {
     /// The app's X11 window.
     pub type Parent = u32;
 
+    /// Children are placed and clicked in the window's pixels.
+    pub const IN_PIXELS: bool = true;
+
     pub struct Native {
         x11: RustConnection,
         root: u32,
@@ -626,6 +633,9 @@ mod native {
             // There the Wayland backend is the default: this test is the
             // X11 backend's, which the variable chooses.
             std::env::set_var("OPENMAKER_WEB_VIEWER_BACKEND", "x11");
+            // A desktop's scale for X11 GTK apps (Omarchy's), which GTK in
+            // the app's process reads and the app's windows do not follow.
+            std::env::set_var("GDK_SCALE", "2");
             let (x11, screen) = x11rb::connect(None).expect("X display");
             let root = x11.setup().roots[screen].root;
             Some(Native { x11, root })
@@ -778,6 +788,9 @@ mod native {
     /// The app's window's number.
     pub type Parent = isize;
 
+    /// Children are placed and clicked in points.
+    pub const IN_PIXELS: bool = false;
+
     pub struct Native;
 
     fn window(number: Parent) -> Option<Retained<NSWindow>> {
@@ -928,6 +941,8 @@ mod native {
 
     pub type Parent = u64;
 
+    pub const IN_PIXELS: bool = false;
+
     pub struct Native;
 
     impl Native {
@@ -950,7 +965,14 @@ mod native {
 }
 
 impl Driver {
-    fn step(&mut self, parent: native::Parent) {
+    fn step(&mut self, parent: native::Parent, pixels_per_point: f32) {
+        // The window's pixels or points per point of the layout.
+        let scale = if native::IN_PIXELS {
+            pixels_per_point
+        } else {
+            1.0
+        };
+        let units = |points: f32| (points * scale).round();
         let (given, history) = {
             let state = self.state.lock().unwrap();
             (state.given.clone(), state.history.clone())
@@ -987,11 +1009,11 @@ impl Driver {
                 let [(child, x, y, width, height, true)] = children[..] else {
                     fail(format!("expected one shown child: {children:?}"));
                 };
-                // The object's 500 x 300 points (on X11 the window's scale
-                // is 1; AppKit counts in points).
+                // The object's 500 x 300 points, within a pixel's rounding.
                 println!("page at ({x}, {y}) size {width}x{height} in parent {parent:#x}");
-                if (width, height) != (500, 300) {
-                    fail(format!("page size {width}x{height}"));
+                let off = |size: u32, points: f32| (size as f32 - units(points)).abs() > 1.0;
+                if off(width, 500.0) || off(height, 300.0) {
+                    fail(format!("page size {width}x{height} at {pixels_per_point}"));
                 }
                 println!("callback set Given to {given:?} after Perform JavaScript");
                 if let Some(count) = native::Native::web_processes() {
@@ -1015,7 +1037,8 @@ impl Driver {
             }
             Phase::Framed(child, Some(until)) if Instant::now() >= until => {
                 println!("nothing the other origin's frame posted ran a script");
-                self.native.click(parent, child, 150, 175);
+                let (x, y) = (units(150.0) as i16, units(175.0) as i16);
+                self.native.click(parent, child, x, y);
                 self.phase = Phase::Clicking;
             }
             Phase::Clicking if given.starts_with("clicked:") => {
@@ -1074,7 +1097,7 @@ impl Driver {
 impl eframe::App for Driver {
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         eframe::App::ui(&mut self.app, ui, frame);
-        self.step(native::Native::parent(frame));
+        self.step(native::Native::parent(frame), ui.ctx().pixels_per_point());
         ui.ctx().request_repaint_after(Duration::from_millis(30));
     }
 }

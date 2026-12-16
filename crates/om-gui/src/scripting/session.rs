@@ -230,6 +230,26 @@ pub(crate) fn unrecoverable_changes(
 }
 
 impl FileState {
+    /// Entering a peer script can publish its window before Close Window
+    /// runs. Refresh an omitted edit in either direction before that first
+    /// update, without switching windows or disturbing other peer drafts.
+    fn refresh_omitted_edits(&mut self, snapshots: &mut HashMap<(u64, u32), super::WindowState>) {
+        let mut changed = false;
+        for window in std::iter::once(&mut self.window).chain(&mut self.others) {
+            let Some(state) = snapshots.remove(&(self.id, window.id())) else {
+                continue;
+            };
+            if window.state.omitted_edit.is_some() || state.omitted_edit.is_some() {
+                window.adopt(state);
+                changed = true;
+            }
+        }
+        if changed {
+            self.forget_previews();
+            *self.cache.get_mut() = CalcData::default();
+        }
+    }
+
     pub(super) fn forget_previews(&mut self) {
         self.pending.take();
         self.line_previews.take();
@@ -515,8 +535,40 @@ impl Shared {
         }
     }
 
+    /// Answer a window request in the selected file, including while a
+    /// script waits for a dialog or serves requests between steps.
+    pub(super) fn handle_in(
+        &mut self,
+        provider: &mut dyn DataProvider,
+        store: &mut dyn LicenseStore,
+        window: u32,
+        request: Request,
+    ) -> worker::Reply {
+        self.observe(&request);
+        let reply = worker::handle_in(provider, store, window, request);
+        // A failed commit restored the script's drafts. Once the provider
+        // settles the save, a Close File from another file must not send
+        // them again. It gets no new snapshot of this file's windows.
+        if let worker::Reply::SaveSettled {
+            settle: worker::Settle::Check | worker::Settle::Resume | worker::Settle::Discard,
+            result: Ok(()),
+            report: None,
+        } = reply.answered()
+        {
+            self.file.forget_previews();
+            *self.file.cache.get_mut() = CalcData::default();
+            if let Some(w) = std::iter::once(&mut self.file.window)
+                .chain(&mut self.file.others)
+                .find(|w| w.id() == window)
+            {
+                w.clear_saved_edits();
+            }
+        }
+        reply
+    }
+
     /// A request the UI made changes what the session has read.
-    pub(crate) fn observe(&mut self, request: &Request) {
+    fn observe(&mut self, request: &Request) {
         match request {
             Request::Scripts { .. } | Request::SaveScript { .. } => {
                 self.file.catalog = None;
@@ -977,8 +1029,8 @@ impl ScriptSession {
             let refreshed = WorkerHost::new(io, &mut self.s).refresh_line_display(&mut preview);
             return worker::Reply::LinePreview(refreshed.then_some(preview));
         }
-        self.s.observe(&request);
-        worker::handle_in(io.provider.as_mut(), io.store, window, request)
+        self.s
+            .handle_in(io.provider.as_mut(), io.store, window, request)
     }
 
     /// Handle one request from the UI.
@@ -1424,6 +1476,10 @@ impl ScriptSession {
         let fresh = !self.runtime.is_running();
         if fresh {
             self.s.adopt_windows(job.window, job.others);
+            let mut peers = job.peer_windows;
+            for peer in io.files.peers.values_mut() {
+                peer.state.refresh_omitted_edits(&mut peers);
+            }
             self.s.file.window.original_layout = self.s.file.window.state.layout;
             self.s.file.window.frozen = false;
             self.s.abort.store(false, Ordering::SeqCst);
@@ -1776,6 +1832,7 @@ fn start_in(runtime: &mut Runtime, host: &mut WorkerHost<'_>, start: Start) -> R
                 .map_err(|code| code.to_string())
         }
         Start::Commit => host.save_record(),
+        Start::DiscardHidden { key, open, drafts } => host.discard_hidden(key, *open, drafts),
         Start::Revert => host.revert_record(),
         Start::Trigger {
             event,

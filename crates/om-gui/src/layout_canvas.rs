@@ -24,7 +24,7 @@ use crate::session::{Geometry, Session};
 use crate::theme;
 
 use om_data::layout_selection::{
-    self, Coverage, MarqueeFrame, SelectAll, Target as SelectionTarget,
+    self, Coverage, MarqueeFrame, SameKinds, SelectAll, Target as SelectionTarget,
 };
 
 mod history;
@@ -966,17 +966,53 @@ impl CanvasState {
 
     /// Replace the window's selection using the active tool's selection rule.
     pub(crate) fn select_all(&mut self, session: &Session, filter: SelectAll) {
+        self.select_matching(session, |target| filter.includes(target));
+    }
+
+    /// The kinds Select Same would select from the current selection.
+    pub(crate) fn same_kinds(&self, session: &Session) -> SameKinds {
+        let Some(geometry) = self
+            .geometry
+            .as_ref()
+            .filter(|_| self.selection_count(session) > 0)
+        else {
+            return SameKinds::default();
+        };
+        SameKinds::of(self.selected.0.iter().map(|&index| {
+            match geometry.objects.get(index) {
+                Some(object) => object.selection,
+                None => index
+                    .checked_sub(geometry.objects.len())
+                    .and_then(|index| self.new_fields.get(index))
+                    .map_or(SelectionTarget::Excluded, |_| {
+                        SelectionTarget::Object(om_layout::ObjectKind::Field)
+                    }),
+            }
+        }))
+    }
+
+    /// Replace the selection with the objects of the selected objects'
+    /// kinds (`layout_selection::SameKinds`).
+    pub(crate) fn select_same(&mut self, session: &Session) {
+        let kinds = self.same_kinds(session);
+        if !kinds.is_empty() {
+            self.select_matching(session, |target| kinds.includes(target));
+        }
+    }
+
+    /// Select every stored object and field draft whose Select All role
+    /// `include` takes, wherever its panel is, with one set of handles.
+    fn select_matching(&mut self, session: &Session, include: impl Fn(SelectionTarget) -> bool) {
         self.synchronize(session);
         let Some(geometry) = &self.geometry else {
             return;
         };
         let shown = |object: &ObjectGeom| {
-            filter
-                .includes(object.selection)
+            include(object.selection)
                 .then(|| shown_frame(object, &self.moved, &self.deleted))
                 .flatten()
         };
-        let fields = if filter.includes(SelectionTarget::Object(om_layout::ObjectKind::Field)) {
+        let fields = if include(SelectionTarget::Object(om_layout::ObjectKind::Field)) {
             self.new_fields.as_slice()
         } else {
             &[]

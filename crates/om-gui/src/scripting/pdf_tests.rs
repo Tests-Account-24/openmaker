@@ -5449,16 +5449,31 @@ pub(super) fn signed_document() -> RenderLayout {
 /// `$$` variable of its file and a `$` variable of the script, as the
 /// script set them before Save Records as PDF, on every record, directly
 /// and through ExecuteSQL. A summary totals an unstored input that reads
-/// the same variables. A step that unwinds leaves them as they were.
+/// the same variables, in the report and in the script's own calculation,
+/// as a summary field and through GetSummary (#615). A step that unwinds
+/// leaves them as they were.
 #[test]
 fn report_calculations_read_the_running_scripts_variables() {
     let temporary = tempfile::tempdir().unwrap();
     let path = temporary.path().join("signed.pdf");
+    let rated = Arc::new(Mutex::new(Server {
+        report_variables: true,
+        ..Default::default()
+    }));
+    let mut totals = ScriptStep::new(103);
+    totals.set_calculation(
+        0,
+        Some(&calc_in(
+            &rated,
+            "Get ( LastError ) & \"|\" & $$signer & \"|\" & $who & \"|\" & Rated & \"|\" \
+             & RatedTotal & \"|\" & GetSummary ( RatedTotal ; RatedTotal )",
+        )),
+    );
     let mut c = client(vec![
         var("$$signer", "\"Ada\""),
         var("$who", "\"Lovelace\""),
         pdf(&crate::scripting::files::file_line(&path), false),
-        exit("Get ( LastError ) & \"|\" & $$signer & \"|\" & $who"),
+        totals,
     ]);
     {
         let mut server = c.server.lock().unwrap();
@@ -5483,9 +5498,10 @@ fn report_calculations_read_the_running_scripts_variables() {
         index: 2,
         ..Default::default()
     });
+    // Nine records, each Rated 10 with the script's variables.
     assert_eq!(
         c.result(),
-        "0|Ada|Lovelace",
+        "0|Ada|Lovelace|10|90|90",
         "{:?}",
         crate::scripting::host::last_failure()
     );

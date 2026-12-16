@@ -642,14 +642,6 @@ impl FieldOptions {
         })
     }
 
-    /// Whether the options hold a formula: an auto-entered calculation, a
-    /// validation calculation or a calculated validation message.
-    pub fn has_formulas(&self) -> bool {
-        matches!(self.auto_enter.value, AutoEnterValue::Calculated(_))
-            || self.validation.calculation.is_some()
-            || matches!(self.validation.message, Some(Message::Calculation(_)))
-    }
-
     /// Fill in what the definition only flags, from the field's members:
     /// the formulas, the value list, the range and the message (5.13).
     pub fn read_members(&mut self, members: &dyn OptionMembers) {

@@ -1583,6 +1583,7 @@ impl WorkerHost<'_> {
     /// occurrence deletes the current record, as Delete Record does.
     /// Success clears the active row. A stale position returns 101.
     pub(super) fn delete_row(&mut self, with_dialog: bool) -> HostResult {
+        self.check_record_edit()?;
         let Some(active) = self.s.file.window.state.portal.filter(|r| r.row > 0) else {
             return Err(ErrorCode::UNAVAILABLE.into());
         };
@@ -1821,6 +1822,7 @@ impl WorkerHost<'_> {
         text: String,
         assignment: Assignment,
     ) -> HostResult {
+        self.check_record_edit()?;
         let direct_set_field = assignment == Assignment::SetField;
         self.p()
             .check_related_entry(table, cell)

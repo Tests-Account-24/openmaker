@@ -136,20 +136,13 @@ impl NativeProvider {
         self.invalidate_calc_data();
         self.schema_downloads = downloads;
         *self.own_schema.get_mut() = None;
-        // Formulas need the file's functions and locale, which the
-        // calculation schema reads: a calculation field's, and a normal
-        // field's auto-entered calculation and validation.
-        let formulas = self.catalog.tables.iter().any(|table| {
-            table.fields.iter().any(|field| match field.kind {
-                om_hbam::FieldKind::Calculation => true,
-                om_hbam::FieldKind::Normal => {
-                    om_data::field_options::FieldOptions::decode(&field.options, None, None)
-                        .is_some_and(|options| options.has_formulas())
-                }
-                _ => false,
-            })
-        });
-        let formulas = if formulas {
+        // Only formulas need the file's functions, locale and related
+        // files' names, which the calculation schema reads: calculation
+        // fields' and auto-entered, validation and message formulas.
+        let formulas = if has_formulas(
+            &download_tree(&self.schema_downloads)?,
+            &self.catalog.tables,
+        ) {
             self.formula_settings()
         } else {
             FormulaSettings::default()
@@ -379,7 +372,14 @@ impl NativeProvider {
                 // other clients the schema changed (schema-path.md 2.3a).
                 self.release(&edit.catalog_locks, edit.schema_lock, ATTENTION_SCHEMA);
                 let mut schema = self.database_schema_for_editing()?;
-                verify_saved(&edit.draft, &schema)?;
+                // Compared as the draft shows its formulas: a related file
+                // read since the edit began names fields the draft's
+                // text shows as missing. The formulas' streams are
+                // compared too, as two references can show alike.
+                let tree = download_tree(&self.schema_downloads)?;
+                let saved = schema_from_tree_with(&tree, edit.draft.formulas())?;
+                verify_saved(&edit.draft, &saved)?;
+                verify_saved_formulas(&edit.draft, &tree)?;
                 schema.capabilities = self.schema_capabilities();
                 Ok(schema)
             }
@@ -733,6 +733,22 @@ fn catalog_name(which: &CatalogPath) -> String {
     }
 }
 
+/// Members of a field `[T, 3, 5, F]` holding a formula: a calculation or
+/// an auto-entered calculation `05`, a validation calculation `19` and a
+/// calculated message `20` (schema-path.md 5.10, 5.13).
+const FORMULA_MEMBERS: [u64; 3] = [0x05, 0x19, 0x20];
+
+/// Whether a field of `tables` has a formula in `tree`.
+fn has_formulas(tree: &KeyTree<'_>, tables: &[om_hbam::Table]) -> bool {
+    tables.iter().any(|table| {
+        table.fields.iter().any(|field| {
+            FORMULA_MEMBERS
+                .iter()
+                .any(|&key| tree.at(&[table.id, 3, 5, field.id, key]).is_some())
+        })
+    })
+}
+
 /// The schema a draft's catalogs decode to, as the host would store them.
 fn schema_from_catalogs(
     catalogs: &SchemaCatalogs,
@@ -800,6 +816,46 @@ fn verify_saved(draft: &SchemaDraft, saved: &DatabaseSchema) -> Result<(), DataE
             "The host does not read back the schema that was sent, so the changes may not \
              have been saved. Open Manage Database again to see what the host has.",
         ));
+    }
+    Ok(())
+}
+
+/// After a save, every field's formulas must be the draft's byte for
+/// byte: their context, formatted and Polish streams. Their text alone
+/// does not tell two references apart that show alike, such as two fields
+/// of a file that is not open (`Items::<Field Missing>`).
+fn verify_saved_formulas(draft: &SchemaDraft, saved: &KeyTree<'_>) -> Result<(), DataError> {
+    let wire = draft
+        .catalogs()
+        .to_root()
+        .to_wire()
+        .ok_or_else(|| DataError::new("The schema is too large to show."))?;
+    let sent = KeyTree::from_slots(SlotReader::with_path(&wire, Vec::<KeySegment<'_>>::new()))
+        .map_err(|e| failure("decode the edited schema", e))?;
+    let catalog =
+        Catalog::from_tree(&sent).map_err(|error| failure("decode the edited schema", error))?;
+    let streams = |tree: &KeyTree<'_>, table: u64, field: u64| {
+        FORMULA_MEMBERS
+            .iter()
+            .flat_map(|&key| [4, 5, 6].map(|child| [key, child]))
+            .map(|[key, child]| {
+                tree.at(&[table, 3, 5, field, key, child])
+                    .and_then(|node| node.assembled())
+                    .map(|bytes| bytes.into_owned())
+            })
+            .collect::<Vec<_>>()
+    };
+    for table in &catalog.tables {
+        for field in &table.fields {
+            if streams(&sent, table.id, field.id) != streams(saved, table.id, field.id) {
+                return Err(DataError::new(format!(
+                    "The host does not read back the formulas of “{}” that were sent, so the \
+                     changes may not have been saved. Open Manage Database again to see what \
+                     the host has.",
+                    field.name
+                )));
+            }
+        }
     }
     Ok(())
 }
@@ -1381,6 +1437,34 @@ mod tests {
             change(&mut not_saved.tables[0].fields[0]);
             assert!(verify_saved(&draft, &not_saved).is_err());
         }
+        // Nor did one that holds another formula, whatever its text shows:
+        // here a Polish stream that is not the draft's.
+        let mut options = saved.tables[0].fields[0].options.clone().unwrap();
+        options.auto_enter.value = AutoEnterValue::Calculated(
+            om_data::field_options::AutoCalculation::new(om_data::field_options::OptionFormula {
+                text: Some("1".into()),
+                context: saved.occurrences[0].id,
+            }),
+        );
+        draft
+            .apply(&SchemaChange::SetFieldOptions {
+                table_id,
+                field_id,
+                options: Box::new(options),
+            })
+            .unwrap();
+        let saved_as = |stored: &SchemaCatalogs| {
+            let wire = stored.to_root().to_wire().unwrap();
+            let tree = KeyTree::from_slots(SlotReader::with_path(&wire, Vec::new())).unwrap();
+            verify_saved_formulas(&draft, &tree).is_ok()
+        };
+        assert!(saved_as(draft.catalogs()));
+        let mut stored = draft.catalogs().clone();
+        let field = om_hbam::slot::uint_segment(field_id);
+        let polish = [&[5][..], &field, &[5], &[6]];
+        let fields = stored.fields.values_mut().next().unwrap();
+        fields.at_mut(&polish).unwrap().value = Some(vec![0x16, 0]);
+        assert!(!saved_as(&stored));
     }
 
     #[test]

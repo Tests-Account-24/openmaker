@@ -213,7 +213,12 @@ impl WorkerHost<'_> {
         {
             return Err(HostError::Unsupported);
         }
-        let mut text = self.text(value);
+        // A stored time or timestamp keeps its spelling only in a field of
+        // its own type or text (`Value::parsed_for_field`).
+        let mut text = match value.parsed_for_field(def.value_type) {
+            Some(parsed) => self.text(&parsed),
+            None => self.text(value),
+        };
         if def.global {
             // A global field holds this session's value, in Browse and
             // Find mode alike (it takes no criterion, script-runtime.md
@@ -401,6 +406,33 @@ impl WorkerHost<'_> {
             return self.set_named(name, text);
         };
         self.write_field(field, &Value::text(text), Assignment::Other)
+    }
+
+    /// The text a step inserts or replaces for `value` in `field`, or in
+    /// the layout's field `name`: a stored time or timestamp keeps its
+    /// spelling only in a field of its own type or text, as Set Field
+    /// writes it (`Value::parsed_for_field`).
+    pub(super) fn written_text(
+        &self,
+        field: Option<FieldRef>,
+        name: &str,
+        value: &Value,
+    ) -> String {
+        let ty = self.schema().and_then(|schema| {
+            let def = match field {
+                Some(field) => schema.field(field.occurrence, field.field),
+                None => schema
+                    .table_of(self.s.file.occurrence?)?
+                    .fields
+                    .values()
+                    .find(|f| f.name == name),
+            };
+            def.map(|def| def.value_type)
+        });
+        match ty.and_then(|ty| value.parsed_for_field(ty)) {
+            Some(parsed) => self.text(&parsed),
+            None => self.text(value),
+        }
     }
 
     /// The layout's field named `name` as a step's target.
