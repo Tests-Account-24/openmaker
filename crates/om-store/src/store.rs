@@ -315,6 +315,11 @@ pub enum OpenError {
     /// [`ErrorKind::Locked`]): one store folder is opened by one process at
     /// a time. Nothing was read or written.
     Locked,
+    /// The store folder's lock could not be taken for another reason (its
+    /// lock file could not be made or opened, or the system refused the
+    /// lock: an owner or a mode, a disk): the system's error. Nothing was
+    /// read or written.
+    Lock(sys::Error),
     /// The disk failed, or the process stopped, during the open.
     Disk(String),
     /// This start's own `session` entry could not be written.
@@ -384,6 +389,10 @@ impl OpenError {
             OpenError::Exists => "open the store",
             OpenError::Locked => {
                 "stop the process that holds the store folder, or open another store folder"
+            }
+            OpenError::Lock(_) => {
+                "check the owner and mode of the lock file and of the folder, then open the store \
+                 again"
             }
             OpenError::State(StateError::Disk(_)) | OpenError::Disk(_) => "open the store again",
             OpenError::State(_) => {
@@ -468,6 +477,7 @@ impl fmt::Display for OpenError {
             ),
             OpenError::Exists => f.write_str("the folder holds a store already"),
             OpenError::Locked => f.write_str("another process holds the store folder's lock"),
+            OpenError::Lock(e) => write!(f, "{e}"),
             OpenError::State(e) => write!(f, "{e}"),
             OpenError::Pages(e) => write!(f, "{e}"),
             OpenError::LogDamaged(d) => write!(f, "{}", LogError::Damaged(*d)),
@@ -1131,11 +1141,11 @@ fn check_config(config: &Config) -> Result<(), OpenError> {
 }
 
 /// The store folder's lock not taken: [`OpenError::Locked`] when another
-/// process holds it, the disk's error otherwise.
+/// process holds it, the system's error otherwise ([`OpenError::Lock`]).
 fn lock_error(e: sys::Error) -> OpenError {
     match e.kind() {
         ErrorKind::Locked => OpenError::Locked,
-        _ => OpenError::Disk(e.to_string()),
+        _ => OpenError::Lock(e),
     }
 }
 

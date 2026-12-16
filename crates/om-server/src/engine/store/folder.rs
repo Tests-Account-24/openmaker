@@ -85,6 +85,10 @@ thread_local! {
     /// next): for the tests of what a record not written, or not
     /// completed, leaves.
     pub(crate) static FAIL_SOURCES: std::cell::Cell<Option<u32>> = const { std::cell::Cell::new(None) };
+    /// Run once between an open that found no store and the creation
+    /// that follows it: for the test of another process that makes the
+    /// store in that moment.
+    pub(crate) static BEFORE_CREATE: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = const { std::cell::RefCell::new(None) };
 }
 
 /// Why the store folder could not be opened, or a file not held.
@@ -104,6 +108,18 @@ pub enum StoreError {
     /// do ([`open_words`]). The folder's path, when it was named by one.
     Open {
         error: Box<om_store::store::OpenError>,
+        folder: Option<PathBuf>,
+    },
+    /// A file of the server's own in the store folder (its marker, its
+    /// source file) the system refused to open or read: what it is, its
+    /// name, the system's error, whether the store was opened before (its
+    /// `state`, log and incident journal written), and the folder's path
+    /// when the folder was named by one.
+    Unread {
+        part: &'static str,
+        file: &'static str,
+        error: Box<om_store::sys::Error>,
+        opened: bool,
         folder: Option<PathBuf>,
     },
     /// The folder holds what this server did not make, or another mark:
@@ -172,6 +188,19 @@ impl StoreError {
                 full,
                 folder: dir,
             },
+            StoreError::Unread {
+                part,
+                file,
+                error,
+                opened,
+                folder: None,
+            } => StoreError::Unread {
+                part,
+                file,
+                error,
+                opened,
+                folder: dir,
+            },
             other => other,
         }
     }
@@ -235,6 +264,34 @@ impl std::fmt::Display for StoreError {
                      again. The store's own words: {}.",
                     named(folder.as_deref()),
                     store_detail(error)
+                )
+            }
+            StoreError::Unread {
+                part,
+                file,
+                error,
+                opened,
+                folder,
+            } => {
+                write!(
+                    f,
+                    "{} does not open: its {part} {file} could not be opened or read ({error}). ",
+                    named(folder.as_deref())
+                )?;
+                f.write_str(match opened {
+                    true => {
+                        "Nothing of the files it holds was changed (the store was opened first, \
+                         which wrote its own state file, log and incident journal)."
+                    }
+                    false => "Nothing in it was changed.",
+                })?;
+                write!(
+                    f,
+                    " No file has taken a change in the store yet, so nothing is lost by starting \
+                     it over: {OWNER}move that folder aside or remove it, and start the server \
+                     again with an empty or new store folder (--store-dir, or the default one, \
+                     which is made again when it is missing): it imports every hosted .fmp12 \
+                     again."
                 )
             }
             StoreError::Foreign(what) => write!(
@@ -316,6 +373,13 @@ impl std::fmt::Display for StoreError {
 
 impl std::error::Error for StoreError {}
 
+/// What to try first for a part of the store folder the system refused to
+/// open or read, before moving the folder aside: a mode or an owner that a
+/// `chmod` or a `chown` corrects needs no import again.
+const OWNER: &str = "check the owner and mode of that file and of the folder (the server's own \
+                     user must be able to read and write them) and that the disk works, and \
+                     start the server again; if it fails the same way, ";
+
 /// "the store folder", with its path when it was named by one.
 fn named(folder: Option<&Path>) -> String {
     match folder {
@@ -340,9 +404,6 @@ fn open_words(error: &om_store::store::OpenError) -> (String, &'static str) {
     use om_store::state::StateError;
     use om_store::store::OpenError;
     const AGAIN: &str = "start the server again; if it fails the same way, ";
-    const OWNER: &str = "check the owner and mode of that file and of the folder (the server's \
-                         own user must be able to read and write them) and that the disk works, \
-                         and start the server again; if it fails the same way, ";
     let said = |what: &str, first| (what.to_owned(), first);
     let unread = |part: &str, why: &dyn std::fmt::Display| {
         (
@@ -390,6 +451,7 @@ fn open_words(error: &om_store::store::OpenError) -> (String, &'static str) {
         ),
         // Said in its own words by `StoreError::Open`'s display.
         OpenError::Locked => said("another process holds it", ""),
+        OpenError::Lock(e) => unread("lock file", e),
         OpenError::Disk(_) | OpenError::Start(_) => said(
             "the disk failed, or the server was stopped, while it opened",
             AGAIN,
@@ -722,12 +784,34 @@ impl StoreFolder {
             Ok(opened) => opened,
             // The marker and nothing of a store, or a creation cut short.
             Err(om_store::store::OpenError::Missing) => {
-                Store::create(Arc::clone(&fs), random, config).map_err(StoreError::open)?
+                #[cfg(test)]
+                if let Some(meanwhile) = BEFORE_CREATE.with(|hook| hook.borrow_mut().take()) {
+                    meanwhile();
+                }
+                match Store::create(Arc::clone(&fs), random, config) {
+                    Ok(created) => created,
+                    // Another process made the store since the open looked
+                    // (another server started on the same new folder): the
+                    // creation lets the folder's lock go between making
+                    // `state` and opening the store, so a store exists that
+                    // this process did not make. It is opened as any other:
+                    // while that process holds it, refused as in use.
+                    Err(om_store::store::OpenError::Exists) => {
+                        Store::open(Arc::clone(&fs), config).map_err(StoreError::open)?
+                    }
+                    Err(e) => return Err(StoreError::open(e)),
+                }
             }
             Err(e) => return Err(StoreError::open(e)),
         };
         let opened_in = started.elapsed();
-        let sources = sources::read(&*fs, &store.server())?;
+        let sources = sources::read(&*fs, &store.server()).map_err(|error| StoreError::Unread {
+            part: "source file",
+            file: sources::FILE,
+            error: Box::new(error),
+            opened: true,
+            folder: None,
+        })?;
         let mut folder = Folder {
             store,
             fs,
@@ -1708,11 +1792,20 @@ pub(crate) fn claim(fs: &dyn Fs) -> Result<(), StoreError> {
 fn claimed(fs: &dyn Fs) -> Result<bool, StoreError> {
     let marker = [FORMAT_MARK, b"\n"].concat();
     let names = fs.list("")?;
+    let unread = |error| StoreError::Unread {
+        part: "marker file",
+        file: MARKER,
+        error: Box::new(error),
+        opened: false,
+        folder: None,
+    };
     let found = match names.iter().any(|name| name == MARKER) {
         true => {
-            let file = fs.open(MARKER, om_store::sys::FileOptions::PLAIN)?;
+            let file = fs
+                .open(MARKER, om_store::sys::FileOptions::PLAIN)
+                .map_err(unread)?;
             let mut bytes = vec![0; MAX_MARKER];
-            let n = file.read_at(0, &mut bytes)?;
+            let n = file.read_at(0, &mut bytes).map_err(unread)?;
             bytes.truncate(n);
             Some(bytes)
         }

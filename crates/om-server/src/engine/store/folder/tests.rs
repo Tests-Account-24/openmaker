@@ -425,13 +425,17 @@ fn a_store_folder_missing_a_part_does_not_open() {
     }
 }
 
-/// A part of the store the system refuses to open (its mode 000 on a real
-/// disk: the page file, `state`, the log's segment, the incident journal)
-/// is named as such, with the system's error, and its owner and mode come
-/// before "move that folder aside"; with the mode set back the store opens
-/// (review of #1872, round 2, P3-1: they read "missing, damaged, or of a
-/// newer format", and "the disk failed", where a chmod corrects it). The
-/// superuser reads whatever the mode, so the test says so and stops there.
+/// A part of the store folder the system refuses to open (its mode 000 on
+/// a real disk: the page file, `state`, the log's segment, the incident
+/// journal, the lock file, the source file, the marker) is named as such,
+/// with the system's error, and its owner and mode come before "move that
+/// folder aside"; with the mode set back the store opens, the file held,
+/// not imported again (review of #1872, round 2, P3-1: they read "missing,
+/// damaged, or of a newer format", and "the disk failed", where a chmod
+/// corrects it; round 3, P3-2: the lock file still read "the disk failed,
+/// or the server was stopped", and the source file and the marker gave the
+/// system's error alone). The superuser reads whatever the mode, so the
+/// test says so and stops there.
 #[cfg(unix)]
 #[test]
 fn a_part_the_system_refuses_to_read_is_named_with_its_owner_and_mode() {
@@ -443,7 +447,9 @@ fn a_part_the_system_refuses_to_read_is_named_with_its_owner_and_mode() {
     let dir = std::env::temp_dir().join(format!("om-store-modes-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     let open = || StoreFolder::open_dir(&dir, &[], 1 << 20);
+    let source = file("store-modes", 20);
     let folder = open().unwrap();
+    assert!(folder.hold(NAME, Cursor::new(&source)).unwrap().imported);
     folder.close();
     drop(folder);
     for (part, named) in [
@@ -451,6 +457,9 @@ fn a_part_the_system_refuses_to_read_is_named_with_its_owner_and_mode() {
         ("state", "its state file"),
         ("log/0000000000000001", "its log"),
         ("incidents", "its incident journal"),
+        ("lock", "its lock file"),
+        (sources::FILE, "its source file om-server-sources"),
+        (MARKER, "its marker file om-server-store"),
     ] {
         let path = dir.join(part);
         let mode = std::fs::metadata(&path).unwrap().permissions().mode();
@@ -466,9 +475,61 @@ fn a_part_the_system_refuses_to_read_is_named_with_its_owner_and_mode() {
             owner < said.find("move that folder aside").unwrap(),
             "{part}: {said}"
         );
-        drop(open().unwrap());
+        let folder = open().unwrap();
+        assert!(!folder.hold(NAME, Cursor::new(&source)).unwrap().imported);
     }
     std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// Another process that makes the store between this open's look, which
+/// found none, and its creation (another server started on the same new
+/// folder: `Store::create` lets the folder's lock go between making
+/// `state` and opening the store): the store it made is opened, not
+/// refused; and while that process holds the store, this start is refused
+/// as in use, never told to move the folder (review of #1872, round 3,
+/// P3-2: `OpenError::Exists` read "it refused to open ... move that folder
+/// aside or remove it"). The other process is a creation of `om-store`'s
+/// on the same simulated disk, run in that moment.
+#[test]
+fn a_store_another_process_makes_while_this_one_creates_it_is_opened_or_left_to_it() {
+    for holds in [false, true] {
+        let sim = Sim::new(25);
+        let held = std::rc::Rc::new(std::cell::RefCell::new(None));
+        let (fs, random, keep) = (Arc::new(sim.fs()), sim.random(), held.clone());
+        BEFORE_CREATE.with(|hook| {
+            *hook.borrow_mut() = Some(Box::new(move || {
+                let made = Store::create(fs, &random, small()).unwrap();
+                if holds {
+                    *keep.borrow_mut() = Some(made);
+                }
+            }))
+        });
+        let opened = try_open(&sim);
+        assert!(
+            BEFORE_CREATE.with(|hook| hook.borrow().is_none()),
+            "{holds}"
+        );
+        if !holds {
+            let folder = opened.unwrap();
+            assert!(folder.files().is_empty());
+            assert!(
+                folder
+                    .hold(NAME, Cursor::new(file("store-race", 20)))
+                    .unwrap()
+                    .imported
+            );
+            continue;
+        }
+        let said = match opened {
+            Err(error @ StoreError::Open { .. }) => error.at(Path::new("/srv/store")).to_string(),
+            other => panic!("{:?}", other.err()),
+        };
+        eprintln!("{said}");
+        assert!(said.contains("is in use by another process"), "{said}");
+        assert!(!said.contains("move") && !said.contains("remove"), "{said}");
+        drop(held.borrow_mut().take());
+        drop(open(&sim));
+    }
 }
 
 /// A store folder another process holds (here its lock taken as another

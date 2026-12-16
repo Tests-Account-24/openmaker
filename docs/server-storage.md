@@ -5942,13 +5942,19 @@ commit's error, not 0.
      works while no file takes a change: move the folder aside, which
      imports every hosted `.fmp12` again; where something else can help
      first (a full disk, a disk that failed, other settings), that comes
-     first. A part of the store the system refused to open or read (its
-     page file, `state`, a log segment, the incident journal: a mode or an
+     first. A part of the store folder the system refused to open or read
+     (its page file, `state`, a log segment, the incident journal, the
+     lock file, and the server's own source file and marker: a mode or an
      owner) is named as such, with the system's error, and checking that
      file's and the folder's owner and mode comes first: a `chmod` needs
      no import again (review of
      [#1872](https://github.com/OpenMaker-Dev/openmaker/pull/1872), round
-     2, P3-1). The store's own words follow as the detail, without their
+     2, P3-1, and round 3, P3-2: the lock file's refusal is
+     `OpenError::Lock`, with the system's error, no longer the disk's
+     failure). The source file is read after the store opened, so its
+     refusal says that the open wrote the store's own state file, log and
+     incident journal; the marker is read before anything is written. The
+     store's own words follow as the detail, without their
      remedies: a backup, a cluster, the store's recovery calls and what
      giving a checkpoint or the log's end up would lose are no command of
      this server's. For the log damaged:
@@ -5989,7 +5995,12 @@ commit's error, not 0.
      that process, never to move or remove a folder another server is
      using (review of
      [#1872](https://github.com/OpenMaker-Dev/openmaker/pull/1872), round
-     2, P2-2):
+     2, P2-2). Two servers started at once on a new folder can both find
+     no store; `Store::create` lets the folder's lock go between making
+     `state` and opening the store, so the second can find the first's
+     store there (`OpenError::Exists`): it then opens it as any other,
+     refused in these words while the first holds it (round 3, P3-2;
+     `a_store_another_process_makes_while_this_one_creates_it_is_opened_or_left_to_it`):
 
      ```text
      the store folder <folder> is in use by another process, most likely

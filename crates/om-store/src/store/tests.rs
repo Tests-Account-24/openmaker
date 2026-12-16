@@ -1853,6 +1853,7 @@ impl Run {
                 }
                 Err(
                     OpenError::Disk(_)
+                    | OpenError::Lock(_)
                     | OpenError::Start(_)
                     | OpenError::NoSpace(_)
                     | OpenError::State(StateError::Disk(_))
