@@ -579,6 +579,13 @@ pub trait CalcSource {
     /// source that downloads fetches them together.
     fn prefetch_records(&self, _table: u64, _records: &[u64]) {}
 
+    /// A calculation read `field` of `record` of `table`, which the
+    /// record's values mark unavailable
+    /// ([`RecordValues::unavailable_fields`]), and the read fails with 3.
+    /// A source that must tell that failure from any other 3 notes it; by
+    /// default nothing is noted.
+    fn unavailable_read(&self, _table: u64, _record: u64, _field: u64) {}
+
     /// What an earlier scan read of `table`'s `fields` and the source kept
     /// ([`CalcSource::keep_scan_rows`]), so a scan matches against it
     /// instead of reading every record again; `None` (the default) when it

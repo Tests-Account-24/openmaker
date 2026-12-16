@@ -452,6 +452,7 @@ impl<'a> FileCalc<'a> {
                         .as_ref()
                         .is_some_and(|fields| fields.contains(&field))
                     {
+                        self.source.unavailable_read(table, record, field);
                         return Err(CalcError::from_code(3).expect("nonzero"));
                     }
                     version = values.mod_count;

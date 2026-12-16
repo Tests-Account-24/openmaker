@@ -1200,6 +1200,9 @@ struct RuleSource<'a> {
     /// computed since (#1035): following one fails, and it is `followed`.
     blocked: BTreeSet<u64>,
     followed: std::cell::RefCell<BTreeSet<u64>>,
+    /// Whether the evaluation read a field `mark_formatting` made
+    /// unavailable: a stored cell whose text the host could not read.
+    read_unknown: std::cell::Cell<bool>,
 }
 
 impl RuleSource<'_> {
@@ -1220,6 +1223,10 @@ impl CalcSource for RuleSource<'_> {
         record: u64,
     ) -> Result<Option<Arc<RecordValues>>, om_calc::CalcError> {
         self.inner.record(table, record)
+    }
+
+    fn unavailable_read(&self, _table: u64, _record: u64, _field: u64) {
+        self.read_unknown.set(true);
     }
 
     fn records(&self, table: u64) -> Result<Arc<[u64]>, om_calc::CalcError> {
@@ -7591,7 +7598,6 @@ impl RecordPlan {
             InRepetition::Validation(n) | InRepetition::Calculation(n) => n,
         };
         let unknown = self.refuse_unknown_text(field, at, expression, session)?;
-        let reads_unknown = !unknown.is_empty();
         let today = session.today();
         let cx = Ctx::new(&self.schema.locale, today);
         let containers = session.containers.as_deref();
@@ -7738,6 +7744,7 @@ impl RecordPlan {
             containers,
             blocked,
             followed: std::cell::RefCell::default(),
+            read_unknown: std::cell::Cell::default(),
         };
         let (mut locals, mut globals) = (Variables::new(), Variables::new());
         if let Some(history) = self.fields.get(&field).and_then(|f| {
@@ -7902,6 +7909,14 @@ impl RecordPlan {
                 ),
             )));
         }
+        // A read of a field `mark_formatting` made unavailable (by name, as
+        // the history helper reads its inputs) failed with 3, which
+        // `IsValid` or `EvaluationError` may have caught: the result is not
+        // the one the stored text gives. Any other failure keeps its code,
+        // a validation's 507 included.
+        if source.read_unknown.get() {
+            return Err(RunError::Unread(self.unknown_text(field)));
+        }
         if let Some(failure) = result.error {
             let name = self.fields.get(&field).map_or("", |f| f.name.as_str());
             // Not a failure of the value: OpenMaker could not evaluate
@@ -7911,13 +7926,6 @@ impl RecordPlan {
                     error::UNAVAILABLE,
                     formatting::Unwritable::ReadsStyles.message(name),
                 )));
-            }
-            // Nor is a read of a field `mark_formatting` made unavailable
-            // (`GetField`, an unstored calculation), which fails with 3.
-            // The error does not name the field: on such a record, any
-            // failure with 3 is taken for one, and the write is refused.
-            if reads_unknown && failure.code() == error::UNAVAILABLE {
-                return Err(RunError::Unread(self.unknown_text(field)));
             }
             return Err(RunError::Failed(DataError::with_code(
                 error::UNAVAILABLE,
@@ -12504,6 +12512,44 @@ mod tests {
             "{refused}"
         );
         assert_eq!(refused.code, Some(error::UNAVAILABLE));
+    }
+
+    /// A validation that fails on its own keeps 507 on a record with a
+    /// stored cell whose text the host could not read (#2012), which it
+    /// does not read; one that reads that cell is refused with 3.
+    #[test]
+    fn a_failing_validation_beside_unreadable_text_keeps_its_code() {
+        let mut table = table();
+        table.fields.retain(|f| f.id <= 2);
+        let always = VALIDATE_BY_CALCULATION | VALIDATE_CALCULATION_ALWAYS | VALIDATE_ALWAYS;
+        table
+            .fields
+            .push(field(17, FieldKind::Normal, DataType::Text, 0, 0, always));
+        // `GetLiveText` fails with 3 without text recognition.
+        let live = "GetLiveText ( Self ; \"en-US\" )";
+        let reads = "Length ( Field1 ) > 5";
+        for (formula, unread, code, refused) in [
+            (live, None, error::VALIDATION_CALCULATION, false),
+            (live, Some(2), error::VALIDATION_CALCULATION, false),
+            (reads, Some(1), error::UNAVAILABLE, true),
+        ] {
+            let plan = plan_of(&table, &[(17, FIELD_VALIDATION, formula)], &[]).unwrap();
+            let mut env = environment();
+            let mut row = BTreeMap::from([(1, "a".to_owned()), (2, "b".to_owned())]);
+            if let Some(unread) = unread {
+                let unknown = BTreeMap::from([(unread, StoredCell::Unknown)]);
+                env.context.stored_formatting = Some(StoredFormatting::new(unknown, 1));
+                row.remove(&unread);
+            }
+            let changes = BTreeMap::from([(17, Some("a".to_owned()))]);
+            let failure = plan
+                .prepare(WriteMode::Update, &row, &changes, &env)
+                .err()
+                .unwrap();
+            let case = format!("{formula} over {unread:?}: {failure:?}");
+            assert_eq!(failure.code, Some(code), "{case}");
+            assert_eq!(failure.message.contains("cannot read"), refused, "{case}");
+        }
     }
 
     #[test]
