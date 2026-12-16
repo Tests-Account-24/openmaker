@@ -210,7 +210,7 @@ impl Summary {
             let Some(at) = position.filter(|p| *p < found.values.len()) else {
                 return Ok(self.empty());
             };
-            return self.fraction(found, at..at + 1, cx);
+            return self.fraction(found, at..at + 1, true, cx);
         }
         self.aggregate(found, all, cx)
     }
@@ -235,7 +235,7 @@ impl Summary {
                     if self.has(Self::OPTION) && found.additional_groups.is_none() {
                         return Ok(self.empty());
                     }
-                    return self.fraction_of(found, 0..count, None, cx);
+                    return self.fraction_of(found, 0..count, None, true, cx);
                 }
                 return self.aggregate(found, 0..count, cx);
             }
@@ -251,7 +251,7 @@ impl Summary {
             return self.value(found, Some(range.end - 1), cx);
         }
         if self.operation == Operation::Fraction {
-            return self.fraction(found, range, cx);
+            return self.fraction(found, range, false, cx);
         }
         self.aggregate(found, range, cx)
     }
@@ -264,10 +264,7 @@ impl Summary {
     pub fn values(&self, found: &Found<'_>, cx: &Ctx) -> Result<Vec<Value>, CalcError> {
         let count = found.values.len();
         if self.is_running() || self.operation == Operation::Fraction {
-            // Each record its own group: `group_values` carries the running
-            // value from record to record and computes each total once.
-            let each: Vec<usize> = (0..count).collect();
-            return self.group_values(found, &each, cx);
+            return self.values_by(found, None, cx);
         }
         // Without groups such a summary is empty on every row: FileMaker
         // Pro 26.0.3 wrote no Excel cell for the sample deviation of a
@@ -291,7 +288,19 @@ impl Summary {
         groups: &[usize],
         cx: &Ctx,
     ) -> Result<Vec<Value>, CalcError> {
-        let count = found.values.len().min(groups.len());
+        self.values_by(found, Some(groups), cx)
+    }
+
+    // A record's own fraction (no groups) can differ from a summary
+    // over a group of just that record, as in x05 s_tab and g2_tab.
+    fn values_by(
+        &self,
+        found: &Found<'_>,
+        groups: Option<&[usize]>,
+        cx: &Ctx,
+    ) -> Result<Vec<Value>, CalcError> {
+        let count = found.values.len();
+        let count = groups.map_or(count, |g| count.min(g.len()));
         let mut out = Vec::with_capacity(count);
         // The first position of each record's group of the additional
         // field, for restarts and subtotals.
@@ -300,9 +309,12 @@ impl Summary {
         let mut totals: std::collections::HashMap<usize, Value> = Default::default();
         let mut start = 0;
         while start < count {
-            let end = (start..count)
-                .find(|&i| groups[i] != groups[start])
-                .unwrap_or(count);
+            let end = match groups {
+                None => start + 1,
+                Some(groups) => (start..count)
+                    .find(|&i| groups[i] != groups[start])
+                    .unwrap_or(count),
+            };
             let value = if self.is_running() {
                 let from = match additional.as_ref().filter(|_| self.has(Self::RESTART)) {
                     Some(starts) => starts.get(end - 1).copied().unwrap_or(end - 1),
@@ -349,7 +361,8 @@ impl Summary {
                                 total
                             }
                         };
-                        or_invalid(self.fraction_of(found, start..end, Some(&total), cx))?
+                        let at_start = start == 0 || (groups.is_none() && start == first);
+                        or_invalid(self.fraction_of(found, start..end, Some(&total), at_start, cx))?
                     }
                 }
             } else {
@@ -402,6 +415,7 @@ impl Summary {
         &self,
         found: &Found<'_>,
         range: Range<usize>,
+        per_record: bool,
         cx: &Ctx,
     ) -> Result<Value, CalcError> {
         let denominator = if self.has(Self::OPTION) {
@@ -412,8 +426,9 @@ impl Summary {
         } else {
             0..found.values.len()
         };
+        let at_start = range.start == 0 || (per_record && range.start == denominator.start);
         let total = aggregate("Sum", &found.values[denominator], cx)?;
-        self.fraction_of(found, range, Some(&total), cx)
+        self.fraction_of(found, range, Some(&total), at_start, cx)
     }
 
     /// The fraction of the records in `range` over `total`. For the
@@ -423,11 +438,12 @@ impl Summary {
         found: &Found<'_>,
         range: Range<usize>,
         total: Option<&Value>,
+        at_start: bool,
         cx: &Ctx,
     ) -> Result<Value, CalcError> {
-        let part = aggregate("Sum", &found.values[range.clone()], cx)?;
+        let part = aggregate("Sum", &found.values[range], cx)?;
         if part.is_empty() {
-            return Ok(if found.sorted && range.start == 0 {
+            return Ok(if found.sorted && at_start {
                 Value::number(0)
             } else {
                 self.empty()
@@ -756,8 +772,8 @@ mod tests {
             })
             .collect();
         assert_eq!(running_by_status, ["6", "6", "9", "9", "9", "9"]);
-        // Fraction subtotaled by Status: the value over its group's total;
-        // the empty record is not first, so empty.
+        // As in x05 s_tab, the empty record starts a later group. Only
+        // the subtotaled fraction starts over with zero there.
         let subtotal = Summary::decode(&definition(7, 1, 1, Some((0xd0_0001, 3))));
         let fractions: Vec<String> = (0..6)
             .map(|p| text(subtotal.value(&found, Some(p), &cx).unwrap(), &cx))
@@ -767,13 +783,19 @@ mod tests {
             [
                 ".3333333333333333",
                 ".6666666666666667",
-                "",
+                "0",
                 ".1111111111111111",
                 ".3333333333333333",
                 ".5555555555555556"
             ]
         );
         assert_eq!(all(subtotal), fractions);
+        let plain = Summary::decode(&definition(7, 0, 1, None));
+        assert_eq!(all(plain)[2], "");
+        // In x05 g2_tab a break on the individual record still gives
+        // an empty group summary, even at the start of a subtotal.
+        let each = [0, 1, 2, 3, 4, 5];
+        assert!(subtotal.group_values(&found, &each, &cx).unwrap()[2].is_empty());
     }
 
     /// The probe sorted by Category, Task: ∅ first, so its fraction and

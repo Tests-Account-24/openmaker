@@ -1024,7 +1024,11 @@ dBase, and for imports Excel 97-2004 `.xls` too.
   The total or count repeats on every row. A running summary shows the
   result so far and can restart at each sorted break. A fraction uses
   the found set's total, or the group's total when subtotaled by a
-  sorted break field.
+  sorted break field. For an empty source value, an ordinary fraction
+  shows 0 on the first record of a sorted found set. A subtotaled
+  fraction shows 0 on the first record of each sorted group. Other
+  empty values stay blank.
+  This matches FileMaker Server 26.0.3's x05 exports.
 - In an export grouped by a sort field, a summary without a break field
   shows `GetSummary ( s ; s )` on the first row only. Even when the
   running values restart, the grand total or count covers every group.
