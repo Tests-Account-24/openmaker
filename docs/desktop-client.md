@@ -681,13 +681,18 @@ Browse shows no authoring part tabs or object kind captions.
 - Browse and the Layout canvas draw [vertical Text labels](portable-pdf.md#vertical-labels)
   and buttons turned by a quarter or half turn in the object's local
   style (900, 1800 or 2700). A button, popover button or button bar
-  segment is laid out upright with its frame's width and height
-  exchanged; its label, icon and frame sides then turn together about
-  the frame's center. It takes clicks and shows its Hover style in its
-  saved frame. A Text object's frame keeps its sides. FileMaker Pro's
-  direction is measured only for Text at 900: the turned button, its
-  icon, frame sides and click area, and the half turn follow the same
-  rule by inference ([#2138](https://github.com/OpenMaker-Dev/openmaker/issues/2138)).
+  segment is laid out upright, with its frame's width and height
+  exchanged for a quarter turn (a half turn keeps them); its label, icon
+  and frame sides then turn together about the frame's center. When that
+  upright layout is too narrow for the icon and its usual 6 pt inset,
+  the inset shrinks so the icon stays inside the frame; an upright button
+  keeps the inset, and its icon can cross the frame
+  ([#2372](https://github.com/OpenMaker-Dev/openmaker/issues/2372)). It
+  takes clicks and shows its Hover style in its saved frame. A Text
+  object's frame keeps its sides. FileMaker Pro's direction is measured
+  only for Text at 900: the turned button, its icon, frame sides and
+  click area, and the half turn follow the same rule by inference
+  ([#2138](https://github.com/OpenMaker-Dev/openmaker/issues/2138)).
   Preview and print refuse turned buttons and half turns
   ([#2365](https://github.com/OpenMaker-Dev/openmaker/issues/2365)). Other angles,
   a turned button bar or group, a separate object rotation and rotated

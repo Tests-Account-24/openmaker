@@ -9536,6 +9536,15 @@ fn paint_label_icon(
     let edge = if direction == 5 { 1 } else { 3 };
     let icon_inset = if padding[edge].is_none() { 6.0 } else { 0.0 };
     let size = (size.max(1) as f32).min(rect.width()).min(rect.height());
+    // A turned button's upright width is its saved height. Keep the inset
+    // from pushing the icon past it, where the turn would take the icon
+    // outside the saved frame. An upright button keeps its placement
+    // ([#2372](https://github.com/OpenMaker-Dev/openmaker/issues/2372)).
+    let icon_inset = if turn == LabelTurn::Upright {
+        icon_inset
+    } else {
+        f32::min(icon_inset, rect.width() - size)
+    };
     let (at, label) = button_icon_and_label(rect, size, direction, has_label, icon_inset, || {
         let [top, right, bottom, left] = text_style.padding.map(|p| p.unwrap_or(0.0) as f32);
         ui.fonts_mut(|fonts| {
@@ -9558,7 +9567,11 @@ fn paint_label_icon(
             .show_loading_spinner(false)
             .paint_at(ui, at);
     }
-    (label_shows.then_some(shown(label)), true)
+    // When the icon takes the label's width, the label's rectangle is
+    // empty or inverted: show no label, as turning would normalize it into
+    // a rectangle beside the frame.
+    let label = (label_shows && label.is_positive()).then(|| shown(label));
+    (label, true)
 }
 
 /// `image` turned by `turn` about its center; upright, as it was.
@@ -10697,12 +10710,13 @@ fn paint_text(ui: &mut Ui, rect: Rect, text: &str, style: &ResolvedStyle) {
 }
 
 /// A turned Text label or button (local property 613, layout-model.md
-/// 6.5) is laid out upright in its saved frame with the width and height
-/// exchanged, then turned about the frame's center: the label, a button's
-/// icon and a button's frame sides. The saved frame is what the turned
-/// object covers, so it also takes the clicks. FileMaker Pro turned Text
-/// at 900 counterclockwise; buttons and 1800 follow the same rule
-/// unmeasured. Keep the clip in page coordinates.
+/// 6.5) is laid out upright in its saved frame, with the width and height
+/// exchanged for a quarter turn (a half turn keeps them), then turned
+/// about the frame's center: the label, a button's icon and a button's
+/// frame sides. The saved frame is what the turned object covers, so it
+/// also takes the clicks. FileMaker Pro turned Text at 900
+/// counterclockwise; buttons and 1800 follow the same rule unmeasured.
+/// Keep the clip in page coordinates.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(crate) enum LabelTurn {
     #[default]
@@ -11128,40 +11142,40 @@ mod tests {
 
     #[test]
     fn a_turned_button_turns_its_icon_side_and_frame_with_its_label() {
+        let turned = |turn| om_layout::ObjectStyle {
+            local_styles: Some(om_layout::StyleSet {
+                components: vec![om_layout::style::ComponentStyle {
+                    component: 1,
+                    state: 1,
+                    properties: vec![om_layout::Property {
+                        id: 613,
+                        int: Some(turn),
+                        ..Default::default()
+                    }],
+                    ..Default::default()
+                }],
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let button = |icon_size| om_layout::ButtonObject {
+            library_key: 7,
+            icon_size,
+            display_type: 4,
+            ..Default::default()
+        };
         // Upright, the 100 by 90 frame is 90 by 100 with the icon at the
         // left: the left side shows at the bottom turned counterclockwise
         // (900), at the top clockwise (2700). Its icon, gap and inset take
         // 18 points there.
         let frame = button_frame();
         for (turn, label, border) in [(900, 40.0..=112.0, 2), (2700, 58.0..=130.0, 0)] {
-            let style = om_layout::ObjectStyle {
-                local_styles: Some(om_layout::StyleSet {
-                    components: vec![om_layout::style::ComponentStyle {
-                        component: 1,
-                        state: 1,
-                        properties: vec![om_layout::Property {
-                            id: 613,
-                            int: Some(turn),
-                            ..Default::default()
-                        }],
-                        ..Default::default()
-                    }],
-                    ..Default::default()
-                }),
-                ..Default::default()
-            };
-            let button = om_layout::ButtonObject {
-                library_key: 7,
-                icon_size: 8,
-                display_type: 4,
-                ..Default::default()
-            };
             let object = LayoutObject {
                 object_type: 10,
-                style: Some(style.clone()),
+                style: Some(turned(turn)),
                 ..Default::default()
             };
-            let (shown, icon) = layout_button_icon(frame, button, true, Some(style));
+            let (shown, icon) = layout_button_icon(frame, button(8), true, Some(turned(turn)));
             assert!(icon);
             assert_eq!(
                 shown,
@@ -11172,6 +11186,21 @@ mod tests {
             upright.border_width[3] = Some(2.0);
             let turned = LabelTurn::frame(&object, &upright);
             assert_eq!(turned.border_width[border], Some(2.0), "{turn}");
+        }
+        // Too narrow for a label beside its 16 point icon, inset and gap,
+        // the button shows none, as it does upright. Turning the inverted
+        // label would place it beside the frame.
+        for (turn, size) in [
+            (900, vec2(40.0, 22.0)),
+            (2700, vec2(40.0, 22.0)),
+            (1800, vec2(22.0, 40.0)),
+        ] {
+            let frame = Rect::from_min_size(pos2(100.0, 100.0), size);
+            assert_eq!(
+                layout_button_icon(frame, button(16), true, Some(turned(turn))),
+                (None, true),
+                "{turn}"
+            );
         }
     }
 
