@@ -2,7 +2,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use om_layout::ObjectKind;
+use om_layout::{ExternalObject, LayoutObject, ObjectKind};
 
 use crate::{GeomRect, ObjectGeom};
 
@@ -20,6 +20,7 @@ pub const SAME_LABEL: &str = "Select Same";
 pub enum SelectAll {
     Layout,
     Kind(ObjectKind),
+    External(ExternalType),
 }
 
 /// A frame's role in Select All. Providers that supply only geometry can
@@ -28,9 +29,43 @@ pub enum SelectAll {
 pub enum Target {
     #[default]
     Unclassified,
+    /// An object of this kind. A plug-in object, or an external object of
+    /// an unknown type, is `Object(ObjectKind::External)`.
     Object(ObjectKind),
+    /// A chart or web viewer.
+    External(ExternalType),
     Panel,
     Excluded,
+}
+
+/// The external objects (`ObjectKind::External`) Select All and Select
+/// Same tell apart, by their external type code (layout-model.md 5.3).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ExternalType {
+    /// `CHRT`.
+    Chart,
+    /// `WEBV`, or an external object stored without its type in the web
+    /// viewer's style ([`LayoutObject::web_viewer`]).
+    WebViewer,
+}
+
+impl ExternalType {
+    /// The object's type when it is a chart or web viewer. A plug-in
+    /// object, or an unknown external type, has none.
+    pub fn of(object: &LayoutObject) -> Option<Self> {
+        if object.web_viewer().is_some() {
+            Some(Self::WebViewer)
+        } else if object.kind() == ObjectKind::External
+            && object
+                .external
+                .as_ref()
+                .is_some_and(|external| external.type_code == ExternalObject::CHART)
+        {
+            Some(Self::Chart)
+        } else {
+            None
+        }
+    }
 }
 
 impl SelectAll {
@@ -41,7 +76,8 @@ impl SelectAll {
             (_, Target::Excluded) => false,
             (Self::Layout, _) => true,
             (Self::Kind(requested), Target::Object(kind)) => kind == requested,
-            (Self::Kind(_), _) => false,
+            (Self::External(requested), Target::External(external)) => external == requested,
+            (Self::Kind(_) | Self::External(_), _) => false,
         }
     }
 }
@@ -49,22 +85,24 @@ impl SelectAll {
 /// The object kinds Select Same selects: those of the selected objects
 /// that Select All can select by kind. Panels, and objects inside groups,
 /// portals, button bars and popovers, add none, so a selection of only
-/// those has nothing to match. Nor does an external object: web viewers,
-/// charts and plug-in objects share `ObjectKind::External`, so it cannot
-/// tell them apart (as for their tools' Select All, #1968). Taking every
-/// selected kind, rather than one, is OpenMaker's choice: FileMaker
+/// those has nothing to match. Nor does a plug-in object or an external
+/// object of an unknown type, which no tool's Select All selects. Taking
+/// every selected kind, rather than one, is OpenMaker's choice: FileMaker
 /// documents one selected object.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct SameKinds(Vec<ObjectKind>);
+pub struct SameKinds(Vec<SelectAll>);
 
 impl SameKinds {
     pub fn of(selected: impl IntoIterator<Item = Target>) -> Self {
         let mut kinds = Vec::new();
         for target in selected {
-            if let Target::Object(kind) = target {
-                if kind != ObjectKind::External && !kinds.contains(&kind) {
-                    kinds.push(kind);
-                }
+            let kind = match target {
+                Target::Object(kind) if kind != ObjectKind::External => SelectAll::Kind(kind),
+                Target::External(external) => SelectAll::External(external),
+                _ => continue,
+            };
+            if !kinds.contains(&kind) {
+                kinds.push(kind);
             }
         }
         Self(kinds)
@@ -77,9 +115,7 @@ impl SameKinds {
     /// Whether to include a present, finite frame, as the active tool's
     /// Select All of one of these kinds would.
     pub fn includes(&self, target: Target) -> bool {
-        self.0
-            .iter()
-            .any(|&kind| SelectAll::Kind(kind).includes(target))
+        self.0.iter().any(|kind| kind.includes(target))
     }
 }
 
@@ -103,15 +139,19 @@ enum Branch {
 }
 
 impl Branch {
-    fn visit(self, kind: ObjectKind) -> (Target, Self) {
+    fn visit(self, object: &LayoutObject) -> (Target, Self) {
         use ObjectKind::*;
-        match (self, kind) {
+        match (self, object.kind()) {
             (Self::Layout, TabControl) => (Target::Excluded, Self::TabControl),
             (Self::Layout, SlideControl) => (Target::Excluded, Self::SlideControl),
             (Self::TabControl, TabPanel) | (Self::SlideControl, SlidePanel) => {
                 (Target::Panel, Self::Layout)
             }
             (Self::Layout, Popover | TabPanel | SlidePanel) => (Target::Excluded, Self::Excluded),
+            (Self::Layout, External) => (
+                ExternalType::of(object).map_or(Target::Object(External), Target::External),
+                Self::Excluded,
+            ),
             // A group or other ordinary container is one selection unit.
             (Self::Layout, kind) => (Target::Object(kind), Self::Excluded),
             _ => (Target::Excluded, Self::Excluded),
@@ -128,12 +168,14 @@ pub struct Scope {
 
 impl Scope {
     /// The object's roles and the scope of its children.
-    pub fn visit(self, id: u64, kind: ObjectKind) -> (Target, MarqueeRole, Self) {
-        let (target, branch) = self.branch.visit(kind);
-        let (role, enclosing) = match (self.branch, kind) {
-            (Branch::Layout, ObjectKind::Group) => (self.enclosing, MarqueeRole::GroupMember(id)),
+    pub fn visit(self, object: &LayoutObject) -> (Target, MarqueeRole, Self) {
+        let (target, branch) = self.branch.visit(object);
+        let (role, enclosing) = match (self.branch, object.kind()) {
+            (Branch::Layout, ObjectKind::Group) => {
+                (self.enclosing, MarqueeRole::GroupMember(object.id))
+            }
             (Branch::Layout, ObjectKind::TabControl) => {
-                (MarqueeRole::TabControl, MarqueeRole::OnTab(id))
+                (MarqueeRole::TabControl, MarqueeRole::OnTab(object.id))
             }
             _ => (self.enclosing, self.enclosing),
         };

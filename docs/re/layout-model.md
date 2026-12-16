@@ -3129,6 +3129,13 @@ for display; PDF output via an embedded PDFHummus writer (`PDFWriter`,
 (`ChartDirector_Render_OutputChart`). Color schemes match the theme metadata
 names (Resources `Chart*ColourSchemeThumb.tiff`).
 
+Storage [O]: a chart is object type 13 whose `externalObj` type is
+`0x43485254`, the four-character code `CHRT`. A read-only scan of a large
+starter solution found 23 stored charts, all `CHRT`, and counted its 24 web
+viewers (`WEBV`, 9.6) separately
+([#2132](https://github.com/OpenMaker-Dev/openmaker/issues/2132)). A
+chart's `externalObj` subtype and flags are undecoded.
+
 ### 9.6 Web viewer
 
 [O] Mac: WKWebView (`PlatformWKWebViewerMac`, `WKNavigationDelegate`,
@@ -4923,7 +4930,8 @@ name 26.0.3.307a.
    `maxWidth`, `FMLayout::OpenResponsive`).
 4. Binary formats of the per-object records in 5.5 (calc storage, extended
    attributes) and of `KExternalOptions` for charts; external object
-   four-char codes other than `WEBV` (web viewers: 9.6). (Script trigger lists: resolved in
+   four-char codes other than `WEBV` (web viewers: 9.6) and `CHRT` (charts:
+   9.5), and a chart's `externalObj` subtype and flags. (Script trigger lists: resolved in
    [file-metadata.md](file-metadata.md) section 7.)
 5. Remaining text object/name storage variants and unmodeled styled-text
    attributes (`CharacterStyle::Read`, `ParagraphStyle::Read`); character

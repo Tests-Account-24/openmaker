@@ -7206,7 +7206,7 @@ fn flatten_object(
         return;
     };
     let kind = object.kind();
-    let (selection, marquee, child_scope) = scope.visit(id, kind);
+    let (selection, marquee, child_scope) = scope.visit(object);
     let mut child_offset = offset;
     if let Some(rect) = &object.bounds {
         child_offset = (offset.0 + rect.left, offset.1 + rect.top);
@@ -7356,9 +7356,9 @@ mod tests {
     #[test]
     fn selection_geometry_preserves_groups_locked_objects_and_both_panels() {
         use om_data::layout_selection::{
-            marquee, Coverage, MarqueeFrame, SameKinds, Scope, SelectAll,
+            marquee, Coverage, ExternalType, MarqueeFrame, SameKinds, Scope, SelectAll,
         };
-        use om_layout::{LayoutObject, ObjectKind, ObjectStore, Rect};
+        use om_layout::{ExternalObject, LayoutObject, ObjectKind, ObjectStore, Rect};
 
         let object =
             |id, object_type, flags, children, [left, top, right, bottom]: [f64; 4]| LayoutObject {
@@ -7375,8 +7375,16 @@ mod tests {
                 }),
                 ..Default::default()
             };
+        // Charts, web viewers and plug-in objects are all type 13.
+        let external = |id, code: &[u8; 4], bounds| LayoutObject {
+            external: Some(ExternalObject {
+                type_code: u32::from_be_bytes(*code),
+                ..Default::default()
+            }),
+            ..object(id, 13, 0, vec![], bounds)
+        };
         let store = ObjectStore {
-            root: vec![1, 2, 3, 6],
+            root: vec![1, 2, 3, 6, 12, 13],
             objects: vec![
                 object(1, 5, 0, vec![], [100.0, 100.0, 160.0, 140.0]),
                 object(2, 5, 2, vec![], [100.0, 215.0, 160.0, 255.0]),
@@ -7386,8 +7394,12 @@ mod tests {
                 object(6, 11, 0, vec![7, 9], [485.0, 205.0, 765.0, 425.0]),
                 object(7, 12, 0, vec![8], [0.0, 0.0, 280.0, 220.0]),
                 object(8, 5, 0, vec![], [45.0, 65.0, 105.0, 105.0]),
-                object(9, 12, 0, vec![10], [0.0, 0.0, 280.0, 220.0]),
+                object(9, 12, 0, vec![10, 11], [0.0, 0.0, 280.0, 220.0]),
                 object(10, 5, 0, vec![], [175.0, 120.0, 235.0, 160.0]),
+                external(11, b"CHRT", [20.0, 20.0, 140.0, 100.0]),
+                external(12, b"WEBV", [850.0, 100.0, 1050.0, 250.0]),
+                // A plug-in object, with its plug-in's own code.
+                external(13, b"PLGN", [850.0, 300.0, 1050.0, 400.0]),
             ],
             ..Default::default()
         };
@@ -7411,23 +7423,32 @@ mod tests {
                 .map(|obj| obj.key)
                 .collect::<Vec<_>>()
         };
-        assert_eq!(selected(SelectAll::Layout), [1, 2, 3, 7, 8, 9, 10]);
+        assert_eq!(
+            selected(SelectAll::Layout),
+            [1, 2, 3, 7, 8, 9, 10, 11, 12, 13]
+        );
         assert_eq!(
             selected(SelectAll::Kind(ObjectKind::Rectangle)),
             [1, 2, 8, 10]
         );
+        // The Chart and Web Viewer tools tell their objects apart by the
+        // external type, the chart on the back panel included. Neither
+        // selects the plug-in object.
+        assert_eq!(selected(SelectAll::External(ExternalType::Chart)), [11]);
+        assert_eq!(selected(SelectAll::External(ExternalType::WebViewer)), [12]);
+        let same = |key| {
+            let selected = geometry.iter().filter(|obj| obj.key == key);
+            let same = SameKinds::of(selected.map(|obj| obj.selection));
+            geometry
+                .iter()
+                .filter(|obj| same.includes(obj.selection))
+                .map(|obj| obj.key)
+                .collect::<Vec<_>>()
+        };
         // Select Same with the unlocked rectangle selected, as measured.
-        let same = SameKinds::of([geometry[0].selection]);
-        let same: Vec<_> = geometry
-            .iter()
-            .filter(|obj| same.includes(obj.selection))
-            .map(|obj| obj.key)
-            .collect();
-        assert_eq!(same, [1, 2, 8, 10]);
-        // Web viewers, charts and plug-in objects share one kind, so a
-        // selected one gives Select Same nothing to match.
-        let external = om_data::layout_selection::Target::Object(om_layout::ObjectKind::External);
-        assert!(SameKinds::of([external]).is_empty());
+        assert_eq!(same(1), [1, 2, 8, 10]);
+        assert_eq!(same(12), [12]);
+        assert!(same(13).is_empty());
         let locked = &geometry[1];
         assert!(locked.locked && !locked.movable && !locked.deletable);
         let frames: Vec<_> = geometry
@@ -7437,7 +7458,7 @@ mod tests {
                 index,
                 object: Some(object),
                 rect: object.rect,
-                visible: !matches!(object.key, 9 | 10),
+                visible: !matches!(object.key, 9..=11),
             })
             .collect();
         let select_box = |[left, top, right, bottom]: [f64; 4], coverage| {
@@ -7470,7 +7491,7 @@ mod tests {
         );
         assert_eq!(
             select_box([460.0, 184.0, 790.0, 444.0], Coverage::Intersects),
-            (vec![7, 8, 9, 10], true, vec![6])
+            (vec![7, 8, 9, 10, 11], true, vec![6])
         );
     }
 
