@@ -1155,9 +1155,10 @@ type conversions and hosted Creation Time into Text remain unsupported.
 An ordinary single-repetition Text field in a local file can
 auto-enter a direct `$$` variable read. A Text value comes from the
 owning file's current script variables, and an unset variable gives an
-empty field. OpenMaker keeps the New Record snapshot through its preview
-and commit. That timing is inferred when the variable changes between
-those two steps. A non-Text value returns error 3 at evaluation.
+empty field. OpenMaker keeps the New Record snapshot through its preview,
+later edits of the open record and commit. That timing is inferred when
+the variable changes between New Record and commit. A non-Text value
+returns error 3 at evaluation.
 The planner checks nested custom functions too. Apart from the
 [local history rule](#local-history-on-an-edit) and the direct script
 locals below, it refuses other script variable reads with error 3,
