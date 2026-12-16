@@ -667,10 +667,10 @@ impl NativeProvider {
             owner.invalidate_calc_data();
             owner.mod_counts.remove(&(wire, id));
             if let Some(seen) = seen {
-                owner.mod_counts.insert((wire, id), seen);
+                owner.saw_version((wire, id), seen);
             }
             let value = operation(owner, wire)?;
-            Ok((value, owner.mod_counts.get(&(wire, id)).copied()))
+            Ok((value, owner.last_version((wire, id))?))
         });
         let (value, version) = result?;
         // Confirmed deletion drops the client's version too. A refused or
@@ -699,7 +699,7 @@ impl NativeProvider {
             owner.invalidate_calc_data();
             let record = create(owner, wire)?;
             let id = u64::try_from(record.id).map_err(|_| DataError::new("Invalid record ID."))?;
-            Ok((record, id, owner.mod_counts.get(&(wire, id)).copied()))
+            Ok((record, id, owner.last_version((wire, id))?))
         })?;
         if let Some(version) = version {
             // The creating window has seen what it wrote.
@@ -1176,6 +1176,9 @@ impl NativeProvider {
         record: u64,
         txn: u32,
     ) -> Result<Option<u64>, DataError> {
+        // A lock can report zero for a malformed stored count. Refuse
+        // even a delete before taking that lock.
+        self.last_version((table, record))?;
         let record_key = serial::encode(record);
         let path: [&[u8]; 3] = [&key_bytes(table), &[RECORDS], &record_key];
         let reply = self
