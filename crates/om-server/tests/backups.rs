@@ -11,11 +11,17 @@ mod fixture;
 #[path = "fixtures/server.rs"]
 mod server;
 
+#[cfg(windows)]
+use junction::create as directory_link;
 use std::collections::hash_map::Entry;
 use std::collections::HashMap;
+#[cfg(windows)]
+use std::fs::remove_dir as unlink_directory;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
+#[cfg(unix)]
+use std::{fs::remove_file as unlink_directory, os::unix::fs::symlink as directory_link};
 
 use fixture::{TempFile, NAME, TABLE};
 use jiff::civil::{date, Time};
@@ -392,8 +398,8 @@ fn retention_keeps_the_newest_and_the_preserved_and_nothing_else() {
          ID=00000000000000000000000000000001\n",
     )
     .unwrap();
-    #[cfg(unix)]
-    std::os::unix::fs::symlink(&outside, backups.join("Every_2026-10-28_0900")).unwrap();
+    #[cfg(any(unix, windows))]
+    directory_link(&outside, backups.join("Every_2026-10-28_0900")).unwrap();
     std::fs::create_dir_all(backups.join("Other_2026-10-28_0900")).unwrap();
     std::fs::copy(
         outside.join("backup.config"),
@@ -451,7 +457,7 @@ fn retention_keeps_the_newest_and_the_preserved_and_nothing_else() {
         move_to(&handle, &clock, at(9, minute));
     }
     let expected = vec![
-        #[cfg(unix)]
+        #[cfg(any(unix, windows))]
         "Every_2026-10-28_0900",
         "Every_2026-10-28_0901",
         "Every_2026-10-28_0902_InProgress",
@@ -680,7 +686,7 @@ fn backups_taken_while_a_client_writes_are_each_a_saved_version() {
 
 /// A server for `file` with `schedules`, not serving: to see what it
 /// refuses.
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 fn server_for(file: &Path) -> om_server::Server {
     let config = om_server::ServerConfig {
         identity: om_server::ServerIdentity {
@@ -707,7 +713,7 @@ fn server_for(file: &Path) -> om_server::Server {
 
 /// A finished backup of schedule `name` at `minute` on 2026-10-28, as
 /// this server writes one, in `backups`.
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 fn plant_backup(backups: &Path, name: &str, minute: &str) -> PathBuf {
     let folder = backups.join(format!("{name}_2026-10-28_{minute}"));
     std::fs::create_dir_all(folder.join("Databases")).unwrap();
@@ -723,7 +729,7 @@ fn plant_backup(backups: &Path, name: &str, minute: &str) -> PathBuf {
     folder
 }
 
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 fn close_file(handle: &ServerHandle, id: u32) {
     handle
         .close_file(
@@ -750,7 +756,7 @@ fn close_file(handle: &ServerHandle, id: u32) {
 /// does not retire the last backup of it (#1115). Once the file is copied
 /// again, the old backup goes at the next run; and a backup that holds only
 /// files the server no longer hosts goes as before.
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 #[test]
 fn retention_keeps_the_last_backup_of_a_closed_file() {
     let folder = Folder::new("retention-closed");
@@ -818,7 +824,7 @@ fn retention_keeps_the_last_backup_of_a_closed_file() {
 /// retention the same way as B closed before the run, which this test
 /// makes: forcing the close between the two reads would take a hook in the
 /// run.
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 #[test]
 fn a_folder_backup_that_leaves_a_file_out_keeps_its_last_backup() {
     let folder = Folder::new("folder-left-out");
@@ -876,7 +882,7 @@ fn a_folder_backup_that_leaves_a_file_out_keeps_its_last_backup() {
 /// and retention still removes the old backup after it. The hook runs on
 /// the run's thread, so it records what it saw rather than asserting, and
 /// waits less than the test waits for the run.
-#[cfg(all(unix, debug_assertions))]
+#[cfg(all(any(unix, windows), debug_assertions))]
 #[test]
 fn a_backup_run_lets_go_of_its_files_before_retention() {
     let folder = Folder::new("let-go");
@@ -993,7 +999,7 @@ fn a_run_whose_common_folder_changed_deletes_no_old_backup() {
     );
 }
 
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 #[test]
 fn a_backup_folder_never_holds_a_hosted_file() {
     let folder = Folder::new("overlap");
@@ -1040,6 +1046,10 @@ fn a_backup_folder_never_holds_a_hosted_file() {
     assert!(server_for(&hosted)
         .with_backup_folder(db.join("RC_Data_FMS/Backups"))
         .is_err());
+    #[cfg(windows)]
+    assert!(server_for(&hosted)
+        .with_backup_folder(db.join("rc_data_fms/Backups"))
+        .is_err());
     assert!(server_for(&hosted).with_backup_folder(&db).is_err());
     assert!(server_for(&hosted).with_backup_folder(&backups).is_ok());
     assert!(server_for(&hosted)
@@ -1050,13 +1060,13 @@ fn a_backup_folder_never_holds_a_hosted_file() {
     // started (its folder is a link the administrator moved): retention
     // keeps that backup, and the run still completes.
     let link = folder.0.join("link");
-    std::os::unix::fs::symlink(&db, &link).unwrap();
+    directory_link(&db, &link).unwrap();
     let file = TempFile(link.join("Sample.fmp12"));
     let clock = ManualClock::new(at(8, 59));
     let (_, handle) = start(&file, &backups, vec![backup_schedule("Nightly", 1)], &clock);
     std::fs::rename(&hosted, &inside).unwrap();
-    std::fs::remove_file(&link).unwrap();
-    std::os::unix::fs::symlink(old.join("Databases"), &link).unwrap();
+    unlink_directory(&link).unwrap();
+    directory_link(old.join("Databases"), &link).unwrap();
     move_to(&handle, &clock, at(9, 0));
     assert!(last_run(&handle, "Nightly").succeeded());
     assert_eq!(
@@ -1089,8 +1099,8 @@ fn a_backup_folder_never_holds_a_hosted_file() {
     std::fs::write(unfinished.join("unrelated"), b"kept").unwrap();
     let moved = unfinished.join("Databases/Sample.fmp12");
     std::fs::rename(&inside, &moved).unwrap();
-    std::fs::remove_file(&link).unwrap();
-    std::os::unix::fs::symlink(unfinished.join("Databases"), &link).unwrap();
+    unlink_directory(&link).unwrap();
+    directory_link(unfinished.join("Databases"), &link).unwrap();
     move_to(&handle, &clock, at(9, 1));
     assert!(last_run(&handle, "Nightly").succeeded());
     assert!(moved.exists() && unfinished.join("unrelated").exists());
@@ -1229,7 +1239,7 @@ fn a_folder_backup_copies_the_files_in_its_folder_alone() {
     assert!(!databases.join("other").exists(), "{databases:?}");
 }
 
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 #[test]
 fn container_data_is_never_a_backup_folder() {
     let folder = Folder::new("containers");
@@ -1254,7 +1264,7 @@ fn container_data_is_never_a_backup_folder() {
     std::fs::create_dir_all(elsewhere.join("Backups")).unwrap();
     std::fs::create_dir_all(&db2).unwrap();
     std::fs::copy(&file.0, db2.join("Sample.fmp12")).unwrap();
-    std::os::unix::fs::symlink(&elsewhere, db2.join("RC_Data_FMS")).unwrap();
+    directory_link(&elsewhere, db2.join("RC_Data_FMS")).unwrap();
     for target in [elsewhere.join("Backups"), elsewhere.clone()] {
         assert!(
             server_for(&db2.join("Sample.fmp12"))
@@ -1270,12 +1280,12 @@ fn container_data_is_never_a_backup_folder() {
     let backups = folder.0.join("Backups");
     std::fs::create_dir_all(&backups).unwrap();
     let link = folder.0.join("target");
-    std::os::unix::fs::symlink(&backups, &link).unwrap();
+    directory_link(&backups, &link).unwrap();
     let clock = ManualClock::new(at(8, 0));
     let (_, handle) = start(&file, &link, vec![], &clock);
     for into in [&own, &folder.0.join("db/RC_Data_FMS")] {
-        std::fs::remove_file(&link).unwrap();
-        std::os::unix::fs::symlink(into, &link).unwrap();
+        unlink_directory(&link).unwrap();
+        directory_link(into, &link).unwrap();
         assert!(handle.backups().is_empty());
         assert_eq!(
             handle.delete_backup("0000000000000000000000000000ABCD"),
@@ -1287,7 +1297,7 @@ fn container_data_is_never_a_backup_folder() {
     assert!(lookalike.join("photo.png").exists() && own.join("asset.png").exists());
 }
 
-#[cfg(all(unix, debug_assertions))]
+#[cfg(all(any(unix, windows), debug_assertions))]
 #[test]
 fn a_deletion_stays_in_the_folder_it_checked() {
     // The target is `link/Backups`, `link` leading to `a`; `b` has a
@@ -1306,8 +1316,10 @@ fn a_deletion_stays_in_the_folder_it_checked() {
     let built = TempFile::new("race", &[], true);
     let file = TempFile(other.join("Sample.fmp12"));
     std::fs::rename(&built.0, &file.0).unwrap();
+    // Recursive removal must also leave a link's target alone.
+    directory_link(&other, checked.join("Databases/elsewhere")).unwrap();
     let link = folder.0.join("link");
-    std::os::unix::fs::symlink(folder.0.join("a"), &link).unwrap();
+    directory_link(folder.0.join("a"), &link).unwrap();
     let clock = ManualClock::new(at(8, 0));
     let (_, handle) = start(&file, &link.join("Backups"), vec![], &clock);
     let id = handle.backups()[0].id.clone();
@@ -1315,8 +1327,8 @@ fn a_deletion_stays_in_the_folder_it_checked() {
     // Between the check and the removal, the link moves to `b`.
     let (moved_link, to) = (link.clone(), folder.0.join("b"));
     handle.before_backup_removal(move || {
-        let _ = std::fs::remove_file(&moved_link);
-        let _ = std::os::unix::fs::symlink(&to, &moved_link);
+        unlink_directory(&moved_link).unwrap();
+        directory_link(&to, &moved_link).unwrap();
     });
     handle.delete_backup(&id).unwrap();
     assert!(!checked.exists());
