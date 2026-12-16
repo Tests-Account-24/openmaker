@@ -2940,10 +2940,9 @@ stored tab order.
   waits.
   - Placed: every window of the file reads the layout again, and the edit
     box shows in Layout mode and in Browse.
-  - The layout changed since it was shown (306): nothing is written, the
-    remaining drafts are retained and the layout is read again. Their
-    original revisions are kept, so Save cannot silently overwrite another
-    client's changes; Revert explicitly discards them.
+  - If the layout changed since it was shown (306), the host refuses the
+    field placement. OpenMaker reads the layout again and keeps the new
+    fields with their original revisions. Revert Layout discards them.
   - The layout's occurrence shows another table than the one the field was
     chosen from (306, also with the layout itself unchanged): nothing is
     written, rather than placing that table's field of the same id; the
@@ -2960,9 +2959,19 @@ stored tab order.
 
 Save Layout sends a sequence of checked operations. After a partially
 successful Save, acknowledged objects are stored. Revert discards only
-the remaining work. A new field keeps its original table identity. If
-the host's answer is lost, the draft stays for the next Save to check.
-Its revision advances only after a confirmed change by this window.
+the remaining work. A new field keeps its original table identity and
+its revision advances only after a confirmed change by this window.
+
+**New objects after a conflict.** If the host [refuses a new button,
+text object, portal or web viewer](https://github.com/OpenMaker-Dev/openmaker/issues/1082)
+with error 306, the window keeps its frame and settings on the refreshed
+layout. Check its position, then choose Save Layout again to place it
+or Revert Layout to discard unsaved changes. The second Save checks
+the addition against the revision just read. It does not change the
+revision checks for existing objects or new fields. If the host gives
+no status, the draft keeps its original revision so the host can check
+whether it already placed the object. These retry rules are OpenMaker's.
+FileMaker Pro locks the layout for editing.
 
 **Undo and Redo.** Edit > Undo and Redo (Ctrl/Cmd-Z and Shift-Ctrl/Cmd-Z)
 step through this window's unsaved changes. Each drag or arrow-key nudge
@@ -2995,9 +3004,8 @@ layouts"). A drag on the canvas draws its frame, in whole points; a click
 starts one 120 by 20 points where it is (OpenMaker's choice: FileMaker
 Pro's Text tool grows the text as it is typed). The text is typed in the
 dashed box on the canvas, which takes the keyboard when drawn; the
-Inspector shows its frame. Save Layout places it, after any moves and
-deletions, as it places a field, and an empty text is not sent. Revert
-Layout drops it. One new object (field, button or text) waits at a time.
+Inspector shows its frame. Save Layout places it after any moves and
+deletions. An empty text is not sent. Revert Layout drops it.
 A stored text's words are retyped as the next paragraph describes.
 
 **Retyping a text.** In Layout mode the canvas shows a text object's
@@ -3036,8 +3044,7 @@ a script or a single step, with `DataProvider::place_layout_button`
   that has no action yet. Button Setup… in the Inspector,
   or a double click on the new button, opens it again; the Inspector also
   shows the frame.
-- **Save Layout** sends it as it sends a new field, with the layout's
-  revision, and the answers are handled the same way. Refused before
+- **Save Layout** sends the button with the layout's revision. Refused before
   anything is sent: a Perform Script whose script is specified by name or
   belongs to another file, and a single step with something stored that
   its schema does not explain (what the Script Workspace cannot edit) or
@@ -3093,8 +3100,8 @@ with fields in its first row, with `DataProvider::place_layout_portal`
   divided, its fields where operation 21 places them, captioned
   `::Name`, and its occurrence's name below the first row. A double click
   opens Portal Setup again, with the fields kept.
-- **Save Layout** sends it as it sends a new field, with the layout's
-  revision, and the answers are handled the same way.
+- **Save Layout** sends the portal and its fields together, with the
+  layout's revision.
 
 One new object at a time: while a new field waits for Save Layout the
 Button and Portal tools draw nothing, and so on for each of them.

@@ -1280,6 +1280,8 @@ pub(crate) struct LayoutWorkspace {
     parts_hold: Option<PartsHold>,
     /// The refused move or deletion's revision, until the requested read.
     pub(crate) object_conflict: Option<om_data::layout_placement::Revision>,
+    /// The refused addition's layout and revision, until the requested read.
+    placement_conflict: Option<(u32, om_data::layout_placement::Revision)>,
 }
 
 /// A change of the layout's parts sent from a window: by Part Setup
@@ -1539,6 +1541,7 @@ impl LayoutWorkspace {
     /// Revert Layout, or the host's answer to Save Layout. Revert waits
     /// while the placement is with the host (`saving`).
     pub(crate) fn drop_new_object(&mut self) {
+        self.placement_conflict = None;
         self.canvas.drop_new_object();
         self.button_setup = None;
         self.portal_setup = None;
@@ -1649,13 +1652,33 @@ impl LayoutWorkspace {
         }
     }
 
+    pub(crate) fn placement_refused(&mut self, layout: u32) {
+        self.placement_conflict = self
+            .canvas
+            .placement_revision_mut()
+            .and_then(|revision| revision.map(|sent| (layout, sent)));
+    }
+
     /// Only a reported conflict allows a later Save to use a new revision.
     /// A read in a different window, or an uncertain save, does not.
     pub(crate) fn objects_read(
         &mut self,
+        layout: u32,
         old: &crate::session::Geometry,
         new: Option<&om_data::LayoutGeometry>,
     ) {
+        // An addition has no stored object to overwrite. A later Save
+        // checks its frame and setup against the refreshed layout. Leave
+        // edits to existing objects and field bindings on their own revisions.
+        if let (Some((id, sent)), Some(revision), Some(current)) = (
+            self.placement_conflict.take(),
+            new.and_then(|geometry| geometry.revision),
+            self.canvas.placement_revision_mut(),
+        ) {
+            if id == layout && *current == Some(sent) {
+                *current = Some(revision);
+            }
+        }
         let (Some(sent), crate::session::Geometry::Loaded(old), Some(new)) =
             (self.object_conflict.take(), old, new)
         else {
