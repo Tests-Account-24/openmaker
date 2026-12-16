@@ -2083,26 +2083,39 @@ case interprets the typed date using the system setting; OpenMaker uses
 the file's own locale (file-metadata.md 2.2).
 
 **Dates set by a script.** On the desktop, Set Field and Set Field by
-Name store a valid date in a Date field in the owning file's format,
-keeping the separator it was given (`rules::scripted_date`). The value
-reads back that way before Commit. FileMaker Pro 26.1.1 did this for Set
-Field by Name in an unpadded English local file: `02/28/2024` became
-`2/28/2024` and `01/02/26` became `1/2/2026`
+Name store a valid date given as text in a Date field in the owning
+file's format, keeping the separator it was given
+(`rules::scripted_date`). The value reads back that way before Commit.
+FileMaker Pro 26.1.1 did this for Set Field by Name in an unpadded
+English local file: `02/28/2024` became `2/28/2024` and `01/02/26` became
+`1/2/2026`
 ([auto-entry.md](re/auto-entry.md#script-locals-at-new-record),
 [#1464](https://github.com/OpenMaker-Dev/openmaker/issues/1464)).
 A two-digit year falls in the window of calc-values.md 4.6, from 69
-years before the current year to 30 after. The entry checks read the
-value as given, so a four-digit-year rule still refuses `1/2/26`
-(script-runtime.md 13.21). Text that is not a date, such as
+years before the current year to 30 after, counted from the day the
+script's calculations use. The entry checks read the value as given, so
+a four-digit-year rule still refuses `1/2/26` (script-runtime.md 13.21).
+They then read the new spelling, which Commit checks again. When they
+refuse it, as a six-character limit refuses `1/2/2026`, the field keeps
+the text as given, which they accepted. That is OpenMaker's choice;
+FileMaker's answer is unmeasured. Text that is not a date, such as
 `02/30/2024`, keeps its spelling, as do a date followed by a time and
-any value in a file whose locale OpenMaker cannot read.
-OpenMaker Server's scripts already store a date given as text in the
-file's format. FileMaker Server read `1/2/26` back as `01/02/2026` after a plain Set
-Field in a padded file (script oracle s18). Plain Set Field in FileMaker
-Pro, other locales and separators, related fields, hosted files, a date
+any value in a file whose locale OpenMaker cannot read. A date read
+from a Date field, such as `01/02/2026` copied with `GetField`, keeps its
+stored spelling, and a date a calculation returns is written in the
+file's format.
+OpenMaker Server's scripts store a date given as text in the file's
+format and keep a Date field's stored spelling too
+(`scripts::values::to_stored`), but they check only the text as given,
+so Commit can refuse a date the new spelling makes too long
+([#2002](https://github.com/OpenMaker-Dev/openmaker/issues/2002)).
+FileMaker Server read `1/2/26` back as
+`01/02/2026` after a plain Set Field in a padded file (script oracle
+s18). Plain Set Field in FileMaker Pro, a copy from another Date field,
+other locales and separators, related fields, hosted files, a date
 followed by a time and the edges of the two-digit window are inferred.
-A global Date keeps the given spelling. Insert steps, Replace
-Field Contents and dialog input store the text as given.
+A global Date keeps the given spelling. Insert steps, Replace Field
+Contents and dialog input store the text as given.
 
 Browse edits Text, Number, Date, Time and Timestamp data globals through
 session-value operations. A global edit changes no stored record and reaches

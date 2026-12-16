@@ -3944,7 +3944,10 @@ fn scripted_close_file_preserves_a_peer_windows_layout_draft() {
 /// before the draft is visible; Duplicate copies a stored time alone.
 /// FileMaker Pro 26.1.1 read and stored `02/28/2024` and `01/02/26` set by
 /// name as `2/28/2024` and `1/2/2026` (auto-entry.md, Script locals at New
-/// Record); a date that does not exist keeps its text.
+/// Record); a date that does not exist keeps its text. A date copied from
+/// a Date field keeps its stored spelling, as on OpenMaker Server, and
+/// `1/2/26` keeps its own where `1/2/2026` would break a six-character
+/// limit Commit checks again.
 #[test]
 fn field_steps_rewrite_dates_and_stamps_and_duplicate_keeps_a_time_only_stamp() {
     use fixture::{OCCURRENCE, TABLE};
@@ -3953,16 +3956,20 @@ fn field_steps_rewrite_dates_and_stamps_and_duplicate_keeps_a_time_only_stamp() 
 
     const STAMP: u64 = 40;
     const DUE: u64 = 41;
+    const SHORT: u64 = 42;
+    const SOURCE: u64 = 43;
     let folder = Folder::new("timestamp-copy");
     let read = r#"GetAsText ( GetField ( "Tasks::Stamp" ) )"#;
     let due = r#"GetAsText ( GetField ( "Tasks::Due" ) )"#;
-    let by_name = |text: &str| {
+    let limited = r#"GetAsText ( GetField ( "Tasks::Short" ) )"#;
+    let into = |field: &str, text: &str| {
         let mut step = ScriptStep::new(147);
         step.flags |= om_scripts::flag::FIELD_SPEC_BY_CALC;
         step.set_calculation(0, Some(&fixture::calc(text)));
-        step.set_calculation(1, Some(&fixture::calc(r#""Tasks::Due""#)));
+        step.set_calculation(1, Some(&fixture::calc(&format!(r#""Tasks::{field}""#))));
         step
     };
+    let by_name = |text: &str| into("Due", text);
     let mut commit = ScriptStep::new(75);
     commit.flags |= om_scripts::flag::NO_INTERACT;
     let script = fixture::script(
@@ -3985,10 +3992,18 @@ fn field_steps_rewrite_dates_and_stamps_and_duplicate_keeps_a_time_only_stamp() 
             fixture::set_variable("$short", due),
             by_name(r#""02/30/2024""#),
             fixture::set_variable("$invalid", due),
+            fixture::set_field(DUE, r#"GetField ( "Tasks::Source" )"#),
+            fixture::set_variable("$copied", due),
             by_name(r#""01/02/26""#),
+            into("Short", r#""1/2/26""#),
+            fixture::set_variable(
+                "$limited",
+                &format!(r#"Get ( LastError ) & "/" & {limited}"#),
+            ),
             commit,
+            fixture::set_variable("$committed", "Get ( LastError )"),
             show(&format!(
-                r#"$copy & "|" & $draft & "|" & {read} & "|" & $padded & "|" & $short & "|" & $invalid & "|" & {due}"#
+                r#"$copy & "|" & $draft & "|" & {read} & "|" & $padded & "|" & $short & "|" & $invalid & "|" & $copied & "|" & {due} & "|" & $limited & "|" & $committed"#
             )),
         ],
     );
@@ -3998,6 +4013,10 @@ fn field_steps_rewrite_dates_and_stamps_and_duplicate_keeps_a_time_only_stamp() 
     // A non-replacing auto-entry is copied from the original record.
     fixture::add_field(&mut root, TABLE, STAMP, "Stamp", 1, 5, 0, 8, 0);
     fixture::add_field(&mut root, TABLE, DUE, "Due", 1, 3, 0, 0, 0);
+    // At most six characters, validated Always.
+    fixture::add_field(&mut root, TABLE, SHORT, "Short", 1, 3, 0, 0, 0x600);
+    fixture::set_field_byte_limit(&mut root, TABLE, SHORT, 6);
+    fixture::add_field(&mut root, TABLE, SOURCE, "Source", 1, 3, 0, 0, 0);
     fixture::add_formula(
         &mut root,
         &fixture::names(),
@@ -4015,6 +4034,15 @@ fn field_steps_rewrite_dates_and_stamps_and_duplicate_keeps_a_time_only_stamp() 
         ],
         om_scripts::text_node(&[], "3:44:33 AM"),
     );
+    root.put(
+        &[
+            &uint_segment(TABLE),
+            &[5],
+            &om_hbam::serial::encode(1),
+            &uint_segment(SOURCE),
+        ],
+        om_scripts::text_node(&[], "01/02/2026"),
+    );
     fixture::write_tree(&folder.file(), &root);
     let mut app = app();
     common::open_menu(&mut app, "File");
@@ -4026,16 +4054,19 @@ fn field_steps_rewrite_dates_and_stamps_and_duplicate_keeps_a_time_only_stamp() 
     common::click(&mut app, "Check stamp");
     common::wait_for_label(
         &mut app,
-        "3:44:33 AM|1/1/0001 9:41:43 AM|1/1/0001 9:41:43 AM|2/28/2024|1/2/2026|02/30/2024|1/2/2026",
+        "3:44:33 AM|1/1/0001 9:41:43 AM|1/1/0001 9:41:43 AM|2/28/2024|1/2/2026|02/30/2024|\
+         01/02/2026|1/2/2026|0/1/2/26|0",
     );
     common::click(&mut app, "OK");
     let rows = om_hbam::HbamFile::open(folder.file())
         .unwrap()
         .records(TABLE)
         .unwrap();
-    let stored: Vec<_> = rows
-        .iter()
-        .filter_map(|row| row.text(DUE).transpose().unwrap())
-        .collect();
-    assert_eq!(stored, ["1/2/2026"]);
+    let stored = |field| -> Vec<_> {
+        rows.iter()
+            .filter_map(|row| row.text(field).transpose().unwrap())
+            .collect()
+    };
+    assert_eq!(stored(DUE), ["1/2/2026"]);
+    assert_eq!(stored(SHORT), ["1/2/26"]);
 }

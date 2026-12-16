@@ -294,21 +294,30 @@ impl WorkerHost<'_> {
                 text = dated;
             }
         }
+        // Both Set Field steps store a valid date given as text in the
+        // file's format (#1464). A date read from a Date field keeps its
+        // stored spelling, as OpenMaker Server's `to_stored` keeps it.
+        // The day is the one this host's calculations use, so the two-digit
+        // year window is theirs.
+        let formatted = (def.value_type == om_data::calc::ValueType::Date
+            && matches!(value, Value::Text(_))
+            && matches!(
+                assignment,
+                Assignment::SetField | Assignment::SetFieldByName
+            ))
+        .then(|| om_data::rules::scripted_date(&schema, table, &text, self.today))
+        .flatten();
         if !text.is_empty() {
             self.p()
                 .check_entry(table, cell, &text)
                 .map_err(|e| self.failed(e))?;
         }
-        // After the entry checks, which read the date as given: both Set
-        // Field steps store a valid date in the file's format (#1464).
-        if def.value_type == om_data::calc::ValueType::Date
-            && matches!(
-                assignment,
-                Assignment::SetField | Assignment::SetFieldByName
-            )
-        {
-            let today = om_data::host::session::today(om_provider::local_utc_offset());
-            if let Some(date) = om_data::rules::scripted_date(&schema, table, &text, today) {
+        // The entry checks read the date as given: a two-digit year fails
+        // a four-digit-year rule (script oracle s18). Commit checks the
+        // stored spelling again, so one they refuse, such as `1/2/2026`
+        // past a six-character limit, keeps the given text instead.
+        if let Some(date) = formatted {
+            if self.p().check_entry(table, cell, &date).is_ok() {
                 text = date;
             }
         }

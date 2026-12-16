@@ -2264,7 +2264,9 @@ shows whether it was stored.
     500. An accepted value read back with `GetRepetition` before Commit
     in the file's padded format: `1/2/2026` and `1/2/26` as `01/02/2026`,
     `1/2/26 10:00` as `01/02/2026 10:00 AM`. The stored cells were not
-    read.
+    read. Unmeasured: whether a maximum-characters rule reads such a
+    date as given or as read back (`1/2/26` under a six-character
+    limit), at Set Field or at Commit.
   - Time of day: `25:00`, `-1:00`, `abc` 501; `10:30` accepted.
   - In range 1...10 (a number field): `11` and `abc` 503, `5` accepted.
   - Value lists: Title (`Mr.`, `Mrs.`, `Ms.`, `-`, `Prof.`, `-`): `Dr.`
