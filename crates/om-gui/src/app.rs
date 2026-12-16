@@ -2476,6 +2476,7 @@ impl OpenMakerApp {
                     );
                     window.toolbar_locked = self.w.toolbar_locked;
                     window.formatting_allowed = self.w.formatting_allowed;
+                    window.touch_keyboard = self.w.touch_keyboard;
                     window.style = self.w.style.number();
                     window
                 });

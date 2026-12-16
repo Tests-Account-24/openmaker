@@ -1713,6 +1713,22 @@ off. Linux follows the Mac behavior. Only a local script in Browse was
 The silent error rule does not apply to a button's standalone step or to
 Windows, where the step can change the menu bar.
 
+## Enable Touch Keyboard on Windows
+
+Enable Touch Keyboard (174) sets the current window's touch keyboard
+setting to On or Off, or toggles it. `Get ( TouchKeyboardState )` returns
+1 for On and 0 for Off. OpenMaker starts each file with the setting off.
+New Window copies it, then each window keeps its own value. The setting
+lasts across script runs.
+Other desktop platforms still return error 3 for the step.
+
+The [FileMaker Pro comparison](re/script-runtime.md#1325-windows-s35-windows)
+used a Windows desktop without a touch screen. The initial value on a
+touch device is unmeasured. The setting is independent
+of whether a keyboard is visible. OpenMaker does not yet use it to show
+or suppress the system keyboard when a user taps a field
+([#2306](https://github.com/OpenMaker-Dev/openmaker/issues/2306)).
+
 ## Install Menu Set on the desktop
 
 Install Menu Set (142) can select standard menus. They are already

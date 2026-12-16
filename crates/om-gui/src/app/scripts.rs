@@ -575,6 +575,7 @@ impl OpenMakerApp {
             toolbar: self.w.show_toolbar,
             toolbar_locked: self.w.toolbar_locked,
             formatting_allowed: self.w.formatting_allowed,
+            touch_keyboard: self.w.touch_keyboard,
             menubar: self.w.menubar,
             zoom: self.w.document.zoom.percent(),
             zoom_locked: self.w.zoom_locked,
@@ -3597,6 +3598,7 @@ impl OpenMakerApp {
         self.w.show_toolbar = state.toolbar;
         self.w.toolbar_locked = state.toolbar_locked;
         self.w.formatting_allowed = state.formatting_allowed;
+        self.w.touch_keyboard = state.touch_keyboard;
         self.w.menubar = state.menubar;
         self.w.document.zoom.set_percent(state.zoom);
         self.w.zoom_locked = state.zoom_locked;

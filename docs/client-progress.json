@@ -408,7 +408,7 @@
       "feature": "Script flow / variables / calls",
       "previous_status": "Implemented",
       "status": "Implemented",
-      "scope": "The runtime runs control flow, variables, parameters and results, nested and queued calls, error capture and host actions; it replays 256 of 258 probe runs of FileMaker Server's script engine ([status](scripting.md#status-2026-10-29)). The desktop scorecard finds a handler for 136 of the 212 named steps that FileMaker Pro 26.1.1 runs on macOS or Windows. This static check probes one step at a time with a valid choice for Show/Hide and Save a Copy as. A particular option, target or platform can still return error 3.",
+      "scope": "The runtime runs control flow, variables, parameters and results, nested and queued calls, error capture and host actions; it replays 256 of 258 probe runs of FileMaker Server's script engine ([status](scripting.md#status-2026-10-29)). Of the 212 named steps that FileMaker Pro 26.1.1 runs on macOS or Windows, the desktop scorecard counts 136 handlers plus Enable Touch Keyboard on Windows. This static check probes one step at a time with a valid choice for Show/Hide and Save a Copy as. A particular option, target or platform can still return error 3.",
       "remaining": "A step without an implementation stops the script with error 3 ([scripts](desktop-client.md#scripts)). Native traces of pause, abort and event order are not compared. Several desktop behaviors are inferred [#105](https://github.com/OpenMaker-Dev/openmaker/issues/105).",
       "issues": [
         105

@@ -56,6 +56,9 @@ pub struct WindowInfo {
     pub toolbar_locked: bool,
     /// Permission to show the formatting bar, regardless of its visibility.
     pub formatting_allowed: bool,
+    /// Whether the touch keyboard is enabled for this window. It need
+    /// not be visible for Get ( TouchKeyboardState ) to be 1.
+    pub touch_keyboard: bool,
     pub menubar: bool,
     pub text_ruler: bool,
     pub visible: bool,
@@ -82,6 +85,7 @@ impl Default for WindowInfo {
             toolbar: true,
             toolbar_locked: false,
             formatting_allowed: true,
+            touch_keyboard: false,
             menubar: true,
             text_ruler: false,
             visible: true,
@@ -150,6 +154,7 @@ impl WindowInfo {
             WINDOW_ORIENTATION => number(-1),
             STATUS_AREA_STATE => Some(status_area_state(self.toolbar, self.toolbar_locked)),
             ALLOW_FORMATTING_BAR_STATE => flag(self.formatting_allowed),
+            TOUCH_KEYBOARD_STATE => flag(self.touch_keyboard),
             MENUBAR_STATE => flag(self.menubar),
             TEXT_RULER_VISIBLE => flag(self.text_ruler),
             WINDOW_UUID => Some(Value::text(&self.uuid)),
