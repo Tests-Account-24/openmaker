@@ -1,6 +1,6 @@
 //! Focused end-to-end acceptance through the real desktop script host.
 use super::*;
-use crate::scripting::Prompt;
+use crate::scripting::{PdfDialog, Prompt};
 use om_layout::{
     Color, DataFormat, FieldObject, Layout, LayoutDef, LayoutObject, NumberFormat, ObjectStore,
     ObjectStyle, Part, Property, Rect, StyleSet,
@@ -1470,6 +1470,67 @@ fn report_cells_keep_the_starting_repetition_and_blank_slots() {
     assert_eq!(c.result(), "3|3");
     assert_eq!(std::fs::read(&path).unwrap(), formatted);
     assert_eq!(fake.jobs.lock().unwrap().len(), 5);
+
+    // #1388: a field decides Hide object when once, in its first displayed
+    // repetition (layout-model.md 5.4). A row, a single cell and a stack
+    // each start at repetition 2 ("Oak"); the upper conditions are false
+    // there and the lower ones true. Rows::Setting is a non-repeating
+    // global, as in FileMaker's third trial.
+    let mut jobs = 5;
+    for (upper, lower) in [
+        (
+            "Get ( CalculationRepetitionNumber ) = 0",
+            "Get ( CalculationRepetitionNumber ) = 2",
+        ),
+        (r#"Rows::Cells = "Skip""#, r#"Rows::Cells = "Oak""#),
+        ("IsEmpty ( Rows::Setting )", "not IsEmpty ( Rows::Setting )"),
+    ] {
+        let mut hiding = document();
+        let objects = &mut hiding.layout.objects.objects;
+        objects.truncate(2);
+        for (id, left, top, reps, source) in [
+            (3, 12.0, 86.0, -7, upper),
+            (4, 12.0, 112.0, -7, lower),
+            (5, 12.0, 140.0, 1, upper),
+            (6, 120.0, 140.0, 1, lower),
+            (7, 230.0, 140.0, 2, upper),
+            (8, 340.0, 140.0, 2, lower),
+        ] {
+            let width = if reps < 0 { 490.0 } else { 100.0 };
+            let mut cells = field(id, 14, rect(left, top, width, 26.0 * reps.max(1) as f64));
+            cells.style = Some(style(12.0, false, Some(CONDITION_FILL)));
+            let shown = cells.field_obj.as_mut().unwrap();
+            shown.num_of_reps = reps;
+            shown.field_spec.as_mut().unwrap().repetition = 2;
+            cells.flags |= 0x4;
+            cells.calcs.hide = Some(conditional_formula(source));
+            objects.push(cells);
+        }
+        hiding.layout.objects.root = objects.iter().map(|o| o.id).collect();
+        // A hidden field leaves nothing on the page, not even its fill.
+        let mut shown = hiding.clone();
+        let objects = &mut shown.layout.objects;
+        objects.objects.retain(|o| o.id < 3 || o.id % 2 == 1);
+        objects.root.retain(|id| *id < 3 || id % 2 == 1);
+        for object in &mut objects.objects {
+            object.flags &= !0x4;
+            object.calcs.hide = None;
+        }
+        let mut printed = Vec::new();
+        for report in [hiding, shown] {
+            c.server.lock().unwrap().refresh_render = Some(report);
+            c.session.s.file.rendered.clear();
+            c.run();
+            assert_eq!(c.result(), "0|0", "{upper}");
+            let saved = std::fs::read(&path).unwrap();
+            assert!(fake.jobs.lock().unwrap()[jobs].bytes == saved);
+            jobs += 1;
+            printed.push(saved);
+        }
+        let output = String::from_utf8_lossy(&printed[1]);
+        assert_eq!(text_origins(&output, 3, "Oak").len(), 27, "{upper}");
+        assert!(printed[0] == printed[1], "{upper}");
+    }
 }
 
 #[test]
@@ -2138,32 +2199,8 @@ fn desktop_pdf_outputs_found_set_and_current_record_and_preserves_existing_on_re
     assert_eq!(std::fs::read(&all).unwrap(), existing);
     let mut dialog = pdf(&path(&all), false);
     dialog.flags &= !flag::NO_INTERACT;
-    let mut c = client(vec![dialog, exit("Get ( LastError )")]);
-    let sender = c._keep_jobs.clone();
-    let responses = std::mem::replace(&mut c.events, mpsc::channel().1);
-    let cancel = std::thread::spawn(move || {
-        while let Ok(response) = responses.recv_timeout(std::time::Duration::from_secs(10)) {
-            if let worker::Reply::Script(ScriptEvent::Prompt {
-                id,
-                prompt: Prompt::Pdf(_),
-            }) = response.reply
-            {
-                sender
-                    .send(Job {
-                        epoch: 1,
-                        window: 1,
-                        ctx: Default::default(),
-                        request: Request::Answer {
-                            prompt: id,
-                            answer: Answer::Pdf(None),
-                        },
-                    })
-                    .unwrap();
-                return;
-            }
-        }
-        panic!("The PDF output dialog was not shown");
-    });
+    let mut c = client(vec![dialog.clone(), exit("Get ( LastError )")]);
+    let cancel = answer_pdf_dialog(&mut c, |_| None);
     c.run();
     cancel.join().unwrap();
     assert_eq!(c.result(), "1");
@@ -2175,6 +2212,87 @@ fn desktop_pdf_outputs_found_set_and_current_record_and_preserves_existing_on_re
         .events
         .iter()
         .any(|s| s.ends_with(":write")));
+    // The dialog's file is the native path chosen: a name that is not
+    // UTF-8 gets the report, and the file its lossy text names is kept.
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::unix::ffi::OsStrExt as _;
+        let chosen = temporary
+            .path()
+            .join(std::ffi::OsStr::from_bytes(b"Bad\xff.pdf"));
+        let lossy = temporary.path().join("Bad\u{FFFD}.pdf");
+        std::fs::write(&chosen, b"chosen").unwrap();
+        std::fs::write(&lossy, b"sibling").unwrap();
+        let mut c = client(vec![dialog.clone(), exit("Get ( LastError )")]);
+        let path = chosen.clone();
+        let save = answer_pdf_dialog(&mut c, move |dialog| Some(PdfDialog { path, ..dialog }));
+        c.run();
+        save.join().unwrap();
+        assert_eq!(c.result(), "0");
+        assert!(std::fs::read(&chosen).unwrap().starts_with(b"%PDF-1.7"));
+        assert_eq!(std::fs::read(&lossy).unwrap(), b"sibling");
+        assert_eq!(std::fs::read(&all).unwrap(), existing);
+        // Where `A/link/..` lists the folder holding the link's target, B.
+        // Its file is refused with 826, not saved over A's, which `..`
+        // folded on the text names and the chooser never showed (review
+        // of #2127).
+        let (listed, unlisted) = (temporary.path().join("B"), temporary.path().join("A"));
+        std::fs::create_dir_all(listed.join("sub")).unwrap();
+        std::fs::create_dir_all(&unlisted).unwrap();
+        std::os::unix::fs::symlink(listed.join("sub"), unlisted.join("link")).unwrap();
+        std::fs::write(listed.join("report.pdf"), b"listed").unwrap();
+        std::fs::write(unlisted.join("report.pdf"), b"unlisted").unwrap();
+        let chooser = crate::open_file::SaveChooser::new(
+            unlisted.join("link").join(".."),
+            "report.pdf".into(),
+            "pdf",
+        );
+        let path = chooser.chosen().unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), b"listed");
+        let mut c = client(vec![dialog, exit("Get ( LastError )")]);
+        let save = answer_pdf_dialog(&mut c, move |dialog| Some(PdfDialog { path, ..dialog }));
+        c.run();
+        save.join().unwrap();
+        assert_eq!(c.result(), "826");
+        assert_eq!(std::fs::read(listed.join("report.pdf")).unwrap(), b"listed");
+        assert_eq!(
+            std::fs::read(unlisted.join("report.pdf")).unwrap(),
+            b"unlisted"
+        );
+    }
+}
+
+/// Answers the PDF dialog the script shows: `save` gives what Save sends
+/// for the dialog shown, or `None` for Cancel.
+fn answer_pdf_dialog(
+    c: &mut Client,
+    save: impl FnOnce(PdfDialog) -> Option<PdfDialog> + Send + 'static,
+) -> std::thread::JoinHandle<()> {
+    let sender = c._keep_jobs.clone();
+    let responses = std::mem::replace(&mut c.events, mpsc::channel().1);
+    std::thread::spawn(move || {
+        while let Ok(response) = responses.recv_timeout(std::time::Duration::from_secs(10)) {
+            if let worker::Reply::Script(ScriptEvent::Prompt {
+                id,
+                prompt: Prompt::Pdf(dialog),
+            }) = response.reply
+            {
+                sender
+                    .send(Job {
+                        epoch: 1,
+                        window: 1,
+                        ctx: Default::default(),
+                        request: Request::Answer {
+                            prompt: id,
+                            answer: Answer::Pdf(save(dialog)),
+                        },
+                    })
+                    .unwrap();
+                return;
+            }
+        }
+        panic!("The PDF output dialog was not shown");
+    })
 }
 
 /// A restored step as a production solution stores it (script-steps.md
@@ -2255,6 +2373,13 @@ fn conditional_formula(source: &str) -> om_data::formula::Formula {
     schema.add_field(
         5,
         FieldDef::data(14, "Cells", ValueType::Text).with_repetitions(8),
+    );
+    schema.add_field(
+        5,
+        FieldDef {
+            global: true,
+            ..FieldDef::data(2, "Setting", ValueType::Text)
+        },
     );
     let mut cx = om_data::formula::Context::new(schema.names());
     cx.support_self = true;
@@ -5899,9 +6024,10 @@ fn report_calculations_read_the_running_scripts_variables() {
 /// (#106). Stored styles compare every byte but the color's, so an explicit
 /// size 0 differs from an unset size. A single merge field prints in the
 /// opening run's style. A caption and a following unstyled merge field
-/// share the caption's baseline. A size override on the first of two
-/// literal runs uses the greater ascent for both. Incomplete partitions,
-/// other mixed sizes and multicolor merged values still refuse output.
+/// share the caption's baseline, and Preview reads them as one label. A
+/// size override on the first of two literal runs uses the greater ascent
+/// for both. Incomplete partitions, other mixed sizes and multicolor merged
+/// values still refuse output.
 #[test]
 fn character_runs_print_in_their_own_colors() {
     use om_layout::{CharacterStyle, StyledRun};
@@ -6119,6 +6245,56 @@ fn character_runs_print_in_their_own_colors() {
             .count(),
         1
     );
+    // Preview paints each run in its own size, but reads the caption and
+    // its value as one label, as written, and the caption alone when the
+    // value is empty. Another text object on the same baseline keeps its
+    // own label.
+    let mut row = summary.clone();
+    let mut note = row.objects.objects[0].clone();
+    note.id = 2;
+    note.bounds = Some(rect(12.0, 10.0, 60.0, 17.0));
+    note.text_runs = vec![om_layout::TextRun::Literal("Note".into())];
+    note.merge_source = None;
+    let rich = note.rich_text.as_mut().unwrap();
+    rich.text = "Note".into();
+    rich.character_runs.truncate(1);
+    rich.character_runs[0].range = 0..4;
+    row.objects.root.push(2);
+    row.objects.objects.push(note);
+    let exposed = |value: &'static str| {
+        use egui_kittest::kittest::{NodeT, Queryable};
+        let paper = om_layout::pagination::PageSize::for_layout(&row).unwrap();
+        let mut content = |object: &LayoutObject, _| {
+            Ok::<_, crate::report::ReportError>(if object.id == 1 { value } else { "Note" }.into())
+        };
+        let plan = (crate::report::render_pdf(&row, 1, paper, &[], &mut content).unwrap()).plan;
+        let scene =
+            crate::report::prepare_page(&row, &plan, 0, &Default::default(), &mut content).unwrap();
+        let sizes: Vec<Vec<(f64, f64)>> = (scene.parts.iter().flat_map(|part| &part.objects))
+            .map(|object| object.text.iter().map(|l| (l.size, l.baseline)).collect())
+            .collect();
+        let preview = egui_kittest::Harness::builder()
+            .with_context_setup(crate::theme::install)
+            .build_ui(move |ui| crate::preview::paint(ui, &scene, &plan.paper));
+        let mut labels: Vec<String> = (preview.query_all_by_role(egui::accesskit::Role::Label))
+            .map(|node| node.accesskit_node().value().unwrap())
+            .collect();
+        labels.sort();
+        (sizes, labels)
+    };
+    let (sizes, labels) = exposed("Daily Balance:$0.00");
+    let baseline = sizes[0][0].1;
+    assert_eq!(
+        sizes,
+        [
+            vec![(11.0, baseline), (12.0, baseline)],
+            vec![(11.0, baseline)]
+        ]
+    );
+    assert_eq!(labels, ["Daily Balance:$0.00", "Note"]);
+    let (sizes, labels) = exposed("Daily Balance:");
+    assert_eq!(sizes, [vec![(11.0, baseline)], vec![(11.0, baseline)]]);
+    assert_eq!(labels, ["Daily Balance:", "Note"]);
     assert_eq!(render(&summary, "Daily Balance:1\n2").unwrap_err().0, 3);
     // A style on the field itself puts the pair outside the measured case.
     let mut styled = summary.clone();

@@ -47,6 +47,7 @@ pub(crate) struct ToolbarContext<'a> {
     pub height: f32,
     pub mode: Mode,
     pub session: &'a Session,
+    pub document: &'a crate::document::DocumentState,
     pub find: &'a FindState,
     pub tool: LayoutTool,
     pub inspector: bool,
@@ -138,7 +139,11 @@ fn browse(
         loading: session.is_loading_records(),
     };
     if let Some(index) = navigation(ui, bar, &nav, &mut state.nav_text) {
-        actions.push(Action::GoToRecord(index));
+        // The click also leaves the editor. As in Records > Go to Record,
+        // let the field's exit triggers approve or cancel the move.
+        let mut chosen = vec![Action::GoToRecord(index)];
+        context.document.menu_leaves_field(ui, &mut chosen);
+        actions.extend(chosen);
     }
 
     let disabled_reason = |reason| {

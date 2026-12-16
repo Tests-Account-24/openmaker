@@ -7037,7 +7037,10 @@ fn a_list_written_out_of_order_then_in_order_is_stored_alike() {
 /// ([#1244](https://github.com/OpenMaker-Dev/openmaker/issues/1244)), and
 /// the store engine's backing refuses it before logging with the same
 /// error, counted as refused alike. With the store engine's backing planted
-/// to refuse nothing, the shadow panics.
+/// to refuse nothing, a test's shadow panics, and a server's under real
+/// clients (`Shadow::live`) logs the difference and gives the file
+/// engine's own outcome, whatever `OM_STORE_SHADOW` is set to (review of
+/// #1941: a difference must not cost a client its answer).
 #[cfg(debug_assertions)]
 #[test]
 fn the_shadow_compares_a_save_that_fails_on_content_with_the_refusal_before_logging() {
@@ -7052,9 +7055,13 @@ fn the_shadow_compares_a_save_that_fails_on_content_with_the_refusal_before_logg
         path: vec![t.clone(), vec![3]],
         node: catalog,
     });
-    for plant in [None, Some(Plant::RefusesNothing)] {
+    let planted = Some(Plant::RefusesNothing);
+    for (plant, live) in [(None, false), (planted, false), (planted, true)] {
         let engine = engine();
-        engine.shadow_writes();
+        match live {
+            true => engine.shadow_writes_live(None).unwrap(),
+            false => engine.shadow_writes(),
+        }
         let disk = fixture::TempFile::from_tree("refused-alike", &tree);
         let file = load_with(&disk, &engine);
         TWIN_PLANT.with(|planted| planted.set(plant));
@@ -7062,17 +7069,120 @@ fn the_shadow_compares_a_save_that_fails_on_content_with_the_refusal_before_logg
             engine.submit(&file, upload.clone())
         }));
         TWIN_PLANT.with(|planted| planted.set(None));
-        match plant {
-            None => {
+        match (plant, live) {
+            (None, _) => {
                 let outcome = ran.expect("compared");
                 assert!(is_storage_error(&outcome.reply), "{:?}", outcome.reply);
                 assert_eq!(engine.shadow_counts().unwrap().refused, 1);
             }
-            Some(_) => {
+            (Some(_), false) => {
                 let panic = ran.expect_err("the shadow finds the plant");
                 let said = panic.downcast_ref::<String>().cloned().unwrap_or_default();
                 assert!(said.contains("would store the change"), "{said}");
             }
+            (Some(_), true) => {
+                let outcome = ran.expect("a live shadow logs the difference");
+                assert!(is_storage_error(&outcome.reply), "{:?}", outcome.reply);
+            }
         }
     }
+}
+
+/// A server's shadow under real clients (review of #1941). Its log is a
+/// file it makes new: a name that exists is refused, as is a database's
+/// name and the name a save makes a file's new copy under, so that nothing
+/// a server hosts is written to and no save is kept from its copy, and
+/// the notes go to the file made, each ending with the hosted file's name. And its twin is
+/// made again once its store has grown past its bound: the twin's pages
+/// are held in memory and none is freed, so a file written for long would
+/// grow without bound. Here 300 reservations of a record id on one file,
+/// the bound at twice the pages the twin was made with: the twin is made
+/// again more than once, and every reservation is compared.
+#[cfg(debug_assertions)]
+#[test]
+fn a_live_shadow_makes_its_log_new_and_its_twin_again_once_it_outgrew_its_store() {
+    use super::shadow::OUTGROWN;
+    let folder = std::env::temp_dir().join(format!(
+        "om-shadow-log-{}-{:?}",
+        std::process::id(),
+        std::thread::current().id()
+    ));
+    let _ = std::fs::remove_dir_all(&folder);
+    std::fs::create_dir_all(&folder).unwrap();
+    let log = folder.join("shadow.tsv");
+    // A name that exists, and a database's name: refused, nothing written.
+    let existing = folder.join("existing");
+    std::fs::write(&existing, b"held").unwrap();
+    let refused = engine().shadow_writes_live(Some(&existing)).unwrap_err();
+    assert_eq!(refused.kind(), std::io::ErrorKind::AlreadyExists);
+    assert_eq!(std::fs::read(&existing).unwrap(), b"held");
+    // Nor the name every save of a hosted file makes its new copy under,
+    // in any case: a log there would fail that file's saves.
+    // Nor a name that is not plain ASCII: a folder that folds case by
+    // Unicode's rules takes a long s for an s.
+    for kept in [
+        "Hosted.FMP12",
+        "Hosted.fmp12.omsave",
+        "Hosted.fmp12.OmSave",
+        "Hosted.fmp12.om\u{17f}ave",
+    ] {
+        let kept = folder.join(kept);
+        let refused = engine().shadow_writes_live(Some(&kept)).unwrap_err();
+        assert_eq!(refused.kind(), std::io::ErrorKind::InvalidInput, "{kept:?}");
+        assert!(!kept.exists(), "{kept:?}");
+    }
+    assert_eq!(
+        crate::store::save_copy_path(&folder.join("Hosted.fmp12")),
+        folder.join("Hosted.fmp12.omsave")
+    );
+    // A test's shadow is not taken for a server's.
+    let chained = engine();
+    chained.shadow_writes();
+    assert!(chained.shadow_writes_live(None).is_err());
+
+    let engine = engine();
+    engine.shadow_writes_live(Some(&log)).unwrap();
+    engine.shadow_slack(0);
+    let tree = fixture::tree(&[], true);
+    let disk = fixture::TempFile::from_tree("outgrown", &tree);
+    let file = load_with(&disk, &engine);
+    let reservations = 300;
+    for n in 0..reservations {
+        let reserve = ReserveRecordIds {
+            user: LockUser {
+                connection: 4,
+                txn: n + 1,
+            },
+            holder: "Script (Admin)".into(),
+            request: CreateRecord {
+                table: vec![uint_segment(fixture::TABLE)],
+                count: 1,
+                txn: n + 1,
+            },
+            room: writes::UNCAPPED,
+            durable: false,
+        };
+        let outcome = engine.submit(&file, Operation::ReserveRecordIds(reserve));
+        assert!(
+            matches!(outcome.reply, Reply::ReserveRecordIds(r) if r.status == 0),
+            "reservation {n}"
+        );
+    }
+    let counts = engine.shadow_counts().unwrap();
+    assert!(
+        counts.made.get(OUTGROWN).copied().unwrap_or(0) > 1,
+        "{counts:?}"
+    );
+    assert_eq!(
+        counts.compared.get("ReserveRecordIds").copied(),
+        Some(u64::from(reservations)),
+        "{counts:?}"
+    );
+    // The notes: in the log made new, each naming the hosted file last.
+    let noted = std::fs::read_to_string(&log).unwrap();
+    let named = format!("\t{:?}", fixture::FILE);
+    assert!(noted.lines().count() >= reservations as usize, "{noted}");
+    assert!(noted.lines().all(|line| line.ends_with(&named)), "{noted}");
+    drop(file);
+    let _ = std::fs::remove_dir_all(&folder);
 }

@@ -1385,6 +1385,60 @@ pub fn indexed_scripts(tree: &KeyTree<'_>) -> Vec<ScriptEntry> {
         .collect()
 }
 
+/// The longest script name, in stored bytes, [`named_indexed_scripts`]
+/// reads: FileMaker names are 100 characters. Step text copies the name
+/// into every step that performs the script, so a longer one is not read.
+pub const MAX_SCRIPT_NAME_BYTES: usize = 1 << 10;
+/// The most name bytes [`named_indexed_scripts`] reads of one catalog.
+pub const MAX_SCRIPT_NAMES_BYTES: usize = 4 << 20;
+
+/// The scripts another file's catalog index `[17, 1, 07, S]` names, for
+/// step text naming that file's scripts (#1937): as [`indexed_scripts`],
+/// without the entries whose name is absent, empty, does not decode or is
+/// longer than [`MAX_SCRIPT_NAME_BYTES`] (each bounded before it is
+/// decoded), which stay unnamed rather than take a made-up `Script {id}`.
+/// The index does not tell a separator from a script, so an entry listed
+/// as a script may be either. `None` for a catalog whose names pass
+/// [`MAX_SCRIPT_NAMES_BYTES`].
+pub fn named_indexed_scripts(tree: &KeyTree<'_>) -> Option<Vec<ScriptEntry>> {
+    let Some(entries) = tree.at(&[SCRIPTS, 1, 7]) else {
+        return Some(Vec::new());
+    };
+    let mut bytes = 0usize;
+    let mut out = Vec::new();
+    for entry in &entries.children {
+        let Some(id) = om_hbam::serial::decode(entry.segment.0).filter(|id| *id != 0) else {
+            continue;
+        };
+        let Some(stored) = entry
+            .get(NAME)
+            .and_then(|name| name.assembled_at_most(MAX_SCRIPT_NAME_BYTES))
+        else {
+            continue;
+        };
+        bytes = bytes.saturating_add(stored.len());
+        if bytes > MAX_SCRIPT_NAMES_BYTES {
+            return None;
+        }
+        let Ok(name) = om_scsu::decode_scsu(&stored) else {
+            continue;
+        };
+        if name.is_empty() {
+            continue;
+        }
+        let flags = entry.get(0xf0).and_then(Node::uint_value).unwrap_or(0);
+        let kind = if flags & 1 != 0 {
+            om_scripts::ScriptKind::Folder
+        } else if flags & 2 != 0 {
+            om_scripts::ScriptKind::FolderEnd
+        } else {
+            om_scripts::ScriptKind::Script
+        };
+        out.push(ScriptEntry { id, name, kind });
+    }
+    Some(out)
+}
+
 /// The custom function catalog `[16]` (calc-encoding.md 8, whose decimal
 /// keys these comments use).
 pub const CUSTOM_FUNCTIONS: u64 = 16;

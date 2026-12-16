@@ -2,13 +2,38 @@
 //! readers. Connections remain independently owned. A relationship keeps
 //! its file's values alive after that file's desktop window closes.
 //!
+//! A related file's owner inside the file that relates to it (external.rs)
+//! reads and keeps its own file's values here too, so the rules of records
+//! written through it read what that file's window set (#874). It holds no
+//! values itself: the file it is related from holds them through its
+//! imports, and the related file's own window holds them apart, so either
+//! closing leaves the other's values.
+//!
 //! Values are kept by file as external.rs tells files apart: by host, port
 //! and name, or by path on this computer, so one name on two hosts is two
 //! files (#43). A file whose identity is unknown is kept by its name.
+//!
+//! They are kept by the account each open has the file with too, the name
+//! the provider keeps for it (`account_name`): opens of a file under one
+//! account share its values, and an open under another account keeps its
+//! own (#874). A file related from another is under its owner's account,
+//! which can differ from the relating file's.
 use crate::{calc::SessionGlobals, NativeProvider};
 use om_data::file_refs::FileIdentity;
 use om_data::host::{CalcSchema, FileSchemaContext};
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::{Arc, Mutex};
+
+/// The values a provider, its peers and its related files' owners share.
+pub(crate) type Shared = Arc<Mutex<DesktopGlobals>>;
+
+/// Whose session values: a file, under the account it is open with.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+struct DesktopKey {
+    file: DesktopFile,
+    /// The account name as the provider keeps it, compared exactly.
+    account: String,
+}
 
 /// Which file a session value is of.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -36,8 +61,8 @@ impl DesktopFile {
 #[derive(Default)]
 pub(crate) struct DesktopGlobals {
     generation: u64,
-    values: BTreeMap<DesktopFile, SessionGlobals>,
-    holders: BTreeMap<DesktopFile, BTreeSet<DesktopFile>>,
+    values: BTreeMap<DesktopKey, SessionGlobals>,
+    holders: BTreeMap<DesktopKey, BTreeSet<DesktopKey>>,
 }
 
 impl DesktopGlobals {
@@ -52,24 +77,63 @@ impl DesktopGlobals {
 }
 
 impl NativeProvider {
-    /// This provider's own file.
-    fn desktop_file(&self) -> DesktopFile {
-        DesktopFile::of(self.external.root_identity(), &self.calc.file_name)
+    /// This provider's own file, under its account.
+    fn desktop_file(&self) -> DesktopKey {
+        let identity = self
+            .desktop_owner
+            .as_ref()
+            .or(self.external.root_identity());
+        DesktopKey {
+            file: DesktopFile::of(identity, &self.calc.file_name),
+            account: self.account_name.clone(),
+        }
+    }
+
+    /// A related file imported into this file's schema, under the account
+    /// its owner here has it with; this file's own when no owner here
+    /// names it.
+    fn desktop_import(&self, file: &FileSchemaContext) -> DesktopKey {
+        let account = file
+            .identity
+            .as_ref()
+            .and_then(|identity| self.external.account_of(identity))
+            .unwrap_or_else(|| self.account_name.clone());
+        DesktopKey {
+            file: DesktopFile::imported(file),
+            account,
+        }
+    }
+
+    /// As the owner of the related file `identity` names, read and keep its
+    /// values in `desktop`, the family's of the file it is related from.
+    pub(crate) fn share_desktop_as_owner(&mut self, desktop: &Shared, identity: &FileIdentity) {
+        self.desktop = Arc::clone(desktop);
+        self.desktop_owner = Some(identity.clone());
     }
 
     /// The file whose values `table` of `schema` holds, and its id there.
-    fn desktop_table(&self, schema: &CalcSchema, table: u64) -> (DesktopFile, u64) {
+    fn desktop_table(&self, schema: &CalcSchema, table: u64) -> (DesktopKey, u64) {
         match schema.table_context(table) {
-            Some(file) => (DesktopFile::imported(file), file.file_id(table)),
+            Some(file) => (self.desktop_import(file), file.file_id(table)),
             None => (self.desktop_file(), table),
         }
     }
 
     pub(crate) fn register_desktop_file(&mut self, schema: Option<&CalcSchema>) {
+        // An owner's file is held by the file it is related from; its own
+        // window's entry has the same name and is not an owner's to replace.
+        if self.desktop_owner.is_some() {
+            return;
+        }
         let file = self.desktop_file();
         let mut held = BTreeSet::from([file.clone()]);
         if let Some(schema) = schema {
-            held.extend(schema.imported_files().iter().map(DesktopFile::imported));
+            held.extend(
+                schema
+                    .imported_files()
+                    .iter()
+                    .map(|file| self.desktop_import(file)),
+            );
         }
         let mut desktop = self.desktop.lock().expect("desktop globals");
         desktop.holders.insert(file, held);
@@ -77,7 +141,7 @@ impl NativeProvider {
     }
 
     pub(crate) fn close_desktop_file(&mut self) {
-        if self.session.is_some() {
+        if self.session.is_some() && self.desktop_owner.is_none() {
             let file = self.desktop_file();
             let mut desktop = self.desktop.lock().expect("desktop globals");
             desktop.holders.remove(&file);

@@ -505,6 +505,10 @@ impl StepNames for Metered<'_> {
         self.ask(|n| n.script_name(id))
     }
 
+    fn other_script_name(&self, source: u64, id: u64) -> Option<&str> {
+        self.ask(|n| n.other_script_name(source, id))
+    }
+
     fn table_name(&self, id: u64) -> Option<&str> {
         self.ask(|n| n.table_name(id))
     }
@@ -523,6 +527,14 @@ impl StepNames for Metered<'_> {
 
     fn find_script(&self, name: &str) -> Lookup {
         self.find(Lookup::Missing, |n| n.find_script(name))
+    }
+
+    fn find_other_script(&self, source: u64, name: &str) -> Lookup {
+        self.find(Lookup::Missing, |n| n.find_other_script(source, name))
+    }
+
+    fn find_data_source(&self, name: &str) -> Lookup {
+        self.find(Lookup::Missing, |n| n.find_data_source(name))
     }
 
     fn find_table(&self, name: &str) -> Lookup {

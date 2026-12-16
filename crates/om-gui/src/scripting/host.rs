@@ -462,7 +462,13 @@ impl<'a> WorkerHost<'a> {
 
     /// Only reads from the current parent see the window's active row.
     /// The empty creation row still selects a path, with no record on it.
-    fn calculation_row(&self, occurrence: u64, record: u64) -> Option<(u64, Option<u64>)> {
+    /// A row the host could not identify selects it too, with the error
+    /// a read through it fails with.
+    fn calculation_row(
+        &self,
+        occurrence: u64,
+        record: u64,
+    ) -> Option<(u64, Result<Option<u64>, CalcError>)> {
         let window = &self.s.file.window;
         let row = window.row_record?;
         (self.s.file.occurrence == Some(occurrence)
@@ -1747,11 +1753,29 @@ impl<'a> WorkerHost<'a> {
                             (Some(portal), _) if !portal.ordered && row.row > 0 => {
                                 self.row_of(&portal, row.row)?
                             }
+                            // In an order that does not read, only the
+                            // creation row is found again, and only where
+                            // that order cannot move it.
+                            (Some(portal), Some(PortalIdentity::Creation))
+                                if portal.ordered && row.row > 0 =>
+                            {
+                                match self.fixed_creation_row(&portal)? {
+                                    Some(number) => {
+                                        row.row = number;
+                                        Some(PortalIdentity::Creation)
+                                    }
+                                    None => None,
+                                }
+                            }
                             _ => None,
                         };
                         // In a portal with an order of its own the row keeps
-                        // its record (#192, `Portal::own_order`).
-                        row.bind_after_move(portal.is_some_and(|portal| portal.own_order));
+                        // its record (#192, `Portal::own_order`). One whose
+                        // order does not read stays at its number: a write
+                        // there is refused (3) even on the creation row.
+                        row.bind_after_move(
+                            portal.is_some_and(|portal| portal.own_order && !portal.ordered),
+                        );
                         // Reveal the editor only after the exit triggers
                         // and the row check above (13.24).
                         if portal.is_some() {
@@ -3798,6 +3822,11 @@ impl<'a> WorkerHost<'a> {
 /// [`NO_RECORD`] (#1014).
 const BEGUN_RECORD: u64 = 1 << 62;
 
+/// A read through an active portal row the host could not identify fails
+/// with 3 ("Command is unavailable"), the code of the steps that refuse
+/// an unknown order. What FileMaker reads there is unmeasured.
+const UNIDENTIFIED_ROW: CalcError = CalcError::from_code(3).expect("nonzero");
+
 /// Whether `record` is one a related draft is creating ([`BEGUN_RECORD`]).
 fn is_begun(record: u64) -> bool {
     record != NO_RECORD && record >= BEGUN_RECORD
@@ -4244,7 +4273,10 @@ impl CalcHost for WorkerHost<'_> {
         match (def.class, def.value_type) {
             (FieldClass::Data, ValueType::Number)
                 if portal == related
-                    && row.is_some_and(|r| self.entering_line_number(related, r, field)) =>
+                    && row
+                        .ok()
+                        .flatten()
+                        .is_some_and(|r| self.entering_line_number(related, r, field)) =>
             {
                 LastSource::Empty
             }
@@ -4314,7 +4346,9 @@ impl CalcHost for WorkerHost<'_> {
                 .current_schema()
                 .filter(|s| s.path_through_portal(occurrence, portal, related))
             {
-                let Some(id) = row else { return Ok(Vec::new()) };
+                let Some(id) = row? else {
+                    return Ok(Vec::new());
+                };
                 let mut items = self.related_records(portal, id, related)?;
                 // Starting at the line bypasses the parent's deletion filter.
                 if let Some(table) = schema.table_of(related) {
@@ -4593,7 +4627,7 @@ impl CalcHost for WorkerHost<'_> {
         // reference to that same field still counts from the parent.
         if let Some((portal, row)) = self.calculation_row(occurrence, record) {
             if portal == related {
-                return Ok(row);
+                return row;
             }
         }
         self.related_record(occurrence, record, related, 0)
@@ -4616,7 +4650,7 @@ impl CalcHost for WorkerHost<'_> {
                         schema.path_through_portal(occurrence, portal, related)
                     }) =>
             {
-                let Some(id) = row else { return Ok(None) };
+                let Some(id) = row? else { return Ok(None) };
                 (portal, id)
             }
             _ => (occurrence, record),
@@ -4624,7 +4658,7 @@ impl CalcHost for WorkerHost<'_> {
         let records = self.related_records(from, id, related)?;
         // An empty creation row has no value. Once Set Field begins the
         // first row, it supplies position 1 until the commit.
-        if let Some((portal, Some(draft))) = active {
+        if let Some((portal, Ok(Some(draft)))) = active {
             let selected = self.s.file.window.state.portal;
             if index == 0
                 && records.is_empty()
@@ -5072,8 +5106,11 @@ impl ScriptHost for WorkerHost<'_> {
         let occurrence = self.s.file.occurrence;
         self.s.file.window.row_record = match self.s.file.window.state.portal {
             Some(row) if row.row > 0 => {
+                // A row the host cannot identify (an order it cannot read,
+                // a stale position) is not the creation row. Reads through
+                // it fail, as Set Field and Go to Related Record refuse it.
                 let record = match self.active_row_target(row.occurrence) {
-                    Ok(Some(PortalIdentity::Record(id))) => Some(id),
+                    Ok(Some(PortalIdentity::Record(id))) => Ok(Some(id)),
                     Ok(Some(PortalIdentity::New(key))) => self
                         .s
                         .file
@@ -5081,8 +5118,11 @@ impl ScriptHost for WorkerHost<'_> {
                         .state
                         .uncommitted
                         .draft_index(key)
-                        .and_then(|index| BEGUN_RECORD.checked_add(u64::try_from(index).ok()?)),
-                    _ => None,
+                        .and_then(|index| BEGUN_RECORD.checked_add(u64::try_from(index).ok()?))
+                        .map(Some)
+                        .ok_or(UNIDENTIFIED_ROW),
+                    Ok(Some(PortalIdentity::Creation) | None) => Ok(None),
+                    Err(_) => Err(UNIDENTIFIED_ROW),
                 };
                 Some((row.occurrence, record))
             }
