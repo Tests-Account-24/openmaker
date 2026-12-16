@@ -89,26 +89,10 @@ fn add_name_field(root: &mut om_hbam::OwnedNode) {
 }
 
 fn add_name_repetitions(root: &mut om_hbam::OwnedNode, shown: u16) {
+    use om_hbam::serial;
     use om_hbam::slot::uint_segment;
-    use om_hbam::{serial, OwnedNode};
     const NAME_OBJECT: u64 = 1;
     let alias = serial::decode(&uint_segment(fixture::OCCURRENCE)).unwrap();
-    let layout = uint_segment(fixture::LAYOUT);
-    let mut def = Vec::new();
-    uint(2, alias, &mut def);
-    double(8, 480.0, &mut def);
-    root.put(
-        &[&[4], &[5], &layout, &[2]],
-        OwnedNode::leaf(Vec::new(), def),
-    );
-    let mut body = Vec::new();
-    uint(1, 4, &mut body);
-    double(4, 0.0, &mut body);
-    double(5, 200.0, &mut body);
-    root.put(
-        &[&[4], &[5], &layout, &[3], &[1], &[2]],
-        OwnedNode::leaf(Vec::new(), body),
-    );
     let mut bounds = Vec::new();
     let bottom = 20.0 + 20.0 * f64::from(shown);
     for (number, value) in [(1, 20.0), (2, 10.0), (3, bottom), (4, 210.0)] {
@@ -130,6 +114,30 @@ fn add_name_repetitions(root: &mut om_hbam::OwnedNode, shown: u16) {
     let mut store = Vec::new();
     uint(1, NAME_OBJECT, &mut store);
     bytes(2, &object, &mut store);
+    put_tasks_layout(root, store);
+}
+
+/// Layout 1 "Tasks" with a 200-point Body part and object store `store`.
+fn put_tasks_layout(root: &mut om_hbam::OwnedNode, store: Vec<u8>) {
+    use om_hbam::slot::uint_segment;
+    use om_hbam::{serial, OwnedNode};
+    let alias = serial::decode(&uint_segment(fixture::OCCURRENCE)).unwrap();
+    let layout = uint_segment(fixture::LAYOUT);
+    let mut def = Vec::new();
+    uint(2, alias, &mut def);
+    double(8, 480.0, &mut def);
+    root.put(
+        &[&[4], &[5], &layout, &[2]],
+        OwnedNode::leaf(Vec::new(), def),
+    );
+    let mut body = Vec::new();
+    uint(1, 4, &mut body);
+    double(4, 0.0, &mut body);
+    double(5, 200.0, &mut body);
+    root.put(
+        &[&[4], &[5], &layout, &[3], &[1], &[2]],
+        OwnedNode::leaf(Vec::new(), body),
+    );
     root.put(
         &[&[4], &[5], &layout, &[7]],
         OwnedNode::leaf(Vec::new(), store),
@@ -2470,6 +2478,276 @@ fn a_committed_untouched_new_record_can_be_edited_in_its_window() {
         a.state().is_settled()
     });
     assert!(stored("Edited"), "the next edit must reach the stored row");
+}
+
+const MEMO: u64 = 30;
+
+/// The Tasks file with a blank Text field `Memo` (Minimal indexing, no
+/// validation) whose replacing auto-entry is
+/// `If ( IsEmpty ( Self ) ; "Draft" ; Self )`, drawn above `Name` so Tab
+/// goes from one to the other; open in Browse mode on record 1 of 2.
+/// `on_save`: Memo's OnObjectSave shows "saved [Memo] RecordOpenState".
+fn open_blank_self_default(tag: &str, on_save: bool) -> (Folder, App) {
+    use fixture::{OCCURRENCE, TABLE};
+    use om_hbam::slot::uint_segment;
+    use om_layout::{encode, Rect};
+
+    let folder = Folder::new(tag);
+    let mut names = fixture::names();
+    names.add_field(TABLE, MEMO, "Memo");
+    let mut ctx = om_formula::Context::new(&names);
+    ctx.occurrence = Some(OCCURRENCE);
+    let report = om_formula::compile(
+        r#""saved [" & Tasks::Memo & "] " & Get ( RecordOpenState )"#,
+        &ctx,
+    )
+    .unwrap();
+    let mut show = show(r#""""#);
+    show.set_calculation(
+        1,
+        Some(&om_scripts::Calculation::new(
+            Some(om_formula::formatted::encode(&report.tokens)),
+            om_formula::polish::encode(&report.expr),
+        )),
+    );
+    let mut root = fixture::tree(
+        &[
+            fixture::script(1, "Greet", Vec::new()),
+            fixture::script(2, "Report on save", vec![show]),
+        ],
+        true,
+    );
+    fixture::add_local_accounts(&mut root);
+    fixture::add_field(&mut root, TABLE, MEMO, "Memo", 1, 1, 0, 0x8000_0088, 0);
+    fixture::add_formula(
+        &mut root,
+        &names,
+        (TABLE, OCCURRENCE),
+        MEMO,
+        5,
+        r#"If ( IsEmpty ( Self ) ; "Draft" ; Self )"#,
+    );
+    let alias = om_hbam::serial::decode(&uint_segment(OCCURRENCE)).unwrap();
+    let objects = [(1, MEMO, 20.0), (2, fixture::NAME, 50.0)].map(|(key, field, top)| {
+        let bounds = Rect {
+            top,
+            left: 10.0,
+            bottom: top + 20.0,
+            right: 210.0,
+            ..Default::default()
+        };
+        encode::field_object(key, &bounds, alias, field)
+    });
+    put_tasks_layout(&mut root, encode::append_to_store(&[], &[1, 2], &objects));
+    if on_save {
+        common::add_object_triggers(
+            &mut root,
+            fixture::LAYOUT,
+            1,
+            &[(om_data::runtime::TriggerEvent::ObjectSave, 2)],
+        );
+    }
+    fixture::write_tree(&folder.file(), &root);
+
+    let mut app = app();
+    common::open_menu(&mut app, "File");
+    common::click(&mut app, "Open...");
+    choose(&mut app, &folder.file());
+    sign_in(&mut app, fixture::PASSWORD);
+    wait_open(&mut app);
+    (folder, app)
+}
+
+fn memo(app: &App) -> String {
+    common::text_field(app, "Memo").value().unwrap_or_default()
+}
+
+fn tab_to_name(app: &mut App) {
+    app.key_press(egui::Key::Tab);
+    common::wait_until(app, "Tab to Name", |app| {
+        common::text_field(app, "Name").is_focused()
+    });
+}
+
+/// Type a character and delete it in one frame (the harness's queued
+/// events would each take a frame): the record stays closed.
+fn type_and_delete_in_memo(app: &mut App) {
+    common::text_field(app, "Memo").focus();
+    app.run_steps(2);
+    let backspace = |pressed| egui::Event::Key {
+        key: egui::Key::Backspace,
+        physical_key: None,
+        pressed,
+        repeat: false,
+        modifiers: egui::Modifiers::NONE,
+    };
+    app.input_mut().events.extend([
+        egui::Event::Text("x".into()),
+        backspace(true),
+        backspace(false),
+    ]);
+    app.run_steps(2);
+    assert_eq!(memo(app), "");
+    assert!(!common::editing(app));
+}
+
+/// Wait until a save of the record was seen in flight and nothing is left
+/// unsaved, with `Memo` reading `Draft`. The default shows before its
+/// record lock comes back: a commit that left it out would leave it
+/// unsaved, never saving. Called right after the input, unstepped, so the
+/// save cannot be missed.
+fn wait_for_saved_default(app: &mut App, what: &str) {
+    let mut saving = false;
+    common::wait_until(app, what, |app| {
+        assert!(app.state().error().is_none(), "{:?}", app.state().error());
+        saving |= common::saving(app);
+        saving && !common::editing(app) && app.state().is_settled() && memo(app) == "Draft"
+    });
+}
+
+/// Ctrl+Down or Ctrl+Up to record `number`.
+fn move_to_record(app: &mut App, key: egui::Key, number: &str) {
+    app.key_press_modifiers(egui::Modifiers::CTRL, key);
+    common::wait_until(app, "the record move", |app| {
+        app.state().is_settled() && common::record_number(app) == number
+    });
+}
+
+/// FileMaker Pro 26.1.1 showed the replacing `Self` default of a blank
+/// Text field once Tab left it cleared, even though the clear returned it
+/// to its stored blank (#1475). Tabbing through it untouched does not.
+#[test]
+fn clearing_typed_text_back_to_blank_takes_the_self_default_on_exit() {
+    let (folder, mut app) = open_blank_self_default("blank-self-default", false);
+    common::text_field(&app, "Memo").focus();
+    app.run_steps(2);
+    tab_to_name(&mut app);
+    assert_eq!(memo(&app), "");
+    assert!(
+        !common::editing(&app),
+        "an untouched field opened the record"
+    );
+
+    // A visit that ended with a move to another record takes nothing to
+    // a later one that types nothing.
+    type_and_delete_in_memo(&mut app);
+    move_to_record(&mut app, egui::Key::ArrowDown, "2");
+    move_to_record(&mut app, egui::Key::ArrowUp, "1");
+    assert_eq!(memo(&app), "");
+    assert!(!common::editing(&app));
+    common::text_field(&app, "Memo").focus();
+    app.run_steps(2);
+    tab_to_name(&mut app);
+    assert_eq!(memo(&app), "", "an untouched visit took the default");
+    assert!(
+        !common::editing(&app),
+        "an untouched visit opened the record"
+    );
+
+    // Type, leave with the record open, come back and clear it.
+    common::text_field(&app, "Memo").focus();
+    app.run_steps(2);
+    app.event(egui::Event::Text("proof".into()));
+    app.run_steps(2);
+    tab_to_name(&mut app);
+    assert_eq!(memo(&app), "proof");
+    assert!(common::unsaved(&app));
+    common::replace(&mut app, "Memo", "");
+    assert_eq!(memo(&app), "");
+    tab_to_name(&mut app);
+    shot(&mut app, "blank-self-default-exit");
+    assert_eq!(memo(&app), "Draft");
+    assert!(common::text_field(&app, "Name").is_focused());
+    common::save_edited_record(&mut app);
+
+    // Record 2: a click on the layout's background leaves the cleared
+    // field, and commits the record with the default it took.
+    move_to_record(&mut app, egui::Key::ArrowDown, "2");
+    common::text_field(&app, "Memo").focus();
+    app.run_steps(2);
+    app.event(egui::Event::Text("proof".into()));
+    app.run_steps(2);
+    tab_to_name(&mut app);
+    assert!(common::unsaved(&app));
+    common::replace(&mut app, "Memo", "");
+    let name = common::text_field(&app, "Name").rect();
+    let background = egui::pos2(name.center().x, name.max.y + 50.0);
+    for pressed in [true, false] {
+        app.event(egui::Event::PointerButton {
+            pos: background,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::default(),
+        });
+    }
+    wait_for_saved_default(&mut app, "the background click's commit");
+
+    common::open_menu(&mut app, "File");
+    common::click(&mut app, "Close");
+    common::wait_until(&mut app, "the file to close", |app| !app.state().is_open());
+    let rows = om_hbam::HbamFile::open(folder.file())
+        .unwrap()
+        .records(fixture::TABLE)
+        .unwrap();
+    for id in [1, 2] {
+        let row = rows.iter().find(|row| row.id == id).unwrap();
+        assert_eq!(
+            row.text(MEMO).transpose().unwrap().as_deref(),
+            Some("Draft"),
+            "record {id}"
+        );
+    }
+}
+
+/// The default a typed clear takes on exit is an edit like typing. Commit
+/// right after it, the record still closed, prepares it before the field's
+/// OnObjectSave reads it, then saves it.
+#[test]
+fn committing_a_typed_clear_saves_its_self_default() {
+    let (_folder, mut app) = open_blank_self_default("blank-self-default-commit", true);
+    type_and_delete_in_memo(&mut app);
+    app.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Enter);
+    common::wait_for_label(&mut app, "saved [Draft] 2");
+    app.get_by_label("OK").click();
+    wait_for_saved_default(&mut app, "the default's commit");
+
+    // Memo stores Draft now. A clear the default puts back on exit is
+    // still an edit for the exit's triggers, whether Tab shares the
+    // clear's frame or comes after its preparation finished. Both read
+    // the record closed: the value left is its stored one, no draft.
+    common::text_field(&app, "Memo").focus();
+    app.run_steps(2);
+    let key = |key, modifiers, pressed| egui::Event::Key {
+        key,
+        physical_key: None,
+        pressed,
+        repeat: false,
+        modifiers,
+    };
+    let none = egui::Modifiers::NONE;
+    app.input_mut().events.extend([
+        key(egui::Key::A, egui::Modifiers::COMMAND, true),
+        key(egui::Key::A, egui::Modifiers::COMMAND, false),
+        key(egui::Key::Backspace, none, true),
+        key(egui::Key::Backspace, none, false),
+        key(egui::Key::Tab, none, true),
+        key(egui::Key::Tab, none, false),
+    ]);
+    common::wait_for_label(&mut app, "saved [Draft] 0");
+    app.get_by_label("OK").click();
+    common::save_record(&mut app);
+    common::wait_until(&mut app, "the record to close", |app| {
+        app.state().is_settled() && !common::editing(app)
+    });
+
+    common::replace(&mut app, "Memo", "");
+    common::wait_until(&mut app, "the clear's preparation", |app| {
+        common::unsaved(app) && app.state().is_settled()
+    });
+    assert_eq!(memo(&app), "");
+    app.key_press(egui::Key::Tab);
+    common::wait_for_label(&mut app, "saved [Draft] 0");
+    assert_eq!(memo(&app), "Draft");
 }
 
 /// Set Field through a global match key creates the first child, whose

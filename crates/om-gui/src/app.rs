@@ -2697,21 +2697,54 @@ impl OpenMakerApp {
         self.w.document.renumber_clicked_row(&mut self.w.portal);
 
         // Field focus and edits, for object triggers.
-        if self.w.session.is_some() {
-            let existing = self.scroll_context().mode == om_data::runtime::Mode::Browse
+        let existing = self.w.session.is_some().then(|| {
+            self.scroll_context().mode == om_data::runtime::Mode::Browse
                 && !self
                     .w
                     .uncommitted
                     .as_ref()
-                    .is_some_and(|(_, _, open)| open.new);
+                    .is_some_and(|(_, _, open)| open.new)
+        });
+        if let Some(existing) = existing {
             self.prepare_record_edits(&ctx, existing);
         }
         let (mut left, mut entered, mut modified) = self.w.document.end_frame();
+        // The field the focus left takes its exit default before anything
+        // holds or runs that exit. A value the default put in is an edit
+        // like typing: prepared and held for here, then retained, before
+        // the field's triggers or a Commit read it (#1475).
+        let background_click = self.w.document.take_background_click();
+        // The default changed what the field was left with: an edit for
+        // the exit's validate and save triggers even when it put back the
+        // stored value, as a clear and Tab in one frame has. It stays with
+        // the exit while a preparation holds it.
+        let mut defaulted = false;
+        if let Some((field, _)) = &left {
+            if self.apply_auto_entry_on_field_exit(&ctx, field) {
+                defaulted = true;
+                // A click on the background commits what the record now
+                // has, as for a change made before the click.
+                if background_click && !actions.contains(&Action::CommitRecord) {
+                    actions.push(Action::CommitRecord);
+                }
+                if let Some(existing) = existing {
+                    self.prepare_record_edits(&ctx, existing);
+                }
+            }
+        }
+        let visit = self
+            .w
+            .session
+            .as_ref()
+            .filter(|_| self.w.mode == Mode::Browse)
+            .and_then(|session| Some((session.layout?, session.current_record()?.1.id)));
+        self.w.document.track_visit(visit);
         self.sync_portal_selection();
         self.w.document.hold_candidate_actions(
             &mut left,
             &mut entered,
             &mut modified,
+            &mut defaulted,
             &mut actions,
         );
         // Related records the user edited belong to the record before any
@@ -2722,7 +2755,8 @@ impl OpenMakerApp {
         self.retain_drafts(&ctx);
         if left.is_some() || entered.is_some() {
             let was_modified = left.as_ref().is_some_and(|(f, _)| {
-                modified.iter().any(|(m, _)| m == f)
+                defaulted
+                    || modified.iter().any(|(m, _)| m == f)
                     || match self.w.document.left_related {
                         // Edited, and not saved since (#1040).
                         Some(related) => {
@@ -2732,9 +2766,6 @@ impl OpenMakerApp {
                         None => self.w.document.edited(f),
                     }
             });
-            if let Some((field, _)) = &left {
-                self.apply_auto_entry_on_field_exit(&ctx, field);
-            }
             // The click that left the field: a menu command's, a button's,
             // else the layout background's, which commits the record
             // (#1066).
