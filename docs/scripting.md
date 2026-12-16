@@ -539,6 +539,10 @@ and OnWindowTransaction, as FileMaker Server's engine answered them
   another table before the window has displayed it. A new record in an
   ordinary record session stays in its own window. These query results
   are unmeasured in FileMaker Pro.
+  A script's SQL scan gets its own candidate list when a transaction
+  adds or removes records. Portal navigation still uses the original
+  table list to rebuild a relationship, so inserting a file in a new
+  portal row leaves the next creation row available.
   Until Commit Transaction, a staged record's
   [stored calculations](https://github.com/OpenMaker-Dev/openmaker/issues/2007)
   keep their stored values, and its related sets follow its stored match

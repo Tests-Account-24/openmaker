@@ -2223,9 +2223,13 @@ impl NativeProvider {
         }
         let held = self.held_edits();
         let mut changes = BTreeMap::new();
-        for (&table, ids) in &mut data.tables {
+        for (&table, ids) in &data.tables {
             let staged = self.held_ids(table);
-            held::overlay_ids(ids, &staged);
+            let mut candidates = Arc::clone(ids);
+            held::overlay_ids(&mut candidates, &staged);
+            if !Arc::ptr_eq(ids, &candidates) {
+                data.sql_tables.insert(table, candidates);
+            }
             changes.insert(table, staged);
         }
         for (&(table, field, _), found) in &mut data.lookups {
