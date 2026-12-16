@@ -29,6 +29,7 @@ use om_data::calc::{Ctx, Date, Locale};
 use om_data::host::{
     CachedSource, CalcData, CalcNeed, CalcSchema, FileCalc, FileHost, SessionInfo,
 };
+use om_data::runtime::TransactionOptions;
 use om_data::{Connection, DataProvider};
 use om_hbam::slot::uint_segment;
 use om_hbam::OwnedNode;
@@ -39,7 +40,7 @@ use om_server::{HostedFile, Identity, Server, ServerConfig, ServerIdentity};
 /// The fixture's unstored calculation that queries its own table.
 const PEERS: u64 = 8;
 const PEERS_FORMULA: &str =
-    "ExecuteSQL ( \"SELECT COUNT(*) FROM Tasks WHERE \\\"Count\\\" > ?\" ; \"\" ; \"\" ; Count )";
+    "ExecuteSQL ( \"SELECT SUM(\\\"Count\\\") FROM Tasks WHERE Name = ?\" ; \"\" ; \"\" ; Name )";
 
 /// A server hosting `path` as `name` on an ephemeral port, and the CA to
 /// trust.
@@ -246,13 +247,14 @@ fn executes_sql_against_the_hosted_file() {
     );
 
     // Stored values by type, a stored calculation, and an unstored one
-    // that queries again (each record counts the tasks with a larger Count).
+    // that queries again (each record totals the Count of the tasks of
+    // its Name).
     assert_eq!(
         sql(
             &cache,
             "SELECT Name, \"Count\", Due, Doubled, Peers FROM Tasks ORDER BY ROWID"
         ),
-        "Write tests|3|2026-10-01|6|1\rShip|5||10|0"
+        "Write tests|3|2026-10-01|6|3\rShip|5||10|5"
     );
     assert_eq!(
         sql(
@@ -288,18 +290,45 @@ fn executes_sql_against_the_hosted_file() {
     );
     assert_eq!((value.as_str(), code), ("Ship", 0));
 
-    // The record page computes Peers on the provider, querying there.
-    let page = provider
+    // The record page computes Peers on the provider, querying there
+    // through Name's index.
+    let layout = u32::try_from(LAYOUT).unwrap();
+    let page = |provider: &mut NativeProvider| {
+        let page = provider.records(layout, 0, 10).unwrap();
+        let at = |name: &str| page.fields.iter().position(|f| f.name == name).unwrap();
+        let (name, peers) = (at("Name"), at("Peers"));
+        page.records
+            .iter()
+            .map(|r| [&r.values[name], &r.values[peers]].map(|v| v.clone().unwrap_or_default()))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        page(&mut provider.borrow_mut()),
+        [["Write tests", "3"], ["Ship", "5"]]
+    );
+    // Record 1 renamed to Ship in a transaction: each row's query totals
+    // it too, as a scan would, although the index lists it under its
+    // saved name.
+    provider
         .borrow_mut()
-        .records(u32::try_from(LAYOUT).unwrap(), 0, 10)
+        .begin_transaction(TransactionOptions::default())
         .unwrap();
-    let peers = page.fields.iter().position(|f| f.name == "Peers").unwrap();
-    let values: Vec<Option<&str>> = page
-        .records
-        .iter()
-        .map(|r| r.values[peers].as_deref())
+    let rename = [("Name".to_owned(), Some("Ship".to_owned()))]
+        .into_iter()
         .collect();
-    assert_eq!(values, [Some("1"), Some("0")]);
+    provider
+        .borrow_mut()
+        .update_record(layout, 1, rename)
+        .unwrap();
+    assert_eq!(
+        page(&mut provider.borrow_mut()),
+        [["Ship", "8"], ["Ship", "8"]]
+    );
+    provider.borrow_mut().revert_transaction().unwrap();
+    assert_eq!(
+        page(&mut provider.borrow_mut()),
+        [["Write tests", "3"], ["Ship", "5"]]
+    );
     provider.borrow_mut().close();
 }
 
