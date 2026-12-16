@@ -18,6 +18,7 @@ mod text;
 mod xml;
 
 pub use parse::{compile, Issue, Part};
+pub use steps::other_files_script_text;
 pub use text::{
     canonical, display_reading, escape_comment, failed_comment, numbered_records, parse_record,
     parse_steps, paste_limits, step_text, step_text_fidelity, steps_text, unescape_comment,
@@ -350,6 +351,20 @@ pub fn script_text(steps: &[ScriptStep], names: &dyn StepNames) -> String {
 /// printed with the file's names; a formula whose text was stripped is
 /// rebuilt from its Polish stream (OpenMaker's form, script-steps.md).
 pub fn calculation_text(calc: &Calculation, names: &dyn StepNames) -> String {
+    let mut out = String::new();
+    // A `String` takes every piece.
+    let _ = calculation_text_into(calc, names, &mut out);
+    out
+}
+
+/// [`calculation_text`] written to `out` a piece at a time, so a writer
+/// that keeps only so much of it bounds the memory and stops the printing
+/// at its first error, which is returned.
+pub fn calculation_text_into(
+    calc: &Calculation,
+    names: &dyn StepNames,
+    out: &mut dyn std::fmt::Write,
+) -> std::fmt::Result {
     let ctx = om_formula::Context {
         decimal_comma: names.decimal_comma(),
         ..om_formula::Context::new(names.calc_names())
@@ -359,7 +374,7 @@ pub fn calculation_text(calc: &Calculation, names: &dyn StepNames) -> String {
         .as_deref()
         .and_then(|bytes| om_formula::formatted::decode(bytes).ok())
     {
-        return om_formula::print(&tokens, &ctx);
+        return om_formula::print_into(&tokens, &ctx, out);
     }
     match calc
         .polish
@@ -367,8 +382,8 @@ pub fn calculation_text(calc: &Calculation, names: &dyn StepNames) -> String {
         .map(om_formula::polish::decode)
         .transpose()
     {
-        Ok(Some(expr)) => expr::text(&expr, &ctx),
-        _ => UNKNOWN.to_owned(),
+        Ok(Some(expr)) => expr::text_into(&expr, &ctx, out),
+        _ => out.write_str(UNKNOWN),
     }
 }
 

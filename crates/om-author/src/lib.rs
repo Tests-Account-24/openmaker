@@ -29,6 +29,7 @@ mod button_action;
 pub mod catalog;
 pub mod config;
 pub mod designs;
+mod layout_sources;
 pub mod mcp;
 pub mod refs;
 pub mod service;

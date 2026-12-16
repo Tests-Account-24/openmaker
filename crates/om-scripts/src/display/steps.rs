@@ -231,17 +231,10 @@ impl Line<'_> {
     }
 
     /// The script of `mReserved`, with the file it is in when it is in
-    /// another file: a file reference under `20` with `kFileReference`, as
-    /// the runtime reads it for the steps that perform a script (1, 164,
-    /// 210). Install OnTimer Script (148) schedules a script of this file
-    /// whatever `20` holds.
+    /// another file ([`other_files_script_text`]).
     fn script(&self) -> String {
-        if super::performs_other_files_scripts(self.step.id())
-            && self.has(flag::FILE_REFERENCE)
-            && self.step.data_leaf(StepData::FILE_REFERENCES).is_some()
-        {
-            let source = self.data_source_id();
-            return other_files_script(self.names, source, self.step.script_id());
+        if let Some(text) = other_files_script_text(self.step, self.names) {
+            return text;
         }
         self.step
             .script_id()
@@ -249,22 +242,9 @@ impl Line<'_> {
             .map_or_else(|| UNKNOWN.into(), quoted)
     }
 
-    /// The external data source's id under `20` (`[u8 len][serial]`).
-    fn data_source_id(&self) -> Option<u64> {
-        let node = self.step.data_leaf(StepData::FILE_REFERENCES)?;
-        let bytes = node_bytes(node)?;
-        // As the runtime reads it (`specs::data_source`): the count must
-        // match the bytes, so a reference with trailing bytes names nothing.
-        let (&len, segment) = bytes.split_first()?;
-        if segment.len() != usize::from(len) {
-            return None;
-        }
-        om_hbam::serial::decode(segment)
-    }
-
     /// The external data source under `20`.
     fn data_source(&self) -> Option<String> {
-        let id = self.data_source_id()?;
+        let id = data_source_id(self.step)?;
         Some(
             self.names
                 .data_source_name(id)
@@ -1023,6 +1003,34 @@ fn perform_script(l: &mut Line<'_>) {
     l.labeled_always("Parameter", "Parameter", 0);
 }
 
+/// The external data source's id under `20` (`[u8 len][serial]`).
+fn data_source_id(step: &ScriptStep) -> Option<u64> {
+    let node = step.data_leaf(StepData::FILE_REFERENCES)?;
+    let bytes = node_bytes(node)?;
+    // As the runtime reads it (`specs::data_source`): the count must
+    // match the bytes, so a reference with trailing bytes names nothing.
+    let (&len, segment) = bytes.split_first()?;
+    if segment.len() != usize::from(len) {
+        return None;
+    }
+    om_hbam::serial::decode(segment)
+}
+
+/// What the step's text shows for the script it performs when that script
+/// is another file's, `“Script” from file: “File”` (either part may be
+/// `<unknown>`); `None` when the script is this file's. The steps that
+/// perform a script (1, 164, 210) read a file reference under `20` with
+/// `kFileReference`, as the runtime does; Install OnTimer Script (148)
+/// schedules a script of this file whatever `20` holds. The stored script
+/// id is then that file's, so a script of this file with the same id is
+/// not the one performed.
+pub fn other_files_script_text(step: &ScriptStep, names: &dyn StepNames) -> Option<String> {
+    let other = super::performs_other_files_scripts(step.id())
+        && step.has_flag(flag::FILE_REFERENCE)
+        && step.data_leaf(StepData::FILE_REFERENCES).is_some();
+    other.then(|| other_files_script(names, data_source_id(step), step.script_id()))
+}
+
 /// A script of another file, `“Script” from file: “File”`: data source
 /// `source` by this file's name for it, and script `id` by the name that
 /// file's script catalog gives it ([`StepNames::other_script_name`],
@@ -1297,7 +1305,17 @@ fn new_window(l: &mut Line<'_>) {
 fn replace_field_contents(l: &mut Line<'_>) {
     l.dialog();
     if l.step.id() == 249 {
-        l.bare("Target field by name", 1);
+        let target = "Target field by name";
+        if let Some(spec) = l.step.field_spec() {
+            l.push(
+                target,
+                format!("Field: {}", l.field_with_rep(spec, Some(10))),
+            );
+        } else if l.step.uses_calculated_field_name() {
+            l.bare(target, 1);
+        } else {
+            l.push(target, "<Active Field>");
+        }
     } else {
         l.field("Field");
     }

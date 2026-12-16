@@ -59,7 +59,7 @@ om-server = { path = "../om-server", default-features = false, features = ["sent
 
 [features]
 # Embedded web viewers: WebKitGTK through wry on Linux/X11 (through XWayland
-# on a Wayland session), WKWebView through wry on macOS. Building it on Linux
+# on a Wayland session), WKWebView on macOS, WebView2 on Windows. Building it on Linux
 # needs the WebKitGTK 4.1 and GTK 3 development files (Debian/Ubuntu:
 # libwebkit2gtk-4.1-dev) and pkg-config; running it, the WebKitGTK 4.1
 # runtime. Without it, web viewers show a note and their script steps fail.
@@ -70,7 +70,7 @@ om-server = { path = "../om-server", default-features = false, features = ["sent
 # winit's X11 backend (XWayland on a Wayland session) with child windows.
 # On X11, DRI3 tells which GPU driver the X server shares buffers with
 # (`web_viewer::gtk::prepare_environment`).
-web-viewer = ["dep:wry", "dep:gtk", "dep:gdkx11", "dep:webkit2gtk", "dep:javascriptcore-rs", "winit/x11", "dep:x11-dl", "dep:xkbcommon-dl", "dep:getrandom", "x11rb/dri3", "dep:smithay", "dep:wayland-client"]
+web-viewer = ["dep:wry", "winsafe/gdi", "dep:percent-encoding", "dep:gtk", "dep:gdkx11", "dep:webkit2gtk", "dep:javascriptcore-rs", "winit/x11", "dep:x11-dl", "dep:xkbcommon-dl", "dep:getrandom", "x11rb/dri3", "dep:smithay", "dep:wayland-client"]
 
 [target.'cfg(unix)'.dependencies]
 # Nonblocking open before checking local Insert/URL files, including FIFOs.
@@ -97,7 +97,13 @@ block2 = "0.6"
 getrandom = { version = "0.2.17", optional = true }
 
 [target.'cfg(target_os = "windows")'.dependencies]
+# Compose the report PDF into sheets for the Windows print spooler (MIT OR Apache-2.0).
+exprim-core = { version = "0.5.0", features = ["print"] }
 keyring = { version = "3.6.3", features = ["windows-native"] }
+wry = { version = "0.58", default-features = false, features = ["os-webview"], optional = true }
+# Read and split the mailto command. Web viewers also use GDI for clipping (MIT).
+winsafe = { version = "0.0.29", features = ["advapi", "shell"] }
+percent-encoding = { version = "2.3", optional = true }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 keyring = { version = "3.6.3", features = ["sync-secret-service", "crypto-rust", "vendored"] }

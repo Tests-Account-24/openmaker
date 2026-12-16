@@ -34,7 +34,7 @@ use om_data::runtime::{
 use om_data::{Calculation, FieldChanges, ScriptStep};
 
 pub(crate) use session::ScriptSession;
-pub(crate) use window::{Cells, DraftKey, RelatedDraft, Uncommitted};
+pub(crate) use window::{Cells, DraftKey, InsertedEntry, RelatedDraft, Uncommitted};
 
 /// The window's view (View As: 1 Form, 2 List, 3 Table).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -144,6 +144,7 @@ pub(crate) struct WindowState {
     pub toolbar: bool,
     pub toolbar_locked: bool,
     pub formatting_allowed: bool,
+    pub touch_keyboard: bool,
     pub menubar: bool,
     /// Set Zoom Level, in percent, and whether the user may change it.
     pub zoom: u16,
@@ -268,6 +269,7 @@ impl Default for WindowState {
             toolbar: true,
             toolbar_locked: false,
             formatting_allowed: true,
+            touch_keyboard: false,
             menubar: true,
             zoom: 100,
             zoom_locked: false,

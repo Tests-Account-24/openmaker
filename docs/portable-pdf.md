@@ -73,7 +73,9 @@ read.
   anchors, group summaries, costs and limits.
   Summary parts and ordinary bodies move to a fresh page when needed.
   One [fixed body](report-sections.md#fixed-body-continuation) can span
-  two pages when the break falls between objects.
+  two pages when the break falls between objects. One sliding body
+  without part flag `0x80` keeps its saved height on blank
+  [continuation pages](report-sections.md#sliding-body-continuation).
   Objects that slide up and parts they resize print at their measured heights
   ([report sliding](report-sliding.md)).
 - An object may extend below the part that holds its top. It prints at
@@ -111,10 +113,19 @@ read.
   Solid colors/borders, font size, regular, bold and italic faces (italic in
   Arial, Helvetica and Optima only), horizontal/vertical alignment,
   padding and measured line wrapping are supported. Header/footer/body backgrounds
-  use the layout style cascade. A body prints in its normal style on
-  every record. FileMaker Pro uses the alternate fill on even rows when
-  body style property 616 is on (layout-model.md 4.3). OpenMaker still
-  omits it ([#1358](https://github.com/OpenMaker-Dev/openmaker/issues/1358)).
+  use the layout style cascade. When the body's normal style turns on
+  property 616 and the part stores an alternate style, every second
+  record prints its body with the alternate style's fill (property 7)
+  in place of the normal fill, as FileMaker Pro 26.1.1 does
+  (layout-model.md 4.3). The count runs over the selected records in
+  print order across groups and pages, and both pieces of a body split
+  across pages take its record's fill. Only the fill was compared with
+  Pro, so the alternate style's borders and other properties are not
+  used: the body keeps its normal borders. Keeping a split body in one
+  fill and counting a print of the current record only as its first
+  record are OpenMaker's inferences. An alternate style with a nonzero,
+  relative or elliptical corner radius (properties 32-35) refuses with
+  error 3, as a rounded part does ([rounded frames](#rounded-frames)).
   Fonts are
   covered in [report fonts](#report-fonts).
 - Calculations the report evaluates when a script prints it, with Save Records
@@ -177,7 +188,9 @@ of one such report on a single page ([layout model 4.3](re/layout-model.md#43-pa
 A combined desktop build printed the same text at 90% on landscape
 Letter paper. The last row started about 5.4 pt higher in OpenMaker
 after normalizing the pages to the same width. Support for other layouts,
-including ones with a header, is inferred.
+including ones with a header, is inferred. Without the bit, FileMaker Pro
+printed the same body on six pages and OpenMaker
+[continues it](report-sections.md#sliding-body-continuation) in the same way.
 
 In a grouped report, clearing the leading sub-summary's `0x80` or the
 body's `0x8` left the pages unchanged. Treating the flags as having no
@@ -212,7 +225,7 @@ print in one column, #925),
 other part flags and combinations,
 malformed or unsupported sub-summary breaks and sorts, break
 keys on other parts, unknown part options or explicit part breaks,
-oversized parts outside the fixed-body case, objects inside any
+oversized parts outside the fixed and sliding body cases, objects inside any
 container but a group, a portal or a tab control's front panel,
 the tab controls [Tab controls](#tab-controls) lists,
 the portals [Portals](#portals) lists, dynamic pictures, the button icons
@@ -409,7 +422,9 @@ Each page is painted as FileMaker Pro 26's PDFs paint it (layout-model.md 4.3):
 1. The layout background's fill covers the printable area.
 2. The parts are drawn over it.
 3. From the bottom of the last part down to the bottom of the printable area,
-   the body part's fill continues, without its borders.
+   the body part's fill continues, without its borders. OpenMaker uses
+   the normal fill there even after a row in the alternate fill
+   (inferred; the alternate-fill trial records only the rows).
 
 So a starter Details page is gray down to its bottom margin, as in Pro, and a
 list page is white below its last row.
@@ -516,8 +531,12 @@ prints such values is unverified.
 Preview and PDF share the positions, marker styles and labels. They use
 Browse's column layout and omit a label that does not fit beside its box.
 Reports measure the labels in the embedded fonts, so column breaks can
-differ from Browse. The appearance in FileMaker Pro's printed output is
-unmeasured (layout-model.md 5.4).
+differ from Browse. FileMaker Pro was measured printing one 9 point set:
+its marker is an 8 point square 2 points from the field's top left,
+whatever the field's height (layout-model.md 5.4). OpenMaker does not
+print that geometry yet
+([#1353](https://github.com/OpenMaker-Dev/openmaker/issues/1353)); other
+sizes, spacing and clipping are unmeasured.
 
 Reports refuse sliding sets, repeated fields, fields from another file,
 tables with restricted record visibility, the single unlabelled option,
@@ -1213,12 +1232,13 @@ Refused (error 3, before any output file or print job):
   on every side;
 - a rounded frame whose border is as wide as, or wider than, its smaller
   dimension (OpenMaker refuses a collapsed or reversed inset);
-- a rounded frame on a picture, and a rounded part.
+- a rounded frame on a picture, and a rounded part, including a body's
+  alternate style when it prints.
 
 This print geometry is inferred from the layout model. FileMaker Pro's
 printed and PDF output for rounded frames is unmeasured. OpenMaker's
-Browse mode rounds the fill but draws straight borders
-([#1273](https://github.com/OpenMaker-Dev/openmaker/issues/1273)).
+[Browse mode](desktop-client.md#browse-mode) also draws uniform solid
+borders inside rounded frames. It uses the top-left radius throughout.
 
 ## Translucent colors
 

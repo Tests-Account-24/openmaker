@@ -54,25 +54,39 @@ pub(super) enum Held {
         Focused,
         bool,
         usize,
-        Option<ButtonAfterExit>,
+        Option<Box<ButtonAfterExit>>,
         keystrokes::KeyOwner,
-        // The portal row or related field the exit left, as it began: the
-        // user may leave another row of the same object meanwhile.
-        Option<Box<RelatedExit>>,
+        ExitFocus,
     ),
     /// Let the keystroke through to its original editor after triggers.
     Key(Box<keystrokes::HeldKey>),
+}
+
+/// Keep the click with the exit through validation, save and exit scripts.
+/// The editor being left can be on the parent record or a related row.
+#[derive(Clone, Debug, Default)]
+pub(super) struct ExitFocus {
+    related: Option<Box<RelatedExit>>,
+    /// Portal and saved record, independent of the current display order.
+    selected: Option<(u64, u64)>,
+}
+
+impl ExitFocus {
+    fn still_selected(&self, app: &OpenMakerApp) -> bool {
+        self.selected.is_some_and(|selected| {
+            app.selected_portal_row()
+                .is_some_and(|row| (row.portal, row.record) == selected)
+        })
+    }
 }
 
 /// The next portal editor and any queued typing wait for the exit
 /// decision through every stage, including a pause. A refusal must
 /// undo the move even when the destination has no OnObjectEnter.
 #[derive(Clone, Debug)]
-pub(super) struct RelatedExit {
+struct RelatedExit {
     left: crate::document::RelatedFocus,
     enter: Option<crate::document::RelatedFocus>,
-    /// Portal and record of a background click that left the editor.
-    selected: Option<(u64, u64)>,
     keys: Option<keystrokes::PortalNavigation>,
 }
 
@@ -221,6 +235,9 @@ pub(super) struct ScriptUi {
     pub running: bool,
     pub owner_file: Option<u64>,
     pub paused: Option<PausedScript>,
+    /// The worker waits for one window and prompt per pause. Its request
+    /// waits for the current frame's input before becoming an answer.
+    pub pause_request: Option<(u32, u64)>,
     /// Answers to the pause, with the window each is given from, until
     /// they are sent (`send_pause_answers`).
     pause_answers: Vec<(u32, PauseAnswer)>,
@@ -315,6 +332,7 @@ impl ScriptUi {
     /// worker left the pause (another pause's answers would not be these).
     pub(super) fn end_pause(&mut self) {
         self.paused = None;
+        self.pause_request = None;
         self.pause_answers.clear();
         self.answered_pause = None;
     }
@@ -557,6 +575,7 @@ impl OpenMakerApp {
             toolbar: self.w.show_toolbar,
             toolbar_locked: self.w.toolbar_locked,
             formatting_allowed: self.w.formatting_allowed,
+            touch_keyboard: self.w.touch_keyboard,
             menubar: self.w.menubar,
             zoom: self.w.document.zoom.percent(),
             zoom_locked: self.w.zoom_locked,
@@ -890,7 +909,7 @@ impl OpenMakerApp {
                 None => {
                     open.related.push(RelatedDraft {
                         first_totals: Default::default(),
-                        inserted_original: None,
+                        inserted: Default::default(),
                         line_display: Default::default(),
                         assigned_inputs: Default::default(),
                         key: crate::scripting::DraftKey::fresh(),
@@ -963,7 +982,7 @@ impl OpenMakerApp {
                 }
                 None => open.related.push(RelatedDraft {
                     first_totals: Default::default(),
-                    inserted_original: None,
+                    inserted: Default::default(),
                     line_display: Default::default(),
                     assigned_inputs: Default::default(),
                     key: crate::scripting::DraftKey::fresh(),
@@ -995,8 +1014,15 @@ impl OpenMakerApp {
     /// A script starting or resuming after a background click must see
     /// the selected record, or Set Field can use the first match (13.24).
     /// Only a new click can replace a button's or scripted move's target.
-    pub(super) fn sync_portal_selection(&mut self) {
-        self.update_portal_selection(self.w.document.row_clicked && !self.script.busy());
+    pub(super) fn sync_portal_selection(&mut self, leaving_field: bool) {
+        let clicked = self.w.document.row_clicked && !self.script.busy();
+        if clicked && (leaving_field || self.w.document.holding_field_exit()) {
+            // Track the clicked record through any edit preparation, but
+            // let the field's exit run before a script can target that row.
+            self.w.portal = None;
+            return;
+        }
+        self.update_portal_selection(clicked);
     }
 
     fn update_portal_selection(&mut self, clicked: bool) {
@@ -1110,10 +1136,7 @@ impl OpenMakerApp {
     /// (script-runtime.md 13.24), and Revert Record brings it back; the
     /// user's edits of it go with it.
     pub(super) fn delete_portal_row(&mut self, row: SelectedRow) {
-        let Some(session) = &self.w.session else {
-            return;
-        };
-        let Some(layout) = session.layout else {
+        let Some((layout, _)) = self.delete_target() else {
             return;
         };
         // A refresh can move the selected record while the confirmation
@@ -1144,14 +1167,31 @@ impl OpenMakerApp {
             .take()
             .map(|(_, _, open)| open)
             .unwrap_or_default();
-        open.related
-            .retain(|d| !(d.table == row.table && d.record == Some(row.record)));
+        let key = crate::scripting::DraftKey::fresh();
+        open.related.retain_mut(|draft| {
+            if draft.table != row.table || draft.record != Some(row.record) {
+                return true;
+            }
+            // The worker checks field types and provider ownership on
+            // discard. Keep only possible library references until then.
+            draft.cells.retain(|_, value| {
+                value
+                    .as_deref()
+                    .and_then(om_data::containers::reference)
+                    .is_some()
+            });
+            if !draft.cells.is_empty() {
+                open.deleted_row_containers
+                    .insert(key, std::mem::take(&mut draft.cells));
+            }
+            false
+        });
         open.related.push(RelatedDraft {
             first_totals: Default::default(),
-            inserted_original: None,
+            inserted: Default::default(),
             line_display: Default::default(),
             assigned_inputs: Default::default(),
-            key: crate::scripting::DraftKey::fresh(),
+            key,
             reserved: None,
             matched_cells: Default::default(),
             occurrence: row.occurrence,
@@ -2292,23 +2332,24 @@ impl OpenMakerApp {
                         && target == Some(next.object)
                 });
                 let keys = enter.and_then(|_| self.portal_navigation(ctx, left.object));
-                let selected = self
-                    .selected_portal_row()
-                    .filter(|_| self.w.document.row_clicked)
-                    .map(|row| (row.portal, row.record));
-                RelatedExit {
-                    left,
-                    enter,
-                    selected,
-                    keys,
-                }
+                Box::new(RelatedExit { left, enter, keys })
             });
+            // A focused editor clears the selection. A row selected on
+            // leaving it can outlive the click frame while the edit waits.
+            let focus = ExitFocus {
+                related: left,
+                selected: self
+                    .selected_portal_row()
+                    .map(|row| (row.portal, row.record)),
+            };
             let has_button = after.is_some();
-            if self.exit_stages(ctx, &from, modified, 0, after, left.as_ref()) {
-                if left.is_some_and(|exit| exit.enter.is_some()) {
+            if self.exit_stages(ctx, &from, modified, 0, after.as_ref(), &focus) {
+                if focus.related.is_some_and(|exit| exit.enter.is_some()) {
                     return has_button;
                 }
                 button_held = has_button;
+            } else if focus.selected.is_some() {
+                self.update_portal_selection(true);
             }
         }
         if let Some(object) = target {
@@ -2317,26 +2358,28 @@ impl OpenMakerApp {
         button_held
     }
 
-    /// A script can approve Tab and still ask to stay in the original
-    /// field. Asking for the destination lets its deferred enter run.
-    fn enter_after_exit(&mut self, ctx: &egui::Context, name: String, exit: &RelatedExit) {
-        // as_active lent the trigger the old editor's row. If it left
-        // that field alone, finish the approved click by record, even
-        // if a refresh changed the displayed row number.
-        if let Some(selected) = exit.selected {
+    /// Finish a background click or Tab after the last approved exit stage.
+    /// A trigger can approve the exit and still ask to stay in the original field.
+    fn enter_after_exit(&mut self, ctx: &egui::Context, name: String, focus: &ExitFocus) {
+        // A trigger may return no row or the row of the editor it
+        // borrowed. A move to another field or row supersedes the click.
+        if focus.selected.is_some() {
             if self.w.document.focus.is_none()
                 && self.w.document.portal_focus.is_none()
-                && self.w.portal.is_some_and(|(_, _, row)| {
-                    Some(row.object) == exit.left.portal && row.field == Some(exit.left.object)
+                && self.w.portal.is_none_or(|(_, _, row)| {
+                    focus.related.as_ref().is_some_and(|exit| {
+                        Some(row.object) == exit.left.portal && row.field == Some(exit.left.object)
+                    })
                 })
-                && self
-                    .selected_portal_row()
-                    .is_some_and(|row| (row.portal, row.record) == selected)
+                && focus.still_selected(self)
             {
                 self.update_portal_selection(true);
             }
             return;
         }
+        let Some(exit) = focus.related.as_deref() else {
+            return;
+        };
         let Some(next) = exit.enter else { return };
         let doc = &mut self.w.document;
         if doc.focus.is_some()
@@ -2369,22 +2412,25 @@ impl OpenMakerApp {
     }
 
     /// The exit triggers of the field the focus left, from stage `from`;
-    /// `left`: the related field the focus left as the exit began.
+    /// `focus` tracks the editor and the click that caused the exit.
     fn exit_stages(
         &mut self,
         ctx: &egui::Context,
         field: &Focused,
         modified: bool,
         from: usize,
-        after: Option<ButtonAfterExit>,
-        left: Option<&RelatedExit>,
+        after: Option<&ButtonAfterExit>,
+        focus: &ExitFocus,
     ) -> bool {
         let Some(object) = self.focused_object(field) else {
             return false;
         };
         // A related field's exit triggers see it active in its row, as
         // its enter and modify triggers do (#1005).
-        let left = left.filter(|exit| exit.left.object == object);
+        let left = focus
+            .related
+            .as_deref()
+            .filter(|exit| exit.left.object == object);
         let related = left.map(|exit| exit.left);
         // Later stages run for this object, whichever shows the field first.
         let stages: &[TriggerEvent] = if modified {
@@ -2409,15 +2455,18 @@ impl OpenMakerApp {
         // portals' creation rows with what their rules enter (#1047), as
         // FileMaker Pro 26.0.3's did. A Tab or a click into another field
         // does not prepare a creation row [I: unmeasured].
-        let commits = after.as_ref().is_some_and(ButtonAfterExit::commits);
+        let commits = after.is_some_and(ButtonAfterExit::commits);
         for (i, event) in stages.iter().enumerate().skip(from) {
             let held = Some(Held::Exit(
                 (field.0.clone(), Some(object)),
                 modified,
                 i + 1,
-                after.clone(),
+                after.cloned().map(Box::new),
                 self.key_owner(),
-                left.cloned().map(Box::new),
+                ExitFocus {
+                    related: left.cloned().map(Box::new),
+                    selected: focus.selected,
+                },
             ));
             let prepare = commits && *event == TriggerEvent::ObjectSave;
             let fired = self.as_active(related, &field.0, |app| {
@@ -3120,21 +3169,22 @@ impl OpenMakerApp {
             (Held::Exit(_, _, _, _, owner, _), _) if owner != app.key_owner() => {
                 app.w.document.cancel_pending_focus();
             }
-            (Held::Exit(field, modified, stage, after, _, left), true) => {
-                let left = left.as_deref();
-                if !app.exit_stages(ctx, &field, modified, stage, after.clone(), left) {
-                    if let Some(exit) = left {
-                        app.enter_after_exit(ctx, field.0, exit);
-                    }
+            (Held::Exit(field, modified, stage, after, _, focus), true) => {
+                if !app.exit_stages(ctx, &field, modified, stage, after.as_deref(), &focus) {
+                    app.enter_after_exit(ctx, field.0, &focus);
                     if let Some(after) = after.filter(|after| after.is_current(app)) {
                         app.apply(ctx, after.action);
                     }
                 }
             }
-            (Held::Exit((field, object), .., left), false) => {
+            (Held::Exit((field, object), .., focus), false) => {
                 app.w.document.cancel_pending_focus();
+                if focus.still_selected(app) {
+                    app.w.document.selected_row = None;
+                }
                 // A portal row's field: the editor of the row it left
                 // (#1050).
+                let left = focus.related;
                 let related = left
                     .filter(|exit| exit.left.portal.is_some() && Some(exit.left.object) == object);
                 if let Some(exit) = related {
@@ -3548,6 +3598,7 @@ impl OpenMakerApp {
         self.w.show_toolbar = state.toolbar;
         self.w.toolbar_locked = state.toolbar_locked;
         self.w.formatting_allowed = state.formatting_allowed;
+        self.w.touch_keyboard = state.touch_keyboard;
         self.w.menubar = state.menubar;
         self.w.document.zoom.set_percent(state.zoom);
         self.w.zoom_locked = state.zoom_locked;
@@ -3601,39 +3652,37 @@ impl OpenMakerApp {
         if let Some((layout, parent, open)) = &mut self.w.uncommitted {
             for draft in open.related.iter_mut().filter(|d| !d.deleted) {
                 let occurrence = draft.occurrence;
-                let (row, inserted) = match (draft.record, draft.begun) {
+                let (row, inserts_only) = match (draft.record, draft.begun) {
                     (None, None) => {
                         let id = self.w.document.adopt_begun();
                         draft.begun = Some(id);
-                        (RelatedRow::New { occurrence, id }, None)
+                        (RelatedRow::New { occurrence, id }, false)
                     }
-                    (Some(record), _) => {
-                        let Some(original) = draft.inserted_original.as_ref() else {
-                            continue;
-                        };
-                        // A dialog can publish the draft before the insert.
-                        // Only skip an insert already shown, so a repeated
-                        // update cannot overwrite typing during a pause.
-                        if previous
-                            .uncommitted
-                            .related
-                            .iter()
-                            .any(|old| old.key == draft.key && old.inserted_original.is_some())
-                        {
-                            continue;
-                        }
-                        (RelatedRow::Record(record), Some(original))
+                    (Some(record), _) if !draft.inserted.is_empty() => {
+                        (RelatedRow::Record(record), true)
                     }
-                    (None, Some(_)) => continue,
+                    _ => continue,
                 };
                 // The first redraw reconciles typed cells with their editor
                 // buffers. An Insert left in the field needs a buffer too,
                 // or the redraw discards it before the user's save.
                 for &cell in &draft.typed {
-                    let original = match inserted {
-                        Some((id, text)) if *id == cell => text.as_str(),
-                        Some(_) => continue,
-                        None => "",
+                    let original = if inserts_only {
+                        let Some(entry) = draft.inserted.get(&cell) else {
+                            continue;
+                        };
+                        // A dialog can publish the draft before the insert.
+                        // Only skip an insert already shown, so a repeated
+                        // update cannot overwrite typing during a pause; a
+                        // later insert into the field has its own key.
+                        if previous.uncommitted.related.iter().any(|old| {
+                            old.key == draft.key && old.inserted.get(&cell) == Some(entry)
+                        }) {
+                            continue;
+                        }
+                        entry.original.as_str()
+                    } else {
+                        ""
                     };
                     let field = crate::document::RelatedField {
                         layout: u64::from(*layout),
@@ -3889,11 +3938,14 @@ impl OpenMakerApp {
                 PauseAnswer::Window(id) => (id, Answer::PauseWindow(state)),
                 PauseAnswer::Resume | PauseAnswer::Cancel { .. } => (0, Answer::CancelPause(state)),
             };
-            self.script.paused = None;
-            self.script.answered_pause = None;
             self.answer_window(ctx, window, prompt, answer);
             if ends {
-                self.script.pause_answers.clear();
+                self.script.end_pause();
+            } else {
+                // With Allow User Abort off the worker still needs its
+                // requested window, even if Cancel and the timer coincided.
+                self.script.paused = None;
+                self.script.answered_pause = None;
             }
         }
     }
@@ -4571,6 +4623,45 @@ mod queued_window_tests {
         crate::worker::Reply::RecordEditPrepared(token, request, result)
     }
 
+    /// Deliver the worker's timeout and a keystroke in the same frame,
+    /// without relying on the duration of a frame or on a real timer.
+    #[test]
+    fn a_pause_timeout_takes_the_frames_typing() {
+        use crate::worker::{Reply, Response, Worker};
+        let ctx = egui::Context::default();
+        let mut app = crate::app::tests::two_record_windows();
+        let (worker, jobs, replies) = Worker::capture_jobs_with_replies();
+        app.worker = worker;
+        app.w.record_capabilities.update = true;
+        app.w.view = ViewMode::Table;
+        app.w.document.focus = Some("Name".into());
+        app.w.document.select_all = true;
+        app.script.running = true;
+        app.script.paused = Some(PausedScript {
+            owner: 1,
+            seconds: Some(1.0),
+            allow_abort: true,
+        });
+        ctx.run_ui(Default::default(), |ui| app.show(ui))
+            .drop_without_applying_deltas();
+        assert_eq!(app.w.document.active.as_deref(), Some("Name"));
+        replies
+            .send(Response {
+                epoch: app.epoch,
+                window: 1,
+                reply: Reply::Script(ScriptEvent::RequestPauseWindow { id: 7 }),
+            })
+            .unwrap();
+        let input = egui::RawInput {
+            events: vec![egui::Event::Text("edited".into())],
+            ..Default::default()
+        };
+        ctx.run_ui(input, |ui| app.show(ui))
+            .drop_without_applying_deltas();
+        let typed = Some((1, Some("edited".to_owned())));
+        assert_eq!(sent_answers(&jobs), [(7, "PauseWindow", typed)]);
+    }
+
     /// Continue, and the worker's request for the window when the timer
     /// runs out, wait for the typed edit's preparation. Sent before it was
     /// granted, they left the typed text out of the window, and the script
@@ -4586,12 +4677,23 @@ mod queued_window_tests {
         assert!(jobs.try_recv().is_err(), "an answer went before the lock");
         assert!(app.script.busy(), "the window is the script's meanwhile");
 
-        let prepared = prepared(token, request, Ok(om_data::EditPreparation::Prepared));
-        app.on_reply(&ctx, prepared);
+        let granted = prepared(token, request, Ok(om_data::EditPreparation::Prepared));
+        app.on_reply(&ctx, granted);
         app.send_pause_answers(&ctx);
         let typed = Some((1, Some("typed".to_owned())));
-        assert_eq!(sent_answers(&jobs), [(0, "Resume", typed)]);
+        assert_eq!(sent_answers(&jobs), [(0, "Resume", typed.clone())]);
         assert!(app.script.pause_answers.is_empty());
+
+        // The timer's request alone waits too, and its answer carries the
+        // typed text.
+        let (mut app, jobs, token, request) = typed_during_a_pause(&ctx, 1);
+        app.answer_pause_window(&ctx, app.w.id, Some(7));
+        app.send_pause_answers(&ctx);
+        assert!(jobs.try_recv().is_err(), "the window went before the lock");
+        let granted = prepared(token, request, Ok(om_data::EditPreparation::Prepared));
+        app.on_reply(&ctx, granted);
+        app.send_pause_answers(&ctx);
+        assert_eq!(sent_answers(&jobs), [(7, "PauseWindow", typed)]);
     }
 
     /// Esc while Continue waits for the preparation cancels the pause in
@@ -5261,7 +5363,14 @@ mod queued_window_tests {
             app.resume_held(
                 &egui::Context::default(),
                 origin,
-                Held::Exit(("Name".into(), None), true, 3, Some(after), owner, None),
+                Held::Exit(
+                    ("Name".into(), None),
+                    true,
+                    3,
+                    Some(Box::new(after)),
+                    owner,
+                    Default::default(),
+                ),
                 true,
                 worker,
             );

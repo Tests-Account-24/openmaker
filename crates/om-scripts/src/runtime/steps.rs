@@ -428,6 +428,7 @@ impl Runtime {
             Some(field) if step.id() == 61 && insert.select_all => {
                 Exec::from_host(host.insert_text(field, value))
             }
+            _ if matches!(step.id(), 61 | 77) => Exec::from_host(host.insert_entry(insert, value)),
             _ => Exec::from_host(host.insert(insert, value)),
         }
     }
@@ -1406,7 +1407,7 @@ impl Runtime {
             }
             147 => {
                 // The slot can survive without an active target (script-steps.md 5.1).
-                if !step.has_flag(flag::FIELD_SPEC_BY_CALC) {
+                if !step.uses_calculated_field_name() {
                     return Exec::error(ErrorCode::FIELD_MISSING);
                 }
                 let Some(name) = self.slot_text(host, step, 1) else {
@@ -1508,7 +1509,8 @@ impl Runtime {
                 if id == 35 {
                     host.import_records(&call)
                 } else {
-                    host.export_records(&call)
+                    let file = self.script_file(host);
+                    host.export_records_with(&call, self.step_variables(file))
                 }
             }
             // Windows
@@ -1742,10 +1744,9 @@ impl Runtime {
                 return self.write_target(host, step, response.body, insert, variable);
             }
             91 | id::REPLACE_FIELD_CONTENTS_BY_NAME => {
-                // 249 names its field with the calculation in slot 1, found
-                // as Set Field By Name finds its target (script-steps.md
-                // 12.4); a name that finds none is error 102 [I].
-                let field = if id == id::REPLACE_FIELD_CONTENTS_BY_NAME {
+                // Without an active name, 249 uses the inline field or
+                // the editor with focus, as 91 does (script-steps.md 12.4).
+                let field = if step.uses_calculated_field_name() {
                     let Some(name) = self.slot_text(host, step, 1) else {
                         return Exec::error(ErrorCode::INVALID);
                     };
@@ -1753,6 +1754,10 @@ impl Runtime {
                         Ok(field) => Some(field),
                         Err(e) => return Exec::from_host(Err(e)),
                     }
+                } else if step.has_flag(flag::FIELD_SPEC) && field.is_none() {
+                    // A variable cannot name a field to replace. Never
+                    // fall back to the active field for an invalid target.
+                    return Exec::error(ErrorCode::INVALID);
                 } else {
                     field
                 };

@@ -1,12 +1,18 @@
 //! Portable print choices and the synchronous OS spool boundary. The caller
 //! owns the temporary PDF until `submit` returns; success means queued, not
-//! physically printed. No native printer dialog is opened.
+//! physically printed. A virtual printer can prompt for an output file.
 use std::path::Path;
-use std::process::{Command, Stdio};
+#[cfg(any(not(windows), test))]
+use std::process::Command;
+#[cfg(not(windows))]
+use std::process::Stdio;
 use std::sync::Arc;
 
 use crate::report::ReportError;
 use om_layout::{pagination::PageSize, paper::PaperSettings};
+
+#[cfg(windows)]
+mod windows;
 
 /// Inclusive physical pages in the complete, calculated report.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -42,6 +48,7 @@ impl PageRange {
         Ok(())
     }
 
+    #[cfg(any(not(windows), test))]
     fn cups_option(self) -> String {
         // lp merges destination defaults, so All also needs an explicit range.
         match self {
@@ -511,8 +518,11 @@ fn print_controls(ui: &mut egui::Ui, dialog: &mut Dialog) -> bool {
     });
     ui.label("Count pages after applying the selected paper and scale.");
     ui.label("The range must fit the report generated after record commit.");
+    #[cfg(windows)]
+    ui.label("This job requests single-sided color printing and collated copies.");
     match dialog.consent {
         Consent::None => {
+            #[cfg(not(windows))]
             ui.label("Driver finishing options use the queue defaults.");
             false
         }
@@ -554,8 +564,13 @@ pub(crate) fn default_dispatcher() -> Arc<dyn Dispatcher> {
     if cfg!(test) {
         return Arc::new(tests::Fake::default());
     }
-    Arc::new(Cups)
+    #[cfg(windows)]
+    let dispatcher = windows::Windows;
+    #[cfg(not(windows))]
+    let dispatcher = Cups;
+    Arc::new(dispatcher)
 }
+#[cfg(not(windows))]
 struct Cups;
 fn print_error(message: impl Into<String>) -> ReportError {
     ReportError {
@@ -563,6 +578,7 @@ fn print_error(message: impl Into<String>) -> ReportError {
         message: message.into(),
     }
 }
+#[cfg(not(windows))]
 fn run(command: &mut Command) -> Result<Vec<u8>, ReportError> {
     let output = command
         .env("LC_ALL", "C")
@@ -578,6 +594,7 @@ fn run(command: &mut Command) -> Result<Vec<u8>, ReportError> {
     }
     Ok(output.stdout)
 }
+#[cfg(any(not(windows), test))]
 fn lp_command(pdf: &Path, options: &Options, paper: &PageSize, title: &str) -> Command {
     let mut command = Command::new("/usr/bin/lp");
     if let Some(printer) = &options.printer {
@@ -624,6 +641,7 @@ fn lp_command(pdf: &Path, options: &Options, paper: &PageSize, title: &str) -> C
     command.arg("--").arg(pdf);
     command
 }
+#[cfg(not(windows))]
 impl Dispatcher for Cups {
     fn printers(&self) -> Result<Vec<String>, ReportError> {
         if !cfg!(any(target_os = "macos", target_os = "linux")) {

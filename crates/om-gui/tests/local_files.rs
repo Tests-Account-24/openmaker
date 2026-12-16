@@ -2975,6 +2975,15 @@ fn related_totals_read_the_first_draft_then_the_saved_amount_until_commit() {
         fixture::set_field_in(NOTES_OCCURRENCE, UNITS, "2").field_spec(),
     );
     units.set_calculation(0, Some(&fixture::calc("2")));
+    let mut unreadable = units.clone();
+    unreadable.set_calculation(
+        0,
+        Some(&Calculation {
+            context: Some(Calculation::NO_CONTEXT.to_vec()),
+            ..Default::default()
+        }),
+    );
+    let invalid_insert = vec![second.clone(), unreadable, commit.clone()];
     let mut five = insert.clone();
     five.set_calculation(0, Some(&fixture::calc("5")));
     let edit_both = vec![
@@ -3306,6 +3315,7 @@ fn related_totals_read_the_first_draft_then_the_saved_amount_until_commit() {
             vec![reading(r#""saved " & Sum ( Notes::Amount )"#)],
         ),
         fixture::script(19, "Insert typed prices", typed_prices),
+        fixture::script(20, "Unreadable insert", invalid_insert),
     ]);
     fixture::add_field(
         &mut root,
@@ -3511,6 +3521,28 @@ fn related_totals_read_the_first_draft_then_the_saved_amount_until_commit() {
         }
     };
     save(&mut app, Some("0|1|20|20/10|10"), "10", "1", "10");
+
+    // A formula with only a context has no readable expression. Its
+    // display text must never replace the saved quantity on row 2.
+    let started = app.state().scripts_started().len();
+    common::open_menu(&mut app, "Scripts");
+    common::click(&mut app, "Unreadable insert");
+    common::wait_until(&mut app, "the insert to stop", |app| {
+        app.state().scripts_started().len() > started && app.state().is_settled()
+    });
+    let rows = om_hbam::HbamFile::open(folder.file())
+        .unwrap()
+        .records(NOTES)
+        .unwrap();
+    let saved = rows.last().unwrap();
+    assert_eq!(saved.text(UNITS).transpose().unwrap().as_deref(), Some("1"));
+    assert!(!common::unsaved(&app));
+    let error = app.state().error().unwrap_or_default();
+    assert!(
+        error.contains("Insert Calculated Result") && error.contains("not supported"),
+        "{error}"
+    );
+    common::click(&mut app, "OK");
 
     // Saved prices 20 and 10. A deletion exposes the other line's edit
     // before commit, even when the deleted line was only a draft.
@@ -4399,12 +4431,16 @@ fn scripted_close_file_preserves_a_peer_windows_layout_draft() {
 /// FileMaker Pro 26.1.1 read and stored `02/28/2024` and `01/02/26` set by
 /// name as `2/28/2024` and `1/2/2026` (auto-entry.md, Script locals at New
 /// Record); a date that does not exist keeps its text. A date copied from
-/// a Date field keeps its stored spelling, as on OpenMaker Server, and
-/// `1/2/26` keeps its own where `1/2/2026` would break a six-character
-/// limit Commit checks again.
+/// a Date field keeps its stored spelling, as on OpenMaker Server. When
+/// the entry rules refuse only `1/2/2026`, the given text is kept if it is
+/// the same date under the same index key (`01/02/2026`, which a value
+/// list of a text field holds, and a find for `1/2/2026` finds); `1/2/26`
+/// is not (the index keys no two-digit year), so Set Field fails with the
+/// six-character limit's 511 and the field keeps its value
+/// ([#2278](https://github.com/OpenMaker-Dev/openmaker/issues/2278)).
 #[test]
 fn field_steps_rewrite_dates_and_stamps_and_duplicate_keeps_a_time_only_stamp() {
-    use fixture::{OCCURRENCE, TABLE};
+    use fixture::{CODE, NAME, OCCURRENCE, TABLE};
     use om_hbam::slot::uint_segment;
     use om_scripts::ScriptStep;
 
@@ -4461,10 +4497,19 @@ fn field_steps_rewrite_dates_and_stamps_and_duplicate_keeps_a_time_only_stamp() 
                 "$limited",
                 &format!(r#"Get ( LastError ) & "/" & {limited}"#),
             ),
+            into("Code", r#""01/02/2026""#),
+            fixture::set_variable(
+                "$listed",
+                r#"Get ( LastError ) & "/" & GetAsText ( GetField ( "Tasks::Code" ) )"#,
+            ),
             commit,
             fixture::set_variable("$committed", "Get ( LastError )"),
+            ScriptStep::new(22), // Enter Find Mode
+            into("Code", r#""1/2/2026""#),
+            ScriptStep::new(28), // Perform Find
+            fixture::set_variable("$found", r#"Get ( LastError ) & "/" & Get ( FoundCount )"#),
             show(&format!(
-                r#"$copy & "|" & $draft & "|" & $saved & "|" & {read} & "|" & GetField ( "Tasks::At" ) & "|" & $padded & "|" & $short & "|" & $invalid & "|" & $copied & "|" & {due} & "|" & $limited & "|" & $committed"#
+                r#"$copy & "|" & $draft & "|" & $saved & "|" & {read} & "|" & GetField ( "Tasks::At" ) & "|" & $padded & "|" & $short & "|" & $invalid & "|" & $copied & "|" & {due} & "|" & $limited & "|" & $listed & "|" & $committed & "|" & $found"#
             )),
         ],
     );
@@ -4479,6 +4524,9 @@ fn field_steps_rewrite_dates_and_stamps_and_duplicate_keeps_a_time_only_stamp() 
     fixture::add_field(&mut root, TABLE, SHORT, "Short", 1, 3, 0, 0, 0x600);
     fixture::set_field_byte_limit(&mut root, TABLE, SHORT, 6);
     fixture::add_field(&mut root, TABLE, SOURCE, "Source", 1, 3, 0, 0, 0);
+    // Code as a Date that must be one of Name's values, validated Always.
+    fixture::add_field(&mut root, TABLE, CODE, "Code", 1, 3, 0, 0, 0);
+    fixture::code_in_list_of(&mut root, NAME);
     fixture::add_formula(
         &mut root,
         &fixture::names(),
@@ -4488,7 +4536,12 @@ fn field_steps_rewrite_dates_and_stamps_and_duplicate_keeps_a_time_only_stamp() 
         r#""""#,
     );
     fixture::add_field(&mut root, TABLE, AT, "At", 1, 4, 0, 0, 0);
-    for (field, text) in [(STAMP, "3:44:33 AM"), (AT, "13"), (SOURCE, "01/02/2026")] {
+    for (field, text) in [
+        (STAMP, "3:44:33 AM"),
+        (AT, "13"),
+        (SOURCE, "01/02/2026"),
+        (NAME, "01/02/2026"),
+    ] {
         root.put(
             &[
                 &uint_segment(TABLE),
@@ -4511,7 +4564,7 @@ fn field_steps_rewrite_dates_and_stamps_and_duplicate_keeps_a_time_only_stamp() 
     common::wait_for_label(
         &mut app,
         "3:44:33 AM|1/1/0001 9:41:43 AM|1/1/0001 9:41:43 AM|1/1/0001 1:00 PM|13|2/28/2024|\
-         1/2/2026|02/30/2024|01/02/2026|1/2/2026|0/1/2/26|0",
+         1/2/2026|02/30/2024|01/02/2026|1/2/2026|511/|0/01/02/2026|0|0/1",
     );
     common::click(&mut app, "OK");
     let rows = om_hbam::HbamFile::open(folder.file())
@@ -4524,5 +4577,6 @@ fn field_steps_rewrite_dates_and_stamps_and_duplicate_keeps_a_time_only_stamp() 
             .collect()
     };
     assert_eq!(stored(DUE), ["1/2/2026"]);
-    assert_eq!(stored(SHORT), ["1/2/26"]);
+    assert!(stored(SHORT).is_empty());
+    assert_eq!(stored(CODE), ["01/02/2026"]);
 }

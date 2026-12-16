@@ -627,6 +627,16 @@ impl Session {
         self.record_at(self.current)
     }
 
+    /// A refresh leaves the previous page visible, even if the read fails.
+    /// Its record at this position can belong to a different found set.
+    pub(crate) fn delete_target(&self) -> Option<(u32, i64)> {
+        let key = self.record_page_key(self.current)?;
+        if key.revision != self.revision || Some(key.layout_id) != self.layout {
+            return None;
+        }
+        Some((key.layout_id, self.current_record()?.1.id))
+    }
+
     fn record_page(&self, index: u64) -> Option<&Page> {
         self.cache
             .get(&self.page_offset(index))
@@ -1062,7 +1072,7 @@ impl Session {
     }
 
     /// No page of `plan` can be drawn, whichever it is
-    /// ([`crate::report::objects_refusal`]).
+    /// ([`crate::report::plan_refusal`]).
     pub fn note_preview_refused(
         &self,
         plan: &std::sync::Arc<om_layout::pagination::ReportPlan>,
