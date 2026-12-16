@@ -672,15 +672,25 @@ pub(crate) fn paint(
                             Color32::TRANSPARENT,
                         );
                     }
-                    if let Some((icon, square)) = &object.icon {
-                        painter.image(
-                            picture_texture(ui.ctx(), icon).id(),
-                            rect(square),
-                            Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
-                            Color32::WHITE,
-                        );
-                    }
                     let turn = object.turn;
+                    // A turned button's icon turns in its square.
+                    if let Some((icon, square)) = &object.icon {
+                        let (texture, square) =
+                            (picture_texture(ui.ctx(), icon).id(), rect(square));
+                        let uv = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
+                        if turn == crate::document::LabelTurn::Upright {
+                            painter.image(texture, square, uv, Color32::WHITE);
+                        } else {
+                            // As `egui::Image::rotate` turns Browse's icon.
+                            let mut mesh = egui::Mesh::with_texture(texture);
+                            mesh.add_rect_with_uv(square, uv, Color32::WHITE);
+                            mesh.rotate(
+                                egui::emath::Rot2::from_angle(turn.angle()),
+                                square.center(),
+                            );
+                            painter.add(mesh);
+                        }
+                    }
                     let center = r.center();
                     // What of a rect shows in the object's portal row.
                     let visible = |r: Rect| {

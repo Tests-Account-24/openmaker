@@ -684,23 +684,23 @@ Slide panel contents use their own fill and border and clip their children
 to the contents frame.
 Browse shows no authoring part tabs or object kind captions.
 
-- Browse and the Layout canvas draw [vertical Text labels](portable-pdf.md#vertical-labels)
-  and buttons turned by a quarter or half turn in the object's local
-  style (900, 1800 or 2700). A button, popover button or button bar
-  segment is laid out upright, with its frame's width and height
-  exchanged for a quarter turn (a half turn keeps them); its label, icon
-  and frame sides then turn together about the frame's center. A narrow
-  upright layout shrinks the icon's inset as a narrow upright button does
+- Browse and the Layout canvas draw Text labels and buttons turned by a
+  quarter or half turn in the object's local style (900, 1800 or 2700).
+  A button, popover button or button bar segment is laid out upright,
+  with its frame's width and height exchanged for a quarter turn (a half
+  turn keeps them); its label, icon and frame sides then turn together
+  about the frame's center. A narrow upright layout shrinks the icon's
+  inset as a narrow upright button does
   ([#2372](https://github.com/OpenMaker-Dev/openmaker/issues/2372)). It
   takes clicks and shows its Hover style in its saved frame. A Text
   object's frame keeps its sides. FileMaker Pro's direction is measured
   only for Text at 900: the turned button, its icon, frame sides and
   click area, and the half turn follow the same rule by inference
   ([#2138](https://github.com/OpenMaker-Dev/openmaker/issues/2138)).
-  Preview and print refuse turned buttons and half turns
-  ([#2365](https://github.com/OpenMaker-Dev/openmaker/issues/2365)). Other angles,
-  a turned button bar or group, a separate object rotation and rotated
-  fields still draw upright.
+  Preview and print turn Text and buttons the same way
+  ([turned labels and buttons](portable-pdf.md#turned-labels-and-buttons)).
+  Other angles, a turned button bar or group, a separate object rotation
+  and rotated fields still draw upright.
 
 - A conditional format replaces text color, fill and point size only
   for the options enabled in that rule. Otherwise the object's style or
