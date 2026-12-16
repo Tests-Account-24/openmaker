@@ -171,20 +171,25 @@ Send Mail (63) through the email client, with dialog, opens a new message
 in the system's mail client on the desktop: a `mailto:` URL (RFC 6068,
 `om_url::mailto`) with the To, CC, BCC, subject and message the step's
 calculations give in the current record, for the user to look over and
-send. The URL goes to the application the system registers for
-`mailto:`, never to a web browser: on Linux the default handler of
-`x-scheme-handler/mailto` (`xdg-mime`), launched from its desktop entry's
-command (not through `xdg-open`, which exits 0 when the handler fails and
-falls back to a browser when none is registered); on macOS `open`. The
-step waits up to 10 seconds for the client's exit: zero is the message
-taken, non-zero a refusal, and a client that has not exited by then is
-unconfirmed, also 3. That client is left running, so its compose window
-may still appear after the step returned 3: a client launched fresh keeps
-running while the message is written, and only one already running
-answers within the wait. On Windows
-the step is 3 for now
-([#609](https://github.com/OpenMaker-Dev/openmaker/issues/609)): its
-`url.dll` launcher reports no failure.
+send. OpenMaker uses the registered `mailto:` application. On Linux
+it queries `xdg-mime` for the default handler of `x-scheme-handler/mailto`
+and runs the command in its desktop entry. Using `xdg-open` could hide
+a failed launch or fall back to a browser. On macOS it uses `open`.
+
+On Windows it reads the user's explicit `mailto` choice and looks up
+that class's open command. It passes the URL as one argument to a
+desktop executable. A shell launch can report success even when only
+the app chooser or account setup opened. Missing choices, DDE, delegated
+activation ([#2257](https://github.com/OpenMaker-Dev/openmaker/issues/2257))
+and commands without a single separate URL argument return error 3.
+Machine-wide defaults and policy overrides are unverified.
+
+OpenMaker waits up to 10 seconds for the handler to exit. It takes a
+zero exit as confirmation of the handoff. This cannot establish that
+the user sent the message. A nonzero exit or no answer in time gives
+error 3. A client still running is left open, so a compose window can
+still appear after the step returned 3.
+
 Address lists split at returns, semicolons and commas outside a quoted
 local part (`"Sales, West"@example.org` stays one address). FileMaker Pro
 hands the message to the email client too; a URL is OpenMaker's means,

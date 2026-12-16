@@ -1664,6 +1664,15 @@ in typographic quotes, without the `file:` kind. Unmeasured: the text with
 CC, BCC, one email per record, SMTP or OAuth, several attachments, or an
 attachment of another kind.
 
+Windows client availability [O, FileMaker Pro 26.1 on Windows, 2026-12-16].
+In a disposable starter, File > Send > Mail, E-mail Client, one email,
+all fields blank, Send showed "No supported email client found." Pro
+asked for a supported email application to be installed and set up.
+Windows had a default `mailto:` application that opened account setup,
+but no default MAPI client was configured. There was no compose window.
+This measures the menu command. The script step's `Get ( LastError )`
+and which registration Pro checks remain unmeasured.
+
 **Send Event (57)** [O 6 steps; `SendEvent` 0x4bb8c0/0x4bb32c]: `Target
 value` = the application name as text `[00 0, 01]` (`kTextData`) and
 `Target id` its signature `[00 6, 03]` (the writer also shows it as
