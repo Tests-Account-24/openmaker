@@ -41,6 +41,10 @@ om-gui      calculation dialog, Script Workspace editing and the desktop
 `om-formula` and `om-calc` have no dependency on the protocol or GUI crates.
 `om-formula` knows nothing about values: number literals stay in their
 stored decimal form, and `om-calc` converts them.
+When showing a formula, OpenMaker escapes a
+[full-width backslash](https://github.com/OpenMaker-Dev/openmaker/issues/1114)
+in a text literal so recompiling preserves it and any preceding ASCII
+backslash. FileMaker Pro's display of this pair is unmeasured.
 
 In `om-scripts`, a [variable target](https://github.com/OpenMaker-Dev/openmaker/issues/1820)
 uses text slot 32 for its name when the field spec is inline. Trigger
