@@ -624,6 +624,62 @@ above the last entry that changed the tree (the root page's), so stamps
 only grow. The page store's guarantees, including what clones need, are
 in the documentation of `PageStore` and `EntryPages`.
 
+**What a write sees** ([#1656](https://github.com/OpenMaker-Dev/openmaker/issues/1656)).
+A page file can come from outside the process, so the pages a write
+reads can disagree with each other, each passing its own checks, as a
+read's can (above). A write holds the pages it enters to a read's rules,
+with the read's own functions, and fails as *malformed*, naming the page,
+where they break them: the batch or the net edits of a draft (6.7) fail,
+the draft is as it was, and no entry is made of it. The pages it enters:
+
+- **An entry's edits** (`tree::apply`). For each edit, the leaves a
+  cursor's seek of each key the edit names enters (each ancestor of a
+  put's path, the path itself, and the start of the subtree a put
+  replaces or a delete removes): the leaf where the separators route
+  the key, and, where that leaf holds nothing at or after it, the next
+  leaf, reached by the first child at every level; and the leaves a
+  backward seek of the subtree's end enters, when the subtree holds a
+  key. Then the leaves on the way to the first and last keys a delete
+  removes, those its join of a page that shrank takes in, and those it
+  copies. Each leaf is held to the range the pages above it give it, at
+  every level, as a cursor holds a leaf it enters; the pages above are
+  those of the entry's working copy, in which a delete earlier in the
+  entry has widened the range of the page left of what it removed, and
+  narrowed none. It does not enter a child a delete drops whole, nor a
+  leaf no search of its keys reaches.
+- **A draft's net edits** (6.7, "What the walk reads"). Every leaf of
+  the two versions outside the subtrees they share: those the draft
+  wrote, and those of the view's version it replaced or removed, the
+  children a delete dropped whole included. Each is held to the range
+  the pages above it give it in its own version; each item it reads to
+  the one it read before (the merge that finds the net edits needs
+  both versions' items in key order), across leaves and the subtrees it
+  passes as well; and a subtree it passes at a second place fails as one
+  page at two places, since the items it holds would then count once in
+  one version and twice in the other.
+
+So wherever a cursor's read of what a write touches fails as malformed
+(a seek of each key an edit names, and of the first and last nodes of
+the subtree it replaces or removes, on the version the edits before it
+made), the write fails as malformed too; and the net edits of a draft
+whose batches and walk succeed are the change it made, the difference
+between the items the two versions hold outside what they share. A
+disagreement among pages the write does not enter is not seen, as a read
+of the same keys does not see it: with the leaves `a d` and `b c` under
+the separator `b`, a put of `e` enters only `b c`, as a read of `e`
+does, and its net edits are the one put it made; a put of `aa` enters `a
+d` and fails. Nor does a write see what no read checks: a node without
+its parent, or keys out of order inside a leaf whose bytes cannot prove
+their order and which the write searches without copying (a cursor
+compares only the items it steps across). `tree::check` finds every
+disagreement, reading the whole tree. On a tree whose pages agree the
+checks change nothing a write does, and cost comparisons: at most two
+keys a level for each leaf entered, and in the walk one key where it
+crosses into a leaf and one for each item of a leaf whose bytes do not
+prove its keys' order; a shared subtree is marked passed in the lookup
+the walk makes of it anyway. A seek past a leaf that holds nothing at or
+after its key reads the next leaf, which the lookup before did not.
+
 ### 2.7 The shape rules
 
 The shape of a tree, and so its root hash, is a function of the sequence
@@ -3224,7 +3280,9 @@ changes nothing the store holds.
   bytes differ or spill (a path is decoded only for an edit). An item of a
   shared subtree is in both versions, alike, and can be no edit: a node
   that differs, or that one version lacks, is in a leaf the draft wrote or
-  in one of V's that D no longer reaches. Where the rule puts a node again, the walk reads the
+  in one of V's that D no longer reaches. It holds what it reads to a
+  read's rules and fails as malformed where the pages disagree (2.6,
+  "What a write sees"). Where the rule puts a node again, the walk reads the
   whole of that node's subtree in D, shared pages included, as the rule
   needs it; whether V's node had children it asks of V by one seek. The
   walk reads the pages the draft wrote, the pages of V they replaced, and
