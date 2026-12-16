@@ -3105,9 +3105,16 @@ impl ServerHost {
         Ok(())
     }
 
+    /// `field` on the current record; in Find mode the current request's
+    /// criterion, as a calculation reads it ([`ScriptHost::calc_context`]):
+    /// the window's current index then counts requests, not records.
     fn value_of(&self, field: FieldRef) -> HostResult<Value> {
         let window = self.window()?;
-        let record = window.record().ok_or(ErrorCode::RECORD_MISSING)?;
+        let record = if window.mode == Mode::Find {
+            NO_RECORD
+        } else {
+            window.record().ok_or(ErrorCode::RECORD_MISSING)?
+        };
         self.read_field(field.occurrence, record, field.field, field.repetition)
             .map_err(|e| HostError::Error(ErrorCode(e.code())))
     }
@@ -3326,59 +3333,87 @@ impl ServerHost {
         self.control.aborted().is_some()
     }
 
-    /// A stored cell of `def`, a field of `table`, as calculations read
-    /// it: converted to the field's type in the file's formats
-    /// ([`values::decode`]); for a container field the data of the library
-    /// member it names (containers.md 1.4, [`Store::container`]): its file
-    /// name as the text, its streams and whether they are intact.
     /// The value of field `def` of `table` the file stores at `path` (a
     /// record's cell or a global's), and for a container field the library
     /// member its text names, through one reading; one that fails reads as
-    /// empty, and ends the run ([`Self::read`]).
+    /// empty, and ends the run ([`Self::read`]). A cell whose text cannot
+    /// be read is noted ([`Self::read_cell`]).
     fn committed_value(&self, table: u64, def: &Field, path: &[Vec<u8>]) -> Value {
         let container = def.data_type == DataType::Container;
         let path: Vec<&[u8]> = path.iter().map(Vec::as_slice).collect();
         let read = self.read(|read| {
             let Some(cell) = read.view.subtree(&path, NO_LIMIT)?.map(Cow::into_owned) else {
-                return Ok((None, None));
+                return Ok((None, false, None));
             };
-            let text = values::cell_text(&cell).filter(|t| !t.is_empty());
-            let named = match text {
-                Some(text) if container && om_data::containers::reference(&text).is_some() => {
-                    Some(containers::stored_container(read.view, table, &text)?)
+            let (text, unread) = decoded(Some(&cell));
+            let named = match text.as_deref().filter(|t| !t.is_empty()) {
+                Some(text) if container && om_data::containers::reference(text).is_some() => {
+                    Some(containers::stored_container(read.view, table, text)?)
                 }
                 _ => None,
             };
-            Ok((Some(cell), named))
+            Ok((text, unread, named))
         });
         match read {
-            Ok((_, Some(named))) => Value::Container(named),
-            Ok((cell, None)) => {
-                self.note_unread(cell.as_ref());
-                self.stored_value(table, def, cell.as_ref())
+            Ok((_, _, Some(named))) => Value::Container(named),
+            Ok((text, unread, None)) => {
+                self.note_unread(unread);
+                self.text_value(table, def, text)
             }
             Err(_) => Value::empty(values::value_type(def.data_type)),
         }
     }
 
-    /// Note that a calculation read `cell` if its text cannot be read
-    /// ([`crate::recalc::unread`]), which it reads as empty. The step
+    /// `cell`, a stored cell of `def`, as a step's calculation reads it
+    /// ([`Self::text_value`]), noting it when its text cannot be read.
+    fn read_cell(&self, table: u64, def: &Field, cell: Option<&OwnedNode>) -> Value {
+        let (text, unread) = decoded(cell);
+        self.note_unread(unread);
+        self.text_value(table, def, text)
+    }
+
+    /// Note that a calculation read a stored cell whose text cannot be
+    /// read ([`crate::recalc::unread`]), which it reads as empty. The step
     /// then writes no field: its value may be computed from that empty
     /// text, and writing it back would replace the stored bytes
     /// (<https://github.com/OpenMaker-Dev/openmaker/issues/2235>).
-    fn note_unread(&self, cell: Option<&OwnedNode>) {
-        if cell.is_some_and(crate::recalc::unread) {
+    fn note_unread(&self, unread: bool) {
+        if unread {
             self.read_unreadable.set(true);
         }
     }
 
+    /// `read`, which the host makes for its own purposes (the rows of the
+    /// active portal, sort keys) and not for a step's value: a cell it
+    /// reads that cannot be read is not noted ([`Self::note_unread`]),
+    /// and one a calculation of the step read before stays noted.
+    fn unnoted<T>(&self, read: impl FnOnce() -> T) -> T {
+        let noted = self.read_unreadable.get();
+        let out = read();
+        self.read_unreadable.set(noted);
+        out
+    }
+
     fn stored_value(&self, table: u64, def: &Field, cell: Option<&OwnedNode>) -> Value {
-        if def.data_type != DataType::Container {
-            return values::decode(values::value_type(def.data_type), cell, &self.cx());
-        }
-        match cell.and_then(values::cell_text).filter(|t| !t.is_empty()) {
-            Some(text) => self.container_value(table, &text),
-            None => Value::empty(ValueType::Container),
+        self.text_value(table, def, cell.and_then(values::cell_text))
+    }
+
+    /// A stored cell of `def`, a field of `table`, whose text is `text`
+    /// (`None`: no cell, or text that cannot be read), as calculations
+    /// read it: converted to the field's type in the file's formats
+    /// ([`values::from_text`]); for a container field the data of the
+    /// library member it names (containers.md 1.4, [`Store::container`]):
+    /// its file name as the text, its streams and whether they are intact.
+    fn text_value(&self, table: u64, def: &Field, text: Option<String>) -> Value {
+        let ty = values::value_type(def.data_type);
+        match text {
+            Some(text) if def.data_type == DataType::Container && !text.is_empty() => {
+                self.container_value(table, &text)
+            }
+            Some(text) if def.data_type != DataType::Container => {
+                values::from_text(ty, &text, &self.cx())
+            }
+            _ => Value::empty(ty),
         }
     }
 
@@ -3742,6 +3777,18 @@ fn texts(node: &OwnedNode) -> BTreeMap<u64, String> {
             Some((id, values::cell_text(cell)?))
         })
         .collect()
+}
+
+/// The text of a stored cell, decoded once (`None` without a cell or
+/// readable text), and whether the cell is one [`crate::recalc::unread`]
+/// counts.
+fn decoded(cell: Option<&OwnedNode>) -> (Option<String>, bool) {
+    let Some(cell) = cell else {
+        return (None, false);
+    };
+    let text = om_hbam::Cell::from_owned(cell).text();
+    let unread = crate::recalc::unread_text(cell, text.as_ref());
+    (text.and_then(Result::ok), unread)
 }
 
 /// The cells of `records`, a record as the file stores it and as the steps
@@ -4578,8 +4625,7 @@ impl ServerHost {
         };
         if self.holds_record(table, record) {
             let cell = self.cell(table, record, id);
-            self.note_unread(cell.as_ref());
-            return Ok(self.stored_value(table, def, cell.as_ref()));
+            return Ok(self.read_cell(table, def, cell.as_ref()));
         }
         // The file's record: its cell and the member a container names,
         // through one reading.
@@ -5446,14 +5492,6 @@ impl FieldSteps for ServerHost {
             repetition: f.repetition.max(1),
         });
         let field = target.field.or(focused).ok_or(HostError::Unsupported)?;
-        // Into the focused field this is typing (s33).
-        if let Some(focus) = self
-            .focus
-            .as_mut()
-            .filter(|f| f.occurrence == field.occurrence && f.field == field.field)
-        {
-            focus.typed = true;
-        }
         // Container data in a container field is not text to insert
         // into: it replaces the contents, as Set Field puts it
         // ([`containers`]).
@@ -5468,7 +5506,17 @@ impl FieldSteps for ServerHost {
             text.push_str(value.to_text(&cx).as_str());
             Value::text(text)
         };
-        self.store_value(field, value)
+        self.store_value(field, value)?;
+        // Into the focused field this is typing (s33); a refused insert
+        // changed nothing there.
+        if let Some(focus) = self
+            .focus
+            .as_mut()
+            .filter(|f| f.occurrence == field.occurrence && f.field == field.field)
+        {
+            focus.typed = true;
+        }
+        Ok(())
     }
 
     /// Set Next Serial Value: written to disk before it counts, as a
@@ -5487,6 +5535,11 @@ impl FieldSteps for ServerHost {
         }
         let (table, _) = self.target(field)?;
         self.refuse_after_failed_read()?;
+        // As for a field's value ([`Self::store_value`]): the next serial
+        // may be computed from a cell read as empty.
+        if self.read_unreadable.get() {
+            return Err(ErrorCode::UNAVAILABLE.into());
+        }
         let text = value.to_text(&self.cx()).into_string();
         let set = SetNextSerial {
             table: uint_segment(table),

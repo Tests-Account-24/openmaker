@@ -598,11 +598,16 @@ impl ServerHost {
                     .into_iter()
                     .find(|p| p.object == active.object && p.occurrence == active.occurrence)
             });
-        let valid = portal.as_ref().is_some_and(|portal| {
-            active.row == 0
-                || self
-                    .portal_rows(portal)
-                    .is_ok_and(|(_, rows)| active.row <= rows)
+        // Counting the rows reads the related records' match and sort
+        // fields, which no step's value is computed from
+        // ([`ServerHost::unnoted`]).
+        let valid = self.unnoted(|| {
+            portal.as_ref().is_some_and(|portal| {
+                active.row == 0
+                    || self
+                        .portal_rows(portal)
+                        .is_ok_and(|(_, rows)| active.row <= rows)
+            })
         });
         if !valid {
             self.leave_field();

@@ -1970,9 +1970,11 @@ fn an_entered_value_a_replacing_calculation_empties_reads_as_stored() {
 ///
 /// A step's own calculation is not refused by the rules: Memo, which no
 /// rule reads, holds the lone surrogate on record 1. Set Field of Memo to
-/// `Memo & "suffix"`, and Insert Calculated Result into Memo without
-/// Select, which appends to what Memo holds, fail with 3, and Memo keeps
-/// its bytes (<https://github.com/OpenMaker-Dev/openmaker/issues/2235>).
+/// `Memo & "suffix"`, Insert Calculated Result into Memo without Select,
+/// which appends to what Memo holds, and Set Next Serial Value of Count to
+/// `Memo & "1"` fail with 3, and Memo keeps its bytes
+/// (<https://github.com/OpenMaker-Dev/openmaker/issues/2235>). In Find
+/// mode the insert appends to the request's criterion and succeeds.
 /// Setting Name there, which reads no such cell, still commits.
 #[test]
 fn a_calculation_over_a_cell_the_server_cannot_read_is_refused() {
@@ -2008,10 +2010,17 @@ fn a_calculation_over_a_cell_the_server_cannot_read_is_refused() {
         let key = [uint_segment(TABLE), vec![5], serial::encode(record)];
         root.put(&[&key[0], &key[1], &key[2], &cell.segment], cell.clone());
     }
-    // Insert Calculated Result [Memo; "suffix"], Select off.
+    // Insert Calculated Result [Memo; "suffix"], Select off, and Set Next
+    // Serial Value [Count; Memo & "1"].
     let mut insert = set_field(MEMO, 1, "\"suffix\"");
     insert.opcode = 77;
-    for (id, step) in [(12, set_field(MEMO, 1, "Memo & \"suffix\"")), (13, insert)] {
+    let mut serial = set_field(COUNT, 1, "Memo & \"1\"");
+    serial.opcode = 116;
+    for (id, step) in [
+        (12, set_field(MEMO, 1, "Memo & \"suffix\"")),
+        (13, insert.clone()),
+        (14, serial),
+    ] {
         let steps = vec![
             fixture::on(86, true),
             fixture::go_to_record(1),
@@ -2025,6 +2034,19 @@ fn a_calculation_over_a_cell_the_server_cannot_read_is_refused() {
             script(id, "Read Memo", steps).encode(),
         );
     }
+    // In Find mode the insert appends to the request's criterion, not to
+    // record 1's Memo.
+    let find = vec![
+        fixture::on(86, true),
+        fixture::go_to_record(1),
+        ScriptStep::new(22),
+        insert,
+        exit_with("Get ( LastError ) & \"|\" & Memo"),
+    ];
+    root.put(
+        &[&[17], &[5], &uint_segment(15)],
+        script(15, "Find Memo", find).encode(),
+    );
     // Go to Record First, Last, and Last then Previous.
     for (id, to) in [(8, &[1][..]), (9, &[2, 3]), (10, &[2])] {
         let mut steps = vec![fixture::on(86, true)];
@@ -2071,10 +2093,11 @@ fn a_calculation_over_a_cell_the_server_cannot_read_is_refused() {
         assert_eq!(stored(&mut client, record, LOG), kept, "{record}");
     }
     let memo = Some(om_hbam::Cell::from_owned(&memo));
-    for script in [12, 13] {
+    for script in [12, 13, 14] {
         assert_eq!(run(&mut client, script), (0, "3|0".into()), "{script}");
         assert_eq!(stored(&mut client, 1, MEMO), memo, "{script}");
     }
+    assert_eq!(run(&mut client, 15), (0, "0|suffix".into()));
     assert_eq!(run(&mut client, 11).1, "3");
     let records = server::records_of(&mut client, TABLE);
     assert_eq!(records.len(), 4);
@@ -2310,6 +2333,38 @@ fn server_replace_field_contents_revalidates_the_portal_on_each_record() {
         run(&mut client, 21),
         (507, "507/2/2/0/0/w,b-note,alpha,".into())
     );
+
+    // Ship's note b-note now holds a Body the server cannot read, a lone
+    // surrogate, by which the portal's rows are sorted on each visit to
+    // Ship. A serial replacement reads no field, so that sort refuses
+    // nothing. A calculation that reads the row's Body (b-note's, read as
+    // empty and sorted first) is refused at Ship.
+    let surrogate = [0x0e, 0xd8, 0].map(|b| b ^ 0x5a).to_vec();
+    let note = [
+        uint_segment(NOTES),
+        vec![5],
+        serial::encode(2),
+        uint_segment(BODY),
+    ];
+    root.put(
+        &[&note[0], &note[1], &note[2], &note[3]],
+        OwnedNode::leaf(uint_segment(BODY), surrogate),
+    );
+    let mut first_portal_row = ScriptStep::new(99);
+    first_portal_row.value = 1;
+    let row = "Get ( ActivePortalRowNumber )";
+    for (id, field, choice, text) in [(22, COUNT, 2, "20"), (23, NAME, 3, "Notes::Body")] {
+        let steps = replaced(vec![first_portal_row.clone()], field, choice, text, row);
+        root.put(
+            &[&[17], &[5], &uint_segment(id)],
+            script(id, "Replace past an unreadable sort key", steps).encode(),
+        );
+    }
+    let file = TempFile::from_tree("psos-replace-portal-unread", &root);
+    let port = server::start(&file);
+    let (mut client, _) = server::logged_in(port, "client");
+    assert_eq!(run(&mut client, 22), (0, "0/1/20,22,24,26".into()));
+    assert_eq!(run(&mut client, 23), (3, "3/0/w,Ship,alpha,".into()));
 }
 
 /// A related sort can loop: a sort field of another table's occurrence is

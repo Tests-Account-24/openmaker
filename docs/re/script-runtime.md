@@ -5059,17 +5059,24 @@ Server engine (11.3, 11.5)
   field reference, of the record, a related record or a stored global, in
   the repetition read, writes no field afterwards: Set Field, Set Field by
   Name, Insert Calculated Result, Insert Text without Select (which reads
-  the text it appends to) and Replace Field Contents fail with 3, and the
-  cell keeps its bytes
+  the text it appends to), Replace Field Contents and Set Next Serial
+  Value fail with 3, and the cell (or the next serial value) is kept
   ([#2235](https://github.com/OpenMaker-Dev/openmaker/issues/2235)).
   Replace Field Contents stops at the record whose calculation read one,
   the records before it replaced. A step that reads no such cell, Insert
-  Text with Select among them, writes as usual. FileMaker reads these
-  cells; the refusal is OpenMaker's (AGENTS.md rule 5), and what FileMaker
-  Server does with such a cell is unmeasured. Not covered: a value read in
-  an earlier step and carried in a variable, and a relationship's match
-  field or ExecuteSQL, which still read the cell as empty
-  ([#2275](https://github.com/OpenMaker-Dev/openmaker/issues/2275)).
+  Text with Select among them, writes as usual. In Find mode an Insert
+  without Select appends to the current request's criterion, which is
+  what a calculation reads there, so no record's cell is read. Reads the
+  server makes for its own purposes do not count: sort keys (Sort
+  Records, a relationship's sort order) and the rows of the active portal,
+  which Replace Field Contents counts again on each record. FileMaker
+  reads these cells; the refusal is OpenMaker's (AGENTS.md rule 5), and
+  what FileMaker Server does with such a cell is unmeasured. So is which
+  related record comes first when a relationship sorts by such a cell,
+  read as empty here. Not covered: a value read in an earlier step and
+  carried in a variable, a script parameter or a script result, and a
+  relationship's match field or ExecuteSQL, which still read the cell as
+  empty ([#2275](https://github.com/OpenMaker-Dev/openmaker/issues/2275)).
 - Containers (2026-10-29; containers.md "Implementation notes"): a
   calculation reads a container field as the data of the library member
   its stored reference names: the member's file name (`FNAM`) as the text
