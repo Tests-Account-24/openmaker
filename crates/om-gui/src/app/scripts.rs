@@ -226,9 +226,9 @@ pub(super) struct ScriptUi {
     /// Exit Application asked to quit: when its script has ended, every
     /// window of the file closes as Quit closes them.
     quit: bool,
-    /// Files where this job interrupted a pending Revert. A close trigger
-    /// in another file can still ask to quit before the job ends.
-    interrupted_reverts: BTreeSet<u64>,
+    /// Files this job must leave open after interrupting Revert, including
+    /// the file Quit was closing when Revert stopped it.
+    closes_blocked_by_revert: BTreeSet<u64>,
     /// A close trigger's Close File or Exit Application took its close over
     /// (`take_over_close`): the close goes on once the script has ended.
     taken_over: bool,
@@ -271,7 +271,7 @@ impl ScriptUi {
     }
 
     pub(super) fn discard_pending_close(&mut self) {
-        self.interrupted_reverts.clear();
+        self.closes_blocked_by_revert.clear();
         self.taken_over = false;
         self.quit = false;
         self.close_file = None;
@@ -1841,15 +1841,17 @@ impl OpenMakerApp {
         // Quit or File > Close may still be saving another window. Even
         // if that job prevents Revert, it must not go on to save this edit.
         if action == Action::RevertRecord {
-            if self.script.busy() {
-                self.script.interrupted_reverts.insert(self.w.file_id);
-            }
-            if self
+            let stopped = self
                 .closing
-                .as_ref()
-                .is_some_and(|close| close.quit || close.windows.contains(&self.w.id))
-            {
-                self.closing = None;
+                .take_if(|close| close.quit || close.windows.contains(&self.w.id));
+            if self.script.busy() {
+                self.script.closes_blocked_by_revert.insert(self.w.file_id);
+                // Quit may have reached another file's OnWindowClose.
+                // A later Close File from that trigger would start a new
+                // close and run the same trigger again.
+                if let Some(close) = stopped {
+                    self.script.closes_blocked_by_revert.insert(close.file);
+                }
             }
         }
         if loaded == Some(layout) && self.stop_close_for_other_record(&action) {
@@ -2805,17 +2807,14 @@ impl OpenMakerApp {
     pub(super) fn close_or_quit_after_script(&mut self, ctx: &egui::Context) {
         // Check the final scope: Exit Application can turn a close of
         // another file into a Quit after the layout reply.
-        let interrupted = std::mem::take(&mut self.script.interrupted_reverts);
-        if !interrupted.is_empty() {
+        let blocked = std::mem::take(&mut self.script.closes_blocked_by_revert);
+        if !blocked.is_empty() {
             self.script.quit = false;
-            self.script.close_file = self
-                .script
-                .close_file
-                .filter(|id| !interrupted.contains(id));
+            self.script.close_file = self.script.close_file.filter(|id| !blocked.contains(id));
             self.closing = self
                 .closing
                 .take()
-                .filter(|close| !close.quit && !interrupted.contains(&close.file));
+                .filter(|close| !close.quit && !blocked.contains(&close.file));
         }
         let quit = std::mem::take(&mut self.script.quit);
         if !self.close_after_script(ctx, quit) && quit {
@@ -5036,6 +5035,63 @@ mod queued_window_tests {
             assert_eq!(app.window_ids(), [2, FIRST]);
             assert!(app.windows[0].uncommitted.is_some());
             assert!(app.closing.is_none());
+        }
+
+        // Another file's OnWindowClose runs Close File. Revert stops
+        // Quit, but leaves a separate File > Close alone. Neither order
+        // of the layout reply and Close File should run the trigger twice.
+        for (quit, close_first) in [(true, true), (true, false), (false, false)] {
+            let mut app = loading();
+            app.apply(&ctx, RevertRecord);
+            assert!(app.bring_to_front(2));
+            loaded(&mut app);
+            app.w.file_id = 2;
+            let mut schema =
+                om_data::host::CalcSchema::new("Other", om_data::calc::Locale::en_us());
+            schema.file_options = Some(om_data::meta::FileOptions {
+                window_close: Some(79),
+                ..Default::default()
+            });
+            app.w.calcs.set_schema(Some(std::sync::Arc::new(schema)));
+            app.apply(&ctx, if quit { Quit } else { Action::CloseFile });
+            assert_eq!(app.script.started, ["WindowClose 79"]);
+            let token = *app.script.held.keys().next().unwrap();
+            if close_first {
+                app.on_script_event(&ctx, ScriptEvent::CloseFile);
+            }
+            app.with_window(FIRST, loaded).unwrap();
+            if !close_first {
+                app.on_script_event(&ctx, ScriptEvent::CloseFile);
+            }
+            app.on_script_event(
+                &ctx,
+                ScriptEvent::Action {
+                    token,
+                    proceed: false,
+                    record: None,
+                },
+            );
+            let mut window = crate::scripting::window::Window::default();
+            window.adopt(app.window_state());
+            app.on_script_event(
+                &ctx,
+                ScriptEvent::Finished {
+                    window: Box::new(window.take_update(true).unwrap()),
+                    globals: Box::default(),
+                    message: None,
+                },
+            );
+            if quit {
+                assert_eq!(app.script.started, ["WindowClose 79"]);
+                assert_eq!(app.window_ids(), [2, FIRST]);
+            } else {
+                assert_eq!(app.window_ids(), [FIRST]);
+            }
+            assert!(app.closing.is_none());
+            let original = app.docs().find(|doc| doc.id == FIRST).unwrap();
+            let (layout, record, edit) = original.uncommitted.as_ref().unwrap();
+            assert_eq!((*layout, *record), (3, 17));
+            assert_eq!(edit.cells[&1].as_deref(), Some("edited"));
         }
 
         // A quiet close can already be waiting for OnRecordCommit.

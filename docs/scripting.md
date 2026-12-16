@@ -616,9 +616,11 @@ and OnWindowTransaction, as FileMaker Server's engine answered them
   Revert cancels a close in either order, even if Quit has started saving
   another window. If that job prevents Revert, both commands stop and
   the edit stays pending. The job that interrupted Revert cannot then
-  close that file with Close File or quit with Exit Application, even
-  when the trigger started in another file. It can still close an
-  unrelated file.
+  close that file with Close File or quit with Exit Application. If
+  Quit was running another file's OnWindowClose, that trigger's Close
+  File also stops. Both files stay open and the trigger runs only once
+  ([#1902](https://github.com/OpenMaker-Dev/openmaker/issues/1902)).
+  A separate File > Close on the other file can still finish.
   A veto or a refused save stops the close. A failed layout read, a
   new layout request (even a reload), a different current record or
   a script busy when the layout arrives cancels the waiting command.
