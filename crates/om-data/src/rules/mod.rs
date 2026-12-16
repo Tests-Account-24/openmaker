@@ -1652,7 +1652,8 @@ enum TypedCopy {
 /// Number field and copied a date into a text field as its stored text: a
 /// time or timestamp stored in another form (`13:30`, `01:02:03.500`,
 /// `1/2/2026 13:30`), and one copied into a text field, keep their stored
-/// text too. Other pairs with a time or timestamp copy no value
+/// text too, where the field's value index has a key for it (checked as
+/// the lookup is read). Other pairs with a time or timestamp copy no value
 /// ([`TypedCopy::Unmeasured`]); `None` is a lookup the rules refuse. The
 /// local Text-to-Date conversion is a separate case in `lookup_matches`.
 fn typed_copy(from: ValueType, into: DataType) -> Option<TypedCopy> {
@@ -4725,8 +4726,8 @@ impl RecordPlan {
                 } else if e.code() == error::UNAVAILABLE && lookup.text_to_date {
                     "the related text has an unsupported Date lookup form"
                 } else if e.code() == error::UNAVAILABLE {
-                    "the related value does not read as its field's type, which OpenMaker \
-                     does not copy yet"
+                    "the related value does not read as its field's type, or its stored text \
+                     could not be read, and OpenMaker does not copy it"
                 } else {
                     "its related record could not be read"
                 };
@@ -4743,6 +4744,29 @@ impl RecordPlan {
                             "Field {}: what a FileMaker lookup copies between these two field \
                              types is not known, so OpenMaker does not copy the related value. \
                              No values were changed.",
+                            field.name
+                        ),
+                    ));
+                }
+                // A time or timestamp kept as its stored text needs a key
+                // in the field's value index (query-program.md 7.3), or a
+                // Find on the field would never see the record: `13` and
+                // `1/2/26 1:30 PM` read as a time and a timestamp but have
+                // none. Refused rather than stored unfindable.
+                if matches!(field.data_type, DataType::Time | DataType::Timestamp)
+                    && !value.is_empty()
+                    && om_query::keys::typed_value_keys(
+                        field.data_type,
+                        value,
+                        self.schema.locale.date_order,
+                    )
+                    .is_empty()
+                {
+                    return Err(DataError::with_code(
+                        error::UNAVAILABLE,
+                        format!(
+                            "Field {}: the related value {value:?} has no key in this field's \
+                             index, so a Find would not see the record. No values were changed.",
                             field.name
                         ),
                     ));
@@ -5166,6 +5190,11 @@ impl RecordPlan {
             .table_of(lookup.to)
             .and_then(|table| table.fields.get(&lookup.copied))
             .map(|def| def.value_type);
+        // A stored cell whose text the host could not read is not copied as
+        // empty, which would clear the field it is copied into.
+        if values.is_unread(lookup.copied, 1) {
+            return Err(om_calc::CalcError::from_code(3).expect("nonzero"));
+        }
         let value = values.get(lookup.copied, 1);
         let unreadable = value.is_some_and(|value| {
             let typed = match declared {
@@ -15870,10 +15899,12 @@ mod tests {
     /// reads its digits, 42), a date into a text field, and a time and a
     /// timestamp into their own types (`13:45:30` and the record's creation
     /// timestamp); inferred, a time in another stored form, and a time into
-    /// a text field. Text into a time field, which FileMaker was not
-    /// measured copying, is planned, and refused only where it would copy
-    /// a value. The separate local Text-to-Date case converts dates and can
-    /// store invalid text when no record rule needs to read it as a Date.
+    /// a text field. A time or timestamp the field's index cannot key, and
+    /// a cell whose text could not be read, are refused. Text into a time
+    /// field, which FileMaker was not measured copying, is planned, and
+    /// refused only where it would copy a value. The separate local
+    /// Text-to-Date case converts dates and can store invalid text when no
+    /// record rule needs to read it as a Date.
     #[test]
     fn typed_lookups_copy_the_stored_text() {
         use crate::host::{FieldDef, JoinOp, JoinPredicate, RelationshipDef};
@@ -15962,8 +15993,7 @@ mod tests {
         };
         let locale = Locale::en_us();
         let cx = Ctx::new(&locale, crate::host::session::today(0));
-        let source_with = |bought: &str, name: &str, at: &str, stamp: &str| {
-            let mut b = MemorySource::new();
+        let values_with = |bought: &str, name: &str, at: &str, stamp: &str| {
             let mut values = RecordValues::default();
             for (field, text, ty) in [
                 (1, "K", ValueType::Text),
@@ -15975,8 +16005,15 @@ mod tests {
             ] {
                 values.set(field, 1, crate::host::stored_value(text, ty, &cx));
             }
+            values
+        };
+        let memory = |values: RecordValues| {
+            let mut b = MemorySource::new();
             b.put_record(0x8007, 1, values);
             b
+        };
+        let source_with = |bought: &str, name: &str, at: &str, stamp: &str| {
+            memory(values_with(bought, name, at, stamp))
         };
         let source =
             |bought: &str, name: &str| source_with(bought, name, "13:45:30", "11/14/2026 14:45:53");
@@ -16028,7 +16065,7 @@ mod tests {
         // Times and timestamps in other stored forms (inferred).
         for (at, stamp) in [
             ("13:30", "1/2/2026 13:30"),
-            ("01:02:03.500", "1/2/26 1:30 PM"),
+            ("01:02:03.500", "1/2/2026 1:30 PM"),
         ] {
             environment.lookups =
                 read(&plan, &source_with("1/2/2020", "Widget 42", at, stamp)).unwrap();
@@ -16044,12 +16081,18 @@ mod tests {
             let text = |id: u64| row.get(&id).cloned().flatten().unwrap_or_default();
             assert_eq!([text(6), text(7), text(8)], [at, stamp, at]);
         }
-        // A related date or time field holding text that is not one: refused.
+        // A related date or time field holding text that is not one, or a
+        // stored time whose text could not be read: refused, not copied as
+        // empty.
+        let mut unread = values_with("1/2/2020", "Widget 42", "13:45:30", "1/2/2026 13:30");
+        unread.set_unread(5, 1);
         for b in [
             source("Widget 42", "Widget 42"),
             source_with("1/2/2020", "Widget 42", "Widget 42", "1/2/2026 13:30"),
+            memory(unread),
         ] {
             let refused = read(&plan, &b).unwrap_err();
+            assert_eq!(refused.code, Some(error::UNAVAILABLE));
             assert!(
                 refused
                     .message
@@ -16057,6 +16100,14 @@ mod tests {
                 "{}",
                 refused.message
             );
+        }
+        // A time or timestamp whose text the field's index has no key for
+        // (two-digit year, no minutes): refused, as a Find would miss it.
+        for (at, stamp) in [("13", "1/2/2026 13:30"), ("13:30", "1/2/26 1:30 PM")] {
+            let b = source_with("1/2/2020", "Widget 42", at, stamp);
+            let refused = read(&plan, &b).unwrap_err();
+            assert_eq!(refused.code, Some(error::UNAVAILABLE));
+            assert!(refused.message.contains("no key"), "{}", refused.message);
         }
         // Hosted text into a date field: read-only.
         assert!(plan_for(&[(DataType::Date, 3, 0x8000_0400)], false, false).is_err());

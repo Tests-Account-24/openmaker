@@ -353,7 +353,14 @@ impl ServerHost {
                     continue;
                 }
                 let ty = values::value_type(field.data_type);
-                values.set(field.id, repetition, values::decode(ty, Some(cell), &cx));
+                match values::cell_text(cell) {
+                    Some(text) => {
+                        values.set(field.id, repetition, values::from_text(ty, &text, &cx))
+                    }
+                    // A cell whose text cannot be read (`values::decode`
+                    // reads it as empty): a lookup does not copy it as empty.
+                    None => values.set_unread(field.id, repetition),
+                }
             }
             Some(values)
         })

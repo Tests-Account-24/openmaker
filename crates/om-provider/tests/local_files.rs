@@ -609,6 +609,128 @@ fn time_and_timestamp_lookups_copy_their_stored_text_in_a_local_file() {
     provider.close();
 }
 
+/// A time or timestamp lookup that cannot copy its related value as
+/// FileMaker would refuses the write (3), and the record keeps what it
+/// held, also after the file is reopened (#1975): a related cell whose text
+/// cannot be read (one byte of truncated SCSU) is not copied as empty,
+/// which "copy empty" would store over the field, and a time its index
+/// cannot key (`13`) is not stored where a Find would miss it. The index is
+/// built on demand by a Find before the write; a time and a timestamp the
+/// index keys (`13:30`, `1/2/2026 13:30`) are copied and found after
+/// reopening.
+#[test]
+fn time_lookups_refuse_what_they_cannot_copy_in_a_local_file() {
+    use fixture::{BODY, NAME, NOTES, NOTES_OCCURRENCE, OCCURRENCE};
+    use om_data::field_options::{Lookup, NoMatch};
+    use om_data::found::{FindKind, FindRequest, FoundSetChange};
+    use om_hbam::OwnedNode;
+    const WHEN: u64 = 3;
+    const MADE: u64 = 4;
+    let folder = Folder::new("time-lookups-refused");
+    let text_cell = |text: &str| om_scripts::text_node(&[], text);
+    let find = |provider: &mut NativeProvider, tasks: u32, field: &str, value: &str| {
+        let request = FindRequest {
+            omit: false,
+            criteria: vec![(field.into(), value.into())],
+        };
+        let change = FoundSetChange::Find {
+            requests: vec![request],
+            kind: FindKind::Replace,
+        };
+        provider
+            .change_found_set(tasks, change)
+            .map_err(|e| e.code)?;
+        let page = provider.records(tasks, 0, 10).unwrap();
+        Ok::<_, Option<i32>>(page.records.iter().map(|r| r.id).collect::<Vec<_>>())
+    };
+    for (tag, when, made, copied) in [
+        (
+            "unread",
+            text_cell("13:45:30"),
+            OwnedNode::leaf(Vec::new(), vec![0x54]),
+            None,
+        ),
+        (
+            "unkeyed",
+            text_cell("13"),
+            text_cell("1/2/2026 13:30"),
+            None,
+        ),
+        (
+            "kept",
+            text_cell("13:30"),
+            text_cell("1/2/2026 13:30"),
+            Some(("13:30", "1/2/2026 13:30")),
+        ),
+    ] {
+        let path = folder.file(&format!("{tag}.fmp12"), PASSWORD, |root| {
+            fixture::add_field(root, NOTES, WHEN, "When", 1, 4, 0, 0, 0);
+            fixture::add_field(root, NOTES, MADE, "Made", 1, 5, 0, 0, 0);
+            let notes = om_hbam::slot::uint_segment(NOTES);
+            let note = om_hbam::serial::encode(1);
+            for (field, cell) in [(WHEN, when), (MADE, made)] {
+                let field = om_hbam::slot::uint_segment(field);
+                root.put(&[&notes, &[5], &note, &field], cell);
+            }
+            fixture::add_relationship(root, 9, (OCCURRENCE, NAME), 0, (NOTES_OCCURRENCE, BODY));
+            let table = om_hbam::slot::uint_segment(TABLE);
+            let task = om_hbam::serial::encode(2);
+            for (id, name, data_type, copied, held) in [
+                (30, "NoteAt", 4, WHEN, "9:30:00"),
+                (32, "NoteMade", 5, MADE, "1/1/2020 12:00:00"),
+            ] {
+                fixture::add_field(root, TABLE, id, name, 1, data_type, 0, 0x400, 0);
+                let lookup = Lookup {
+                    from: OCCURRENCE,
+                    to: NOTES_OCCURRENCE,
+                    copied,
+                    copy_empty: true,
+                    no_match: NoMatch::DoNotCopy,
+                };
+                let field = om_hbam::slot::uint_segment(id);
+                root.put(
+                    &[&table, &[3], &[5], &field, &[8]],
+                    OwnedNode::leaf(Vec::new(), lookup.encode().unwrap()),
+                );
+                root.put(&[&table, &[5], &task, &field], text_cell(held));
+            }
+        });
+        let mut provider = opened(&path);
+        let tasks = layout(&mut provider, "Tasks");
+        assert_eq!(
+            find(&mut provider, tasks, "NoteAt", "9:30"),
+            Ok(vec![2]),
+            "{tag}"
+        );
+        let written = provider.update_record(tasks, 2, name("Hi"));
+        match copied {
+            None => assert_eq!(written.unwrap_err().code, Some(3), "{tag}"),
+            Some(_) => assert!(written.is_ok(), "{tag}: {written:?}"),
+        }
+        provider.close();
+        let mut provider = opened(&path);
+        let tasks = layout(&mut provider, "Tasks");
+        let page = provider.records(tasks, 0, 10).unwrap();
+        let (at, made) = copied.unwrap_or(("9:30:00", "1/1/2020 12:00:00"));
+        assert_eq!(
+            ["NoteAt", "NoteMade"].map(|field| text(&page, 2, field)),
+            [Some(at), Some(made)],
+            "{tag}"
+        );
+        let at = if copied.is_some() { "13:30" } else { "9:30" };
+        assert_eq!(
+            find(&mut provider, tasks, "NoteAt", at),
+            Ok(vec![2]),
+            "{tag}"
+        );
+        if copied.is_some() {
+            let found = find(&mut provider, tasks, "NoteMade", "1/2/2026");
+            assert_eq!(found, Ok(vec![2]), "{tag}");
+        }
+        provider.close();
+    }
+}
+
 /// Options for Field sets furigana as FileMaker Pro 26.0.3 saved it
 /// (#1301): Tasks::Name with Code (field 7) and Full-Width Katakana writes
 /// bit `0x40` and member `07`'s second part. A translation Pro was not seen

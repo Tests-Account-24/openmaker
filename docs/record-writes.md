@@ -2649,15 +2649,22 @@ the starting occurrence, must be as FileMaker Pro writes them. It holds:
   (auto-entry.md, Lookups), which copied a Time `13:45:30` and a creation
   timestamp into their own types. Inferred from that run, which also
   kept `12.50` and `7 units` in a Number field and a date's stored text
-  in a Text field: a time or timestamp stored in another form (`13:30`,
-  `01:02:03.500`, `1/2/2026 13:30`, as Browse entry stores them,
-  write-path.md 1.4) keeps that text, and so does a time or timestamp
-  copied into a Text field
+  in a Text field: a time or timestamp stored in another form keeps that
+  text, and so does a time or timestamp copied into a Text field
   ([#1965](https://github.com/OpenMaker-Dev/openmaker/issues/1965)).
-  A related date, time or timestamp field holding text that is not of
-  its type refuses the write with error 3 (the desktop reads it as an
-  invalid date or as text, OpenMaker Server's scripts as `?`; FileMaker
-  copies a date field's text). What FileMaker copies between other
+  The other forms include `13:30` and `1/2/2026 13:30`, which FileMaker
+  Pro's Browse entry stored for `13:30` and `1/2/26 13:30`
+  (write-path.md 1.4), and forms nobody has seen Browse store, such as
+  `01:02:03.500` with fractional seconds. A time or timestamp kept this
+  way must have a key in the field's value index, or a Find on the field
+  would never see the record: one without (`13`, hours alone; `1/2/26
+  1:30 PM`, a two-digit year) refuses the write with 3. So does a
+  related cell whose stored text the host cannot read (malformed bytes),
+  which is not copied as empty. A related date, time or timestamp field
+  holding text that is not of its type refuses the write with error 3
+  (the desktop reads it as an invalid date or as text, OpenMaker
+  Server's scripts as `?`; FileMaker copies a date field's text). What
+  FileMaker copies between other
   types where one is a time or timestamp (Text, Number or Date into a
   Time or Timestamp, a Time into a Timestamp and back, a Time or
   Timestamp into a Number or Date) is unmeasured. Such a lookup keeps

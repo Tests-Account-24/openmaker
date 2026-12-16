@@ -228,8 +228,10 @@ pub(crate) fn record_values(
             let Some(cell) = cell_key(def.id, rep).and_then(|k| record.cells.get(&k)) else {
                 continue;
             };
-            if let Some(value) = stored_cell(cell, def.value_type, cx, fonts) {
-                values.set(def.id, rep, value);
+            match stored_cell(cell, def.value_type, cx, fonts) {
+                Some(value) => values.set(def.id, rep, value),
+                // Read as empty, but a lookup does not copy it as empty.
+                None => values.set_unread(def.id, rep),
             }
         }
     }
