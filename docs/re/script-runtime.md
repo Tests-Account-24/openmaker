@@ -6053,14 +6053,10 @@ Steps
   its record and found set. A record refused partway ends the step, the
   records before it written; a record deleted after the check is 101.
   Records > Relookup Field Contents runs the step with its dialog on the
-  field entered. In a local file the target may also be the stored
-  Number calculation a Text-to-Date lookup matches through, as FileMaker
-  Pro ran it (auto-entry.md, "Text-to-Date lookup over stored Number
-  calculations"). Nothing is written to the key; each record's rules run
-  with the lookups through it fired. Inside a transaction OpenMaker
-  refuses that target (3).
-  OpenMaker Server's host does the same in its own session, with the same
-  checks and a match value whose text does not decode refused too (3).
+  field entered.
+  For such a match field, OpenMaker Server's host does the same in its own
+  session, with the same checks and a match value whose text does not
+  decode refused too (3).
   Each record of the found set is opened once, by id, with the match
   field marked set and its stored value unchanged, and the rules run on
   it. Outside a transaction, the server writes the record if the rules
@@ -6077,13 +6073,29 @@ Steps
   FileMaker copies the lookup at the step. Under "Skip auto-enter
   options" nothing is copied and nothing staged. A record refused is left
   as it was.
+  In a local desktop file, and only there, the target may also be the
+  stored Number calculation a Text-to-Date lookup matches through, as
+  FileMaker Pro ran it (auto-entry.md, "Text-to-Date lookup over stored
+  Number calculations"). Nothing is written to the key. Before any record
+  is written, each one must store the key's value `1`; a key missing or
+  holding anything else refuses the step (3, OpenMaker's choice). Each
+  record's rules then
+  run with the lookups through the key fired. A record whose copies stay
+  as they are (an empty source, a miss) is not written: its modification
+  values and count stay too. FileMaker Pro kept the copies for an empty
+  source; whether it touched the record otherwise is unmeasured. A record
+  whose copies change also takes its modification values, as with an
+  ordinary relookup; FileMaker's were not measured there. Inside a
+  transaction OpenMaker refuses this target (3). Hosted files, routed
+  tables and OpenMaker Server still refuse it.
   Unmeasured, and OpenMaker's choices:
   - the dialog's text;
   - committing the window's record before the writes, which Claris's help
     says neither the command nor the step does
     ([#624](https://github.com/OpenMaker-Dev/openmaker/issues/624));
   - the codes: 102 for no such field, 201 for one a script cannot set (a
-    calculation or a global), 3 for one no lookup matches through, for one
+    calculation other than the local key above, or a global), 3 for one
+    no lookup matches through, for one
     with auto-entry, for a styled value, for a record the transaction
     holds, for a field reached through a relationship (a self-join's too,
     as for Replace Field Contents), for a layout of another file's table,

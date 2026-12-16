@@ -2579,10 +2579,16 @@ the starting occurrence, must be as FileMaker Pro writes them. It holds:
   demand. Relookup Field Contents with the local key as its target
   copies each found record's Date again, as FileMaker Pro did. An empty
   source keeps the copy, as in FileMaker Pro; a miss keeps it too
-  (inferred from the lookup's option). The key is not written, and Set Field
-  into it still returns 201. Inside an open transaction this relookup
-  returns 3. FileMaker was not measured there. Other calculated targets
-  keep 201 ([#1315](https://github.com/OpenMaker-Dev/openmaker/issues/1315));
+  (inferred from the lookup's option). A record whose copies stay is not
+  written, so its modification values and count stay; FileMaker Pro was
+  not measured on those. A record whose copies change takes its
+  modification values as an ordinary relookup does (also unmeasured).
+  The key is not written, and Set Field into it still returns 201. A
+  record that does not store the key's `1` refuses the step (3) before
+  any record is written, rather than matching nothing. Inside an open
+  transaction this relookup returns 3. FileMaker was not measured there.
+  Other calculated targets keep 201
+  ([#1315](https://github.com/OpenMaker-Dev/openmaker/issues/1315));
 - for other lookups, a field of another table of the same file through
   one relationship with only `=` predicates on stored Text match fields,
   unsorted or sorted only by the related table's own data fields and stored

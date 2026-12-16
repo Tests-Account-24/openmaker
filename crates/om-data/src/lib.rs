@@ -1409,7 +1409,9 @@ pub trait DataProvider: Send {
     /// deleted after that ends the step (101). With no `ids` it checks the
     /// target alone. A local file may also name the stored calculation a
     /// Text-to-Date lookup matches through (`RecordPlan::relookup_through`):
-    /// nothing is written to it, and inside a transaction it is refused (3).
+    /// nothing is written to it, a record whose copies stay is not written,
+    /// a record not storing the key refuses the step before any write (3),
+    /// and inside a transaction it is refused (3).
     fn relookup(
         &mut self,
         _layout_id: u32,

@@ -2111,11 +2111,14 @@ impl NativeProvider {
     /// `table` (`RecordPlan::relookup_through`), on layout `layout`'s
     /// records `ids`. Each is written with no value and a script's rules,
     /// [`Entry::relookup`] naming `key`, so that the lookups through it copy
-    /// again; the key itself is not written. Records already gone when the
-    /// step begins are skipped; one refused ends the step there, the records
-    /// before it written. A transaction holds a write as its cells, which
-    /// would drop the relookup: inside one the step is refused (3) before
-    /// any record is written. With no `ids` it checks that alone.
+    /// again; the key itself is not written. A record whose copies stay as
+    /// they are is not written at all. Records already gone when the step
+    /// begins are skipped. One whose stored key is missing or not `1`
+    /// (`RecordPlan::relookup_key_stored`) refuses the step (3) before any
+    /// record is written; one refused later ends the step there, the
+    /// records before it written. A transaction holds a write as its cells,
+    /// which would drop the relookup: inside one the step is refused (3)
+    /// before any record is written. With no `ids` it checks that alone.
     pub(crate) fn relookup_calculation(
         &mut self,
         layout: u32,
@@ -2130,14 +2133,24 @@ impl NativeProvider {
                  supported.",
             ));
         }
+        // Each record's stored key first, so that a refusal writes none.
+        let (_, plan) = self.table_plan(table)?;
         let mut present = Vec::with_capacity(ids.len());
         for &id in ids {
             let Ok(record) = u64::try_from(id) else {
                 continue;
             };
-            if self.read_record(table, record)?.is_some() {
-                present.push(record);
-            }
+            let Some(node) = self.read_record(table, record)? else {
+                continue;
+            };
+            plan.relookup_key_stored(key, &text_values(&stored_record(record, &node)))
+                .map_err(|e| {
+                    DataError::with_code(
+                        3,
+                        format!("Record {id}: {} No record was relooked up.", e.message),
+                    )
+                })?;
+            present.push(record);
         }
         let entry = Entry {
             relookup: Some(key),
