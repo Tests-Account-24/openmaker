@@ -185,21 +185,39 @@ fn loaded_page<'a>(ui: &mut Ui, session: &'a Session) -> Option<&'a Page> {
             if session.layout.is_some() || session.layouts_loading {
                 ui.horizontal(|ui| {
                     ui.spinner();
-                    ui.label(RichText::new("Loading...").color(theme::WEAK_TEXT));
+                    page_note(ui, "Loading...");
                 });
             } else {
-                ui.label(RichText::new("This file has no layouts.").color(theme::WEAK_TEXT));
+                page_note(ui, "This file has no layouts.");
             }
         });
         return None;
     };
     if page.data.total == 0 {
         padded(ui, |ui| {
-            ui.label(RichText::new("No records").color(theme::WEAK_TEXT));
+            page_note(ui, "No records");
         });
         return None;
     }
     Some(page)
+}
+
+/// `loaded_page`'s message. Table view shows it in the document's zoom
+/// layer, where it is rasterized at the zoom (`document::layer_galley`)
+/// and wraps within the page as it does at 100%.
+fn page_note(ui: &mut Ui, text: &str) -> egui::Response {
+    let text = RichText::new(text).color(theme::WEAK_TEXT);
+    if crate::document::layer_scale(ui) == 1.0 {
+        return ui.label(text);
+    }
+    let mut job = std::sync::Arc::unwrap_or_clone(egui::WidgetText::from(text).into_layout_job(
+        ui.style(),
+        egui::FontSelection::Default,
+        Align::Center,
+    ));
+    job.wrap = egui::text::TextWrapping::wrap_at_width(ui.available_width());
+    let galley = crate::document::layer_galley(ui, job);
+    ui.add(egui::Label::new(galley))
 }
 
 /// A loading, empty or unavailable state in place of the content, inset
@@ -846,7 +864,7 @@ fn table_grid(
                     let absolute = index as u64;
                     let Some((_, record)) = session.record_at(absolute) else {
                         row.col(|ui| {
-                            ui.label("Loading…");
+                            table_label(ui, RichText::new("Loading…"), false);
                         });
                         for _ in fields {
                             row.col(|_| {});
@@ -2394,5 +2412,22 @@ mod tests {
         };
         assert_eq!(column_value(&record, 0, &field, None), "Provider value");
         assert!(!calculated_column(&field, None));
+    }
+
+    /// A page message in a narrow Table view wraps within the page when
+    /// zoomed, as it does at 100%, instead of running past its edge.
+    #[test]
+    fn a_zoomed_page_note_wraps_within_the_page() {
+        let ctx = egui::Context::default();
+        let mut widths = (0.0, 0.0);
+        let output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            crate::document::zoom::show(ui, vec2(80.0, 200.0), 4.0, |ui| {
+                let available = ui.available_width();
+                let note = page_note(ui, "No records in this table");
+                widths = (available, note.rect.width());
+            });
+        });
+        output.drop_without_applying_deltas();
+        assert!(widths.1 <= widths.0 + 0.5, "{widths:?}");
     }
 }

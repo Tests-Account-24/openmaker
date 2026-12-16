@@ -1038,6 +1038,28 @@ fn a_commit_reads_the_script_local_and_keeps_the_previous_history_runs() {
     let rows = om_hbam::record::records(&tree, TABLE);
     assert_eq!(rows[0].cells[&40], om_hbam::Cell::from_owned(&old));
     assert!(!rows[0].cells.contains_key(&42));
+
+    // Nor is an input it cannot read logged as blank (#2012): record 2's
+    // Rate holds a lone surrogate, which is not masked SCSU text.
+    let rate = OwnedNode::leaf([43], [0x0e, 0xd8, 0].map(|b| b ^ 0x5a));
+    let path = folder.file("Unread.fmp12", PASSWORD, |root| {
+        configure(root, HELPER);
+        root.put(
+            &[&om_hbam::slot::uint_segment(TABLE), &[5], &[2], &[43]],
+            rate.clone(),
+        );
+    });
+    let mut provider = opened(&path);
+    let error = provider
+        .update_record(layout, 2, [("Units".into(), Some("4".into()))].into())
+        .unwrap_err();
+    assert_eq!(error.code, Some(3));
+    assert!(error.message.contains("cannot read"), "{error:?}");
+    provider.close();
+    let file = om_hbam::HbamFile::open(path).unwrap();
+    let rows = om_hbam::record::records(&file.key_tree().unwrap(), TABLE);
+    assert_eq!(rows[1].cells[&43], om_hbam::Cell::from_owned(&rate));
+    assert!(!rows[1].cells.contains_key(&40));
 }
 
 #[test]
@@ -1102,7 +1124,8 @@ fn a_replacing_auto_entry_reads_its_styled_previous_value() {
 /// write path: an edit, a held edit, and a transaction's import and the
 /// edits after it. It refuses what it cannot write exactly: a style the
 /// formula sets itself, also on a new record; a change or read of a stored
-/// style's attributes; and text it cannot read (#1429).
+/// style's attributes; and text it cannot read, formatted or not (#1429,
+/// #2012).
 #[test]
 fn a_calculation_adding_to_formatted_text_keeps_its_runs() {
     use fixture::{COUNT, LAYOUT, OCCURRENCE};
@@ -1151,6 +1174,22 @@ fn a_calculation_adding_to_formatted_text_keeps_its_runs() {
     // Record 2's header counts one byte more than its text chunk holds.
     let malformed = cell_with("Ada😀", prior.clone(), 1);
     let prior = cell("Ada😀", prior);
+    // Unformatted, record 3's 8-byte header has the same extra byte, and
+    // record 4 holds a lone surrogate, which is not masked SCSU text.
+    let bytes = om_scsu::encode_scsu("Ada😀");
+    let header = [bytes.len() as u32 + 1, 5]
+        .into_iter()
+        .flat_map(u32::to_be_bytes);
+    let unformatted = OwnedNode::list(
+        uint_segment(LOG),
+        vec![
+            OwnedNode::leaf([0], header.collect::<Vec<_>>()),
+            OwnedNode::leaf(serial::encode(1), bytes),
+        ],
+    );
+    let surrogate = [0x0e, 0xd8, 0].map(|b| b ^ 0x5a).to_vec();
+    assert!(om_scsu::decode_scsu(&surrogate).is_err());
+    let undecodable = OwnedNode::leaf(uint_segment(LOG), surrogate);
     let folder = Folder::new("calculated-formatting");
     let path = folder.file(FILE, PASSWORD, |root| {
         let mut names = fixture::names();
@@ -1168,7 +1207,9 @@ fn a_calculation_adding_to_formatted_text_keeps_its_runs() {
         let check = r##"If ( Name = "Check" ; PatternCount ( GetAsCSS ( Log ) ; "#FF0000" ) ; 1 )"##;
         fixture::set_field_validation(root, TABLE, fixture::NAME, 0x1);
         fixture::add_formula(root, &names, (TABLE, OCCURRENCE), fixture::NAME, 0x19, check);
-        for (record, cell) in [(1, &prior), (2, &malformed)] {
+        fixture::add_tasks(root, 3..=4);
+        let cells = [(1, &prior), (2, &malformed), (3, &unformatted), (4, &undecodable)];
+        for (record, cell) in cells {
             let key = [&uint_segment(TABLE)[..], &[5], &serial::encode(record)];
             root.put(&[key[0], key[1], key[2], &cell.segment], cell.clone());
         }
@@ -1188,8 +1229,12 @@ fn a_calculation_adding_to_formatted_text_keeps_its_runs() {
     let created = provider.create_record(layout, name("Red")).unwrap_err();
     assert_eq!(created.code, Some(3), "{created:?}");
     // Its text is not read: the formula must not read it as empty.
-    let unread = provider.update_record(layout, 2, name("Bob")).unwrap_err();
-    assert_eq!(unread.code, Some(3), "{unread:?}");
+    for record in 2..=4 {
+        let unread = provider.update_record(layout, record, name("Bob"));
+        let unread = unread.unwrap_err();
+        assert_eq!(unread.code, Some(3), "{record}: {unread:?}");
+        assert!(unread.message.contains("cannot read"), "{unread:?}");
+    }
     provider.update_record(layout, 1, name("Café")).unwrap();
     let read = |path: &Path, row: usize| {
         let file = om_hbam::HbamFile::open(path).unwrap();
@@ -1200,8 +1245,14 @@ fn a_calculation_adding_to_formatted_text_keeps_its_runs() {
         )
     };
     provider.close();
-    let unchanged = ("Ship".into(), om_hbam::Cell::from_owned(&malformed));
-    assert_eq!(read(&path, 1), unchanged);
+    for (row, kept_name, kept) in [
+        (1, "Ship", &malformed),
+        (2, "Task 3", &unformatted),
+        (3, "Task 4", &undecodable),
+    ] {
+        let unchanged = (kept_name.into(), om_hbam::Cell::from_owned(kept));
+        assert_eq!(read(&path, row), unchanged);
+    }
     let written = cell(
         "Café\rAda😀",
         stream(&[(0, 0), (5, 1), (8, 2), (10, 0)], &styles(2)),
