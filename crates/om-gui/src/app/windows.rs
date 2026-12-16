@@ -1012,10 +1012,9 @@ impl OpenMakerApp {
                 }
             }
             Reply::Script(ScriptEvent::RequestPauseWindow { id }) => {
-                // Always answer, even if the window closed before its
-                // pause bar appeared. The worker ignores a late reply if
-                // Continue, Cancel or another script got there first.
-                self.answer_pause_window(ctx, window, Some(id));
+                // Taking the window here would end the pause before the
+                // editor sees the keys that arrived with this request.
+                self.script.pause_request = Some((window, id));
             }
             Reply::Script(event @ ScriptEvent::Paused { .. }) => {
                 // The pause bar is the front window's, and Continue goes on
