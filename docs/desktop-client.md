@@ -1458,14 +1458,15 @@ A transformed layer alone would magnify glyph bitmaps rasterized at the
 screen's ordinary density. For painted Browse text the renderer instead
 rasterizes at the final size and converts geometry back to document
 coordinates. Logical line breaks are kept, and row origins snap to final
-physical pixels. Converted galleys are bounded and keyed by the font cache's
-atlas identity, zoom and logical job. Different logical sizes may share a
-raster job; they must not share converted geometry. An atlas or font
-replacement invalidates the identity. Text whose row and source mapping
-cannot be verified, justified text and elided text keep the ordinary
-renderer, as does text zoomed in so far that a glyph's raster would pass
-epaint's 1024-pixel limit, past which epaint draws no glyph. The notes
-OpenMaker draws itself in a zoomed Browse layout are rasterized at the
+physical pixels. Converted galleys are bounded and keyed by the unzoomed
+job's galley in epaint's cache, the zoom and the logical job. epaint drops
+that galley with its atlas or fonts, which invalidates the key, and it
+rounds a finite wrap width before caching, so logical jobs whose widths
+round alike share it; their converted geometry stays apart. Text whose row
+and source mapping cannot be verified, justified text and elided text keep
+the ordinary renderer, as does text zoomed in so far that a glyph's raster
+would pass epaint's 1024-pixel limit, past which epaint draws no glyph.
+The notes OpenMaker draws itself in a zoomed Browse layout are rasterized at the
 final size too: a sub-summary part's note, List view's notice and
 "Loading…", the warning sign for a calculated icon, the note under a media
 file that does not play and a web viewer's note. So are the texts of a
@@ -1475,6 +1476,27 @@ final size; at 100% it gets its plain text, which egui lays out. The
 Layout mode canvas's own captions
 ([#2129](https://github.com/OpenMaker-Dev/openmaker/issues/2129)) keep the
 unzoomed raster.
+
+Zoomed rasters share epaint's one font atlas with all other text, and they
+take it within a budget (`scaled_text`). epaint 0.37 clears the atlas at the
+start of a pass only once it is more than 80% full, and a glyph that does
+not fit below the last row of glyphs is written a third of the way down,
+over glyphs the pass may be drawing. So a galley's 100% rasters are laid out
+first, and it gets zoomed rasters only while they keep the atlas within 70%
+of its side: they are counted per distinct raster (character, font, size,
+pixel density and up to four subpixel positions, not per occurrence), each
+no larger than its 100% raster times the zoom and a few texels, without
+those already in the atlas, and packed as epaint packs them. Past the budget, text keeps its
+100% raster, which the layer scales: soft, never corrupt. The 10% up to the
+clear is for text laid out at 100% later in the pass, so a frame drawn
+again holds the atlas; a frame that took an atlas past the clear anyway
+zooms less in the next one, by what its 100% text took. A caller that lays
+out much more 100% text after its zoomed text than the last 30% of the
+atlas, such as a page of large text, lays that out first. An atlas that
+held older text before any zoomed text, or (after a second) zoomed text no
+longer drawn that would free the room, may be filled to 90% instead, so
+that epaint clears it at the next pass and the text drawn is zoomed in a
+fresh atlas.
 
 List view draws its header, records and footer in the same zoomed layer,
 in the layout's coordinates, so its rows scroll and take clicks as at 100%.
@@ -1498,11 +1520,7 @@ way; the wheel and the scroll bars still scroll them.
 A field being typed in lays its text out at the zoom as well, in Form, List
 and Find (`field_galley`, and the single-line editor's layouter), so its text
 stays as sharp as the field's text at rest; an empty editor's placeholder is
-egui's ([#2128](https://github.com/OpenMaker-Dev/openmaker/issues/2128)). It
-waits for a budget on the font atlas the zoomed rasters fill
-([#2223](https://github.com/OpenMaker-Dev/openmaker/issues/2223)): a long
-placeholder rasterized at 400% overflows the atlas, even while the field's
-text hides it.
+egui's ([#2374](https://github.com/OpenMaker-Dev/openmaker/issues/2374)).
 Text `scaled_text` cannot rebuild (justified, elided or with leading space)
 keeps the unzoomed raster in the editor too, as do lines that a small zoom
 and font would put on one pixel row. A new zoom brings a scrolling

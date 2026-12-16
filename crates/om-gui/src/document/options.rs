@@ -503,23 +503,13 @@ pub(super) fn show(
         }
         shown.set = Some(set);
     }
-    let scale = child
-        .ctx()
-        .layer_transform_to_global(child.layer_id())
-        .map_or(1.0, |t| t.scaling);
     let labels: Vec<_> = items
         .iter()
         .map(|item| {
-            child.fonts_mut(|fonts| {
-                let job = super::rich_text::layout_job(
-                    fonts,
-                    &item.label,
-                    &styles.text,
-                    None,
-                    f32::INFINITY,
-                );
-                super::scaled_text::layout_galley(fonts, job, scale)
-            })
+            let job = child.fonts_mut(|fonts| {
+                super::rich_text::layout_job(fonts, &item.label, &styles.text, None, f32::INFINITY)
+            });
+            super::layer_galley(&child, job)
         })
         .collect();
     let sizes: Vec<_> = labels.iter().map(|label| label.size()).collect();
