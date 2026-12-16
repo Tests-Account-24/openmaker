@@ -11,6 +11,8 @@ mod fixture;
 #[path = "fixtures/server.rs"]
 mod server;
 
+use std::collections::hash_map::Entry;
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -624,21 +626,28 @@ fn backups_taken_while_a_client_writes_are_each_a_saved_version() {
             }
         })
     };
-    let mut made = Vec::new();
-    let mut minute = 0;
-    while !writer.is_finished() || made.len() < 3 {
-        minute += 1;
-        clock.set(at(8, 0) + Duration::from_secs(60 * minute));
-        made.push(back_up_now(&handle, "Busy"));
+    // Each copy is read as soon as its run ends: a slow writer lets the
+    // loop make more backups than the schedule keeps, and each run's
+    // retention deletes the oldest. Nothing else deletes one before the
+    // next run. The distinct copies, each with the first backup holding it.
+    let mut copies: HashMap<Vec<u8>, String> = HashMap::new();
+    let mut made = 0;
+    while !writer.is_finished() || made < 3 {
+        made += 1;
+        clock.set(at(8, 0) + Duration::from_secs(60 * made));
+        let name = back_up_now(&handle, "Busy");
+        let copy = backups.join(&name).join("Databases/Sample.fmp12");
+        let bytes = std::fs::read(&copy).unwrap();
+        if let Entry::Vacant(entry) = copies.entry(bytes) {
+            assert!(stored_name(&copy, 1).is_some(), "{name}");
+            entry.insert(name);
+        }
     }
     writer.join().unwrap();
     let versions = versions.lock().unwrap();
     assert_eq!(versions.len(), 41);
-    for name in &made {
-        let copy = backups.join(name).join("Databases/Sample.fmp12");
-        let bytes = std::fs::read(&copy).unwrap();
-        assert!(versions.contains(&bytes), "{name} is not a saved version");
-        assert!(stored_name(&copy, 1).is_some());
+    for (bytes, name) in &copies {
+        assert!(versions.contains(bytes), "{name} is not a saved version");
     }
 }
 
