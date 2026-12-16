@@ -658,10 +658,13 @@ and OnWindowTransaction, as FileMaker Server's engine answered them
   hidden edit out of the script's copy of the target window or any of
   its cards. The step checks all of them before switching windows,
   committing or closing anything. This applies to the current window,
-  a named window and the last window of a file. The check uses the
-  window state the script received, so it can still refuse a close
-  after another edit has replaced the hidden one. This is an OpenMaker
-  safeguard, unmeasured in FileMaker Pro
+  a named window and the last window of a file. At the start of a new
+  script run, the worker also checks windows in other files. If either
+  copy of a window marks an edit as hidden, the worker takes the
+  desktop's copy before a script in that file can update or close the
+  window ([#1916](https://github.com/OpenMaker-Dev/openmaker/issues/1916)).
+  A change during the run can still leave the check out of date.
+  This is an OpenMaker safeguard, unmeasured in FileMaker Pro
   ([#1912](https://github.com/OpenMaker-Dev/openmaker/issues/1912)).
 - A script on the visible record starts without the hidden edit. Even
   if it goes back to the original record, the script cannot commit

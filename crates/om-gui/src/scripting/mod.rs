@@ -364,6 +364,9 @@ pub(crate) struct ScriptJob {
     /// one in front last.
     pub window: WindowState,
     pub others: Vec<WindowState>,
+    /// Other files' windows by file and window ID. Only used when
+    /// either side has an edit omitted from the visible record.
+    pub peer_windows: std::collections::HashMap<(u64, u32), WindowState>,
     pub context: SessionContext,
 }
 

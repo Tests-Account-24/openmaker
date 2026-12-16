@@ -764,9 +764,9 @@ impl WorkerHost<'_> {
             self.send(ScriptEvent::CloseFile);
             return Ok(());
         }
-        // Starting a script refreshes only the caller's windows. Let the
-        // desktop check the peer's pending records against ours before
-        // switching files or committing any of its windows.
+        // A peer can still have newer input on the desktop. Check its
+        // pending records against ours before switching files or
+        // committing any of its windows.
         let peer = &self.files.peers[&target].state;
         let edits = std::iter::once(&peer.window)
             .chain(&peer.others)

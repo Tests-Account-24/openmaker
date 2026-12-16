@@ -1290,6 +1290,7 @@ impl OpenMakerApp {
             start,
             window,
             others: self.other_window_states(),
+            peer_windows: self.peer_window_states(),
             context: self.session_context(),
         };
         if !self.script.running {
