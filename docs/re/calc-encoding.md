@@ -381,8 +381,14 @@ token [O]:
   `om-formula`'s printer, OpenMaker's choice, writes text that compiles
   back to the same token: it keeps the trailing zeros the precision counts
   (`.0000000000000000000`), leaves out a `.0` that would add a digit
-  (`1E-16`, `1E-400`) and shows a scientific zero as `0.0E+0`; any other
-  literal shows as 2.7 writes it.
+  (`1E-16`, `1E-400`) and shows a scientific zero as `0.0E+0`, or as
+  `0.0E-(p-1)` for a precision p above 16 (`0E-20`, precision 20, shows
+  `0.0E-19`); any other literal shows as 2.7 writes it. A token no literal
+  compiles to (a stored precision above 800, or one the reader takes as
+  negative, 2.2; a magnitude outside the literal limits) shows at the
+  precision the reader takes, with no zeros added for a magnitude outside
+  those limits, so its text stays as long as its digits plus at most 1,599
+  zeros; that text compiles to another token.
 - text literals: `Text::MakeLiteral`: wrapped in `"`, with `"` and `\`
   escaped by `\` [O for the escape characters, I for the full rule, 6.1].
 - whitespace and comments: verbatim; a separator `03` prints as `;` (it has
@@ -504,7 +510,10 @@ r = ... ] ; result )`: `curl` = slot 3, `r` = 4, the repeated `r`s and
   the context table occurrence by name (`On` in fmSyntaxColorizer field 4
   compiles to `16 00 04 03d00019 02 0106 0001`).
 - Number literals compile to `10` FixPt with precision 16, or the number of
-  fractional digits written when that is more (2.2).
+  fractional digits written when that is more (2.2). OpenMaker refuses
+  (1218) a literal with more than 800 fractional digits, the zeros an
+  exponent moves in included (`0E-801`): no FixPt holds that precision
+  (2.2). What FileMaker's scanner does with one is unmeasured (10, item 9).
 
 ## 6. Source grammar
 
@@ -880,9 +889,13 @@ Status after the engine runs of 10.1 (settled items keep their number):
    `Evaluate` trigger lists, 3.1). Still never produced: `0b` in Polish
    code and the data opcodes `11` (boolean) and `12` (date/time).
 9. Open: how FileMaker displays a number literal whose stored precision its
-   2.7 text would not compile back to (4.2), and whether its own round trip
-   changes such a literal's precision; every corpus literal has precision
-   16 and reads back (11).
+   2.7 text would not compile back to (4.2), whether its own round trip
+   changes such a literal's precision, and what it does with a literal of
+   more than 800 fractional digits (5.6). Every corpus literal has
+   precision 16 (2.2), which alone does not make 2.7's text read back
+   (`1E-16`); FileMaker's own display, compiled again, gave back the
+   formatted stream of each of the 5,785 formulas section 11 round-trips,
+   a subset of the corpus.
 
 ### 10.1 Engine answers (compile mode)
 
