@@ -1392,6 +1392,17 @@ the blank creation row when clicked
 or meets a refused exit, a row already begun by typing, Select Only,
 Set by Calculation and entry by script.
 
+[O: FileMaker Pro 26.1.1, macOS, local Browse,
+[#1730](https://github.com/OpenMaker-Dev/openmaker/issues/1730)] On three
+copies of a form, clicking a View Only text box in saved portal row 2
+highlighted the row. With no further click the next script read active
+row 2 and price 7. Set Field changed the prices from 33 and 7 to 33
+and 77. Clicking the layout background or a View Only text box on the
+parent record removed the highlight. In both cases the script read row
+0 and price 33. Set Field left 77 and 7. Set Field and Revert Record
+returned 0 in all three copies. RecordOpenState was 0 at script start
+and after Revert. [U] A creation row, an open edit and hosted files.
+
 Repetitions [O: `FieldRepetitions`, 2026-10-29]: `numOfReps` is the number
 of repetitions shown, stored negative when they run across (`-9` is `9
 horizontal`, `-1` is `1 horizontal`). A portal's field objects are stored

@@ -2119,6 +2119,13 @@ Clicking a View Only text box in a portal makes its row active without
 entering the field. The active row style follows the click and scripts
 read that row number, including on the blank creation row
 ([#1720](https://github.com/OpenMaker-Dev/openmaker/issues/1720)).
+Clicking the layout background or a View Only box on the parent
+[clears that highlight](https://github.com/OpenMaker-Dev/openmaker/issues/1730).
+The next script sees row 0 and a related Set Field uses the first
+matching record. This matched [FileMaker Pro on a saved row](re/layout-model.md#54-field-control-styles-fieldlayoutobjectdisplaytype).
+Applying the same rule to the blank creation row, related boxes
+outside the portal and List view is inferred.
+
 OpenMaker clears any earlier row selection for Delete Record, so the
 command asks about the entire parent record. A protected click waits
 for exit triggers and pending saves, then finds the row again by

@@ -211,6 +211,9 @@ pub(crate) struct DocumentState {
     /// This frame's highlight for a click that entered no editor. Unlike
     /// selected_row, it has no bearing on Delete Record.
     clicked_row: Option<(u64, i64, u64, RelatedRow)>,
+    /// A click outside the portal can leave its row without entering an
+    /// editor or committing a record.
+    left_portal: bool,
     /// Position of the saved record behind that highlight on a fresh read.
     clicked_row_number: Option<usize>,
     /// The related records the current record deletes with its next commit
@@ -1323,12 +1326,14 @@ impl DocumentState {
         });
     }
 
-    /// A relative Go to Portal Row uses the number even for a click
-    /// bound to a record. Only renumber the click we actually painted.
-    pub fn renumber_clicked_row(
-        &self,
-        portal: &mut Option<(u32, i64, crate::scripting::PortalRow)>,
-    ) {
+    /// Finish the protected click before the next script reads the row.
+    pub fn sync_clicked_row(&self, portal: &mut Option<(u32, i64, crate::scripting::PortalRow)>) {
+        if self.left_portal && portal.is_some_and(|(_, _, row)| row.protected_click()) {
+            *portal = None;
+            return;
+        }
+        // A relative Go to Portal Row uses the number even for a click
+        // bound to a record. Only renumber the click we actually painted.
         let (Some(number), Some((layout, parent, row))) = (self.clicked_row_number, portal) else {
             return;
         };
@@ -2091,6 +2096,7 @@ impl DocumentState {
     /// A frame starts: focus and edits are seen again.
     pub fn begin_frame(&mut self) {
         self.row_clicked = false;
+        self.left_portal = false;
         self.background_click = false;
         self.selected_record_gone = false;
         self.edit_preparations
@@ -3785,6 +3791,7 @@ fn show_document(
             );
             show_list(ui, session, document, state, calc, actions);
             if background.clicked() && !state.pending {
+                state.left_portal = true;
                 if state.changes(session).is_empty() {
                     state.background_click = true;
                 } else {
@@ -3921,6 +3928,7 @@ fn show_document(
                 state.empty_field_click = None;
                 if background.clicked() {
                     state.selected_row = None;
+                    state.left_portal = true;
                 }
                 if background.clicked() && state.find.is_none() && !state.pending {
                     if !state.changes(session).is_empty() || state.related_edited(session) {
@@ -4233,6 +4241,7 @@ fn show_list(
                     )
                 });
                 if response.clicked() {
+                    state.left_portal = true;
                     actions.push(Action::GoToRecord(index as u64));
                 }
                 if session.record_at(index as u64).is_none() {
@@ -6632,6 +6641,7 @@ fn paint_object_repetition(
                     );
                 } else if response.clicked() {
                     state.selected_row = None;
+                    state.left_portal |= portal.is_none();
                     // This placement took the click over the List row's
                     // body. It still makes that record current.
                     if record_index != session.current {
@@ -7451,6 +7461,7 @@ fn related_field(
         if !enters {
             if response.clicked() {
                 state.selected_row = None;
+                state.left_portal |= number.is_none();
             }
             if let Some(click) = state.protected_click(
                 (layout, object.id),

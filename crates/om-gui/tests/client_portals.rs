@@ -7025,6 +7025,41 @@ fn a_selection_after_a_pause_replaces_the_resumed_row() {
     expect(&mut app, "Read selected row", "reading 1/first");
 }
 
+/// Leaving a View Only box for the layout background commits nothing,
+/// but a later Set Field must no longer target the highlighted row.
+#[test]
+fn a_click_outside_the_portal_ends_a_protected_row() {
+    let hosted = host_with("leave-protected-row", |root| {
+        protect_extra_in_browse(root);
+        add_script(
+            root,
+            &fixture::script(
+                90,
+                "Write after click",
+                vec![
+                    note("$row", "Get ( ActivePortalRowNumber )"),
+                    set_field(NOTES_OCCURRENCE, BODY, 0, r#"Notes::Body & "!""#),
+                    without_dialog(75),
+                    show(r#""wrote " & $row"#),
+                ],
+            ),
+        );
+    });
+    let mut app = open(&hosted);
+    expect(&mut app, "Show portals", "on Portals");
+    wait_for_first_body(&mut app, "first");
+    app.query_all(By::new().label("Notes::Extra"))
+        .nth(1)
+        .unwrap()
+        .click();
+    app.run_steps(3);
+    common::click_portal_background(&mut app);
+    expect(&mut app, "Write after click", "wrote 0");
+    let rows = stored(&hosted, NOTES, &[(BODY, 1)]);
+    assert_eq!(rows[1].1, ["first!"]);
+    assert_eq!(rows[2].1, ["second"]);
+}
+
 /// A protected field click keeps its record when a peer removes the
 /// preceding row. Next must start from the record's new position.
 #[test]
