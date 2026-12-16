@@ -9,10 +9,18 @@
 //! - The first change or deletion of an existing record locks it with op60
 //!   under the transaction (refused: 301; changed by another client since
 //!   it was read: 306), and the lock is held until the transaction ends.
-//! - The values set are held here, not uploaded; record pages show them,
-//!   new records join the table and deleted ones leave it. Finds run on the
-//!   host and see its committed records only; calculations other than the
-//!   window's current record read committed values too.
+//! - The values set are held here, not uploaded. Record pages show them in
+//!   every window of the file: new records join the table, deleted ones
+//!   leave it and held cells replace stored ones, but a page's unstored
+//!   calculations and summaries are computed from the stored values first.
+//!   Calculation data (`DataProvider::calc_data`, what a script's
+//!   calculations read) has the held new records in every window
+//!   (calc.rs, `overlay_held_new`) and the held edits only in the window
+//!   the transaction was opened in (`overlay_held_edits`); another window
+//!   reads the saved values. Finds run on the host and see its committed
+//!   records only, and so do the related sets of an edited record; its
+//!   stored calculations keep their stored values until Commit
+//!   Transaction computes them.
 //!
 //! Commit Transaction applies the record rules (`om_data::rules`) to every
 //! held record with the transaction's options: auto-enter (unless "Skip
@@ -157,6 +165,12 @@ impl ScalarRecords {
 pub(crate) struct Transaction {
     txn: u32,
     kind: TransactionKind,
+    /// The window it was opened in. A script's transaction stays open
+    /// while the script or the user makes another window current
+    /// (`use_window`), and only this window's calculations read its held
+    /// edits ([`NativeProvider::held_edits`]), as FileMaker binds a
+    /// transaction to its window (script-runtime.md 8.1, 8.5).
+    window: u32,
     /// References acquired by op88/op87 while this transaction is open.
     pub(crate) containers: BTreeMap<(u64, Vec<u8>), i32>,
     // Taken before this ordinary session does any work, never after refusal.
@@ -266,6 +280,7 @@ impl Carried {
         Transaction {
             txn: 0,
             kind: TransactionKind::Record,
+            window: self.window,
             containers: BTreeMap::new(),
             before_record: None,
             upload_attempted: false,
@@ -348,6 +363,29 @@ impl Held {
 /// Held values by cell: a field's id for its first repetition, `F * 256 +
 /// n` for repetition n; stored text, `None` empty.
 type Cells = BTreeMap<u64, Option<String>>;
+
+/// The held records of the transactions a window's calculations read
+/// ([`NativeProvider::held_edits`]), in the order a page applies them
+/// ([`NativeProvider::overlay_page`]): a later one's cells win.
+pub(crate) struct HeldEdits<'a>(Vec<&'a BTreeMap<(u64, u64), Held>>);
+
+impl<'a> HeldEdits<'a> {
+    pub(crate) fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    /// The cells held over existing record `key`, in that order. A lookup
+    /// per record, so that an answer costs what it reads, not every record
+    /// the transaction holds.
+    pub(crate) fn of(&self, key: (u64, u64)) -> impl Iterator<Item = &'a Cells> + '_ {
+        self.0
+            .iter()
+            .filter_map(move |held| match &held.get(&key)?.change {
+                Change::Edit { values, .. } => Some(values),
+                _ => None,
+            })
+    }
+}
 
 /// How the open transaction holds a record, for a preview computing it as
 /// Commit Transaction would (preview.rs, #1063), with the rules it would
@@ -905,6 +943,7 @@ impl NativeProvider {
         self.transaction = Some(Transaction {
             txn,
             kind,
+            window: self.window,
             containers: self.pending_assets.remove(&self.window).unwrap_or_default(),
             before_record: None,
             upload_attempted: false,
@@ -1196,6 +1235,27 @@ impl NativeProvider {
             Change::New(cells) => Some(cells),
             _ => None,
         }
+    }
+
+    /// The edits of existing records the current window's calculations
+    /// read (calc.rs, `overlay_held_edits`): those of the transactions it
+    /// shows ([`Self::shown_transactions`]), but the open one's only when
+    /// it was opened in this window. Another window reads the saved values
+    /// while a script's transaction holds them, also between the script's
+    /// steps; FileMaker keeps changes made in other windows out of the
+    /// transaction (script-runtime.md 8.5), and that its reads stay out
+    /// too is inferred.
+    pub(crate) fn held_edits(&self) -> HeldEdits<'_> {
+        let open = self
+            .transaction
+            .iter()
+            .filter(|transaction| transaction.window == self.window);
+        HeldEdits(
+            open.chain(self.window_transactions())
+                .map(|transaction| &transaction.held)
+                .filter(|held| !held.is_empty())
+                .collect(),
+        )
     }
 
     /// Whether the open transaction holds a record written from preview
@@ -2352,13 +2412,18 @@ impl NativeProvider {
     /// that the frozen window still shows what it would save. Writes go
     /// only to the open one.
     fn shown_transactions(&self) -> impl Iterator<Item = &Transaction> {
+        self.transaction.iter().chain(self.window_transactions())
+    }
+
+    /// Of [`Self::shown_transactions`], those kept for the current window
+    /// alone: all but the open one.
+    fn window_transactions(&self) -> impl Iterator<Item = &Transaction> {
         let aside = self
             .record_sessions
             .get(&self.window)
             .and_then(|session| session.transaction.as_ref());
-        self.transaction
-            .iter()
-            .chain(aside)
+        aside
+            .into_iter()
             .chain(self.unsettled_shown())
             .chain(self.unrecreated_shown())
     }

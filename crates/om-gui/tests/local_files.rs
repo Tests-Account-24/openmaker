@@ -1631,9 +1631,16 @@ fn close_current_uses_the_open_identity_after_a_cross_folder_alias() {
 /// it had pending on it (#307): one New Record made, one committed into
 /// the transaction and edited after, and one a second window made. A
 /// record an earlier transaction saved, with an edit pending in its
-/// window, is not the reverted transaction's and keeps the edit.
+/// window, is not the reverted transaction's and keeps the edit. A field
+/// a second transaction restores reads the restored value after Commit
+/// Records, as FileMaker Pro's does, and Commit Transaction stores it
+/// (script-runtime.md 13.10,
+/// [#1889](https://github.com/OpenMaker-Dev/openmaker/issues/1889)).
+/// Another window on the record reads the saved value meanwhile, as
+/// FileMaker keeps a transaction to its window (8.5; inferred), and both
+/// read it after the revert.
 #[test]
-fn revert_transaction_lets_go_only_of_the_records_it_removes() {
+fn local_transactions_revert_their_own_records_and_read_staged_values() {
     use egui_kittest::kittest::{By, NodeT};
     use om_scripts::{flag, ScriptStep};
     let folder = Folder::new("revert-transaction");
@@ -1655,6 +1662,8 @@ fn revert_transaction_lets_go_only_of_the_records_it_removes() {
         s
     };
     let place = "Get ( RecordNumber ) & \"|\" & Get ( RecordID ) & \"|\" & Get ( FoundCount )";
+    let restored = "Get ( LastError ) & \"/\" & Get ( TransactionOpenState ) & \"/\" & ( Tasks::Count = 1234567 )";
+    let other = "Get ( RecordID ) & \"/\" & Tasks::Count";
     let scripts = [
         fixture::script(
             1,
@@ -1703,7 +1712,7 @@ fn revert_transaction_lets_go_only_of_the_records_it_removes() {
             4,
             "Keep an earlier save",
             vec![
-                capture,
+                capture.clone(),
                 fixture::set_variable("$main", "Get ( WindowName )"),
                 transaction(205, 6),
                 window(122, "\"C\""),
@@ -1719,6 +1728,56 @@ fn revert_transaction_lets_go_only_of_the_records_it_removes() {
                 window(123, "\"C\""),
                 step(75),
                 show("\"saved:\" & Tasks::Name & \"|\" & Get ( FoundCount ) & \"|\" & Get ( LastError )"),
+                step(121),
+            ],
+        ),
+        fixture::script(
+            5,
+            "Restore in a second transaction",
+            vec![
+                capture.clone(),
+                fixture::go_to_record(1),
+                fixture::set_variable("$old", "Tasks::Count"),
+                transaction(205, 6),
+                fixture::set_field(fixture::COUNT, "1234567"),
+                fixture::go_to_record(2),
+                transaction(206, 6),
+                fixture::go_to_record(1),
+                fixture::set_variable("$set", "Tasks::Count = 1234567"),
+                transaction(205, 14),
+                fixture::set_field(fixture::COUNT, "$old"),
+                fixture::set_variable("$field", restored),
+                step(75),
+                fixture::set_variable("$commit", restored),
+                transaction(206, 14),
+                show(&format!(
+                    "\"restored:\" & $set & \"|\" & $field & \"|\" & $commit & \"|\" & {restored} & \"|\" & Tasks::Count"
+                )),
+            ],
+        ),
+        fixture::script(
+            6,
+            "Read in another window",
+            vec![
+                capture,
+                fixture::set_variable("$main", "Get ( WindowName )"),
+                fixture::go_to_record(1),
+                window(122, "\"D\""),
+                window(123, "$main"),
+                transaction(205, 13),
+                fixture::set_field(fixture::COUNT, "1234567"),
+                step(75),
+                fixture::set_variable("$a", "Tasks::Count"),
+                window(123, "\"D\""),
+                fixture::set_variable("$b", other),
+                window(123, "$main"),
+                step(207),
+                transaction(206, 13),
+                fixture::set_variable("$c", "Tasks::Count"),
+                window(123, "\"D\""),
+                show(&format!(
+                    "\"other:\" & $a & \"|\" & $b & \"|\" & $c & \"|\" & {other}"
+                )),
                 step(121),
             ],
         ),
@@ -1739,6 +1798,16 @@ fn revert_transaction_lets_go_only_of_the_records_it_removes() {
         ("Revert committed new", "committed:", "committed:2|2|2"),
         ("Revert another window's", "window:", "window:2|2|2"),
         ("Keep an earlier save", "saved:", "saved:kept|3|0"),
+        (
+            "Restore in a second transaction",
+            "restored:",
+            "restored:1|0/1/0|0/1/0|0/0/0|3",
+        ),
+        (
+            "Read in another window",
+            "other:",
+            "other:1234567|1/3|3|1/3",
+        ),
     ] {
         common::open_menu(&mut app, "Scripts");
         common::click(&mut app, script);
