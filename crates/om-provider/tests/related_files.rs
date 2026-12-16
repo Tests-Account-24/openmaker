@@ -3600,6 +3600,71 @@ fn a_refused_container_group_keeps_each_owners_bytes_and_references_on_reconnect
     assert_eq!(member(ROOT, &replacement), replacement_bytes);
 }
 
+/// Read the stored member independently of the provider's library cache.
+fn stored_attachment(host: &Host, reference: &str) -> Option<OwnedNode> {
+    let path = host
+        .handle
+        .files()
+        .into_iter()
+        .find(|f| f.name == ROOT)
+        .unwrap()
+        .path;
+    let file = om_hbam::HbamFile::open(&path).unwrap();
+    let tree = file.key_tree().unwrap();
+    let key = om_data::containers::reference(reference).unwrap();
+    tree.node(&[&uint_segment(TABLE), &[0x1f], &[5], &key])
+        .map(|n| n.to_owned_node())
+}
+
+/// The server accepts the upload but refuses Delete Record. The draft
+/// still owns the member until the user retries the delete.
+#[test]
+fn a_refused_delete_keeps_the_open_records_attachment() {
+    let mut tree = fixture::tree(&[], true);
+    fixture::add_field(&mut tree, TABLE, 90, "Attachment", 1, 6, 0, 0, 0);
+    let host = Host::new("delete-attachment", vec![(ROOT, tree)]);
+    let mut provider = host.open(ROOT);
+    let layout = fixture::LAYOUT as u32;
+    let page = provider.record_by_id(layout, 1).unwrap();
+    assert!(provider
+        .prepare_container_edit(layout, 1, page.versions.get(&1).copied(), "Attachment")
+        .unwrap());
+    let reference = provider
+        .container_reference(
+            layout,
+            "Attachment",
+            &om_data::calc::Container::file("draft.bin", b"unsaved".to_vec()),
+        )
+        .unwrap()
+        .unwrap();
+    let uploaded = || stored_attachment(&host, &reference);
+    let original = uploaded().unwrap();
+    let barrier = host.block_commit_saves(0);
+    provider.delete_record_in_script(layout, 1).unwrap_err();
+    drop(barrier);
+    assert_eq!(
+        host.captures
+            .with_opcode(om_protocol::Opcode::HostCommit)
+            .len(),
+        1
+    );
+    assert_eq!(uploaded(), Some(original));
+    assert!(provider.record_session_open());
+    assert_eq!(
+        provider
+            .owned_container_drafts()
+            .get(&(TABLE, reference.clone())),
+        Some(&1)
+    );
+    provider.delete_record_in_script(layout, 1).unwrap();
+    assert!(!provider.record_session_open());
+    assert!(uploaded().is_none());
+    let page = provider.records(layout, 0, 10).unwrap();
+    assert_eq!(page.records.len(), 1);
+    assert_eq!(page.records[0].id, 2);
+    provider.close();
+}
+
 /// Existing-record attachment entry retains its accepted baseline and same RID.
 #[test]
 fn an_existing_root_keeps_its_uploaded_attachment_without_rebasing_on_reconnect() {
@@ -3620,21 +3685,7 @@ fn an_existing_root_keeps_its_uploaded_attachment_without_rebasing_on_reconnect(
         ]
         .map(|op| host.captures.with_opcode(op).len())
     };
-    // Read fresh persisted trees independently of the provider's library cache.
-    let member = |reference: &str| {
-        let path = host
-            .handle
-            .files()
-            .into_iter()
-            .find(|f| f.name == ROOT)
-            .unwrap()
-            .path;
-        let file = om_hbam::HbamFile::open(&path).unwrap();
-        let tree = file.key_tree().unwrap();
-        let key = om_data::containers::reference(reference).unwrap();
-        tree.node(&[&uint_segment(TABLE), &[0x1f], &[5], &key])
-            .map(|n| n.to_owned_node())
-    };
+    let member = |reference: &str| stored_attachment(&host, reference);
     let reference_count = |node: &OwnedNode| {
         u32::from_be_bytes(
             node.child(&[0x12])
@@ -8948,7 +8999,12 @@ fn a_previewed_portal_row_stores_the_values_its_preview_showed() {
 
     // Reverted, then committed: the same UUID and serial, reserved once.
     // A later write of the held row, giving no record number, keeps the
-    // preview's; its changed input is computed again (8 * 2).
+    // preview's. Doubled2, which does not replace an existing value, keeps
+    // the 14 it was created with when that write changes JobKey. Inferred:
+    // FileMaker Pro kept such a value when a local script changed its
+    // input (auto-entry.md, "A changed input before the first commit"); a
+    // portal row was not measured. Seen, left out at creation, is computed
+    // at the commit.
     provider.begin_record_commit().unwrap();
     provider.write_record(&named(preview.id, Some(3))).unwrap();
     provider.revert_transaction().unwrap();
@@ -8960,7 +9016,7 @@ fn a_previewed_portal_row_stores_the_values_its_preview_showed() {
     assert_eq!(reserved(), serials + 1, "no second reservation");
     assert_eq!(
         stored(&host, RELATED, made.id),
-        [uuid.as_str(), "7", "16", "3", "50", "51"]
+        [uuid.as_str(), "7", "14", "3", "50", "51"]
     );
     // Used up by the commit.
     let again = provider.write_record(&named(preview.id, Some(3)));
@@ -9032,24 +9088,28 @@ fn a_previewed_portal_row_stores_the_values_its_preview_showed() {
     // The parent's modification timestamp is its commit's: unknown now, so
     // only what reads it is left out.
     assert!(!over.values.contains_key(&STAMPED), "{over:?}");
-    // Under a transaction skipping auto-enter options, the parent's commit
-    // would keep its Tripled: so does the preview (its stored calculation
-    // Doubled is still computed).
+    // Check the parent directly. Under Skip auto-enter options its stored
+    // Doubled still computes, but neither Tripled nor the row's own
+    // auto-entered copies of the parent's fields run.
+    let own = |record, count: &str| related_write(None, Some(record), &[(COUNT, count)]);
     let skipping = om_data::runtime::TransactionOptions {
         skip_auto_enter: true,
         ..Default::default()
     };
     provider.begin_transaction(skipping).unwrap();
+    let edited = provider
+        .compute_pending(&own(1, "99"), &[])
+        .unwrap()
+        .unwrap();
+    assert_eq!(edited.values[&fixture::DOUBLED].as_deref(), Some("198"));
+    assert!(!edited.values.contains_key(&TRIPLED), "{edited:?}");
     let skipped = provider
         .preview_new_record_over(&row(), std::slice::from_ref(&parent))
         .unwrap()
         .unwrap();
-    assert_eq!(
-        skipped.values[&TWICE].as_deref(),
-        Some("198"),
-        "{skipped:?}"
-    );
-    assert!(!skipped.values.contains_key(&THRICE), "{skipped:?}");
+    for field in [TWICE, THRICE, STAMP, SERIAL] {
+        assert!(!skipped.values.contains_key(&field), "{skipped:?}");
+    }
     provider.discard_prepared(skipped.id);
     provider.revert_transaction().unwrap();
     assert!(!over.values.contains_key(&DRAW), "{over:?}");
@@ -9172,7 +9232,6 @@ fn a_previewed_portal_row_stores_the_values_its_preview_showed() {
     provider.discard_prepared(on_new.id);
     // The window's own record before its commit (#1104): the held new job
     // with the window's typed Count 26, as its commit computes it.
-    let own = |record, count: &str| related_write(None, Some(record), &[(COUNT, count)]);
     let held_new = provider.compute_pending(&own(job.id, "26"), &[]);
     let held_new = held_new.unwrap().unwrap();
     assert_eq!(held_new.values[&COUNT].as_deref(), Some("26"));
@@ -9344,6 +9403,28 @@ fn a_new_record_of_another_files_layout_stores_the_values_its_preview_showed() {
     assert_eq!(reserved(), serials + 2);
     assert_eq!(stored(held.id), ["Held", second_uuid.as_str(), "8", "3"]);
 
+    // Before the first write brings the owner into the transaction, its
+    // preview must already skip auto-entry and leave the next serial alone.
+    provider
+        .begin_transaction(om_data::runtime::TransactionOptions {
+            skip_auto_enter: true,
+            ..Default::default()
+        })
+        .unwrap();
+    let skipped = provider
+        .preview_new_record(&new("Skipped", 4))
+        .unwrap()
+        .unwrap();
+    let made = provider
+        .write_record(&named(new("Skipped", 4), skipped.id))
+        .unwrap();
+    provider.commit_transaction(false).unwrap();
+    assert_eq!(stored(made.id), ["Skipped", "", "", ""]);
+    assert_eq!(reserved(), serials + 2, "{skipped:?}");
+    for field in [STAMP, SERIAL, NUMBER] {
+        assert!(!skipped.values.contains_key(&field), "{skipped:?}");
+    }
+
     // A preview of Root's own table is of another record there.
     let own = provider
         .preview_new_record(&om_data::ScriptWrite {
@@ -9372,6 +9453,7 @@ fn a_new_record_of_another_files_layout_stores_the_values_its_preview_showed() {
         })
         .unwrap()
         .unwrap();
+    assert_eq!(row.values[&SERIAL].as_deref(), Some("9"));
     let refused = provider.write_record(&named(new("Row", 3), row.id));
     assert_eq!(refused.unwrap_err().code, Some(3));
     assert_eq!(written(), before);

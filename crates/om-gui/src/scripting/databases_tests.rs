@@ -19,8 +19,8 @@ use std::sync::{mpsc, Mutex};
 struct Server {
     refresh_render: Option<RenderLayout>,
     pdf_rows: Vec<i64>,
-    /// Root's second and third layouts, [`unprintable_document`] and
-    /// [`pdf_tests::tabbed_document`].
+    /// Root's second to fourth layouts, [`unprintable_document`],
+    /// [`pdf_tests::tabbed_document`] and [`hidable_unprintable_document`].
     preview_layouts: bool,
     /// The page setup the file stores (`[2, 87]`).
     page_format: Option<Vec<u8>>,
@@ -268,6 +268,7 @@ impl Provider {
         if self.server.lock().unwrap().preview_layouts {
             schema.add_layout(2, "Unprintable", Some(5));
             schema.add_layout(3, "Tabbed", Some(5));
+            schema.add_layout(4, "Unprintable unless hidden", Some(5));
         }
         if pending_peer {
             schema.add_external_occurrence(om_data::host::ExternalOccurrence {
@@ -333,7 +334,12 @@ impl DataProvider for Provider {
         }];
         if self.server.lock().unwrap().preview_layouts {
             layouts.extend(
-                [(2, "Unprintable"), (3, "Tabbed")].map(|(id, name)| LayoutInfo {
+                [
+                    (2, "Unprintable"),
+                    (3, "Tabbed"),
+                    (4, "Unprintable unless hidden"),
+                ]
+                .map(|(id, name)| LayoutInfo {
                     id,
                     name: name.into(),
                 }),
@@ -575,6 +581,7 @@ impl DataProvider for Provider {
             match layout {
                 2 => return Ok(Some(unprintable_document())),
                 3 => return Ok(Some(pdf_tests::tabbed_document())),
+                4 => return Ok(Some(hidable_unprintable_document())),
                 _ => {}
             }
         }
@@ -3749,8 +3756,9 @@ fn refresh_window_retains_cleared_draft_originals_after_reload_failure() {
 }
 
 /// The ordinary report's rows, with a second layout no page of which can
-/// be drawn ([`unprintable_document`]) and a third whose tab panels decide
-/// which can ([`pdf_tests::tabbed_document`]).
+/// be drawn ([`unprintable_document`]), a third whose tab panels decide
+/// which can ([`pdf_tests::tabbed_document`]), and a fourth whose pages
+/// draw only if a hide condition holds ([`hidable_unprintable_document`]).
 pub(super) fn preview_fixture() -> (Box<dyn DataProvider>, impl Fn() -> Vec<String>) {
     let (provider, events, server) = report_server(false, None);
     server.lock().unwrap().preview_layouts = true;
@@ -3765,6 +3773,21 @@ fn unprintable_document() -> RenderLayout {
     render.layout.name = "Unprintable".into();
     let text = render.layout.objects.objects.iter_mut().find(|o| o.id == 3);
     text.and_then(|o| o.field_obj.as_mut()).unwrap().num_of_reps = 2;
+    render
+}
+
+/// [`unprintable_document`] as layout 4, its refused field hidden by a
+/// condition that holds on no record: only reading each record shows that
+/// no page draws
+/// ([#2073](https://github.com/OpenMaker-Dev/openmaker/issues/2073)).
+fn hidable_unprintable_document() -> RenderLayout {
+    let mut render = unprintable_document();
+    render.layout.id = 4;
+    render.layout.name = "Unprintable unless hidden".into();
+    let objects = &mut render.layout.objects.objects;
+    let text = objects.iter_mut().find(|o| o.id == 3).unwrap();
+    text.flags |= 0x4;
+    text.calcs.hide = Some(pdf_tests::conditional_formula("0"));
     render
 }
 

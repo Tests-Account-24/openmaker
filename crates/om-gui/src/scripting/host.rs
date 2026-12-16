@@ -71,14 +71,17 @@ pub(crate) const OPENED_MENU_ITEMS: [u16; 2] = [OPEN_MANAGE_DATABASE, OPEN_SCRIP
 const OPEN_MANAGE_DATABASE: u16 = 38;
 const OPEN_SCRIPT_WORKSPACE: u16 = 88;
 
-/// The window's flag a Show/Hide step changes for `bar`. The desktop has
-/// no text ruler and no touch keyboard: `None`, error 3; the alpha
-/// scorecard counts those steps from here.
+/// The window flag a Show/Hide step changes. The alpha scorecard also
+/// uses this lookup to identify unsupported steps (error 3).
 pub(crate) fn bar_flag(state: &mut super::WindowState, bar: Bar) -> Option<&mut bool> {
     match bar {
         Bar::Toolbars { .. } => Some(&mut state.toolbar),
         Bar::Menubar => Some(&mut state.menubar),
-        Bar::TextRuler | Bar::TouchKeyboard => None,
+        #[cfg(target_os = "windows")]
+        Bar::TouchKeyboard => Some(&mut state.touch_keyboard),
+        #[cfg(not(target_os = "windows"))]
+        Bar::TouchKeyboard => None,
+        Bar::TextRuler => None,
     }
 }
 
@@ -1435,6 +1438,7 @@ impl<'a> WorkerHost<'a> {
         if let Some(draft) = draft {
             let value = draft.cells.get(&saving.cell).cloned().flatten();
             draft.saved.insert(saving.cell, value);
+            draft.field_saved();
         }
     }
 
@@ -2568,6 +2572,22 @@ impl<'a> WorkerHost<'a> {
     /// before is released.
     fn set_container(&mut self, name: &str, value: Value) -> HostResult {
         self.check_record_edit()?;
+        let state = &self.s.file.window.state;
+        let clean = state.uncommitted.is_empty() && state.drafts.is_empty();
+        let result = self.assign_container(name, value);
+        // A refused insert or a copy of the stored value can leave a
+        // newly locked record with nothing to save. Release only the
+        // session this assignment opened, never an earlier edit.
+        let (window, provider) = self.wp();
+        if clean && window.state.uncommitted.session && !window.is_modified() {
+            provider.revert_record_session().map_err(data_error)?;
+            window.state.uncommitted.session = false;
+            window.state.uncommitted.attachment_field = None;
+        }
+        result
+    }
+
+    fn assign_container(&mut self, name: &str, value: Value) -> HostResult {
         let layout = self.s.file.window.state.layout.unwrap_or_default();
         let mut taken = None;
         let text = match &value {
@@ -2584,6 +2604,18 @@ impl<'a> WorkerHost<'a> {
                             .ok_or(ErrorCode::RECORD_MISSING)?
                             .1
                             .id;
+                        // Take the ordinary record lock before extending it
+                        // with attachment recovery. The library may have no
+                        // identity for recovery, and after upload set_named
+                        // can no longer open the record session.
+                        if !window.state.uncommitted.session
+                            && window.state.record_version.is_some()
+                            && !provider.transaction_open()
+                        {
+                            window
+                                .prepare_named_edit(provider, name)
+                                .map_err(data_error)?;
+                        }
                         (record, window.state.record_version)
                     };
                     let field = self.layout_field_ids().get(name).copied();
@@ -3328,6 +3360,7 @@ impl<'a> WorkerHost<'a> {
                 let mut info = p.window_info(state.toolbar, state.menubar, state.zoom, &state.uuid);
                 info.toolbar_locked = state.toolbar_locked;
                 info.formatting_allowed = state.formatting_allowed;
+                info.touch_keyboard = state.touch_keyboard;
                 info.style = state.style.number();
                 info
             }),
@@ -3514,17 +3547,19 @@ impl<'a> WorkerHost<'a> {
 
     /// Insert Calculated Result or Insert Text with Select into a named
     /// field: a related Number on the selected portal row is entered as
-    /// the step's editor (script-runtime.md 13.24). Only Insert
-    /// Calculated Result may begin a line on the creation row. FileMaker
-    /// left the line Insert Text began there out of RecordOpenCount while
-    /// the field stayed entered, but a draft here counts once it exists
+    /// the step's editor (script-runtime.md 13.24). On the creation row
+    /// the step begins a line, which a later insert into the field enters
+    /// again; the line counts as open once its field is left
     /// ([#2017](https://github.com/OpenMaker-Dev/openmaker/issues/2017)).
-    fn insert_selecting(&mut self, field: FieldRef, value: Value, creates: bool) -> HostResult {
+    fn insert_selecting(&mut self, field: FieldRef, value: Value) -> HostResult {
         // A related field in another table has no name on the layout's
         // own record. Resolve its editor before asking for that name.
         if !matches!(value, Value::Container(_)) {
             if let Some(editor) = self.insert_editor(field) {
-                if !creates && matches!(editor.target, portals::Target::Create) {
+                // Refuse before leaving another editor or starting a draft.
+                // An unreadable calculation displays as "?", which is also
+                // valid literal input. Check the value before converting it.
+                if value.is_invalid() || self.text(&value).is_empty() {
                     return Err(HostError::Unsupported);
                 }
                 let window = &self.s.file.window;
@@ -3533,9 +3568,6 @@ impl<'a> WorkerHost<'a> {
                     .portal
                     .filter(|row| row.field.is_some_and(|object| object != editor.object))
                 {
-                    if self.text(&value).is_empty() {
-                        return Err(HostError::Unsupported);
-                    }
                     return self.run_act(
                         Act::InsertAssigned {
                             window: window.id(),
@@ -3598,8 +3630,7 @@ impl<'a> WorkerHost<'a> {
     /// Insert Text or Insert Calculated Result has no target or names
     /// that field. `None` leaves the step to [`Fields::insert`]: a row
     /// being created, or the creation row, keeps the named path there
-    /// ([#2017](https://github.com/OpenMaker-Dev/openmaker/issues/2017),
-    /// [#2182](https://github.com/OpenMaker-Dev/openmaker/issues/2182)).
+    /// ([#2182](https://github.com/OpenMaker-Dev/openmaker/issues/2182)).
     fn entered_insert_target(&mut self, target: InsertTarget) -> Option<(FieldRef, u64)> {
         let field = self.entered_portal_field().filter(|entered| {
             target.field.is_none_or(|field| {
@@ -4940,6 +4971,12 @@ impl CalcHost for WorkerHost<'_> {
 
     fn get(&mut self, selector: u8, context: &Context) -> Result<Value, CalcError> {
         // A newly opened window can be queried before its first paint.
+        #[cfg(target_os = "windows")]
+        if selector == om_data::host::session::selector::TOUCH_KEYBOARD_STATE {
+            return Ok(Value::number(i64::from(
+                self.s.file.window.state.touch_keyboard,
+            )));
+        }
         if selector == om_data::host::session::selector::ALLOW_FORMATTING_BAR_STATE {
             return Ok(Value::number(i64::from(
                 self.s.file.window.state.formatting_allowed,
@@ -6541,11 +6578,11 @@ impl Fields for WorkerHost<'_> {
     }
 
     fn insert_calculated(&mut self, field: FieldRef, value: Value) -> HostResult {
-        self.insert_selecting(field, value, true)
+        self.insert_selecting(field, value)
     }
 
     fn insert_text(&mut self, field: FieldRef, value: Value) -> HostResult {
-        self.insert_selecting(field, value, false)
+        self.insert_selecting(field, value)
     }
 
     /// The field entered on a portal row has no name on the layout's
@@ -6793,6 +6830,11 @@ impl Fields for WorkerHost<'_> {
         // the found set's own records.
         if field.is_some_and(|f| self.is_related(f.occurrence)) {
             return Err(HostError::Unsupported);
+        }
+        // With no explicit target, both Replace steps need an active
+        // field before they can commit or ask to replace the found set.
+        if field.is_none() && self.s.file.window.state.focus.is_none() {
+            return Err(ErrorCode::INVALID.into());
         }
         let name = self.target_name(field)?;
         // Every target would need an owned typed value and its own +1.
@@ -7654,7 +7696,7 @@ impl Network for WorkerHost<'_> {
     /// Send Mail through the email client, with dialog: a new message in
     /// the system's mail client, handed over as a `mailto:` URL to the
     /// application the system registers for `mailto:`
-    /// ([`mail::open_mailto`]; refused on Windows for now), for the user to
+    /// ([`mail::open_mailto`]), for the user to
     /// look over and send. What a `mailto:` URL cannot
     /// carry is 3, as FileMaker fails a step it cannot run: SMTP and OAuth,
     /// no dialog (sending unseen), attachments, one email per record, and

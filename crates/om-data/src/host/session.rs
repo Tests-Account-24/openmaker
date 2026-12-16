@@ -806,11 +806,7 @@ impl SessionInfo {
             QUICK_FIND_TEXT => text(&self.quick_find_text),
             // Outside a trigger (the runtime answers inside one).
             TRIGGER_CURRENT_PANEL | TRIGGER_TARGET_PANEL if desktop => text(NO_PANEL),
-            HIGH_CONTRAST_STATE | TOUCH_KEYBOARD_STATE | STUDIO_DATASOURCE | ENCRYPTION_STATE
-                if desktop =>
-            {
-                number(0)
-            }
+            HIGH_CONTRAST_STATE | STUDIO_DATASOURCE | ENCRYPTION_STATE if desktop => number(0),
             // macOS's light appearance (FileMaker Pro on Windows says
             // `Light`; Linux has none).
             SYSTEM_APPEARANCE if desktop => text(if cfg!(target_os = "macos") {

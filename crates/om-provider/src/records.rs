@@ -7,8 +7,8 @@ mod history;
 
 use super::*;
 use om_data::rules::{
-    error, Entry, RecordEnvironment, RecordNumber, RecordPlan, Serial, WriteContext, WriteLayout,
-    WriteMode, WriteSequence, Written,
+    error, Entry, PreparedRecord, RecordEnvironment, RecordNumber, RecordPlan, Serial,
+    WriteContext, WriteLayout, WriteMode, WriteSequence, Written,
 };
 use om_data::{FieldChanges, RecordCreation};
 use om_hbam::{Cell, OwnedNode};
@@ -161,14 +161,14 @@ pub(super) fn text_values(record: &om_hbam::Record) -> BTreeMap<u64, String> {
         .cells
         .iter()
         .filter(|(id, _)| **id != MOD_COUNT)
-        .filter_map(|(id, cell)| Some((*id, rule_text(cell)?)))
+        .filter_map(|(id, cell)| Some((*id, stored_cell_text(cell)?)))
         .collect()
 }
 
 /// A styled cell is nested because the formatting subtree follows its
-/// text chunks. Give the ordinary chunk decoder just the text, so a rule
-/// that keeps its previous value leaves the entire stored cell intact.
-fn rule_text(cell: &Cell) -> Option<String> {
+/// text chunks. Give the ordinary chunk decoder just the text for field
+/// rules and finds, leaving the stored cell intact.
+pub(super) fn stored_cell_text(cell: &Cell) -> Option<String> {
     let Cell::Nested(entries) = cell else {
         return cell.text()?.ok();
     };
@@ -1723,7 +1723,7 @@ impl NativeProvider {
         let result = self.create_with(
             table,
             plan,
-            prepared.values,
+            prepared,
             txn,
             (entry, None, &BTreeSet::new()),
             globals,
@@ -1741,11 +1741,12 @@ impl NativeProvider {
         &mut self,
         table: &Table,
         plan: &RecordPlan,
-        values: EncodedChanges,
+        mut ready: PreparedRecord,
         txn: u32,
         (entry, prepared, typed): (Entry, Option<om_data::PreparedId>, &BTreeSet<u64>),
         mut globals: NewGlobals,
     ) -> Result<Record, DataError> {
+        let values = ready.values.clone();
         self.refuse_related_lists(table, plan, entry, entered(&values))?;
         // Before a record is reserved: a new record's list does not hold it
         // (where it would, the write is refused), so it needs no id.
@@ -1756,7 +1757,10 @@ impl NativeProvider {
             (&BTreeMap::new(), &values),
             (Written::New(None), crate::related_lists::Holding::none()),
         )?;
-        let expected = (!checks_cells(entry))
+        // Encode and check the character streams before reserving an id.
+        let mut node = OwnedNode::list(Vec::new(), Vec::new());
+        let styled = formatting::apply(&mut node, &mut ready, &Default::default())?;
+        let expected = (!checks_cells(entry) && styled.is_empty())
             .then(|| expected_values(table, &values))
             .transpose()?;
         let withheld = self.withholds_new(table, &values)?;
@@ -1790,8 +1794,7 @@ impl NativeProvider {
         globals.reserve(self, table.id)?;
         (|| {
             // A new record has no modification count (write-path.md 5.4).
-            let mut node = OwnedNode::list(serial::encode(record), Vec::new());
-            apply_values(&mut node, values.clone());
+            node.segment = serial::encode(record);
             let commit = OwnedNode::leaf(serial::encode(record), vec![write::COMMIT_NEW]);
             self.store_pending_assets(table, &text_values(&stored_record(record, &node)), None);
             self.commit_record(table.id, node, commit, txn)?;
@@ -1806,7 +1809,7 @@ impl NativeProvider {
             }
             match &expected {
                 Some(expected) => self.verify_record(table, record, expected, 0),
-                None => self.verify_cells(table, record, &values, 0, &[]),
+                None => self.verify_cells(table, record, &values, 0, &styled),
             }
         })()
         .map_err(|error| {
@@ -2049,7 +2052,7 @@ impl NativeProvider {
                     self.create_with(
                         &table,
                         &plan,
-                        ready.values,
+                        ready,
                         txn,
                         (entry, None, &none),
                         NewGlobals::default(),
@@ -2224,14 +2227,7 @@ impl NativeProvider {
                     &environment,
                 )
                 .and_then(|ready| {
-                    self.create_with(
-                        table,
-                        plan,
-                        ready.values,
-                        txn,
-                        (entry, prepared, typed),
-                        globals,
-                    )
+                    self.create_with(table, plan, ready, txn, (entry, prepared, typed), globals)
                 })
             }
             Some(id) => {
@@ -2413,29 +2409,28 @@ impl NativeProvider {
         self.require_open()?;
         let record = u64::try_from(record_id).map_err(|_| DataError::new("Invalid record ID."))?;
         let txn = self.new_transaction();
-        let result = self.delete(table, record, txn);
+        let result = self.lock_record(table, record, txn).and_then(|version| {
+            if version.is_none() {
+                return Err(DataError::with_code(
+                    RECORD_MISSING,
+                    "This record no longer exists.",
+                ));
+            }
+            self.delete_locked(table, record, txn)
+        });
         self.end_transaction(txn);
-        let held = result?;
-        // The deleted record's container values (containers.md 7.3).
-        if let (Some(texts), Some(def)) = (held, self.catalog.table(table).cloned()) {
-            let members = super::containers::references(&def, &texts, None);
-            self.release_members(table, members);
-        }
+        self.release_members(table, result?);
         Ok(())
     }
 
-    fn delete(
+    /// Delete just this record under its existing lock. Only verified
+    /// absence authorizes releasing its stored members (containers.md 7.3).
+    pub(super) fn delete_locked(
         &mut self,
         table: u64,
         record: u64,
         txn: u32,
-    ) -> Result<Option<BTreeMap<u64, String>>, DataError> {
-        if self.lock_record(table, record, txn)?.is_none() {
-            return Err(DataError::with_code(
-                RECORD_MISSING,
-                "This record no longer exists.",
-            ));
-        }
+    ) -> Result<Vec<Vec<u8>>, DataError> {
         // The lock protects the ownership snapshot: another client may
         // have replaced a container before we acquired it.
         let held = self
@@ -2449,7 +2444,10 @@ impl NativeProvider {
             return Err(DataError::new("The server did not delete this record."));
         }
         self.wrote_version((table, record), None);
-        Ok(held)
+        Ok(match (held, self.catalog.table(table)) {
+            (Some(texts), Some(def)) => super::containers::references(def, &texts, None),
+            _ => Vec::new(),
+        })
     }
 }
 

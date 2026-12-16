@@ -430,10 +430,14 @@ names the data source its `Stored key 20` holds: the id is that file's,
 which no name of this file gives, so it is taken as the step's own. A
 line naming another data source, a line without the stored data source,
 and one naming no data source of this file are refused. What FileMaker
-shows for such a step is not measured. A Perform Script on Server
-callback of another file is read by name the same way, but its `Stored
-slot` options are not checked against the names: a stored callback key
-or data source wins over the named one
+shows for such a step is not measured.
+
+When you edit or paste a Perform Script on Server with Callback line,
+a callback chosen from the list must have a unique name in the specified
+file, or in the open file if the line names no data source. That name
+determines the script even when a `Stored slot 3` option holds another
+script id. An unknown callback, a conflicting stored data source or a
+stored change of callback mode stops the edit
 ([#2116](https://github.com/OpenMaker-Dev/openmaker/issues/2116)).
 
 ### New fields

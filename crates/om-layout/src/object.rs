@@ -904,6 +904,16 @@ impl LayoutObject {
         }
     }
 
+    /// A button can retain text at key 1 even when its label is the
+    /// calculation at key 2 (layout-model.md 5.3.4).
+    pub(crate) fn uses_calculated_label(&self) -> bool {
+        self.button.as_ref().is_some_and(|b| b.flags & 0x2 != 0)
+            || self
+                .popover_button
+                .as_ref()
+                .is_some_and(|b| b.flags & 0x2 != 0)
+    }
+
     /// Whether a button's stored label shows. Button Setup's "Image only"
     /// (display type 1, layout-model.md 5.6.1) shows its icon alone, centered,
     /// whatever label the object stores; every other button and object shows

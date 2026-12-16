@@ -1123,14 +1123,16 @@ it always did. What else a failure leaves:
 A file that fails while the view is walked is dropped after the store's
 read lock is let go. An export can also fill a file its caller made
 (`engine::export::Target::File`, the desktop's): it must be empty, open
-for reading and writing at any position and not for appending (refused
-before anything is written on Unix: a walk writes its pages at offsets),
-and the caller's alone while it is filled. It is written from its first byte and
-checked to be as long as the export. Windows has no folder descriptors
-here: an export to a folder fails as unsupported, and backups are not
-made on Windows. Memory is what the kernel's copy takes, or what the
-writer and reader hold (a few pages and the open key path) and a page of
-the view's walk; never a part of the file.
+for reading and writing at any position, and held by the caller alone.
+A walk writes pages at offsets. Before writing, Unix checks for
+`O_APPEND` and Windows checks the access granted to the open handle.
+Windows refuses a handle with `FILE_APPEND_DATA` but no `FILE_WRITE_DATA`.
+If the query fails, the export stops with the I/O error. The export starts
+at the first byte and checks the final length. Windows has no folder
+descriptors here. Exports to a folder and backups remain unsupported
+on Windows. Memory is what the kernel's copy takes, or what the writer
+and reader hold (a few pages and the open key path) and a page of the
+view's walk. It does not grow with file size.
 
 **The file engine's limit.** Its view holds the store's read lock for as
 long as the view lives, so a written export holds up every write to the
@@ -1167,10 +1169,7 @@ at any time from a running server, at a clean stop, and `om-server export`
   the file was opened fails that open).
 - What another holder of a caller's file writes while an export fills it
   cannot be seen: it can be overwritten, or make the export wrong.
-- On systems other than Unix a caller's file open for appending is not
-  refused: a walk into it would put its pages in the wrong places. The
-  only caller, the desktop's Save a Copy as, is Linux-only and passes its
-  own unnamed file.
+- Outside Unix and Windows the caller must check for append mode itself.
 
 **The store engine's file** (`engine::paged`). One file held in a tree of
 `om-store`'s pages, read as a view, filled from an `.fmp12` and written

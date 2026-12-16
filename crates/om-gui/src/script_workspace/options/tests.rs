@@ -306,7 +306,10 @@ fn show_custom_dialogs_inputs_take_a_target_a_label_and_a_password_flag() {
         *text = "\"Last name\"".into();
     }
     if let Edit::Field { value, .. } = edit(&mut options, "Input 2") {
-        *value = Some(FieldTarget::Variable("$pin".into()));
+        *value = Some(FieldTarget::Variable {
+            name: "$pin".into(),
+            repetition: None,
+        });
     }
     if let Edit::Flag { on, .. } = edit(&mut options, "Input 2 uses password character") {
         *on = true;
@@ -331,7 +334,7 @@ fn show_custom_dialogs_inputs_take_a_target_a_label_and_a_password_flag() {
     let mut again = StepOptions::new(answer, None);
     assert!(matches!(
         edit(&mut again, "Input 2"),
-        Edit::Field { value: Some(FieldTarget::Variable(name)), .. } if name == "$pin"
+        Edit::Field { value: Some(FieldTarget::Variable { name, .. }), .. } if name == "$pin"
     ));
     assert!(matches!(
         edit(&mut again, "Input 2 uses password character"),
@@ -503,7 +506,7 @@ fn fields_targets_layouts_and_scripts_are_set_by_their_pickers() {
     assert!(matches!(
         edit(&mut options, "Target"),
         Edit::Field {
-            value: Some(FieldTarget::Variable(name)),
+            value: Some(FieldTarget::Variable { name, .. }),
             target: true,
             ..
         } if name == "$out"
@@ -523,6 +526,105 @@ fn fields_targets_layouts_and_scripts_are_set_by_their_pickers() {
     assert_eq!(answer.text(VARIABLE_NAME_SLOT), None);
     assert!(answer.has_flag(flag::NO_INTERACT));
     assert_eq!(answer.calculation(1), all[9].calculation(1));
+}
+
+/// A step performing another file's script stores that file's id
+/// ([#1938](https://github.com/OpenMaker-Dev/openmaker/issues/1938)): this
+/// file's script with the same id is neither named nor preselected, other
+/// edits keep the script and its file, and picking this file's script with
+/// that id makes the step perform it. Perform Script on Server with
+/// Callback keeps its callback; by name, its Script row is kept as stored.
+#[test]
+fn another_files_script_is_not_this_files_script_with_its_id() {
+    use om_data::scripts::ScriptTarget;
+    let mut schema = CalcSchema::new("Contacts", om_data::calc::Locale::en_us());
+    schema.set_scripts(vec![om_data::meta::ScriptEntry {
+        id: 3,
+        name: "Archive".into(),
+        kind: om_data::scripts::ScriptKind::Script,
+    }]);
+    schema.add_data_source(1, "Invoices");
+    let schema = Arc::new(schema);
+    let mut step = stored(ScriptStep::new(1), 60);
+    // Script 3 with stale filler, and stale bytes after it.
+    step.set_script_key(Some(StoredKey([2, 1, 3, 0, 0x6f, 0])));
+    step.reserved[6..].copy_from_slice(&[0x6f; 8]);
+    step.set_data_leaf(
+        StepData::FILE_REFERENCES,
+        Some(OwnedNode::leaf([StepData::FILE_REFERENCES], [1, 1])),
+    );
+    step.set_calculation(0, Some(&calc("\"p\"")));
+    let shown = |options: &StepOptions| {
+        let row = options.rows.iter().find(|r| r.label == "Script").unwrap();
+        options.shown_name(&row.edit)
+    };
+
+    let mut options = StepOptions::new(step.clone(), Some(schema.clone()));
+    assert_eq!(shown(&options), "<unknown> from file: “Invoices”");
+    // Specify Script opens on this value: no script of this file.
+    assert!(matches!(
+        edit(&mut options, "Script"),
+        Edit::Script { value: None, .. }
+    ));
+    assert_eq!(ok(&options), step);
+    if let Edit::Calculation { text, .. } = edit(&mut options, "Parameter") {
+        *text = "\"q\"".into();
+    }
+    let answer = ok(&options);
+    assert_eq!(answer.calculation(0), Some(calc("\"q\"")));
+    assert_eq!(answer.reserved, step.reserved);
+    assert_eq!(answer.flags, step.flags);
+    assert_eq!(
+        answer.data_leaf(StepData::FILE_REFERENCES),
+        step.data_leaf(StepData::FILE_REFERENCES)
+    );
+
+    let mut options = StepOptions::new(step.clone(), Some(schema.clone()));
+    if let Edit::Script { value, .. } = edit(&mut options, "Script") {
+        *value = Some(3);
+    }
+    assert_eq!(shown(&options), "Archive");
+    let answer = ok(&options);
+    assert_eq!(answer.script_id(), Some(3));
+    assert!(!answer.has_flag(flag::FILE_REFERENCE));
+    assert_eq!(answer.data_leaf(StepData::FILE_REFERENCES), None);
+
+    // With Callback, From list: the callback (script 8 of data source 1,
+    // slots 3 and 5) stays as the pick repoints the script.
+    let mut callback = stored(ScriptStep::new(210), 61);
+    callback.reserved = step.reserved;
+    callback.flags |= step.flags & (flag::SCRIPT_KEY | flag::FILE_REFERENCE);
+    callback.set_data_leaf(
+        StepData::FILE_REFERENCES,
+        step.data_leaf(StepData::FILE_REFERENCES).cloned(),
+    );
+    callback.set_calculation(3, Some(&calc("\"08\"")));
+    callback.set_calculation(5, Some(&calc("\"01\"")));
+    callback.set_flag(flag::OPTION | flag::OPTION3, true);
+    let mut options = StepOptions::new(callback.clone(), Some(schema.clone()));
+    if let Edit::Script { value, .. } = edit(&mut options, "Script") {
+        *value = Some(3);
+    }
+    let answer = ok(&options);
+    assert_eq!(
+        answer.script_target(false),
+        ScriptTarget::Key {
+            id: Some(3),
+            file: None
+        }
+    );
+    for slot in [3, 5] {
+        assert_eq!(answer.calculation(slot), callback.calculation(slot));
+    }
+    assert!(answer.has_flag(flag::OPTION | flag::OPTION3));
+
+    // By name: the name is what runs, so no script is picked beside it.
+    callback.set_list_value(1, Some(1));
+    callback.set_calculation(2, Some(&calc("\"Invoices::Remote\"")));
+    callback.set_flag(BY_NAME_FLAGS, true);
+    let mut options = StepOptions::new(callback.clone(), Some(schema));
+    assert!(matches!(edit(&mut options, "Script"), Edit::Kept));
+    assert_eq!(ok(&options), callback);
 }
 
 #[test]
@@ -901,6 +1003,17 @@ fn steps_by_name_edit_their_name_calculations() {
     assert_eq!(replace.number(1), Some(3));
     assert!(replace.has_flag(0x0800_0000));
     assert_eq!(ok(&StepOptions::new(replace.clone(), None)), replace);
+
+    let mut inactive = replace.clone();
+    inactive.set_flag(flag::FIELD_SPEC_BY_CALC, false);
+    let mut options = StepOptions::new(inactive.clone(), None);
+    assert_eq!(ok(&options), inactive);
+    let Edit::Calculation { text, .. } = edit(&mut options, "Target Field by Name") else {
+        panic!("missing target calculation");
+    };
+    assert!(text.is_empty());
+    *text = "\"People::Name\"".into();
+    assert_eq!(ok(&options), replace);
 }
 
 /// Replace Field Contents' "Replace with" (11.8): the choice at `[00 1,
