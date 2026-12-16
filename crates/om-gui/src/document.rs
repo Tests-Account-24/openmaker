@@ -9459,10 +9459,10 @@ enum ButtonIconMode<'a> {
 /// Paint the available icon and return the label's bounds, if it shows,
 /// and whether there is icon content. The design canvas uses the latter
 /// to decide whether to show its outline and caption for an image-only button.
-/// A turned button (`LabelTurn`) places both upright in `frame` with its
-/// sides exchanged and turns them about its center: the icon is painted
-/// turned, and the label's bounds are where its turned text shows, for
-/// `paint_turned_text`.
+/// A turned button (`LabelTurn`) places both upright in `frame`, its sides
+/// exchanged for a quarter turn, and turns them about its center: the icon
+/// is painted turned, and the label's bounds are where its turned text
+/// shows, for `paint_turned_text`.
 fn paint_label_icon(
     ui: &Ui,
     cache: &layout_cache::LayoutCache,
@@ -9536,8 +9536,9 @@ fn paint_label_icon(
     let edge = if direction == 5 { 1 } else { 3 };
     let icon_inset = if padding[edge].is_none() { 6.0 } else { 0.0 };
     let size = (size.max(1) as f32).min(rect.width()).min(rect.height());
-    // A turned button's upright width is its saved height. Keep the inset
-    // from pushing the icon past it, where the turn would take the icon
+    // A turned button's upright width after padding (its saved height for
+    // a quarter turn, its width for a half turn) bounds the inset: keep it
+    // from pushing the icon past that, where the turn would take the icon
     // outside the saved frame. An upright button keeps its placement
     // ([#2372](https://github.com/OpenMaker-Dev/openmaker/issues/2372)).
     let icon_inset = if turn == LabelTurn::Upright {
