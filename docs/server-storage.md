@@ -6122,7 +6122,9 @@ commit's error, not 0.
   page file, which levels off (the simulator's test,
   `a_file_imported_again_at_every_start_keeps_its_page_file_level`: 111
   pages left after each stop, all freed by the next open, at most 3 waiting
-  after it; measured on a real disk in
+  after it; on a real disk, a 99 MB file imported again at each of ten
+  starts: the page file 280.7 MB from the second start on, about 7,900
+  pages freed by each open and 42 waiting after it,
   [store-folder.md](performance/store-folder.md)). After a start that was
   killed they go a compaction later. Round 1's compaction settled them
   only after its checkpoints, and a page that a map on disk records
@@ -6232,7 +6234,13 @@ commit's error, not 0.
   again in the last run replaced is reached by no kept checkpoint and is
   freed before this start imports ("Moving to the store engine"; without
   it the page file holds a third copy of a file imported at every start),
-  and it lets the log go back to its last segment.
+  and it lets the log go back to its last segment. It costs that one
+  checkpoint (measured with a page file of 1.02 GB: 50,064 bytes written
+  to the page file at the start, and the clean stop after it, with nothing
+  published, takes none; round 1's two wrote 83,136; before round 1 the
+  start wrote 608 and its clean stop took the checkpoint, 82,224 bytes;
+  2.0 to 2.1 s to listening at each,
+  [store-folder.md](performance/store-folder.md)).
 - **The log's size.** Its segments are files of 64 MiB, made whole when
   begun (`om_store::log::Config::segment_size`). A checkpoint retires the
   segments whose entries all come before the entry after the older of the
@@ -6257,6 +6265,11 @@ commit's error, not 0.
     way through it): 3 segments after each open and 5 at each kill from
     the second, for 2 kills and for 10
     (`a_start_killed_during_an_import_again_and_again_replays_one_attempt_at_most`).
+    On a real disk (a 99 MB file's import, each start killed after 6 s,
+    twelve times): 3 segment files in `log/` (192 MiB, a spare made
+    ahead of need counted) at every kill from the second; after the
+    clean start that imported it and its clean stop, 3, and one after the
+    next start.
 
   Before round 1, a clean stop's one checkpoint made a pair with the
   checkpoint before it, at a first stop the creation's, which still
