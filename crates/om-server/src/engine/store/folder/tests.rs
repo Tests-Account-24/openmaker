@@ -993,6 +993,41 @@ fn a_start_killed_during_an_import_again_and_again_replays_one_attempt_at_most()
     }
 }
 
+/// A file whose `.fmp12` changes before every start, no change reaching the
+/// store's copy, is imported again at each, in place of the copy before
+/// (review of #1872, P2-3): the open's compaction frees the copy the last
+/// start replaced before the next import, so that one reuses its pages,
+/// and the page file stops growing. Twelve starts on a store whose budget
+/// no import reaches, as a server's, the source alternating between two
+/// versions, each stopped cleanly. After each open a few dozen pages at
+/// most wait to die (here 24 or 25, what those passes cannot free yet; not
+/// examined further), where without the compaction a copy's do (about 320).
+#[test]
+fn a_file_imported_again_at_every_start_keeps_its_page_file_level() {
+    let sources = [file("store-again-a", 4_000), file("store-again-b", 4_100)];
+    let sim = Sim::new(31);
+    let open = |sim: &Sim| {
+        StoreFolder::open_with(Arc::new(sim.fs()), &sim.random(), unhurried())
+            .unwrap()
+            .with_batch(PARTS)
+    };
+    let mut ends = Vec::new();
+    for start in 0..12 {
+        let folder = open(&sim);
+        let dying = folder.space().dying;
+        let held = folder.hold(NAME, Cursor::new(&sources[start % 2])).unwrap();
+        assert!(held.imported, "start {start}");
+        drop(held);
+        folder.close();
+        ends.push((dying, folder.space().end));
+        drop(folder);
+        sim.restart();
+    }
+    let level = ends[3].1;
+    assert!(ends.iter().all(|&(dying, _)| dying <= 32), "{ends:?}");
+    assert!(ends[3..].iter().all(|&(_, end)| end <= level), "{ends:?}");
+}
+
 /// An open that reports incidents no administrator acknowledged (here the
 /// incident journal lost, which the store records) writes them and raises
 /// one alert for the store, at every start until they are acknowledged.

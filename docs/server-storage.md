@@ -6048,7 +6048,15 @@ commit's error, not 0.
   no longer hosts keeps its tree, and its place in every later version's
   table of roots, until the store folder is removed
   ([#853](https://github.com/OpenMaker-Dev/openmaker/issues/853)); a file
-  imported again replaces the one it was imported over.
+  imported again replaces the one it was imported over. A file imported
+  again needs room for both copies while it is imported, the old one
+  serving until the new one's publication; the next open's compaction
+  frees the old one's pages, so the import after it reuses them, and over
+  repeated imports of a changed `.fmp12` the page file levels off (review
+  of [#1872](https://github.com/OpenMaker-Dev/openmaker/pull/1872), P2-3:
+  without the compaction, the freeing lagged the imports by a few
+  checkpoints, and the page file grew with them before it levelled; both
+  measured in [store-folder.md](performance/store-folder.md)).
 - **The import** is a group that makes a new file (sections 6.9 and
   6.10): a `group` entry *new file*, whose index is the file's id; the
   walk's batches as the group's parts (`paged::import_parts`, at most

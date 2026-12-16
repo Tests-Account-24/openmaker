@@ -876,15 +876,21 @@ impl Folder {
             done.retired += taken.retired;
             done.freed += taken.freed;
         }
-        // Freeing a page can make what it refers to die: passes until one
-        // frees nothing.
+        // A pass learns a dying page's birth or expands it into what it
+        // refers to before it can free it: passes until one frees nothing
+        // and leaves as many pages dying, or none dies (a version a hosted
+        // file still reads keeps its pages dying until it is let go).
         for _ in 0..64 {
+            let before = self.store.space().dying;
+            if before == 0 {
+                break;
+            }
             let reclaimed = self
                 .store
                 .reclaim(usize::MAX)
                 .map_err(|e| StoreError::Store(e.to_string()))?;
             done.freed += reclaimed.freed;
-            if reclaimed.freed == 0 {
+            if reclaimed.freed == 0 && self.store.space().dying >= before {
                 break;
             }
         }
