@@ -2261,6 +2261,18 @@ impl OpenMakerApp {
         let Some(field) = table.fields.values().find(|field| field.name == name) else {
             return false;
         };
+        // Other Dates a limit on this one may read, as the window shows them.
+        let dates: BTreeMap<u64, String> = if field.value_type == om_data::calc::ValueType::Date {
+            let document = &self.w.document;
+            table
+                .fields
+                .values()
+                .filter(|other| other.value_type == om_data::calc::ValueType::Date)
+                .filter_map(|other| Some((other.id, document.value(session, &other.name)?)))
+                .collect()
+        } else {
+            BTreeMap::new()
+        };
         let changed = self
             .w
             .document
@@ -2274,7 +2286,15 @@ impl OpenMakerApp {
                     return None;
                 }
                 let today = om_data::host::session::today(om_provider::local_utc_offset());
-                om_data::rules::typed_date_self_clamp(field, proposed, &schema.locale, today)
+                let locale = &schema.locale;
+                om_data::rules::typed_date_self_clamp(field, proposed, locale, today).or_else(
+                    || {
+                        let shown = |input: &om_data::host::FieldDef| dates.get(&input.id).cloned();
+                        om_data::rules::typed_date_limit(
+                            table, field, proposed, locale, today, shown,
+                        )
+                    },
+                )
             });
         if changed {
             ctx.request_repaint();

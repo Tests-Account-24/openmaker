@@ -2788,6 +2788,103 @@ fn committing_a_typed_clear_saves_its_self_default() {
     assert_eq!(memo(&app), "Draft");
 }
 
+/// FileMaker Pro 26.1.1 kept an earlier date typed into a Date limited by
+/// another Date of the record, yesterday, in the editor until Tab, then
+/// showed yesterday. A typed clear showed today. Both saved (auto-entry.md,
+/// "Date Self with a same-table Date dependency").
+#[test]
+fn leaving_a_typed_date_shows_its_limit_from_another_date() {
+    use fixture::{OCCURRENCE, TABLE};
+    use om_data::calc::Date;
+    use om_hbam::slot::uint_segment;
+    use om_layout::{encode, Rect};
+
+    const EVENT: u64 = 41;
+    let today = || om_data::host::session::today(om_provider::local_utc_offset());
+    let day = |from: Date, offset: i64| {
+        let (y, m, d) = Date::from_day(from.day_number() + offset).unwrap().ymd();
+        format!("{m}/{d}/{y}")
+    };
+    let start = today();
+    let folder = Folder::new("date-limit-exit");
+    let mut names = fixture::names();
+    let mut root = fixture::tree(&[fixture::script(1, "Greet", Vec::new())], true);
+    fixture::add_local_accounts(&mut root);
+    for (field, name, options, offset) in
+        [(40, "ReferenceDate", 0, -1), (EVENT, "EventDate", 0x88, 1)]
+    {
+        fixture::add_field(&mut root, TABLE, field, name, 1, 3, 0, options, 0);
+        names.add_field(TABLE, field, name);
+        let record = om_hbam::serial::encode(1);
+        let cell = [
+            &uint_segment(TABLE)[..],
+            &[5],
+            &record,
+            &uint_segment(field),
+        ];
+        root.put(&cell, om_scripts::text_node(&[], &day(start, offset)));
+    }
+    let formula = "Case ( IsEmpty ( Self ) ; Get ( CurrentDate ) ; \
+                   Self < ReferenceDate ; ReferenceDate ; 1 ; Self )";
+    fixture::add_formula(&mut root, &names, (TABLE, OCCURRENCE), EVENT, 5, formula);
+    let alias = om_hbam::serial::decode(&uint_segment(OCCURRENCE)).unwrap();
+    let objects =
+        [(1, EVENT, 20.0), (2, fixture::NAME, 50.0), (3, 40, 80.0)].map(|(key, field, top)| {
+            let bounds = Rect {
+                top,
+                left: 10.0,
+                bottom: top + 20.0,
+                right: 210.0,
+                ..Default::default()
+            };
+            encode::field_object(key, &bounds, alias, field)
+        });
+    put_tasks_layout(
+        &mut root,
+        encode::append_to_store(&[], &[1, 2, 3], &objects),
+    );
+    fixture::write_tree(&folder.file(), &root);
+
+    let mut app = app();
+    common::open_menu(&mut app, "File");
+    common::click(&mut app, "Open...");
+    choose(&mut app, &folder.file());
+    sign_in(&mut app, fixture::PASSWORD);
+    wait_open(&mut app);
+    let event = |app: &App| {
+        common::text_field(app, "EventDate")
+            .value()
+            .unwrap_or_default()
+    };
+    common::replace(&mut app, "EventDate", &day(start, -2));
+    shot(&mut app, "date-limit-typed");
+    assert_eq!(event(&app), day(start, -2));
+    tab_to_name(&mut app);
+    wait_for_typed_edit(&mut app);
+    shot(&mut app, "date-limit-exit");
+    assert_eq!(event(&app), day(start, -1));
+
+    let before = today();
+    common::replace(&mut app, "EventDate", "");
+    tab_to_name(&mut app);
+    shot(&mut app, "date-limit-clear-exit");
+    let cleared = event(&app);
+    assert!(
+        [day(before, 0), day(today(), 0)].contains(&cleared),
+        "{cleared}"
+    );
+    common::save_edited_record(&mut app);
+    common::open_menu(&mut app, "File");
+    common::click(&mut app, "Close");
+    common::wait_until(&mut app, "the file to close", |app| !app.state().is_open());
+    let rows = om_hbam::HbamFile::open(folder.file())
+        .unwrap()
+        .records(TABLE)
+        .unwrap();
+    let row = rows.iter().find(|row| row.id == 1).unwrap();
+    assert_eq!(row.text(EVENT).transpose().unwrap(), Some(cleared));
+}
+
 /// Set Field through a global match key creates the first child, whose
 /// stored position is visible before Commit and is written with that row.
 #[test]

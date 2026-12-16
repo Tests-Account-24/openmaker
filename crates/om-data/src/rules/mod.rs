@@ -29,7 +29,7 @@ mod history;
 pub use history::{HistoryAssignment, HistoryStyle};
 mod named_auto_entry;
 pub use date_self::{
-    check_related_date_self, global_date_assignment, scripted_date_self_clamp,
+    check_related_date_self, global_date_assignment, scripted_date_self_clamp, typed_date_limit,
     typed_date_self_clamp,
 };
 pub use global_evaluate::{global_evaluate_changes, global_evaluate_outputs};
@@ -12374,6 +12374,120 @@ mod tests {
                 .compute(WriteMode::Update, &existing, &changes, &env, entry)
                 .unwrap();
             assert_eq!(computed[&20].as_deref(), Some(expected));
+        }
+
+        // The Case with a same-table Date dependency (#1217), first on a
+        // plain ReferenceDate (22), then on one with the clamp above (20).
+        let fields = vec![
+            field(20, FieldKind::Normal, DataType::Date, 0, 0x88, 0),
+            field(21, FieldKind::Normal, DataType::Text, 0, 0, 0),
+            field(22, FieldKind::Normal, DataType::Date, 0, 0, 0),
+            field(23, FieldKind::Normal, DataType::Date, 0, 0x88, 0),
+        ];
+        let limited = Table { fields, ..table };
+        let clamp = "If ( Self > Get ( CurrentDate ) ; Get ( CurrentDate ) ; Self )";
+        let event = |reference: &str| {
+            format!("Case ( IsEmpty ( Self ) ; Get ( CurrentDate ) ; Self < {reference} ; {reference} ; 1 ; Self )")
+        };
+        let (plain, clamped) = (event("Field22"), event("Field20"));
+        let plan = plan_of(&limited, &[(20, 5, clamp), (23, 5, &plain)], &[]).unwrap();
+        env.context.sequence = WriteSequence::Local;
+        plan.check_creation_context(&env.context, entry).unwrap();
+        let created = plan
+            .compute(WriteMode::Create, &BTreeMap::new(), &note, &env, entry)
+            .unwrap();
+        assert_eq!(created[&23].as_deref(), Some("10/28/2026"));
+        let held = BTreeMap::from([(23, "10/28/2026".to_owned())]);
+        assert_eq!(
+            plan.compute(WriteMode::Update, &held, &note, &env, entry)
+                .unwrap(),
+            note
+        );
+        // The row after one Set Field (a single step) or a Browse save
+        // (no order), as the window shows it before the save.
+        let save = |plan: &RecordPlan,
+                    env: &mut RecordEnvironment,
+                    row: &BTreeMap<u64, String>,
+                    cell: u64,
+                    text: &str,
+                    sequence| {
+            env.context.sequence = sequence;
+            let changes = BTreeMap::from([(cell, (!text.is_empty()).then(|| text.to_owned()))]);
+            let mut saved = row.clone();
+            for (cell, value) in plan.compute(WriteMode::Update, row, &changes, env, entry)? {
+                match value {
+                    Some(value) => saved.insert(cell, value),
+                    None => saved.remove(&cell),
+                };
+            }
+            Ok::<_, DataError>(saved)
+        };
+        let definitions = plan.schema.table(limited.id).unwrap();
+        let typed = |row: &BTreeMap<u64, String>, text: &str| {
+            let shown = |input: &FieldDef| Some(row.get(&input.id).cloned().unwrap_or_default());
+            typed_date_limit(
+                definitions,
+                &definitions.fields[&23],
+                text,
+                &plan.schema.locale,
+                today,
+                shown,
+            )
+        };
+        let row = BTreeMap::from([(22, "10/27/2026".to_owned()), (23, "10/29/2026".to_owned())]);
+        for (proposed, expected) in [
+            ("10/26/2026", "10/27/2026"),
+            ("10/27/2026", "10/27/2026"),
+            ("10/29/2026", "10/29/2026"),
+            ("", "10/28/2026"),
+        ] {
+            for sequence in [WriteSequence::SingleLocalFieldStep, WriteSequence::Local] {
+                let saved = save(&plan, &mut env, &row, 23, proposed, sequence).unwrap();
+                assert_eq!(saved[&23], expected, "{proposed:?} {sequence:?}");
+            }
+            let shown = typed(&row, proposed);
+            assert_eq!(shown.as_deref().unwrap_or(proposed), expected);
+        }
+        // With a limit later than today, a cleared field stays blank at
+        // the exit, as the save would raise a today shown there. The save
+        // stores today.
+        let later = BTreeMap::from([(22, "10/30/2026".to_owned()), (23, "11/2/2026".to_owned())]);
+        assert_eq!(typed(&later, ""), None);
+        let saved = save(&plan, &mut env, &later, 23, "", WriteSequence::Local).unwrap();
+        assert_eq!(saved[&23], "10/28/2026");
+        // A later reference raises the event; clearing it keeps the event.
+        let row = BTreeMap::from([(22, "10/27/2026".to_owned()), (23, "10/27/2026".to_owned())]);
+        let step = WriteSequence::SingleLocalFieldStep;
+        let raised = save(&plan, &mut env, &row, 22, "10/29/2026", step).unwrap();
+        assert_eq!(raised[&23], "10/29/2026");
+        let cleared = save(&plan, &mut env, &raised, 22, "", step).unwrap();
+        assert_eq!(cleared, BTreeMap::from([(23, "10/29/2026".to_owned())]));
+        assert_eq!(
+            plan.compute(WriteMode::Update, &cleared, &note, &env, entry)
+                .unwrap(),
+            note
+        );
+        // Typing the reference in Browse leaves no order for its exits.
+        let typed_reference = save(
+            &plan,
+            &mut env,
+            &row,
+            22,
+            "10/29/2026",
+            WriteSequence::Local,
+        );
+        assert_eq!(typed_reference.unwrap_err().code, Some(error::UNAVAILABLE));
+
+        let plan = plan_of(&limited, &[(20, 5, clamp), (23, 5, &clamped)], &[]).unwrap();
+        let mut row = held;
+        for (cell, text, reference) in [
+            (20, "10/30/2026", Some("10/28/2026")),
+            (23, "10/20/2026", Some("10/28/2026")),
+            (20, "", None),
+        ] {
+            row = save(&plan, &mut env, &row, cell, text, step).unwrap();
+            assert_eq!(row.get(&20).map(String::as_str), reference);
+            assert_eq!(row[&23], "10/28/2026");
         }
     }
 

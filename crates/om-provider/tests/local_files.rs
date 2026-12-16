@@ -5159,6 +5159,92 @@ fn new_record_and_script_assignment_default_a_global_date() {
     assert!(data.globals[&TABLE].get(41, 1).is_none());
 }
 
+/// The measured Date Case on Self and another Date of the record
+/// (auto-entry.md, "Date Self with a same-table Date dependency"): New
+/// Record, Set Field of the reference, and a Browse save of the event.
+#[test]
+fn a_date_limited_by_another_date_takes_new_record_set_field_and_browse_saves() {
+    use fixture::{LAYOUT, OCCURRENCE};
+    use om_data::host::session::today;
+    use om_data::rules::RecordNumber;
+    use om_data::{RecordCreation, ScriptWrite};
+
+    const REFERENCE: u64 = 40;
+    let folder = Folder::new("date-limit");
+    let path = folder.file(FILE, PASSWORD, |root| {
+        let mut names = fixture::names();
+        for (field, name, options) in [(REFERENCE, "ReferenceDate", 0), (41, "EventDate", 0x88)] {
+            fixture::add_field(root, TABLE, field, name, 1, 3, 0, options, 0);
+            names.add_field(TABLE, field, name);
+        }
+        let formula = "Case ( IsEmpty ( Self ) ; Get ( CurrentDate ) ; \
+                       Self < ReferenceDate ; ReferenceDate ; 1 ; Self )";
+        fixture::add_formula(root, &names, (TABLE, OCCURRENCE), 41, 5, formula);
+    });
+    let mut provider = opened(&path);
+    let layout = LAYOUT as u32;
+    let new = ScriptWrite {
+        layout,
+        record_number: Some(RecordNumber::LocalNewRecord(1)),
+        ..Default::default()
+    };
+    let days = || {
+        let (y, m, d) = today(om_provider::local_utc_offset()).ymd();
+        format!("{m}/{d}/{y}")
+    };
+    let before = days();
+    let id = provider
+        .write_record_with_creation(&new, RecordCreation::NewRecord)
+        .unwrap()
+        .id;
+    let shown = |provider: &mut NativeProvider, field| {
+        let page = provider.record_by_id(layout, id).unwrap();
+        text(&page, id, field).map(str::to_owned)
+    };
+    let created = shown(&mut provider, "EventDate").unwrap();
+    assert!([before, days()].contains(&created), "{created}");
+    let set_reference = |provider: &mut NativeProvider, value: Option<&str>| {
+        provider.write_record(&ScriptWrite {
+            record: Some(id),
+            cells: [(REFERENCE, value.map(str::to_owned))].into(),
+            single_field_step: true,
+            ..new.clone()
+        })
+    };
+    set_reference(&mut provider, Some("1/10/2031")).unwrap();
+    assert_eq!(
+        shown(&mut provider, "EventDate").as_deref(),
+        Some("1/10/2031")
+    );
+    // A Browse save carries no order. Only the event can be saved so.
+    let browse = |provider: &mut NativeProvider, field: &str, value: &str| {
+        let value = (!value.is_empty()).then(|| value.to_owned());
+        provider.update_record(layout, id, FieldChanges::from([(field.to_owned(), value)]))
+    };
+    for (typed, saved) in [("1/5/2031", "1/10/2031"), ("1/12/2031", "1/12/2031")] {
+        browse(&mut provider, "EventDate", typed).unwrap();
+        assert_eq!(shown(&mut provider, "EventDate").as_deref(), Some(saved));
+    }
+    let before = days();
+    browse(&mut provider, "EventDate", "").unwrap();
+    let cleared = shown(&mut provider, "EventDate").unwrap();
+    assert!([before, days()].contains(&cleared), "{cleared}");
+    let refused = browse(&mut provider, "ReferenceDate", "1/20/2031").unwrap_err();
+    assert_eq!(refused.code, Some(3), "{refused:?}");
+    assert_eq!(
+        shown(&mut provider, "ReferenceDate").as_deref(),
+        Some("1/10/2031")
+    );
+    // Clearing the reference keeps the event.
+    browse(&mut provider, "EventDate", "1/12/2031").unwrap();
+    set_reference(&mut provider, None).unwrap();
+    assert_eq!(shown(&mut provider, "ReferenceDate"), None);
+    assert_eq!(
+        shown(&mut provider, "EventDate").as_deref(),
+        Some("1/12/2031")
+    );
+}
+
 #[test]
 fn a_script_cannot_override_a_calculation_with_global_storage() {
     use om_data::host::CalcNeed;
