@@ -184,6 +184,15 @@ pub(crate) fn toolbar_button(
         );
     }
     toolbar_caption(ui, column, caption, enabled);
+    if response.has_focus() {
+        // The button has no bezel: the ring follows its column, inside the
+        // toolbar and clear of the neighboring columns.
+        focus_ring(
+            ui.painter(),
+            column.shrink2(vec2(4.0, 6.0)),
+            theme::CONTROL_RADIUS,
+        );
+    }
     response.widget_info(|| WidgetInfo::labeled(Role::Button, enabled, caption));
     response
 }
@@ -226,6 +235,9 @@ pub(crate) fn split_chevron(ui: &mut Ui, rect: Rect, label: &str, enabled: bool)
         icon_color(enabled, response.is_pointer_button_down_on()),
         theme::TOOLBAR_BG,
     );
+    if response.has_focus() {
+        focus_ring(ui.painter(), rect, 4);
+    }
     response.widget_info(|| WidgetInfo::labeled(Role::Button, enabled, label));
     response
 }
@@ -268,6 +280,9 @@ pub(crate) fn bar_button(ui: &mut Ui, label: &str, enabled: bool) -> Response {
             theme::DISABLED
         },
     );
+    if response.has_focus() {
+        focus_ring(painter, rect, 4);
+    }
     response.widget_info(|| WidgetInfo::labeled(Role::Button, enabled, label));
     response
 }
@@ -356,6 +371,9 @@ pub(crate) fn popup_button(
         },
         fill,
     );
+    if response.has_focus() {
+        focus_ring(painter, rect, 4);
+    }
     response.widget_info(|| {
         let mut info = WidgetInfo::labeled(Role::ComboBox, enabled, label);
         info.current_text_value = Some(text.to_owned());
@@ -388,13 +406,13 @@ pub(crate) fn glyph_toggle(
         (true, false) if response.is_pointer_button_down_on() => theme::CAPTION,
         (true, false) => theme::VIEW_GLYPH,
     };
-    icons::paint(
-        ui.painter(),
-        Rect::from_center_size(rect.center(), egui::Vec2::splat(15.0)),
-        icon,
-        color,
-        theme::LAYOUT_BAR_BG,
-    );
+    let glyph = Rect::from_center_size(rect.center(), egui::Vec2::splat(15.0));
+    icons::paint(ui.painter(), glyph, icon, color, theme::LAYOUT_BAR_BG);
+    if response.has_focus() {
+        // Around the glyph rather than the wider hit box, so the ring stays
+        // inside the layout bar and clear of the next toggle's glyph.
+        focus_ring(ui.painter(), glyph, 4);
+    }
     response.widget_info(|| WidgetInfo::selected(Role::Button, enabled, selected, label));
     response
 }
@@ -417,6 +435,7 @@ pub(crate) fn segmented(ui: &mut Ui, segments: &[&str], selected: usize) -> Opti
         StrokeKind::Inside,
     );
     let mut clicked = None;
+    let mut focused = None;
     let mut left = rect.left();
     for (index, (segment, width)) in segments.iter().zip(&widths).enumerate() {
         let segment_rect = Rect::from_min_size(pos2(left, rect.top()), vec2(*width, rect.height()));
@@ -445,9 +464,16 @@ pub(crate) fn segmented(ui: &mut Ui, segments: &[&str], selected: usize) -> Opti
             },
         );
         response.widget_info(|| WidgetInfo::selected(Role::Button, true, is_selected, *segment));
+        if response.has_focus() {
+            focused = Some(segment_rect);
+        }
         if response.clicked() && !is_selected {
             clicked = Some(index);
         }
+    }
+    // After every segment, so the next one's fill cannot cover it.
+    if let Some(segment_rect) = focused {
+        focus_ring(painter, segment_rect, 4);
     }
     clicked
 }
@@ -642,13 +668,24 @@ pub(crate) fn dialog_button(ui: &mut Ui, label: &str, default: bool, enabled: bo
         text,
     );
     if response.has_focus() {
-        painter.rect_stroke(
-            rect.expand(2.0),
-            CornerRadius::same(7),
-            Stroke::new(2.0, theme::FOCUS_RING),
-            StrokeKind::Outside,
-        );
+        focus_ring(painter, rect, theme::CONTROL_RADIUS);
     }
     response.widget_info(|| WidgetInfo::labeled(Role::Button, enabled, label));
     response
+}
+
+/// The keyboard focus ring around a control drawn in `rect` with corners
+/// rounded by `radius`: a 2 pt `FOCUS_RING` ring 2 pt outside it
+/// (`docs/design.md`, "Focus ring").
+///
+/// Controls draw it while `has_focus()`. egui gives a button the focus only
+/// from the keyboard (Tab) or a request, never on a click, so a click
+/// leaves no ring behind.
+pub(crate) fn focus_ring(painter: &egui::Painter, rect: Rect, radius: u8) {
+    painter.rect_stroke(
+        rect.expand(2.0),
+        CornerRadius::same(radius.saturating_add(2)),
+        Stroke::new(2.0, theme::FOCUS_RING),
+        StrokeKind::Outside,
+    );
 }

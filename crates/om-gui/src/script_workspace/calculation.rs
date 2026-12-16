@@ -1345,6 +1345,9 @@ fn push_button(ui: &mut Ui, rect: Rect, label: &str, default: bool, enabled: boo
         }),
         text,
     );
+    if response.has_focus() {
+        widgets::focus_ring(painter, rect, theme::CONTROL_RADIUS);
+    }
     response.widget_info(|| WidgetInfo::labeled(Role::Button, enabled, label));
     response
 }

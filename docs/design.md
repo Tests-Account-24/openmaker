@@ -259,8 +259,16 @@ popovers a smaller one (offset 4, blur 14, black at 18%).
 
 - **Push button.** `CONTROL_BG` face, `BUTTON_BORDER` outline, `TEXT`
   label, `CONTROL_RADIUS`. Hover lightens nothing but the outline; pressed
-  fills `HOVER_FILL`. Keyboard focus adds a 2 pt `FOCUS_RING` ring 2 pt
-  outside the button.
+  fills `HOVER_FILL`. Keyboard focus adds the focus ring.
+- **Focus ring.** A 2 pt `FOCUS_RING` ring 2 pt outside a control, its
+  corners following the control's (`widgets::focus_ring`), drawn while the
+  control has the keyboard focus: push buttons (Specify Calculation's and
+  the step dialogs' too), the bars' buttons and pop-ups, the options half
+  of a split toolbar button and Home's controls around their shape; a
+  frameless toolbar button around its column; a glyph toggle around its
+  glyph; a segmented control around the focused segment. egui gives such
+  a control the focus from Tab or a request (assistive technology's
+  included), never from a click, so a click leaves no ring.
 - **Default button.** `DEFAULT_BUTTON` fill with an `ON_ACCENT` label and no
   outline, flat as macOS draws it since macOS 11. One per dialog, the
   Return-key action, at the trailing end.
@@ -322,9 +330,12 @@ popovers a smaller one (offset 4, blur 14, black at 18%).
   ([#267](https://github.com/OpenMaker-Dev/openmaker/issues/267)).
 - **Fixed accent.** The accent does not follow the accent color or the
   Increase Contrast setting chosen in macOS's System Settings.
-- **Focus ring unmeasured.** FileMaker Pro draws AppKit's focus ring; its
-  color, width and contrast were not measured. `FOCUS_RING`, its 2 pt
-  width and the 3:1 target are OpenMaker's own.
+- **Focus ring unmeasured.** FileMaker Pro on macOS draws AppKit's focus
+  ring around a focused button or pop-up, when macOS's keyboard navigation
+  setting lets Tab reach it; its color, width and contrast were not
+  measured, nor which of Specify Calculation's, the step dialogs' and the
+  bars' controls Tab reaches in Pro. `FOCUS_RING`, its 2 pt width and the
+  3:1 target are OpenMaker's own.
 - **Not Liquid Glass.** FileMaker Pro 26.1.1 supports macOS 27's Liquid
   Glass look (`docs/re/client-ui.md`); OpenMaker draws opaque surfaces.
 - **Blues differ from the captures.** The captures show
