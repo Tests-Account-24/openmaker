@@ -113,15 +113,18 @@ read.
   padding and measured line wrapping are supported. Header/footer/body backgrounds
   use the layout style cascade. When the body's normal style turns on
   property 616 and the part stores an alternate style, every second
-  record prints its body in the alternate style laid over the normal
-  one, as FileMaker Pro 26.1.1 prints the alternate fill
+  record prints its body with the alternate style's fill (property 7)
+  in place of the normal fill, as FileMaker Pro 26.1.1 does
   (layout-model.md 4.3). The count runs over the selected records in
   print order across groups and pages, and both pieces of a body split
-  across pages take its record's style. Only the fill was compared with
-  Pro. Taking the alternate style's other properties, keeping a split
-  body in one style, and counting a print of the current record only
-  as its first record are OpenMaker's inferences. A rounded alternate
-  style refuses the page. Fonts are
+  across pages take its record's fill. Only the fill was compared with
+  Pro, so the alternate style's borders and other properties are not
+  used: the body keeps its normal borders. Keeping a split body in one
+  fill and counting a print of the current record only as its first
+  record are OpenMaker's inferences. An alternate style with a nonzero,
+  relative or elliptical corner radius (properties 32-35) refuses with
+  error 3, as a rounded part does ([rounded frames](#rounded-frames)).
+  Fonts are
   covered in [report fonts](#report-fonts).
 - Calculations the report evaluates when a script prints it, with Save Records
   as PDF or Print (unstored calculation fields, hide conditions, conditional
@@ -1191,7 +1194,8 @@ Refused (error 3, before any output file or print job):
   on every side;
 - a rounded frame whose border is as wide as, or wider than, its smaller
   dimension (OpenMaker refuses a collapsed or reversed inset);
-- a rounded frame on a picture, and a rounded part.
+- a rounded frame on a picture, and a rounded part, including a body's
+  alternate style when it prints.
 
 This print geometry is inferred from the layout model. FileMaker Pro's
 printed and PDF output for rounded frames is unmeasured. OpenMaker's

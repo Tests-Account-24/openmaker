@@ -4257,6 +4257,48 @@ fn alternate_body_fill_counts_records_across_groups_and_pages() {
             );
         }
     }
+    // A rounded alternate refuses (error 3) rather than print square: one
+    // corner alone (property 32), or four in a relative unit.
+    let rounded_alternate = |corners: &[i32], unit: i32| {
+        let mut alt_style = fill(orange, false);
+        let local = alt_style.as_mut().unwrap().local_styles.as_mut().unwrap();
+        local.components[0]
+            .properties
+            .extend(corners.iter().map(|&id| Property {
+                id,
+                length: Some(om_layout::Length {
+                    value: 4.0,
+                    unit,
+                    ..Default::default()
+                }),
+                ..Default::default()
+            }));
+        let layout = Layout {
+            def: Some(LayoutDef {
+                base_width: 540.0,
+                ..Default::default()
+            }),
+            parts: vec![Part {
+                part_type: 4,
+                height: 22.0,
+                style: fill(gray, true),
+                alt_style,
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        crate::report::render_pdf(&layout, 2, paper.clone(), &[], |_, _| Ok(String::new()))
+            .unwrap_err()
+    };
+    let error = rounded_alternate(&[32], 6);
+    assert_eq!(error.code, 3);
+    assert_eq!(
+        error.message,
+        "A report body's alternate style has corners of different radii; only equal corners print"
+    );
+    let error = rounded_alternate(&[32, 33, 34, 35], 1);
+    assert_eq!(error.code, 3);
+    assert!(error.message.contains("relative unit"), "{}", error.message);
 }
 
 /// A page is painted as FileMaker Pro 26's PDFs paint it (#536): the layout
