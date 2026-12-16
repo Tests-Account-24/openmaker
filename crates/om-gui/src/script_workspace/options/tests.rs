@@ -306,7 +306,10 @@ fn show_custom_dialogs_inputs_take_a_target_a_label_and_a_password_flag() {
         *text = "\"Last name\"".into();
     }
     if let Edit::Field { value, .. } = edit(&mut options, "Input 2") {
-        *value = Some(FieldTarget::Variable("$pin".into()));
+        *value = Some(FieldTarget::Variable {
+            name: "$pin".into(),
+            repetition: None,
+        });
     }
     if let Edit::Flag { on, .. } = edit(&mut options, "Input 2 uses password character") {
         *on = true;
@@ -331,7 +334,7 @@ fn show_custom_dialogs_inputs_take_a_target_a_label_and_a_password_flag() {
     let mut again = StepOptions::new(answer, None);
     assert!(matches!(
         edit(&mut again, "Input 2"),
-        Edit::Field { value: Some(FieldTarget::Variable(name)), .. } if name == "$pin"
+        Edit::Field { value: Some(FieldTarget::Variable { name, .. }), .. } if name == "$pin"
     ));
     assert!(matches!(
         edit(&mut again, "Input 2 uses password character"),
@@ -503,7 +506,7 @@ fn fields_targets_layouts_and_scripts_are_set_by_their_pickers() {
     assert!(matches!(
         edit(&mut options, "Target"),
         Edit::Field {
-            value: Some(FieldTarget::Variable(name)),
+            value: Some(FieldTarget::Variable { name, .. }),
             target: true,
             ..
         } if name == "$out"

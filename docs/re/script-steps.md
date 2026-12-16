@@ -639,7 +639,7 @@ indexes, none differ).
 | Export Records, Save a Copy as, Save Records as PDF, Snapshot Link (36, 37, 144, 152) | `kOpenAutomatically` and `kCreateEmail` |
 | Show Custom Dialog (87) | input labels are the calculations in slots 2-4; slots 5-7 hold calculated button labels beside the text labels; numeric slots 3-5 are always stored (slot 3 = 1 in 1,224 of 1,391, OK commits) and 0-2 only with input fields (831/831), so 3-5 are the commit flags and 0-2 the password flags, the CSV's assignment swapped (Med) |
 | Replace Field Contents (91) | `[00 1, 03]` 1 current contents, 2 serial numbers, 3 calculated result (111 calculated = 111 with a calculation); `[00 2, 03]` increment, `[00 3, 01]` initial value, `[00 0, 11]` = `01 00`, `[00 4-6, 03]` options (meanings in 11.8) |
-| Insert File (131) | `8c` (`KFileFilterSpec`, with `kExtendedData`), a calculation in slot 0, `kStoreReference`. In a separate local file, both inline field targets with repetition 0 had formatted and Polish calculation streams in slot 10. The nine with repetition 1 had no calculation there [O]. Slot 10 holds the field repetition by the inline field convention in “FileMaker XML on paste” [I]. Editing and running these field targets in Pro remain unmeasured. |
+| Insert File (131) | `8c` (`KFileFilterSpec`, with `kExtendedData`), a calculation in slot 0, `kStoreReference`. In a separate local file, both inline field targets with repetition 0 had formatted and Polish calculation streams in slot 10. The nine with repetition 1 had no calculation there [O]. For edits to the target see below. Running these field targets in Pro remains unmeasured. |
 | Read from Data File, Set Data File Position (193, 195) | `kExtendedData` accompanies the slot 1 calculation |
 | Get Folder Path (181) | a calculation in slot 2 beside the target variable (its repetition, as Set Variable) |
 | Perform JavaScript in Web Viewer (175) | `[00 0, 03]` = the parameter count; parameter i is the calculation in slot 10 + i (17 parameters reach slot 26) |
@@ -652,6 +652,25 @@ indexes, none differ).
 | Send Event, Send Mail, Speak, Perform AppleScript, New Window, Perform Find/Replace, Save Records as Excel, Set Web Viewer, Insert from Device, AVPlayer Play/Set Options, Configure Region Monitor Script, Local Notification, NFC Reading, Machine Learning Model | further numeric, list and calculation slots and flag bits of the compound element (listed in `CORPUS`); Send Event's numbers are four-character codes (`aevt`, `odoc`, target signatures), Speak's voice too; AppleScript stores a compiled blob under `83`; Send Event, Send Mail, Speak and Perform Find/Replace are mapped in section 12.3, the others' meanings are not mapped |
 | Paste, Dial Phone, Convert File | a `kMenuSelection` step value (0, 1 or 4), meaning not mapped |
 | Add Account, Reset Account Password, Enable Account | the corpus has these steps with `kMenuSelection` and a step value. The server-engine probes mapped the options to zero and nonzero `mStepValue` (local-files.md 2.4) |
+
+**Editing a calculated repetition** [O, FileMaker Pro 26.1.1 on macOS].
+In a local copy I opened a script with four targets showing
+`[$repetition]`, changed them in Specify Target or Specify Field, saved
+the script, closed the file and read the stored steps.
+
+| Step | Edit | Spec repetition | Calculation in slot 10 |
+|---|---|---|---|
+| Insert File | type 1 | 1 | removed |
+| Insert File | select Variable and enter `$out` | 0 | kept, shown as `$out[$repetition]` |
+| Go to Field | type 2 | 2 | removed |
+| Set Field | type 1 | 1 | removed, value calculation still in slot 0 |
+
+Pro cleared `kCalculation` when the last calculation went away. On a
+second copy of the saved script, typing 3 before switching the first
+target to Variable gave a variable spec with repetition 3. Typing 1 on
+the second variable target removed the calculation and stored 1. Neither
+had a calculation at 10 or 32. [U] Other steps with a Target parameter
+were not tried.
 
 ## 11. Stored specs inside steps
 
@@ -3040,9 +3059,10 @@ cell the decoder cannot read (an unpacked key) is kept and not edited.
 
 **Pickers.** Specify Field: the table occurrence pop-up (occurrences in
 display order, the step's occurrence first shown), its table's fields in
-creation order, a Repetition field (a spec with repetition 0, whose
-repetition is the calculation in slot 10, shows 1 and keeps 0 until the
-repetition is edited); a double click answers. Specify Target
+creation order and a Repetition field. A double click answers. For
+steps 17, 76 and 131 the picker shows the slot 10 calculation for
+repetition 0 (section 10). Other steps show 1 for a stored 0 and keep
+0 until the repetition changes. Specify Target
 adds Field and Variable radio buttons and a variable name (`$` or `$$`
 required). Specify Layout: the layouts in display order with folders,
 separators and each layout's occurrence at the right. Specify Script: the

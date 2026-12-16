@@ -863,6 +863,18 @@ impl ScriptStep {
     pub fn set_field_spec(&mut self, slot: u16, spec: Option<FieldSpec>) {
         if slot == 0 {
             if let Some(spec) = spec {
+                // A fixed repetition replaces the old formula (script-steps.md
+                // 10). Leave inactive slots and unknown formula data intact.
+                if matches!(self.id(), 17 | 76 | 131)
+                    && spec.repetition() > 0
+                    && self.field_spec().is_some_and(|old| old.repetition() == 0)
+                    && self.slot_child(10, 0x05).is_some_and(|node| {
+                        Calculation::decode(node)
+                            .is_some_and(|c| c.stream().is_some() && c.encode(&[0x05]) == *node)
+                    })
+                {
+                    self.set_calculation(10, None);
+                }
                 self.reserved = spec.0;
             }
             self.set_flag(flag::FIELD_SPEC, spec.is_some());
@@ -875,7 +887,15 @@ impl ScriptStep {
     pub fn set_variable_target(&mut self, slot: u16, name: &str) {
         let repetition = self
             .slot_field_spec(slot)
-            .filter(FieldSpec::is_variable)
+            // Insert File shares one repetition control between the field
+            // and the variable. An unindexed field can store 0 with no slot.
+            .filter(|s| {
+                s.is_variable()
+                    || (slot == 0
+                        && self.id() == 131
+                        && s.names_field()
+                        && (s.repetition() > 0 || self.calculation(10).is_some()))
+            })
             .map_or(1, |s| s.repetition());
         self.set_field_spec(slot, Some(FieldSpec::variable(repetition)));
         self.set_text(VARIABLE_NAME_SLOT + slot, Some(name));
