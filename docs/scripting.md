@@ -2560,7 +2560,13 @@ Record) are numbered as Browse shows them, by the portal's sort and filter,
 and keep their record from then on (#192). In an unfiltered portal with
 a [disconnected Date or Number sort key](portable-pdf.md#portals), Browse
 and script row navigation keep relationship order. This is inferred from
-FileMaker Pro PDF exports. Go to Related Record with
+FileMaker Pro PDF exports. In Browse and script row navigation, a portal
+or relationship sort skips a key that explicitly names a missing table
+occurrence. The remaining keys still apply. A key with no occurrence
+uses the table being sorted, and a pending catalog delays the sort.
+FileMaker Pro's handling of a missing occurrence is unmeasured
+([#1420](https://github.com/OpenMaker-Dev/openmaker/issues/1420)).
+Go to Related Record with
 "Show only related records" and "Match current record only" keeps the
 active row's record current in the destination found set when the set
 contains it. A scrolling filtered portal contributes all saved filter
