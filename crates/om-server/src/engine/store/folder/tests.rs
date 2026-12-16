@@ -1181,6 +1181,86 @@ fn a_file_imported_again_at_every_start_keeps_its_page_file_level() {
     );
 }
 
+/// A compaction that fails at an open (a full disk, or a write or a flush
+/// the disk fails, at each disk call of the open's compaction in turn)
+/// refuses the start in the server's words for an open: the folder named,
+/// that the store opened and the checkpoint after it failed, why, and what
+/// to do, making room for a full disk, else starting again and what to do
+/// if it fails the same way; never the hold's "nothing of the file was
+/// published". The next start without the fault opens, the file whole and
+/// held without an import (review of #1872, round 2, P2-3 and P3-2: a
+/// compaction whose failure the open ignored was found by no test, and its
+/// failure spoke of a hold).
+#[test]
+fn a_compaction_that_fails_at_an_open_refuses_the_start() {
+    let source = file("store-compaction", 300);
+    let made = || {
+        let sim = Sim::new(27);
+        let folder = open(&sim);
+        folder.hold(NAME, Cursor::new(&source)).unwrap();
+        folder.close();
+        drop(folder);
+        sim.restart();
+        sim
+    };
+    // The open's disk calls before its compaction, and with it.
+    let calls = |compacting: bool| {
+        let sim = made();
+        let at = sim.steps();
+        let opened = match compacting {
+            true => try_open(&sim),
+            false => StoreFolder::open_uncompacted(Arc::new(sim.fs()), &sim.random(), small()),
+        };
+        let calls = sim.steps() - at;
+        drop(opened.unwrap());
+        calls
+    };
+    let (before, all) = (calls(false), calls(true));
+    assert!(all > before, "{before} {all}");
+    let mut refused = BTreeMap::new();
+    for fault in [Fault::NoSpace, Fault::FailWrite, Fault::FailFlush] {
+        for k in before + 1..=all {
+            let sim = made();
+            sim.place(sim.steps() + k, fault);
+            let opened = try_open(&sim);
+            // Past the compaction's last call the fault applies to.
+            if sim.fired().get(&fault).is_none() {
+                assert!(opened.is_ok(), "{fault:?} at call {k}: {:?}", opened.err());
+                continue;
+            }
+            let said = match opened {
+                Err(e @ StoreError::NotCompacted { .. }) => {
+                    e.at(Path::new("/srv/store")).to_string()
+                }
+                Ok(_) => panic!("{fault:?} at call {k} of {all}: the open went on"),
+                Err(e) => panic!("{fault:?} at call {k} of {all}: {e}"),
+            };
+            let opened_words = "/srv/store opened, but the checkpoint after its open failed";
+            assert!(said.contains(opened_words), "{said}");
+            assert!(
+                !said.contains("published") && !said.contains("is held"),
+                "{said}"
+            );
+            let full = fault == Fault::NoSpace;
+            assert_eq!(said.contains("make room on that disk"), full, "{said}");
+            assert_eq!(said.contains("if it fails the same way"), !full, "{said}");
+            if !refused.contains_key(&fault) {
+                eprintln!("{fault:?} at call {k} of {all}: {said}");
+            }
+            *refused.entry(fault).or_insert(0) += 1;
+            sim.restart();
+            let folder = open(&sim);
+            assert!(!folder.hold(NAME, Cursor::new(&source)).unwrap().imported);
+            assert_eq!(content(&folder, NAME).unwrap().1, imported(&source));
+        }
+    }
+    eprintln!(
+        "refused starts: {refused:?}, the compaction's calls {}..={all}",
+        before + 1
+    );
+    assert_eq!(refused.len(), 3, "{refused:?}");
+}
+
 /// An open that reports incidents no administrator acknowledged (here the
 /// incident journal lost, which the store records; then, at the third
 /// start, the newest copy of `state` damaged, which the store records as a

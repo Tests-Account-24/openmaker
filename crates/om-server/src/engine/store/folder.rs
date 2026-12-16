@@ -134,6 +134,15 @@ pub enum StoreError {
     /// The store folder is not one only the server's own user can reach,
     /// or it was replaced while it was opened: why, and what to do.
     NotPrivate(String),
+    /// The store opened, but the compaction after its open failed
+    /// ([`Folder::compact`]): the server does not start. Why, as the store
+    /// says it, whether the disk was full, and the folder's path when the
+    /// folder was named by one.
+    NotCompacted {
+        why: String,
+        full: bool,
+        folder: Option<PathBuf>,
+    },
     /// The store folder is not where the store may be: its parent is
     /// missing, its name is not plain, it is not a folder, or it overlaps a
     /// database folder (`config::check_store_folder`). Why, and what to do.
@@ -154,7 +163,31 @@ impl StoreError {
                 error,
                 folder: None,
             } => StoreError::Open { error, folder: dir },
+            StoreError::NotCompacted {
+                why,
+                full,
+                folder: None,
+            } => StoreError::NotCompacted {
+                why,
+                full,
+                folder: dir,
+            },
             other => other,
+        }
+    }
+
+    /// The compaction after an open that failed with `error`, its folder
+    /// not named yet.
+    fn not_compacted(error: StoreError) -> StoreError {
+        let (why, full) = match error {
+            StoreError::DiskFull { why, .. } => (why, true),
+            StoreError::Stopped(why) | StoreError::Store(why) => (why, false),
+            other => (other.to_string(), false),
+        };
+        StoreError::NotCompacted {
+            why,
+            full,
+            folder: None,
         }
     }
 
@@ -220,6 +253,31 @@ impl std::fmt::Display for StoreError {
                  imports every hosted .fmp12 again.",
                 named(folder.as_deref())
             ),
+            StoreError::NotCompacted { why, full, folder } => {
+                write!(
+                    f,
+                    "{} opened, but the checkpoint after its open failed ({why}). Nothing of \
+                     the files it holds was changed. ",
+                    named(folder.as_deref())
+                )?;
+                if *full {
+                    write!(
+                        f,
+                        "The disk that holds it is full: make room on that disk and start the \
+                         server again."
+                    )
+                } else {
+                    write!(
+                        f,
+                        "Start the server again; if it fails the same way, check that disk. No \
+                         file has taken a change in the store yet, so nothing is lost by starting \
+                         it over: move that folder aside or remove it, and start the server again \
+                         with an empty or new store folder (--store-dir, or the default one, \
+                         which is made again when it is missing): it imports every hosted .fmp12 \
+                         again."
+                    )
+                }
+            }
             StoreError::Store(why) => write!(f, "the store: {why}"),
             StoreError::DiskFull { why, stopped } => {
                 write!(
@@ -562,8 +620,9 @@ impl StoreFolder {
 
     /// [`Self::open_with`] without the compaction after the open: for the
     /// test view's restarts that keep what the log holds for the next open
-    /// to replay (`engine::copies`, compiled in debug builds alone).
-    #[cfg(debug_assertions)]
+    /// to replay (`engine::copies`, compiled in debug builds alone), and
+    /// for tests that count the steps of an open before its compaction.
+    #[cfg(any(test, debug_assertions))]
     pub(crate) fn open_uncompacted(
         fs: Arc<dyn Fs>,
         random: &dyn Random,
@@ -604,7 +663,7 @@ impl StoreFolder {
         // of, so that the next start replays at most what the next stop
         // cuts (docs/server-storage.md 11, "Checkpoints").
         let compacted = match compact {
-            true => folder.compact()?,
+            true => folder.compact().map_err(StoreError::not_compacted)?,
             false => Compacted::default(),
         };
         Ok(StoreFolder {
@@ -799,7 +858,16 @@ impl StoreFolder {
                 folder.space_line()
             ),
             Ok(_) => {}
-            Err(e) => error!("the store: the checkpoint at the stop failed: {e}"),
+            Err(e) => {
+                let why = match StoreError::not_compacted(e) {
+                    StoreError::NotCompacted { why, .. } => why,
+                    other => other.to_string(),
+                };
+                error!(
+                    "the store: the checkpoint at the stop failed ({why}): the next start replays \
+                     the log from the checkpoint before it"
+                )
+            }
         }
     }
 

@@ -5924,7 +5924,9 @@ commit's error, not 0.
      group a stop left open (an import cut short, whose tree goes,
      section 6.9), and writes this start's `session` entry. The log says
      what the open did: the checkpoint's entry, the entries replayed, the
-     groups discarded.
+     groups discarded. Then, before any file is held, the store folder's
+     compaction takes a checkpoint of the open's last entry and frees
+     what it lets go ("Checkpoints", below), and the log says what it did.
   2. **An open that fails** (`om_store::store::OpenError`: a damaged log,
      an end it cannot read, no valid `state`, a page file it cannot open,
      a full disk; section 6.12): the server does not start (exit status
@@ -5961,7 +5963,19 @@ commit's error, not 0.
      ([#1957](https://github.com/OpenMaker-Dev/openmaker/issues/1957)).
      Nothing the open could not do is worked around: accepting a loss
      is the administrator's explicit call (section 6.12), not yet a
-     command of the server's. A store folder whose lock another process
+     command of the server's. A compaction that fails after the open (a
+     full disk, or a write or a flush the disk failed, at its checkpoint)
+     stops the start the same way, in words of its own
+     (`StoreError::NotCompacted`): the store opened, the checkpoint after
+     its open failed and why, nothing of the files changed, and for a full
+     disk "make room on that disk and start the server again"; otherwise
+     start again, and if it fails the same way check that disk, or move
+     the folder aside as above (review of
+     [#1872](https://github.com/OpenMaker-Dev/openmaker/pull/1872), round
+     2, P3-2; `a_compaction_that_fails_at_an_open_refuses_the_start`). A
+     real full disk rarely reaches it: the checkpoint writes into free
+     pages of the page file, whose space is taken when the file grows. A
+     store folder whose lock another process
      holds (`OpenError::Locked`: most likely another server started with
      it) is not the folder's fault, and its words send the operator to
      that process, never to move or remove a folder another server is
