@@ -348,12 +348,6 @@ impl SaveChooser {
         self.folder = folder;
     }
 
-    /// Show `message` above the folder's list, until another folder is
-    /// shown: why the file chosen cannot be saved.
-    pub fn show_error(&mut self, message: String) {
-        self.error = Some(message);
-    }
-
     /// The file chosen: the name in the folder the Where field names, or
     /// the name itself when it is an absolute path. `None` without a name,
     /// or while Where names no existing folder: Save never writes to a
