@@ -1473,7 +1473,8 @@ impl LayoutWorkspace {
     /// Whether a read found unsaved changes to objects the layout no longer
     /// has, since the last call; the changes stay until Revert Layout.
     pub(crate) fn take_orphaned_drafts(&mut self) -> bool {
-        self.canvas.take_orphaned_drafts()
+        // A pending control's refusal would replace the deletion alert.
+        !self.saving && self.canvas.take_orphaned_drafts()
     }
 
     /// Where the Part tool was used on the layout since the last call: the
@@ -1679,6 +1680,9 @@ impl LayoutWorkspace {
         old: &crate::session::Geometry,
         new: Option<&om_data::LayoutGeometry>,
     ) {
+        if let Some(geometry) = new {
+            self.canvas.check_placed_control(geometry);
+        }
         // An addition has no stored object to overwrite. A later Save
         // checks its frame and setup against the refreshed layout. Leave
         // edits to existing objects and field bindings on their own revisions.
@@ -1780,8 +1784,7 @@ impl LayoutWorkspace {
         control: (u32, Option<u64>),
         revision: om_data::layout_placement::Revision,
     ) {
-        self.canvas
-            .set_control(key, control, (0, 0), Some(revision));
+        self.canvas.set_placed_control(key, control, revision);
     }
 
     /// The host applied a change of the layout at revision `from` and left
@@ -2236,6 +2239,26 @@ mod tests {
             }
             _ => {}
         }
+    }
+
+    #[test]
+    fn a_field_placed_and_deleted_between_reads_leaves_its_control_unsaved() {
+        let mut workspace = LayoutWorkspace::default();
+        let old = Geometry::Loaded(LayoutGeometry::default());
+        workspace.set_placed_control(7, (2, Some(3)), [1; 32]);
+        workspace.objects_read(1, &old, None);
+        assert!(!workspace.take_orphaned_drafts());
+
+        // The layout can look exactly as it did before the placement.
+        let next = LayoutGeometry::default();
+        workspace.saving = true;
+        workspace.objects_read(1, &old, Some(&next));
+        assert!(!workspace.take_orphaned_drafts());
+        workspace.saving = false;
+        assert!(workspace.take_orphaned_drafts());
+        assert_eq!(workspace.controls().objects.get(&7), Some(&(2, Some(3))));
+        workspace.objects_read(1, &old, Some(&next));
+        assert!(!workspace.take_orphaned_drafts());
     }
 
     /// While Save Layout's placement is with the host, the new field is

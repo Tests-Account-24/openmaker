@@ -3020,6 +3020,11 @@ stored tab order.
   returned. This timing is OpenMaker's choice.
   - Placed: every window of the file reads the layout again, and the edit
     box shows in Layout mode and in Browse.
+    If another client deletes the field before that read, OpenMaker
+    keeps any unsaved control change and warns that it cannot be saved,
+    even if the field never appeared on the canvas
+    ([#1146](https://github.com/OpenMaker-Dev/openmaker/issues/1146)).
+    FileMaker Pro locks the layout during editing.
   - If the layout changed since it was shown (306), the host refuses the
     field placement. OpenMaker reads the layout again and keeps the new
     fields with their original revisions. Revert Layout discards them.
