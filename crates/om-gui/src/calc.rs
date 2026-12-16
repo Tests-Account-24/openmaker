@@ -4367,6 +4367,33 @@ mod tests {
         assert_eq!(text, "Run April 11, 2017 at 21:03");
         assert_eq!(substitutions[0].source, 4..12);
         assert_eq!(&text[substitutions[0].display.clone()], "April 11, 2017");
+        // In a 12-hour file the `hhmm` preset (`0083`) and As entered
+        // (`008F`) both keep the marker, as FileMaker Pro 26.1.1 showed
+        // them (#1029); As entered also keeps the seconds. Browse reads
+        // the system clock, not a fixed reading: As entered keeps the
+        // marker there too (#1077).
+        let time = |eval: &Evaluator<'_>, flags| {
+            let time = om_layout::TimeFormat {
+                flags,
+                minute_second_style: 1,
+                separator: ':',
+                am: " AM".into(),
+                pm: " PM".into(),
+                ..Default::default()
+            };
+            let format = om_layout::DataFormat {
+                time,
+                ..format.clone()
+            };
+            eval.merge_text_in_portal("{{CurrentTime}}", None, None, Some(&format), None, false)
+                .unwrap()
+                .0
+        };
+        assert_eq!(time(&eval, 0x83), "9:03 PM");
+        assert_eq!(time(&eval, 0x8f), "9:03:04 PM");
+        eval.info.now = None;
+        let now = time(&eval, 0x8f);
+        assert!(now.ends_with(" AM") || now.ends_with(" PM"), "{now}");
     }
 
     #[test]
