@@ -2,7 +2,7 @@
 //! auto-entry.md, A styled previous value). Read a stored cell's runs for
 //! the record rules, which name each style by its index in [`Styles`],
 //! then write the runs a calculation gives, the measured history among
-//! them. Only the one form this writer reproduces byte for byte is read
+//! them. Only forms this writer reproduces byte for byte are read
 //! (layout-model.md 8.1): the 12-byte header, a single character stream
 //! of at most 1000 bytes and 13-byte styles. The rules refuse a change to
 //! text in any other form, and any calculation that reads or replaces a
@@ -17,6 +17,7 @@ use super::{
 };
 use om_data::rules::{
     PreparedRecord, RecordEnvironment, StoredCell, StoredFormatting, WriteContext, WrittenRuns,
+    WrittenStyle,
 };
 use om_data::scripts::bytes_node;
 
@@ -78,8 +79,46 @@ pub(crate) fn read(node: &OwnedNode) -> (Option<StoredFormatting>, Styles) {
         };
         cells.insert(id, formatting);
     }
-    let formatting = (!cells.is_empty()).then(|| StoredFormatting::new(cells, MAX_RUNS));
+    let formatting = (!cells.is_empty()).then(|| {
+        let known = styles
+            .styles
+            .iter()
+            .enumerate()
+            .filter_map(|(id, style)| Some((id as u32, calculated_style(style)?)))
+            .collect();
+        StoredFormatting::new(cells, MAX_RUNS).with_calculated_styles(known)
+    });
     (formatting, styles)
+}
+
+/// A new record or one with no stored formatting can acquire styles.
+pub(crate) fn blank() -> StoredFormatting {
+    // Most records have no styles. Share the two empty maps across
+    // rule evaluations, including previews.
+    static BLANK: std::sync::LazyLock<StoredFormatting> = std::sync::LazyLock::new(|| {
+        StoredFormatting::new(BTreeMap::new(), MAX_RUNS).with_calculated_styles(BTreeMap::new())
+    });
+    BLANK.clone()
+}
+
+/// The attributes a formula can set, ignoring masked-out slots
+/// (layout-model.md 8.1). A stored style with any other attributes
+/// can only be copied unchanged.
+fn calculated_style(style: &Style) -> Option<WrittenStyle> {
+    if style[12] != 0 {
+        return None;
+    }
+    let mask = u16::from_be_bytes([style[0], style[1]]);
+    match mask {
+        4 if style[11] == 255 => Some(WrittenStyle::Color(u32::from_be_bytes([
+            0, style[8], style[9], style[10],
+        ]))),
+        2 | 0x3fb2 if mask == 2 || style[4..6] == [0, 0] => Some(WrittenStyle::Size {
+            points: u16::from_be_bytes([style[6], style[7]]),
+            plain: mask == 0x3fb2,
+        }),
+        _ => None,
+    }
 }
 
 /// `environment` with `formatting` for the rules to read, if any.
@@ -118,7 +157,22 @@ impl Styles {
             .iter()
             .map(|(range, style)| {
                 let style = match style {
-                    Some(index) => *self.styles.get(*index as usize)?,
+                    Some(WrittenStyle::Stored(index)) => *self.styles.get(*index as usize)?,
+                    Some(WrittenStyle::Color(rgb)) => {
+                        let mut style = default;
+                        style[..2].copy_from_slice(&4u16.to_be_bytes());
+                        style[8..11].copy_from_slice(&rgb.to_be_bytes()[1..]);
+                        style[11] = 255;
+                        style
+                    }
+                    Some(WrittenStyle::Size { points, plain }) => {
+                        let mut style = default;
+                        let mask: u16 = if *plain { 0x3fb2 } else { 2 };
+                        style[..2].copy_from_slice(&mask.to_be_bytes());
+                        style[4..6].fill(0);
+                        style[6..8].copy_from_slice(&points.to_be_bytes());
+                        style
+                    }
                     None => default,
                 };
                 Some((range.clone(), style))
@@ -180,8 +234,7 @@ pub(super) struct Stored {
 }
 
 /// `old`'s runs, when this writer would write its stream back byte for
-/// byte: the default style with no mask bits and no extension, the use
-/// counts and the order of the styles as [`encode`] gives them.
+/// byte, including style order, use counts and any terminal run.
 pub(super) fn stored(old: &OwnedNode) -> Option<Stored> {
     let cell = Cell::from_owned(old);
     let text = stored_cell_text(&cell)?;
@@ -202,7 +255,10 @@ pub(super) fn stored(old: &OwnedNode) -> Option<Stored> {
         return None;
     }
     let default: Style = raw.get(default_offset(raw)?..)?.first_chunk().copied()?;
-    if default[..2] != [0, 0] || default[12] != 0 {
+    // In the measured calculations style zero belongs to the first
+    // visible run. In the history it is an unstyled terminal run.
+    let terminal = default[..2] == [0, 0] && default[12] == 0;
+    if !terminal && calculated_style(&default).is_none() {
         return None;
     }
     let decoded = om_layout::StyledText::from_cell(&cell)?;
@@ -212,16 +268,23 @@ pub(super) fn stored(old: &OwnedNode) -> Option<Stored> {
     let mut runs = Vec::new();
     for run in decoded.character_runs {
         let style: Style = run.style.raw.try_into().ok()?;
+        if !terminal
+            && (style[..2] != [0, 0] || style[12] != 0)
+            && calculated_style(&style).is_none()
+        {
+            return None;
+        }
         runs.push((run.range, style));
     }
     // Byte equality also checks the terminal run, use counts, style
     // order, and that decoding did not discard any unknown data.
-    if runs.is_empty() || encode(&starts(&text, &runs)?, default, units)? != raw {
+    let terminal = terminal.then_some((units, default));
+    if runs.is_empty() || encode(&starts(&text, &runs)?, terminal)? != raw {
         return None;
     }
     Some(Stored {
         text,
-        default,
+        default: terminal.map_or(DEFAULT, |(_, style)| style),
         runs,
     })
 }
@@ -236,7 +299,20 @@ pub(super) fn cell(
     default: Style,
 ) -> Option<OwnedNode> {
     let units = u32::try_from(text.encode_utf16().count()).ok()?;
-    let stream = encode(&starts(text, runs)?, default, units)?;
+    let starts = starts(text, runs)?;
+    // The calculated streams start and end styled. Keep the terminal
+    // default for histories, other stored styles and plain ends.
+    let compact = default == DEFAULT
+        && starts
+            .first()
+            .is_some_and(|(_, s)| calculated_style(s).is_some())
+        && starts
+            .last()
+            .is_some_and(|(_, s)| calculated_style(s).is_some())
+        && starts
+            .iter()
+            .all(|(_, s)| *s == default || calculated_style(s).is_some());
+    let stream = encode(&starts, (!compact).then_some((units, default)))?;
     let mut children = vec![OwnedNode::leaf([0], header(bytes.len(), units))];
     for (i, piece) in bytes.chunks(1000).enumerate() {
         children.push(OwnedNode::leaf(
@@ -276,14 +352,17 @@ fn default_offset(raw: &[u8]) -> Option<usize> {
     (count <= raw.len() / 8).then(|| 16 + 8 * count)
 }
 
-fn encode(runs: &[(u32, Style)], default: Style, units: u32) -> Option<Vec<u8>> {
+fn encode(runs: &[(u32, Style)], terminal: Option<(u32, Style)>) -> Option<Vec<u8>> {
     // Every run adds 8 bytes; its style may add 21 more.
     if STREAM_BASE + 8 * runs.len() > STREAM_LIMIT {
         return None;
     }
     let mut bytes = Vec::with_capacity(STREAM_LIMIT);
-    let mut styles = vec![(default, 1u32)];
-    bytes.extend((runs.len() as u32 + 1).to_be_bytes());
+    let mut styles = Vec::new();
+    if let Some((_, default)) = terminal {
+        styles.push((default, 1u32));
+    }
+    bytes.extend((runs.len() as u32 + u32::from(terminal.is_some())).to_be_bytes());
     for &(start, style) in runs {
         let index = styles
             .iter()
@@ -296,8 +375,10 @@ fn encode(runs: &[(u32, Style)], default: Style, units: u32) -> Option<Vec<u8>> 
         bytes.extend(start.to_be_bytes());
         bytes.extend((index as u32).to_be_bytes());
     }
-    bytes.extend(units.to_be_bytes());
-    bytes.extend(0u32.to_be_bytes());
+    if let Some((units, _)) = terminal {
+        bytes.extend(units.to_be_bytes());
+        bytes.extend(0u32.to_be_bytes());
+    }
     bytes.extend((styles.len() as u32).to_be_bytes());
     for (style, uses) in styles {
         bytes.extend(uses.to_be_bytes());

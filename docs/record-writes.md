@@ -1418,8 +1418,8 @@ its runs. Each stored style reaches the evaluator as an opaque style: an
 id, equal styles sharing one, with no attributes the evaluator can see.
 The evaluator moves them as it moves any styled text (`&`, `Substitute`,
 `Filter`), merging equal neighbours, and the written cell keeps them where
-the result has them. Text the formula adds is stored in the cell's default
-style. A formula that prepends to its formatted previous value therefore
+the result has them. Unstyled additions take the cell's default style.
+A formula that prepends to its formatted previous value therefore
 keeps the old runs at their new UTF-16 offsets, as FileMaker Pro kept the
 run of the [measured history](re/auto-entry.md#a-styled-previous-value). A
 result that keeps the text and its runs leaves the cell as it was, run
@@ -1430,13 +1430,21 @@ Transaction, and imports keep runs this way, inside a transaction too:
 the import holds the formatted cells it computed, and the edits after it
 read them at Commit Transaction.
 
+On a Text field, a stored calculation or an auto-entry can give a run
+of new text a color with `TextColor` or a point size with `TextSize`
+([#2246](https://github.com/OpenMaker-Dev/openmaker/issues/2246)).
+The client stores explicit black as a color. Sized text inherits the
+layout's faces unless the formula resets them with
+`TextStyleAdd ( text ; Plain )`. Recomputing the same text and styles
+leaves the stored bytes untouched. The masks follow
+[observed record cells](re/auto-entry.md#a-styled-previous-value).
+FileMaker Pro's handling of these client writes is unmeasured.
+
 These return error 3 and write nothing:
 
-- a calculated value with a style the formula sets itself (`TextColor`,
-  `TextStyleAdd`), on a new record too. OpenMaker writes no style it did
-  not read from the cell, so such a value, saved as plain text before
-  #1429, is refused until OpenMaker can store new styles. OpenMaker
-  Server's own script writes use the same rules: they refuse it too;
+- any other new style, including a font, bold, or a color and size on
+  the same run. Non-Text fields and OpenMaker Server's own script
+  writes still refuse all new styles.
 - a function that changes the attributes of stored formatting
   (`TextFontRemove`, `TextColorRemove`, `TextStyleAdd`, ...; not
   `TextFormatRemove`), or a replacement whose style is laid over a
@@ -1472,19 +1480,20 @@ These return error 3 and write nothing:
 
 OpenMaker reads the stream forms the
 [local history rule](#local-history-on-an-edit) accepts. That rule writes
-its own styles. A result that reads no formatted text replaces formatted
-text with plain text. That FileMaker Pro does the same is inferred.
-OpenMaker Server's own writes read no stored formatting, so they write
-calculated values as plain text; how they read formatted cells is
-[#1428](https://github.com/OpenMaker-Dev/openmaker/issues/1428). A
-server script's write refuses, as the client does, a calculation that
-reads or replaces a cell with no formatting whose text it cannot read
-([#2041](https://github.com/OpenMaker-Dev/openmaker/issues/2041)), in
-the record as stored or as the script left it, a cell Duplicate Record
-copied included. The server's recalculation of stored values after a
-schema change still reads such a cell as empty
-([#2222](https://github.com/OpenMaker-Dev/openmaker/issues/2222)). For a
-styled Text global from another table, the client has no stored record
+its own styles. A plain result that reads no formatted text replaces
+formatted text with plain text. That FileMaker Pro does the same is inferred.
+
+OpenMaker Server's own writes read no stored formatting
+([#1428](https://github.com/OpenMaker-Dev/openmaker/issues/1428)).
+Like the client, a server script refuses a calculation that reads or
+replaces an unformatted cell whose text it cannot decode
+([#2041](https://github.com/OpenMaker-Dev/openmaker/issues/2041)).
+The server checks both the stored record and the record as the script
+left it, including cells copied by Duplicate Record. Recalculation after
+a schema change still reads such a cell as empty
+([#2222](https://github.com/OpenMaker-Dev/openmaker/issues/2222)).
+
+For a styled Text global from another table, the client has no stored record
 cell to keep. That separate rule still requires plain session text.
 
 Local scripted Text auto-entry supports concatenating a plain Text trigger,
