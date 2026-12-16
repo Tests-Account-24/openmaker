@@ -297,7 +297,8 @@ before the record commit writes it.
   cells it gives now, as after a trigger changed one or a vetoed commit:
   the same id, with what it drew, nothing reserved again. A
   `Get ( CurrentTimeUTCMilliseconds )` sample it draws then is not the
-  record's until a write takes it (see the clock paragraph under Limits,
+  record's until a write or its commit takes it (see the clock paragraph
+  under Limits,
   [#2162](https://github.com/OpenMaker-Dev/openmaker/issues/2162)).
 - **Values read from other records** (a lookup, a related field, a
   self-join's too, an aggregate of related records, and every field
@@ -1181,19 +1182,31 @@ and a refused or failed change leaves no sample for a later edit to save
 ([#2032](https://github.com/OpenMaker-Dev/openmaker/issues/2032)). A new
 record's first preview draws the record's samples, as New Record does. A
 preview computed again (`ScriptWrite::prepared`) draws into a copy of
-them, and the record keeps what it drew only as what the window shows: a
-later draw of the same call, by the write naming the preview or by the
-next preview, takes the sample shown instead of a new one. So a change
-written as the window showed it stores the value shown, and a sample
-drawn only for a change that is never written is not saved: a preview
-that sets the source of the stamp described below, followed by a write
-that clears it, leaves the stamp empty
-([#2162](https://github.com/OpenMaker-Dev/openmaker/issues/2162)). This
-is OpenMaker's choice. Whether FileMaker counts a value the window
-showed but never wrote as drawn is unmeasured, as is what
+them, and the record keeps what it drew only as what the window shows.
+The next evaluation of a field that can draw, by the write naming the
+preview, by its commit or by the next preview, takes the sample shown
+for each call it makes instead of drawing a new one, and drops the ones
+shown for calls it does not make. A field the write leaves to its
+commit, as one reading a related record, keeps the samples shown for it
+until the commit evaluates it. Pending reads and the kept stamp
+described below never read a shown sample. So a change written as the
+window showed it stores the value shown, and a sample drawn only for a
+change that is never written is not saved: when the source of that stamp
+was blank at the first preview, a preview computed again that sets it,
+followed by a write that clears it, leaves the stamp empty
+([#2162](https://github.com/OpenMaker-Dev/openmaker/issues/2162)). A
+shown sample is matched by field and call index within the last
+successful preview of the record, whatever branch or input made the
+call. So a write making a different call at the same index takes it
+too: with a formula that makes no call for input C, returns the clock
+for A and the clock plus 100 for B, a preview of C, a preview computed
+again for A, and a write of B save A's sample plus 100. Another preview
+of C before the write leaves nothing shown, and the write draws a new
+sample. This is OpenMaker's choice. Whether FileMaker counts a value the
+window showed but never wrote as drawn is unmeasured, as is what
 FileMaker shows for such a field between edits of an uncommitted new
-record. Applying the same sampling to duplicate, import
-and portal creations is inferred.
+record. Applying the same sampling to duplicate, import and portal
+creations is inferred.
 Evaluating a clock-dependent rule again on an existing record, and
 clock reads in hosted writes, validation and stored calculations, are
 outside this support.

@@ -45,16 +45,17 @@
 //! computed again. A preview call naming the id computes it again over the
 //! cells it gives then (a trigger changed one, a vetoed commit is retried)
 //! with the same snapshot, under the same id; the clock samples it draws
-//! then are the record's only once a write making the same call takes them
-//! (`CreationUtcClock::show`, #2162). A write outside a transaction uses
-//! the snapshot up as it sends op71. One held in a transaction keeps
-//! it with the held record ([`super::transaction`]) and uses it up when
-//! Commit Transaction submits; a reverted or refused commit leaves it for
-//! the next attempt. A preview ends with [`DataProvider::discard_prepared`],
-//! or when the file closes or reconnects. A write naming a preview the
-//! provider does not hold, holds for another table or layout, or already
-//! holds in the open transaction is refused (3) before anything is sent,
-//! rather than stored with values other than those shown.
+//! then are the record's only once a write making the same call, or its
+//! commit, takes them (`CreationUtcClock::show`, #2162). A write outside a
+//! transaction uses the snapshot up as it sends op71. One held in a
+//! transaction keeps it with the held record ([`super::transaction`]) and
+//! uses it up when Commit Transaction submits; a reverted or refused commit
+//! leaves it for the next attempt. A preview ends with
+//! [`DataProvider::discard_prepared`], or when the file closes or
+//! reconnects. A write naming a preview the provider does not hold, holds
+//! for another table or layout, or already holds in the open transaction is
+//! refused (3) before anything is sent, rather than stored with values
+//! other than those shown.
 //!
 //! A related record of another file's table, and a new record of a layout
 //! of another file's table (#43), are previewed by that file's provider,

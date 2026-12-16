@@ -570,9 +570,11 @@ struct ClockLog {
     /// The record's: what its writes and previews replay.
     drawn: BTreeMap<u64, Vec<Value>>,
     /// What the record's last preview computed again drew
-    /// ([`CreationUtcClock::show`], #2162). A draw of a call with no
-    /// sample in `drawn` takes the one shown for it, if any, rather than a
-    /// new one.
+    /// ([`CreationUtcClock::show`], #2162), by field, until the field is
+    /// evaluated again ([`CreationUtcClock::evaluated`]). A draw of a call
+    /// with no sample in `drawn` takes the one shown for it, if any,
+    /// rather than a new one. A replaying view never reads these, so a
+    /// pending read or a kept stamp sees only `drawn`.
     shown: BTreeMap<u64, Vec<Value>>,
 }
 
@@ -611,27 +613,35 @@ impl CreationUtcClock {
     /// Takes the samples of `copy`, a [`Self::private_copy`] of this log
     /// that a write drew into, once the write succeeded. Nothing draws into
     /// this log meanwhile, so `copy` holds its samples and the new ones.
-    /// What a preview showed is no longer drawn from: the write was the
-    /// change the record keeps.
+    /// What a preview showed stays only for the fields the write did not
+    /// evaluate, as one reading a related record that its commit computes
+    /// (#2162): their commit takes it for the same call.
     pub fn adopt(&self, copy: &Self) {
         if Arc::ptr_eq(&self.samples, &copy.samples) {
             return;
         }
-        let drawn = copy.log().drawn.clone();
-        let mut log = self.log();
-        log.drawn = drawn;
-        log.shown.clear();
+        let samples = copy.log().clone();
+        *self.log() = samples;
     }
 
     /// Keeps what `preview`, a [`Self::private_copy`] of this log that a
     /// new record's preview computed again drew into, showed (#2162). The
     /// record's samples stay as they were, so a sample drawn only for a
     /// previewed change is never saved. A later draw of the same call, by
-    /// a write or the next preview, takes the sample shown, so a change
-    /// written as the window showed it stores the value shown.
+    /// a write, its commit or the next preview, takes the sample shown, so
+    /// a change written as the window showed it stores the value shown.
     pub fn show(&self, preview: &Self) {
         let shown = preview.log().drawn.clone();
         self.log().shown = shown;
+    }
+
+    /// Field `field` was evaluated with this log drawing: what it took of
+    /// the samples shown for it is among the record's now, and a call it
+    /// did not make keeps none (#2162). A replaying view changes nothing.
+    fn evaluated(&self, field: u64) {
+        if !self.replay_only {
+            self.log().shown.remove(&field);
+        }
     }
 
     fn log(&self) -> std::sync::MutexGuard<'_, ClockLog> {
@@ -8482,6 +8492,9 @@ impl RecordPlan {
             )));
         }
         let text = display(&result.value, &host);
+        if let Some(clock) = &session.creation_utc_clock {
+            clock.evaluated(field);
+        }
         Ok((result.value, text))
     }
 
