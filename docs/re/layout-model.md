@@ -3529,7 +3529,9 @@ OpenMaker's runtime (`om-gui` `web_viewer`, the `web-viewer` feature):
   second window's List rows, each row its own record's, with native and
   with embedded viewports, and on a card over the app's window, whose
   close box lies over a row's viewer; on Linux a real click on that close
-  box then closes the card (`tests/web_viewer_windows_native.rs`).
+  box then closes the card, and the page the card covered shows, painted,
+  as it does again once something egui drew over it has gone
+  (`tests/web_viewer_windows_native.rs`).
 - [Documented] [Claris, Working with web viewers on layouts](https://help.claris.com/en/pro-help/content/web-viewers.html)
   describes pages in Form and List; in Table view only in the header,
   footer and top or bottom navigation parts. On portals: "You can't place a
