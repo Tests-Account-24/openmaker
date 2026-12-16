@@ -730,6 +730,15 @@ Browse shows no authoring part tabs or object kind captions.
 - For a Text equality between two Text fields, one nonempty line
   on each side must match. CR, LF, U+2028 and U+2029 separate lines.
   Each related record appears once even if several lines match.
+  Two lines match when the calculation's collation and the form the
+  target field's value index keys text in both find them equal
+  (query-program.md 7.2): a target indexed in Unicode raw (2) keeps
+  case, and one in System (1) or Unicode standard (3) keeps accents
+  ([#2044](https://github.com/OpenMaker-Dev/openmaker/issues/2044)).
+  A target in a tailored language, whose keys OpenMaker does not build,
+  compares in the collation alone, so in a Swedish file `Vall` relates
+  `Wall`. That FileMaker relates through the target's index in its form
+  is inferred; raw and Unicode standard targets are unmeasured.
   The same test applies to scans and index candidates. The
   [FileMaker Pro trials](re/auto-entry.md#calculations-over-related-fields)
   used local unsorted relationships. Applying the rule to repetitions,
@@ -790,7 +799,9 @@ Browse shows no authoring part tabs or object kind captions.
   are read so; dates, an index the host does not have yet and a refused
   join leave each record to its own read. A text key is looked up by its
   own index key (query-program.md 7.2), on its own and in a join, not read
-  as find text: characters a find reads as operators (`#`, `.`, `=`,
+  as find text, in the form of the field's index language (in a Unicode
+  raw index `B` finds `B`, not `b`): characters a find reads as
+  operators (`#`, `.`, `=`,
   quotes, as in a paper's `50#` weight or a decimal width) are its own
   (#1068). A source key with several lines, edge spaces or other control
   characters still scans. A multiline target can be found by any of
