@@ -428,6 +428,7 @@ impl Runtime {
             Some(field) if step.id() == 61 && insert.select_all => {
                 Exec::from_host(host.insert_text(field, value))
             }
+            _ if matches!(step.id(), 61 | 77) => Exec::from_host(host.insert_entry(insert, value)),
             _ => Exec::from_host(host.insert(insert, value)),
         }
     }

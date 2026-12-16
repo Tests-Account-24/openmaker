@@ -3444,11 +3444,13 @@ impl<'a> WorkerHost<'a> {
                 Some(name) => Ok(name.clone()),
                 // A portal row's field has the focus: it is not missing,
                 // but it has no name on the layout's record for this step.
+                // The step does nothing, so a script can capture the error
+                // and go on, as it could the 102 this was before.
                 None if state
                     .portal
                     .is_some_and(|row| row.row > 0 && row.field.is_some()) =>
                 {
-                    Err(HostError::Unsupported)
+                    Err(ErrorCode::UNAVAILABLE.into())
                 }
                 None => Err(ErrorCode::FIELD_MISSING.into()),
             },
@@ -3525,13 +3527,14 @@ impl<'a> WorkerHost<'a> {
                 return self.insert_portal_value(field, editor, &value);
             }
         }
-        self.insert(
-            InsertTarget {
-                field: Some(field),
-                select_all: true,
-            },
-            value,
-        )
+        let target = InsertTarget {
+            field: Some(field),
+            select_all: true,
+        };
+        if let Some((field, record)) = self.entered_insert_target(target) {
+            return self.insert_entered(field, record, true, &value);
+        }
+        self.insert(target, value)
     }
 
     /// `current` with `inserted` in place of what an insert replaces: all
@@ -3568,8 +3571,30 @@ impl<'a> WorkerHost<'a> {
         (text, (!at_end).then_some((caret as u64 + 1, 0)))
     }
 
+    /// The field entered on a saved portal row and that row's record, when
+    /// Insert Text or Insert Calculated Result has no target or names
+    /// that field. `None` leaves the step to [`Fields::insert`]: a row
+    /// being created, or the creation row, keeps the named path there
+    /// ([#2017](https://github.com/OpenMaker-Dev/openmaker/issues/2017),
+    /// [#2182](https://github.com/OpenMaker-Dev/openmaker/issues/2182)).
+    fn entered_insert_target(&mut self, target: InsertTarget) -> Option<(FieldRef, u64)> {
+        let field = self.entered_portal_field().filter(|entered| {
+            target.field.is_none_or(|field| {
+                (field.occurrence, field.field, field.repetition.max(1))
+                    == (entered.occurrence, entered.field, entered.repetition)
+            })
+        })?;
+        if field.repetition != 1 || !self.related_insert(field) {
+            return None;
+        }
+        match self.active_row_target(field.occurrence) {
+            Ok(Some(PortalIdentity::Record(record))) => Some((field, record)),
+            _ => None,
+        }
+    }
+
     /// Insert into `field`, the field entered on the active portal row
-    /// ([`Self::entered_portal_field`]), whose saved record is `record`,
+    /// ([`Self::entered_insert_target`]), whose saved record is `record`,
     /// through the related editor a named insert uses
     /// (`replace_related_text`). With Select the value replaces the
     /// field's contents, as for a named related field. Without it the
@@ -3586,9 +3611,14 @@ impl<'a> WorkerHost<'a> {
             .schema()
             .and_then(|schema| schema.field(field.occurrence, field.field))
             .is_none_or(|def| def.value_type == ValueType::Container);
+        // An empty value can be a calculation that is missing (the
+        // runtime gives it as empty text) or failed. As the selected
+        // row's editor does (`insert_portal_value`), refuse it rather
+        // than erase the saved value or a selection in it.
         if self.s.file.window.state.mode != Mode::Browse
             || matches!(value, Value::Container(_))
             || container
+            || self.text(value).is_empty()
         {
             return Err(HostError::Unsupported);
         }
@@ -6434,33 +6464,22 @@ impl Fields for WorkerHost<'_> {
         self.insert_selecting(field, value, false)
     }
 
+    /// The field entered on a portal row has no name on the layout's
+    /// record. Insert Text and Insert Calculated Result with no target, or
+    /// naming that field, write its row through the related editor before
+    /// any name is asked for
+    /// ([#2150](https://github.com/OpenMaker-Dev/openmaker/issues/2150)).
+    fn insert_entry(&mut self, target: InsertTarget, value: Value) -> HostResult {
+        if let Some((field, record)) = self.entered_insert_target(target) {
+            return self.insert_entered(field, record, target.select_all, &value);
+        }
+        self.insert(target, value)
+    }
+
     /// Insert Text and the other insert steps: into the focused field the
     /// text replaces its selection, as typing does, and the insertion
     /// point follows it; the field is being typed into until it is left.
     fn insert(&mut self, target: InsertTarget, value: Value) -> HostResult {
-        // The field entered on a portal row has no name on the layout's
-        // record. With no target, or naming that field, the step writes
-        // its row through the related editor before any name is asked for
-        // ([#2150](https://github.com/OpenMaker-Dev/openmaker/issues/2150)).
-        let entered = self.entered_portal_field().filter(|entered| {
-            target.field.is_none_or(|field| {
-                (field.occurrence, field.field, field.repetition.max(1))
-                    == (entered.occurrence, entered.field, entered.repetition)
-            })
-        });
-        if let Some(field) = entered.filter(|&field| field.repetition == 1) {
-            // Only on a saved row: a row being created, or the creation
-            // row, keeps the named path below
-            // ([#2017](https://github.com/OpenMaker-Dev/openmaker/issues/2017),
-            // [#2182](https://github.com/OpenMaker-Dev/openmaker/issues/2182)).
-            if self.related_insert(field) {
-                if let Ok(Some(PortalIdentity::Record(record))) =
-                    self.active_row_target(field.occurrence)
-                {
-                    return self.insert_entered(field, record, target.select_all, &value);
-                }
-            }
-        }
         let name = self.target_name(target.field)?;
         if let Some(field) = target.field.filter(|&field| self.related_insert(field)) {
             // An entire text replacement needs no selection or text read

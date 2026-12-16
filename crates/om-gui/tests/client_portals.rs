@@ -9359,13 +9359,22 @@ fn insert_text_select_commits_to_the_related_occurrence_of_the_same_table() {
 /// text: a saved Number `7` becomes `79`, as there, and an ordinary Text
 /// field takes it the same way (unmeasured). Naming that field with
 /// Select on replaces its text. Revert Record drops the insert, which a
-/// second insert and Commit Records then store.
+/// second insert and Commit Records then store. Set Field with no target
+/// does not take this path: it fails with 3, which error capture
+/// catches, and writes nothing. Insert Calculated Result without its
+/// calculation, which gives empty text, must not erase the saved `7`.
 #[test]
 fn insert_text_writes_the_field_entered_on_a_saved_portal_row() {
     const AMOUNT: u64 = 3;
-    let insert = |target: Option<u64>, text: &str| {
-        let mut step = ScriptStep::new(61);
-        step.set_text(0, Some(text));
+    // Insert Text (61) or Set Field (76) with `text`, naming `target`
+    // with Select on, or with no target.
+    let insert = |id: u16, target: Option<u64>, text: &str| {
+        let mut step = ScriptStep::new(id);
+        if id == 61 {
+            step.set_text(0, Some(text));
+        } else {
+            step.set_calculation(0, Some(&calc(&format!("\"{text}\""))));
+        }
         if let Some(field) = target {
             step.set_field_spec(0, Some(field_spec(NOTES_OCCURRENCE, field, 0)));
             step.set_flag(flag::SELECT_ALL, true);
@@ -9374,15 +9383,25 @@ fn insert_text_writes_the_field_entered_on_a_saved_portal_row() {
     };
     let read = "Get ( LastError ) & \":\" & Get ( ActivePortalRowNumber ) & \":\" & \
                 Get ( ActiveFieldContents ) & \":\" & Get ( ActiveSelectionStart )";
-    // Script, field entered, Insert Text's target and text; what each
-    // insert reads after the step, and what is stored after the commit.
-    // Each case starts from the text the one before stored.
+    // Script, field entered, the step, its target and text; what each
+    // step reads after it, and what is stored after the commit. Each
+    // case starts from the text the one before stored.
     let cases = [
-        (140, "Number", AMOUNT, None, "9", "0:2:7:2 0:2:79:3", "79"),
+        (
+            140,
+            "Number",
+            AMOUNT,
+            61,
+            None,
+            "9",
+            "0:2:7:2 0:2:79:3",
+            "79",
+        ),
         (
             141,
             "Appended",
             BODY,
+            61,
             None,
             "9",
             "0:2:second:7 0:2:second9:8",
@@ -9392,12 +9411,37 @@ fn insert_text_writes_the_field_entered_on_a_saved_portal_row() {
             142,
             "Replaced",
             BODY,
+            61,
             Some(BODY),
             "new",
             "0:2:second9:8 0:2:new:4",
             "new",
         ),
+        (
+            143,
+            "Unset",
+            BODY,
+            76,
+            None,
+            "x",
+            "0:2:new:4 3:2:new:4",
+            "new",
+        ),
     ];
+    let enter = |field: u64| {
+        [
+            go_to_field(NOTES_OCCURRENCE, field),
+            go_to_portal_row_number("2"),
+            go_to_field(NOTES_OCCURRENCE, field),
+        ]
+    };
+    let start = || {
+        vec![
+            fixture::on(86, true),
+            fixture::go_to_layout(PORTALS),
+            fixture::go_to_record(1),
+        ]
+    };
     let hosted = host_with("insert-entered-row", |root| {
         fixture::add_field(root, NOTES, AMOUNT, "Amount", 1, 2, 0, 0, 0);
         // Note 3, "second", is the portal's row 2.
@@ -9415,28 +9459,19 @@ fn insert_text_writes_the_field_entered_on_a_saved_portal_row() {
             &[&[4], &[5], &uint_segment(PORTALS), &[7]],
             OwnedNode::leaf(Vec::new(), portal_store_columns(PORTAL_FLAGS, 0, AMOUNT)),
         );
-        for (id, name, field, target, text, ..) in cases {
-            let enter = [
-                go_to_field(NOTES_OCCURRENCE, field),
-                go_to_portal_row_number("2"),
-                go_to_field(NOTES_OCCURRENCE, field),
-            ];
-            let mut steps = vec![
-                fixture::on(86, true),
-                fixture::go_to_layout(PORTALS),
-                fixture::go_to_record(1),
-            ];
-            steps.extend(enter.clone());
+        for (id, name, field, step, target, text, ..) in cases {
+            let mut steps = start();
+            steps.extend(enter(field));
             steps.extend([
-                insert(target, text),
+                insert(step, target, text),
                 note("$insert", read),
                 without_dialog(51),
                 note("$revert", "Get ( LastError )"),
             ]);
-            steps.extend(enter);
+            steps.extend(enter(field));
             steps.extend([
                 note("$before", read),
-                insert(target, text),
+                insert(step, target, text),
                 note("$again", read),
                 without_dialog(75),
                 show(&format!(
@@ -9446,18 +9481,37 @@ fn insert_text_writes_the_field_entered_on_a_saved_portal_row() {
             ]);
             add_script(root, &fixture::script(id, name, steps));
         }
+        // Insert Calculated Result [Select; Notes::Amount] with no
+        // calculation, then Commit Records.
+        let mut missing = ScriptStep::new(77);
+        missing.set_field_spec(0, Some(field_spec(NOTES_OCCURRENCE, AMOUNT, 0)));
+        missing.set_flag(flag::SELECT_ALL, true);
+        let mut steps = start();
+        steps.extend(enter(AMOUNT));
+        steps.extend([missing, without_dialog(75)]);
+        add_script(root, &fixture::script(144, "Missing", steps));
     });
-    let mut app = open(&hosted);
-    for (_, name, field, _, _, reads, saved) in cases {
-        expect(&mut app, name, &format!("{name} 0/1 {reads} 0"));
+    // Row 2's stored value of `field`.
+    let saved = |field: u64| {
         let notes = stored(&hosted, NOTES, &[(field, 1)]);
-        assert_eq!(
-            notes
-                .iter()
-                .find(|(id, _)| *id == 3)
-                .map(|(_, v)| v[0].as_str()),
-            Some(saved),
-            "{notes:?}"
-        );
+        let row = notes.iter().find(|(id, _)| *id == 3);
+        row.map(|(_, v)| v[0].clone())
+    };
+    let mut app = open(&hosted);
+    // The step refuses the empty result and stops the script before the
+    // commit. The Number case after it reads the 7 again.
+    run_script(&mut app, "Missing");
+    common::wait_until(&mut app, "the refused empty insert", |app| {
+        !app.state().script_running()
+            && app
+                .state()
+                .error()
+                .is_some_and(|e| e.contains("(Insert Calculated Result) is not supported"))
+    });
+    common::click(&mut app, "OK");
+    assert_eq!(saved(AMOUNT).as_deref(), Some("7"));
+    for (_, name, field, _, _, _, reads, text) in cases {
+        expect(&mut app, name, &format!("{name} 0/1 {reads} 0"));
+        assert_eq!(saved(field).as_deref(), Some(text), "{name}");
     }
 }

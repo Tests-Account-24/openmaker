@@ -2776,7 +2776,9 @@ creating Attachments; its option word is 257.
   Revert returned 0. [I] With no caret the insert goes at the end of
   the row's text, as for a field of the layout's own table. [U] A Text
   field, a caret or selection inside the text, rows being created,
-  and hosted files.
+  hosted files, an empty value (Insert Calculated Result with no
+  calculation), and other steps with no target there, such as Set
+  Field.
 - Delete Portal Row without an active row is 3; with one it deletes the
   row's record (the creation row: nothing) and no row is active
   afterwards; the deletion is the parent's: Revert Record brings it back.
