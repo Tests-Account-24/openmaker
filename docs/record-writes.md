@@ -2705,16 +2705,8 @@ How OpenMaker performs it:
   it (battery s42), or in creation order through an unsorted one (battery
   s41 measured "also to the value it had"). The source is the provider's
   calculation source, whose value index narrows the candidates, or
-  OpenMaker Server's session records. A Text match field indexed in a
-  language whose keys OpenMaker does not build (a tailoring, such as
-  Swedish or German) is not narrowed by its index: that index need not
-  hold the value's English key (Swedish keys `Øre` apart from English),
-  and finding nothing there would apply the lookup's no-match option
-  over the stored value. The provider scans the related table instead,
-  as its own related reads do
-  ([#2100](https://github.com/OpenMaker-Dev/openmaker/issues/2100)).
-  Plain keys can be read before the write is computed. A calculated
-  source key is computed first; the
+  OpenMaker Server's session records. Plain keys can be read before the
+  write is computed. A calculated source key is computed first; the
   evaluator demands a read with that final key before copying or running
   dependent calculations. Lookup match dependencies participate in cycle
   detection and previews. Missing or deferred computed keys never become
@@ -2741,6 +2733,20 @@ How OpenMaker performs it:
   A server script stopped or out of time while its lookup reads the
   related table ends the read at the next record, list or 500-record
   download with error 1, before anything is copied or written.
+- A write that fires a lookup whose relationship compares a Text field
+  indexed in a language whose keys OpenMaker does not build (a
+  tailoring, such as Swedish or German, or language 0 in a file whose
+  language is unknown) is refused with error 3 too, unless a match value
+  is empty, which relates nothing. Neither the English key nor a scan in the calculation's
+  collation says which records such an index relates: an English file's
+  scan finds `Øre` equal to `Ore`, which Swedish keys apart
+  (query-program.md 7.2), and copying the wrong record's value, or
+  applying the no-match option, would overwrite the stored value
+  ([#2100](https://github.com/OpenMaker-Dev/openmaker/issues/2100)).
+  This holds for every write that fires the lookup: an edit, New
+  Record, Set Field, an import and Relookup Field Contents, on the
+  desktop and in OpenMaker Server's scripts. It waits for those keys
+  ([#299](https://github.com/OpenMaker-Dev/openmaker/issues/299)).
 - Scripts and imports that perform auto-entry fire lookups as a user's
   entry does. That is unmeasured.
 - The looked-up value appears when the record is written, not when Tab
@@ -2782,7 +2788,11 @@ the reader's dependencies so a calculated key runs after its inputs and
 before the related read and its consumers. A prefetched answer with other
 keys is blocked; only a relationship the expression actually follows
 demands another read, within the existing retry/cancellation budgets.
-A calculated source key whose evaluation has not settled is also blocked.
+A calculated source key whose evaluation has not settled is also blocked,
+and so is a relationship that compares a Text field indexed in a language
+whose keys OpenMaker does not build, unless a match value is empty: an
+expression that follows it refuses the write with 3, as such a lookup
+does ([#2100](https://github.com/OpenMaker-Dev/openmaker/issues/2100)).
 A calculation skipped because all its inputs are empty with `0x20` clear
 has a final empty value; that is not an unfinished key.
 Deferred, missing, global, unstored, cyclic or unsupported inputs never

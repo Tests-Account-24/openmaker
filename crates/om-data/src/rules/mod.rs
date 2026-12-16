@@ -4320,6 +4320,54 @@ impl RecordPlan {
         Some(path)
     }
 
+    /// The Text field, as `Occurrence::Field`, through whose value index
+    /// the write's relationship from `from` to `to` relates records in a
+    /// form OpenMaker does not build ([`value_text_keys`]: a tailored index
+    /// language, or language 0 in a file whose language is unknown), when
+    /// `keys`, the match values of the first relationship, leave which
+    /// records relate unknown. Neither that index probed with an English
+    /// key nor a scan in the calculation's collation answers for it: an
+    /// English file's scan finds `Øre` equal to `Ore`, which Swedish keys
+    /// apart (query-program.md 7.2), and a lookup's no-match option or a
+    /// wrong first record would then overwrite the stored value
+    /// ([#2100](https://github.com/OpenMaker-Dev/openmaker/issues/2100)).
+    /// `None` when every Text field compared is in a form OpenMaker
+    /// builds, or when an equality's value is empty, which relates nothing
+    /// in any language (file-metadata.md 4.3).
+    fn unbuilt_index(&self, (from, to): (u64, u64), keys: &[String]) -> Option<String> {
+        use crate::meta::JoinOp;
+        let path = self.write_path(from, to)?;
+        if path.first().is_some_and(|hop| {
+            hop.predicates
+                .iter()
+                .zip(keys)
+                .any(|(predicate, key)| predicate.op == JoinOp::Equal && key.is_empty())
+        }) {
+            return None;
+        }
+        path.iter().find_map(|hop| {
+            let table = self.schema.table_of(hop.to)?;
+            let file_language = match self.schema.table_context(table.id) {
+                Some(file) => file.file_language(),
+                None => self.schema.file_language(),
+            };
+            let field = hop
+                .predicates
+                .iter()
+                .filter(|predicate| predicate.op != JoinOp::Cartesian)
+                .filter_map(|predicate| table.fields.get(&predicate.right))
+                .find(|field| {
+                    field.value_type == ValueType::Text
+                        && value_text_keys(field.language, file_language).is_none()
+                })?;
+            let occurrence = self
+                .schema
+                .occurrence(hop.to)
+                .map_or(table.name.as_str(), |o| o.name.as_str());
+            Some(format!("{occurrence}::{}", field.name))
+        })
+    }
+
     /// Each occurrence the table's formulas read related fields through,
     /// by the context they read it from: the relationship's match fields
     /// of this table and the fields read there and matched on.
@@ -4475,6 +4523,20 @@ impl RecordPlan {
                 }
                 None => Self::lookup_keys(lookup, &row),
             };
+            // Before anything is copied or a no-match option applied: every
+            // write that fires the lookup (an edit, New Record, Set Field,
+            // an import, Relookup) comes here.
+            if let Some(through) = self.unbuilt_index((lookup.from, lookup.to), &keys) {
+                return Err(DataError::with_code(
+                    error::UNAVAILABLE,
+                    format!(
+                        "Field {}: its lookup matches through {through}, indexed in a language \
+                         whose keys OpenMaker does not build, so which record it copies from is \
+                         not known. No values were changed.",
+                        field.name
+                    ),
+                ));
+            }
             let found = self.first_related(lookup, &keys, source).map_err(|e| {
                 let reason = if e == om_calc::CalcError::CANCELED {
                     "the script was stopped while its related record was read"
@@ -7728,6 +7790,9 @@ impl RecordPlan {
         let mut stale = Vec::new();
         let mut unfinished = BTreeSet::new();
         let mut blocked = BTreeSet::new();
+        // Occurrences related through an index OpenMaker does not key
+        // (`unbuilt_index`), by that field.
+        let mut unbuilt = BTreeMap::new();
         for occurrence in occurrences {
             let Some(read) = reads.get(&(context, occurrence)) else {
                 continue;
@@ -7768,6 +7833,16 @@ impl RecordPlan {
                             && entry == GroupedAutoEntry::Replace
                             && row.get(&group).is_none_or(String::is_empty)
                     });
+            // Which records relate is not known, so a branch that follows
+            // the relationship refuses the write, as a lookup through it
+            // does (#2100); the related records read for it are not used.
+            if !empty_group {
+                if let Some(through) = self.unbuilt_index((context, occurrence), &keys) {
+                    blocked.insert(occurrence);
+                    unbuilt.insert(occurrence, through);
+                    continue;
+                }
+            }
             let (read_keys, found) = if empty_group {
                 // The equality key is empty, so no peer can participate.
                 (keys.as_slice(), &[][..])
@@ -7968,6 +8043,16 @@ impl RecordPlan {
         let followed = source.followed.take();
         if !followed.is_empty() {
             let name = self.fields.get(&field).map_or("", |f| f.name.as_str());
+            if let Some(through) = followed.iter().find_map(|o| unbuilt.get(o)) {
+                return Err(RunError::Unread(DataError::with_code(
+                    error::UNAVAILABLE,
+                    format!(
+                        "Field {name}: its calculation reads related records through {through}, \
+                         indexed in a language whose keys OpenMaker does not build, so which \
+                         records relate is not known. No values were changed."
+                    ),
+                )));
+            }
             if followed
                 .iter()
                 .any(|occurrence| unfinished.contains(occurrence))
@@ -13924,15 +14009,8 @@ mod tests {
             row.set(3, 1, Value::number(price));
             source.put_record(0x8003, id, row);
         }
-        for global in [false, true] {
-            let mut gate = FieldDef::data(2, "Gate", ValueType::Text);
-            gate.global = global;
-            gate.options = if global { 0x10004 } else { 0xa000_0000 };
-            file.add_field(0x8003, gate);
-            let plan = |local| RecordPlan::from_desktop_file_schema(&table, &tree, &file, local);
-            assert_eq!(plan(false).is_err(), global);
-            let plan = plan(true).unwrap();
-            let create = |key: &str, tokens: &str| -> Result<Option<String>, DataError> {
+        let create_in =
+            |plan: &RecordPlan, key: &str, tokens: &str| -> Result<Option<String>, DataError> {
                 let mut env = environment();
                 let old = BTreeMap::new();
                 let changes =
@@ -13958,6 +14036,15 @@ mod tests {
                 }
                 unreachable!()
             };
+        for global in [false, true] {
+            let mut gate = FieldDef::data(2, "Gate", ValueType::Text);
+            gate.global = global;
+            gate.options = if global { 0x10004 } else { 0xa000_0000 };
+            file.add_field(0x8003, gate);
+            let plan = |local| RecordPlan::from_desktop_file_schema(&table, &tree, &file, local);
+            assert_eq!(plan(false).is_err(), global);
+            let plan = plan(true).unwrap();
+            let create = |key: &str, tokens: &str| create_in(&plan, key, tokens);
             assert_eq!(
                 create("K1", "").unwrap().as_deref(),
                 global.then_some("316")
@@ -13997,6 +14084,22 @@ mod tests {
                 both.unwrap();
             }
         }
+        // Through a match field indexed in Swedish, whose keys OpenMaker
+        // does not build, which samples relate is not known: the Price an
+        // auto-entry reads is refused, not guessed (#2100). An empty key
+        // relates nothing in any language.
+        let mut code = FieldDef::data(1, "Code", ValueType::Text);
+        code.language = 41;
+        file.add_field(0x8003, code);
+        let plan = RecordPlan::from_desktop_file_schema(&table, &tree, &file, true).unwrap();
+        let refused = create_in(&plan, "K1", "Match").unwrap_err();
+        assert_eq!(refused.code, Some(3), "{}", refused.message);
+        assert!(
+            refused.message.contains("Samples::Code"),
+            "{}",
+            refused.message
+        );
+        assert_eq!(create_in(&plan, "", "Match").unwrap(), None);
     }
 
     /// The two lookups FileMaker Pro 26.0.3 saved and ran (auto-entry.md,

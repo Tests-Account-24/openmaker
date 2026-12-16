@@ -1253,10 +1253,11 @@ impl CalcSource for NativeSource<'_> {
                     // An index in a language whose keys OpenMaker does not
                     // build (a tailoring), or of a file whose language is
                     // unknown, need not hold a text under its English key
-                    // (Swedish keys `Øre` otherwise): finding nothing there
-                    // is no answer, and a write's lookup would apply its
-                    // no-match option over the stored value
-                    // ([#2100](https://github.com/OpenMaker-Dev/openmaker/issues/2100)).
+                    // (Swedish keys `Øre` otherwise): what it finds there is
+                    // no answer, so a read scans. A write's lookup through
+                    // it is refused before it asks
+                    // (`RecordPlan::unbuilt_index`,
+                    // [#2100](https://github.com/OpenMaker-Dev/openmaker/issues/2100)).
                     let file_language = match self.schema.table_context(table) {
                         Some(file) => file.file_language(),
                         None => self.schema.file_language(),
