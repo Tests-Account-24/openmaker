@@ -587,7 +587,14 @@ fn sliding_preview_measures_shrunk_parts_like_the_pdf_and_keeps_browse_state() {
         .map(|id| top(&app, &format!("Row {id:02} - café")))
         .collect();
     assert_eq!(fixed.len(), 6);
-    assert!(fixed.iter().zip(&names).all(|(f, n)| near(f - n, 0.0)));
+    // Their frames share a top; each label covers its line, which sits as
+    // far below the Name's on every record, within the frames' insets.
+    let offset = fixed[0] - names[0];
+    assert!(
+        (0.0..=2.0).contains(&offset)
+            && (fixed.iter().zip(&names)).all(|(f, n)| near(f - n - offset, 0.0)),
+        "{fixed:?} {names:?}"
+    );
     assert!(app.query_by_label("Row 06 - café").is_none());
     assert!(app.query_by_label("Region West").is_none());
     shot(&mut app, "sliding-first");

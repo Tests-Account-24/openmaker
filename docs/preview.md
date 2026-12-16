@@ -123,7 +123,14 @@ Screen readers read each printed line of text as a label. A line printed
 in two sizes, a caption beside its merged value or a literal in two sizes,
 is one label, its runs joined as written with no separator added; a caption
 whose value is empty reads alone. Another object on the same baseline keeps
-its own label. A
+its own label. Each label covers its line where it is drawn: from the
+line's start across its characters' advances, and from the face's ascent
+above the baseline to its descent below, turned with a turned label, and
+only what of it the box its text is cut at, the portal row and the part
+leave. A line cut away entirely keeps its label with an empty box on the
+edge it is cut at; whether such a line should stay exposed at all is
+[#1302](https://github.com/OpenMaker-Dev/openmaker/issues/1302). These
+per-line bounds are OpenMaker's choice. A
 [checkbox set](portable-pdf.md#checkbox-sets) reads as its drawn choices
 instead: each is a checkbox where it is drawn, in its own portal row, named
 by its value, checked when its box is crossed, and disabled, as Browse

@@ -1660,6 +1660,22 @@ impl TextLine {
         out
     }
 
+    /// The box the line takes: from its start across its glyphs' advances,
+    /// and from its face's ascent above the baseline to its descent below,
+    /// at the line's size. Preview's accessible label for the line covers it
+    /// [I: what FileMaker Pro's Preview exposes is unmeasured].
+    pub(crate) fn extent(&self) -> Rect {
+        let face = self.face.face();
+        let unit = self.size / f64::from(face.units_per_em());
+        Rect {
+            left: self.x,
+            top: self.baseline - f64::from(face.ascender()) * unit,
+            right: self.x + self.glyphs.iter().map(|g| g.1).sum::<f64>(),
+            bottom: self.baseline - f64::from(face.descender()) * unit,
+            ..Default::default()
+        }
+    }
+
     /// The line's parts of one color: its glyphs, their color, and where the
     /// first starts.
     pub(crate) fn parts(&self) -> impl Iterator<Item = (&[(u16, f64, char)], Color, f64)> + '_ {

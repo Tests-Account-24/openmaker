@@ -541,6 +541,25 @@ fn condense_glyph(galley: &mut std::sync::Arc<egui::Galley>, stretch: report::St
     }
 }
 
+/// What of `line` shows in `area`. A line cut away entirely keeps an empty
+/// rect on the edge of `area` it lies beyond, not an inverted one, so its
+/// label marks no part of the page that does not show it.
+fn shown(line: Rect, area: Rect) -> Rect {
+    let cut = line.intersect(area);
+    let axis = |min: f32, max: f32, middle: f32, low: f32, high: f32| {
+        if min <= max {
+            (min, max)
+        } else {
+            let edge = middle.max(low).min(high);
+            (edge, edge)
+        }
+    };
+    let center = line.center();
+    let (left, right) = axis(cut.min.x, cut.max.x, center.x, area.min.x, area.max.x);
+    let (top, bottom) = axis(cut.min.y, cut.max.y, center.y, area.min.y, area.max.y);
+    Rect::from_min_max(pos2(left, top), pos2(right, bottom))
+}
+
 pub(crate) fn paint(
     ui: &mut Ui,
     scene: &report::ReportPage,
@@ -720,20 +739,30 @@ pub(crate) fn paint(
                     // field editor or interaction in the read-only scene. A
                     // run that continues a line (a caption's value) reads on
                     // from it as written, adding no separator; other objects
-                    // on the same baseline keep their own labels. A checkbox
-                    // set's lines are its items' labels, which name the
-                    // items below.
+                    // on the same baseline keep their own labels. Each label
+                    // covers its lines where they are drawn, turned with the
+                    // object, and only what of them their clip, the portal
+                    // row and the part leave. A checkbox set's lines are its
+                    // items' labels, which name the items below.
                     if object.checks.is_empty() {
-                        let mut labels: Vec<String> = Vec::new();
+                        let mut labels: Vec<(String, Rect)> = Vec::new();
                         for line in &object.text {
                             let text = line.glyphs.iter().map(|g| g.2);
+                            let mut area = visible(rect(&part.bounds));
+                            if let Some(clip) = &line.clip {
+                                area = area.intersect(turn.rect(center, rect(clip)));
+                            }
+                            let drawn = shown(turn.rect(center, rect(&line.extent())), area);
                             match labels.last_mut() {
-                                Some(label) if line.continues => label.extend(text),
-                                _ => labels.push(text.collect()),
+                                Some((label, bounds)) if line.continues => {
+                                    label.extend(text);
+                                    *bounds = bounds.union(drawn);
+                                }
+                                _ => labels.push((text.collect(), drawn)),
                             }
                         }
-                        for label in labels {
-                            let response = ui.allocate_rect(visible(r), Sense::hover());
+                        for (label, bounds) in labels {
+                            let response = ui.allocate_rect(bounds, Sense::hover());
                             response.widget_info(|| {
                                 egui::WidgetInfo::labeled(egui::Role::Label, true, &label)
                             });
