@@ -465,38 +465,43 @@ impl Scheduler {
                 return;
             }
             state.started = true;
-            let now = state.clock.now();
-            for entry in &mut state.entries {
-                entry.next = next_run(&entry.schedule, &now);
-                match &entry.next {
-                    Some(next) => info!(
-                        "Schedule {:?} runs next at {}",
-                        entry.schedule.name,
-                        next.datetime()
-                    ),
-                    None if entry.schedule.enabled => {
-                        info!("Schedule {:?} has no run ahead", entry.schedule.name)
-                    }
-                    None => {}
-                }
-            }
-            let scheduler = self.clone();
-            let shared = shared.clone();
-            let thread = std::thread::Builder::new()
-                .name("schedules".into())
-                .spawn(move || scheduler.serve(&shared));
-            match thread {
-                Ok(thread) => state.thread = Some(thread),
-                Err(e) => {
-                    error!("schedules cannot run: {e}");
-                    return;
-                }
-            }
             state.clock.clone()
         };
-        // Outside the state's lock: a manual clock wakes the scheduler
-        // under its own.
+        // Follow the clock before the thread first looks at it. Once it has,
+        // `wait_idle` says the scheduler caught up and the caller may move
+        // the clock at once: a waker registered after that would miss the
+        // move, and the runs it made due would wait for the thread's next
+        // look, up to `MAX_SLEEP` later. Outside the state's lock: a manual
+        // clock wakes the scheduler under its own.
         clock.watch(ClockWaker(Arc::downgrade(self)));
+        let mut state = self.lock();
+        if state.stopped {
+            return;
+        }
+        let now = state.clock.now();
+        for entry in &mut state.entries {
+            entry.next = next_run(&entry.schedule, &now);
+            match &entry.next {
+                Some(next) => info!(
+                    "Schedule {:?} runs next at {}",
+                    entry.schedule.name,
+                    next.datetime()
+                ),
+                None if entry.schedule.enabled => {
+                    info!("Schedule {:?} has no run ahead", entry.schedule.name)
+                }
+                None => {}
+            }
+        }
+        let scheduler = self.clone();
+        let shared = shared.clone();
+        let thread = std::thread::Builder::new()
+            .name("schedules".into())
+            .spawn(move || scheduler.serve(&shared));
+        match thread {
+            Ok(thread) => state.thread = Some(thread),
+            Err(e) => error!("schedules cannot run: {e}"),
+        }
     }
 
     /// Stop starting runs, for good, and end the scheduler's thread. Runs

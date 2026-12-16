@@ -17,9 +17,9 @@ use jiff::tz::TimeZone;
 use jiff::Zoned;
 use om_hbam::HbamFile;
 use om_server::{
-    AbortReason, Days, HostedFile, Identity, ManualClock, Repeat, Schedule, ScheduleError,
-    ScheduleStatus, ScheduleTask, ScriptLimits, ScriptTask, Server, ServerConfig, ServerHandle,
-    ServerIdentity, Times,
+    AbortReason, Clock, ClockWaker, Days, HostedFile, Identity, ManualClock, Repeat, Schedule,
+    ScheduleError, ScheduleStatus, ScheduleTask, ScriptLimits, ScriptTask, Server, ServerConfig,
+    ServerHandle, ServerIdentity, Times,
 };
 
 const WAIT: Duration = Duration::from_secs(20);
@@ -30,6 +30,27 @@ fn at(h: i8, m: i8) -> Zoned {
         .at(h, m, 0, 0)
         .to_zoned(TimeZone::UTC)
         .unwrap()
+}
+
+/// A [`ManualClock`] that takes a while to start waking a scheduler that
+/// follows it. A scheduler whose thread looks at the clock before it can be
+/// woken would let [`start`] return, and the test move the clock, unheard:
+/// the runs due would wait for the thread's next look a minute later.
+struct SlowToWatch(Arc<ManualClock>);
+
+impl Clock for SlowToWatch {
+    fn now(&self) -> Zoned {
+        self.0.now()
+    }
+
+    fn until(&self, at: &Zoned) -> Option<Duration> {
+        self.0.until(at)
+    }
+
+    fn watch(&self, waker: ClockWaker) {
+        std::thread::sleep(Duration::from_millis(200));
+        self.0.watch(waker);
+    }
 }
 
 /// A server hosting `file` with `schedules` on `clock`, serving; the file's
@@ -58,7 +79,7 @@ fn start(
     let server = Server::bind("127.0.0.1:0", config, identity)
         .unwrap()
         .with_script_limits(limits)
-        .with_clock(clock.clone())
+        .with_clock(Arc::new(SlowToWatch(clock.clone())))
         .with_schedules(schedules)
         .unwrap();
     // Reads through views are answered through the test view too, and
