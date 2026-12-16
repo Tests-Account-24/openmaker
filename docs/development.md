@@ -858,6 +858,14 @@ Each of these cost a debugging round:
   same frame. A test can then never see the state in between, such as
   `common::saving`: check the state before the input and wait for the
   end state.
+- A script that puts a window on another layout (Go to Layout, New Window)
+  can end before the window has that layout's definition, which it asks
+  for as the script's update arrives. Until the definition arrives the
+  window knows none of the layout's triggers, and a command goes on
+  without them: File > Close closes the window without its OnWindowClose
+  ([#2237](https://github.com/OpenMaker-Dev/openmaker/issues/2237)).
+  Before a command whose layout trigger the test relies on, wait for that
+  window to be in front and `is_settled()`.
 
 ## Debugging
 
