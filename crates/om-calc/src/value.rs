@@ -238,6 +238,15 @@ pub enum Value {
     /// Date operations use the parsed date; text reads retain the stored
     /// presentation. Explicit casts and arithmetic produce ordinary dates.
     DateText(Date, Text),
+    /// A date field's stored text that is no date (`Widget 42`, which a
+    /// lookup copies there). `+` and `-` read it as an invalid date, a date
+    /// that counts as 0 days (`D + 1` = 1/1/0001), and `IsValid` is 0
+    /// (auto-entry.md "Lookups", "Other data types"). Everything else reads
+    /// it as the text it holds, as text: `&` and the text functions (`D &
+    /// ""` = `Widget 42`, measured), and comparison, conversions, other
+    /// operators, sorts and keys (unmeasured, so its type is
+    /// [`ValueType::Text`]).
+    InvalidDate(Text),
     Time(Time),
     Timestamp(Timestamp),
     Container(Container),
@@ -394,7 +403,8 @@ impl Value {
 
     pub fn value_type(&self) -> ValueType {
         match self {
-            Value::Text(_) => ValueType::Text,
+            // Only `+` and `-` read an invalid date as a date (`ops::add`).
+            Value::Text(_) | Value::InvalidDate(_) => ValueType::Text,
             Value::Number(_) | Value::NumberText(..) => ValueType::Number,
             Value::Date(_) | Value::DateText(..) => ValueType::Date,
             Value::Time(_) => ValueType::Time,
@@ -408,7 +418,7 @@ impl Value {
     /// `?` is not empty.
     pub fn is_empty(&self) -> bool {
         match self {
-            Value::Text(t) | Value::NumberText(_, t) => t.is_empty(),
+            Value::Text(t) | Value::NumberText(_, t) | Value::InvalidDate(t) => t.is_empty(),
             Value::Number(n) => n.is_empty(),
             Value::Container(c) => c.is_empty(),
             Value::Empty(_) => true,
@@ -428,9 +438,10 @@ impl Value {
             // The text form is plain text: a parsed-JSON mark stays with the
             // value, not its text (`JSONParsedState ( GetAsText ( JSONParse
             // ( "[1]" ) ) )` = 0).
-            Value::Text(t) | Value::NumberText(_, t) | Value::DateText(_, t) => {
-                t.clone().with_json_state(0)
-            }
+            Value::Text(t)
+            | Value::NumberText(_, t)
+            | Value::DateText(_, t)
+            | Value::InvalidDate(t) => t.clone().with_json_state(0),
             Value::Number(n) => Text::plain(n.to_text_with(cx.locale.decimal_separator)),
             Value::Date(d) => Text::plain(d.format(cx.locale)),
             Value::Time(t) => Text::plain(t.format(cx.locale)),
@@ -444,7 +455,7 @@ impl Value {
     /// dates as day numbers, times and timestamps as seconds.
     pub fn to_number(&self, cx: &Ctx) -> Number {
         match self {
-            Value::Text(t) => parse_number(t.as_str(), cx.locale),
+            Value::Text(t) | Value::InvalidDate(t) => parse_number(t.as_str(), cx.locale),
             Value::Number(n) | Value::NumberText(n, _) => n.clone(),
             Value::Date(d) | Value::DateText(d, _) => d.to_number(),
             Value::Time(t) => t.to_number(),
@@ -476,7 +487,7 @@ impl Value {
     /// 1..=1460970 after truncation, unparsable text).
     pub fn to_date(&self, cx: &Ctx) -> Result<Option<Date>, CalcError> {
         match self {
-            Value::Text(t) => Date::parse(t.as_str(), cx.locale, cx.today),
+            Value::Text(t) | Value::InvalidDate(t) => Date::parse(t.as_str(), cx.locale, cx.today),
             Value::Container(c) => Date::parse(c.text.as_str(), cx.locale, cx.today),
             Value::Number(n) | Value::NumberText(n, _) => {
                 if n.is_empty() {
@@ -499,7 +510,7 @@ impl Value {
     /// unparsable text.
     pub fn to_time(&self, cx: &Ctx) -> Result<Option<Time>, CalcError> {
         match self {
-            Value::Text(t) => Time::parse(t.as_str(), cx.locale, cx.today),
+            Value::Text(t) | Value::InvalidDate(t) => Time::parse(t.as_str(), cx.locale, cx.today),
             Value::Container(c) => Time::parse(c.text.as_str(), cx.locale, cx.today),
             Value::Number(n) | Value::NumberText(n, _) => {
                 if n.is_empty() {
@@ -524,7 +535,9 @@ impl Value {
     /// 500 out of range or for unparsable text.
     pub fn to_timestamp(&self, cx: &Ctx) -> Result<Option<Timestamp>, CalcError> {
         match self {
-            Value::Text(t) => Timestamp::parse(t.as_str(), cx.locale, cx.today),
+            Value::Text(t) | Value::InvalidDate(t) => {
+                Timestamp::parse(t.as_str(), cx.locale, cx.today)
+            }
             Value::Container(c) => Timestamp::parse(c.text.as_str(), cx.locale, cx.today),
             Value::Number(n) | Value::NumberText(n, _) => {
                 if n.is_empty() {
@@ -571,7 +584,9 @@ impl Value {
         match ty {
             ValueType::Text => Value::Text(self.to_text(cx)),
             ValueType::Number => match self {
-                Value::Text(t) | Value::Container(Container { text: t, .. }) => {
+                Value::Text(t)
+                | Value::InvalidDate(t)
+                | Value::Container(Container { text: t, .. }) => {
                     if t.is_empty() {
                         Value::Number(Number::empty())
                     } else {

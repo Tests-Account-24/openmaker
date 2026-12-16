@@ -9559,9 +9559,10 @@ fn field_content(
         }
         Some(value) => {
             let rich = match &value {
-                Value::Text(text) | Value::NumberText(_, text) | Value::DateText(_, text) => {
-                    Some(rich_text::value_text(text))
-                }
+                Value::Text(text)
+                | Value::NumberText(_, text)
+                | Value::DateText(_, text)
+                | Value::InvalidDate(text) => Some(rich_text::value_text(text)),
                 _ => None,
             };
             if portal.is_some()

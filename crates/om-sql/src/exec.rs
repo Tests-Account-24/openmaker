@@ -1443,24 +1443,26 @@ fn param(v: &Value, mode: PMode, cx: &Ctx) -> Val {
         PMode::Raw => Val::Param(v.clone()),
         PMode::Compare(ty) => match ty {
             Ty::Text => match v {
-                Value::Text(t) => Val::text(t.as_str()),
+                Value::Text(t) | Value::InvalidDate(t) => Val::text(t.as_str()),
                 _ => Val::Null,
             },
             Ty::Number | Ty::Bool => match v {
                 Value::Number(n) | Value::NumberText(n, _) => Val::number(n.clone()),
-                Value::Text(t) => leading_number(t.as_str(), cx).map_or(Val::Null, Val::Number),
+                Value::Text(t) | Value::InvalidDate(t) => {
+                    leading_number(t.as_str(), cx).map_or(Val::Null, Val::Number)
+                }
                 _ => Val::Null,
             },
             Ty::Date => match v {
                 Value::Date(d) | Value::DateText(d, _) => Val::Date(*d),
-                Value::Text(t) => {
+                Value::Text(t) | Value::InvalidDate(t) => {
                     temporal_of(t.as_str(), &Val::Date(*d0()), cx).unwrap_or(Val::Null)
                 }
                 _ => Val::Null,
             },
             Ty::Time => match v {
                 Value::Time(t) => Val::Time(*t),
-                Value::Text(t) => temporal_of(
+                Value::Text(t) | Value::InvalidDate(t) => temporal_of(
                     t.as_str(),
                     &Val::Time(Time::from_micros(0, TimeStyle::Elapsed)),
                     cx,
@@ -1470,8 +1472,10 @@ fn param(v: &Value, mode: PMode, cx: &Ctx) -> Val {
             },
             Ty::Timestamp => match v {
                 Value::Timestamp(t) => Val::Timestamp(*t),
-                Value::Text(t) => temporal_of(t.as_str(), &Val::Timestamp(d0().to_timestamp()), cx)
-                    .unwrap_or(Val::Null),
+                Value::Text(t) | Value::InvalidDate(t) => {
+                    temporal_of(t.as_str(), &Val::Timestamp(d0().to_timestamp()), cx)
+                        .unwrap_or(Val::Null)
+                }
                 _ => Val::Null,
             },
             Ty::Container => Val::Null,

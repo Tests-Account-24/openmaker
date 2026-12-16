@@ -1684,7 +1684,7 @@ impl JoinKey {
     fn selects(&self, value: &Value) -> bool {
         match self {
             JoinKey::Text(key) => {
-                matches!(value, Value::Text(text) if text.as_str()
+                matches!(value, Value::Text(text) | Value::InvalidDate(text) if text.as_str()
                     .split(om_query::keys::VALUE_SEPARATORS)
                     .any(|line| !line.is_empty() && om_collate::text_key(line.trim()) == *key))
             }
@@ -1728,7 +1728,7 @@ impl Shelves {
         for (at, (_, row)) in candidates.iter().enumerate() {
             for value in values(index, row.as_deref(), None) {
                 match &value {
-                    Value::Text(text) => {
+                    Value::Text(text) | Value::InvalidDate(text) => {
                         for line in text
                             .as_str()
                             .split(om_query::keys::VALUE_SEPARATORS)

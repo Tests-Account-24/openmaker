@@ -866,7 +866,7 @@ impl<'a> FileCalc<'a> {
             // A text field's index holds each of its values (lines), and
             // the list shows them one by one.
             let values: Vec<Value> = match (&value, secondary) {
-                (Value::Text(text), None) => text
+                (Value::Text(text) | Value::InvalidDate(text), None) => text
                     .as_str()
                     .split(super::VALUE_SEPARATORS)
                     .filter(|v| !v.is_empty())

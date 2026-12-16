@@ -78,7 +78,7 @@ fn vector(v: &Value, cx: &Ctx) -> Vector {
             Ok(values) => Vector::File(values),
             Err(e) => Vector::Invalid(e),
         },
-        Value::Text(_) => {
+        Value::Text(_) | Value::InvalidDate(_) => {
             let text = v.to_text(cx);
             if text.is_empty() {
                 Vector::Empty
