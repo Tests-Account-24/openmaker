@@ -161,9 +161,11 @@ windows, including hidden ones. A layout draft or pending layout save
 stops the close ([#993](https://github.com/OpenMaker-Dev/openmaker/issues/993)).
 So does typing in the record's named fields, including input awaiting
 preparation. The worker may have an earlier value even when it has
-an edit on the same record. Resolve the edit in the target
-window first. If you typed the stored text back over a script edit,
-a manual save can still write the script's value
+an edit on the same record. Resolve the edit in the target window
+first. If Set Field left a pending value in a named field and you
+type the stored text back, Save keeps the text you typed. OpenMaker
+checks the pending first repetition as well as the stored value.
+This safeguard is unmeasured in FileMaker Pro
 ([#1918](https://github.com/OpenMaker-Dev/openmaker/issues/1918)).
 
 If a window holds an unsaved script edit, a different layout or
