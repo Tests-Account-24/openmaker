@@ -43,7 +43,7 @@ impl OpenMakerApp {
         let placements = std::mem::take(&mut self.w.document.web_viewers);
         // The pages' pop-ups over everything the window drew.
         self.web.paint_popups(ctx, self.w.id);
-        let covered = covered_areas(ctx, self.viewport_layer, &self.w.document.overlays);
+        let covered = covered_areas(ctx, self.window_layer, &self.w.document.overlays);
         self.web.reconcile(
             ctx,
             &WindowFrame {
@@ -133,9 +133,10 @@ impl OpenMakerApp {
 /// layout's open popovers (`overlays`), in window points. In the root
 /// viewport that is every layer above the background order the panels and
 /// the document paint in. An embedded viewport's panels and document paint
-/// in its egui window's layer (`host`) and its sublayers: there it is the
-/// layers egui paints after those, as of the last frame, such as another
-/// embedded window raised above it.
+/// in its egui window's layer (`host`) and its sublayers, and a card's in
+/// the card's own layer and its sublayers (its document's and its close
+/// box's): there it is the layers egui paints after those, as of the last
+/// frame, such as another embedded window raised above it.
 fn covered_areas(
     ctx: &egui::Context,
     host: egui::LayerId,
