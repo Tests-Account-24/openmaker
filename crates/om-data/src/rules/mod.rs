@@ -21,7 +21,7 @@
 //! ([`DataError::code`]).
 mod date_self;
 mod formatting;
-pub use formatting::{StoredCell, StoredFormatting, StoredRuns, WrittenRuns};
+pub use formatting::{StoredCell, StoredFormatting, StoredRuns, WrittenRuns, WrittenStyle};
 mod global_evaluate;
 mod global_text_input;
 mod global_text_self;
@@ -1427,8 +1427,8 @@ pub struct PreparedRecord {
     /// For each changed history, prepend to the stored character stream
     /// or replace it with the single style supplied by Set Field.
     pub history_styles: BTreeMap<u64, HistoryStyle>,
-    /// The character runs of the changed cells whose calculated text kept
-    /// stored formatting ([`WriteContext::stored_formatting`]). The other
+    /// The character runs of calculated text that kept stored styles
+    /// or acquired new styles ([`WriteContext::stored_formatting`]). The other
     /// changed cells are plain text.
     pub formatting: BTreeMap<u64, WrittenRuns>,
 }
@@ -7128,7 +7128,13 @@ impl RecordPlan {
                             let plain = (&Value::text(value.as_str()), value.as_str());
                             let before = existing.get(id).map_or("", String::as_str);
                             marks
-                                .written(stored_formatting, *id, plain, before)
+                                .written(
+                                    stored_formatting,
+                                    *id,
+                                    plain,
+                                    before,
+                                    field.data_type == DataType::Text,
+                                )
                                 .map_err(|e| {
                                     DataError::with_code(error::UNAVAILABLE, e.message(&field.name))
                                 })?;
@@ -7345,7 +7351,13 @@ impl RecordPlan {
                     if let Some(marks) = session.marks.as_mut() {
                         let before = existing.get(id).map_or("", String::as_str);
                         let runs = marks
-                            .written(stored_formatting, *id, (&typed, &value), before)
+                            .written(
+                                stored_formatting,
+                                *id,
+                                (&typed, &value),
+                                before,
+                                field.data_type == DataType::Text,
+                            )
                             .map_err(|e| {
                                 DataError::with_code(error::UNAVAILABLE, e.message(&field.name))
                             })?;

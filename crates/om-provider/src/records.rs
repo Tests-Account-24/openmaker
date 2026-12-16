@@ -7,8 +7,8 @@ mod history;
 
 use super::*;
 use om_data::rules::{
-    error, Entry, RecordEnvironment, RecordNumber, RecordPlan, Serial, WriteContext, WriteLayout,
-    WriteMode, WriteSequence, Written,
+    error, Entry, PreparedRecord, RecordEnvironment, RecordNumber, RecordPlan, Serial,
+    WriteContext, WriteLayout, WriteMode, WriteSequence, Written,
 };
 use om_data::{FieldChanges, RecordCreation};
 use om_hbam::{Cell, OwnedNode};
@@ -1733,7 +1733,7 @@ impl NativeProvider {
         let result = self.create_with(
             table,
             plan,
-            prepared.values,
+            prepared,
             txn,
             (entry, None, &BTreeSet::new()),
             globals,
@@ -1751,11 +1751,12 @@ impl NativeProvider {
         &mut self,
         table: &Table,
         plan: &RecordPlan,
-        values: EncodedChanges,
+        mut ready: PreparedRecord,
         txn: u32,
         (entry, prepared, typed): (Entry, Option<om_data::PreparedId>, &BTreeSet<u64>),
         mut globals: NewGlobals,
     ) -> Result<Record, DataError> {
+        let values = ready.values.clone();
         self.refuse_related_lists(table, plan, entry, entered(&values))?;
         // Before a record is reserved: a new record's list does not hold it
         // (where it would, the write is refused), so it needs no id.
@@ -1766,7 +1767,10 @@ impl NativeProvider {
             (&BTreeMap::new(), &values),
             (Written::New(None), crate::related_lists::Holding::none()),
         )?;
-        let expected = (!checks_cells(entry))
+        // Encode and check the character streams before reserving an id.
+        let mut node = OwnedNode::list(Vec::new(), Vec::new());
+        let styled = formatting::apply(&mut node, &mut ready, &Default::default())?;
+        let expected = (!checks_cells(entry) && styled.is_empty())
             .then(|| expected_values(table, &values))
             .transpose()?;
         let withheld = self.withholds_new(table, &values)?;
@@ -1800,8 +1804,7 @@ impl NativeProvider {
         globals.reserve(self, table.id)?;
         (|| {
             // A new record has no modification count (write-path.md 5.4).
-            let mut node = OwnedNode::list(serial::encode(record), Vec::new());
-            apply_values(&mut node, values.clone());
+            node.segment = serial::encode(record);
             let commit = OwnedNode::leaf(serial::encode(record), vec![write::COMMIT_NEW]);
             self.store_pending_assets(table, &text_values(&stored_record(record, &node)), None);
             self.commit_record(table.id, node, commit, txn)?;
@@ -1816,7 +1819,7 @@ impl NativeProvider {
             }
             match &expected {
                 Some(expected) => self.verify_record(table, record, expected, 0),
-                None => self.verify_cells(table, record, &values, 0, &[]),
+                None => self.verify_cells(table, record, &values, 0, &styled),
             }
         })()
         .map_err(|error| {
@@ -2059,7 +2062,7 @@ impl NativeProvider {
                     self.create_with(
                         &table,
                         &plan,
-                        ready.values,
+                        ready,
                         txn,
                         (entry, None, &none),
                         NewGlobals::default(),
@@ -2234,14 +2237,7 @@ impl NativeProvider {
                     &environment,
                 )
                 .and_then(|ready| {
-                    self.create_with(
-                        table,
-                        plan,
-                        ready.values,
-                        txn,
-                        (entry, prepared, typed),
-                        globals,
-                    )
+                    self.create_with(table, plan, ready, txn, (entry, prepared, typed), globals)
                 })
             }
             Some(id) => {
