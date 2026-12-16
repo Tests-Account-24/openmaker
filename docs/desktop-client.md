@@ -1594,13 +1594,16 @@ and clicks are in unzoomed points at every zoom. Its labels and its cells'
 editors lay their text out at the zoom (`document::layer_galley`) to keep it
 sharp; a value cut off at its column's edge keeps egui's renderer, as
 elided text does above. The table's last column fills the width the previous
-frame left, so a new zoom lays the table out once more before it shows. The
-table keeps its columns' widths itself, by field, and draws their dividers in
-the header: a divider dragged at any zoom follows the pointer from where it
-was pressed, in the table's points (egui_extras' own resizing reads the
-pointer in window points, so a zoomed drag jumped). While zoomed, Table view's scroll areas do not follow a
-touch drag, which egui would move by the zoom's multiple of the finger's
-way; the wheel and the scroll bars still scroll them.
+frame left, so a new zoom lays the table out once more before it shows.
+The table remembers custom widths by field name while the field stays in
+the table, even when it moves to the last column and back. At any zoom,
+dragging a header divider changes the width by the distance from press to
+release in table points. Moving the pointer after release has no effect,
+and grabbing the divider again starts a new drag, even within one frame.
+This is OpenMaker's behavior. FileMaker Pro's handling of these events
+is unmeasured. While zoomed, Table view's scroll areas do not follow a
+touch drag, which egui would scale by the zoom factor. The wheel and
+scroll bars still work.
 
 A field being typed in lays its text out at the zoom as well, in Form, List
 and Find (`field_galley`, and the single-line editor's layouter), so its text
