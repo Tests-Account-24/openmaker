@@ -47,6 +47,21 @@ fn changes(field: &str, text: &str) -> FieldChanges {
     [(field.into(), Some(text.into()))].into()
 }
 
+/// Seed Notes::Body's value index `[T, 01, F, 00, key]`, one note per key,
+/// and its counts, entries then distinct keys (query-program.md 7.1).
+fn body_index(root: &mut OwnedNode, entries: &[(&[u8], u64)]) {
+    let (table, field) = (uint_segment(NOTES), uint_segment(BODY));
+    for (key, note) in entries {
+        let ids: om_hbam::RidList = [*note].into_iter().collect();
+        root.put(&[&table, &[1], &field, &[0], key], ids.to_node(Vec::new()));
+    }
+    let count = (entries.len() as u64).to_be_bytes();
+    root.put(
+        &[&table, &[1], &field, &[0x10]],
+        OwnedNode::leaf(Vec::new(), [count, count].concat()),
+    );
+}
+
 fn matching(field: u64) -> OwnedNode {
     let mut root = fixture::tree(&[], true);
     put(&mut root, NOTES, 1, BODY, "Write tests");
@@ -304,6 +319,10 @@ fn a_key_with_find_operators_reads_the_index_not_the_table() {
     );
 }
 
+/// The key FileMaker Server writes for `Øre` in a Swedish (41) value index
+/// (index-key-vectors.tsv); English keys it as `Ore`.
+const SWEDISH_ORE: [u8; 7] = [0x01, 0x14, 0xb0, 0x13, 0xda, 0x12, 0x6b];
+
 /// A write's lookup through a match field indexed in a language whose keys
 /// OpenMaker does not build (Swedish, 41) is refused with 3, on every
 /// write that fires it, and the stored value is kept
@@ -328,21 +347,9 @@ fn a_lookup_through_a_tailored_index_does_not_clear_the_stored_value() {
     put(&mut root, NOTES, 2, BODY, "Ore");
     put(&mut root, NOTES, 2, PAYLOAD, "correct");
     root.put(&[&uint_segment(NOTES), &[0x0d]], notes.to_node(Vec::new()));
-    // The value index `[T, 01, F, 00, key]` and its counts, entries then
-    // distinct keys (query-program.md 7.1).
-    let (table, field) = (uint_segment(NOTES), uint_segment(BODY));
-    let swedish = [0x01, 0x14, 0xb0, 0x13, 0xda, 0x12, 0x6b];
     let ore = om_collate::text_key("Ore");
     assert_eq!(om_collate::text_key("Øre"), ore);
-    for (key, note) in [(&swedish[..], 1), (&ore[..], 2)] {
-        let ids: om_hbam::RidList = [note].into_iter().collect();
-        root.put(&[&table, &[1], &field, &[0], key], ids.to_node(Vec::new()));
-    }
-    let counts = [2u64.to_be_bytes(), 2u64.to_be_bytes()].concat();
-    root.put(
-        &[&table, &[1], &field, &[0x10]],
-        OwnedNode::leaf(Vec::new(), counts),
-    );
+    body_index(&mut root, &[(&SWEDISH_ORE[..], 1), (&ore[..], 2)]);
     fixture::add_field(&mut root, TABLE, COPIED, "Copied", 1, 1, 0, 0x400, 0);
     let lookup = Lookup {
         from: OCCURRENCE,
@@ -667,6 +674,52 @@ fn a_key_of_separators_only_relates_nothing_without_reading_the_target() {
     assert!(answer.deferred.is_empty(), "{:?}", answer.deferred);
     assert!(answer.failures.is_empty(), "{:?}", answer.failures);
     assert_eq!(ids(&answer, 1, NOTES_OCCURRENCE), NO_IDS);
+}
+
+/// Records read together relate what each relates read alone when the
+/// target's index form is unknown
+/// ([#2175](https://github.com/OpenMaker-Dev/openmaker/issues/2175)):
+/// Notes::Body is indexed in language 0 and the file's locale record does
+/// not decode, so its language, and how its index keys text, are unknown.
+/// One record's read scans; a batch must not probe the index in English.
+/// The index holds note 1's `Øre` under its Swedish key and note 2's `Ore`
+/// under the English key it shares with `Øre`: probed in English, task
+/// `Øre` relates note 2 alone, where the scan relates both.
+#[test]
+fn records_read_together_scan_an_index_whose_language_is_unknown() {
+    let mut root = matching(NAME);
+    root.put(
+        &[&[2], &[13]],
+        OwnedNode::leaf(Vec::new(), vec![0, 0, 0, 21]),
+    );
+    fixture::set_field_language(&mut root, NOTES, BODY, 0);
+    put(&mut root, NOTES, 1, BODY, "Øre");
+    put(&mut root, NOTES, 2, BODY, "Ore");
+    let notes: om_hbam::RidList = (1..=2).collect();
+    root.put(&[&uint_segment(NOTES), &[0x0d]], notes.to_node(Vec::new()));
+    body_index(
+        &mut root,
+        &[(&SWEDISH_ORE[..], 1), (&om_collate::text_key("Ore")[..], 2)],
+    );
+    put(&mut root, TABLE, 1, NAME, "Øre");
+    put(&mut root, TABLE, 2, NAME, "Ore");
+    let host = Host::new("s4-unknown-language", vec![(FILE, root)]);
+    let mut provider = host.open(FILE);
+    let alone: Vec<Vec<u64>> = [1, 2]
+        .into_iter()
+        .map(|task| {
+            let data = provider.calc_data(&[need(task, NOTES_OCCURRENCE)]).unwrap();
+            ids(&data, task, NOTES_OCCURRENCE)
+        })
+        .collect();
+    assert_eq!(alone[0], [1, 2], "task Øre read alone");
+    let together = host
+        .open(FILE)
+        .calc_data(&[need(1, NOTES_OCCURRENCE), need(2, NOTES_OCCURRENCE)])
+        .unwrap();
+    for (task, alone) in [1, 2].into_iter().zip(alone) {
+        assert_eq!(ids(&together, task, NOTES_OCCURRENCE), alone, "task {task}");
+    }
 }
 
 #[test]

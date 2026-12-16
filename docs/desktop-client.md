@@ -759,9 +759,13 @@ Browse shows no authoring part tabs or object kind captions.
   (query-program.md 7.2): a target indexed in Unicode raw (2) keeps
   case, and one in System (1) or Unicode standard (3) keeps accents
   ([#2044](https://github.com/OpenMaker-Dev/openmaker/issues/2044)).
-  A target in a tailored language, whose keys OpenMaker does not build,
+  A target whose keys OpenMaker does not build, in a tailored language
+  or in language 0 in a file whose locale record does not decode,
   compares in the collation alone, so in a Swedish file `Vall` relates
-  `Wall`. That FileMaker relates through the target's index in its form
+  `Wall`. It is scanned, not narrowed by its index, whether one record's
+  related set is read or many records' together
+  ([#2175](https://github.com/OpenMaker-Dev/openmaker/issues/2175)).
+  That FileMaker relates through the target's index in its form
   is inferred; raw and Unicode standard targets are unmeasured.
   The same test applies to scans and index candidates. The
   [FileMaker Pro trials](re/auto-entry.md#calculations-over-related-fields)
