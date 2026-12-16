@@ -319,7 +319,10 @@ before the record commit writes it.
     rules. Each is computed by the rules its write will commit it by (the
     open transaction's Skip options), with the context that write will
     hold it with: a held record the window writes again takes the window's,
-    unless it was written from a preview.
+    unless it was written from a preview. A held new record still keeps
+    what it read at creation: its creation defaults and clock samples, the
+    file's `$$` variables and other tables' globals
+    ([#1466](https://github.com/OpenMaker-Dev/openmaker/issues/1466)).
 
     A value of a pending record its commit may not store is unknown, field
     by field (`RecordPlan::pending_row`): a value its rules leave out (a
@@ -1089,8 +1092,9 @@ and scripted assignments to the measured global.
 A local Text or Number calculated auto-enter may read
 `Get ( CurrentTimeUTCMilliseconds )` at New Record, including through a
 custom function. Each field takes its own samples and replays them
-through later edits and commit of a held creation. Applying the same
-sampling to duplicate, import and portal creations is inferred.
+through later edits, pending reads and commit of a held creation.
+Applying the same sampling to duplicate, import and portal creations is
+inferred.
 Evaluating a clock-dependent rule again on an existing record, and
 clock reads in hosted writes, validation and stored calculations, are
 outside this support.

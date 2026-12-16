@@ -824,22 +824,10 @@ impl NativeProvider {
                             let replaced = changed && !previewed;
                             let context = match replaced {
                                 // As in hold(), the edit supplies the current
-                                // context but cannot change the creating frame.
-                                // The file variables it read at creation
-                                // stay, as in hold() (#1105).
+                                // context, but what the record read at
+                                // creation stays (#1105, #1466).
                                 true => {
-                                    let fresh = window(self)?;
-                                    let file_variables = context
-                                        .file_variables
-                                        .or_else(|| fresh.file_variables.clone());
-                                    WriteContext {
-                                        creation_defaults: context.creation_defaults,
-                                        file_variables,
-                                        record_number: operation
-                                            .record_number
-                                            .or(context.record_number),
-                                        ..fresh
-                                    }
+                                    crate::transaction::kept_from_creation(&context, window(self)?)
                                 }
                                 false => context,
                             };

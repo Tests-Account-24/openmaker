@@ -358,6 +358,48 @@ impl Held {
             (change, _) => change.clone(),
         }
     }
+
+    /// The context it is held with after a later change that supplies
+    /// `context` (`NativeProvider::hold`). A record written from a preview
+    /// keeps the context the preview drew (preview.rs), as its clock and
+    /// UUID: the change gives only a record number, when it gives one. A
+    /// new record keeps what it read at creation ([`kept_from_creation`]).
+    fn later_context(&self, context: WriteContext) -> WriteContext {
+        if self.preview.is_some() {
+            return WriteContext {
+                record_number: context.record_number.or(self.context.record_number),
+                ..self.context.clone()
+            };
+        }
+        match self.change {
+            Change::New(_) => kept_from_creation(&self.context, context),
+            _ => context,
+        }
+    }
+}
+
+/// The context of a later change, which supplies `context`, of a new record
+/// created with `created`: the change's, except what the record read at
+/// creation, which it keeps through its edits in this record session: its
+/// record number when the change gives none, its creation defaults, its
+/// clock samples, the file's `$$` variables (#1105) and other tables'
+/// globals (#1466). Its pending values, its checks and its commit all
+/// compute it with these.
+pub(crate) fn kept_from_creation(created: &WriteContext, context: WriteContext) -> WriteContext {
+    WriteContext {
+        record_number: context.record_number.or(created.record_number),
+        other_globals: created.other_globals.clone().or(context.other_globals),
+        creation_defaults: created
+            .creation_defaults
+            .clone()
+            .or(context.creation_defaults),
+        creation_utc_clock: created
+            .creation_utc_clock
+            .clone()
+            .or(context.creation_utc_clock),
+        file_variables: created.file_variables.clone().or(context.file_variables),
+        ..context
+    }
 }
 
 /// Held values by cell: a field's id for its first repetition, `F * 256 +
@@ -1072,39 +1114,10 @@ impl NativeProvider {
         if let Some(transaction) = &mut self.transaction {
             let before = transaction.held.get(&(table, record));
             let script = script || before.is_some_and(|h| h.script);
-            // A record written from a preview keeps the context the preview
-            // drew (preview.rs), as its clock and UUID: a later change gives
-            // only a record number, when it gives one.
-            let context = match before.filter(|h| h.preview.is_some()) {
-                Some(previewed) => WriteContext {
-                    record_number: context.record_number.or(previewed.context.record_number),
-                    ..previewed.context.clone()
-                },
-                // Keep what the new record knew at creation as it takes
-                // later field edits in this record session.
-                None => {
-                    let created = before.filter(|held| matches!(held.change, Change::New(_)));
-                    WriteContext {
-                        record_number: context
-                            .record_number
-                            .or_else(|| created.and_then(|held| held.context.record_number)),
-                        other_globals: created
-                            .and_then(|held| held.context.other_globals.clone())
-                            .or(context.other_globals),
-                        creation_defaults: created
-                            .and_then(|held| held.context.creation_defaults.clone())
-                            .or(context.creation_defaults),
-                        creation_utc_clock: created
-                            .and_then(|held| held.context.creation_utc_clock.clone())
-                            .or(context.creation_utc_clock),
-                        file_variables: created
-                            .and_then(|held| held.context.file_variables.clone())
-                            .or(context.file_variables),
-                        ..context
-                    }
-                }
+            let mut context = match before {
+                Some(held) => held.later_context(context),
+                None => context,
             };
-            let mut context = context;
             // Entry preparation can hold a lock with no cells yet. Any
             // previous actual write makes the sequence unmeasured.
             let prior_write = before.is_some_and(
@@ -1401,14 +1414,10 @@ impl NativeProvider {
                 .cloned();
             if let Some(held) = &held {
                 entry.script |= held.script;
-                // A held new record keeps the file variables it read at
-                // creation, as hold() does (#1105): the check sees the
-                // values its commit will store.
-                if matches!(held.change, Change::New(_)) {
-                    if let Some(variables) = held.context.file_variables.clone() {
-                        context.file_variables = Some(variables);
-                    }
-                }
+                // The check sees the values its commit will store: it
+                // computes them with the context hold() will keep, a new
+                // record's from creation (#1105, #1466).
+                context = held.later_context(context);
             }
             match held.map(|held| held.change) {
                 Some(Change::Deleted) => {

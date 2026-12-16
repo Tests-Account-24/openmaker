@@ -3786,13 +3786,21 @@ fn local_new_record_keeps_utc_clock_samples_through_commit() {
     });
     for name in ["First edit", "Second edit"] {
         std::thread::sleep(std::time::Duration::from_millis(20));
-        let edited = provider
-            .write_record(&ScriptWrite {
-                record: Some(held.id),
-                cells: [(NAME, Some(name.into()))].into(),
-                ..request.clone()
-            })
-            .unwrap();
+        let edit = ScriptWrite {
+            record: Some(held.id),
+            cells: [(NAME, Some(name.into()))].into(),
+            ..request.clone()
+        };
+        // Its pending values replay the samples too (#1466).
+        let pending = provider.compute_pending(&edit, &[]).unwrap().unwrap();
+        for (id, value) in &held_samples {
+            assert!(!pending.unknown.contains(id));
+            assert_eq!(
+                pending.values.get(id).and_then(Option::as_deref),
+                Some(value.as_str())
+            );
+        }
+        let edited = provider.write_record(&edit).unwrap();
         for ((_, index), (_, value)) in tracked.iter().zip(&held_samples) {
             assert_eq!(edited.values[*index].as_deref(), Some(value.as_str()));
         }
@@ -5175,14 +5183,22 @@ fn a_held_new_record_keeps_its_other_table_global_from_creation() {
     assert_eq!(created.values[stamp].as_deref(), Some("alpha"));
 
     provider.set_global(NOTES, MARKER, 1, "beta").unwrap();
-    let edited = provider
-        .write_record(&om_data::ScriptWrite {
-            layout,
-            record: Some(created.id),
-            cells: [(NAME, Some("Note".into()))].into(),
-            ..Default::default()
-        })
-        .unwrap();
+    let edit = om_data::ScriptWrite {
+        layout,
+        record: Some(created.id),
+        cells: [(NAME, Some("Note".into()))].into(),
+        ..Default::default()
+    };
+    // Before the edit is held, its pending values read the creation's
+    // global too (#1466).
+    let pending = provider.compute_pending(&edit, &[]).unwrap().unwrap();
+    assert!(!pending.unknown.contains(&STAMP));
+    assert!(!pending.unavailable.contains(&STAMP));
+    assert_eq!(
+        pending.values.get(&STAMP).and_then(Option::as_deref),
+        Some("alpha")
+    );
+    let edited = provider.write_record(&edit).unwrap();
     assert_eq!(edited.values[stamp].as_deref(), Some("alpha"));
     provider.commit_record_session(false).unwrap();
     provider.close();
