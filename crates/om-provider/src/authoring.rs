@@ -1370,17 +1370,35 @@ impl NativeProvider {
         Ok(Some((script, owned)))
     }
 
-    /// The custom functions `[16]` as stored on the host, read now
+    /// The custom functions `[16]` as stored on the host
     /// (`om_data::meta::custom_functions`); none when the file has no
-    /// custom function catalog.
+    /// custom function catalog. The calculation schema's own copy when it
+    /// holds one, read with it on this connection, so a call that also
+    /// reads the file's names downloads the catalog once; else read now.
     pub fn custom_function_definitions(
         &mut self,
     ) -> Result<Vec<om_data::meta::CustomFunctionEntry>, DataError> {
         self.require_open()?;
-        let path = vec![key_bytes(om_data::meta::CUSTOM_FUNCTIONS)];
-        let Some(downloaded) = download_node(self.session.as_mut().expect("open session"), path)?
-        else {
-            return Ok(Vec::new());
+        let key = key_bytes(om_data::meta::CUSTOM_FUNCTIONS);
+        let kept = self
+            .calc
+            .schema
+            .as_ref()
+            .and(self.calc.recovery_catalogs.as_ref())
+            .and_then(|catalogs| catalogs.iter().find(|node| node.segment == key))
+            .and_then(OwnedNode::to_wire);
+        let downloaded = match kept {
+            Some(slots) => crate::Download {
+                path: vec![key],
+                slots,
+            },
+            None => {
+                let session = self.session.as_mut().expect("open session");
+                match download_node(session, vec![key])? {
+                    Some(downloaded) => downloaded,
+                    None => return Ok(Vec::new()),
+                }
+            }
         };
         let tree = download_tree(std::slice::from_ref(&downloaded))?;
         Ok(om_data::meta::custom_functions(&tree))

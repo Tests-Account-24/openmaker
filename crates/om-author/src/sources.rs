@@ -2,28 +2,37 @@
 //! `get_source` lists, a page at a time, the text of every script (as
 //! `get_script` gives it), every field's formulas (as Manage Database
 //! shows them) and every custom function's body, and `search_source` finds
-//! a plain substring in them. Each reads the script catalog, the schema
-//! and the custom functions once, over the service's reading connection,
-//! and renders with what the single-object commands use:
-//! `source::script_text` for scripts, the schema's formula text
-//! (`NativeProvider::database_schema_snapshot`) for fields, and
-//! `om_data::calc_field::formula_text` for custom functions.
+//! a plain substring in them. Each call reads the schema, the script
+//! catalog, the file's names and the custom functions over the service's
+//! reading connection (the custom functions with the names, once), and
+//! renders with what the single-object commands use: `step_text_fidelity`
+//! for a script's steps, indented as `get_script`'s `source`; the schema's
+//! formula text (`NativeProvider::database_schema_snapshot`) for fields;
+//! and the printer of `om_data::calc_field::formula_text` for custom
+//! functions.
 //!
-//! Output is bounded: a page ends at `limit` objects or matches, or before
-//! passing `max_bytes` of JSON. A cursor names where a page ended by the
-//! object's kind and ids, so the next page, read after a design change,
-//! neither repeats nor skips an object that is still there.
+//! Output and memory are bounded. A response, as compact JSON, takes at
+//! most `max_bytes`, and a page ends at `limit` objects or matches. A text
+//! is written a piece at a time and kept only while it fits: a script is
+//! never rendered whole, nor indented past what is kept. A search looks at
+//! one step's or formula's text at a time and folds case a character at a
+//! time. A cursor names where a page ended by the object's kind and ids
+//! (and a match's part, offset and a digest of its text), so the next page,
+//! read after a design change, neither repeats nor skips an object or part
+//! that is still there.
 
 use std::collections::BTreeMap;
+use std::fmt::{self, Write as _};
 use std::sync::Arc;
 
-use om_data::calc_field;
 use om_data::field_options::{AutoEnterValue, Message, OptionFormula};
 use om_data::host::CalcSchema;
 use om_data::meta::CustomFunctionEntry;
 use om_data::{DataProvider, DatabaseSchema, SchemaField, SchemaFieldKind, ScriptKind};
+use om_formula::formatted::Token;
 use om_provider::ScriptDefinitions;
-use om_scripts::display::{StepNames, TEXT_INDENT};
+use om_scripts::display::{step_depths, step_text_fidelity, Fidelity, StepNames};
+use om_scripts::ScriptStep;
 use serde_json::{json, Value};
 
 use crate::api::{AuthorError, ErrorKind, SearchSourceParams, SourceKind, SourceParams};
@@ -40,8 +49,30 @@ const MAX_SEARCH_CHARS: usize = 1_000;
 /// and in all.
 const LINE_BEFORE: usize = 100;
 const LINE_CHARS: usize = 400;
-/// How many texts that do not read a search lists; all are counted.
+/// How many texts that are not searched a search lists; all are counted.
 const NOT_SEARCHED_LISTED: usize = 20;
+/// The most bytes of JSON a custom function's body is searched in as text;
+/// a longer one is not searched, and said so.
+const MAX_SEARCHED_BYTES: usize = 16 << 20;
+
+/// The parts of an object's texts, in the order they are listed and
+/// searched: a script's `source`, a field's formulas (`options` stands for
+/// a field whose definition does not read), a custom function's `body`. A
+/// search cursor names a part by its name, so a part added to an object
+/// does not move the others.
+const PARTS: [&str; 7] = [
+    "source",
+    "calculation",
+    "auto_enter",
+    "validation",
+    "validation_message",
+    "options",
+    "body",
+];
+
+fn rank(part: &str) -> Option<usize> {
+    PARTS.iter().position(|p| *p == part)
+}
 
 /// An object's place in a listing: scripts, then fields (by table, then
 /// field), then custom functions, each by id.
@@ -61,6 +92,14 @@ impl Key {
         }
     }
 
+    fn kind(self) -> &'static str {
+        match self {
+            Key::Script(_) => "script",
+            Key::Field(..) => "field",
+            Key::CustomFunction(_) => "custom_function",
+        }
+    }
+
     /// The object `text`, a reference this module gave, names.
     fn parse(text: &str, file: &str) -> Result<Key, AuthorError> {
         match text.split_once(':').map(|(kind, _)| kind) {
@@ -75,6 +114,19 @@ impl Key {
             _ => Err(bad_cursor(text)),
         }
     }
+
+    /// The longest reference an object of `file` can have.
+    fn longest_reference(file: &str) -> String {
+        [
+            Key::Script(u64::MAX),
+            Key::Field(u64::MAX, u64::MAX),
+            Key::CustomFunction(u64::MAX),
+        ]
+        .map(|key| key.reference(file))
+        .into_iter()
+        .max_by_key(String::len)
+        .unwrap_or_default()
+    }
 }
 
 fn bad_cursor(text: &str) -> AuthorError {
@@ -84,37 +136,375 @@ fn bad_cursor(text: &str) -> AuthorError {
     )
 }
 
+/// `max_bytes` cannot hold even `what`, which takes `needs` bytes.
+fn too_small(max_bytes: usize, needs: usize, what: &str) -> AuthorError {
+    AuthorError::new(
+        ErrorKind::InvalidRequest,
+        format!(
+            "max_bytes is {max_bytes}, but {what} takes {needs} bytes of JSON; give a \
+             max_bytes of at least {needs}."
+        ),
+    )
+    .with_details(json!({"max_bytes": max_bytes, "needs": needs}))
+}
+
+/// Where a search page ended: the last match's object, part (its place in
+/// [`PARTS`]) and byte offset in the part's text, with a digest of that
+/// text, which the next page checks before going on from the offset.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct SearchCursor {
+    at: (Key, usize, u64),
+    digest: u64,
+}
+
+impl SearchCursor {
+    fn format(&self, file: &str) -> String {
+        let (key, part, offset) = self.at;
+        format!(
+            "{}|{}|{offset}|{:016x}",
+            key.reference(file),
+            PARTS[part],
+            self.digest
+        )
+    }
+
+    fn parse(text: &str, file: &str) -> Result<Self, AuthorError> {
+        let mut fields = text.rsplitn(4, '|');
+        let (digest, offset, part, object) =
+            (fields.next(), fields.next(), fields.next(), fields.next());
+        let digest = digest
+            .filter(|d| d.len() == 16)
+            .and_then(|d| u64::from_str_radix(d, 16).ok());
+        let offset = offset.and_then(|o| o.parse::<u64>().ok());
+        match (object, part.and_then(rank), offset, digest) {
+            (Some(object), Some(part), Some(offset), Some(digest)) => Ok(Self {
+                at: (Key::parse(object, file)?, part, offset),
+                digest,
+            }),
+            _ => Err(bad_cursor(text)),
+        }
+    }
+
+    /// The longest cursor a search of `file` can give.
+    fn longest(file: &str) -> String {
+        format!(
+            "{}|validation_message|{}|{:016x}",
+            Key::longest_reference(file),
+            u64::MAX,
+            u64::MAX
+        )
+    }
+}
+
+/// FNV-1a, 64 bits: a digest of a part's text, to tell whether it changed
+/// between two pages of a search. Not a check against tampering.
+struct Digest(u64);
+
+impl Digest {
+    fn new() -> Self {
+        Self(0xcbf2_9ce4_8422_2325)
+    }
+
+    fn write(&mut self, bytes: &[u8]) {
+        for byte in bytes {
+            self.0 = (self.0 ^ u64::from(*byte)).wrapping_mul(0x0100_0000_01b3);
+        }
+    }
+}
+
+/// Where a text comes from.
+enum Body<'a> {
+    /// A script's steps, rendered one at a time.
+    Steps(&'a [ScriptStep]),
+    /// A text the schema read: a field's formula.
+    Text(&'a str),
+    /// A custom function's body, its formatted stream decoded.
+    Tokens(Vec<Token>),
+}
+
 /// One text of an object.
-struct Text {
-    /// `source` (a script's), `calculation`, `auto_enter`, `validation`,
-    /// `validation_message` (a field's formulas) or `body` (a custom
-    /// function's).
-    part: &'static str,
-    /// `None` when it does not read, with why.
-    text: Option<String>,
-    unreadable: Option<&'static str>,
+struct Part<'a> {
+    /// One of [`PARTS`].
+    name: &'static str,
+    /// Why it does not read, else where it comes from.
+    body: Result<Body<'a>, &'static str>,
     /// A field formula's context occurrence.
     context: Option<u64>,
 }
 
 /// An object with its texts.
-struct Object {
+struct Object<'a> {
     key: Key,
-    name: Option<String>,
-    /// What is listed of it besides its texts.
-    summary: Value,
-    texts: Vec<Text>,
-    /// A script's steps' byte offsets in its source, for a match's step.
-    step_starts: Vec<usize>,
+    name: Option<&'a str>,
     /// A field's table's name.
-    table: Option<String>,
+    table: Option<&'a str>,
+    parts: Vec<Part<'a>>,
+}
+
+/// A field's formulas, in the order Manage Database's tabs show them.
+fn field_parts(field: &SchemaField) -> Vec<Part<'_>> {
+    let mut out = Vec::new();
+    if field.kind == SchemaFieldKind::Calculation {
+        out.push(match &field.calculation {
+            Some(calculation) => Part {
+                name: "calculation",
+                body: Ok(Body::Text(&calculation.formula)),
+                context: Some(calculation.context),
+            },
+            None => Part {
+                name: "calculation",
+                body: Err("the calculation's definition or formula does not read"),
+                context: None,
+            },
+        });
+    }
+    fn formula<'a>(name: &'static str, formula: &'a OptionFormula) -> Part<'a> {
+        Part {
+            name,
+            body: formula
+                .text
+                .as_deref()
+                .map(Body::Text)
+                .ok_or("the formula's text is not stored or does not read"),
+            context: Some(formula.context).filter(|c| *c != 0),
+        }
+    }
+    match &field.options {
+        Some(options) => {
+            if let AutoEnterValue::Calculated(calculation) = &options.auto_enter.value {
+                out.push(formula("auto_enter", &calculation.formula));
+            }
+            if let Some(validation) = &options.validation.calculation {
+                out.push(formula("validation", &validation.formula));
+            }
+            if let Some(Message::Calculation(message)) = &options.validation.message {
+                out.push(formula("validation_message", message));
+            }
+        }
+        None if field.kind == SchemaFieldKind::Normal => out.push(Part {
+            name: "options",
+            body: Err("the field's definition does not read, so its formulas were not read"),
+            context: None,
+        }),
+        None => {}
+    }
+    out
+}
+
+/// The bytes `c` takes in a JSON string.
+fn escaped_len(c: char) -> usize {
+    match c {
+        '"' | '\\' | '\n' | '\r' | '\t' | '\u{8}' | '\u{c}' => 2,
+        c if (c as u32) < 0x20 => 6,
+        c => c.len_utf8(),
+    }
+}
+
+fn escaped(text: &str) -> usize {
+    text.chars().map(escaped_len).sum()
+}
+
+/// The size of `value` as JSON.
+fn json_len(value: &Value) -> usize {
+    serde_json::to_vec(value).map_or(0, |bytes| bytes.len())
+}
+
+/// A text written a piece at a time: kept from its start while its JSON
+/// (between the quotes) fits `room` bytes, and measured whole.
+struct Kept {
+    text: String,
+    /// The JSON bytes left for more of the text.
+    room: usize,
+    /// The whole text's bytes.
+    len: usize,
+    /// A piece did not fit, so nothing after it is kept.
+    cut: bool,
+    /// Stop writing at the first piece that does not fit, when the whole
+    /// text's size is not wanted.
+    stop: bool,
+}
+
+impl Kept {
+    fn new(room: usize, stop: bool) -> Self {
+        Self {
+            text: String::new(),
+            room,
+            len: 0,
+            cut: false,
+            stop,
+        }
+    }
+
+    fn going_on(&self) -> fmt::Result {
+        match self.cut && self.stop {
+            true => Err(fmt::Error),
+            false => Ok(()),
+        }
+    }
+
+    /// `n` tabs, counted without being written once the text is cut.
+    fn tabs(&mut self, n: usize) -> fmt::Result {
+        self.len = self.len.saturating_add(n);
+        if !self.cut {
+            // A tab is `\t` in JSON.
+            let fit = n.min(self.room / 2);
+            self.text.extend(std::iter::repeat_n('\t', fit));
+            self.room -= 2 * fit;
+            self.cut = fit < n;
+        }
+        self.going_on()
+    }
+}
+
+impl fmt::Write for Kept {
+    fn write_str(&mut self, s: &str) -> fmt::Result {
+        self.len = self.len.saturating_add(s.len());
+        if !self.cut {
+            let mut end = s.len();
+            for (at, c) in s.char_indices() {
+                let size = escaped_len(c);
+                if size > self.room {
+                    end = at;
+                    self.cut = true;
+                    break;
+                }
+                self.room -= size;
+            }
+            self.text.push_str(&s[..end]);
+        }
+        self.going_on()
+    }
+}
+
+/// An object's texts as a page lists them.
+struct Texts {
+    /// By part; `None` for a part that does not read.
+    parts: Vec<Option<Kept>>,
+    /// A script's steps with stored options and stored whole.
+    extras: usize,
+    raw: usize,
+}
+
+impl Texts {
+    fn cut(&self) -> bool {
+        self.parts.iter().flatten().any(|kept| kept.cut)
+    }
+}
+
+/// `object`'s texts written with `names`, kept while their JSON fits
+/// `room` bytes in all; when `stop`, writing ends at the first that does
+/// not fit.
+fn render(object: &Object<'_>, names: &dyn StepNames, room: usize, stop: bool) -> Texts {
+    let mut texts = Texts {
+        parts: Vec::new(),
+        extras: 0,
+        raw: 0,
+    };
+    let mut room = room;
+    for part in &object.parts {
+        let Ok(body) = &part.body else {
+            texts.parts.push(None);
+            continue;
+        };
+        let mut kept = Kept::new(room, stop);
+        match body {
+            Body::Text(text) => {
+                let _ = kept.write_str(text);
+            }
+            Body::Steps(steps) => {
+                for (step, depth) in steps.iter().zip(step_depths(steps)) {
+                    let (text, fidelity) = step_text_fidelity(step, names);
+                    match fidelity {
+                        Fidelity::Display => {}
+                        Fidelity::Extras(_) => texts.extras += 1,
+                        Fidelity::Raw(_) => texts.raw += 1,
+                    }
+                    let written = kept
+                        .tabs(depth)
+                        .and_then(|()| kept.write_str(&text))
+                        .and_then(|()| kept.write_char('\n'));
+                    if written.is_err() {
+                        break;
+                    }
+                }
+            }
+            Body::Tokens(tokens) => {
+                let _ = print_body(tokens, names, &mut kept);
+            }
+        }
+        room = kept.room;
+        let stopped = kept.cut && stop;
+        texts.parts.push(Some(kept));
+        if stopped {
+            break;
+        }
+    }
+    texts
+}
+
+/// A custom function's body as `calc_field::formula_text` prints it.
+fn print_body(tokens: &[Token], names: &dyn StepNames, out: &mut dyn fmt::Write) -> fmt::Result {
+    let ctx = om_formula::Context {
+        decimal_comma: names.decimal_comma(),
+        ..om_formula::Context::new(names.calc_names())
+    };
+    om_formula::print_into(tokens, &ctx, out)
+}
+
+/// The script folders, each with the folder it is in, and the folder each
+/// script is in: a script's path is built only when it is listed, so deep
+/// folders cost no copy per script.
+#[derive(Default)]
+struct Folders {
+    /// Each folder's place in the catalog and its parent folder's here.
+    folders: Vec<(usize, Option<usize>)>,
+    of: BTreeMap<u64, usize>,
+}
+
+impl Folders {
+    /// As `Service::folders` reads them: a folder's members follow it up
+    /// to its end.
+    fn new(definitions: &ScriptDefinitions) -> Self {
+        let mut out = Self::default();
+        let mut open: Vec<usize> = Vec::new();
+        for (n, script) in definitions.catalog.scripts.iter().enumerate() {
+            match script.kind {
+                ScriptKind::FolderEnd => {
+                    open.pop();
+                }
+                kind => {
+                    match open.last() {
+                        Some(folder) => out.of.insert(script.id, *folder),
+                        None => out.of.remove(&script.id),
+                    };
+                    if kind == ScriptKind::Folder {
+                        out.folders.push((n, open.last().copied()));
+                        open.push(out.folders.len() - 1);
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    fn path(&self, definitions: &ScriptDefinitions, id: u64) -> Vec<String> {
+        let mut path = Vec::new();
+        let mut at = self.of.get(&id).copied();
+        while let Some(folder) = at {
+            let (n, parent) = self.folders[folder];
+            path.push(definitions.catalog.scripts[n].name.clone());
+            at = parent;
+        }
+        path.reverse();
+        path
+    }
 }
 
 /// What the commands read of the file.
 struct Loaded {
     file: String,
     scripts: Option<ScriptDefinitions>,
-    folders: BTreeMap<u64, Vec<String>>,
+    folders: Folders,
     schema: Option<DatabaseSchema>,
     /// Where each script and field is: its place in the catalog, or its
     /// table's and its own in the schema.
@@ -122,9 +512,684 @@ struct Loaded {
     /// The occurrences' names, by id.
     occurrences: BTreeMap<u64, String>,
     functions: BTreeMap<u64, CustomFunctionEntry>,
-    names: Arc<CalcSchema>,
     /// Every object with source, in listing order.
     keys: Vec<Key>,
+}
+
+impl Loaded {
+    fn object(&self, key: Key) -> Object<'_> {
+        match key {
+            Key::Script(_) => {
+                let definitions = self.scripts.as_ref().expect("scripts were read");
+                let script = &definitions.catalog.scripts[self.at[&key].0];
+                Object {
+                    key,
+                    name: Some(&script.name),
+                    table: None,
+                    parts: vec![Part {
+                        name: "source",
+                        body: Ok(Body::Steps(&script.steps)),
+                        context: None,
+                    }],
+                }
+            }
+            Key::Field(..) => {
+                let schema = self.schema.as_ref().expect("the schema was read");
+                let (t, f) = self.at[&key];
+                let table = &schema.tables[t];
+                let field = &table.fields[f];
+                Object {
+                    key,
+                    name: Some(&field.name),
+                    table: Some(&table.name),
+                    parts: field_parts(field),
+                }
+            }
+            Key::CustomFunction(id) => {
+                let function = &self.functions[&id];
+                let body = match &function.formatted {
+                    Ok(formatted) => om_formula::formatted::decode(formatted)
+                        .map(Body::Tokens)
+                        .map_err(|_| "the body's stored text does not decode"),
+                    Err(reason) => Err(*reason),
+                };
+                Object {
+                    key,
+                    name: function.name.as_deref(),
+                    table: None,
+                    parts: vec![Part {
+                        name: "body",
+                        body,
+                        context: None,
+                    }],
+                }
+            }
+        }
+    }
+
+    /// An occurrence's reference and name.
+    fn occurrence(&self, id: u64) -> Value {
+        json!({
+            "ref": reference("occurrence", id, &self.file),
+            "name": self.occurrences.get(&id),
+        })
+    }
+
+    /// `object` as `get_source` lists it with its texts empty: a script's
+    /// counts of steps at their largest, as they take no more room filled.
+    fn skeleton(&self, svc: &Service, object: &Object<'_>) -> Value {
+        let file = &self.file;
+        let text = |part: &Part<'_>| match part.body {
+            Ok(_) => json!(""),
+            Err(_) => Value::Null,
+        };
+        match object.key {
+            Key::Script(id) => {
+                let definitions = self.scripts.as_ref().expect("scripts were read");
+                let script = &definitions.catalog.scripts[self.at[&object.key].0];
+                let folder = self.folders.path(definitions, id);
+                let mut out =
+                    svc.script_json_entry(script, &folder, definitions.definitions.get(&id));
+                out["steps_with_stored_options"] = json!(script.steps.len());
+                out["steps_stored_whole"] = json!(script.steps.len());
+                out["source"] = json!("");
+                out
+            }
+            Key::Field(..) => {
+                let schema = self.schema.as_ref().expect("the schema was read");
+                let (t, f) = self.at[&object.key];
+                let table = &schema.tables[t];
+                let field = &table.fields[f];
+                let formulas: Vec<Value> = object
+                    .parts
+                    .iter()
+                    .map(|part| {
+                        let mut formula = json!({
+                            "part": part.name,
+                            "context": part.context.map(|c| self.occurrence(c)),
+                            "text": text(part),
+                        });
+                        if let Err(reason) = part.body {
+                            formula["unreadable"] = json!(reason);
+                        }
+                        formula
+                    })
+                    .collect();
+                json!({
+                    "kind": "field",
+                    "ref": object.key.reference(file),
+                    "id": field.id,
+                    "name": field.name,
+                    "table": {"ref": reference("table", table.id, file), "name": table.name},
+                    "field_kind": match field.kind {
+                        SchemaFieldKind::Calculation => "calculation",
+                        _ => "normal",
+                    },
+                    "formulas": formulas,
+                })
+            }
+            Key::CustomFunction(id) => {
+                let function = &self.functions[&id];
+                let body = &object.parts[0];
+                let mut out = json!({
+                    "kind": "custom_function",
+                    "ref": object.key.reference(file),
+                    "id": id,
+                    "name": function.name,
+                    "parameters": function.parameters.as_ref().ok(),
+                    "body": text(body),
+                });
+                if let Err(reason) = function.parameters {
+                    out["parameters_unreadable"] = json!(reason);
+                }
+                if let Err(reason) = body.body {
+                    out["unreadable"] = json!(reason);
+                }
+                out
+            }
+        }
+    }
+}
+
+/// Put `texts` into `item`, `object`'s skeleton.
+fn fill(item: &mut Value, object: &Object<'_>, texts: Texts) {
+    match object.key {
+        Key::Script(_) => {
+            item["steps_with_stored_options"] = json!(texts.extras);
+            item["steps_stored_whole"] = json!(texts.raw);
+        }
+        Key::Field(..) | Key::CustomFunction(_) => {}
+    }
+    for (n, kept) in texts.parts.into_iter().enumerate() {
+        let Some(kept) = kept else { continue };
+        match object.key {
+            Key::Script(_) => item["source"] = json!(kept.text),
+            Key::Field(..) => item["formulas"][n]["text"] = json!(kept.text),
+            Key::CustomFunction(_) => item["body"] = json!(kept.text),
+        }
+    }
+}
+
+/// `out` with as many of `warnings` as fit `max_bytes`, the rest counted,
+/// and `bytes`, its own size as compact JSON. `out` holds every other field
+/// already, and room for these was kept.
+fn finish(mut out: Value, warnings: &[String], max_bytes: usize) -> Value {
+    out["related_file_warnings"] = json!([]);
+    out["related_file_warnings_omitted"] = json!(u64::MAX);
+    out["bytes"] = json!(u64::MAX);
+    let mut size = json_len(&out);
+    let mut listed = Vec::new();
+    for warning in warnings {
+        let needs = json_len(&json!(warning)) + usize::from(!listed.is_empty());
+        if size + needs <= max_bytes {
+            size += needs;
+            listed.push(warning);
+        }
+    }
+    let omitted = warnings.len() - listed.len();
+    let fields = out.as_object_mut().expect("a response is an object");
+    if listed.is_empty() {
+        fields.remove("related_file_warnings");
+    } else {
+        fields.insert("related_file_warnings".into(), json!(listed));
+    }
+    if omitted == 0 {
+        fields.remove("related_file_warnings_omitted");
+    } else {
+        fields.insert("related_file_warnings_omitted".into(), json!(omitted));
+    }
+    // The size counts its own digits.
+    out["bytes"] = json!(0);
+    let base = json_len(&out) - 1;
+    let bytes = (1..=20)
+        .map(|digits| base + digits)
+        .find(|total| total.to_string().len() + base == *total)
+        .unwrap_or(base);
+    out["bytes"] = json!(bytes);
+    out
+}
+
+/// A match of a search in one text.
+#[derive(Clone, Copy, Debug)]
+struct Found {
+    /// Its byte range in the text.
+    offset: usize,
+    end: usize,
+    /// Its line and column (characters), each from 1.
+    line: usize,
+    column: usize,
+    /// The byte range of its line.
+    line_start: usize,
+    line_end: usize,
+}
+
+/// A search's text, and how it is matched.
+struct Needle {
+    text: String,
+    fold: bool,
+    /// When `fold`: each character lowercased by itself, as the text looked
+    /// in is folded (no final-sigma rule), and its Knuth-Morris-Pratt
+    /// failure table.
+    folded: Vec<char>,
+    fail: Vec<usize>,
+}
+
+impl Needle {
+    fn new(text: &str, fold: bool) -> Self {
+        let folded: Vec<char> = if fold {
+            text.chars().flat_map(char::to_lowercase).collect()
+        } else {
+            Vec::new()
+        };
+        let mut fail = vec![0; folded.len()];
+        let mut k = 0;
+        for i in 1..folded.len() {
+            while k > 0 && folded[i] != folded[k] {
+                k = fail[k - 1];
+            }
+            if folded[i] == folded[k] {
+                k += 1;
+            }
+            fail[i] = k;
+        }
+        Self {
+            text: text.to_owned(),
+            fold,
+            folded,
+            fail,
+        }
+    }
+}
+
+/// Each match of `needle` in `text`, in order, line by line (lines end at
+/// CR, LF or CRLF), handed to `each` as it is found. Nothing the size of a
+/// line is allocated: a folded search folds a character at a time, keeping
+/// where the last characters came from in `ring`.
+fn find(text: &str, needle: &Needle, ring: &mut Vec<(usize, usize)>, mut each: impl FnMut(Found)) {
+    let mut start = 0;
+    let mut line = 1;
+    loop {
+        let end = text[start..]
+            .find(['\r', '\n'])
+            .map_or(text.len(), |i| start + i);
+        let slice = &text[start..end];
+        let mut emit = |offset: usize, column: usize, to: usize| {
+            each(Found {
+                offset: start + offset,
+                end: start + to,
+                line,
+                column,
+                line_start: start,
+                line_end: end,
+            })
+        };
+        if needle.fold {
+            folded_matches(slice, needle, ring, &mut emit);
+        } else {
+            // Columns are counted onward from the match before.
+            let (mut counted, mut column) = (0, 1);
+            for (i, found) in slice.match_indices(needle.text.as_str()) {
+                column += slice[counted..i].chars().count();
+                counted = i;
+                emit(i, column, i + found.len());
+            }
+        }
+        if end == text.len() {
+            return;
+        }
+        start = if text[end..].starts_with("\r\n") {
+            end + 2
+        } else {
+            end + 1
+        };
+        line += 1;
+    }
+}
+
+/// The matches of the folded `needle` in `line`, each character of which is
+/// lowercased by itself, leftmost first and not overlapping: each as its
+/// byte offset, column (from 1) and end. A match starts in the character
+/// whose lowercase holds its first character; two matches starting in one
+/// character are one.
+fn folded_matches(
+    line: &str,
+    needle: &Needle,
+    ring: &mut Vec<(usize, usize)>,
+    each: &mut impl FnMut(usize, usize, usize),
+) {
+    let m = needle.folded.len();
+    if m == 0 {
+        return;
+    }
+    ring.clear();
+    ring.resize(m, (0, 0));
+    // The needle's characters matched so far, and folded characters seen.
+    let (mut q, mut seen) = (0usize, 0usize);
+    let mut last = None;
+    for (column, (at, c)) in line.char_indices().enumerate() {
+        for lower in c.to_lowercase() {
+            ring[seen % m] = (at, column);
+            seen += 1;
+            while q > 0 && needle.folded[q] != lower {
+                q = needle.fail[q - 1];
+            }
+            if needle.folded[q] == lower {
+                q += 1;
+            }
+            if q == m {
+                q = 0;
+                // The match's first folded character is `m` back.
+                let (from, from_column) = ring[seen % m];
+                if last != Some(from) {
+                    last = Some(from);
+                    each(from, from_column + 1, at + c.len_utf8());
+                }
+            }
+        }
+    }
+}
+
+/// The line ends in `text`: CR, LF and CRLF, each one.
+fn line_ends(text: &str) -> usize {
+    let bytes = text.as_bytes();
+    (0..bytes.len())
+        .filter(|&i| bytes[i] == b'\n' || (bytes[i] == b'\r' && bytes.get(i + 1) != Some(&b'\n')))
+        .count()
+}
+
+/// A line as a match shows it: `indent` tabs (a script step's first line
+/// is indented), then `text`.
+#[derive(Clone, Copy)]
+struct Line<'a> {
+    indent: usize,
+    text: &'a str,
+}
+
+/// The line of a match at byte `start` of `line.text`, at `column` (from 1,
+/// counting the indent): the whole line when it has at most
+/// [`LINE_CHARS`] characters, else the [`LINE_CHARS`] from up to
+/// [`LINE_BEFORE`] before the match, with the column they start at.
+fn shown(line: Line<'_>, start: usize, column: usize) -> (String, Option<usize>) {
+    let rest = LINE_CHARS.saturating_sub(line.indent);
+    if line.indent <= LINE_CHARS && line.text.chars().nth(rest).is_none() {
+        let mut whole = "\t".repeat(line.indent);
+        whole.push_str(line.text);
+        return (whole, None);
+    }
+    let back = (column - 1).min(LINE_BEFORE);
+    let (in_text, bytes) = line.text[..start]
+        .chars()
+        .rev()
+        .take(back)
+        .fold((0, 0), |(n, bytes), c| (n + 1, bytes + c.len_utf8()));
+    let tabs = (back - in_text).min(line.indent);
+    let mut out = "\t".repeat(tabs);
+    out.extend(line.text[start - bytes..].chars().take(LINE_CHARS - tabs));
+    (out, Some(column - back))
+}
+
+/// The line of a match at bytes `start..end` of `line.text`, at `column`,
+/// cut so its JSON takes at most `room` bytes: the match first, then up to
+/// [`LINE_BEFORE`] characters before it, then what follows, at most
+/// [`LINE_CHARS`] in all; with the column it starts at.
+fn shrunk(line: Line<'_>, start: usize, end: usize, column: usize, room: usize) -> (String, usize) {
+    let mut room = room;
+    let mut count = 0;
+    let mut take = |c: char, room: &mut usize| {
+        let size = escaped_len(c);
+        let fits = count < LINE_CHARS && size <= *room;
+        if fits {
+            *room -= size;
+            count += 1;
+        }
+        fits
+    };
+    let mut after = String::new();
+    let mut whole_match = true;
+    for c in line.text[start..end].chars() {
+        if !take(c, &mut room) {
+            whole_match = false;
+            break;
+        }
+        after.push(c);
+    }
+    let mut before = Vec::new();
+    let tabs = std::iter::repeat_n('\t', line.indent);
+    for c in line.text[..start].chars().rev().chain(tabs) {
+        if before.len() == LINE_BEFORE || !take(c, &mut room) {
+            break;
+        }
+        before.push(c);
+    }
+    if whole_match {
+        for c in line.text[end..].chars() {
+            if !take(c, &mut room) {
+                break;
+            }
+            after.push(c);
+        }
+    }
+    let from = column - before.len();
+    before.reverse();
+    let mut out: String = before.into_iter().collect();
+    out.push_str(&after);
+    (out, from)
+}
+
+/// A search's page so far.
+#[derive(Clone, Copy)]
+struct Room {
+    max_bytes: usize,
+    limit: usize,
+    /// The response's bytes so far, with room kept for its own fields.
+    used: usize,
+    listed: usize,
+    stopped_by: Option<&'static str>,
+}
+
+/// One object's matches, found against a copy of the page so far.
+struct Hits<'a> {
+    key: Key,
+    reference: String,
+    name: Option<&'a str>,
+    table: Option<&'a str>,
+    after: Option<SearchCursor>,
+    room: Room,
+    total: usize,
+    items: Vec<Value>,
+    /// The last match listed, and once its part is searched, its digest.
+    last: Option<((Key, usize, u64), Option<u64>)>,
+    /// Texts not searched: their part and why.
+    not_searched: Vec<(&'static str, &'static str)>,
+    error: Option<AuthorError>,
+}
+
+impl Hits<'_> {
+    /// A match at `at` in part `part` (its place in [`PARTS`]), at `line`
+    /// and `column` of the text, on `view` (its bytes `start..end`).
+    #[allow(clippy::too_many_arguments)]
+    fn hit(
+        &mut self,
+        part: usize,
+        at: u64,
+        line: usize,
+        column: usize,
+        view: Line<'_>,
+        (start, end): (usize, usize),
+        step: Option<usize>,
+    ) {
+        self.total += 1;
+        let place = (self.key, part, at);
+        if self.room.stopped_by.is_some()
+            || self.error.is_some()
+            || self.after.is_some_and(|after| place <= after.at)
+        {
+            return;
+        }
+        if self.room.listed == self.room.limit {
+            self.room.stopped_by = Some("limit");
+            return;
+        }
+        let mut item = json!({
+            "ref": self.reference,
+            "kind": self.key.kind(),
+            "name": self.name,
+            "part": PARTS[part],
+            "line": line,
+            "column": column,
+            "line_text": "",
+        });
+        if let Some(step) = step {
+            item["step"] = json!(step);
+        }
+        if let Some(table) = self.table {
+            item["table"] = json!(table);
+        }
+        let first = self.room.listed == 0;
+        let comma = usize::from(!first);
+        let skeleton = json_len(&item);
+        let Some(room) = self
+            .room
+            .max_bytes
+            .checked_sub(self.room.used + comma + skeleton)
+        else {
+            match first {
+                true => {
+                    self.error = Some(too_small(
+                        self.room.max_bytes,
+                        self.room.used + skeleton,
+                        &format!("the place of a match in {}", self.reference),
+                    ))
+                }
+                false => self.room.stopped_by = Some("max_bytes"),
+            }
+            return;
+        };
+        let column_cost = r#","line_text_column":"#.len() + column.to_string().len();
+        let (text, from) = shown(view, start, column);
+        let cost = escaped(&text) + from.map_or(0, |_| column_cost);
+        let (text, from) = if cost <= room {
+            (text, from)
+        } else if !first {
+            // The next page lists it whole.
+            self.room.stopped_by = Some("max_bytes");
+            return;
+        } else if let Some(room) = room.checked_sub(column_cost) {
+            let (text, from) = shrunk(view, start, end, column, room);
+            (text, Some(from))
+        } else {
+            self.error = Some(too_small(
+                self.room.max_bytes,
+                self.room.used + skeleton + column_cost,
+                &format!("the place of a match in {}", self.reference),
+            ));
+            return;
+        };
+        item["line_text"] = json!(text);
+        if let Some(from) = from {
+            item["line_text_column"] = json!(from);
+        }
+        self.room.used += comma + json_len(&item);
+        self.room.listed += 1;
+        self.items.push(item);
+        self.last = Some((place, None));
+    }
+
+    /// Part `part` was searched whole, its text digested as `digest`.
+    fn searched(&mut self, part: usize, digest: u64) {
+        if let Some((at, kept @ None)) = &mut self.last {
+            if (at.0, at.1) == (self.key, part) {
+                *kept = Some(digest);
+            }
+        }
+        if let Some(after) = self.after {
+            let (key, at, _) = after.at;
+            if (key, at) == (self.key, part) && after.digest != digest && self.error.is_none() {
+                self.error = Some(AuthorError::new(
+                    ErrorKind::Conflict,
+                    format!(
+                        "The {} of {} changed since the page before, so the cursor's place \
+                         in it is lost; search again without a cursor.",
+                        PARTS[part], self.reference
+                    ),
+                ));
+            }
+        }
+    }
+}
+
+/// Search `object`'s texts for `needle` with `names`, against `room`, a
+/// copy of the page so far.
+fn search_object<'a>(
+    object: &'a Object<'_>,
+    names: &dyn StepNames,
+    needle: &Needle,
+    after: Option<SearchCursor>,
+    room: Room,
+    file: &str,
+) -> Hits<'a> {
+    let mut hits = Hits {
+        key: object.key,
+        reference: object.key.reference(file),
+        name: object.name,
+        table: object.table,
+        after,
+        room,
+        total: 0,
+        items: Vec::new(),
+        last: None,
+        not_searched: Vec::new(),
+        error: None,
+    };
+    let mut ring = Vec::new();
+    for part in &object.parts {
+        let Some(rank) = rank(part.name) else {
+            continue;
+        };
+        let body = match &part.body {
+            Ok(body) => body,
+            Err(reason) => {
+                hits.not_searched.push((part.name, reason));
+                continue;
+            }
+        };
+        let mut digest = Digest::new();
+        match body {
+            Body::Steps(steps) => {
+                // Where the step starts in the source: its byte and line.
+                let (mut offset, mut line) = (0u64, 1usize);
+                for (index, (step, depth)) in steps.iter().zip(step_depths(steps)).enumerate() {
+                    let (text, _) = step_text_fidelity(step, names);
+                    digest.write(&(depth as u64).to_le_bytes());
+                    digest.write(text.as_bytes());
+                    digest.write(b"\n");
+                    // The tabs that indent a step are not searched.
+                    find(&text, needle, &mut ring, |found| {
+                        let indent = if found.line == 1 { depth } else { 0 };
+                        hits.hit(
+                            rank,
+                            offset + (depth + found.offset) as u64,
+                            line + found.line - 1,
+                            indent + found.column,
+                            Line {
+                                indent,
+                                text: &text[found.line_start..found.line_end],
+                            },
+                            (
+                                found.offset - found.line_start,
+                                found.end - found.line_start,
+                            ),
+                            Some(index + 1),
+                        );
+                    });
+                    offset += (depth + text.len() + 1) as u64;
+                    line += line_ends(&text) + usize::from(!text.ends_with('\r'));
+                }
+            }
+            Body::Text(text) => {
+                digest.write(text.as_bytes());
+                search_text(&mut hits, rank, text, needle, &mut ring);
+            }
+            Body::Tokens(tokens) => {
+                let mut kept = Kept::new(MAX_SEARCHED_BYTES, true);
+                if print_body(tokens, names, &mut kept).is_err() || kept.cut {
+                    hits.not_searched
+                        .push((part.name, "the body's text is too long to search (16 MiB)"));
+                    continue;
+                }
+                digest.write(kept.text.as_bytes());
+                search_text(&mut hits, rank, &kept.text, needle, &mut ring);
+            }
+        }
+        hits.searched(rank, digest.0);
+    }
+    hits
+}
+
+fn search_text(
+    hits: &mut Hits<'_>,
+    part: usize,
+    text: &str,
+    needle: &Needle,
+    ring: &mut Vec<(usize, usize)>,
+) {
+    find(text, needle, ring, |found| {
+        hits.hit(
+            part,
+            found.offset as u64,
+            found.line,
+            found.column,
+            Line {
+                indent: 0,
+                text: &text[found.line_start..found.line_end],
+            },
+            (
+                found.offset - found.line_start,
+                found.end - found.line_start,
+            ),
+            None,
+        );
+    });
 }
 
 fn bounded(
@@ -164,375 +1229,13 @@ fn kinds(include: &Option<Vec<SourceKind>>) -> Result<Vec<SourceKind>, AuthorErr
     }
 }
 
-/// The size of `value` as JSON.
-fn json_len(value: &Value) -> usize {
-    serde_json::to_vec(value).map_or(0, |bytes| bytes.len())
-}
-
-/// The bytes `c` takes in a JSON string.
-fn escaped_len(c: char) -> usize {
-    match c {
-        '"' | '\\' | '\n' | '\r' | '\t' | '\u{8}' | '\u{c}' => 2,
-        c if (c as u32) < 0x20 => 6,
-        c => c.len_utf8(),
-    }
-}
-
-/// A field's formulas, in the order Manage Database's tabs show them.
-fn field_texts(field: &SchemaField) -> Vec<Text> {
-    let mut out = Vec::new();
-    if field.kind == SchemaFieldKind::Calculation {
-        out.push(match &field.calculation {
-            Some(calculation) => Text {
-                part: "calculation",
-                text: Some(calculation.formula.clone()),
-                unreadable: None,
-                context: Some(calculation.context),
-            },
-            None => Text {
-                part: "calculation",
-                text: None,
-                unreadable: Some("the calculation's definition or formula does not read"),
-                context: None,
-            },
-        });
-    }
-    let formula = |part, formula: &OptionFormula| Text {
-        part,
-        text: formula.text.clone(),
-        unreadable: formula
-            .text
-            .is_none()
-            .then_some("the formula's text is not stored or does not read"),
-        context: Some(formula.context).filter(|c| *c != 0),
-    };
-    match &field.options {
-        Some(options) => {
-            if let AutoEnterValue::Calculated(calculation) = &options.auto_enter.value {
-                out.push(formula("auto_enter", &calculation.formula));
-            }
-            if let Some(validation) = &options.validation.calculation {
-                out.push(formula("validation", &validation.formula));
-            }
-            if let Some(Message::Calculation(message)) = &options.validation.message {
-                out.push(formula("validation_message", message));
-            }
-        }
-        None if field.kind == SchemaFieldKind::Normal => out.push(Text {
-            part: "options",
-            text: None,
-            unreadable: Some("the field's definition does not read, so its formulas were not read"),
-            context: None,
-        }),
-        None => {}
-    }
-    out
-}
-
-impl Loaded {
-    fn object(
-        &mut self,
-        opened: &mut Opened,
-        svc: &Service,
-        key: Key,
-    ) -> Result<Object, AuthorError> {
-        let file = &self.file;
-        match key {
-            Key::Script(id) => {
-                let definitions = self.scripts.as_ref().expect("scripts were read");
-                let script = &definitions.catalog.scripts[self.at[&key].0];
-                let folder = self.folders.get(&id).map(Vec::as_slice).unwrap_or(&[]);
-                let mut summary =
-                    svc.script_json_entry(script, folder, definitions.definitions.get(&id));
-                let (text, steps) =
-                    Service::render_script_steps(opened, &mut self.names, &script.steps)?;
-                let count =
-                    |fidelity: &str| steps.iter().filter(|s| s.fidelity == fidelity).count();
-                summary["steps_with_stored_options"] = json!(count("extras"));
-                summary["steps_stored_whole"] = json!(count("raw"));
-                // Where each step starts: `script_text` writes its tabs, its
-                // text and a line feed.
-                let mut at = 0;
-                let step_starts = steps
-                    .iter()
-                    .map(|step| {
-                        let start = at;
-                        at += TEXT_INDENT.len() * step.depth + step.text.len() + 1;
-                        start
-                    })
-                    .collect();
-                Ok(Object {
-                    key,
-                    name: Some(script.name.clone()),
-                    summary,
-                    texts: vec![Text {
-                        part: "source",
-                        text: Some(text),
-                        unreadable: None,
-                        context: None,
-                    }],
-                    step_starts,
-                    table: None,
-                })
-            }
-            Key::Field(..) => {
-                let schema = self.schema.as_ref().expect("the schema was read");
-                let (t, f) = self.at[&key];
-                let table = &schema.tables[t];
-                let field = &table.fields[f];
-                let summary = json!({
-                    "kind": "field",
-                    "ref": key.reference(file),
-                    "id": field.id,
-                    "name": field.name,
-                    "table": {"ref": reference("table", table.id, file), "name": table.name},
-                    "field_kind": match field.kind {
-                        SchemaFieldKind::Calculation => "calculation",
-                        _ => "normal",
-                    },
-                });
-                Ok(Object {
-                    key,
-                    name: Some(field.name.clone()),
-                    summary,
-                    texts: field_texts(field),
-                    step_starts: Vec::new(),
-                    table: Some(table.name.clone()),
-                })
-            }
-            Key::CustomFunction(id) => {
-                let function = &self.functions[&id];
-                let text = match &function.formatted {
-                    Some(formatted) => {
-                        Service::with_related_names(opened, &mut self.names, |names| {
-                            calc_field::formula_text(formatted, names, names.decimal_comma())
-                        })?
-                    }
-                    None => None,
-                };
-                let summary = json!({
-                    "kind": "custom_function",
-                    "ref": key.reference(file),
-                    "id": id,
-                    "name": function.name,
-                    "parameters": function.parameters,
-                });
-                Ok(Object {
-                    key,
-                    name: function.name.clone(),
-                    summary,
-                    texts: vec![Text {
-                        part: "body",
-                        unreadable: text
-                            .is_none()
-                            .then_some("the body's text is not stored or does not read"),
-                        text,
-                        context: None,
-                    }],
-                    step_starts: Vec::new(),
-                    table: None,
-                })
-            }
-        }
-    }
-
-    /// An occurrence's reference and name.
-    fn occurrence(&self, id: u64) -> Value {
-        json!({
-            "ref": reference("occurrence", id, &self.file),
-            "name": self.occurrences.get(&id),
-        })
-    }
-}
-
-impl Object {
-    /// The object as `get_source` lists it.
-    fn to_json(&self, loaded: &Loaded) -> Value {
-        let mut out = self.summary.clone();
-        let readable = |text: &Text, out: &mut Value| {
-            if let Some(reason) = text.unreadable {
-                out["unreadable"] = json!(reason);
-            }
-        };
-        match self.key {
-            Key::Script(_) => out["source"] = json!(self.texts[0].text),
-            Key::Field(..) => {
-                let formulas: Vec<Value> = self
-                    .texts
-                    .iter()
-                    .map(|text| {
-                        let mut formula = json!({
-                            "part": text.part,
-                            "context": text.context.map(|c| loaded.occurrence(c)),
-                            "text": text.text,
-                        });
-                        readable(text, &mut formula);
-                        formula
-                    })
-                    .collect();
-                out["formulas"] = json!(formulas);
-            }
-            Key::CustomFunction(_) => {
-                out["body"] = json!(self.texts[0].text);
-                readable(&self.texts[0], &mut out);
-            }
-        }
-        out
-    }
-
-    /// Cut the texts so the object, marked `"cut": true`, takes `budget`
-    /// bytes of JSON at most, unless the rest of it alone takes more; what
-    /// was cut, as `get_source` names it.
-    fn cut_to(&mut self, loaded: &Loaded, budget: usize) -> Vec<Value> {
-        const MARK: usize = r#","cut":true"#.len();
-        let full: Vec<Option<String>> = self.texts.iter_mut().map(|t| t.text.take()).collect();
-        for (text, full) in self.texts.iter_mut().zip(&full) {
-            text.text = full.as_ref().map(|_| String::new());
-        }
-        let mut left = budget.saturating_sub(json_len(&self.to_json(loaded)) + MARK);
-        let mut cut = Vec::new();
-        for (text, full) in self.texts.iter_mut().zip(full) {
-            let Some(full) = full else { continue };
-            let mut kept = 0;
-            for (at, c) in full.char_indices() {
-                let size = escaped_len(c);
-                if size > left {
-                    break;
-                }
-                left -= size;
-                kept = at + c.len_utf8();
-            }
-            if kept < full.len() {
-                cut.push(json!({
-                    "ref": self.key.reference(&loaded.file),
-                    "part": text.part,
-                    "bytes": full.len(),
-                    "kept_bytes": kept,
-                }));
-            }
-            let mut full = full;
-            full.truncate(kept);
-            text.text = Some(full);
-        }
-        cut
-    }
-
-    /// The step (from 1) of a script whose source holds `offset`.
-    fn step_at(&self, offset: usize) -> Option<usize> {
-        (!self.step_starts.is_empty()).then(|| self.step_starts.partition_point(|s| *s <= offset))
-    }
-}
-
-/// A match of a search in one text.
-struct Found {
-    /// Its byte offset in the text.
-    offset: usize,
-    /// Its line and column (characters), each from 1.
-    line: usize,
-    column: usize,
-    /// The byte range of its line.
-    line_start: usize,
-    line_end: usize,
-}
-
-/// Each character of `text` lowercased by itself, as a search folds both
-/// the text it looks for and the text it looks in (no final-sigma rule).
-fn fold(text: &str) -> String {
-    text.chars().flat_map(char::to_lowercase).collect()
-}
-
-/// Each match of `needle` in `text`, in order, line by line (lines end at
-/// CR, LF or CRLF); `needle` is folded already when `fold_case`. Matches
-/// are handed to `each` as they are found, and a line is walked once.
-fn find(text: &str, needle: &str, fold_case: bool, mut each: impl FnMut(Found)) {
-    let mut start = 0;
-    let mut line = 1;
-    loop {
-        let end = text[start..]
-            .find(['\r', '\n'])
-            .map_or(text.len(), |i| start + i);
-        let slice = &text[start..end];
-        // Columns are counted onward from the match before.
-        let (mut counted, mut column) = (0, 1);
-        let mut emit = |offset: usize| {
-            column += slice[counted..offset].chars().count();
-            counted = offset;
-            each(Found {
-                offset: start + offset,
-                line,
-                column,
-                line_start: start,
-                line_end: end,
-            });
-        };
-        if !fold_case {
-            slice.match_indices(needle).for_each(|(i, _)| emit(i));
-        } else if slice.is_ascii() {
-            // ASCII folds to ASCII, byte for byte.
-            let folded = slice.to_ascii_lowercase();
-            folded.match_indices(needle).for_each(|(i, _)| emit(i));
-        } else {
-            // A match starts in the character whose lowercase holds its
-            // first byte; two matches starting in one character are one.
-            let folded = fold(slice);
-            let mut chars = slice.char_indices();
-            // The current character's offset, and where its lowercase ends.
-            let (mut at, mut to) = (0, 0);
-            let mut last = None;
-            for (i, _) in folded.match_indices(needle) {
-                while to <= i {
-                    let Some((offset, c)) = chars.next() else {
-                        break;
-                    };
-                    at = offset;
-                    to += c.to_lowercase().map(char::len_utf8).sum::<usize>();
-                }
-                if last != Some(at) {
-                    last = Some(at);
-                    emit(at);
-                }
-            }
-        }
-        if end == text.len() {
-            return;
-        }
-        start = if text[end..].starts_with("\r\n") {
-            end + 2
-        } else {
-            end + 1
-        };
-        line += 1;
-    }
-}
-
-/// The line of `found` as a match shows it: whole, or when long, up to
-/// [`LINE_CHARS`] characters from [`LINE_BEFORE`] before the match, with
-/// the column it starts at.
-fn line_text(text: &str, found: &Found) -> (String, Option<usize>) {
-    let line = &text[found.line_start..found.line_end];
-    if line.len() <= LINE_CHARS {
-        return (line.to_owned(), None);
-    }
-    let at = found.offset - found.line_start;
-    let (back, from) = line[..at]
-        .char_indices()
-        .rev()
-        .take(LINE_BEFORE)
-        .fold((0, at), |(n, _), (i, _)| (n + 1, i));
-    let shown: String = line[from..].chars().take(LINE_CHARS).collect();
-    if from == 0 && shown.len() == line.len() {
-        return (shown, None);
-    }
-    (shown, Some(found.column - back))
-}
-
 impl Service {
     fn load_sources(
         &self,
         opened: &mut Opened,
         reused: bool,
         include: &[SourceKind],
-    ) -> Result<Loaded, ReadRetry> {
+    ) -> Result<(Loaded, Arc<CalcSchema>), ReadRetry> {
         let wants = |kind| include.contains(&kind);
         // The schema first: reading it drops the names scripts and custom
         // functions are shown with.
@@ -551,6 +1254,16 @@ impl Service {
         } else {
             None
         };
+        let names = opened
+            .calc_schema()
+            .map_err(Self::read_error)?
+            .ok_or_else(|| {
+                AuthorError::new(
+                    ErrorKind::Unsupported,
+                    "The file's names are not available.",
+                )
+            })?;
+        // After the names, whose read keeps the catalog it read them from.
         let functions = if wants(SourceKind::CustomFunctions) {
             opened
                 .custom_function_definitions()
@@ -561,20 +1274,11 @@ impl Service {
         if reused && opened.take_host_changes() {
             return Err(ReadRetry::Stale);
         }
-        let names = opened
-            .calc_schema()
-            .map_err(Self::read_error)?
-            .ok_or_else(|| {
-                AuthorError::new(
-                    ErrorKind::Unsupported,
-                    "The file's names are not available.",
-                )
-            })?;
         // The first of a repeated id is listed.
         let mut at = BTreeMap::new();
-        let mut folders = BTreeMap::new();
+        let mut folders = Folders::default();
         if let Some(definitions) = &scripts {
-            folders = Self::folders(definitions);
+            folders = Folders::new(definitions);
             for (n, script) in definitions.catalog.scripts.iter().enumerate() {
                 if script.kind == ScriptKind::Script {
                     at.entry(Key::Script(script.id)).or_insert((n, 0));
@@ -585,7 +1289,7 @@ impl Service {
         if let Some(schema) = &schema {
             for (t, table) in schema.tables.iter().enumerate() {
                 for (f, field) in table.fields.iter().enumerate() {
-                    if !field_texts(field).is_empty() {
+                    if !field_parts(field).is_empty() {
                         at.entry(Key::Field(table.id, field.id)).or_insert((t, f));
                     }
                 }
@@ -596,22 +1300,24 @@ impl Service {
                     .or_insert_with(|| occurrence.name.clone());
             }
         }
-        let functions: BTreeMap<u64, CustomFunctionEntry> =
-            functions.into_iter().map(|f| (f.id, f)).collect();
+        let mut by_id = BTreeMap::new();
+        for function in functions {
+            by_id.entry(function.id).or_insert(function);
+        }
         let mut keys: Vec<Key> = at.keys().copied().collect();
-        keys.extend(functions.keys().map(|id| Key::CustomFunction(*id)));
+        keys.extend(by_id.keys().map(|id| Key::CustomFunction(*id)));
         keys.sort();
-        Ok(Loaded {
+        let loaded = Loaded {
             file: self.file(),
             scripts,
             folders,
             schema,
             at,
             occurrences,
-            functions,
-            names,
+            functions: by_id,
             keys,
-        })
+        };
+        Ok((loaded, names))
     }
 
     pub(crate) fn get_source(&mut self, params: &SourceParams) -> Result<Value, AuthorError> {
@@ -631,11 +1337,46 @@ impl Service {
             .map(|cursor| Key::parse(cursor, &file))
             .transpose()?;
         self.with_reader(|svc, opened, reused| {
-            let mut loaded = svc.load_sources(opened, reused, &include)?;
-            let keys = loaded.keys.clone();
+            let (loaded, mut names) = svc.load_sources(opened, reused, &include)?;
+            let keys = &loaded.keys;
+            let count = |kind: &str| keys.iter().filter(|k| k.kind() == kind).count();
+            let totals = json!({
+                "scripts": count("script"),
+                "fields": count("field"),
+                "custom_functions": count("custom_function"),
+            });
+            let envelope = |listed: usize,
+                            truncated: bool,
+                            stopped_by: Option<&str>,
+                            next_cursor: Option<String>| {
+                json!({
+                    "file": loaded.file,
+                    "source_format": SOURCE_FORMAT,
+                    "include": include,
+                    "items": [],
+                    "listed": listed,
+                    "total": keys.len(),
+                    "totals": totals,
+                    "truncated": truncated,
+                    "stopped_by": stopped_by,
+                    "next_cursor": next_cursor,
+                    "max_bytes": max_bytes,
+                    "cut": [],
+                })
+            };
+            // Room for the page's own fields at their largest.
+            let reserve = json_len(&finish_room(envelope(
+                usize::MAX,
+                false,
+                Some("max_bytes"),
+                Some(Key::longest_reference(&loaded.file)),
+            )));
+            if reserve > max_bytes {
+                return Err(too_small(max_bytes, reserve, "the page's own fields").into());
+            }
             let start = after.map_or(0, |after| keys.partition_point(|k| *k <= after));
+            let mut used = reserve;
             let mut items = Vec::new();
-            let mut bytes = 0;
             let mut cut = Vec::new();
             let mut stopped_by = None;
             let mut last = None;
@@ -644,55 +1385,81 @@ impl Service {
                     stopped_by = Some("limit");
                     break;
                 }
-                let mut object = loaded.object(opened, svc, *key)?;
-                let mut item = object.to_json(&loaded);
-                let mut size = json_len(&item);
-                if bytes + size > max_bytes {
-                    if !items.is_empty() {
-                        stopped_by = Some("max_bytes");
-                        break;
+                let object = loaded.object(*key);
+                let mut item = loaded.skeleton(svc, &object);
+                let first = items.is_empty();
+                let comma = usize::from(!first);
+                let skeleton = json_len(&item);
+                let what = || format!("the summary of {}", key.reference(&loaded.file));
+                let Some(room) = max_bytes.checked_sub(used + comma + skeleton) else {
+                    if first {
+                        return Err(too_small(max_bytes, used + skeleton, &what()).into());
                     }
-                    cut = object.cut_to(&loaded, max_bytes);
-                    item = object.to_json(&loaded);
+                    stopped_by = Some("max_bytes");
+                    break;
+                };
+                let texts = Service::with_related_names(opened, &mut names, |recording| {
+                    render(&object, recording, room, !first)
+                })?;
+                let texts = if !texts.cut() {
+                    texts
+                } else if !first {
+                    stopped_by = Some("max_bytes");
+                    break;
+                } else {
+                    // Listed alone, its texts cut to fit with what names
+                    // the cut: room for each text's entry at its largest.
+                    let reference = key.reference(&loaded.file);
+                    let entries: Vec<Value> = object
+                        .parts
+                        .iter()
+                        .zip(&texts.parts)
+                        .filter_map(|(part, kept)| Some((part, kept.as_ref()?.len)))
+                        .map(|(part, len)| {
+                            json!({"ref": reference, "part": part.name, "bytes": len,
+                                   "kept_bytes": len})
+                        })
+                        .collect();
+                    let overhead = r#","cut":true"#.len()
+                        + json_len(&json!(entries))
+                        + r#","cut_note":"#.len()
+                        + json_len(&json!(CUT_NOTE));
+                    let Some(room) = room.checked_sub(overhead) else {
+                        return Err(too_small(
+                            max_bytes,
+                            used + skeleton + overhead,
+                            &format!("{}, cut", what()),
+                        )
+                        .into());
+                    };
+                    let texts = Service::with_related_names(opened, &mut names, |recording| {
+                        render(&object, recording, room, false)
+                    })?;
+                    let kept = texts.parts.iter().flatten();
+                    for (mut entry, kept) in entries.into_iter().zip(kept) {
+                        if kept.cut {
+                            entry["kept_bytes"] = json!(kept.text.len());
+                            cut.push(entry);
+                        }
+                    }
                     item["cut"] = json!(true);
-                    size = json_len(&item);
-                }
-                bytes += size;
+                    used += overhead;
+                    texts
+                };
+                fill(&mut item, &object, texts);
+                used += comma + json_len(&item);
                 items.push(item);
                 last = Some(*key);
             }
             let more = start + items.len() < keys.len();
-            let mut out = json!({
-                "file": loaded.file,
-                "source_format": SOURCE_FORMAT,
-                "include": include,
-                "items": items,
-                "listed": items.len(),
-                "total": keys.len(),
-                "totals": {
-                    "scripts": keys.iter().filter(|k| matches!(k, Key::Script(_))).count(),
-                    "fields": keys.iter().filter(|k| matches!(k, Key::Field(..))).count(),
-                    "custom_functions":
-                        keys.iter().filter(|k| matches!(k, Key::CustomFunction(_))).count(),
-                },
-                "truncated": more,
-                "stopped_by": stopped_by,
-                "next_cursor": last.filter(|_| more).map(|k| k.reference(&loaded.file)),
-                "bytes": bytes,
-                "max_bytes": max_bytes,
-                "cut": cut,
-            });
+            let next_cursor = last.filter(|_| more).map(|k| k.reference(&loaded.file));
+            let mut out = envelope(items.len(), more, stopped_by, next_cursor);
+            out["items"] = json!(items);
             if !cut.is_empty() {
-                out["cut_note"] = json!(
-                    "An object passed max_bytes alone, so its texts were cut. Raise max_bytes, \
-                     or read a script whole with get_script."
-                );
+                out["cut"] = json!(cut);
+                out["cut_note"] = json!(CUT_NOTE);
             }
-            let warnings = opened.related_file_warnings();
-            if !warnings.is_empty() {
-                out["related_file_warnings"] = json!(warnings);
-            }
-            Ok(out)
+            Ok(finish(out, opened.related_file_warnings(), max_bytes))
         })
     }
 
@@ -716,130 +1483,131 @@ impl Service {
                 format!("text must be 1 to {MAX_SEARCH_CHARS} characters, without a line break."),
             ));
         }
-        let needle = if params.case_sensitive {
-            params.text.clone()
-        } else {
-            fold(&params.text)
-        };
+        let needle = Needle::new(&params.text, !params.case_sensitive);
         let file = self.file();
-        // A search cursor is the last match's object, part and offset.
-        let after = match params.cursor.as_deref() {
-            None => None,
-            Some(cursor) => {
-                let mut fields = cursor.rsplitn(3, '|');
-                let (offset, part, object) = (fields.next(), fields.next(), fields.next());
-                let number = |text: Option<&str>| text.and_then(|t| t.parse::<usize>().ok());
-                match (number(offset), number(part), object) {
-                    (Some(offset), Some(part), Some(object)) => {
-                        Some((Key::parse(object, &file)?, part, offset))
-                    }
-                    _ => return Err(bad_cursor(cursor)),
-                }
-            }
-        };
+        let after = params
+            .cursor
+            .as_deref()
+            .map(|cursor| SearchCursor::parse(cursor, &file))
+            .transpose()?;
         self.with_reader(|svc, opened, reused| {
-            let mut loaded = svc.load_sources(opened, reused, &include)?;
-            let keys = loaded.keys.clone();
+            let (loaded, mut names) = svc.load_sources(opened, reused, &include)?;
+            let keys = &loaded.keys;
+            let envelope = |listed: usize,
+                            total: usize,
+                            matched: usize,
+                            not_searched: usize,
+                            truncated: bool,
+                            stopped_by: Option<&str>,
+                            next_cursor: Option<String>| {
+                json!({
+                    "file": loaded.file,
+                    "text": params.text,
+                    "case_sensitive": params.case_sensitive,
+                    "include": include,
+                    "matches": [],
+                    "listed": listed,
+                    "total": total,
+                    "objects_matched": matched,
+                    "objects_searched": keys.len(),
+                    "not_searched": {"total": not_searched, "texts": []},
+                    "truncated": truncated,
+                    "stopped_by": stopped_by,
+                    "next_cursor": next_cursor,
+                    "max_bytes": max_bytes,
+                })
+            };
+            let max = usize::MAX;
+            let reserve = json_len(&finish_room(envelope(
+                max,
+                max,
+                max,
+                max,
+                false,
+                Some("max_bytes"),
+                Some(SearchCursor::longest(&loaded.file)),
+            )));
+            if reserve > max_bytes {
+                return Err(too_small(max_bytes, reserve, "the page's own fields").into());
+            }
+            let mut room = Room {
+                max_bytes,
+                limit,
+                used: reserve,
+                listed: 0,
+                stopped_by: None,
+            };
             let mut matches = Vec::new();
-            let mut bytes = 0;
             let mut total = 0;
             let mut objects_matched = 0;
             let mut not_searched = Vec::new();
             let mut not_searched_total = 0;
-            let mut stopped_by = None;
             let mut last = None;
-            for key in &keys {
-                let object = loaded.object(opened, svc, *key)?;
-                let mut matched = false;
-                for (part, text) in object.texts.iter().enumerate() {
-                    let Some(body) = &text.text else {
-                        not_searched_total += 1;
-                        if not_searched.len() < NOT_SEARCHED_LISTED {
-                            not_searched.push(json!({
-                                "ref": key.reference(&loaded.file),
-                                "part": text.part,
-                                "reason": text.unreadable,
-                            }));
-                        }
-                        continue;
-                    };
-                    find(body, &needle, !params.case_sensitive, |found| {
-                        total += 1;
-                        matched = true;
-                        let at = (*key, part, found.offset);
-                        if stopped_by.is_some() || after.is_some_and(|after| at <= after) {
-                            return;
-                        }
-                        if matches.len() == limit {
-                            stopped_by = Some("limit");
-                            return;
-                        }
-                        let (shown, from) = line_text(body, &found);
-                        let mut item = json!({
-                            "ref": key.reference(&loaded.file),
-                            "kind": match key {
-                                Key::Script(_) => "script",
-                                Key::Field(..) => "field",
-                                Key::CustomFunction(_) => "custom_function",
-                            },
-                            "name": object.name,
-                            "part": text.part,
-                            "line": found.line,
-                            "column": found.column,
-                            "line_text": shown,
-                        });
-                        if let Some(from) = from {
-                            item["line_text_column"] = json!(from);
-                        }
-                        if let Some(step) = object.step_at(found.offset) {
-                            item["step"] = json!(step);
-                        }
-                        if let Some(table) = &object.table {
-                            item["table"] = json!(table);
-                        }
-                        // A page lists one match at least, so it always
-                        // moves on.
-                        let size = json_len(&item);
-                        if bytes + size > max_bytes && !matches.is_empty() {
-                            stopped_by = Some("max_bytes");
-                            return;
-                        }
-                        bytes += size;
-                        matches.push(item);
-                        last = Some(at);
+            for key in keys {
+                let object = loaded.object(*key);
+                let hits = Service::with_related_names(opened, &mut names, |recording| {
+                    search_object(&object, recording, &needle, after, room, &loaded.file)
+                })?;
+                if let Some(error) = hits.error {
+                    return Err(error.into());
+                }
+                total += hits.total;
+                objects_matched += usize::from(hits.total > 0);
+                room = hits.room;
+                matches.extend(hits.items);
+                if let Some((at, digest)) = hits.last {
+                    last = Some(SearchCursor {
+                        at,
+                        digest: digest.unwrap_or_default(),
                     });
                 }
-                objects_matched += usize::from(matched);
+                for (part, reason) in hits.not_searched {
+                    not_searched_total += 1;
+                    let entry = json!({
+                        "ref": hits.reference,
+                        "part": part,
+                        "reason": reason,
+                    });
+                    let needs = json_len(&entry) + usize::from(!not_searched.is_empty());
+                    if not_searched.len() < NOT_SEARCHED_LISTED
+                        && room.used + needs <= room.max_bytes
+                    {
+                        room.used += needs;
+                        not_searched.push(entry);
+                    }
+                }
             }
+            let stopped_by = room.stopped_by;
             let next_cursor = last
                 .filter(|_| stopped_by.is_some())
-                .map(|(key, part, offset)| {
-                    format!("{}|{part}|{offset}", key.reference(&loaded.file))
-                });
-            let mut out = json!({
-                "file": loaded.file,
-                "text": params.text,
-                "case_sensitive": params.case_sensitive,
-                "include": include,
-                "matches": matches,
-                "listed": matches.len(),
-                "total": total,
-                "objects_matched": objects_matched,
-                "objects_searched": keys.len(),
-                "not_searched": {"total": not_searched_total, "texts": not_searched},
-                "truncated": stopped_by.is_some(),
-                "stopped_by": stopped_by,
-                "next_cursor": next_cursor,
-                "bytes": bytes,
-                "max_bytes": max_bytes,
-            });
-            let warnings = opened.related_file_warnings();
-            if !warnings.is_empty() {
-                out["related_file_warnings"] = json!(warnings);
-            }
-            Ok(out)
+                .map(|cursor| cursor.format(&loaded.file));
+            let mut out = envelope(
+                matches.len(),
+                total,
+                objects_matched,
+                not_searched_total,
+                stopped_by.is_some(),
+                stopped_by,
+                next_cursor,
+            );
+            out["matches"] = json!(matches);
+            out["not_searched"]["texts"] = json!(not_searched);
+            Ok(finish(out, opened.related_file_warnings(), max_bytes))
         })
     }
+}
+
+/// What a page that lists a cut object says of it.
+const CUT_NOTE: &str = "An object passed max_bytes alone, so its texts were cut. Raise \
+                        max_bytes, or read a script whole with get_script.";
+
+/// `out` with the fields [`finish`] adds at their largest, to size the room
+/// kept for them.
+fn finish_room(mut out: Value) -> Value {
+    out["related_file_warnings"] = json!([]);
+    out["related_file_warnings_omitted"] = json!(u64::MAX);
+    out["bytes"] = json!(u64::MAX);
+    out
 }
 
 #[cfg(test)]
@@ -848,36 +1616,75 @@ mod tests {
 
     /// Matches by line and column across CR, LF and CRLF, case folded
     /// beyond ASCII, with each long line walked once; and a long line's
-    /// text shown around its match.
+    /// text shown around its match, within a byte budget when asked.
     #[test]
     fn matches_are_placed_by_line_and_column() {
         let all = |text: &str, needle: &str, fold_case: bool| {
             let mut found = Vec::new();
-            find(text, needle, fold_case, |f| found.push(f));
+            find(
+                text,
+                &Needle::new(needle, fold_case),
+                &mut Vec::new(),
+                |f| found.push(f),
+            );
             found
         };
         let text = "Set Field [ a ]\r\nIf [ É = \"é\" ]\rx\nset field";
-        let found = all(text, "set field", true);
+        let found = all(text, "SET field", true);
         let places: Vec<(usize, usize, usize)> =
             found.iter().map(|f| (f.offset, f.line, f.column)).collect();
         assert_eq!(places, [(0, 1, 1), (text.len() - 9, 4, 1)]);
-        let found = all(text, &fold("É"), true);
+        let found = all(text, "É", true);
         let places: Vec<(usize, usize)> = found.iter().map(|f| (f.line, f.column)).collect();
         assert_eq!(places, [(2, 6), (2, 11)]);
         assert!(all(text, "SET", false).is_empty());
         // A capital sigma folds alike wherever it stands; İ folds to two
         // characters, so a match inside it starts at it.
-        let found = all("ΟΔΟΣ İx", &fold("οδοΣ"), true);
-        assert_eq!(found.len(), 1);
+        assert_eq!(all("ΟΔΟΣ İx", "οδοΣ", true).len(), 1);
         let found = all("ΟΔΟΣ İx", "\u{307}x", true);
         assert_eq!((found[0].offset, found[0].column), ("ΟΔΟΣ ".len(), 6));
+        // Matches do not overlap.
+        assert_eq!(all("aaaaa", "AA", true).len(), 2);
+        assert_eq!(all("aaaaa", "aa", false).len(), 2);
         let long = format!("{}needle{}", "é".repeat(500), "x".repeat(500));
         assert!(all(&long, "NEEDLE", false).is_empty());
-        let found = all(&long, "needle", true);
-        assert_eq!((found[0].line, found[0].column), (1, 501));
-        let (shown, from) = line_text(&long, &found[0]);
+        let found = all(&long, "needle", true)[0];
+        assert_eq!((found.line, found.column), (1, 501));
+        let line = Line {
+            indent: 0,
+            text: &long,
+        };
+        let (text, from) = shown(line, found.offset, found.column);
         assert_eq!(from, Some(401));
-        assert_eq!(shown.chars().count(), LINE_CHARS);
-        assert!(shown.starts_with('é') && shown[LINE_BEFORE * 2..].starts_with("needle"));
+        assert_eq!(text.chars().count(), LINE_CHARS);
+        assert!(text.starts_with('é') && text[LINE_BEFORE * 2..].starts_with("needle"));
+        // Within a budget: the match first, then before it, then after.
+        let (text, from) = shrunk(line, found.offset, found.end, found.column, 6 + 2 * 2);
+        assert_eq!((text.as_str(), from), ("ééneedle", 499));
+        let (text, from) = shrunk(line, found.offset, found.end, found.column, 6 + 200 + 3);
+        assert_eq!((text, from), (format!("{}needlexxx", "é".repeat(100)), 401));
+        let (text, from) = shrunk(line, found.offset, found.end, found.column, 3);
+        assert_eq!((text.as_str(), from), ("nee", 501));
+        // A line of at most 400 characters is shown whole, however many
+        // bytes they take; the tabs that indent a step count.
+        let wide = format!("{}xyz", "界".repeat(203));
+        let found = all(&wide, "xyz", true)[0];
+        let indented = |indent| Line {
+            indent,
+            text: &wide,
+        };
+        assert_eq!(
+            shown(indented(0), found.offset, found.column),
+            (wide.clone(), None)
+        );
+        let (text, from) = shown(indented(200), found.offset, 200 + found.column);
+        assert_eq!(from, Some(200 + found.column - LINE_BEFORE));
+        assert!(text.ends_with("xyz") && !text.starts_with('\t'));
+        let (text, from) = shown(indented(5_000), 0, 5_001);
+        assert_eq!(
+            (text.chars().count(), from),
+            (LINE_BEFORE + 206, Some(4_901))
+        );
+        assert!(text.starts_with(&"\t".repeat(100)) && text[100..].starts_with('界'));
     }
 }

@@ -185,8 +185,8 @@ and every response is one JSON object:
 | `find_uses` | `object` (a reference of any kind below) or one of `script_name`, `table_name`, `occurrence_name`, `layout_name`, `value_list_name`, `custom_function_name`, `data_source_name`, or `field_name` with `table` or `table_name`; optional `limit` (default 500, at most 100,000) | the `object` (`found`: true, false when not among the objects read, or null when the file was not read cleanly, with `not_known_because`), each decoded reference to it from another object in `uses` (holder, place, target, `via`, `resolution`, and for a script its `script_role`), `total`, `truncated`, `nothing_known_unread` and `coverage`. A name not found is the error `not_found` or `not_known`. Reads metadata only. [Design analysis](#design-analysis) |
 | `broken_references` | optional `limit` | each decoded reference whose target was not found among the objects read, in `references`, with what was not found in `missing` (resolution `target_not_found`; only for a file read cleanly), `total`, `truncated`, their `meaning` and `coverage`. [Design analysis](#design-analysis) |
 | `unused_objects` | optional `kinds` (`table`, `field`, `occurrence`, `layout`, `script`, `value_list`, `custom_function`, `data_source`; all when absent) and `limit` | the `objects` for which no reference from another object was found in what was read, each with the finding `no_reference_found`: candidates to check, not objects known to be unused; `nothing_known_unread` per kind, their `meaning`, `total`, `truncated` and `coverage`. [Design analysis](#design-analysis) |
-| `get_source` | optional `include` (`scripts`, `field_formulas`, `custom_functions`; all when absent), `limit` (objects; default 500, at most 100,000), `max_bytes` (default 100,000, 1,000 to 50,000,000) and `cursor` (the page before's `next_cursor`) | one page of `items`, scripts first, then fields, then custom functions, each kind by id: a script's `get_script` summary (`ref`, `revision`, `folder`, ...), its `source` and its counts of steps with stored options and stored whole; a field's `ref`, `name`, `table` and `formulas` (each `part`: `calculation`, `auto_enter`, `validation`, `validation_message`; its `context` occurrence and `text`, or text null and why it is `unreadable`); a custom function's `ref`, `name`, `parameters` and `body`. `listed`, `total`, `totals` per kind, `truncated`, `stopped_by` (`limit`, `max_bytes`), `next_cursor`, `bytes`, and `cut` for an object whose texts were cut to fit. Reads metadata only. [Bulk source](#bulk-source) |
-| `search_source` | `text` (1 to 1,000 characters, one line), optional `case_sensitive` (default false), `include`, `limit` (matches), `max_bytes` and `cursor` as `get_source` | each match in `matches`: the object's `ref`, `kind`, `name` (a field's `table`), the `part` (`source`, a formula's part, `body`), `line` and `column` (characters, from 1), a script's `step` and the `line_text` (with `line_text_column` when only part of a long line); `total` matches, `objects_matched`, `objects_searched`, the texts `not_searched` because they do not read, `truncated`, `stopped_by`, `next_cursor`. Reads metadata only. [Bulk source](#bulk-source) |
+| `get_source` | optional `include` (`scripts`, `field_formulas`, `custom_functions`; all when absent), `limit` (objects; default 500, at most 100,000), `max_bytes` (default 100,000, 1,000 to 50,000,000) and `cursor` (the page before's `next_cursor`) | one page of `items`, scripts first, then fields, then custom functions, each kind by id: a script's `get_script` summary (`ref`, `revision`, `folder`, ...), its `source` and its counts of steps with stored options and stored whole; a field's `ref`, `name`, `table` and `formulas` (each `part`: `calculation`, `auto_enter`, `validation`, `validation_message`; its `context` occurrence and `text`, or text null and why it is `unreadable`); a custom function's `ref`, `name`, `parameters` (null with `parameters_unreadable` when they do not read) and `body`. `listed`, `total`, `totals` per kind, `truncated`, `stopped_by` (`limit`, `max_bytes`), `next_cursor`, `bytes` (the response's own size), and `cut` for an object whose texts were cut to fit. Reads metadata only. [Bulk source](#bulk-source) |
+| `search_source` | `text` (1 to 1,000 characters, one line), optional `case_sensitive` (default false), `include`, `limit` (matches), `max_bytes` and `cursor` as `get_source` | each match in `matches`: the object's `ref`, `kind`, `name` (a field's `table`), the `part` (`source`, a formula's part, `body`), `line` and `column` (characters, from 1), a script's `step` and the `line_text` (with `line_text_column` when only part of the line); `total` matches, `objects_matched`, `objects_searched`, the texts `not_searched` and why, `truncated`, `stopped_by`, `next_cursor`, `bytes`. A cursor into a text that changed since is the error `conflict`. Reads metadata only. [Bulk source](#bulk-source) |
 | `script_calls` | `script` or `script_name`, optional `direction` (`calls`, `callers`, `both`, the default) and `limit` | the `script`, and in `calls` and `callers` the `scripts` reached through performs with their `depth`, the `performs` among them with each step and `script_role`, the `other_references` between the scripts walked and other scripts that are not performs, and the `cycles`; `nothing_known_unread` and `coverage`. A name not found is the error `not_found` or `not_known`. [Design analysis](#design-analysis) |
 
 **References** are `kind:id@file` with the file's own ids:
@@ -1432,32 +1432,61 @@ them, so an agent can read or search a solution before editing it without
 a `get_script` per script (issue
 [#1256](https://github.com/OpenMaker-Dev/openmaker/issues/1256)). Each
 call downloads the script catalog `[17]`, the schema `[3]` with each
-table's fields `[T, 3]`, and the custom functions `[16]`, as far as
-`include` asks, and renders them with what the other commands use: a
-script's text is `get_script`'s `source`, byte for byte, with the same
-`revision`; a field's formulas are the text Manage Database shows
-(`NativeProvider::database_schema_snapshot`); a custom function's body is
-its formatted stream printed with the file's names
-(`om_data::calc_field::formula_text`). A script's or a custom function's
-text opens the related files it names only as needed, as `get_script`
-does. Neither reads a record or writes anything. FileMaker's nearest features are Save a Copy as XML, the
+table's fields `[T, 3]`, the file's names and the custom functions `[16]`
+(once, with the names), as far as `include` asks, and renders them with
+what the other commands use: a script's text is `get_script`'s `source`,
+byte for byte, with the same `revision`; a field's formulas are the text
+Manage Database shows (`NativeProvider::database_schema_snapshot`), with
+the file's functions and locale whenever a field has a formula (not only
+a calculation field); a custom function's body is its formatted stream
+printed with the file's names (`om_data::calc_field::formula_text`'s
+printer). A script's or a custom function's text opens the related files
+it names only as needed, as `get_script` does. Neither reads a record or writes anything. FileMaker's nearest features are Save a Copy as XML, the
 Database Design Report and the Script Workspace's find, none of which
 OpenMaker has; this is OpenMaker's own capability.
 
 **Pages.** Objects are listed scripts first (folders and separators left
 out), then fields with at least one formula (by table id, then field id),
 then custom functions, each kind by id. A page ends after `limit` objects
-(matches, for a search) or before an object (a match) that would take its
-JSON past `max_bytes`; `next_cursor` is then where it ended, given back as
-`cursor` for the next page, and `stopped_by` says which bound ended it.
-The cursor names the last object by its kind and ids (and a match's part
-and offset), not by its place: a page read after the design changed
-neither repeats nor skips an object that is still there, and an object
-added before the cursor is not listed. Each page reads the catalogs again;
-a larger `max_bytes` reads them fewer times. A page always lists one
-object or match: an object whose JSON alone passes `max_bytes` is listed
-with its texts cut to fit, `"cut": true`, and named in the result's `cut`
-with its full and kept bytes (read a script whole with `get_script`).
+(matches, for a search) or before an object (a match) that would take the
+response past `max_bytes`: the whole response, as compact JSON, takes at
+most `max_bytes`, and `bytes` is its size. `related_file_warnings` lists
+as many warnings as then fit, and `related_file_warnings_omitted` counts
+the rest. `next_cursor` is where a page ended, given back as `cursor` for
+the next page, and `stopped_by` says which bound ended it. A page always
+lists one object or match when it can: a `get_source` object whose JSON
+alone passes `max_bytes` is listed with its texts cut to fit, `"cut":
+true`, and named in the result's `cut` with its full and kept bytes (read
+a script whole with `get_script`); a search's first match shows less of
+its line, the match first, then what comes before it, then what follows,
+with `line_text_column`. When even the page's own fields, an object's
+summary (a name or folder path) or a match's place do not fit, the call
+fails with `invalid_request` and the `max_bytes` it `needs`.
+
+**Bounds.** Memory follows the page, not the file: a text is written a
+piece at a time and kept only while it fits, so a script's source is never
+rendered whole, nor indented past what is kept; its full size is counted.
+A search renders one step or formula at a time and folds case a character
+at a time, with nothing the size of a line copied. A custom function's
+stored name, parameter names and body are read up to 1 KiB, 64 KiB and
+1 MiB, and a catalog's up to 64 MiB and 1,048,576 parameter names in all
+(`om_data::meta::custom_functions`); its parameters are listed only when
+their stored count and names agree, else `parameters` is null with
+`parameters_unreadable`. A body longer than 16 MiB as text is not
+searched, and is listed in `not_searched`. The text of a single step or
+formula is still built whole: a file whose names repeat many times in one
+formula expands as it does for `get_script`
+([#2010](https://github.com/OpenMaker-Dev/openmaker/issues/2010)).
+
+**Cursors.** A cursor names the last object by its kind and ids, not by
+its place: a page read after the design changed neither repeats nor skips
+an object that is still there, and an object added before the cursor is
+not listed. A search cursor also names the match's part (`validation`,
+...), its byte offset in the part's text and a digest of that text, so a
+formula added to the object does not move it. When that text changed
+since, the offset means nothing, and the search fails with `conflict`:
+search again without a cursor. Each page reads the catalogs again; a
+larger `max_bytes` reads them fewer times.
 
 **Formulas.** A field lists each formula it stores and uses: a
 calculation field's calculation, and a normal field's auto-entered
@@ -1471,15 +1500,17 @@ storage paths, display names calculations and lookups are not listed.
 **Search.** `text` is matched as a plain substring within each line of
 each text, so it holds no line break; lines end at CR, LF or CRLF.
 Letters match in either case (each character's Unicode lowercase) unless
-`case_sensitive`.
+`case_sensitive`. Matches do not overlap. In a script, the tabs that
+indent a step are not searched; `column` counts them.
 `line` and `column` (in characters, from 1) place the match in the text
 as `get_source` gives it; for a script `step` is the step index of
 `get_script`'s `steps`, which is the steady handle: `get_script` numbers
 lines at line feeds only, so a step whose formula holds a CR has more
 lines here. `line_text` is the matching line; of a line longer than 400
 characters, the 400 from up to 100 before the match, with
-`line_text_column`, the column they start at. `total` counts every match, on every page. Texts that do not
-read are counted in `not_searched`, with the first 20 named.
+`line_text_column`, the column they start at. `total` counts every match,
+on every page. Texts that do not read or are too long to search are
+counted in `not_searched`, with up to the first 20 named, as room allows.
 
 On a synthetic file of 500 scripts, with 20 ms of round trip, one
 `get_source` page holding every script took 1.0 s against 43.4 s for a

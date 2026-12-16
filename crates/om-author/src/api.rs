@@ -397,10 +397,10 @@ pub struct SourceParams {
     /// The most objects listed (default 500, at most 100,000).
     #[serde(default)]
     pub limit: Option<usize>,
-    /// The most bytes the listed objects take as JSON (default 100,000,
-    /// at least 1,000, at most 50,000,000). The page ends before an object
-    /// that would pass it; an object that alone passes it is listed with
-    /// its texts cut, and named in `cut`.
+    /// The most bytes the response takes as compact JSON (default
+    /// 100,000, at least 1,000, at most 50,000,000). The page ends before
+    /// an object that would pass it; an object that alone passes it is
+    /// listed with its texts cut, and named in `cut`.
     #[serde(default)]
     pub max_bytes: Option<usize>,
     /// Where to go on from: the previous page's `next_cursor`.
@@ -426,8 +426,10 @@ pub struct SearchSourceParams {
     /// counts them all.
     #[serde(default)]
     pub limit: Option<usize>,
-    /// The most bytes the listed matches take as JSON (default 100,000, at
-    /// least 1,000, at most 50,000,000).
+    /// The most bytes the response takes as compact JSON (default 100,000,
+    /// at least 1,000, at most 50,000,000). The page ends before a match
+    /// that would pass it; a page's first match shows less of its line to
+    /// fit.
     #[serde(default)]
     pub max_bytes: Option<usize>,
     /// Where to go on from: the previous page's `next_cursor`.
@@ -1244,6 +1246,8 @@ pub enum ErrorKind {
     /// The account may not do it.
     PermissionDenied,
     /// The script is not at the expected revision; nothing was written.
+    /// For `search_source`, the text its cursor points into changed since
+    /// the page before.
     Conflict,
     /// Another user holds the script or catalog; nothing was written.
     Locked,

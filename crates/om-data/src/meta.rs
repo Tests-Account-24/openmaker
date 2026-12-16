@@ -1389,6 +1389,18 @@ pub fn indexed_scripts(tree: &KeyTree<'_>) -> Vec<ScriptEntry> {
 /// keys these comments use).
 pub const CUSTOM_FUNCTIONS: u64 = 16;
 
+/// The most bytes a custom function's stored name, parameter names and
+/// body (formatted stream) are read up to; FileMaker names are 100
+/// characters and formulas 30,000. Past it, the part is not read.
+pub const MAX_FUNCTION_NAME_BYTES: usize = 1 << 10;
+pub const MAX_FUNCTION_PARAMETERS_BYTES: usize = 64 << 10;
+pub const MAX_FUNCTION_BODY_BYTES: usize = 1 << 20;
+/// The most bytes [`custom_functions`] reads of a whole catalog's names,
+/// parameter names and bodies, and the most parameter names it keeps: past
+/// either, a function's later parts are not read.
+pub const MAX_FUNCTIONS_BYTES: usize = 64 << 20;
+pub const MAX_FUNCTIONS_PARAMETERS: usize = 1 << 20;
+
 /// A custom function as stored at `[16, 5, F]`, with its body's formatted
 /// stream, from which Manage Custom Functions shows its text.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1398,18 +1410,40 @@ pub struct CustomFunctionEntry {
     pub id: u64,
     /// Its name `16`; `None` when it does not read.
     pub name: Option<String>,
-    /// Its parameters' names, `33` split at `;`.
-    pub parameters: Vec<String>,
-    /// The body's formatted stream `[35, 5]`; `None` when the file does
-    /// not hold it (stripped) or it does not read.
-    pub formatted: Option<Vec<u8>>,
+    /// Its parameters' names, `33` split at `;`, exactly as many as the
+    /// count `32` says; else why they are not known.
+    pub parameters: Result<Vec<String>, &'static str>,
+    /// The body's formatted stream `[35, 5]`; else why it is not read.
+    pub formatted: Result<Vec<u8>, &'static str>,
+}
+
+/// What [`custom_functions`] has left to read of a catalog.
+struct FunctionBudget {
+    bytes: usize,
+    parameters: usize,
+}
+
+impl FunctionBudget {
+    /// `node`'s value, if it takes at most `limit` bytes and the catalog's
+    /// budget has room for it.
+    fn value<'a>(&mut self, node: &Node<'a>, limit: usize) -> Option<std::borrow::Cow<'a, [u8]>> {
+        let value = node.assembled_at_most(limit.min(self.bytes))?;
+        self.bytes -= value.len();
+        Some(value)
+    }
 }
 
 /// The custom functions of `tree`'s catalog `[16, 5]`, in id order;
-/// deleted (emptied) members are left out.
+/// deleted (emptied) members are left out. What a malformed or oversized
+/// member does not let read is said, never guessed: its parameters are
+/// known only when their count `32` and names `33` agree.
 pub fn custom_functions(tree: &KeyTree<'_>) -> Vec<CustomFunctionEntry> {
     let Some(members) = tree.at(&[CUSTOM_FUNCTIONS, 5]) else {
         return Vec::new();
+    };
+    let mut budget = FunctionBudget {
+        bytes: MAX_FUNCTIONS_BYTES,
+        parameters: MAX_FUNCTIONS_PARAMETERS,
     };
     let mut out: Vec<CustomFunctionEntry> = members
         .children
@@ -1417,28 +1451,66 @@ pub fn custom_functions(tree: &KeyTree<'_>) -> Vec<CustomFunctionEntry> {
         .filter(|n| !(n.children.is_empty() && n.value.is_none_or(<[u8]>::is_empty)))
         .filter_map(|n| {
             let id = n.id().filter(|id| *id != 0)?;
-            let text = |key: u64| n.get(key).and_then(Node::text).and_then(Result::ok);
+            let name = n
+                .get(16)
+                .and_then(|name| budget.value(name, MAX_FUNCTION_NAME_BYTES))
+                .and_then(|bytes| om_scsu::decode_scsu(&bytes).ok());
+            let parameters = function_parameters(n, &mut budget);
+            let formatted = match n.get(35).and_then(|body| body.get(5)) {
+                None => Err("the body's text is not stored"),
+                Some(body) => budget
+                    .value(body, MAX_FUNCTION_BODY_BYTES)
+                    .map(std::borrow::Cow::into_owned)
+                    .ok_or("the body's stored text does not read or is too large to read"),
+            };
             Some(CustomFunctionEntry {
                 id,
-                name: text(16),
-                parameters: text(33)
-                    .map(|p| {
-                        p.split(';')
-                            .filter(|s| !s.is_empty())
-                            .map(str::to_owned)
-                            .collect()
-                    })
-                    .unwrap_or_default(),
-                formatted: n
-                    .get(35)
-                    .and_then(|body| body.get(5))
-                    .and_then(Node::assembled)
-                    .map(|bytes| bytes.into_owned()),
+                name,
+                parameters,
+                formatted,
             })
         })
         .collect();
     out.sort_by_key(|f| f.id);
     out
+}
+
+/// A custom function's parameter names `33`, as many as its count `32`
+/// (`02` and a big-endian u16) says.
+fn function_parameters(
+    function: &Node<'_>,
+    budget: &mut FunctionBudget,
+) -> Result<Vec<String>, &'static str> {
+    let count = match function.get(32).and_then(|n| n.value) {
+        Some([2, high, low]) => usize::from(u16::from_be_bytes([*high, *low])),
+        Some(_) => return Err("the parameter count does not read"),
+        None => return Err("the parameter count is not stored"),
+    };
+    let Some(names) = function.get(33) else {
+        return match count {
+            0 => Ok(Vec::new()),
+            _ => Err("the parameter names are not stored"),
+        };
+    };
+    if count > budget.parameters {
+        return Err("the parameters are past what is read of the catalog");
+    }
+    let text = budget
+        .value(names, MAX_FUNCTION_PARAMETERS_BYTES)
+        .and_then(|bytes| om_scsu::decode_scsu(&bytes).ok())
+        .ok_or("the parameter names do not read or are too large to read")?;
+    // One more than the count, to tell a longer list apart.
+    let names: Vec<String> = text
+        .split(';')
+        .filter(|s| !s.is_empty())
+        .take(count + 1)
+        .map(str::to_owned)
+        .collect();
+    if names.len() != count {
+        return Err("the parameter names do not match the stored parameter count");
+    }
+    budget.parameters -= count;
+    Ok(names)
 }
 
 /// Layout catalog flags, preferring the member over the index copy.
@@ -1467,6 +1539,86 @@ mod tests {
 
     fn tree(nodes: Vec<OwnedNode>) -> Vec<u8> {
         OwnedNode::list(Vec::new(), nodes).to_wire().unwrap()
+    }
+
+    /// A custom function's parameters are known only when its count `32`
+    /// and names `33` agree, and an oversized body is not read: a malformed
+    /// member never gives a wrong signature or sizes an allocation.
+    #[test]
+    fn custom_function_signatures_are_checked_against_their_count() {
+        // A value as stored, chunked past one chunk (file-format.md 4.3).
+        let value = |key: u8, bytes: Vec<u8>| {
+            if bytes.len() <= 255 {
+                return OwnedNode::leaf([key], bytes);
+            }
+            let total = u32::try_from(bytes.len()).unwrap().to_be_bytes();
+            let mut pieces = vec![OwnedNode::leaf([0], total.to_vec())];
+            for (n, piece) in bytes.chunks(60_000).enumerate() {
+                pieces.push(OwnedNode::leaf([n as u8 + 1], piece.to_vec()));
+            }
+            OwnedNode::list([key], pieces)
+        };
+        let text = |key: u8, text: &str| value(key, om_scsu::encode_scsu(text));
+        let count = |n: u16| {
+            let [high, low] = n.to_be_bytes();
+            OwnedNode::leaf([0x20], vec![2, high, low])
+        };
+        let body = |len: usize| OwnedNode::list([0x23], vec![value(5, vec![3; len])]);
+        // Each function's members after its name, its parameters, and
+        // whether its body reads.
+        type Row = (
+            Vec<OwnedNode>,
+            Result<Vec<&'static str>, &'static str>,
+            bool,
+        );
+        let rows: [Row; 7] = [
+            (
+                vec![count(2), text(0x21, "a;b"), body(1)],
+                Ok(vec!["a", "b"]),
+                true,
+            ),
+            (vec![count(0)], Ok(vec![]), false),
+            (
+                vec![count(1)],
+                Err("the parameter names are not stored"),
+                false,
+            ),
+            (
+                vec![count(1), text(0x21, "a;b")],
+                Err("the parameter names do not match the stored parameter count"),
+                false,
+            ),
+            (
+                vec![count(3), text(0x21, &";a".repeat(10_000))],
+                Err("the parameter names do not match the stored parameter count"),
+                false,
+            ),
+            (
+                vec![OwnedNode::leaf([0x20], vec![1]), text(0x21, "a")],
+                Err("the parameter count does not read"),
+                false,
+            ),
+            (
+                vec![count(0), body(MAX_FUNCTION_BODY_BYTES + 1)],
+                Ok(vec![]),
+                false,
+            ),
+        ];
+        for (n, (members, parameters, body)) in rows.into_iter().enumerate() {
+            let mut members = members;
+            members.insert(0, text(0x10, "F"));
+            let function = OwnedNode::list([1], members);
+            let catalog = OwnedNode::list([16], vec![OwnedNode::list([5], vec![function])]);
+            let wire = tree(vec![catalog]);
+            let read = custom_functions(&KeyTree::from_slots(SlotReader::new(&wire)).unwrap());
+            let [function] = read.as_slice() else {
+                panic!("row {n}: {read:?}");
+            };
+            let want = parameters.map(|names| names.iter().map(|s| s.to_string()).collect());
+            assert_eq!(function.parameters, want, "row {n}");
+            assert_eq!(function.formatted.is_ok(), body, "row {n}");
+            assert_eq!(function.name.as_deref(), Some("F"), "row {n}");
+        }
     }
 
     /// A stored page setup `[2, 87]` is read whole, chunked or not, and one

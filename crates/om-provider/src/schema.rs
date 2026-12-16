@@ -136,15 +136,20 @@ impl NativeProvider {
         self.invalidate_calc_data();
         self.schema_downloads = downloads;
         *self.own_schema.get_mut() = None;
-        // Only calculation fields' formulas need the file's functions and
-        // locale, which the calculation schema reads.
-        let calculations = self.catalog.tables.iter().any(|table| {
-            table
-                .fields
-                .iter()
-                .any(|field| field.kind == om_hbam::FieldKind::Calculation)
+        // Formulas need the file's functions and locale, which the
+        // calculation schema reads: a calculation field's, and a normal
+        // field's auto-entered calculation and validation.
+        let formulas = self.catalog.tables.iter().any(|table| {
+            table.fields.iter().any(|field| match field.kind {
+                om_hbam::FieldKind::Calculation => true,
+                om_hbam::FieldKind::Normal => {
+                    om_data::field_options::FieldOptions::decode(&field.options, None, None)
+                        .is_some_and(|options| options.has_formulas())
+                }
+                _ => false,
+            })
         });
-        let formulas = if calculations {
+        let formulas = if formulas {
             self.formula_settings()
         } else {
             FormulaSettings::default()
