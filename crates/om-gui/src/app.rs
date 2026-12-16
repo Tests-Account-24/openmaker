@@ -1637,6 +1637,11 @@ impl OpenMakerApp {
                 });
             }
         }
+        // All windows have taken their input and requested any edit locks.
+        // Continue or a permitted Cancel may already have ended the pause.
+        if let Some((owner, id)) = self.script.pause_request.take() {
+            self.answer_pause_window(&ctx, owner, Some(id));
+        }
         self.present_window(&ctx);
         // After every window has noted its input: a key pressed in another
         // window this frame is activity, not a script's start.

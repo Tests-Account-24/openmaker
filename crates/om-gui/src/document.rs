@@ -128,6 +128,10 @@ pub(crate) struct DocumentState {
     portal_tab_trigger: bool,
     /// `tab_stops` as the last frame painted them.
     painted_stops: Vec<TabStop>,
+    /// The focused widget and the related field and object its stop in
+    /// `painted_stops` names, looked up once a frame for each focused
+    /// widget (`focused_related`).
+    focused_stop: Option<(egui::Id, Option<(RelatedField, u64)>)>,
     /// A Tab or Shift-Tab taken in the last frame (`resolve_tab`): its
     /// direction, the stop that had the focus (none: no widget had it),
     /// and the input events that came after it in that frame, which go
@@ -1367,6 +1371,25 @@ impl DocumentState {
         ((field.layout, field.parent, stop.row?.0) == (layout, parent, portal)).then_some(field.row)
     }
 
+    /// The related field, and the object showing it, whose control is the
+    /// focused widget `focused`, by the last frame's Tab stops
+    /// (`field_shows_focus`). Each field's frame asks before it is painted:
+    /// the stops are searched again only when the focus has moved.
+    fn focused_related(&mut self, focused: egui::Id) -> Option<(RelatedField, u64)> {
+        match self.focused_stop {
+            Some((id, key)) if id == focused => key,
+            _ => {
+                let key = self
+                    .painted_stops
+                    .iter()
+                    .find(|stop| stop.widget == focused)
+                    .and_then(|stop| stop.key);
+                self.focused_stop = Some((focused, key));
+                key
+            }
+        }
+    }
+
     /// A related field object of the current record, on `parent`, that
     /// this frame painted (#859): in portal row `row`, or on the layout.
     fn note_related_stop(
@@ -2114,6 +2137,7 @@ impl DocumentState {
         }
         self.clear_seen_focus();
         self.painted_stops = std::mem::take(&mut self.tab_stops);
+        self.focused_stop = None;
         self.portal_tab_trigger = false;
         // Keys that waited for a Tab's field far longer than Browse would
         // let them (it is not drawn) are dropped rather than typed later.
@@ -3524,7 +3548,8 @@ fn find_field(
                 &name,
             )
         } else {
-            let styles = options::styles(&state.layout_cache, layout, object, &[], false);
+            let focused = ui.memory(|memory| memory.has_focus(id));
+            let styles = options::styles(&state.layout_cache, layout, object, &[], focused);
             let single_items = single.then(|| options::single_item(choices));
             options::show(
                 ui,
@@ -4952,10 +4977,6 @@ fn paint_new_row(
             }
         }
     }
-    let style = state
-        .layout_cache
-        .formatted_style(layout, object, &[], 1, 1);
-    paint_box(ui, rect, &style, object.kind());
     let field = RelatedField {
         layout: layout.id,
         parent,
@@ -4963,6 +4984,16 @@ fn paint_new_row(
         row,
         field: target.cell,
     };
+    // In Focus while its control has the keyboard (`field_shows_focus`).
+    let editor = ui.scope_id().with(("related", field, object.id));
+    let style_state = match ui.memory(|memory| memory.has_focus(editor)) {
+        true => focus_state(ui, rect),
+        false => 1,
+    };
+    let style = state
+        .layout_cache
+        .formatted_style(layout, object, &[], 1, style_state);
+    paint_box(ui, rect, &style, object.kind());
     // A begun record a step created holds what the step set: the editor
     // starts from it.
     let mut target = target;
@@ -5100,13 +5131,39 @@ fn button_click(
     }))
 }
 
+/// The style state a button draws in (layout-model.md 6.4), from the
+/// pointer on its response `id` as this frame's hit test found it: Hover
+/// (2) while the pointer rests on it, else Normal (1); a bar's active
+/// segment uses checkedhover (10) and Checked (7). A state with no saved
+/// value falls back in the style cascade (6.7). Pressed (3) and
+/// checkedpressed (11) are not drawn yet
+/// ([#2143](https://github.com/OpenMaker-Dev/openmaker/issues/2143)): while
+/// the primary button is down the button draws its plain state, Normal or
+/// Checked. egui keeps a held click's response hovered only until the
+/// press passes a click's distance or duration, so without that check a
+/// held press would draw Hover at first and Normal later. FileMaker Pro's
+/// transitions are unmeasured.
+fn button_state(ui: &Ui, id: egui::Id, checked: bool) -> i32 {
+    let hovered = !ui.input(|i| i.pointer.primary_down())
+        && ui.ctx().read_response(id).is_some_and(|response| {
+            ui.is_enabled()
+                && response.enabled()
+                && response.contains_pointer()
+                && response.hovered()
+        });
+    match (checked, hovered) {
+        (false, true) => 2,
+        (false, false) => 1,
+        (true, true) => 10,
+        (true, false) => 7,
+    }
+}
+
 /// Whether the current record's named editor for `object` has the
 /// keyboard focus on the record at `record_index`, in Browse: its control,
 /// whether an edit box, pop-up menu, drop-down list, calendar or option
-/// set, has the id of the field's editor. Such a field draws in its theme's
-/// In Focus state (layout-model.md 6.4). A related field's control has
-/// another id (`related_field`), and a container its own selection: both
-/// keep the Normal state.
+/// set, has the id of the field's editor. A related field's control has
+/// another id (`related_field`): `field_shows_focus` finds it.
 fn field_has_focus(
     ui: &Ui,
     session: &Session,
@@ -5121,6 +5178,97 @@ fn field_has_focus(
             let id = ui.scope_id().with((layout.id, object.id, record.id));
             ui.memory(|memory| memory.has_focus(id))
         })
+}
+
+/// Whether field object `object`, on the record at `record_index` and in
+/// portal row `portal`, has the keyboard focus; it then draws in its
+/// theme's In Focus state (layout-model.md 6.4). Through, whatever the
+/// control (edit box, pop-up menu, drop-down list, calendar, checkbox or
+/// radio set):
+/// - a Find request's criterion (`find_field`), with or without records;
+/// - the layout's own field's editor (`own`: `field_has_focus`), and a
+///   selected container's selection (`select_container`,
+///   `select_related_container`): both are of the field's first
+///   repetition only;
+/// - a related field's control, on the layout or in a portal row, or that
+///   of a later repetition of the layout's own field (`related_field`,
+///   `paint_related_option_set`), on the current record only. It is drawn
+///   after the field's frame, under an id made from the record it shows
+///   and the row it is in, so the last frame's Tab stop for this object,
+///   cell and record names it (`note_related_stop`), as
+///   `focused_portal_row` finds the portal's row, if its id is the one
+///   this row would give it: a re-read that moved the record to another
+///   row leaves the focus on the old row's editor, which egui then drops.
+fn field_shows_focus(
+    ui: &Ui,
+    session: &Session,
+    state: &mut DocumentState,
+    (layout, object): (&Layout, &LayoutObject),
+    (record_index, portal, own): (u64, Option<PortalRow>, bool),
+    finding: bool,
+) -> bool {
+    if object.kind() != ObjectKind::Field {
+        return false;
+    }
+    if finding {
+        let id = ui.scope_id().with(("find", layout.id, object.id));
+        return ui.memory(|memory| memory.has_focus(id));
+    }
+    let Some((_, record)) = session.record_at(record_index) else {
+        return false;
+    };
+    let first = object.field_spec().is_none_or(|spec| spec.repetition <= 1);
+    if let Some(selection) = state.container.as_ref().filter(|selection| {
+        first
+            && (selection.layout, selection.record, selection.object)
+                == (layout.id, record.id, object.id)
+    }) {
+        return match (selection.row, portal) {
+            (None, None) => true,
+            (Some(selected), Some(row)) => {
+                (selected.record, selected.number) == (row.record, row.number)
+            }
+            _ => false,
+        };
+    }
+    if own && first {
+        return true;
+    }
+    // Only the current record has related editors: a List view record
+    // that just stopped being current keeps its old Tab stop for a frame.
+    if record_index != session.current {
+        return false;
+    }
+    let Some(focused) = ui.memory(|memory| memory.focused()) else {
+        return false;
+    };
+    let cell = object.field_spec().and_then(|spec| {
+        om_data::rules::cell_of(
+            spec.field_id()?,
+            u32::try_from(spec.repetition.max(1)).ok()?,
+        )
+    });
+    state.focused_related(focused).is_some_and(|(field, of)| {
+        of == object.id
+            && (field.layout, field.parent, Some(field.field)) == (layout.id, record.id, cell)
+            && portal.is_none_or(|row| field.row == RelatedRow::Record(row.record))
+            && ui.scope_id().with(("related", field, object.id)) == focused
+    })
+}
+
+/// A focused field's state: In Focus (4), or focus+hover (9) while the
+/// pointer rests on its frame `rect`, in its layer and clip; an object over
+/// it in the same layer is not checked. Not the field's response
+/// (`Context::read_response`): reading a focused widget's response before
+/// it is drawn surrenders its focus to a click elsewhere, such as on its
+/// own drop-down list's item. A property focus+hover does not save falls
+/// back to In Focus, then Hover, then Normal (layout-model.md 6.7).
+fn focus_state(ui: &Ui, rect: Rect) -> i32 {
+    if ui.rect_contains_pointer(rect) {
+        9
+    } else {
+        4
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -5388,14 +5536,28 @@ fn paint_object_repetition(
     });
     let field_focused = (portal.is_none() || current_row.is_some())
         && field_has_focus(ui, session, layout, object, record_index, finding);
-    let style_state =
-        if active || matches!(object.kind(), ObjectKind::TabPanel | ObjectKind::SlidePanel) {
-            7
-        } else if field_focused {
-            4
-        } else {
-            1
-        };
+    let shows_focus = field_shows_focus(
+        ui,
+        session,
+        state,
+        (layout, object),
+        (record_index, portal, field_focused),
+        finding,
+    );
+    // The response a button, a popover button or a segment gives below,
+    // after it is painted. Its state is this frame's already.
+    let button_id = ui
+        .scope_id()
+        .with((layout.id, object.id, record_index, portal, "button"));
+    let style_state = if matches!(object.kind(), ObjectKind::TabPanel | ObjectKind::SlidePanel) {
+        7
+    } else if shows_focus {
+        focus_state(ui, rect)
+    } else if object.script_step().is_some() || object.popover_button.is_some() || segment {
+        button_state(ui, button_id, active)
+    } else {
+        1
+    };
     let mut style = state
         .layout_cache
         .formatted_style(layout, object, conditions, 1, style_state);
@@ -5439,12 +5601,7 @@ fn paint_object_repetition(
         && !state.painting_stale;
     let popover_button = object.popover_button.as_ref().filter(|_| portal.is_none());
     if let Some(button) = popover_button {
-        let response = ui.interact(
-            rect,
-            ui.scope_id()
-                .with((layout.id, object.id, record_index, "popover")),
-            Sense::click(),
-        );
+        let response = ui.interact(rect, button_id, Sense::click());
         let response = if hand_cursor
             && response.enabled()
             && layout
@@ -5522,12 +5679,7 @@ fn paint_object_repetition(
     {
         // A portal row's button runs in its row: the window's record stays
         // the button's record, the row's related record its active row.
-        let response = ui.interact(
-            rect,
-            ui.scope_id()
-                .with((layout.id, object.id, record_index, portal, "button")),
-            Sense::click(),
-        );
+        let response = ui.interact(rect, button_id, Sense::click());
         let response = if hand_cursor && response.enabled() {
             response.on_hover_cursor(egui::CursorIcon::PointingHand)
         } else {
@@ -5591,12 +5743,7 @@ fn paint_object_repetition(
     {
         // A segment without an action still exposes its bar's selection,
         // but does not gain a click or focus action.
-        let response = ui.interact(
-            rect,
-            ui.scope_id()
-                .with((layout.id, object.id, record_index, portal, "segment")),
-            Sense::hover(),
-        );
+        let response = ui.interact(rect, button_id, Sense::hover());
         let text = object_text(
             session,
             object,
@@ -7213,8 +7360,10 @@ fn paint_related_option_set(
             label,
         )
     } else {
-        // A related field's set keeps its normal state (#753's first slice).
-        let styles = options::styles(&state.layout_cache, layout, object, set.conditions, false);
+        // With the keyboard focus, its items and markers take its theme's
+        // In Focus state, as its frame does (`field_shows_focus`).
+        let focused = ui.memory(|memory| memory.has_focus(id));
+        let styles = options::styles(&state.layout_cache, layout, object, set.conditions, focused);
         let single_items = single.then(|| options::single_item(&choices));
         options::show(
             ui,
@@ -10000,11 +10149,16 @@ fn select_container(
     } else if selected && clicked_elsewhere_on_layout(ui, &response) {
         state.container = None;
     }
-    let selected = state.container.as_ref() == Some(&selection);
-    if selected {
+    let now = state.container.as_ref() == Some(&selection);
+    if now {
         paint_container_selection(ui, rect);
     }
-    selected
+    // Its frame, painted before, shows the change the next frame
+    // (`field_shows_focus`).
+    if now != selected {
+        ui.ctx().request_repaint();
+    }
+    now
 }
 
 /// A selected container field's focus ring.
@@ -10047,7 +10201,11 @@ fn select_related_container(
     } else if selected && clicked_elsewhere_on_layout(ui, &response) {
         state.container = None;
     }
-    if state.container.as_ref() == Some(&selection) {
+    let now = state.container.as_ref() == Some(&selection);
+    if now != selected {
+        ui.ctx().request_repaint();
+    }
+    if now {
         ui.painter().rect_stroke(
             rect.shrink(1.0),
             CornerRadius::same(2),

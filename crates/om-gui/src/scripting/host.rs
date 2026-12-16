@@ -3527,15 +3527,18 @@ impl<'a> WorkerHost<'a> {
                 if !creates && matches!(editor.target, portals::Target::Create) {
                     return Err(HostError::Unsupported);
                 }
+                // Refuse before leaving another editor or starting a draft.
+                // An unreadable calculation displays as "?", which is also
+                // valid literal input. Check the value before converting it.
+                if value.is_invalid() || self.text(&value).is_empty() {
+                    return Err(HostError::Unsupported);
+                }
                 let window = &self.s.file.window;
                 if let Some(row) = window
                     .state
                     .portal
                     .filter(|row| row.field.is_some_and(|object| object != editor.object))
                 {
-                    if self.text(&value).is_empty() {
-                        return Err(HostError::Unsupported);
-                    }
                     return self.run_act(
                         Act::InsertAssigned {
                             window: window.id(),
@@ -7659,7 +7662,7 @@ impl Network for WorkerHost<'_> {
     /// Send Mail through the email client, with dialog: a new message in
     /// the system's mail client, handed over as a `mailto:` URL to the
     /// application the system registers for `mailto:`
-    /// ([`mail::open_mailto`]; refused on Windows for now), for the user to
+    /// ([`mail::open_mailto`]), for the user to
     /// look over and send. What a `mailto:` URL cannot
     /// carry is 3, as FileMaker fails a step it cannot run: SMTP and OAuth,
     /// no dialog (sending unseen), attachments, one email per record, and
