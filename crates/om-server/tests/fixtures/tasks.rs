@@ -662,11 +662,18 @@ pub fn code_in_names_list(root: &mut OwnedNode) {
 /// [`code_in_names_list`] with the values of Tasks' field `field` (an id
 /// below 128).
 pub fn code_in_list_of(root: &mut OwnedNode, field: u64) {
-    set_field_validation(root, TABLE, CODE, 0x500);
-    let (t, code) = (uint_segment(TABLE), uint_segment(CODE));
+    in_list_of(root, CODE, field);
+}
+
+/// Tasks' field `target` must be a member of value list 5, "Names", the
+/// values of Tasks' field `field` (an id below 128) with no second field,
+/// validated always, in a tree [`tree`] built.
+pub fn in_list_of(root: &mut OwnedNode, target: u64, field: u64) {
+    set_field_validation(root, TABLE, target, 0x500);
+    let (t, target) = (uint_segment(TABLE), uint_segment(target));
     let reference = vec![2, 1, 5, 0x90, 0, 0, 2, 1, 0, 0, 0, 0, 0xff];
     root.put(
-        &[&t, &[3], &[5], &code, &[0x07]],
+        &[&t, &[3], &[5], &target, &[0x07]],
         OwnedNode::leaf(Vec::new(), reference),
     );
     root.put(&[&[0x21], &[5], &[5], &[0x10]], text_node(&[], "Names"));

@@ -941,6 +941,12 @@ codes and timing (script-runtime.md 13.21, 291 engine runs):
 - Rules checked on entry fail Set Field itself, and only for fields
   validated Always: maximum characters 511, numeric 502, 4-digit year
   500, time 501, range 503, value list 506.
+- They read the value as given, then the spelling the server stores (a
+  date, time or timestamp in the file's format), which Commit checks
+  again. When they refuse only the stored spelling, the field keeps the
+  given text, so Commit does not refuse what Set Field accepted
+  ([#2002](https://github.com/OpenMaker-Dev/openmaker/issues/2002);
+  OpenMaker's choice, FileMaker is unmeasured).
 - Existing value is Commit's 505.
 
 Replace Field Contents (91) visits the found records in order and applies

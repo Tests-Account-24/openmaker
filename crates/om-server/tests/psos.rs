@@ -12,7 +12,7 @@ mod fixture;
 use std::time::{Duration, Instant};
 
 use fixture::{
-    TempFile, ACCOUNT, BODY, CLERK, CLERK_PASSWORD, CODE, COUNT, CREATOR, DOUBLED, FILE,
+    TempFile, ACCOUNT, BODY, CLERK, CLERK_PASSWORD, CODE, COUNT, CREATOR, DOUBLED, DUE, FILE,
     INTERNAL_CREATION, NAME, NOTES, PASSWORD, TABLE,
 };
 use om_hbam::slot::uint_segment;
@@ -811,6 +811,49 @@ fn a_value_list_of_a_number_field_checks_values_as_numbers() {
     let mut client = logged_in(port, "list-of-german-numbers");
     assert_eq!(run(&mut client, 7).1, "0");
     assert_eq!(run(&mut client, 9).1, "506");
+    client.disconnect().unwrap();
+}
+
+/// A server script's Set Field of `01/02/2026` into Tasks::Due, a date
+/// that must be a member of a value list of Tasks::Name's values, which
+/// holds only that spelling (record 2): the date is not stored in the
+/// file's format, `1/2/2026`, which the list does not hold, but as given,
+/// which it does, as the desktop keeps it. FileMaker is unmeasured here
+/// (script-runtime.md 13.21,
+/// [#2002](https://github.com/OpenMaker-Dev/openmaker/issues/2002)).
+#[test]
+fn a_date_keeps_the_spelling_its_value_list_holds() {
+    use fixture::{exit_with, go_to_record, on, script, set_field, set_variable};
+    let mut tree = fixture::tree(
+        &[script(
+            4,
+            "Due from names",
+            vec![
+                on(86, true),
+                go_to_record(1),
+                set_field(DUE, "\"01/02/2026\""),
+                set_variable("$set", "Get ( LastError )"),
+                ScriptStep::new(75),
+                exit_with("$set & \"|\" & Get ( LastError )"),
+            ],
+        )],
+        true,
+    );
+    fixture::in_list_of(&mut tree, DUE, NAME);
+    tree.put(
+        &[
+            &uint_segment(TABLE),
+            &[5],
+            &serial::encode(2),
+            &uint_segment(NAME),
+        ],
+        om_scripts::text_node(&[], "01/02/2026"),
+    );
+    let file = TempFile::from_tree("date-in-list", &tree);
+    let port = start(&file, None);
+    let mut client = logged_in(port, "date-in-list");
+    assert_eq!(run(&mut client, 4), (0, "0|0".into()));
+    assert_eq!(cell(&records(&mut client), 1, DUE), Some("01/02/2026"));
     client.disconnect().unwrap();
 }
 

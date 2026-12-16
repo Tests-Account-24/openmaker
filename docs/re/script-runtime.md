@@ -4979,7 +4979,11 @@ Server engine (11.3, 11.5)
   `RecordPlan::check_entry`, Set Field's own errors for a field validated
   Always (for a script; a user's entry checks them during data entry
   too), on the value as Set Field gives it (`1/2/26` is not a 4-digit year
-  even once stored as 1/2/2026); a value list of a field's values is
+  even once stored as 1/2/2026), then on the spelling the server stores;
+  when they refuse only that one (`1/2/2026` past six characters), the
+  value is stored as given, which the commit accepts (inferred,
+  [#2002](https://github.com/OpenMaker-Dev/openmaker/issues/2002): FileMaker is
+  unmeasured, 13.21); a value list of a field's values is
   checked by the host (`RecordPlan::value_list_field`; the server looks
   the text's English index key up in the field's value index, else in its
   stored values, as committed). The commit checks a changed value against

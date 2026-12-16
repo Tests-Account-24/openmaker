@@ -2232,10 +2232,14 @@ stored spelling, and a date a calculation returns is written in the
 file's format.
 OpenMaker Server's scripts store a date given as text in the file's
 format and keep a Date field's stored spelling too
-(`scripts::values::to_stored`), but they check only the text as given.
-Commit can then refuse a date the new spelling makes too long, and a
-date a field-based value list holds only as given, such as `01/02/2026`,
-is stored in the new spelling where the desktop keeps the given one
+(`scripts::values::to_stored`). Their Set Field checks the given text,
+then the new spelling, and keeps the given text when the entry rules
+refuse only the new one, as the desktop does: `1/2/26` under a
+six-character limit is stored as `1/2/26`, and `01/02/2026` checked
+against a field-based value list that holds only that spelling is stored
+as `01/02/2026`. The server does the same for every value it stores in
+another spelling than the one given, times and timestamps too (`13:30`
+is stored as `13:30:00`, but as `13:30` under a five-character limit)
 ([#2002](https://github.com/OpenMaker-Dev/openmaker/issues/2002)).
 FileMaker Server read `1/2/26` back as
 `01/02/2026` after a plain Set Field in a padded file (script oracle

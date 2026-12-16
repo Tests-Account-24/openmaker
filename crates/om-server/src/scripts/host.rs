@@ -2992,7 +2992,7 @@ impl ServerHost {
         // checks again).
         self.require_edit()?;
         let container = def.data_type == DataType::Container;
-        let stored = if container {
+        let mut stored = if container {
             // Data, a reference or text ([`containers`]).
             self.container_text(table, &value)
         } else {
@@ -3002,32 +3002,33 @@ impl ServerHost {
         // two-digit year is not a four-digit one once stored as a date).
         let entered = value.to_text(&self.cx()).into_string();
         self.open_current()?;
-        if let Some(text) = stored.as_ref().filter(|_| !container).map(|_| &entered) {
+        if stored.is_some() && !container {
             // The rules checked as a value is entered (maximum characters,
             // strict data types, range, value list) are Set Field's own
             // errors, the field keeping its value, for a field validated
             // Always (script oracle s17, s18).
-            let skip = self
-                .transaction
-                .as_ref()
-                .is_some_and(|t| t.options.skip_validation);
-            let entry = Entry::script(skip, false);
-            let plan = self.plan(table)?;
-            plan.check_entry(cell, text, entry)
-                .map_err(|e| rule_error(&e))?;
-            if plan.related_value_list(cell, entry).is_some() {
-                return Err(related_list_refused());
-            }
-            if let Some((occurrence, source)) = plan.value_list_field(cell, entry) {
-                let holds = self
-                    .field_holds(occurrence, source, text)?
-                    .ok_or_else(unkeyed_list_refused)?;
-                if !holds {
+            if let Some(refused) = self.entry_refusal((table, field.field, cell), &entered)? {
+                if refused.code == Some(NOT_IN_LIST.0) {
                     info!(
                         "{:?}: Set Field refused: field {} must hold a value of its value list",
                         self.hosted.name, field.field
                     );
-                    return Err(rule_error(&plan.refusal(field.field, NOT_IN_LIST.0)));
+                }
+                return Err(rule_error(&refused));
+            }
+            // A date, time or timestamp is stored in the file's format,
+            // which the commit checks again. A spelling the rules refuse
+            // (`1/2/2026` past six characters, or not the spelling a
+            // field's value list holds) keeps the given text, which they
+            // accepted, as the desktop does. Inferred: FileMaker is
+            // unmeasured here (script-runtime.md 13.21,
+            // [#2002](https://github.com/OpenMaker-Dev/openmaker/issues/2002)).
+            if let Some(text) = stored.as_ref().filter(|text| **text != entered) {
+                if self
+                    .entry_refusal((table, field.field, cell), text)?
+                    .is_some()
+                {
+                    stored = Some(entered);
                 }
             }
         }
@@ -3082,6 +3083,49 @@ impl ServerHost {
             self.preview_new_record();
         }
         Ok(())
+    }
+
+    /// The refusal of `text` by an entry rule of `cell`, a repetition of
+    /// `field` in `table`, as Set Field checks it (none in a transaction
+    /// that skips data entry validation): maximum characters, strict data
+    /// types, range or a value list, with its error code; `None` when none
+    /// refuses it. A check that cannot be made, such as a failed read of a
+    /// value list's field, is an error.
+    fn entry_refusal(
+        &mut self,
+        (table, field, cell): (u64, u64, u64),
+        text: &str,
+    ) -> HostResult<Option<DataError>> {
+        use rules::error::{DATE, NOT_IN_LIST as LISTED, NUMBER, RANGE, TIME, TOO_LONG};
+        let skip = self
+            .transaction
+            .as_ref()
+            .is_some_and(|t| t.options.skip_validation);
+        let entry = Entry::script(skip, false);
+        let plan = self.plan(table)?;
+        if let Err(e) = plan.check_entry(cell, text, entry) {
+            let refusal = matches!(
+                e.code,
+                Some(DATE | TIME | NUMBER | RANGE | LISTED | TOO_LONG)
+            );
+            return if refusal {
+                Ok(Some(e))
+            } else {
+                Err(rule_error(&e))
+            };
+        }
+        if plan.related_value_list(cell, entry).is_some() {
+            return Err(related_list_refused());
+        }
+        if let Some((occurrence, source)) = plan.value_list_field(cell, entry) {
+            let holds = self
+                .field_holds(occurrence, source, text)?
+                .ok_or_else(unkeyed_list_refused)?;
+            if !holds {
+                return Ok(Some(plan.refusal(field, NOT_IN_LIST.0)));
+            }
+        }
+        Ok(None)
     }
 
     fn value_of(&self, field: FieldRef) -> HostResult<Value> {
