@@ -3505,11 +3505,30 @@ OpenMaker's runtime (`om-gui` `web_viewer`, the `web-viewer` feature):
   are children of the root's native window at the objects' places there,
   clipped to the egui window's content, and they hide under whatever egui
   paints above that window (another embedded window raised over it, menus,
-  pop-ups); the root's own views hide under the embedded window. A test
-  checks the native windows in eframe's real event loop under Xvfb, and
-  another, on all three desktops, renders a page in a second window's List
-  rows, each row its own record's, with native and with embedded viewports
-  (`tests/web_viewer_windows_native.rs`).
+  pop-ups); the root's own views hide under the embedded window. A card
+  window is drawn on an egui layer of its own over its parent's layout
+  area, in the parent's viewport: its views are children of that
+  viewport's native window at the objects' places on the card, clipped to
+  the card, and they hide under what egui paints above the card's layer,
+  not under that layer itself or its own sublayers (the card's layout and
+  its close box). A native view (the X11 backend, macOS, Windows) lies
+  over everything egui paints and takes the pointer there, so one under
+  the close box starts below the button: only its shown part is cut, and
+  the page keeps its place. A viewer that ends above the button's bottom
+  edge shows no page at all, and one that only touches the button's edge
+  is cut too. A painted page (the Wayland backend) stays
+  whole under the close box, which paints above it. This is OpenMaker's
+  choice. The parent's views, and a card's under another card, hide while
+  the card is over them.
+  [Documented] Claris's "About window styles" describes a card as showing
+  the active layout, with scroll bars when the layout is larger, and names
+  no object a card leaves out; FileMaker's pages on a card are
+  unmeasured. A test checks the native windows in eframe's real event
+  loop under Xvfb, and another, on all three desktops, renders a page in a
+  second window's List rows, each row its own record's, with native and
+  with embedded viewports, and on a card over the app's window, whose
+  close box lies over a row's viewer; on Linux a real click on that close
+  box then closes the card (`tests/web_viewer_windows_native.rs`).
 - [Documented] [Claris, Working with web viewers on layouts](https://help.claris.com/en/pro-help/content/web-viewers.html)
   describes pages in Form and List; in Table view only in the header,
   footer and top or bottom navigation parts. On portals: "You can't place a
@@ -3563,12 +3582,10 @@ OpenMaker's runtime (`om-gui` `web_viewer`, the `web-viewer` feature):
   once). A callback is routed by the view's window id, window UUID, session
   epoch, file, layout and object; one from a destroyed view, a closed
   window or an earlier session is dropped.
-- Not yet: pages on cards (a card's own layer counts as
-  covering them: [#1028](https://github.com/OpenMaker-Dev/openmaker/issues/1028)), Find mode's "Display content in Find
-  mode", progress bar and status messages, `GetLayoutObjectAttribute`'s
-  `source`/`content` of a live page, `fmp:` URLs from pages, Reset clearing
-  the history, and layout objects stacked above a viewer (the native view
-  covers them).
+- Not yet: Find mode's "Display content in Find mode", progress bar and
+  status messages, `GetLayoutObjectAttribute`'s `source`/`content` of a
+  live page, `fmp:` URLs from pages, Reset clearing the history, and
+  layout objects stacked above a viewer (the native view covers them).
 
 ### 9.7 Icons and glyphs
 

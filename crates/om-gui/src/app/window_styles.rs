@@ -70,6 +70,8 @@ pub struct CardFrame {
     /// Its parent's layout area, which it dims when `dims`.
     pub parent_area: Rect,
     pub dims: bool,
+    /// Its close box, when it has one.
+    pub close_box: Option<Rect>,
 }
 
 impl OpenMakerApp {
@@ -84,11 +86,13 @@ impl OpenMakerApp {
             .filter_map(|doc| {
                 let card = doc.style.card()?;
                 let parent = self.docs().find(|p| p.id == card.parent)?;
+                let frame = doc.content_rect?;
                 Some(CardFrame {
                     name: doc.title.clone().unwrap_or_default(),
-                    frame: doc.content_rect?,
+                    frame,
                     parent_area: parent.content_rect?,
                     dims: card.dim,
+                    close_box: card.close.then(|| close_box_rect(frame)),
                 })
             })
             .collect()
@@ -171,7 +175,7 @@ impl OpenMakerApp {
         embedded: bool,
         parent: NativeParent,
     ) {
-        self.viewport_layer = ui.layer_id();
+        self.window_layer = ui.layer_id();
         let chain = self.card_chain(id);
         let top = *chain.last().expect("one window");
         let dialog = self.blocking_dialog(id);
@@ -426,28 +430,15 @@ impl OpenMakerApp {
             .add(shadow.as_shape(rect, CornerRadius::same(4)));
         ui.painter()
             .rect_filled(rect, CornerRadius::same(4), theme::CONTENT_BG);
-        let mut close = false;
-        // Ids of its own: the card shows the same widgets (scroll areas)
-        // as its parent, in the same viewport.
-        let builder = egui::UiBuilder::new()
-            .max_rect(rect)
-            .id_salt(("openmaker-card", card));
-        ui.scope_builder(builder, |ui| {
-            ui.set_clip_rect(rect);
-            if blocked {
-                ui.style_mut().visuals.disabled_alpha = 1.0;
-                ui.disable();
-            }
-            self.with_window(card, |app| {
-                app.draw_window_with(ui, input, front, native, sharing);
-            });
-        });
-        if options.close {
-            // On a layer of its own, above the card's: the card's layout
-            // paints on a sublayer of the card's layer (`document::zoom`),
-            // which egui paints above it, so a Table view's header or a
-            // layout's canvas there would cover the close box and take
-            // its click.
+        // The close box goes on a layer of its own, above the card's: the
+        // card's layout paints on a sublayer of the card's layer
+        // (`document::zoom`), which egui paints above it, so a Table view's
+        // header or a layout's canvas there would cover the close box and
+        // take its click. Its layer is set up before the card's layout
+        // draws, so that the card's web viewers, which hide under what egui
+        // paints above the card's layer but not under the layer's own
+        // sublayers (`web_viewers.rs`), see it as the card's.
+        let close_layer = options.close.then(|| {
             let top = egui::LayerId::new(
                 egui::Order::Middle,
                 egui::Id::unique(("openmaker-card-close-layer", card)),
@@ -472,6 +463,38 @@ impl OpenMakerApp {
             // card covering it. Both are sublayers of the same card.
             ctx.set_sublayer(layer, top);
             ctx.move_to_top(top);
+            top
+        });
+        // Ids of its own: the card shows the same widgets (scroll areas)
+        // as its parent, in the same viewport.
+        let builder = egui::UiBuilder::new()
+            .max_rect(rect)
+            .id_salt(("openmaker-card", card));
+        // The card's window paints on the card's layer: its web viewers
+        // hide under what egui paints above that layer, not under the layer
+        // itself, which spans the parent's whole layout area. Native views
+        // are kept out of its close box.
+        let button = close_layer.map(|_| {
+            let rect = close_box_rect(rect);
+            ctx.layer_transform_to_global(layer)
+                .map_or(rect, |transform| transform * rect)
+        });
+        let viewport_layer = std::mem::replace(&mut self.window_layer, layer);
+        let viewport_close_box = std::mem::replace(&mut self.card_close_box, button);
+        ui.scope_builder(builder, |ui| {
+            ui.set_clip_rect(rect);
+            if blocked {
+                ui.style_mut().visuals.disabled_alpha = 1.0;
+                ui.disable();
+            }
+            self.with_window(card, |app| {
+                app.draw_window_with(ui, input, front, native, sharing);
+            });
+        });
+        self.window_layer = viewport_layer;
+        self.card_close_box = viewport_close_box;
+        let mut close = false;
+        if let Some(top) = close_layer {
             let ui = &mut ui.new_child(egui::UiBuilder::new().layer_id(top).max_rect(rect));
             ui.set_clip_rect(rect);
             if blocked {
