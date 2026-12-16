@@ -130,6 +130,11 @@ pub(crate) struct RelatedDraft {
     /// Id of the Number field assigned by the step that began this line.
     /// Its defaults can contribute before the first field save (13.24).
     pub initial_number: Option<u64>,
+    /// Insert Text or Insert Calculated Result with Select began this
+    /// record on its portal's creation row. A later insert into the same
+    /// field is another entry in its editor, and the record counts as
+    /// open only once a cell of it is saved ([`Self::entering`]).
+    pub inserted_line: bool,
     /// The stored parent (base table and record) of a script-created
     /// draft reached through an intermediate occurrence.
     pub creation_parent: Option<(u64, u64)>,
@@ -227,6 +232,17 @@ impl RelatedDraft {
                     .is_some_and(|value| self.cells.get(cell) == Some(value))
             })
             .collect()
+    }
+
+    /// A line an insert began on the creation row, its field not left
+    /// yet: no step or user has saved a cell of it. FileMaker Pro 26.1.1
+    /// read RecordOpenCount 1 after Insert Text began such a line and 2
+    /// after a second insert into it, after the field was left
+    /// (script-runtime.md 13.24). That the line joins the count when the
+    /// field is left is inferred
+    /// ([#2017](https://github.com/OpenMaker-Dev/openmaker/issues/2017)).
+    pub fn entering(&self) -> bool {
+        self.inserted_line && self.record.is_none() && self.saved.is_empty()
     }
 
     /// A refused save exposes the entry to List and numeric totals
@@ -419,9 +435,11 @@ impl Uncommitted {
 
     /// Saved records have one draft per table and id, including pending
     /// deletions. Each new draft is one more record. An edit to a later
-    /// repetition of the open parent can also be in this list (13.24).
+    /// repetition of the open parent can also be in this list (13.24). A
+    /// line an insert began counts once its field is left
+    /// ([`RelatedDraft::entering`]).
     pub fn open_related_records(&self, open_parent: Option<(u64, i64)>) -> u64 {
-        let count = self.related.len() as u64;
+        let count = self.related.iter().filter(|d| !d.entering()).count() as u64;
         let Some((table, Ok(id))) = open_parent.map(|(t, r)| (t, u64::try_from(r))) else {
             return count;
         };

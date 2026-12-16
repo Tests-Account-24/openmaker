@@ -3228,8 +3228,9 @@ fn related_totals_read_the_first_draft_then_the_saved_amount_until_commit() {
                & "|" & Last ( Notes::Amount ) & "|" & Last ( Notes::Extended )"#,
         )),
     );
-    // Insert Text with Select enters the price on saved rows 2 then 1
-    // and stops at the creation row (script-runtime.md 13.24).
+    // Insert Text with Select enters the price on saved rows 2 then 1,
+    // then begins a line on blank row 3 and enters it again
+    // (script-runtime.md 13.24).
     let typed_prices = {
         let amount = fixture::set_field_in(NOTES_OCCURRENCE, AMOUNT, "0").field_spec();
         let typed = |text| {
@@ -3241,8 +3242,6 @@ fn related_totals_read_the_first_draft_then_the_saved_amount_until_commit() {
         };
         let mut row = ScriptStep::new(99);
         row.flags |= flag::MENU_SELECTION | flag::NO_INTERACT | flag::SELECT_ALL;
-        let mut last = row.clone();
-        last.value = 2;
         row.value = 5;
         let mut revert = ScriptStep::new(51);
         revert.flags |= flag::NO_INTERACT;
@@ -3253,18 +3252,39 @@ fn related_totals_read_the_first_draft_then_the_saved_amount_until_commit() {
             r#"$log & Get ( LastError ) & "/" & Get ( RecordOpenState ) & "/"
                & Get ( RecordOpenCount ) & ";""#,
         );
+        let mut blank = fixture::set_variable("$blank", "0");
+        blank.set_calculation(
+            1,
+            Some(&calculation(
+                r#"$blank & Get ( LastError ) & "/" & Get ( RecordOpenState ) & "/"
+                   & Get ( RecordOpenCount ) & "/" & Count ( Notes::Amount ) & "/"
+                   & Sum ( Notes::Amount ) & ";""#,
+            )),
+        );
         let mut steps = vec![fixture::on(86, true), enter.clone()];
         for (number, text) in [("2", "11"), ("1", "13")] {
             row.set_calculation(0, Some(&fixture::calc(number)));
             steps.extend([row.clone(), typed(text), log.clone()]);
         }
+        // FileMaker's blank row was 3. Here it follows three saved rows.
+        let mut last = row.clone();
+        last.value = 2;
+        row.set_calculation(0, Some(&fixture::calc("$row")));
         steps.extend([
-            revert,
+            revert.clone(),
             log,
             show(r#""typed " & $log"#),
             enter,
             last,
             typed("11"),
+            blank.clone(),
+            fixture::set_variable("$row", "Get ( ActivePortalRowNumber )"),
+            row,
+            typed("13"),
+            blank.clone(),
+            revert,
+            blank,
+            show(r#""blank " & $blank"#),
         ]);
         steps
     };
@@ -3977,13 +3997,16 @@ fn related_totals_read_the_first_draft_then_the_saved_amount_until_commit() {
     common::click(&mut app, "OK");
     common::wait_for_label(&mut app, "typed 0/2/2;0/2/3;0/0/0;");
     common::click(&mut app, "OK");
-    common::wait_until(&mut app, "the refused creation row", |app| {
+    // FileMaker Pro 26.1.1 gave 2/1 on blank row 3 and 2/2 after leaving
+    // the price and inserting there again, Count and Sum unchanged.
+    common::wait_for_label(&mut app, "Saving in state 2");
+    common::click(&mut app, "OK");
+    common::wait_for_label(&mut app, "blank 0/2/1/3/34;0/2/2/3/34;0/0/0/3/34;");
+    common::click(&mut app, "OK");
+    common::wait_until(&mut app, "the script's end", |app| {
         !app.state().script_running()
-            && app
-                .state()
-                .error()
-                .is_some_and(|e| e.contains("not supported here yet"))
     });
+    assert_eq!(app.state().error(), None);
     assert!(!common::unsaved(&app));
     assert_eq!(amounts(), before);
 }

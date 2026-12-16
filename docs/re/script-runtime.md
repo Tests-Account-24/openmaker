@@ -2771,6 +2771,9 @@ creating Attachments; its option word is 257.
   [O] With Insert Text and Select on instead, rows 2 then 1 gave 2/2
   then 2/3. Row 3 twice gave 2/1 then 2/2. Both copies ran the
   OnRecordRevert script twice and ended at 0/0.
+  [I] The line the first insert began on row 3 joins the count once
+  its field is left. Selecting row 3 again left the price before the
+  second insert, and only the readings after each insert were taken.
   [U] When an entered new line starts contributing to the count,
   the trigger sequence for inserts, and counts across windows,
   transactions and hosted files.
