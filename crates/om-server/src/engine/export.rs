@@ -594,20 +594,26 @@ pub struct Prepared {
 /// made under its name stays as written, as copies always did.
 pub type Filled = (Prepared, Result<(), ExportError>);
 
+#[cfg(unix)]
+fn stage(to: &Destination<'_>) -> io::Result<crate::staged::Staged> {
+    crate::staged::Staged::new(to.folder.descriptor(), to.name)
+}
+
+#[cfg(not(unix))]
+fn stage(_to: &Destination<'_>) -> io::Result<crate::staged::Staged> {
+    Err(crate::staged::Staged::unsupported())
+}
+
 /// Make the file for `to`'s name in its folder: unnamed where the system
 /// can, else under the name, only where nothing is.
 fn prepare(to: &Destination<'_>) -> Result<Prepared, ExportError> {
-    #[cfg(unix)]
-    let mut staged = crate::staged::Staged::new(to.folder.descriptor(), to.name).map_err(|e| {
+    let mut staged = stage(to).map_err(|e| {
         if e.kind() == io::ErrorKind::AlreadyExists {
             ExportError::Exists(to.name.to_owned())
         } else {
             ExportError::Io(e)
         }
     })?;
-    #[cfg(not(unix))]
-    let mut staged: crate::staged::Staged =
-        return Err(ExportError::Io(crate::staged::Staged::unsupported()));
     if !to.folder.links() {
         staged.refuse_links();
     }
