@@ -635,7 +635,10 @@ impl Runtime {
             }
             QueueMode::Exit => {
                 let button = self.stack.pop().expect("button frame");
-                self.exit_for_new_script(host);
+                // The script's frame is resolved and goes on top next.
+                if let Some(uncovered) = self.exit_for_new_script(host) {
+                    self.queued.insert(uncovered);
+                }
                 if self.stack.is_empty() {
                     self.reset_for_new_script();
                 }

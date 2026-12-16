@@ -2780,6 +2780,30 @@ fn the_debugger_keeps_each_stop_and_error_with_its_frame() {
         at(&[("Plain", Some(0)), ("Keys", Some(0))])
     );
 
+    // So it does when Exit ends Main for a script that takes no place on
+    // top: one queued at the bottom, or one that does not exist (104).
+    for (target, at_bottom, result) in [(8, true, Ok(())), (99, false, Err(ErrorCode(104)))] {
+        let mut h = host();
+        scripts(&mut h);
+        let mut rt = debugging(&mut h);
+        let mut queued = ScriptCall::new(0, 7);
+        queued.queue_at_bottom = true;
+        rt.perform_script(&mut h, queued).expect("queues");
+        let mut exit = ScriptCall::new(0, target);
+        exit.mode = QueueMode::Exit;
+        exit.queue_at_bottom = at_bottom;
+        assert_eq!(rt.perform_script(&mut h, exit), result, "{target}");
+        assert_eq!(rt.run(&mut h), started, "{target}");
+        assert_eq!(call_stack(&rt), at(&[("Plain", Some(0))]), "{target}");
+        rt.fire_trigger(&mut h, keystroke(6));
+        assert_eq!(rt.run(&mut h), breakpoint, "{target}");
+        assert_eq!(
+            call_stack(&rt),
+            at(&[("Plain", Some(0)), ("Keys", Some(0))]),
+            "{target}"
+        );
+    }
+
     // Run passes the breakpoint it continued from also when a trigger runs
     // first, though that one stopped and was continued itself.
     let mut h = host();

@@ -1550,8 +1550,9 @@ uses it yet.
   step at which it stops:
   - the first step of a script started while no script runs (scripts
     queued to run after the current ones do not count as running until
-    those have ended, a script started with Exit in place of the current
-    one keeps them queued after it, and a trigger on top of a script
+    those have ended; a script started with Exit on top, in place of the
+    current one, keeps them queued after it, but one queued at the bottom
+    or one that cannot start lets them run; a trigger on top of a script
     waiting for its first step is no new script);
   - a step with a breakpoint (flag `0x100000`);
   - the next step after a finished Step Over, Step Into or Step Out;
