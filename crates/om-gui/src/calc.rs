@@ -67,6 +67,37 @@ pub(crate) struct RelatedRecord {
     pub version: Option<u64>,
 }
 
+/// The cell a field object shows in its occurrence's table ([`field_cell`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct FieldCell {
+    pub occurrence: u64,
+    pub field: u64,
+    /// 1-based.
+    pub repetition: u32,
+    /// The stored cell key (`om_data::rules::cell_of`).
+    pub cell: u64,
+}
+
+/// The cell field object `spec` shows: a repetition its field defines,
+/// whose key can be formed. `None` for an unresolved field, a repetition
+/// past the field's count, or one without a key. Browse's related editors
+/// ([`Evaluator::related_record`], [`Evaluator::new_related_field`]) take
+/// only such a cell; the scorecard's mirror of them reads it here too.
+pub(crate) fn field_cell(schema: &CalcSchema, spec: &FieldSpec) -> Option<FieldCell> {
+    let occurrence = om_layout::occurrence_id(spec.table_key)?;
+    let field = spec.field_id()?;
+    let repetition = u32::try_from(spec.repetition.max(1)).ok()?;
+    if repetition > schema.field(occurrence, field)?.repetitions.max(1) {
+        return None;
+    }
+    Some(FieldCell {
+        occurrence,
+        field,
+        repetition,
+        cell: om_data::rules::cell_of(field, repetition)?,
+    })
+}
+
 type ObjectKey = (u64, u64, u64, Option<PortalRow>);
 
 /// A field's list as a hosted file's host lists it: asked for when a control
@@ -3331,13 +3362,12 @@ impl<'a> Evaluator<'a> {
         parent: u64,
         portal: Option<PortalRow>,
     ) -> Option<RelatedRecord> {
-        let occurrence = om_layout::occurrence_id(spec.table_key)?;
-        let field = spec.field_id()?;
-        let repetition = u32::try_from(spec.repetition.max(1)).ok()?;
-        let def = self.schema.field(occurrence, field)?;
-        if repetition > def.repetitions.max(1)
-            || occurrence == self.occurrence && (repetition == 1 || portal.is_some())
-        {
+        let FieldCell {
+            occurrence,
+            repetition,
+            ..
+        } = field_cell(self.schema, spec)?;
+        if occurrence == self.occurrence && (repetition == 1 || portal.is_some()) {
             return None;
         }
         let table = self.schema.table_of(occurrence)?.id;
@@ -3435,12 +3465,9 @@ impl<'a> Evaluator<'a> {
     /// a portal of `occurrence` (no record yet, nothing stored): `None`
     /// for a field of another occurrence or an undefined repetition.
     pub fn new_related_field(&self, spec: &FieldSpec, occurrence: u64) -> Option<RelatedRecord> {
-        let field = spec.field_id()?;
-        if om_layout::occurrence_id(spec.table_key)? != occurrence
-            || occurrence == self.occurrence
-            || u32::try_from(spec.repetition.max(1)).ok()?
-                > self.schema.field(occurrence, field)?.repetitions.max(1)
-        {
+        let FieldCell { field, cell, .. } =
+            field_cell(self.schema, spec).filter(|c| c.occurrence == occurrence)?;
+        if occurrence == self.occurrence {
             return None;
         }
         let name = format!(
@@ -3453,7 +3480,7 @@ impl<'a> Evaluator<'a> {
             table: self.schema.table_of(occurrence)?.id,
             record: 0,
             field,
-            cell: om_data::rules::cell_of(field, u32::try_from(spec.repetition.max(1)).ok()?)?,
+            cell,
             name,
             stored: String::new(),
             version: None,

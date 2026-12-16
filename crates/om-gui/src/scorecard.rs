@@ -12,7 +12,9 @@
 //!   `RecordCapabilities::can_edit_related`), and in a portal's creation
 //!   row as `paint_new_row` decides. The gates that need a live window
 //!   (`Evaluator::related_record`, `portal_allows_creation`,
-//!   `new_related_field`) are mirrored here, assuming a related record.
+//!   `new_related_field`) are mirrored here, assuming a related record;
+//!   the repetitions the related editors take come from the check they
+//!   share ([`crate::calc::field_cell`]).
 //! - Scripts: each enabled step of the file's scripts and buttons, through
 //!   the script runtime against [`Probe`], a host with the capabilities the
 //!   desktop host leaves to the runtime's default (error 3), and those it
@@ -685,16 +687,16 @@ fn field_card(
     let list_control = field_obj.display_type == 1;
     let container = def.is_some_and(|d| d.value_type == ValueType::Container);
     let related_spec = spec.table_key != alias;
+    // The cell Browse's related editors take: a repetition the field
+    // defines (`Evaluator::related_record`, `new_related_field`).
+    let cell = crate::calc::field_cell(schema, spec);
     // `paint_object`'s `related` target (#538, #571) through
-    // `Evaluator::related_record`: a field of a related occurrence, in a
-    // portal row only of the portal's own occurrence, no container, one
-    // repetition. It needs a related record: the scorecard assumes there is
-    // one.
-    let related_target = occurrence.zip(spec.field_id()).filter(|&(o, _)| {
-        !container
-            && Some(o) != layout_occurrence
-            && spec.repetition <= 1
-            && (!portal || portal_occurrence == Some(o))
+    // `related_record`: a field of a related occurrence, in a portal row
+    // only of the portal's own occurrence, no container, any repetition
+    // `cell` takes. It needs a related record: the scorecard assumes there
+    // is one.
+    let related_target = cell.map(|c| (c.occurrence, c.field)).filter(|&(o, _)| {
+        !container && Some(o) != layout_occurrence && (!portal || portal_occurrence == Some(o))
     });
     let enters = field_obj.field_entry(false) == FieldEntry::Edit;
     let related_edits =
@@ -717,7 +719,8 @@ fn field_card(
     };
     // A container of the portal's occurrence in a portal row, saved or the
     // creation row (#584, `select_related_container`): a click selects it
-    // and the Insert menu fills it.
+    // and the Insert menu fills it. Browse selects its first repetition
+    // only.
     let row_container = container
         && portal
         && occurrence.is_some()
@@ -751,7 +754,8 @@ fn field_card(
     // (`Evaluator::portal_allows_creation`); a field of the portal's
     // occurrence (`Evaluator::new_related_field`) Browse may edit takes
     // input there as in a saved row: typing, its value-list control where
-    // `related_refusal` lets the user choose (#591), or a file (#584).
+    // `related_refusal` lets the user choose (#591), or a file (#584), in
+    // any repetition `cell` takes but a container's first only.
     let creation_row = in_portal.map(|_| {
         let allowed = layout_occurrence
             .zip(portal_occurrence)
@@ -763,20 +767,20 @@ fn field_card(
                             || (r.right == own && r.left == other && r.options & 0x20 != 0)
                     })
             });
+        let new_field = cell.filter(|c| Some(c.occurrence) == portal_occurrence);
         let editable = allowed
             && enters
-            && spec.repetition <= 1
-            && occurrence.is_some_and(|o| Some(o) == portal_occurrence && def.is_some())
-            && occurrence
-                .zip(spec.field_id())
-                .is_some_and(|(o, f)| capabilities.can_edit_related(o, f))
+            && new_field.is_some_and(|c| capabilities.can_edit_related(c.occurrence, c.field))
+            && (!container || spec.repetition <= 1)
             && (!option_set || choice().is_ok());
         let why = (allowed && !editable).then(|| {
             if occurrence != portal_occurrence {
                 "field of another occurrence than the portal's"
             } else if !enters {
                 "field entry off in Browse"
-            } else if spec.repetition > 1 {
+            } else if spec.repetition > 1 && (new_field.is_none() || container || option_set) {
+                // `related_availability` refuses a later repetition's
+                // value-list control.
                 "repetition"
             } else if table.is_some_and(|t| read_only.contains(t.name.as_str())) {
                 "table read-only"
@@ -829,10 +833,13 @@ fn field_card(
             "container"
         } else if def.global {
             "global"
-        } else if def.repetitions > 1
-            || spec.repetition > 1
-            || field_obj.shows_multiple_repetitions()
+        } else if related_target.is_none()
+            && (def.repetitions > 1
+                || spec.repetition > 1
+                || field_obj.shows_multiple_repetitions())
         {
+            // Browse's related editor takes any repetition `cell` takes:
+            // what refuses `related_target` is the related table's rules.
             "repetition"
         } else if matches!(
             def.value_type,
@@ -867,6 +874,122 @@ fn field_card(
             .and_then(Result::err),
         creation_row,
     })
+}
+
+/// A related Text field's later repetition takes typing through Browse's
+/// related editor outside portals, in a portal row of its occurrence and
+/// in that portal's creation row, as `Notes::Extra[2]` does in
+/// `browse_repetitions_keep_their_cell_and_share_one_record_commit`
+/// (client_portals.rs). A repetition the field does not define, and the
+/// related table's rules (`can_edit_related`), still refuse it.
+#[test]
+fn later_repetitions_score_as_browse_edits_them() {
+    const TASKS: u64 = 0x8001;
+    const NOTES: u64 = 0x8002;
+    const EXTRA: u64 = 2;
+    // The occurrences as a layout stores them.
+    const TASKS_ALIAS: u64 = 1065089;
+    const NOTES_ALIAS: u64 = 1065090;
+    const PORTAL: u64 = 10;
+    let tasks = om_layout::occurrence_id(TASKS_ALIAS).expect("an occurrence");
+    let notes = om_layout::occurrence_id(NOTES_ALIAS).expect("an occurrence");
+    let mut schema = CalcSchema::new("Repetitions", om_data::calc::Locale::en_us());
+    schema.add_table(TASKS, "Tasks");
+    schema.add_table(NOTES, "Notes");
+    schema.add_occurrence(tasks, "Tasks", TASKS);
+    schema.add_occurrence(notes, "Notes", NOTES);
+    let mut extra = om_data::host::FieldDef::data(EXTRA, "Extra", ValueType::Text);
+    extra.repetitions = 3;
+    schema.add_field(NOTES, extra);
+    // Records of Notes may be created from Tasks: the portal shows a
+    // creation row.
+    schema.add_relationship(om_data::host::RelationshipDef {
+        options: 0x10,
+        ..om_data::host::RelationshipDef::new(1, tasks, notes, Vec::new())
+    });
+    // `Notes::Extra[repetition]` on a Tasks layout, in a Notes portal or not.
+    let card = |in_portal: bool, repetition: i32, capabilities: &RecordCapabilities| {
+        let field = LayoutObject {
+            id: 11,
+            object_type: 1,
+            parent: in_portal.then_some(PORTAL),
+            field_obj: Some(om_layout::FieldObject {
+                num_of_reps: 1,
+                field_spec: Some(om_layout::FieldSpec {
+                    table_key: NOTES_ALIAS,
+                    field_key: EXTRA,
+                    repetition,
+                    ..Default::default()
+                }),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let portal = LayoutObject {
+            id: PORTAL,
+            object_type: 9,
+            portal: Some(om_layout::PortalObject {
+                table_alias_key: NOTES_ALIAS,
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let render = RenderLayout {
+            layout: Layout {
+                id: 1,
+                def: Some(om_layout::LayoutDef {
+                    table_alias_key: TASKS_ALIAS,
+                    ..Default::default()
+                }),
+                objects: om_layout::ObjectStore {
+                    objects: vec![portal, field.clone()],
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+            field_bindings: BTreeMap::new(),
+        };
+        let (read_only, prohibited) = (BTreeSet::new(), Prohibited::new());
+        let card = field_card(
+            &render,
+            &field,
+            &[],
+            capabilities,
+            &schema,
+            &read_only,
+            &prohibited,
+        )
+        .expect("a field object");
+        let row = card.creation_row.map(|row| (row.editable, row.why));
+        (card.editable, card.class, row)
+    };
+    // The related table's rules let the user change Extra.
+    let writable = RecordCapabilities {
+        related: [(notes, [EXTRA].into())].into(),
+        ..Default::default()
+    };
+    assert_eq!(card(false, 2, &writable), (true, None, None));
+    assert_eq!(card(true, 2, &writable), (true, None, Some((true, None))));
+    // A repetition Extra does not define.
+    assert_eq!(card(false, 4, &writable), (false, Some("repetition"), None));
+    assert_eq!(
+        card(true, 4, &writable),
+        (false, Some("repetition"), Some((false, Some("repetition"))))
+    );
+    // The rules refuse Extra: Browse offers no editor, and the repetition
+    // is not why.
+    let refused = RecordCapabilities {
+        related: [(notes, BTreeSet::new())].into(),
+        ..Default::default()
+    };
+    assert_eq!(
+        card(false, 2, &refused),
+        (false, Some("related field"), None)
+    );
+    assert_eq!(
+        card(true, 2, &refused),
+        (false, Some("portal field"), Some((false, Some("other"))))
+    );
 }
 
 /// The report builder's verdict on `layout` for Preview and Save Records
