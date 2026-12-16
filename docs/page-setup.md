@@ -59,20 +59,33 @@ FileMaker stores a scaled setup: the sheet as it is, and the printable size
 divided by the scale (script-steps.md 11.6). Preview draws the page at the
 sheet's size with the layout scaled on it: up to 100% its text is laid out
 at the size it prints; above 100% the layout is drawn at its own size and
-magnified, as zooming in does. Save Records as PDF writes the sheet as each
-page's media box and scales the page's content onto it; Print sends that
-PDF on the sheet. Pictures, SVGs and button icons are sampled for the size
-they print at. The printer's margins scale with the page, so they stay
-the same on paper. Inferred, unverified parity
+magnified, as zooming in does.
+
+Save Records as PDF writes each page in layout points, as FileMaker Pro 26
+does: the sheet divided by the scale, in the page's orientation, with the
+layout drawn at its own size and no scaling in the content. The printer's
+margins are divided by the scale too, so they stay the same on paper. US
+Letter landscape at 50% gives a 1584 x 1224 page whose printable area
+starts 36 points from its left and top edges, as in FileMaker Pro's PDFs
+([#954](https://github.com/OpenMaker-Dev/openmaker/issues/954),
+[file format](re/file-format.md) 3.8). Pro's printable area ends 80 points
+from the right and 36 from the bottom, OpenMaker's 36 and 80: its
+landscape margins do not turn
+([#2226](https://github.com/OpenMaker-Dev/openmaker/issues/2226)). Pictures,
+SVGs and button icons are sampled for the size they print at on the
+sheet, so a PDF printed to fit its sheet has as many pixels an inch as at
+100%; how FileMaker samples them is unmeasured.
+
+Print keeps each page on the sheet: it sends a PDF whose media box is the
+sheet, with the layout scaled onto it, and asks the printer for no further
+scaling ([printing](printing.md)). At 100% it is the same PDF as Save
+Records as PDF's, byte for byte. How FileMaker Pro prints at a scale is
+unmeasured. Inferred, unverified parity
 ([#871](https://github.com/OpenMaker-Dev/openmaker/issues/871)): the 1%–1000%
 bounds are OpenMaker's (FileMaker Pro's are unmeasured; Claris documents scale
 only as a macOS Page Setup option), and so are a layout's fixed page margins
 scaling with the page and how Preview shows a scaled page;
-FileMaker's Preview was not compared. FileMaker Pro's Save Records as
-PDF differs: it writes the page in layout points, the sheet divided by
-the scale (1584 x 1224 for US Letter landscape at 50%), with no scaling
-in the content ([#954](https://github.com/OpenMaker-Dev/openmaker/issues/954),
-[file format](re/file-format.md) 3.8).
+FileMaker's Preview was not compared.
 
 Accepted paper settings belong to the open **file session**, apply to every
 layout and window of that file, and are inherited by new windows. Other files,
@@ -225,7 +238,9 @@ the decoder check also reads the two native US Letter `Comm` chunks, portrait an
 landscape, the landscape one at 60% and 40%, and the native A4 chunk. The
 synthetic landscape formats are turned the way FileMaker stores them, with the printable size swapped. A
 scale check saves the nine-record fixture as PDF on A4 at 100% (three pages)
-and, after Print Setup restores 50%, on one A4 page with its content scaled.
+and, after Print Setup restores 50%, on one page twice A4's size, then on US
+Letter landscape at 50%, the page FileMaker Pro wrote. A Print at 50% from
+the dialog keeps the US Letter sheet with the content scaled onto it.
 
 A4 landscape produces five physical pages for the nine-record fixture; both
 Preview and PDF use that plan, including report page-number calculations. Existing
