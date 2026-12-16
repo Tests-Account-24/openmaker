@@ -70,15 +70,17 @@
 //! any it is given (`Stats::limited_reads`, which the shadow reports) and a
 //! debug build warns of it, naming the path.
 //!
-//! **Bounds.** A write whose edits pass what the store holds
-//! (`om_store::tree::check_edits`: 64 segments, 65,535 bytes of path or of
-//! value) is refused, with nothing applied, and recorded
-//! ([`StoreBacking::beyond`]). The file engine accepts such a value,
-//! checked or not: it holds it whole and its save writes it in pieces of
-//! 1,000 bytes, as every value over 1,000 bytes (`om_hbam::writer`, which
-//! refuses only one past 4 GiB). The store engine is to split such a value
-//! as the writer does or refuse the write before it is logged (#764); the
-//! shadow counts each such write as a difference. A read that fails beneath
+//! **Bounds.** A value over 65,535 bytes, more than a node of the store
+//! holds, is held as the file writer saves it, a list of its length and its
+//! pieces of 1,000 bytes ([`split_long`]), which the writer writes as it
+//! writes the whole value: the file engine holds it whole until it loads
+//! its save again (docs/server-storage.md 5, "A value over 65,535 bytes",
+//! [#764](https://github.com/OpenMaker-Dev/openmaker/issues/764)), and
+//! the change's reads answer as it holds it ([`AsFileEngine`]). A write
+//! whose edits still pass what the store holds
+//! (`om_store::tree::check_edits`: 64 segments, 65,535 bytes of path) is
+//! refused, with nothing applied, and recorded ([`StoreBacking::beyond`]),
+//! with what the file writer says of the node. A read that fails beneath
 //! the draft (a page that does not read or check) fails the read, and met
 //! by a write it refuses the write. One the backing made for itself (a
 //! write's own read, the derived state's or the accounts' read again), or a
@@ -87,6 +89,19 @@
 //! change is refused from then on and never stored
 //! ([`StoreBacking::failed`]). A refusal of what the file cannot hold stays
 //! with its savepoint, as in the file engine's journal.
+//!
+//! **The refusal before logging** ([`StoreBacking::refusal`]): before a
+//! change would be logged, the backing says whether the file engine's save
+//! of it would fail on content, and with what error: a write the change
+//! refused, then the first node of the change the file writer's walk
+//! refuses (each node put, a value held in pieces checked whole; where a
+//! list was given out of key order, the file engine's tree there, kept by
+//! its own writes and take-backs, walked by the writer, [`Given`]; what the
+//! store could not hold), then a new path's entry in an export's index past
+//! 1,019 bytes, which the file engine's save refuses only when its whole
+//! index passes 16 levels, a stated difference. What the change holds
+//! otherwise than the file engine is kept by each savepoint level
+//! ([`Held`]), so that a level taken back puts it back.
 
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -95,24 +110,29 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use log::debug;
-use om_hbam::writer::{holds_value, unwritable, Unwritable};
-use om_hbam::OwnedNode;
+use om_hbam::writer::{
+    unwritable, unwritable_key, unwritable_key_len, written_entry_cost, Unwritable,
+    MAX_INDEX_ENTRY, MAX_INLINE_VALUE,
+};
+use om_hbam::{serial, OwnedNode};
 use om_store::draft::{Bounds, Draft, DraftError, DraftPages, Frozen, Mark, Net};
 use om_store::page::{
     EntryPages, Fault, Hash, Page, PageNo, PageStore, Release, Root, StoreError, TreeName,
+    MAX_VALUE,
 };
 use om_store::tree::{self, Edit, Node};
 
 use super::super::paged::{apply_unit, PagedView};
 use super::super::store::StoreFolder;
+use super::super::transaction::WriteError;
 use super::super::view::{
     owned_path, Child, Direction, Head, ReadError, Step, Version, View, NO_LIMIT,
 };
 use crate::derived::{self, Counts, Derived, Marks};
 use crate::recalc::TableBasis;
 use crate::store::{
-    describe, describe_value, feeds_derived, verified_at, Bases, IndexId, VerifiedAt, Writing,
-    Written,
+    describe, describe_value, feeds_derived, verified_at, Bases, IndexId, SaveError, VerifiedAt,
+    Writing, Written,
 };
 
 /// How many waiting edits a backing holds before it applies them.
@@ -247,10 +267,13 @@ pub(crate) struct Record {
     schema: Option<Arc<Derived>>,
     /// The bases before the level's first change of them.
     bases: Option<Arc<Bases>>,
+    /// What the change held otherwise than the file engine where the level
+    /// began ([`Held`]), which taking the level back puts back.
+    held: Held,
 }
 
 impl Record {
-    fn begin(mark: Mark<Beneath>) -> Record {
+    fn begin(mark: Mark<Beneath>, held: Held) -> Record {
         Record {
             mark,
             wrote: false,
@@ -258,8 +281,371 @@ impl Record {
             counted: false,
             schema: None,
             bases: None,
+            held,
         }
     }
+}
+
+/// What the change holds otherwise than the file engine holds it, for the
+/// refusal before logging ([`StoreBacking::refusal`]; the module doc's
+/// "The refusal before logging"). Kept by each savepoint level as the
+/// record is. A later write settles what is held at and beneath its path,
+/// whose node in the file engine's tree is then the write's
+/// ([`StoreBacking::write`]):
+///
+/// - a write at the path or above it, whether or not it changes the store
+///   (the same list given in order after out of order changes nothing
+///   there, nor does a removal of a node the store could not hold):
+///   forgotten, and what the write's own node holds otherwise held;
+/// - a removal at the path or above it: forgotten;
+/// - a write at, above or beneath a list given out of order, a write that
+///   gives one, and a savepoint taken back: made in the file engine's tree
+///   there as the file engine makes it, its own way ([`Given`]);
+/// - a write beneath a value held in pieces: a removal changes nothing on
+///   either engine, and a put in the upkeep holds the writer's verdict on
+///   the value's node, which the file engine makes a list holding it, its
+///   key checked first;
+/// - a write past the store's bounds: forgotten at and beneath it; the
+///   ancestors the store can hold made as the file engine's put makes them
+///   (lists, a value among them a list holding it), and the writer's
+///   verdict held at the first of the path's prefixes the store cannot
+///   hold, where the part past its bounds begins: a removal of the node
+///   alone leaves the rest of that part and keeps it, and a removal at or
+///   above that prefix forgets it;
+/// - a checked put refused, or a write whose read failed: nothing changes
+///   on either engine, nor here (beneath a list given out of order the
+///   file engine's own check decides);
+/// - a savepoint taken back: what its level held before it, and the file
+///   engine's tree where a list was given out of order rolled back.
+#[derive(Clone, Debug, Default)]
+struct Held {
+    /// The file engine's tree where an operation gave a list whole with
+    /// children out of key order or a key repeated: the file engine holds
+    /// it so, and its writer refuses it; the store holds it in key order.
+    given: Given,
+    /// Values over [`MAX_VALUE`] bytes, held as the writer saves them
+    /// ([`split_long`]): their lengths. The file engine holds each whole.
+    split: BTreeMap<Vec<Vec<u8>>, usize>,
+    /// What the file engine's writer says of a node the store holds
+    /// otherwise: a write past the store's bounds, not applied, and the
+    /// parent of a write in the upkeep beneath a value held in pieces,
+    /// which the file engine makes a list holding a value. Its refusal, or
+    /// `None` where the writer would write it.
+    /// Keyed by where the file engine's change begins, with the path where
+    /// its writer meets the refusal, for the order of the walk.
+    unheld: BTreeMap<Vec<Vec<u8>>, Verdict>,
+}
+
+/// The file writer's verdict on what the store does not hold, and the path
+/// where its walk meets it: `None` where it would write it.
+type Verdict = (Vec<Vec<u8>>, Option<String>);
+
+impl Held {
+    /// Forget what is held at or beneath `path`, which a write replaces
+    /// ([`Given`] follows the file engine's writes itself).
+    fn forget(&mut self, path: &[Vec<u8>]) {
+        self.split.retain(|at, _| !at.starts_with(path));
+        self.unheld.retain(|at, _| !at.starts_with(path));
+    }
+}
+
+/// A node the file engine's journal keeps: a path, and the node there
+/// before its first change in a level, `None` for none
+/// (`store::Journal::undo`).
+type Kept = (Vec<Vec<u8>>, Option<OwnedNode>);
+
+/// The file engine's tree where a change gave a list out of key order or
+/// with a key repeated ([`Held::given`]). The file engine finds a child in
+/// such a list by a binary search of the order given (`OwnedNode::child`,
+/// `put`, `remove`), which can find another node than the store's search
+/// of key order, or none: a write beneath it can change another node, a
+/// put's check (`om_hbam::writer::put_refusals`) can take a put the store
+/// refuses, and a savepoint taken back puts each node back by the same
+/// search (`Store::roll_back`), elsewhere than it was or with the list in
+/// key order again. So every write at, above or beneath such a path is
+/// made here as the file engine makes it (`Store::write_in`,
+/// `store::Journal::replace` and `take`), kept in this level's journal as
+/// its journal keeps it, and a level taken back is rolled back here as the
+/// file engine rolls it back. The store is given what the file engine
+/// holds there whenever that is in key order
+/// ([`StoreBacking::settle_given`]); until then the refusal is its
+/// writer's walk of it ([`StoreBacking::refusal`]).
+#[derive(Clone, Debug, Default)]
+struct Given {
+    /// The file engine's nodes at the paths in `at`, beneath lists for
+    /// their ancestors (and what writes above them put besides).
+    root: OwnedNode,
+    /// The paths where a write gave such a list, the outermost: kept for
+    /// the change, and as they were when a level is taken back.
+    at: BTreeSet<Vec<Vec<u8>>>,
+    /// This level's journal of `root`, in the order kept.
+    undo: Vec<Kept>,
+    /// The paths kept in `undo`.
+    saved: BTreeSet<Vec<Vec<u8>>>,
+}
+
+impl Given {
+    /// Whether a write at `path` is at, above or beneath a path in `at`.
+    fn touches(&self, path: &[Vec<u8>]) -> bool {
+        self.at
+            .iter()
+            .any(|at| at.starts_with(path) || path.starts_with(at))
+    }
+
+    /// The path in `at` above `path`.
+    fn above(&self, path: &[Vec<u8>]) -> Option<&Vec<Vec<u8>>> {
+        self.at
+            .iter()
+            .find(|at| path.len() > at.len() && path.starts_with(at))
+    }
+
+    /// The file engine's node at `path`.
+    fn node(&self, path: &[Vec<u8>]) -> Option<&OwnedNode> {
+        let segments: Vec<&[u8]> = path.iter().map(Vec::as_slice).collect();
+        self.root.at(&segments)
+    }
+
+    /// Make the write of `node` at `path` (named by the path's last
+    /// segment), or with `None` the removal there, as the file engine
+    /// makes it and keeps it in its journal (`Store::write_in`): a node
+    /// put where it is beneath lists, or a removal of nothing, is no
+    /// change; a node that is there beneath lists is swapped where it
+    /// stands; otherwise the parents the put makes are kept, and the node
+    /// is taken out and put back by the search.
+    fn write(&mut self, path: &[Vec<u8>], node: Option<OwnedNode>) {
+        let segments: Vec<&[u8]> = path.iter().map(Vec::as_slice).collect();
+        let Some(mut node) = node else {
+            if self.root.at(&segments).is_some() {
+                let old = self.root.remove(&segments);
+                self.keep(path, old);
+            }
+            return;
+        };
+        if let Some(slot) = in_place(&mut self.root, &segments) {
+            if *slot == node {
+                return;
+            }
+            node.segment = std::mem::take(&mut slot.segment);
+            let old = std::mem::replace(slot, node);
+            self.keep(path, Some(old));
+            return;
+        }
+        self.keep_parents(path);
+        let old = self.root.remove(&segments);
+        self.root.put(&segments, node);
+        self.keep(path, old);
+    }
+
+    /// Keep the node at `path` before its first change in this level
+    /// (`store::Journal::keep_node`, `take`).
+    fn keep(&mut self, path: &[Vec<u8>], old: Option<OwnedNode>) {
+        if self.saved.insert(path.to_vec()) {
+            self.undo.push((path.to_vec(), old));
+        }
+    }
+
+    /// Keep the first parent of `path` a put makes or turns into a list
+    /// (`store::Journal::save_parents`).
+    fn keep_parents(&mut self, path: &[Vec<u8>]) {
+        let Some((_, parents)) = path.split_last() else {
+            return;
+        };
+        let mut node = &self.root;
+        for depth in 1..=parents.len() {
+            match node.child(&parents[depth - 1]) {
+                Some(child) if child.push => node = child,
+                _ => {
+                    let at = parents[..depth].to_vec();
+                    if !self.saved.contains(&at) {
+                        let old = self.node(&at).cloned();
+                        self.keep(&at, old);
+                    }
+                    return;
+                }
+            }
+        }
+    }
+
+    /// `path`, where a write gave a list out of order, made here first.
+    fn track(&mut self, path: &[Vec<u8>]) {
+        if self.above(path).is_some() {
+            return;
+        }
+        self.at.retain(|at| !at.starts_with(path));
+        self.at.insert(path.to_vec());
+    }
+
+    /// Take back a level's journal, newest first, as `Store::roll_back`
+    /// puts each node back.
+    fn roll_back(&mut self, undo: Vec<Kept>) {
+        for (path, old) in undo.into_iter().rev() {
+            let segments: Vec<&[u8]> = path.iter().map(Vec::as_slice).collect();
+            match old {
+                Some(node) => self.root.put(&segments, node),
+                None => {
+                    self.root.remove(&segments);
+                }
+            }
+        }
+    }
+}
+
+/// The node at `path` of `root` when every parent is a list, to swap where
+/// it stands, as `store::in_place` finds it.
+fn in_place<'r>(root: &'r mut OwnedNode, path: &[&[u8]]) -> Option<&'r mut OwnedNode> {
+    let (last, parents) = path.split_last()?;
+    let mut node = root;
+    if parents.is_empty() && !node.push {
+        return None;
+    }
+    for segment in parents {
+        node = node.child_mut(segment).filter(|child| child.push)?;
+    }
+    node.child_mut(last)
+}
+
+/// Why a change is not stored: what the file engine's save fails on
+/// ([`StoreBacking::refusal`]).
+#[derive(Debug)]
+pub(crate) struct Unstorable {
+    /// The error the file engine's save gives for it (`InvalidData`), whose
+    /// text the reply carries.
+    pub(crate) error: SaveError,
+    /// Set for a refusal the file engine's save may not make, a stated
+    /// difference: why.
+    pub(crate) stated: Option<&'static str>,
+}
+
+impl Unstorable {
+    fn content(message: String) -> Unstorable {
+        Unstorable {
+            error: content_failure(message),
+            stated: None,
+        }
+    }
+}
+
+/// The error of a save that failed on content, as the file engine's gives
+/// it: `rebuild`'s error, or a write of the commit that was refused
+/// (`Store::write_new_copy`, `Store::save_journal`).
+fn content_failure(message: String) -> SaveError {
+    SaveError::NotWritten(std::io::Error::new(
+        std::io::ErrorKind::InvalidData,
+        message,
+    ))
+}
+
+/// Why the store engine refuses a path whose entry in an export's index
+/// could pass [`MAX_INDEX_ENTRY`], which the file engine's save refuses only
+/// when its whole index passes 16 levels: a stated difference.
+pub(crate) const INDEX_BOUND: &str =
+    "a path whose entry in an export's index could cost more than 1,019 bytes";
+
+/// Why the store engine refuses a write it cannot hold that the file
+/// engine's writer would write: a stated difference, which no operation is
+/// known to make.
+pub(crate) const UNHELD: &str = "a node past the store's bounds that the file writer writes";
+
+/// `node`, placed at `path`, with every value over [`MAX_VALUE`] bytes
+/// held as the file writer saves it: a list of its length (key `00`, four
+/// bytes big-endian) and its pieces of [`MAX_INLINE_VALUE`] bytes keyed 1,
+/// 2, ... (the module doc's "Bounds"); each path split, with the value's
+/// length, onto `split`. A value past 4 GiB, which the writer refuses, is
+/// left whole.
+///
+/// Under a key a list repeats the store holds the node given last: the
+/// puts are made in the order given ([`diff`]), and a put replaces the node
+/// there with everything beneath it. So a value at or beneath a node given
+/// earlier under such a key is put in pieces, as every put of it must be,
+/// but is not on `split`: the store holds no pieces of it once the change
+/// is made, and a path noted there would be read as a value to join where
+/// the store holds the later node (review of #1838, round 4).
+fn split_long(
+    path: &mut Vec<Vec<u8>>,
+    node: &mut OwnedNode,
+    split: &mut Vec<(Vec<Vec<u8>>, usize)>,
+) {
+    let long = !node.push
+        && node.children.is_empty()
+        && node
+            .value
+            .as_ref()
+            .is_some_and(|value| value.len() > MAX_VALUE);
+    if long {
+        let value = node.value.take().unwrap_or_default();
+        let Ok(length) = u32::try_from(value.len()) else {
+            node.value = Some(value);
+            return;
+        };
+        let mut pieces = vec![OwnedNode::leaf(vec![0], length.to_be_bytes().to_vec())];
+        for (i, piece) in value.chunks(MAX_INLINE_VALUE).enumerate() {
+            pieces.push(OwnedNode::leaf(
+                serial::encode(i as u64 + 1),
+                piece.to_vec(),
+            ));
+        }
+        node.push = true;
+        node.children = pieces;
+        split.push((path.clone(), value.len()));
+        return;
+    }
+    // The children a later one replaces: only a list out of key order can
+    // repeat a key, and none in order pays for the search.
+    let in_order = node
+        .children
+        .windows(2)
+        .all(|pair| pair[0].segment < pair[1].segment);
+    let replaced: Vec<bool> = match in_order {
+        true => Vec::new(),
+        false => {
+            let mut later = BTreeSet::new();
+            let mut replaced: Vec<bool> = node
+                .children
+                .iter()
+                .rev()
+                .map(|child| !later.insert(child.segment.as_slice()))
+                .collect();
+            replaced.reverse();
+            replaced
+        }
+    };
+    for (i, child) in node.children.iter_mut().enumerate() {
+        path.push(child.segment.clone());
+        match replaced.get(i) {
+            Some(true) => split_long(path, child, &mut Vec::new()),
+            _ => split_long(path, child, split),
+        }
+        path.pop();
+    }
+}
+
+/// Whether `node` or a list beneath it has its children out of key order,
+/// or a key twice: what the file writer refuses
+/// ([#1244](https://github.com/OpenMaker-Dev/openmaker/issues/1244)).
+fn unordered(node: &OwnedNode) -> bool {
+    node.children
+        .windows(2)
+        .any(|pair| pair[0].segment >= pair[1].segment)
+        || node.children.iter().any(unordered)
+}
+
+/// What the file writer's walk meets first in `node`, placed at `path` with
+/// its ancestors as lists: its error's text, `None` when it writes it. The
+/// writer itself, over the node alone, as the file engine's save would
+/// write it among the file's other nodes, none of which fails.
+fn writer_verdict(path: &[Vec<u8>], node: &OwnedNode) -> Option<String> {
+    let mut at = node.clone();
+    at.segment = path.last()?.clone();
+    for segment in path[..path.len() - 1].iter().rev() {
+        at = OwnedNode::list(segment.clone(), vec![at]);
+    }
+    let root = OwnedNode::list(Vec::new(), vec![at]);
+    let mut page_zero = vec![0u8; 4096];
+    page_zero[0x0f..0x14].copy_from_slice(om_hbam::container::MAGIC);
+    page_zero[0x14..0x18].copy_from_slice(&4096u32.to_be_bytes());
+    om_hbam::writer::rebuild(&root, &page_zero)
+        .err()
+        .map(|error| error.to_string())
 }
 
 /// A defect planted for a test to find (`tests`).
@@ -277,6 +663,8 @@ pub(crate) enum Plant {
     MarksKept,
     /// A write keeps the kept counts it should forget.
     CountsKept,
+    /// The refusal before logging refuses nothing.
+    RefusesNothing,
 }
 
 /// What a backing did, for the measurements and the shadow's report.
@@ -685,6 +1073,308 @@ impl View for AtVersion<'_> {
     }
 }
 
+/// The store's draft read as the file engine's tree holds it, where the
+/// store holds a value over [`MAX_VALUE`] bytes in the writer's pieces
+/// ([`Held::split`]): such a value is a leaf holding the whole value, its
+/// pieces joined, and nothing is beneath it. What a reader asks of a node
+/// (whether it is a leaf or a list, its value and that value's length, its
+/// children) is then what the file engine's tree answers: a value in pieces
+/// whose piece is itself over [`MAX_VALUE`] bytes is a value in pieces to
+/// `derived::value_on_path` on both (review of #1838, round 3). Every
+/// reader that answers as the file engine reads through it: the
+/// transaction's reads, a checked put's check, the file engine's put check
+/// where a list was given out of order, the catalog and the accounts read
+/// again, a loan ([`made_whole`]). The backing's own edits read the draft
+/// as the store holds it.
+pub(crate) struct AsFileEngine<'a, V: ?Sized> {
+    inner: &'a V,
+    split: &'a BTreeMap<Vec<Vec<u8>>, usize>,
+}
+
+/// Whether `at` is `path` or above it.
+fn at_or_above(at: &[Vec<u8>], path: &[&[u8]]) -> bool {
+    at.len() <= path.len() && at.iter().zip(path).all(|(a, p)| a.as_slice() == *p)
+}
+
+/// Whether `at` is beneath `path`.
+fn beneath(at: &[Vec<u8>], path: &[&[u8]]) -> bool {
+    at.len() > path.len() && at.iter().zip(path).all(|(a, p)| a.as_slice() == *p)
+}
+
+/// `node`, the store's subtree at `path`, as the file engine holds it: each
+/// value at or beneath `path` the store holds in pieces (`split`) a leaf of
+/// the value its pieces join ([`AsFileEngine`]).
+pub(crate) fn made_whole<'k>(
+    path: &[&[u8]],
+    mut node: OwnedNode,
+    split: impl IntoIterator<Item = &'k Vec<Vec<u8>>>,
+) -> Result<OwnedNode, ReadError> {
+    for at in split {
+        if !(at_or_above(at, path) && at.len() == path.len()) && !beneath(at, path) {
+            continue;
+        }
+        let rest: Vec<&[u8]> = at[path.len()..].iter().map(Vec::as_slice).collect();
+        let slot = match rest.is_empty() {
+            true => Some(&mut node),
+            false => node.at_mut(&rest),
+        };
+        let Some(slot) = slot else {
+            continue;
+        };
+        let segments: Vec<&[u8]> = at.iter().map(Vec::as_slice).collect();
+        let value = slot
+            .assembled()
+            .map(Cow::into_owned)
+            .ok_or_else(|| unreadable(&segments, "a value held in pieces does not join"))?;
+        let segment = std::mem::take(&mut slot.segment);
+        *slot = OwnedNode::leaf(segment, value);
+    }
+    Ok(node)
+}
+
+impl<'a, V: View + ?Sized> AsFileEngine<'a, V> {
+    pub(crate) fn new(inner: &'a V, split: &'a BTreeMap<Vec<Vec<u8>>, usize>) -> Self {
+        AsFileEngine { inner, split }
+    }
+
+    /// The value held in pieces at or above `path`.
+    fn split_at(&self, path: &[&[u8]]) -> Option<&Vec<Vec<u8>>> {
+        self.split.keys().find(|at| at_or_above(at, path))
+    }
+
+    /// Whether a value held in pieces is beneath `path`.
+    fn split_beneath(&self, path: &[&[u8]]) -> bool {
+        self.split.keys().any(|at| beneath(at, path))
+    }
+
+    /// The head of the value held in pieces at `path`: a leaf, the whole
+    /// value.
+    fn whole(&self, path: &[&[u8]]) -> Result<Option<Head<'static>>, ReadError> {
+        let Some(pieces) = self.inner.subtree(path, NO_LIMIT)? else {
+            return Ok(None);
+        };
+        let node = made_whole(path, pieces.into_owned(), self.split.keys())?;
+        Ok(Some(Head {
+            list: false,
+            value: node.value.map(Cow::Owned),
+        }))
+    }
+}
+
+impl<V: View + ?Sized> View for AsFileEngine<'_, V> {
+    fn version(&self) -> Version {
+        self.inner.version()
+    }
+
+    fn node(&self, path: &[&[u8]]) -> Result<Option<Head<'_>>, ReadError> {
+        match self.split_at(path) {
+            Some(at) if at.len() == path.len() => self.whole(path),
+            Some(_) => Ok(None),
+            None => self.inner.node(path),
+        }
+    }
+
+    fn subtree(
+        &self,
+        path: &[&[u8]],
+        limit: usize,
+    ) -> Result<Option<Cow<'_, OwnedNode>>, ReadError> {
+        match self.split_at(path) {
+            Some(at) if at.len() < path.len() => return Ok(None),
+            None if !self.split_beneath(path) => return self.inner.subtree(path, limit),
+            _ => {}
+        }
+        let Some(node) = self.inner.subtree(path, limit)? else {
+            return Ok(None);
+        };
+        made_whole(path, node.into_owned(), self.split.keys()).map(|node| Some(Cow::Owned(node)))
+    }
+
+    fn subtree_within(
+        &self,
+        path: &[&[u8]],
+        work: om_query::program::Size,
+    ) -> Result<Option<Cow<'_, OwnedNode>>, ReadError> {
+        match self.split_at(path) {
+            Some(at) if at.len() < path.len() => return Ok(None),
+            None if !self.split_beneath(path) => return self.inner.subtree_within(path, work),
+            _ => {}
+        }
+        let Some(node) = self.inner.subtree_within(path, work)? else {
+            return Ok(None);
+        };
+        made_whole(path, node.into_owned(), self.split.keys()).map(|node| Some(Cow::Owned(node)))
+    }
+
+    fn children_page<'v>(
+        &'v self,
+        path: &[&[u8]],
+        from: Bound<&[u8]>,
+        direction: Direction,
+        max: usize,
+        out: &mut Vec<Child<'v>>,
+    ) -> Result<bool, ReadError> {
+        if self.split_at(path).is_some() {
+            return Ok(false);
+        }
+        if !self.split_beneath(path) {
+            return self.inner.children_page(path, from, direction, max, out);
+        }
+        let mut page = Vec::new();
+        let more = self
+            .inner
+            .children_page(path, from, direction, max, &mut page)?;
+        for child in page {
+            let mut at = path.to_vec();
+            at.push(&child.segment);
+            let split = self
+                .split
+                .keys()
+                .any(|key| at_or_above(key, &at) && key.len() == at.len());
+            let head = match split {
+                true => self
+                    .whole(&at)?
+                    .ok_or_else(|| unreadable(&at, "a value held in pieces is missing"))?,
+                false => child.head.into_owned(),
+            };
+            out.push(Child {
+                segment: Cow::Owned(child.segment.into_owned()),
+                head,
+            });
+        }
+        Ok(more)
+    }
+
+    fn subtrees_page<'v>(
+        &'v self,
+        path: &[&[u8]],
+        from: Bound<&[u8]>,
+        direction: Direction,
+        max: usize,
+        limit: usize,
+        out: &mut Vec<Cow<'v, OwnedNode>>,
+    ) -> Result<bool, ReadError> {
+        if self.split_at(path).is_some() {
+            return Ok(false);
+        }
+        if !self.split_beneath(path) {
+            return self
+                .inner
+                .subtrees_page(path, from, direction, max, limit, out);
+        }
+        let mut page = Vec::new();
+        let more = self
+            .inner
+            .subtrees_page(path, from, direction, max, limit, &mut page)?;
+        for node in page {
+            let node = node.into_owned();
+            let segment = node.segment.clone();
+            let mut at = path.to_vec();
+            at.push(&segment);
+            out.push(Cow::Owned(made_whole(&at, node, self.split.keys())?));
+        }
+        Ok(more)
+    }
+
+    fn walk_page<'v>(
+        &'v self,
+        path: &[&[u8]],
+        after: Option<&[Vec<u8>]>,
+        max: usize,
+        out: &mut Vec<Step<'v>>,
+    ) -> Result<Option<Vec<Vec<u8>>>, ReadError> {
+        match self.split_at(path) {
+            // Beneath a value: nothing there.
+            Some(at) if at.len() < path.len() => return Ok(None),
+            // The value itself: one node.
+            Some(_) => {
+                if after.is_none() {
+                    if let Some(head) = self.whole(path)? {
+                        out.push(Step {
+                            depth: 0,
+                            segment: Cow::Owned(
+                                path.last().map(|s| s.to_vec()).unwrap_or_default(),
+                            ),
+                            head,
+                        });
+                    }
+                }
+                return Ok(None);
+            }
+            None if !self.split_beneath(path) => {
+                return self.inner.walk_page(path, after, max, out);
+            }
+            None => {}
+        }
+        // The values in pieces beneath `path`, relative to it: each given
+        // whole, its pieces left out. The page reads on until it holds
+        // `max` nodes or the walk is done, as the file engine's tree pages
+        // the same walk.
+        let below: Vec<Vec<Vec<u8>>> = self
+            .split
+            .keys()
+            .filter(|at| beneath(at, path))
+            .map(|at| at[path.len()..].to_vec())
+            .collect();
+        let mut after: Option<Vec<Vec<u8>>> = after.map(<[Vec<u8>]>::to_vec);
+        let mut given: Option<Vec<Vec<u8>>> = None;
+        let mut count = 0;
+        loop {
+            let mut page = Vec::new();
+            let resume =
+                self.inner
+                    .walk_page(path, after.as_deref(), max.max(1) - count, &mut page)?;
+            let mut stack: Vec<Vec<u8>> = after.clone().unwrap_or_default();
+            for step in page {
+                if step.depth == 0 {
+                    stack.clear();
+                } else {
+                    stack.truncate(step.depth - 1);
+                    stack.push(step.segment.to_vec());
+                }
+                if below
+                    .iter()
+                    .any(|at| stack.len() > at.len() && stack.starts_with(at))
+                {
+                    continue;
+                }
+                let head = match below.contains(&stack) {
+                    true => {
+                        let mut at = path.to_vec();
+                        at.extend(stack.iter().map(Vec::as_slice));
+                        self.whole(&at)?
+                            .ok_or_else(|| unreadable(&at, "a value held in pieces is missing"))?
+                    }
+                    false => step.head.into_owned(),
+                };
+                out.push(Step {
+                    depth: step.depth,
+                    segment: Cow::Owned(step.segment.into_owned()),
+                    head,
+                });
+                given = Some(stack.clone());
+                count += 1;
+            }
+            match resume {
+                None => return Ok(None),
+                Some(_) if count >= max.max(1) => return Ok(given),
+                Some(raw) => after = Some(raw),
+            }
+        }
+    }
+
+    fn changed_since(&self, path: &[&[u8]], since: Version) -> Result<bool, ReadError> {
+        self.inner.changed_since(path, since)
+    }
+
+    fn count_children(&self, path: &[&[u8]]) -> Result<usize, ReadError> {
+        match self.split_at(path) {
+            Some(_) => Ok(0),
+            None => self.inner.count_children(path),
+        }
+    }
+}
+
 /// A transaction's backing on the store engine (the module doc).
 pub(crate) struct StoreBacking {
     work: Mutex<Work>,
@@ -705,6 +1395,8 @@ pub(crate) struct StoreBacking {
     /// refuses the change from then on ([`Self::is_refused`]), which is
     /// never stored, since what it read is not the tree.
     failed: Option<String>,
+    /// What the change holds otherwise than the file engine ([`Held`]).
+    held: Held,
 }
 
 /// Where a savepoint began on the store engine: the change's record around
@@ -847,7 +1539,7 @@ impl StoreBacking {
         read_only: bool,
     ) -> Result<StoreBacking, DraftError> {
         let draft = Draft::over(beneath, root, since)?;
-        let record = Record::begin(draft.mark());
+        let record = Record::begin(draft.mark(), Held::default());
         Ok(StoreBacking {
             work: Mutex::new(Work {
                 draft,
@@ -863,6 +1555,7 @@ impl StoreBacking {
             read_only,
             beyond: None,
             failed: None,
+            held: Held::default(),
         })
     }
 
@@ -909,6 +1602,158 @@ impl StoreBacking {
         work.draft.edits(bounds)
     }
 
+    /// Why the change is not stored, checked before it would be logged
+    /// (the module doc's "The refusal before logging"): exactly where the
+    /// file engine's save of the same change fails on content, with the
+    /// error its save gives, whose text the reply carries; `None` when it
+    /// is stored. In the order the file engine meets them: a write the
+    /// change refused (`Store::save_journal` asks first); then the first
+    /// node the file writer's walk refuses (`rebuild` walks the tree in key
+    /// order), of the nodes the change put (check 1, `unwritable_key`, a
+    /// value held in pieces checked whole, as the file engine holds it), the
+    /// file engine's tree where it gave a list out of order (check 2, the
+    /// writer's own walk of it, [`Given`]), and what the store could not
+    /// hold (check 4); then a new
+    /// path's entry in an export's index (check 5, a stated difference). A
+    /// read that fails as the net edits are made is answered.
+    pub(crate) fn refusal(&mut self) -> Result<Option<Unstorable>, ReadError> {
+        #[cfg(test)]
+        if self.work_mut().plant == Some(Plant::RefusesNothing) {
+            return Ok(None);
+        }
+        if let Some(reason) = &self.record.refused {
+            return Ok(Some(Unstorable::content(format!(
+                "a write of the commit was refused: {reason}"
+            ))));
+        }
+        let unbounded = Bounds {
+            edits: usize::MAX,
+            bytes: usize::MAX,
+            pages: None,
+        };
+        let net = self
+            .net(&unbounded)
+            .map_err(|error| ReadError::Unreadable {
+                path: Vec::new(),
+                why: error.to_string(),
+            })?;
+        let held = &self.held;
+        // The first refusal in the writer's walk: by path, a node before
+        // the nodes beneath it.
+        let mut first: Option<(Vec<Vec<u8>>, String)> = None;
+        let mut meet = |path: &[Vec<u8>], why: String| {
+            if first.as_ref().is_none_or(|(at, _)| path < at.as_slice()) {
+                first = Some((path.to_vec(), why));
+            }
+        };
+        // Where a list was given out of order, the writer's walk of the
+        // file engine's own nodes, met first: the other verdicts there see
+        // a node as the store holds it, or an ancestor as a list alone.
+        let mut walked = Vec::new();
+        for at in &held.given.at {
+            if let Some(why) = held
+                .given
+                .node(at)
+                .and_then(|node| writer_verdict(at, node))
+            {
+                meet(at, why);
+                walked.push(at);
+            }
+        }
+        let mut unheld = false;
+        for (at, verdict) in held.unheld.values() {
+            match verdict {
+                Some(why) => meet(at, why.clone()),
+                None => unheld = true,
+            }
+        }
+        let mut index = false;
+        // The values held in pieces that the net edits change: each is the
+        // value, checked once, by its length, whether the net edits put its
+        // node or only pieces of it. Where a list stood before the change
+        // the node is the same list after it, and no net edit puts it
+        // (review of #1838, round 4).
+        let mut changed = BTreeSet::new();
+        for edit in &net.edits {
+            let Edit::Put { path, node } = edit else {
+                continue;
+            };
+            // Where a list was given out of order the writer walked the
+            // file engine's nodes.
+            if walked.iter().any(|at| path.starts_with(at)) {
+                continue;
+            }
+            if let Some(value) = held.split.keys().find(|at| path.starts_with(at)) {
+                changed.insert(value);
+                continue;
+            }
+            if let Some(refused) = unwritable_key(path, node.is_list(), node.value()) {
+                meet(
+                    &refused.path,
+                    om_hbam::Error::Write(refused.reason).to_string(),
+                );
+            }
+            // As the writer writes it: a value over 1,000 bytes as a list
+            // of its pieces.
+            let cost = written_entry_cost(path, node.is_list(), node.value().len());
+            index |= cost > MAX_INDEX_ENTRY;
+        }
+        for path in changed {
+            let length = held.split.get(path).copied().unwrap_or_default();
+            if let Some(refused) = unwritable_key_len(path, false, length) {
+                meet(
+                    &refused.path,
+                    om_hbam::Error::Write(refused.reason).to_string(),
+                );
+            }
+            // As the writer writes it, by its length: a page can begin at
+            // the last piece's key.
+            index |= written_entry_cost(path, false, length) > MAX_INDEX_ENTRY;
+        }
+        if let Some((_, why)) = first {
+            return Ok(Some(Unstorable::content(why)));
+        }
+        let stated = if unheld {
+            Some(UNHELD)
+        } else if index {
+            Some(INDEX_BOUND)
+        } else {
+            None
+        };
+        Ok(stated.map(|why| Unstorable {
+            error: content_failure(why.to_owned()),
+            stated: Some(why),
+        }))
+    }
+
+    /// Whether the change holds a value over 65,535 bytes in the writer's
+    /// pieces, which the file engine holds whole: their trees then differ
+    /// in memory, until the file engine loads its save again.
+    #[cfg(debug_assertions)]
+    pub(crate) fn holds_split(&self) -> bool {
+        !self.held.split.is_empty()
+    }
+
+    /// Whether the change stores a list carrying an empty value, which the
+    /// file engine holds so in memory and its save writes as a bare list
+    /// ([#754](https://github.com/OpenMaker-Dev/openmaker/issues/754)): its
+    /// next load holds the bare list, the store engine the empty value, and
+    /// a download of that node then differs. A net edit that cannot be made
+    /// says no.
+    #[cfg(debug_assertions)]
+    pub(crate) fn stores_empty_list_value(&mut self) -> bool {
+        let unbounded = Bounds {
+            edits: usize::MAX,
+            bytes: usize::MAX,
+            pages: None,
+        };
+        self.net(&unbounded).is_ok_and(|net| {
+            net.edits.iter().any(
+                |edit| matches!(edit, Edit::Put { node: Node::Both(value), .. } if value.is_empty()),
+            )
+        })
+    }
+
     // Reads.
 
     pub(crate) fn version(&self) -> Version {
@@ -920,20 +1765,32 @@ impl StoreBacking {
     fn read<T>(
         &self,
         path: &[&[u8]],
-        read: impl FnOnce(&AtVersion<'_>) -> Result<T, ReadError>,
+        read: impl FnOnce(&AsFileEngine<'_, AtVersion<'_>>) -> Result<T, ReadError>,
     ) -> Result<T, ReadError> {
         let mut work = self.work();
         work.reach(path)?;
         let view = work.view(self.version)?;
-        read(&view)
+        read(&AsFileEngine::new(&view, &self.held.split))
+    }
+
+    /// Whether a value the store holds in pieces is at, above or beneath
+    /// `path`: its reads are then answered through [`AsFileEngine`], never
+    /// above the waiting writes alone.
+    fn split_near(&self, path: &[&[u8]]) -> bool {
+        self.held
+            .split
+            .keys()
+            .any(|at| at_or_above(at, path) || beneath(at, path))
     }
 
     /// The node at `path`: above waiting writes alone, answered without
     /// applying them ([`Work::head_above_waiting`]).
     pub(crate) fn head(&self, path: &[&[u8]]) -> Result<Option<Head<'static>>, ReadError> {
         let mut work = self.work();
-        if let Some(head) = work.head_above_waiting(path, self.version)? {
-            return Ok(head);
+        if !self.split_near(path) {
+            if let Some(head) = work.head_above_waiting(path, self.version)? {
+                return Ok(head);
+            }
         }
         drop(work);
         self.read(path, |view| Ok(view.node(path)?.map(Head::into_owned)))
@@ -977,16 +1834,18 @@ impl StoreBacking {
         out: &mut Vec<Child<'v>>,
     ) -> Result<bool, ReadError> {
         let mut work = self.work();
-        if direction == Direction::Forward {
+        let split = self.split_near(path);
+        if direction == Direction::Forward && !split {
             if let Some((page, more)) = work.page_above_waiting(path, from, max, self.version)? {
                 out.extend(page);
                 return Ok(more);
             }
         }
-        if !work.children_above_waiting(path, self.version)? {
+        if split || !work.children_above_waiting(path, self.version)? {
             work.reach(path)?;
         }
         let view = work.view(self.version)?;
+        let view = AsFileEngine::new(&view, &self.held.split);
         {
             let mut page = Vec::new();
             let more = view.children_page(path, from, direction, max, &mut page)?;
@@ -1043,10 +1902,11 @@ impl StoreBacking {
 
     pub(crate) fn count_children(&self, path: &[&[u8]]) -> Result<usize, ReadError> {
         let mut work = self.work();
-        if !work.children_above_waiting(path, self.version)? {
+        if self.split_near(path) || !work.children_above_waiting(path, self.version)? {
             work.reach(path)?;
         }
-        work.view(self.version)?.count_children(path)
+        let view = work.view(self.version)?;
+        AsFileEngine::new(&view, &self.held.split).count_children(path)
     }
 
     // Writes.
@@ -1058,47 +1918,161 @@ impl StoreBacking {
         path: &[Vec<u8>],
         node: Option<OwnedNode>,
         how: Writing,
-    ) -> Result<Option<Written>, String> {
+    ) -> Result<Option<Written>, WriteError> {
         let Some(last) = path.last() else {
-            return Err("a write at the root".into());
+            return Err(WriteError::Refused("a write at the root".into()));
         };
+        // Beneath a value over `MAX_VALUE` bytes held in pieces, which the
+        // file engine holds whole: a delete finds nothing there, a checked
+        // put is refused as beneath a value (`put_refusal`), and a put in
+        // the upkeep makes it a list holding a value on the file engine,
+        // which its save refuses ([`Held::unheld`]).
+        let split = self
+            .held
+            .split
+            .keys()
+            .find(|at| path.len() > at.len() && path.starts_with(at))
+            .cloned();
+        let node = node.map(|node| OwnedNode {
+            segment: last.clone(),
+            ..node
+        });
+        // Where a list was given out of order, the write as the file engine
+        // makes it ([`Given`]): a checked put as its own check decides
+        // ([`Self::file_takes_put`]), whatever the store's decides.
+        let given = self.held.given.touches(path).then(|| node.clone());
+        let file_takes = match (self.held.given.above(path).cloned(), &node) {
+            (Some(at), Some(placed)) if !how.unchecked => {
+                match self.file_takes_put(&at, path, placed) {
+                    Ok(takes) => Some(takes),
+                    Err(error) => {
+                        self.fail("a read the write needed failed".into());
+                        return Err(WriteError::Unread(error));
+                    }
+                }
+            }
+            _ => None,
+        };
+        if let Some(value) = split.filter(|_| node.is_none() || how.unchecked) {
+            if let Some(node) = given {
+                self.given_write(path, node, false)?;
+            }
+            if node.is_none() {
+                return Ok(None);
+            }
+            // The writer's check of that node, a list holding the value:
+            // its key first, as the writer's walk meets it.
+            let length = self.held.split.get(&value).copied().unwrap_or(1);
+            let (at, reason) = match unwritable_key_len(&value, true, length) {
+                Some(refused) => (refused.path, refused.reason),
+                None => (value.clone(), "a list key cannot carry a value"),
+            };
+            let refusal = om_hbam::Error::Write(reason).to_string();
+            self.held.unheld.insert(value, (at, Some(refusal)));
+            self.record.wrote = true;
+            return Ok(Some(Written {
+                feeds: feeds_derived(path),
+                from: path.len(),
+            }));
+        }
         let started = Instant::now();
         let in_batches = self.work_mut().stats.batch_time;
         let found = self.edits_of(path, last, node, how);
         let work = self.work_mut();
         let in_batches = work.stats.batch_time - in_batches;
         work.stats.write_time += started.elapsed().saturating_sub(in_batches);
-        let (edits, put, written) = match found {
-            Ok(Some(found)) => found,
-            Ok(None) => return Ok(None),
-            Err(Refused::Put(reason)) => return Err(reason),
+        // Whether the file engine makes the write: as the store decides it,
+        // but beneath a list given out of order as its own check does.
+        let file_makes = match &found {
+            Err(Refused::Read(_)) => false,
+            Err(Refused::Put(_)) => file_takes == Some(true),
+            _ => file_takes != Some(false),
+        };
+        let given = given.filter(|_| file_makes);
+        let (edits, put, written, shaped) = match found {
+            Ok(Edited::Changed(found)) => found,
+            // The file engine's tree holds the write's node at `path`, or
+            // nothing for a removal, whatever the store held: what was held
+            // otherwise at and beneath it goes, and the write's own is held
+            // (a write that changes nothing here changes the file engine's
+            // tree: a list given out of order then in order, a removal of
+            // a node the store could not hold).
+            Ok(Edited::Unchanged(shaped)) => {
+                self.held.forget(path);
+                self.held.split.extend(shaped.split);
+                self.given_written(path, given, shaped.given)?;
+                return Ok(None);
+            }
+            Err(Refused::Put(reason)) => {
+                // The file engine may take it beneath a list given out of
+                // order.
+                if let Some(node) = given {
+                    self.given_write(path, node, false)?;
+                }
+                return Err(WriteError::Refused(reason));
+            }
             Err(Refused::Read(error)) => {
-                let reason = format!("a read the write needed failed: {error}");
-                self.fail(reason.clone());
-                return Err(reason);
+                self.fail("a read the write needed failed".into());
+                return Err(WriteError::Unread(error));
+            }
+            Err(Refused::Beyond(Beyond {
+                error,
+                verdict,
+                unheld,
+                ancestors,
+            })) => {
+                let reason = format!(
+                    "{} ({error})",
+                    describe(&[Unwritable {
+                        path: path.to_vec(),
+                        reason: "the store engine holds no such node",
+                    }])
+                );
+                self.beyond.get_or_insert(reason.clone());
+                self.held.forget(path);
+                // What the file engine holds past the store's bounds, from
+                // the first of the path's prefixes the store cannot hold: a
+                // removal of the node alone leaves the rest of that part,
+                // and keeps the verdict; one at or above it forgets it.
+                let part = path[..unheld].to_vec();
+                let kept = self
+                    .held
+                    .unheld
+                    .entry(part.clone())
+                    .or_insert_with(|| (part.clone(), verdict.clone()));
+                if kept.1.is_none() {
+                    *kept = (part, verdict);
+                }
+                if !ancestors.is_empty() {
+                    let work = self.work.get_mut().unwrap_or_else(PoisonError::into_inner);
+                    work.waiting.add(&path[..unheld - 1], true, ancestors);
+                    self.record.wrote = true;
+                }
+                // The file engine makes it, where a list was given out of
+                // order too.
+                if let Some(node) = given {
+                    self.given_write(path, node, false)?;
+                }
+                return Err(WriteError::Refused(reason));
             }
         };
-        if let Err(error) = tree::check_edits(&edits) {
-            let reason = format!(
-                "{} ({error})",
-                describe(&[Unwritable {
-                    path: path.to_vec(),
-                    reason: "the store engine holds no such node",
-                }])
-            );
-            self.beyond.get_or_insert(reason.clone());
-            return Err(reason);
-        }
+        self.held.forget(path);
+        self.held.split.extend(shaped.split);
         let work = self.work.get_mut().unwrap_or_else(PoisonError::into_inner);
         // A counted put of the node there is a change with no edit: nothing
         // waits for it, and no read is held up by it.
         if !edits.is_empty() {
             work.waiting.add(path, put, edits);
         }
+        self.given_written(path, given, shaped.given)?;
+        let work = self.work.get_mut().unwrap_or_else(PoisonError::into_inner);
         if work.waiting.edits.len() >= WAITING_EDITS || work.waiting.bytes >= WAITING_BYTES {
             // A batch that fails leaves the draft broken, which refuses the
             // change ([`Self::failed`]).
-            work.apply_waiting()?;
+            if let Err(why) = work.apply_waiting() {
+                let segments: Vec<&[u8]> = path.iter().map(Vec::as_slice).collect();
+                return Err(WriteError::Unread(unreadable(&segments, why)));
+            }
         }
         self.record.wrote = true;
         if !how.upkeep {
@@ -1111,6 +2085,141 @@ impl StoreBacking {
         Ok(Some(written))
     }
 
+    /// Whether the file engine's check of a put
+    /// (`om_hbam::writer::put_refusals`) lets `placed` be put at `path`
+    /// beneath `at`, where a list was given out of order ([`Given`]):
+    /// there it finds each parent by a binary search of the order given,
+    /// which can find another node than the store's search of key order,
+    /// or none, so that it may take a put the store refuses as beneath a
+    /// value, or refuse one the store takes. Above `at` the store's tree
+    /// is the file engine's.
+    fn file_takes_put(
+        &mut self,
+        at: &[Vec<u8>],
+        path: &[Vec<u8>],
+        placed: &OwnedNode,
+    ) -> Result<bool, ReadError> {
+        let segments: Vec<&[u8]> = path.iter().map(Vec::as_slice).collect();
+        let parents = &segments[..segments.len() - 1];
+        let above = &parents[..at.len() - 1];
+        let version = self.version;
+        let work = self.work.get_mut().unwrap_or_else(PoisonError::into_inner);
+        work.reach(above)?;
+        let view = work.view(version)?;
+        if crate::derived::value_on_path(&AsFileEngine::new(&view, &self.held.split), above)?
+            .is_some()
+        {
+            return Ok(false);
+        }
+        if let Some(given) = self.held.given.node(at) {
+            if om_hbam::writer::holds_value(given)
+                || om_hbam::writer::value_on_path(given, &parents[at.len()..]).is_some()
+            {
+                return Ok(false);
+            }
+        }
+        Ok(unwritable(parents, placed, 1).is_empty())
+    }
+
+    /// A write the store made, or answered, at `path`, as the file engine
+    /// makes it where a list was given out of order ([`Given`]): `given`,
+    /// the write there when it is at, above or beneath such a list and the
+    /// file engine makes it, and `unordered`, the write's node when it
+    /// gives such a list itself.
+    fn given_written(
+        &mut self,
+        path: &[Vec<u8>],
+        given: Option<Option<OwnedNode>>,
+        unordered: Option<OwnedNode>,
+    ) -> Result<(), WriteError> {
+        match (given, unordered) {
+            (_, Some(node)) => self.given_write(path, Some(node), true),
+            (Some(node), None) => self.given_write(path, node, false),
+            (None, None) => Ok(()),
+        }
+    }
+
+    /// Make the write at `path` of `node` (`None`: a removal) in the file
+    /// engine's tree where a list was given out of order ([`Given`]), and
+    /// where `track`, note `path` as such a list's; then give the store
+    /// what the file engine holds at each such path at or above `path`
+    /// that is in key order ([`Self::settle_given`]). Beneath a write
+    /// above such a path the store's own write is the file engine's.
+    fn given_write(
+        &mut self,
+        path: &[Vec<u8>],
+        node: Option<OwnedNode>,
+        track: bool,
+    ) -> Result<(), WriteError> {
+        self.held.given.write(path, node);
+        if track {
+            self.held.given.track(path);
+        }
+        let reached: Vec<Vec<Vec<u8>>> = self
+            .held
+            .given
+            .at
+            .iter()
+            .filter(|at| path.starts_with(at))
+            .cloned()
+            .collect();
+        self.settle_given(reached).map_err(|error| {
+            self.fail("a read the write needed failed".into());
+            WriteError::Unread(error)
+        })
+    }
+
+    /// Give the store, at each path of `at` where a list was given out of
+    /// order ([`Given`]), what the file engine holds there once it is in
+    /// key order: the store held the list in key order, a repeated key
+    /// once, and the file engine's writes found other nodes in it, so
+    /// their trees there can differ. Its values over [`MAX_VALUE`] bytes
+    /// in pieces; the edits wait as a write's. What is still out of order,
+    /// or past what the store holds (past the writer's bounds too), is
+    /// left: the change is refused by the writer's walk of it. Beneath a
+    /// value the store holds in pieces the file engine holds a value
+    /// whole, and nothing beneath it: the store's pieces are left.
+    fn settle_given(&mut self, at: Vec<Vec<Vec<u8>>>) -> Result<(), ReadError> {
+        for at in at {
+            let piece = |value: &Vec<Vec<u8>>| at.len() > value.len() && at.starts_with(value);
+            if self.held.split.keys().any(piece) {
+                continue;
+            }
+            let mut placed = match self.held.given.node(&at) {
+                Some(node) if unordered(node) => continue,
+                node => node.cloned(),
+            };
+            let mut split = Vec::new();
+            if let Some(placed) = &mut placed {
+                split_long(&mut at.clone(), placed, &mut split);
+            }
+            let segments: Vec<&[u8]> = at.iter().map(Vec::as_slice).collect();
+            let version = self.version;
+            let work = self.work_mut();
+            work.reach(&segments)?;
+            let held = work
+                .view(version)?
+                .subtree(&segments, NO_LIMIT)?
+                .map(Cow::into_owned);
+            let edits = match (&placed, &held) {
+                (Some(placed), held) => diff(&at, held.as_ref(), placed),
+                (None, Some(_)) => vec![Edit::Delete { path: at.clone() }],
+                (None, None) => Vec::new(),
+            };
+            if tree::check_edits(&edits).is_err() {
+                continue;
+            }
+            self.held.split.retain(|path, _| !path.starts_with(&at));
+            self.held.split.extend(split);
+            if !edits.is_empty() {
+                let work = self.work_mut();
+                work.waiting.add(&at, placed.is_some(), edits);
+                self.record.wrote = true;
+            }
+        }
+        Ok(())
+    }
+
     /// The edits of a write at `path` (named `last`) of `node`, whether it
     /// is a put, and what it changed; `None` when it changes nothing.
     fn edits_of(
@@ -1119,16 +2228,17 @@ impl StoreBacking {
         last: &[u8],
         node: Option<OwnedNode>,
         how: Writing,
-    ) -> Result<Option<(Vec<Edit>, bool, Written)>, Refused> {
+    ) -> Result<Edited, Refused> {
         let segments: Vec<&[u8]> = path.iter().map(Vec::as_slice).collect();
         let mut feeds = feeds_derived(path);
         let mut from = path.len();
         let version = self.version;
-        let work = self.work_mut();
+        let work = self.work.get_mut().unwrap_or_else(PoisonError::into_inner);
+        let held_split = &self.held.split;
         work.reach(&segments)?;
         match node {
             Some(node) => {
-                let placed = OwnedNode {
+                let mut placed = OwnedNode {
                     segment: last.to_vec(),
                     ..node
                 };
@@ -1141,11 +2251,20 @@ impl StoreBacking {
                         work.apply_waiting()
                             .map_err(|why| Refused::Read(unreadable(&segments, why)))?;
                     }
+                    // As the file engine's tree answers: a value held in
+                    // pieces a leaf of its whole value.
                     let view = work.view(version)?;
+                    let view = AsFileEngine::new(&view, held_split);
                     if let Some(reason) = put_refusal(&view, parents, &placed)? {
                         return Err(Refused::Put(reason));
                     }
                 }
+                // A list out of key order is kept as given: the file engine
+                // holds it so, and the store in key order. A value over
+                // `MAX_VALUE` bytes is held as the writer saves it.
+                let given = unordered(&placed).then(|| placed.clone());
+                let mut split = Vec::new();
+                split_long(&mut path.to_vec(), &mut placed, &mut split);
                 let ancestor = changed_ancestor(work, version, path)?;
                 let old = match ancestor {
                     // A parent is missing or not a list: nothing is there.
@@ -1155,8 +2274,14 @@ impl StoreBacking {
                         .subtree(&segments, NO_LIMIT)?
                         .map(Cow::into_owned),
                 };
-                if ancestor.is_none() && !how.counted && old.as_ref() == Some(&placed) {
-                    return Ok(None);
+                // A list given out of order is a change on the file engine,
+                // whose tree holds it as given, whatever the store holds.
+                if ancestor.is_none()
+                    && !how.counted
+                    && given.is_none()
+                    && old.as_ref() == Some(&placed)
+                {
+                    return Ok(Edited::Unchanged(Shaped { given, split }));
                 }
                 if let Some(depth) = ancestor {
                     if !how.upkeep {
@@ -1171,16 +2296,64 @@ impl StoreBacking {
                     old
                 };
                 let edits = diff(path, old.as_ref(), &placed);
-                Ok(Some((edits, true, Written { feeds, from })))
+                if let Err(error) = tree::check_edits(&edits) {
+                    // The file engine's put makes every ancestor a list, and
+                    // one holding a value a list holding it
+                    // (`OwnedNode::ensure`): the store does the same as far
+                    // as it can hold them, so that only the part past its
+                    // bounds differs, and the writer's verdict is of that
+                    // part, which the file engine holds as the chain of lists
+                    // down to the node.
+                    let held_to = (1..path.len())
+                        .take_while(|&depth| tree::check_put(&path[..depth], &Node::List).is_ok())
+                        .last()
+                        .unwrap_or(0);
+                    let mut ancestors = Vec::new();
+                    if held_to > 0 {
+                        let view = work.view(version)?;
+                        let at = path[..held_to].to_vec();
+                        match view.node(&segments[..held_to])? {
+                            None => ancestors.push(Edit::Put {
+                                path: at,
+                                node: Node::List,
+                            }),
+                            Some(head) if !head.list => ancestors.push(Edit::Put {
+                                path: at,
+                                node: Node::Both(
+                                    head.value.map(Cow::into_owned).unwrap_or_default(),
+                                ),
+                            }),
+                            Some(_) => {}
+                        }
+                    }
+                    let verdict = writer_verdict(path, given.as_ref().unwrap_or(&placed));
+                    return Err(Refused::Beyond(Beyond {
+                        error: error.to_string(),
+                        verdict,
+                        unheld: held_to + 1,
+                        ancestors,
+                    }));
+                }
+                Ok(Edited::Changed((
+                    edits,
+                    true,
+                    Written { feeds, from },
+                    Shaped { given, split },
+                )))
             }
             None => {
                 if work.view(version)?.node(&segments)?.is_none() {
-                    return Ok(None);
+                    return Ok(Edited::Unchanged(Shaped::default()));
                 }
                 let edits = vec![Edit::Delete {
                     path: path.to_vec(),
                 }];
-                Ok(Some((edits, false, Written { feeds, from })))
+                Ok(Edited::Changed((
+                    edits,
+                    false,
+                    Written { feeds, from },
+                    Shaped::default(),
+                )))
             }
         }
     }
@@ -1195,6 +2368,18 @@ impl StoreBacking {
         self.record.refused.is_some() || self.read_failed()
     }
 
+    /// A read the backing made for itself that failed, or a batch or a
+    /// take-back that broke the draft ([`Self::failed`]): the change's.
+    pub(crate) fn read_failure(&self) -> Option<ReadError> {
+        self.failed
+            .clone()
+            .or_else(|| self.work().broken.clone())
+            .map(|why| ReadError::Unreadable {
+                path: Vec::new(),
+                why,
+            })
+    }
+
     /// A read beneath the draft failed for the change ([`Self::failed`]).
     fn fail(&mut self, why: String) {
         self.failed.get_or_insert(why);
@@ -1203,7 +2388,7 @@ impl StoreBacking {
     /// Whether a read beneath the draft failed for the change: one the
     /// backing made for itself, or a batch or take-back that broke the
     /// draft ([`Self::failed`]).
-    pub(crate) fn read_failed(&self) -> bool {
+    fn read_failed(&self) -> bool {
         self.failed.is_some() || self.work().broken.is_some()
     }
 
@@ -1259,6 +2444,7 @@ impl StoreBacking {
         let version = self.version;
         let current = self.state.derived.clone();
         let work = self.work.get_mut().unwrap_or_else(PoisonError::into_inner);
+        let split = &self.held.split;
         // `Err((unreadable, why))`: a page of the draft that does not read
         // (the change's failed read: what it reads is not the tree), or a
         // catalog that does not decode or is past a limit (the schema last
@@ -1268,6 +2454,7 @@ impl StoreBacking {
             .map_err(|why| (true, why))
             .and_then(|()| work.view(version).map_err(|e| (true, e.to_string())))
             .and_then(|view| {
+                let view = AsFileEngine::new(&view, split);
                 derived::read_catalog(&view)
                     .map_err(|e| (matches!(e, om_hbam::Error::Io(_)), e.to_string()))
                     .and_then(|catalog| {
@@ -1278,7 +2465,7 @@ impl StoreBacking {
             });
         match read {
             Ok(derived) => self.state.derived = Arc::new(derived),
-            Err((true, why)) => self.fail(format!("a read the derived state needed failed: {why}")),
+            Err((true, _)) => self.fail("a read the derived state needed failed".into()),
             // The reason is not logged: it can name a path in full, and a
             // path can hold what a record holds (`backing::shown_path`).
             Err((false, _)) => debug!(
@@ -1302,15 +2489,15 @@ impl StoreBacking {
             .map_err(|why| unreadable(&[], why))
             .and_then(|()| work.view(version))
         {
-            Ok(view) => derived::read_accounts(&view),
+            Ok(view) => derived::read_accounts(&AsFileEngine::new(&view, &self.held.split)),
             Err(error) => Err(error),
         };
         // A page of the draft that does not read is no answer about the
         // accounts: it is the change's failed read, and the accounts stay to
         // be read again. Accounts past their limit are the file engine's
         // answer too.
-        if let Err(error @ ReadError::Unreadable { .. }) = &accounts {
-            self.fail(format!("a read of the accounts failed: {error}"));
+        if let Err(ReadError::Unreadable { .. }) = &accounts {
+            self.fail("a read of the accounts failed".into());
             return;
         }
         self.keep_schema();
@@ -1430,9 +2617,11 @@ impl StoreBacking {
         // fails, and the change is refused ([`Self::failed`]).
         let _ = self.work_mut().apply_waiting();
         let mark = self.work_mut().draft.mark();
-        StoreSavepoint {
-            outer: std::mem::replace(&mut self.record, Record::begin(mark)),
-        }
+        let outer = std::mem::replace(&mut self.record, Record::begin(mark, self.held.clone()));
+        // A journal of its own, as the file engine's savepoint begins one.
+        self.held.given.undo.clear();
+        self.held.given.saved.clear();
+        StoreSavepoint { outer }
     }
 
     /// The savepoint `begun` ends: kept, its record goes into the one
@@ -1442,6 +2631,13 @@ impl StoreBacking {
     pub(crate) fn end_savepoint(&mut self, begun: StoreSavepoint, keep: bool) {
         let inner = std::mem::replace(&mut self.record, begun.outer);
         if keep {
+            // Its journal goes into the one around it, after its own
+            // (`Journal::absorb`).
+            let given = &mut self.held.given;
+            let mut undo = inner.held.given.undo;
+            undo.append(&mut given.undo);
+            given.undo = undo;
+            given.saved.extend(inner.held.given.saved);
             self.record.wrote |= inner.wrote;
             if self.record.schema.is_none() {
                 self.record.schema = inner.schema;
@@ -1473,6 +2669,19 @@ impl StoreBacking {
         if let Err(error) = work.draft.restore(&record.mark) {
             work.broken = Some(format!("a savepoint could not be taken back: {error}"));
         }
+        // Where a list was given out of order, the file engine rolls its
+        // level's journal back by its own search, which can leave a node
+        // elsewhere than it was and the list in key order again: rolled
+        // back so here, and given to the store where it is in key order.
+        let mut given = std::mem::take(&mut self.held.given);
+        let undo = std::mem::take(&mut given.undo);
+        given.roll_back(undo);
+        self.held = record.held;
+        self.held.given.root = given.root;
+        let at: Vec<Vec<Vec<u8>>> = self.held.given.at.iter().cloned().collect();
+        if let Err(error) = self.settle_given(at) {
+            self.fail(format!("a savepoint could not be taken back: {error}"));
+        }
         if let Some(derived) = record.schema {
             self.state.derived = derived;
         }
@@ -1487,7 +2696,8 @@ impl StoreBacking {
     /// record begins again from the tree as it was put back.
     pub(crate) fn unwind(&mut self) {
         let mark = self.record.mark.clone();
-        let taken = std::mem::replace(&mut self.record, Record::begin(mark));
+        let held = self.record.held.clone();
+        let taken = std::mem::replace(&mut self.record, Record::begin(mark, held));
         self.take_back(taken);
     }
 
@@ -1506,13 +2716,23 @@ impl StoreBacking {
         // work runs, never taken for "there" or "not there" (a fault that
         // clears would then lend a node that is not there).
         let there = work.view(version)?.node(path)?.is_some();
-        Ok(there.then(|| (work.draft.frozen(), owned_path(path))))
+        // The values held in pieces at or beneath it, which the loan's reads
+        // give whole, as the file engine's tree holds them ([`made_whole`]);
+        // nothing writes beneath a lent node while it is lent.
+        let split = self
+            .held
+            .split
+            .keys()
+            .filter(|at| at_or_above(at, path) || beneath(at, path))
+            .cloned()
+            .collect();
+        Ok(there.then(|| (work.draft.frozen(), owned_path(path), split)))
     }
 }
 
 /// A loan of the store backing: the tree as written, frozen, and the path
 /// lent.
-pub(crate) type StoreLoan = (Frozen<Beneath>, Vec<Vec<u8>>);
+pub(crate) type StoreLoan = (Frozen<Beneath>, Vec<Vec<u8>>, Vec<Vec<Vec<u8>>>);
 
 /// Put the tree under `root` (each node under it, in key order, as the
 /// store engine's edits hold it, [`edit_node`]) into a new tree `name` of
@@ -1559,11 +2779,49 @@ pub(crate) fn put_tree<S: PageStore + ?Sized>(
     Ok((root, entry))
 }
 
-/// Why a write found no edits: a put the file cannot hold, or a read it
-/// needed failed.
+/// Why a write found no edits: a put the file cannot hold, a read it
+/// needed failed, or edits past what the store holds ([`Beyond`]).
 enum Refused {
     Put(String),
     Read(ReadError),
+    Beyond(Beyond),
+}
+
+/// A write past what the store holds ([`Refused::Beyond`]).
+struct Beyond {
+    /// `tree::check_edits`'s refusal.
+    error: String,
+    /// What the file writer says of the node on its path
+    /// ([`writer_verdict`]): `None` where it would write it.
+    verdict: Option<String>,
+    /// The length of the first of the path's prefixes the store cannot
+    /// hold: the part of the write past its bounds begins there.
+    unheld: usize,
+    /// The edits that make the ancestors the store can hold as the file
+    /// engine's put makes them: lists, a value among them a list holding it.
+    ancestors: Vec<Edit>,
+}
+
+/// A write's edits, whether it is a put, what it changed, and what of its
+/// node the store holds otherwise ([`StoreBacking::edits_of`]).
+type Found = (Vec<Edit>, bool, Written, Shaped);
+
+/// What a write does to the store's draft ([`StoreBacking::edits_of`]).
+enum Edited {
+    /// Nothing there changes in the store. The file engine's tree holds
+    /// what the write gave at its path (or, for a removal, nothing), which
+    /// the store holds otherwise as the write's node says.
+    Unchanged(Shaped),
+    Changed(Found),
+}
+
+/// What a write's node was that the store holds otherwise than the file
+/// engine ([`Held`]): the node as given, when it holds a list out of key
+/// order, and the values split.
+#[derive(Default)]
+struct Shaped {
+    given: Option<OwnedNode>,
+    split: Vec<(Vec<Vec<u8>>, usize)>,
 }
 
 impl From<ReadError> for Refused {
@@ -1599,38 +2857,21 @@ fn changed_ancestor(
 /// Why putting `placed` beneath `parents` would change a value it does not
 /// name or leave what the file cannot hold, in the tree `view` reads, as
 /// the file engine's `Store::put_refusal` asks it (`put_refusals`): an
-/// existing parent that holds a value ([`holds_value`]), then what
-/// `unwritable` reports of the node beneath its parents.
+/// existing parent that holds a value (`derived::value_on_path`, as
+/// `om_hbam::writer::holds_value` finds it), then what `unwritable` reports
+/// of the node beneath its parents.
 fn put_refusal(
     view: &dyn View,
     parents: &[&[u8]],
     placed: &OwnedNode,
 ) -> Result<Option<String>, ReadError> {
-    for depth in 1..=parents.len() {
-        let at = &parents[..depth];
-        let Some(head) = view.node(at)? else {
-            break;
-        };
-        let holds = match &head.value {
-            Some(value) => !value.is_empty(),
-            // A value held in pieces beneath it (child `0` a header, then
-            // the pieces): read whole only when its first child is `0`.
-            None if head.list => {
-                let mut first = Vec::new();
-                view.children_page(at, Bound::Unbounded, Direction::Forward, 1, &mut first)?;
-                match first.first() {
-                    Some(child) if child.segment.as_ref() == [0] => view
-                        .subtree(at, NO_LIMIT)?
-                        .is_some_and(|node| holds_value(&node)),
-                    _ => false,
-                }
-            }
-            None => false,
-        };
-        if holds {
-            let path: Vec<Vec<u8>> = at.iter().map(|s| s.to_vec()).collect();
-            return Ok(Some(describe_value(&path)));
-        }
+    // A parent that holds a value, or a value in pieces, read from the
+    // heads of its children and no further
+    // ([#1848](https://github.com/OpenMaker-Dev/openmaker/issues/1848)): a
+    // table's last issued record id `[T, 00]` looks like a piece header,
+    // and the table is not read whole to tell.
+    if let Some(path) = crate::derived::value_on_path(view, parents)? {
+        return Ok(Some(describe_value(&path)));
     }
     let refused = unwritable(parents, placed, 3);
     Ok((!refused.is_empty()).then(|| describe(&refused)))
