@@ -1378,7 +1378,9 @@ or gives no text. A message reading a global field has the write carry the
 session's globals, as a validation calculation's does. Member `18`, which then holds the text older versions
 show, is never shown. That FileMaker evaluates the message in the record
 as it does the validation calculation is inferred; what it shows when the
-message fails or is empty is unmeasured.
+message fails or is empty is unmeasured, as is its wording for a message
+of quoted text with many joins (152 characters,
+[#1543](https://github.com/OpenMaker-Dev/openmaker/issues/1543)).
 
 An auto-entered calculation may read its own current value by field name
 (#1156). Changing the field still triggers the formula. Only the ordering
