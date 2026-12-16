@@ -732,8 +732,9 @@ Browse shows no authoring part tabs or object kind captions.
 - Date fields and merge fields in Browse, Preview and saved PDFs, and
   date symbols in Browse, can show the fixed named month and weekday
   presets, Short System Date and Long System Date in month-first English
-  (see data-format.md; a report refuses a symbol in a formatted object,
-  [portable PDF](portable-pdf.md)). OpenMaker takes names from the file's
+  (see data-format.md; a report refuses a date symbol in a formatted
+  object, [portable PDF](portable-pdf.md), while `{{PageNumber}}` still
+  prints). OpenMaker takes names from the file's
   locale for the fixed presets. The two system presets follow the system
   locale (`LC_ALL`, else `LC_TIME`, else `LANG`; none, `C` or `POSIX`
   counts as English (United States)): there Short System Date shows
