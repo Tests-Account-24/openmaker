@@ -922,14 +922,20 @@ fn unhurried() -> om_store::store::Config {
     config
 }
 
-/// Starts killed during an import, again and again (review of #1872, P1-1):
-/// each open replays at most what the stop before it cut, never the
-/// attempts before that, and the log holds at most one segment more than
-/// its last, because the open lets go of what it replayed and discarded
-/// before the first hold. After a clean start, its clean stop and one more
-/// start, the log holds its last segment alone and the start replays
-/// nothing. The parts are flushed every 32 KiB, so that what an import cut
-/// half way wrote is durable. Run with two kills and with ten.
+/// Starts killed during an import, again and again (review of #1872, P1-1
+/// and round 2, P0-1). Each open replays at most what the stop before it
+/// cut, one attempt, never the attempts before it: its compaction takes a
+/// checkpoint of what it replayed and discarded before the first hold. The
+/// log keeps what the older of the two kept checkpoints needs, the entries
+/// since the open before, so it holds the segments of the last two
+/// attempts at a kill and of the last one after an open, whatever the
+/// number of kills: at most two whole imports' segments and one more, and
+/// one import's and one more. After a clean start, its clean stop and one
+/// more start, that start replays nothing and the log holds its last
+/// segment alone. After every open and the stop the two kept checkpoints
+/// are at different entries. The parts are flushed every 32 KiB, so that
+/// what an import cut half way wrote is durable. Run with two kills and
+/// with ten.
 #[test]
 fn a_start_killed_during_an_import_again_and_again_replays_one_attempt_at_most() {
     let source = file("store-killed", 12_000);
@@ -939,46 +945,62 @@ fn a_start_killed_during_an_import_again_and_again_replays_one_attempt_at_most()
             .with_batch(PARTS)
             .with_flush_parts(32 << 10)
     };
-    let segments = |folder: &StoreFolder| folder.lock().store.log_segments().count;
-    // An import not cut: its disk calls and its entries.
-    let (steps, entries) = {
+    let segments = |folder: &StoreFolder| folder.segments().count;
+    // An import not cut: its disk calls, its entries, and the segments the
+    // log holds after it on a new store, the open's included.
+    let (steps, entries, import) = {
         let sim = Sim::new(5);
         let folder = open(&sim);
         let (at, first) = (sim.steps(), folder.view().position().index);
         folder.hold(NAME, Cursor::new(&source)).unwrap();
-        (sim.steps() - at, folder.view().position().index - first)
+        let entries = folder.view().position().index - first;
+        (sim.steps() - at, entries, segments(&folder))
     };
+    assert!(import >= 2, "an import spans segments: {import}");
     for kills in [2u64, 10] {
         let sim = Sim::new(50 + kills);
+        // Each start's entries replayed and log segments after its open,
+        // and the log's segments at its kill.
         let mut starts = Vec::new();
+        let mut at_kills = Vec::new();
         for kill in 0..kills {
             let folder = open(&sim);
+            folder.kept_apart();
             starts.push((folder.opened.replayed, segments(&folder)));
             sim.place(sim.steps() + steps / 2, Fault::Crash);
             assert!(
                 folder.hold(NAME, Cursor::new(&source)).is_err(),
                 "kill {kill}"
             );
+            at_kills.push(segments(&folder));
             drop(folder);
             sim.restart();
         }
         let folder = open(&sim);
+        folder.kept_apart();
         starts.push((folder.opened.replayed, segments(&folder)));
         assert!(starts[1].0 > 0, "{kills} kills: {starts:?}");
         for (start, (replayed, held)) in starts.iter().enumerate() {
             assert!(
-                *replayed <= entries && *held <= 2,
+                *replayed <= entries && *held <= import + 1,
                 "{kills} kills: start {start} replayed {replayed} entries (an import is \
-                 {entries}), the log {held} segments: {starts:?}"
+                 {entries}), the log {held} segments (an import's {import}): {starts:?}"
             );
         }
+        assert!(
+            at_kills.iter().all(|&held| held <= 2 * import + 1),
+            "{kills} kills: the log at each kill {at_kills:?} (an import's {import})"
+        );
         // The clean start that follows, its clean stop, one more start.
         assert!(folder.hold(NAME, Cursor::new(&source)).unwrap().imported);
         folder.close();
-        assert_eq!(segments(&folder), 1, "{kills} kills: after the clean stop");
+        folder.kept_apart();
+        let stopped = segments(&folder);
+        assert!(stopped <= import + 1, "{kills} kills: after the clean stop");
         drop(folder);
         sim.restart();
         let folder = open(&sim);
+        folder.kept_apart();
         assert_eq!(
             folder.opened.replayed, 0,
             "{kills} kills: after the clean stop"
@@ -987,8 +1009,86 @@ fn a_start_killed_during_an_import_again_and_again_replays_one_attempt_at_most()
         assert!(!folder.hold(NAME, Cursor::new(&source)).unwrap().imported);
         assert_eq!(content(&folder, NAME).unwrap().1, imported(&source));
         eprintln!(
-            "{kills} kills, an import of {entries} entries and {steps} disk calls: each \
-             start's entries replayed and log segments {starts:?}"
+            "{kills} kills, an import of {entries} entries, {steps} disk calls and {import} \
+             segments: each start's entries replayed and log segments {starts:?}; the log at \
+             each kill {at_kills:?}; after the clean stop {stopped}"
+        );
+    }
+}
+
+/// The store keeps two checkpoints so that a page of the newest version
+/// that does not check falls back to the older one and the log from it
+/// (review of #1872, round 2, P0-1). After two runs stopped cleanly (A and
+/// B imported in the first, C in the second), the root page of the store's
+/// own tree in the newest version, which every start's `session` entry
+/// rewrites, or the root page of C's tree, is damaged: the open falls back
+/// to the older checkpoint, replays the log from it, records an incident,
+/// and every file equals its source and is held without an import. With
+/// the two kept checkpoints at one entry (round 1's compaction) both named
+/// those pages, and the open was refused.
+#[test]
+fn a_damaged_page_of_the_newest_version_falls_back_to_the_older_checkpoint() {
+    use om_store::apply::TreeId;
+    let sources = [
+        ("A.fmp12", file("store-fallback-a", 300)),
+        ("B.fmp12", file("store-fallback-b", 320)),
+        ("C.fmp12", file("store-fallback-c", 340)),
+    ];
+    for damaged in ["the store's tree", "the file imported last"] {
+        let sim = Sim::new(41);
+        let folder = open(&sim);
+        for (name, bytes) in &sources[..2] {
+            assert!(folder.hold(name, Cursor::new(bytes)).unwrap().imported);
+        }
+        folder.close();
+        drop(folder);
+        sim.restart();
+        let folder = open(&sim);
+        for (name, bytes) in &sources[..2] {
+            assert!(!folder.hold(name, Cursor::new(bytes)).unwrap().imported);
+        }
+        let c = folder
+            .hold(sources[2].0, Cursor::new(&sources[2].1))
+            .unwrap();
+        assert!(c.imported);
+        folder.close();
+        let kept = folder.kept_apart();
+        let tree = match damaged {
+            "the store's tree" => TreeId::Store,
+            _ => TreeId::File(c.id),
+        };
+        drop(c);
+        let root = folder.view().root(tree).unwrap();
+        drop(folder);
+        sim.restart();
+        let page = root.page * om_store::page::PAGE_SIZE as u64;
+        sim.damage(om_store::pagefile::FILE, page + 100, 8).unwrap();
+        let folder = match try_open(&sim) {
+            Ok(folder) => folder,
+            Err(e) => panic!("{damaged} (page {}, kept {kept:?}): {e}", root.page),
+        };
+        assert!(folder.opened.replayed > 0, "{damaged}");
+        assert!(!folder.opened.incidents.is_empty(), "{damaged}");
+        for (name, bytes) in &sources {
+            let held = folder.hold(name, Cursor::new(bytes)).unwrap();
+            assert!(!held.imported, "{damaged}: {name}");
+            assert_eq!(
+                content(&folder, name).unwrap().1,
+                imported(bytes),
+                "{damaged}: {name}"
+            );
+        }
+        eprintln!(
+            "{damaged}: page {} damaged, kept {kept:?}; the open replayed {} entries, \
+             incidents {:?}",
+            root.page,
+            folder.opened.replayed,
+            folder
+                .opened
+                .incidents
+                .iter()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>()
         );
     }
 }
@@ -1017,11 +1117,13 @@ fn a_file_imported_again_at_every_start_keeps_its_page_file_level() {
     let mut ends = Vec::new();
     for start in 0..12 {
         let folder = open(&sim);
+        folder.kept_apart();
         let dying = folder.space().dying;
         let held = folder.hold(NAME, Cursor::new(&sources[start % 2])).unwrap();
         assert!(held.imported, "start {start}");
         drop(held);
         folder.close();
+        folder.kept_apart();
         ends.push((dying, folder.space().end));
         drop(folder);
         sim.restart();

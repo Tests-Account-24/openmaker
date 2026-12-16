@@ -355,9 +355,9 @@ pub struct StoreFolder {
 /// What a compaction did ([`Folder::compact`]).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Compacted {
-    /// The checkpoints it took: none, one or two.
+    /// The checkpoints it took: none or one.
     pub(crate) checkpoints: u64,
-    /// The entry they are of: the published one.
+    /// The entry it is of: the published one.
     pub(crate) entry: u64,
     /// The log segments retired.
     pub(crate) retired: u64,
@@ -763,8 +763,8 @@ impl StoreFolder {
     }
 
     /// At a clean stop: the store compacted ([`Folder::compact`]), so that
-    /// the next start replays nothing and the log and the page file hold
-    /// only what the newest version needs (docs/server-storage.md 11,
+    /// the next start replays nothing, and the log and the page file hold
+    /// only what the two kept checkpoints need (docs/server-storage.md 11,
     /// "Checkpoints"). A store that stopped takes none.
     pub fn close(&self) {
         let mut folder = self.lock();
@@ -849,6 +849,22 @@ impl StoreFolder {
         self.lock().store.space()
     }
 
+    /// The entries of the checkpoints the store keeps, newest first, for
+    /// tests; asserted to be different entries ([`Folder::compact`]).
+    #[cfg(test)]
+    pub(crate) fn kept_apart(&self) -> Vec<u64> {
+        let folder = self.lock();
+        let kept = folder.store.checkpoints();
+        assert!(folder.checkpoints_apart(), "{kept:?}");
+        kept.iter().map(|kept| kept.entry.index).collect()
+    }
+
+    /// The log's segments in use, for tests.
+    #[cfg(test)]
+    pub(crate) fn segments(&self) -> om_store::state::Segments {
+        self.lock().store.log_segments()
+    }
+
     /// A checkpoint and as much reclaiming as the page file can do, for
     /// tests of the space a discard gives back.
     #[cfg(test)]
@@ -879,15 +895,22 @@ impl Folder {
         )
     }
 
-    /// Take both of the store's kept checkpoints to the newest entry and
-    /// let go of what neither needs: a checkpoint of the published entry
-    /// while a kept checkpoint is older, at most two (the log keeps every
-    /// segment from the one holding the entry after the older kept
-    /// checkpoint, server-storage-format.md 6.7, so the second lets go of
-    /// what the first could not), then every page waiting to die freed.
-    /// After it the log holds its last segment alone, and the page file no
-    /// dying page. Nothing when the store has stopped or holds entries not
-    /// yet published. A checkpoint that fails stops the store.
+    /// Take the newest of the store's two kept checkpoints to the published
+    /// entry, and let go of what the two no longer need (docs/server-storage.md
+    /// 11, "Checkpoints"): one checkpoint, of the published entry, when the
+    /// newest kept one is older, so that the next open replays nothing of
+    /// what was published before it. Never a second: the older kept
+    /// checkpoint stays at an earlier entry, with the log from it, so that
+    /// an open that finds the newest one's meta stream or a tree's root
+    /// page damaged falls back to it and replays (server-storage-format.md
+    /// 4.7), and the two never name the same pages for what was written
+    /// since the older. The log keeps every segment from the one holding the
+    /// entry after the older kept checkpoint (server-storage-format.md
+    /// 3.10): after a compaction, what was published since the checkpoint
+    /// before it (the last compaction's, or an import's). Then the pages
+    /// waiting to die that the checkpoint lets go are freed. Nothing when
+    /// the store has stopped or holds entries not yet published. A
+    /// checkpoint that fails stops the store.
     fn compact(&mut self) -> Result<Compacted, StoreError> {
         let mut done = Compacted::default();
         if self.store.stopped().is_some() || self.store.unpublished() > 0 {
@@ -895,27 +918,26 @@ impl Folder {
         }
         let entry = self.store.published().index;
         done.entry = entry;
-        while done.checkpoints < 2
-            && self
-                .store
-                .checkpoints()
-                .iter()
-                .any(|kept| kept.entry.index < entry)
-        {
+        if self.newest_checkpoint() < entry {
             let taken = match self.store.checkpoint(None) {
                 Ok(taken) => taken,
                 Err(e) => return Err(self.not_checkpointed(e)),
             };
-            done.checkpoints += 1;
-            done.retired += taken.retired;
-            done.freed += taken.freed;
+            done.checkpoints = 1;
+            done.retired = taken.retired;
+            done.freed = taken.freed;
         }
+        debug_assert!(
+            self.checkpoints_apart(),
+            "two kept checkpoints at one entry: {:?}",
+            self.store.checkpoints()
+        );
         // A pass learns a dying page's birth or expands it into what it
         // refers to before it can free it: passes until one frees nothing
         // and leaves as many pages dying, or none dies. What stays dying is
         // what a version a hosted file still reads keeps until it is let
         // go, and pages a checkpoint on disk records in use or unsettled,
-        // which these passes settle after the checkpoints above: their
+        // which these passes settle after the checkpoint above: their
         // bytes are kept until both checkpoints on disk record them
         // settled, so the next compaction frees them.
         for _ in 0..64 {
@@ -1113,10 +1135,32 @@ impl Folder {
         }
     }
 
+    /// A checkpoint of the published entry, unless the newest kept one is
+    /// of it already: then no page of the newest version waits for one, and
+    /// a second at that entry would only put both kept checkpoints there
+    /// ([`Folder::compact`]).
     fn checkpoint(&mut self) -> Result<(), StoreError> {
+        if self.newest_checkpoint() >= self.store.published().index {
+            return Ok(());
+        }
         match self.store.checkpoint(None) {
             Ok(_) => Ok(()),
             Err(e) => Err(self.not_checkpointed(e)),
+        }
+    }
+
+    /// The entry of the newest checkpoint the store keeps.
+    fn newest_checkpoint(&self) -> u64 {
+        let kept = self.store.checkpoints();
+        kept.iter().map(|kept| kept.entry.index).max().unwrap_or(0)
+    }
+
+    /// Whether the store's two kept checkpoints are at different entries,
+    /// or it keeps one alone (its creation's).
+    pub(crate) fn checkpoints_apart(&self) -> bool {
+        match &self.store.checkpoints()[..] {
+            [first, second, ..] => first.entry.index != second.entry.index,
+            _ => true,
         }
     }
 

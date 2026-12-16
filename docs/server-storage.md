@@ -6159,32 +6159,68 @@ commit's error, not 0.
   checkpoint, append again); after a flush that leaves them past half the
   budget (8,192 of 16,384 pages by default); and by the store folder's
   compaction (`Folder::compact`) after every open, before the first file
-  is held, and at a clean stop: a checkpoint of the published entry, a
-  second one at the same entry while the older of the two kept checkpoints
-  is earlier, then passes that free what those let go (not all of it:
-  "Moving to the store engine"). So a start replays
-  what the stop before it cut, the entries published since the last
-  start's compaction (at most what one run published before its next
-  checkpoint, about one budget of pages), and never an earlier start's
-  attempts: before the compaction, every start killed during an import
-  left its attempt for every later start to replay, and the log grew with
-  each (review of [#1872](https://github.com/OpenMaker-Dev/openmaker/pull/1872),
-  P1-1).
+  is held, and at a clean stop. The store keeps two checkpoints on disk:
+  an open uses the newest, and when its meta stream or the root page of
+  one of its trees does not check, it falls back to the older one and
+  replays the log from it, recording an incident
+  (server-storage-format.md 4.7 and 6.2; a deeper page is checked only
+  when it is read, and has no fallback). So the server never puts the two at one
+  entry: it takes a checkpoint only of an entry later than the newest
+  kept one, and a compaction takes at most one, of the published entry.
+  The new checkpoint replaces the older kept one, and the one that was
+  newest, at an earlier entry, stays with the log from it. Round 1 of the
+  review of [#1872](https://github.com/OpenMaker-Dev/openmaker/pull/1872)
+  took a second checkpoint at the same entry, for a smaller log; both kept
+  checkpoints then named the same pages for everything written since the
+  compaction before, and one damaged root page of the newest version
+  refused the open that the older checkpoint recovers (round 2, P0-1;
+  `engine::store::folder::tests::a_damaged_page_of_the_newest_version_falls_back_to_the_older_checkpoint`:
+  the root page of the store's own tree, which every start's `session`
+  entry rewrites, or of the file imported in the last run). A start
+  replays what was published after the newest checkpoint: after a clean
+  stop nothing, and otherwise what the stop before it cut, never an
+  earlier start's attempts, since every open checkpoints what it replayed
+  and discarded before the first hold (before round 1, every start killed
+  during an import left its attempt for every later start to replay,
+  P1-1). Every start takes that one checkpoint, after a clean stop too,
+  where it covers only the start's own `session` entry: it puts the older
+  kept checkpoint at the last stop's, so that the copy a file imported
+  again in the last run replaced is reached by no kept checkpoint and is
+  freed before this start imports ("Moving to the store engine"; without
+  it the page file holds a third copy of a file imported at every start),
+  and it lets the log go back to its last segment.
 - **The log's size.** Its segments are files of 64 MiB, made whole when
   begun (`om_store::log::Config::segment_size`). A checkpoint retires the
   segments whose entries all come before the entry after the older of the
-  two kept checkpoints (server-storage-format.md 6.7, "What is kept"),
-  never the last: one checkpoint alone lets go only of what the
-  checkpoint before it still needed. With both kept checkpoints at the
-  newest entry, after every open and every clean stop, the log holds its
-  last segment alone, 64 MiB on disk; while the server runs it grows by
-  what is published, and the next compaction gives it back. Before the
-  second checkpoint, a clean stop left every segment since the checkpoint
-  before it (a maintainer's live test: 192 MiB, three segments), until a
-  later checkpoint. The start's and the stop's space lines say the log's
+  two kept checkpoints (server-storage-format.md 3.10; section 6.7, "What
+  is kept"), never the last. The older kept checkpoint is the one before the
+  newest, so the log holds what was published since the checkpoint before
+  the newest:
+  - after an open that followed a clean stop: its own entries, in its
+    last segment alone;
+  - after an open that followed a kill: what that open replayed and
+    discarded (the attempt the kill cut) and its own entries;
+  - while the server runs: that, and what is published since, until the
+    next checkpoint (an import's own, past half the budget, or the
+    compaction at a clean stop) lets the earlier part go;
+  - after a clean stop: what the run published since its open's
+    checkpoint (its imports, when it imported), until the next start's
+    compaction retires it;
+  - across starts killed again and again during an import: at each kill
+    the segments of the last two attempts, after each open those of the
+    last one, however many kills there were. In the simulator's test (an
+    import whose log spans 5 segments of 256 KiB, each start killed half
+    way through it): 3 segments after each open and 5 at each kill from
+    the second, for 2 kills and for 10
+    (`a_start_killed_during_an_import_again_and_again_replays_one_attempt_at_most`).
+
+  Before round 1, a clean stop's one checkpoint made a pair with the
+  checkpoint before it, at a first stop the creation's, which still
+  needed every segment since (a maintainer's live test: 192 MiB, three
+  segments, after a clean stop), and abandoned imports stayed until a
+  later stop. The start's and the stop's space lines say the log's
   segments and their size on disk. The page file keeps what it frees for
-  reuse and does not shrink; what still waits to die after a compaction
-  goes at the next ("Moving to the store engine"). Measured:
+  reuse and does not shrink ("Moving to the store engine"). Measured:
   [store-folder.md](performance/store-folder.md).
 - **A file the import refuses** (`engine::paged::ImportError`, section 5,
   "The store engine's file") is not hosted: the log names the file and the
