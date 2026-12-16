@@ -4611,6 +4611,13 @@ the term is the envelope's, the sender's own):
   is of no later term than the leader's. Checked. That it answers a
   request of the member's start is what the start it repeats says;
   matching it to the member's own start is the member's (section 7.5).
+- State offer (section 7.5, "State, as built"): its entry is past entry
+  0 and of no later term than the leader's, and the pages it declares are
+  at least its trees. Checked as it arrives. Its entry relates to the
+  state it offers too, whose store tree records its own last entry
+  applied: the member holds that state only once its copy is complete, so
+  it checks the relation then, before its install writes anything, and a
+  copy that breaks it is dropped and changes nothing.
 - Left to members that follow the protocol, because no field of the
   message can show it: that a reply answers the very append it names
   (below), that a hint is where the follower's log really diverges, and
@@ -5395,7 +5402,22 @@ is marked as OpenMaker's decision, with its reason.
   decision: resuming would need what the copy wrote to be recorded on
   disk). The copy's pages were never part of a version, and the map on
   disk counts them free.
-- **The install** (`Store::install`) is like a checkpoint, in this order:
+- **The install** (`Store::install`) is like a checkpoint, in this order.
+  Before step 0 the complete copy's staged state is read, from the table
+  of trees the copy took and the pages it kept or wrote, and the install
+  is refused, with nothing written, when:
+  - its store tree's own last entry applied (index, term and hash) is not
+    the entry the offer named, or a state past entry 0 has no store tree
+    (OpenMaker's decision: the offer's entry and the state's are fields
+    the protocol relates, section 7.1, "Trust", and the install records
+    the offer's as its log's base and the member's last entry. Unchecked,
+    an offer whose entry's term was raised within its bounds, every page
+    honest, made the member record a base of a later term than the
+    state's, and a member that lacked a committed entry could then win a
+    vote over one that held it: the fourth review by reading of #1896).
+
+  A refused copy is dropped, what it took given back, and the member goes
+  on as it was; the leader's next offer begins another.
   0. The install takes the number of the checkpoint it will write, one
      no other checkpoint of its process is given, and is recorded in
      `state`, both slots flushed: that number, the state's entry, and

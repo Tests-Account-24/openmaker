@@ -799,6 +799,10 @@ pub struct Store {
     /// (`consensus::Plant`), if any.
     #[cfg(test)]
     copy_plant: Option<CopyPlant>,
+    /// Why each complete copy was refused before its install wrote
+    /// anything, for the tests.
+    #[cfg(test)]
+    copy_refusals: Vec<String>,
 }
 
 /// The planted defects of a copy that act in the store (section 12), each
@@ -831,6 +835,9 @@ pub(crate) enum CopyPlant {
     NumberShared,
     /// A copy takes pages past the count its offer declared.
     Uncapped,
+    /// A copy installed without comparing its state's own last entry
+    /// applied with the offer's.
+    OfferUnchecked,
 }
 
 /// The bytes the log keeps at the end of its segment while `groups` groups
@@ -1961,6 +1968,8 @@ impl Store {
             copying: None,
             #[cfg(test)]
             copy_plant: None,
+            #[cfg(test)]
+            copy_refusals: Vec::new(),
         };
         if member {
             // A member writes no entry of its own: its leader appends (section

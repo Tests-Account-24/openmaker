@@ -6031,7 +6031,8 @@ fn a_copy_and_its_install_outlast_a_crash_at_every_disk_call() {
 #[test]
 fn a_failed_install_leaves_no_record_a_later_checkpoint_can_match() {
     let payloads = copy_payloads(40);
-    let run = |plant: Option<CopyPlant>, restart_first: bool| {
+    // A member with its copy complete.
+    let copied = |plant: Option<CopyPlant>| {
         let (_, _, mut leader) = copy_member(97, &payloads[..30]);
         let (sim, fs, mut member) = copy_member(98, &payloads[..12]);
         if let Some(plant) = plant {
@@ -6042,19 +6043,28 @@ fn a_failed_install_leaves_no_record_a_later_checkpoint_can_match() {
         assert!(member
             .begin_state_copy(offered.at, offered.trees, offered.pages)
             .unwrap());
-        loop {
-            let want = member.state_want().unwrap();
-            let give = leader.give_state(to, 1, &want, 16 << 10).unwrap();
-            if member.take_state(&give).unwrap().unwrap().1 {
-                break;
-            }
-        }
-        // The install's first read is a new root's read-back.
-        sim.place(sim.steps() + 1, Fault::FailRead);
+        assert!(walk_copy(&leader, &mut member, 1, 16 << 10, &mut |_| ()));
+        (sim, fs, member)
+    };
+    // The install reads its staged state before its record; the first
+    // read after those is a new root's read-back: found by placing the
+    // failure ever later until the staged state reads whole.
+    let after_staged = (1..200)
+        .find(|k| {
+            let (sim, _, mut member) = copied(None);
+            sim.place(sim.steps() + k, Fault::FailRead);
+            assert!(member.install_state().unwrap().is_none());
+            member.copy_refusals().is_empty()
+        })
+        .expect("a read after the staged state's");
+    let run = |plant: Option<CopyPlant>, restart_first: bool| {
+        let (sim, fs, mut member) = copied(plant);
+        sim.place(sim.steps() + after_staged, Fault::FailRead);
         assert!(
             member.install_state().unwrap().is_none(),
             "the install failed"
         );
+        assert!(member.copy_refusals().is_empty());
         assert_eq!(sim.fired().get(&Fault::FailRead).copied(), Some(1));
         let left = member.log.state().values().install.is_some();
         let mut member = if restart_first {
@@ -7196,4 +7206,98 @@ fn a_kept_page_that_fails_its_check_is_asked_for() {
     run(None).unwrap();
     let planted = run(Some(CopyPlant::KeptUnchecked));
     assert!(planted.is_err(), "planted: {planted:?}, kept {kept:?}");
+}
+
+/// Walks a copy `member` has begun of `leader`'s state, copy number `copy`,
+/// each answer within `bytes` and passed through `change` first: whether
+/// it completed (the copy dropped otherwise).
+fn walk_copy(
+    leader: &Store,
+    member: &mut Store,
+    copy: u64,
+    bytes: u64,
+    change: &mut dyn FnMut(&mut crate::copy::Give),
+) -> bool {
+    let to = member.server();
+    for _ in 0..10_000 {
+        let want = member.state_want().unwrap();
+        let mut give = leader.give_state(to, copy, &want, bytes).unwrap();
+        change(&mut give);
+        let Some((_, complete)) = member.take_state(&give).unwrap() else {
+            return false;
+        };
+        if complete {
+            return true;
+        }
+    }
+    panic!("the copy did not end");
+}
+
+/// An install whose offer names another entry than its staged state's own
+/// last entry applied is refused before its record (format section 6.8,
+/// "Before step 0"; the fourth review by reading of #1896, finding 1). The
+/// offer's term, its hash or its index is changed within its bounds and
+/// every page is honest, so the walk completes. The copy is dropped, the
+/// member's disk is byte for byte what it was before the install, and the
+/// member goes on: the honest offer then installs. Planted
+/// (`OfferUnchecked`), the member installs the state under the offer's
+/// entry, as `b413de041` did.
+#[test]
+fn an_install_offered_at_another_entry_than_its_state_s_is_refused_before_its_record() {
+    let payloads = copy_payloads(40);
+    let (_, _, mut leader) = copy_member(63, &payloads);
+    let honest = leader.offer_state([9; 16], 1, 1).unwrap().unwrap().at;
+    assert_eq!(honest.index, 40);
+    type Change = (&'static str, fn(&mut EntryId));
+    let changes: [Change; 3] = [
+        ("term", |at| at.term += 1),
+        ("hash", |at| at.hash.0[7] ^= 0x10),
+        ("index", |at| at.index += 1),
+    ];
+    for (what, change) in changes {
+        for plant in [None, Some(CopyPlant::OfferUnchecked)] {
+            let (sim, _, mut member) = copy_member(64, &payloads[..10]);
+            if let Some(plant) = plant {
+                member.plant_copy(plant);
+            }
+            let to = member.server();
+            let mut offered = leader.offer_state(to, 1, 1).unwrap().unwrap();
+            change(&mut offered.at);
+            assert!(member
+                .begin_state_copy(offered.at, offered.trees, offered.pages)
+                .unwrap());
+            assert!(walk_copy(&leader, &mut member, 1, 16 << 10, &mut |_| ()));
+            let image = sim.image();
+            let before = (member.published(), member.log_base(), member.root_hashes());
+            let installed = member.install_state().unwrap();
+            if plant.is_some() {
+                // `b413de041`'s install: the state under the offer's entry.
+                let installed = installed.expect("planted: installed");
+                assert_eq!(installed.at, offered.at, "{what}");
+                assert_eq!(member.log_base().index, offered.at.index, "{what}");
+                continue;
+            }
+            assert_eq!(installed, None, "{what}");
+            assert!(sim.image() == image, "{what}: the disk changed");
+            assert_eq!(
+                (member.published(), member.log_base(), member.root_hashes()),
+                before,
+                "{what}"
+            );
+            assert!(member.stopped().is_none() && !member.copy_open(), "{what}");
+            assert_eq!(member.space().held, 0, "{what}: the copy's pages held");
+            let why = &member.copy_refusals()[0];
+            assert!(
+                why.contains("the state's own last entry applied"),
+                "{what}: {why}"
+            );
+            // The honest offer of the same state installs.
+            leader.unpin(Some(to));
+            let installed = copy_state(&mut leader, &mut member, 16 << 10)
+                .unwrap()
+                .expect("installed");
+            assert_eq!(installed.at, honest, "{what}");
+            assert_eq!(member.root_hashes(), leader.root_hashes(), "{what}");
+        }
+    }
 }

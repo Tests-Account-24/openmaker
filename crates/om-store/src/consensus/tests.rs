@@ -789,6 +789,9 @@ struct World {
     /// A fixed schedule's fault: the next answer of a copy that carries a
     /// page below a root has that page damaged as it is sent.
     damage_give: bool,
+    /// A fixed schedule's fault: every offer of a copy is changed so as it
+    /// is sent.
+    change_offer: Option<fn(&mut Message)>,
     /// A fixed schedule's fault: every answer of a copy is lost.
     lose_gives: bool,
     /// A fixed schedule's fault: every answer of a copy is delivered this
@@ -899,6 +902,7 @@ impl World {
             small,
             judge_fence: setup.plant != Some(Plant::Unfenced),
             damage_give: false,
+            change_offer: None,
             lose_gives: false,
             delay_gives: 0,
             cov: Coverage {
@@ -1400,6 +1404,9 @@ impl World {
                 let mut appended = None;
                 let sent_body = done.sent.as_ref().map(|m| m.body.clone());
                 if let Some(mut m) = done.sent {
+                    if let (Body::StateOffer { .. }, Some(change)) = (&m.body, self.change_offer) {
+                        change(&mut m);
+                    }
                     match &mut m.body {
                         Body::StateOffer { .. } => self.cov.offers += 1,
                         Body::StateGive { give, .. } => {
@@ -3031,6 +3038,24 @@ impl World {
                     "member {i} installed a state at {} with a copy of its state's marker \
                      before it: {markers:?}",
                     at.index
+                ),
+            ));
+        }
+        // The state installed is the committed one at its entry: the entry's
+        // term and hash too, which the offer gave.
+        let committed = at
+            .index
+            .checked_sub(1)
+            .and_then(|k| self.oracle.committed.get(k as usize).copied());
+        if committed.is_some_and(|c| c != (at.term, at.hash.0)) {
+            return Err(self.fail(
+                Check::Installed,
+                format!(
+                    "member {i} installed a state under entry {} of term {}, which is not the \
+                     committed entry there: {:?}",
+                    at.index,
+                    at.term,
+                    committed.map(|(t, _)| t)
                 ),
             ));
         }
@@ -5059,7 +5084,7 @@ const MEASURED: [Plant; 11] = [
 /// passes part way): each must be
 /// found by a case of its fixed schedule ([`scheduled_case`]), whatever the
 /// seeds find, and the seeded runs only measure them.
-const SCHEDULED: [Plant; 19] = [
+const SCHEDULED: [Plant; 20] = [
     Plant::EndOfEarlierTerm,
     Plant::EndOfEarlierStart,
     Plant::EndNotReplaced,
@@ -5079,6 +5104,7 @@ const SCHEDULED: [Plant; 19] = [
     Plant::PinAgeless,
     Plant::CopyNotContinued,
     Plant::CopyKeptWhilePublishing,
+    Plant::OfferUnchecked,
 ];
 
 /// How many cases the fixed schedule that must find `plant` has.
@@ -5089,6 +5115,7 @@ fn scheduled_cases(plant: Plant) -> usize {
         Plant::InstallUnrecorded => 61,
         Plant::LogKeptByIndex => 1,
         Plant::CopyKeptWhilePublishing => OVERTAKEN_AT.len(),
+        Plant::OfferUnchecked => OFFER_CHANGES.len(),
         _ if copy_case(plant).is_some() => 1,
         _ => late_orders().len(),
     }
@@ -5121,6 +5148,7 @@ fn scheduled_case(plant: Plant, k: usize) -> Outcome<World> {
         // own log.
         Plant::LogKeptByIndex => copy_over_own_tail(Some(plant), None).map(|(w, _)| w),
         Plant::CopyKeptWhilePublishing => copy_overtaken(Some(plant), OVERTAKEN_AT[k]),
+        Plant::OfferUnchecked => offer_against_its_state(Some(plant), k),
         Plant::InstallUnrecorded => {
             let (_, calls) = copy_over_own_tail(Some(plant), None)?;
             let at = (calls + k as u64).saturating_sub(60);
@@ -5294,6 +5322,13 @@ fn expected(plant: Plant) -> (&'static [Check], &'static [&'static str]) {
         Plant::RecordLeftOnFailure | Plant::InstallNumberShared => {
             (&[Check::Installed, Check::Start, Check::LogMatching], &[])
         }
+        // A state installed under an entry its offer changed: an installed
+        // entry that is not the committed one, a state applied under it, or
+        // a leader elected on it without a committed entry.
+        Plant::OfferUnchecked => (
+            &[Check::Installed, Check::Published, Check::Completeness],
+            &[],
+        ),
         // Held by the store's own tests: no cluster schedule reaches them.
         Plant::InstallFinishedByShape | Plant::KeptUnchecked => (&[Check::Installed], &[]),
         // What a member in repair stored counted as acknowledged, seen in
@@ -9996,5 +10031,169 @@ fn copy_overtaken(plant: Option<Plant>, upto: u64) -> Outcome<World> {
 fn a_copy_the_member_publishes_past_is_dropped_and_the_member_runs_on() {
     for upto in OVERTAKEN_AT {
         copy_overtaken(None, upto).unwrap_or_else(|e| panic!("upto {upto}: {e}"));
+    }
+}
+
+/// The changes [`offer_against_its_state`] makes to every offer as it is
+/// sent, each within the bounds a member checks: its entry's term raised
+/// to the leader's own, a bit of its hash flipped, its index raised by one
+/// to an entry the leader has shown committed.
+const OFFER_CHANGES: [fn(&mut Message); 3] = [
+    |m| {
+        let term = m.term;
+        if let Body::StateOffer { at, .. } = &mut m.body {
+            at.term = term;
+        }
+    },
+    |m| {
+        if let Body::StateOffer { hash, .. } = &mut m.body {
+            hash[3] ^= 0x20;
+        }
+    },
+    |m| {
+        if let Body::StateOffer { at, .. } = &mut m.body {
+            at.index += 1;
+        }
+    },
+];
+
+/// The fourth review by reading of #1896, finding 1, as a fixed schedule:
+/// an offer whose entry contradicts the state it copies. Of three, L leads
+/// term 1 with A and M; a file and 4 changes are committed everywhere. M
+/// stops while L and A commit through entry 36 and checkpoint twice, the
+/// second time at 36, so that L's log no longer reaches M's. Then L and A
+/// make 37 durable and L commits it, but A never hears the commit. L starts
+/// again and wins term 2 with A's vote, and its appends to A are lost from
+/// then on. M starts again; L finds it behind and offers its checkpoint at
+/// 36 of term 1, and every offer reaches M changed by
+/// [`OFFER_CHANGES`]`[case]`, every page honest. M must refuse the install,
+/// its member as it was. Then L is cut off; A and M elect a leader, which
+/// must hold 37. Planted (`Plant::OfferUnchecked`, `b413de041`'s install),
+/// M installs the state under the offer's entry: with the term raised, A
+/// grants M its vote, since (term 2, 36) outranks (1, 37), and M leads
+/// without 37; with the hash or the index changed, M holds an installed
+/// entry that is not the committed one.
+fn offer_against_its_state(plant: Option<Plant>, case: usize) -> Outcome<World> {
+    let (l, a, m) = (0, 1, 2);
+    let mut w = World::scripted_with(3, plant, 8, (40, 1));
+    let election = w.timing.0;
+    w.win(l, &[a, m])?;
+    w.exchange(l, &[a, m])?;
+    w.write(
+        l,
+        Payload::File(FileEvent::Added {
+            name: b"copied".to_vec(),
+            flags: 0,
+            page0: vec![7; 16],
+        }),
+    )?;
+    w.exchange(l, &[a, m])?;
+    let file = w.core_of(l).last().index;
+    let change = |w: &mut World, k: u64| -> Outcome {
+        assert!(w.nodes[l]
+            .member
+            .as_mut()
+            .unwrap()
+            .propose(file, copy_change(k)));
+        w.drain(l)
+    };
+    for k in 0..4 {
+        change(&mut w, k)?;
+        w.exchange(l, &[a, m])?;
+    }
+    w.tick_member(l, 1)?;
+    w.exchange(l, &[a, m])?;
+    // M stops; L and A go on through 36, and checkpoint twice.
+    w.nodes[m].member = None;
+    w.nodes[m].sim.crash(Fates::KeepAll);
+    w.take(|_, f, t| f == m || t == m);
+    let more = |w: &mut World, from: u64, to: u64| -> Outcome {
+        for k in from..to {
+            change(w, k)?;
+            w.exchange(l, &[a])?;
+        }
+        w.tick_member(l, 1)?;
+        w.exchange(l, &[a])?;
+        w.take(|_, _, t| t == m);
+        Ok(())
+    };
+    more(&mut w, 4, 20)?;
+    w.checkpoint(l)?;
+    w.checkpoint(a)?;
+    more(&mut w, 20, 34)?;
+    w.checkpoint(l)?;
+    w.checkpoint(a)?;
+    let at = w.core_of(l).last().index;
+    assert_eq!((at, w.core_of(a).committed()), (36, 36));
+    assert!(w.base_of(l) > 6, "L's log still reaches M's");
+    // 37: durable on L and A, committed by L alone.
+    change(&mut w, 34)?;
+    let append = |m: &Message| matches!(m.body, Body::Append { .. });
+    let reply = |m: &Message| matches!(m.body, Body::AppendReply { .. });
+    assert!(w.one(|x, f, t| f == l && t == a && append(x))?);
+    assert!(w.one(|x, f, t| f == a && t == l && reply(x))?);
+    w.take(|_, f, t| f == l || t == m);
+    assert_eq!(
+        (w.core_of(l).committed(), w.core_of(a).committed()),
+        (37, 36)
+    );
+    // L starts again and wins term 2 with A's vote; then nothing of L
+    // reaches A.
+    w.restart(l)?;
+    w.win(l, &[a])?;
+    w.take(|_, f, t| f == l && t == a);
+    w.split = Some((vec![true, false, true], u64::MAX));
+    // M starts again, behind: L offers its checkpoint at 36, changed.
+    w.change_offer = Some(OFFER_CHANGES[case]);
+    w.nodes[m].sim.restart();
+    w.open(m)?;
+    let done = |w: &World| {
+        w.nodes[m]
+            .member
+            .as_ref()
+            .is_some_and(|x| !x.store.copy_refusals().is_empty() || x.core.published() >= 36)
+    };
+    if !w.run_until(40 * election, done)? {
+        return Err(w.fail(Check::Settle, "M neither refused nor installed a copy"));
+    }
+    if plant.is_none() && (w.cov.installs > 0 || w.core_of(m).published() >= 36) {
+        return Err(w.fail(
+            Check::Installed,
+            "M installed a state its offer contradicts",
+        ));
+    }
+    // L is cut off: A and M elect a leader of the two.
+    w.split = Some((vec![true, false, false], u64::MAX));
+    let elected = |w: &World| {
+        [a, m].into_iter().find(|i| {
+            w.nodes[*i]
+                .member
+                .as_ref()
+                .is_some_and(|x| x.core.role() == Role::Leader && x.core.term() > 2)
+        })
+    };
+    if !w.run_until(40 * election, |w| elected(w).is_some())? {
+        return Err(w.fail(Check::Election, "A and M elected no leader"));
+    }
+    let leader = elected(&w).unwrap();
+    w.check_entry(leader, 37, Check::Completeness, "held by the new leader")?;
+    Ok(w)
+}
+
+/// [`offer_against_its_state`] in each of its cases, nothing planted: M
+/// refuses each copy before its install writes anything, and the leader A
+/// and M elect holds 37.
+#[test]
+fn an_offer_that_contradicts_its_state_is_never_installed_or_elected_on() {
+    for case in 0..OFFER_CHANGES.len() {
+        let w = offer_against_its_state(None, case).unwrap_or_else(|e| panic!("case {case}: {e}"));
+        let refusals = w.nodes[2].member.as_ref().unwrap().store.copy_refusals();
+        assert!(
+            refusals
+                .iter()
+                .all(|r| r.contains("the state's own last entry applied")),
+            "case {case}: {refusals:?}"
+        );
+        assert_eq!(w.cov.installs, 0, "case {case}");
     }
 }

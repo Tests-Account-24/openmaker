@@ -3281,6 +3281,15 @@ file held for the copy (4.5); no flush comes yet. Nothing on disk names
 such a page: a crash leaves it free in every map, and the copy starts
 over.
 
+**Before step 0**, the complete copy's staged state is read: the table
+of trees the copy took gives each tree's root, a page the copy wrote or
+one the member kept, and its pages are read from memory or the file,
+never through the cache (nothing names the copy's pages yet). The
+install is refused, with nothing written, the copy dropped and the
+member as it was, when the store tree's own last entry applied (`[01]`,
+5.3: index, term and hash) is not the entry the offer named, or the
+state, past entry 0, has no store tree.
+
 **The install**, in order:
 0. The install takes the number of the checkpoint it will write from the
    page file's sequence (4.2), so that no other checkpoint of its process
@@ -3394,7 +3403,8 @@ open clears the record and goes on as usual.
 
 **Every way an install ends**, and where its record goes:
 - refused before step 0 (a batch open, a copy not complete or not past
-  the published entry, the numbers exhausted), or the copy dropped before
+  the published entry, a staged state that is not the offer's, the
+  numbers exhausted), or the copy dropped before
   its install (another leader or term, a restart, a copy its own
   publishing passed): no record is written;
 - an error writing the record: the store stops; whatever copy of `state`

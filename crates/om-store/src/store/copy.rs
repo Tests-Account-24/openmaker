@@ -9,12 +9,46 @@
 //! flush on stops the store, which opens on the old state or the installed
 //! one (server-storage-format.md 6.8).
 
+use std::sync::Arc;
+
 use super::{Position, Store, WriteError};
+use crate::apply::{StoreTree, TreeId};
 use crate::copy::{Give, Receiving, Serving, Taken, Want};
 use crate::entry::ServerId;
 use crate::log;
-use crate::page::Hash;
-use crate::pagefile::{CopyError, EntryId, Purpose};
+use crate::page::{Fault, Hash, Page, PageNo, PageStore, Root, StoreError, TreeName};
+use crate::pagefile::{CopyError, EntryId, PageFile, Purpose, Unit};
+
+/// The page file as a copy's staged state is read before its install: every
+/// page from memory or the file, never through the cache, since nothing
+/// names the copy's pages yet and a copy dropped gives their numbers back.
+/// Only read: it takes no unit of work.
+struct Fresh<'a>(&'a PageFile);
+
+impl PageStore for Fresh<'_> {
+    type Entry<'b>
+        = Unit<'b>
+    where
+        Self: 'b;
+
+    fn read(&self, number: PageNo, hash: &Hash) -> Result<Arc<Page>, Fault> {
+        self.0.read_fresh(number, hash)
+    }
+
+    fn trees(&self) -> Vec<(TreeName, Root)> {
+        self.0.trees()
+    }
+
+    fn root(&self, name: &TreeName) -> Option<Root> {
+        self.0.root(name)
+    }
+
+    fn begin(&self) -> Result<Unit<'_>, StoreError> {
+        Err(StoreError::Failed(
+            "a copy's staged state is only read".into(),
+        ))
+    }
+}
 
 /// What a leader offers for a copy: the state's entry and its number of
 /// trees, in this build's tree format.
@@ -110,6 +144,13 @@ impl Store {
             .as_ref()
             .map(|r| r.kept_pages())
             .unwrap_or_default()
+    }
+
+    /// Why each complete copy was refused before its install wrote
+    /// anything, oldest first.
+    #[cfg(test)]
+    pub(crate) fn copy_refusals(&self) -> &[String] {
+        &self.copy_refusals
     }
 
     /// Sets the planted defect of a copy (`consensus::Plant`).
@@ -247,6 +288,12 @@ impl Store {
         let Some((trees, released)) = r.plan() else {
             return Err(WriteError::Rule("a copy installed before it is complete"));
         };
+        // The staged state, read before anything is written: it must be
+        // the state the offer named (format section 6.8, "Before step 0").
+        // A contradiction drops the copy, the member as it was.
+        if let Err(why) = self.staged(at, &trees) {
+            return self.copy_refused(why);
+        }
         // Pages of the published version waiting in memory are written
         // first: the install's checkpoint writes only what its new trees
         // reach through pages in memory.
@@ -382,5 +429,59 @@ impl Store {
             at,
             kept_log: holds,
         }))
+    }
+
+    /// Reads the staged state of a complete copy at `at`, its table of
+    /// trees `trees`, before the install writes anything (format section
+    /// 6.8, "Before step 0"), through its store tree, every page read from
+    /// memory or the file: the state's own last entry applied must be the
+    /// offer's, index, term and hash (a state past entry 0 has a store
+    /// tree). The offer's entry and the state's are fields the protocol
+    /// relates, so a copy whose two disagree is malformed (section 7.1,
+    /// "Trust"). Why not, when it is refused.
+    fn staged(&self, at: EntryId, trees: &[(TreeName, Root)]) -> Result<(), String> {
+        let fresh = Fresh(&self.pages);
+        let store = TreeId::Store.name();
+        let Some((_, root)) = trees.iter().find(|(n, _)| *n == store) else {
+            return Err(format!("a state at entry {} has no store tree", at.index));
+        };
+        let state = StoreTree::open(&fresh, *root).map_err(|e| e.to_string())?;
+        let applied = state.applied().map_err(|e| e.to_string())?;
+        #[cfg(test)]
+        let unchecked = self.copy_plant == Some(super::CopyPlant::OfferUnchecked);
+        #[cfg(not(test))]
+        let unchecked = false;
+        if (applied.index, applied.term, applied.hash) != (at.index, at.term, at.hash) && !unchecked
+        {
+            return Err(format!(
+                "the offer names entry {} of term {}, and the state's own last entry applied is \
+                 {} of term {}{}",
+                at.index,
+                at.term,
+                applied.index,
+                applied.term,
+                if (applied.index, applied.term) == (at.index, at.term) {
+                    ", another hash"
+                } else {
+                    ""
+                }
+            ));
+        }
+        Ok(())
+    }
+
+    /// A complete copy refused before its install wrote anything: dropped,
+    /// what it took given back, and the member goes on as it was; unless
+    /// the page file latched a failure meanwhile, which stops the store.
+    fn copy_refused(&mut self, why: String) -> Result<Option<Installed>, WriteError> {
+        self.copying = None;
+        if self.pages.failed() {
+            return Err(self.stop(format!("a copy's install: {why}")));
+        }
+        #[cfg(test)]
+        {
+            self.copy_refusals.push(why);
+        }
+        Ok(None)
     }
 }

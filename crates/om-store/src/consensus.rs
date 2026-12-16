@@ -356,6 +356,9 @@ pub enum Plant {
     /// The install's checkpoint number left free for the member's own next
     /// checkpoint, and the record left on a failed install.
     InstallNumberShared,
+    /// A copy is installed without comparing its state's own last entry
+    /// applied with the entry the offer named.
+    OfferUnchecked,
 }
 
 /// How a member's open keeps the fence, by the planted defect.
@@ -2852,6 +2855,7 @@ impl Member {
                 Some(Plant::CopyUncapped) => Some(CopyPlant::Uncapped),
                 Some(Plant::RecordLeftOnFailure) => Some(CopyPlant::RecordLeft),
                 Some(Plant::InstallNumberShared) => Some(CopyPlant::NumberShared),
+                Some(Plant::OfferUnchecked) => Some(CopyPlant::OfferUnchecked),
                 _ => None,
             };
             if let Some(copy) = copy {
