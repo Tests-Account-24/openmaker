@@ -2358,9 +2358,7 @@ impl<'a> WorkerHost<'a> {
                 before.discard_drafts_for(layout, record);
             }
             self.adjust_containers(&taken, -1);
-            for (table, reference) in related {
-                let _ = self.p().adjust_related_container(table, &reference, -1);
-            }
+            self.release_related_containers(related);
         }
         *self.s.file.cache.borrow_mut() = CalcData::default();
         reverted
@@ -5830,10 +5828,17 @@ impl Records for WorkerHost<'_> {
             self.confirm("", crate::app::DELETE_RECORD_MESSAGE.into(), "Delete")?;
         }
         let deleted = self.deleted_entry();
+        let related = self.related_container_releases(|_| true);
         let file = &mut self.s.file;
-        file.window
-            .delete(self.provider.get_mut().as_mut(), file.transaction.as_mut())
-            .map_err(data_error)?;
+        let result = file
+            .window
+            .delete(self.provider.get_mut().as_mut(), file.transaction.as_mut());
+        // A refused delete keeps the drafts. A confirmed deletion drops
+        // them even if reading the new found count then fails.
+        if file.window.state.uncommitted.related.is_empty() {
+            self.release_related_containers(related);
+        }
+        result.map_err(data_error)?;
         *self.s.file.cache.borrow_mut() = CalcData::default();
         self.committed_records(deleted.into_iter().collect());
         self.after(TriggerEvent::RecordLoad, None);

@@ -1331,9 +1331,16 @@ Open items:
   transactions. These limits are OpenMaker's. The combination of related
   record selection and container storage is inferred from
   [separate script probes](re/containers.md) and remains unverified in
-  FileMaker Pro. Deleting the edited portal row from the Records menu
-  before reverting can leave an unused library member
-  ([#1308](https://github.com/OpenMaker-Dev/openmaker/issues/1308)).
+  FileMaker Pro.
+- If a script [deletes the parent record](https://github.com/OpenMaker-Dev/openmaker/issues/1309)
+  before saving an attachment on a related row, OpenMaker releases
+  the reference held by the discarded edit. A saved copy on a surviving
+  row keeps its reference. If a lock blocks the deletion, the edit
+  can still be saved. If you [delete the edited portal row](https://github.com/OpenMaker-Dev/openmaker/issues/1308)
+  with Records > Delete Record and then revert, the row returns with
+  its saved contents. OpenMaker releases the pending attachment's
+  reference and keeps any saved copies. These cases are unmeasured in
+  FileMaker Pro.
 - On the desktop Replace Field Contents and Replace Field Contents by Name
   refuse with error 3 a field reached through a relationship from the
   layout's occurrence, a self-join's too, whose related records Set Field
@@ -1408,12 +1415,10 @@ Open items:
   steps other than Save Records as PDF
   ([#96](https://github.com/OpenMaker-Dev/openmaker/issues/96)). Set
   Web Viewer and Perform JavaScript in Web Viewer need a native web viewer
-  (the `web-viewer` feature on Linux, under X11 or, on a Wayland session,
-  XWayland, and on macOS; Browse in Form or List view, or in Table view
-  in a part its Table View Properties include; layout-model.md 9.6);
-  elsewhere
-  they fail with 116 (no live web
-  viewer) rather than succeed. On macOS, a `data:text/html,` address that
+  (the `web-viewer` feature on Linux, macOS or Windows, in Browse in Form
+  or List view, or in Table view in a part its Table View Properties
+  include, layout-model.md 9.6). Without a live viewer the steps fail
+  with 116. On macOS and Windows, a `data:text/html,` address that
   starts with literal markup after the comma keeps its hashes in the HTML
   when the viewer loads it (layout-model.md 9.6). The error codes for a
   page still loading (5), a missing or throwing function (5) and a viewer
