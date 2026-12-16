@@ -11,7 +11,7 @@ mod hosted;
 
 use std::path::Path;
 
-use fixture::{OCCURRENCE, RUNNING, SHARE, STATUS, TABLE, TOTAL};
+use fixture::{AVERAGE, NOTE_COUNT as RATED, OCCURRENCE, RUNNING, SHARE, STATUS, TABLE, TOTAL};
 use om_hbam::slot::uint_segment;
 use om_hbam::{serial, OwnedNode};
 use om_scripts::specs::{SortEntry, SortSpec, SpecField};
@@ -61,6 +61,9 @@ fn export_grouped() -> ScriptStep {
             column(RUNNING, Some(STATUS)),
             column(SHARE, Some(STATUS)),
             column(TOTAL, None),
+            column(RATED, None),
+            column(AVERAGE, Some(STATUS)),
+            column(AVERAGE, None),
         ],
         group_by: vec![(at(STATUS), 1)],
         formatting: false,
@@ -108,6 +111,25 @@ fn open_tasks(
     fixture::add_tasks(&mut root, 3..=6);
     fixture::add_calculated(&mut root);
     let t = uint_segment(TABLE);
+    // Reuse the fixture's unstored Number and summarize it. Both the
+    // exported field and the average need the script's two variables.
+    let rated = uint_segment(RATED);
+    root.put(
+        &[&t, &[3], &[5], &rated, &[16]],
+        om_scripts::text_node(&[], "Rated"),
+    );
+    fixture::add_formula(
+        &mut root,
+        &fixture::calculated_names(),
+        (TABLE, OCCURRENCE),
+        RATED,
+        5,
+        "If ( IsEmpty ( $$rate ) ; -1 ; Count * $$rate + $fee )",
+    );
+    root.put(
+        &[&t, &[3], &[5], &uint_segment(AVERAGE), &[9]],
+        OwnedNode::leaf(Vec::new(), fixture::summary_definition(2, 0, RATED, None)),
+    );
     for id in 1..=6u64 {
         let status = if id % 2 == 1 { "Open" } else { "Done" };
         root.put(
@@ -169,6 +191,8 @@ fn a_grouped_export_summarizes_each_group() {
         vec![
             fixture::on(86, true),
             sort(&[STATUS, fixture::NAME]),
+            set_variable("$$rate", "3"),
+            set_variable("$fee", "2"),
             export_to(&name),
             export_grouped(),
             show("\"exported \" & Get ( LastError )"),
@@ -180,7 +204,7 @@ fn a_grouped_export_summarizes_each_group() {
     // tests 3.
     assert_eq!(
         take_export(&name),
-        "Done\tShip\t15\t15\t1\t26\rOpen\tTask 3\t11\t11\t1\t\r"
+        "Done\tShip\t15\t15\t1\t26\t17\t17\t15\rOpen\tTask 3\t11\t11\t1\t\t11\t13\t\r"
     );
 }
 
@@ -205,6 +229,8 @@ fn save_records_as_excel_after_a_sort_keeps_the_sorts_groups() {
             column(fixture::NAME),
             column(RUNNING),
             column(SHARE),
+            column(RATED),
+            column(AVERAGE),
         ],
         group_by: Vec::new(),
         formatting: false,
@@ -231,6 +257,8 @@ fn save_records_as_excel_after_a_sort_keeps_the_sorts_groups() {
             "Save rows",
             vec![
                 fixture::on(86, true),
+                set_variable("$$rate", "6"),
+                set_variable("$fee", "1"),
                 set_variable("$q", &format!("Get ( TemporaryPath ) & \"{name}\"")),
                 excel,
                 show("\"exported \" & Get ( LastError )"),
@@ -253,13 +281,13 @@ fn save_records_as_excel_after_a_sort_keeps_the_sorts_groups() {
     assert_eq!(
         cells,
         [
-            "Status|Name|Running|Share",
-            "Done|Ship|5|.3333333333333333",
-            "Done|Task 4|9|.2666666666666667",
-            "Done|Task 6|15|.4",
-            "Open|Task 3|3|.2727272727272727",
-            "Open|Task 5|8|.4545454545454545",
-            "Open|Write tests|11|.2727272727272727",
+            "Status|Name|Running|Share|Rated|Average",
+            "Done|Ship|5|.3333333333333333|31|27",
+            "Done|Task 4|9|.2666666666666667|25|27",
+            "Done|Task 6|15|.4|37|27",
+            "Open|Task 3|3|.2727272727272727|19|27",
+            "Open|Task 5|8|.4545454545454545|31|27",
+            "Open|Write tests|11|.2727272727272727|19|27",
         ]
     );
 }

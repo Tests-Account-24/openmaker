@@ -1588,6 +1588,16 @@ pub trait Files {
     fn export_records(&mut self, _call: &TransferCall<'_>) -> HostResult {
         Err(HostError::Unsupported)
     }
+    /// [`Self::export_records`] with the variables available to the
+    /// exported fields and summaries. Hosts that do not use them keep
+    /// their ordinary export.
+    fn export_records_with(
+        &mut self,
+        call: &TransferCall<'_>,
+        _variables: StepVariables<'_>,
+    ) -> HostResult {
+        self.export_records(call)
+    }
     /// Get Folder Path (181): the chosen folder.
     fn get_folder_path(
         &mut self,
