@@ -306,7 +306,8 @@ pub(crate) struct Held {
     /// window and step that changed it would, not as the last write did.
     /// The latest change's is kept (OpenMaker's choice: Commit computes the
     /// record's values once, over all its changes), except for a record
-    /// written from a preview, which keeps the preview's (`hold`).
+    /// written from a preview, which keeps the preview's, and a new
+    /// record's snapshots taken at creation, which it keeps (`hold`).
     context: WriteContext,
     /// The preview a new record was written from (preview.rs), used up
     /// once Commit Transaction submits.
@@ -1057,6 +1058,9 @@ impl NativeProvider {
                         creation_utc_clock: created
                             .and_then(|held| held.context.creation_utc_clock.clone())
                             .or(context.creation_utc_clock),
+                        file_variables: created
+                            .and_then(|held| held.context.file_variables.clone())
+                            .or(context.file_variables),
                         ..context
                     }
                 }
