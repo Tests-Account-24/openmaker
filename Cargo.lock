@@ -4927,6 +4927,7 @@ dependencies = [
  "raw-window-handle",
  "rcgen 0.13.2",
  "resvg",
+ "rustix 1.1.6",
  "serde",
  "serde_json",
  "skrifa 0.44.0",
