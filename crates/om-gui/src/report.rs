@@ -2179,7 +2179,7 @@ fn rasterize_icon(
     })
 }
 
-/// A button's icon square in `bounds`, as Browse places it: its side the
+/// A button's icon square in `bounds`, ignoring inner padding: its side the
 /// icon size, at most the frame's; alone in the middle of the frame, or,
 /// with a label, centered 6 points plus half its side from the left edge,
 /// the label then starting its side plus 10 points from that edge.

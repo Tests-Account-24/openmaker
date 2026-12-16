@@ -7891,9 +7891,21 @@ impl OpenMakerApp {
                         // it was before the save: the saved values of the
                         // edited fields go into it now, so an edited field
                         // does not show its earlier value meanwhile (#783).
-                        if !globals_only {
+                        if let Some(session) = self.w.session.as_mut() {
                             let edited = self.w.document.edited_fields(layout_id, record_id);
-                            if let Some(session) = self.w.session.as_mut() {
+                            let globals = &self.w.record_capabilities.globals;
+                            if edited.iter().any(|name| globals.contains(name))
+                                && session.layout == Some(layout_id)
+                                && session
+                                    .current_record()
+                                    .is_some_and(|(_, r)| r.id == record_id)
+                            {
+                                let changes = self.w.document.changes(session);
+                                self.w
+                                    .calcs
+                                    .show_saved_globals(session, record_id, &changes, &[]);
+                            }
+                            if !globals_only {
                                 session.show_saved(layout_id, &record, &edited);
                             }
                         }

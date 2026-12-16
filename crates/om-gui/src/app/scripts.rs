@@ -34,8 +34,8 @@ mod keystrokes;
 mod transfer;
 use crate::document::{Focused, RelatedEdit, RelatedRow, SelectedRow};
 use crate::scripting::{
-    Answer, Cells, Prompt, RelatedDraft, ScriptEvent, ScriptJob, SessionContext, Start,
-    Uncommitted, View, WindowState, WindowUpdate,
+    Answer, Cells, CloseFileEdits, Prompt, RelatedDraft, ScriptEvent, ScriptJob, SessionContext,
+    Start, Uncommitted, View, WindowState, WindowUpdate,
 };
 use crate::session::RenderState;
 use crate::worker::Request;
@@ -400,11 +400,15 @@ impl OpenMakerApp {
             .map(|s| self.w.document.changes(s))
             .unwrap_or_default();
         let layout = session.and_then(|s| s.layout);
-        let (record, uncommitted) = match self.script_edits() {
-            Some((id, open)) => (Some(id), open.clone()),
+        let (record, uncommitted, omitted_edit) = match self.script_edits() {
+            Some((id, open)) => (Some(id), open.clone(), None),
             None => (
                 session.and_then(|s| s.current_record()).map(|(_, r)| r.id),
                 Uncommitted::default(),
+                self.w
+                    .uncommitted
+                    .as_ref()
+                    .map(|(l, r, _)| (*l, *r, self.w.script_edit_revision)),
             ),
         };
         WindowState {
@@ -479,6 +483,7 @@ impl OpenMakerApp {
             select: false,
             portal,
             uncommitted,
+            omitted_edit,
             title: self.w.title.clone(),
             toolbar: self.w.show_toolbar,
             toolbar_locked: self.w.toolbar_locked,
@@ -703,8 +708,12 @@ impl OpenMakerApp {
     /// page. A close or move must still save it. Send the worker the same
     /// record id it checks on a read, even while the page is loading.
     pub(super) fn script_edits(&self) -> Option<(i64, &Uncommitted)> {
-        let (layout, record, open) = self.w.uncommitted.as_ref()?;
-        let session = self.w.session.as_ref()?;
+        Self::script_edits_in(&self.w)
+    }
+
+    fn script_edits_in(doc: &super::windows::Doc) -> Option<(i64, &Uncommitted)> {
+        let (layout, record, open) = doc.uncommitted.as_ref()?;
+        let session = doc.session.as_ref()?;
         (session.layout == Some(*layout)
             && session
                 .current_record()
@@ -1260,6 +1269,7 @@ impl OpenMakerApp {
                 window.layout = Some(*layout);
                 window.record = Some(*record);
                 window.uncommitted = open.clone();
+                window.omitted_edit = None;
                 window.drafts = self
                     .w
                     .document
@@ -1635,10 +1645,142 @@ impl OpenMakerApp {
         Some(Start::WindowTransaction { script, parameter })
     }
 
+    fn unsaved_record_message(
+        &self,
+        doc: &super::windows::Doc,
+        layout: u64,
+        record: i64,
+    ) -> String {
+        let window = self.doc_title(doc);
+        let layout = doc
+            .session
+            .as_ref()
+            .and_then(|s| s.layouts.iter().find(|l| u64::from(l.id) == layout))
+            .filter(|l| !l.name.is_empty())
+            .map_or_else(
+                || format!("layout ID {layout}"),
+                |l| format!("layout “{}”", l.name),
+            );
+        let show = if doc.hidden {
+            "Choose Window > Show Window to display it. "
+        } else {
+            ""
+        };
+        format!(
+            "Window “{window}” has unsaved changes on {layout} (record ID {record}). \
+             {show}Save or revert the changes on that record before closing."
+        )
+    }
+
+    fn check_peer_close(&self, file: u64, mut edits: CloseFileEdits) -> Result<(), String> {
+        if self.has_unsaved_layouts(Some(file)) {
+            return Err(super::LAYOUT_UNSAVED.into());
+        }
+        for doc in self.docs().filter(|d| d.file_id == file) {
+            let pending = doc.uncommitted.as_ref().map(|&(l, r, _)| (l, r));
+            if let Some((layout, record)) = doc.document.unsaved_input_record(pending) {
+                return Err(self.unsaved_record_message(doc, layout.into(), record));
+            }
+            let mut fields = doc.document.edited_related_fields();
+            let Some((layout, record, open)) = &doc.uncommitted else {
+                if let Some((field, _)) = fields.next() {
+                    return Err(self.unsaved_record_message(doc, field.layout, field.parent));
+                }
+                continue;
+            };
+            let reason = || self.unsaved_record_message(doc, (*layout).into(), *record);
+            if Self::script_edits_in(doc).is_none() {
+                return Err(reason());
+            }
+            let mut worker = edits
+                .remove(&(doc.id, *layout, *record))
+                .ok_or_else(reason)?;
+            // Redraw copies newer typing into the desktop draft. Use its
+            // key to find the worker's value, never as proof of the value.
+            let mut rows = HashMap::new();
+            for draft in open.related.iter().filter(|d| !d.deleted) {
+                let row = match (draft.record, draft.begun) {
+                    (Some(id), _) => RelatedRow::Record(id),
+                    (None, Some(id)) => RelatedRow::New {
+                        occurrence: draft.occurrence,
+                        id,
+                    },
+                    (None, None) => continue,
+                };
+                rows.insert((draft.table, row), draft.key);
+            }
+            for (field, text) in fields {
+                let key = rows.get(&(field.table, field.row)).ok_or_else(reason)?;
+                if (field.layout, field.parent) != (u64::from(*layout), *record)
+                    || worker.remove(&(*key, field.field)).as_deref() != Some(text)
+                {
+                    return Err(reason());
+                }
+            }
+            // A user can also have cleared an entry the worker still holds.
+            if !worker.is_empty() {
+                return Err(reason());
+            }
+        }
+        // The last typed cell may have been cleared, leaving no pending
+        // record on the desktop. Don't let the worker put it back.
+        if edits.values().any(|cells| !cells.is_empty()) {
+            return Err(
+                "The file still has earlier portal input. Check its records before closing.".into(),
+            );
+        }
+        Ok(())
+    }
+
+    /// A page can replace the current record while a close waits. The
+    /// original edit is then absent from the next trigger's window state
+    /// and from the save. Stop before either can discard it.
+    fn stop_close_for_other_record(&mut self, action: &Action) -> bool {
+        let deferred_close = self
+            .w
+            .deferred_action
+            .as_ref()
+            .is_some_and(Action::is_close_window);
+        let closing = |a: &Action| {
+            a.is_close_window()
+                || (deferred_close
+                    && matches!(a, Action::CommitRecord | Action::ContinueCloseCommit(_)))
+        };
+        if !closing(action) || self.w.connection_lost.is_some() {
+            return false;
+        }
+        let Some((layout, record, _)) = &self.w.uncommitted else {
+            return false;
+        };
+        if self.script_edits().is_some() {
+            return false;
+        }
+        self.error = Some(self.unsaved_record_message(&self.w, (*layout).into(), *record));
+        // A standalone Close Window has no close id to invalidate. Don't
+        // let a later layout reply revive it after the user returns.
+        if self
+            .w
+            .after_layout
+            .as_ref()
+            .is_some_and(|(_, _, a)| closing(a))
+        {
+            self.w.after_layout = None;
+        }
+        if deferred_close {
+            let id = self.w.deferred_action.take().and_then(|a| a.close_id());
+            self.cancel_close(id);
+        }
+        self.cancel_close(self.scoped_close_action(action.clone()).close_id());
+        true
+    }
+
     /// Before the user's `action` happens: a pre-event trigger holds it.
     /// Returns whether it is held.
     pub(super) fn hold_for_trigger(&mut self, ctx: &egui::Context, action: &Action) -> bool {
         let bypass = std::mem::take(&mut self.script.bypass);
+        if self.stop_close_for_other_record(action) {
+            return true;
+        }
         let pending = self.w.after_layout.as_ref().map(|(_, _, action)| action);
         // The same close can return while its commit waits for the layout,
         // even when a trigger took over and bypassed the close triggers.
@@ -1709,6 +1851,9 @@ impl OpenMakerApp {
             {
                 self.closing = None;
             }
+        }
+        if loaded == Some(layout) && self.stop_close_for_other_record(&action) {
+            return;
         }
         let proceed = loaded == Some(layout)
             && !self.script.busy()
@@ -2250,13 +2395,11 @@ impl OpenMakerApp {
             | ScriptEvent::Globals { .. }
             | ScriptEvent::RequestPauseWindow { .. }
             | ScriptEvent::Unsettled { .. } => {}
-            ScriptEvent::CheckCloseFile { id, file } => {
-                let result = if self.has_unsaved_layouts(Some(file)) {
-                    Err(super::LAYOUT_UNSAVED.into())
-                } else {
+            ScriptEvent::CheckCloseFile { id, file, edits } => {
+                let result = self.check_peer_close(file, edits);
+                if result.is_ok() {
                     self.script.closing_peer = Some(file);
-                    Ok(())
-                };
+                }
                 self.answer(ctx, id, Answer::CloseFile(result));
             }
             ScriptEvent::Started => {
@@ -2741,6 +2884,7 @@ impl OpenMakerApp {
         let resumed = self.with_window(origin, |app| match (held, proceed) {
             (Held::Action(Action::ContinueCloseCommit(id), _), _)
                 if !app.commit_is_for_close(id) => {}
+            (Held::Action(ref action, _), true) if app.stop_close_for_other_record(action) => {}
             (Held::Action(action, stage), true) => {
                 if !app.action_stages(ctx, &action, stage) {
                     app.script.bypass = true;
@@ -3019,8 +3163,44 @@ impl OpenMakerApp {
             self.w.find = FindState::default();
         }
         self.w.find.current = self.w.find.current.min(self.w.find.requests.len() - 1);
-        // The record's unsaved values.
-        if let (Some(layout), Some(record)) = (state.layout, state.record) {
+        // Even an unchanged script sends its final window. Protect the
+        // omitted edit only until the worker publishes one of its own.
+        // That edit's Commit or Revert must still clear it.
+        let omitted = self
+            .w
+            .uncommitted
+            .as_ref()
+            .and_then(|&(layout, record, _)| {
+                (state.uncommitted.is_empty()
+                    && state.omitted_edit == Some((layout, record, self.w.script_edit_revision)))
+                .then_some((layout, record))
+            });
+        if let Some((layout, record)) = state
+            .layout
+            .zip(state.record)
+            .filter(|key| Some(*key) != omitted || !state.drafts.is_empty())
+        {
+            // A Browse commit with later repetitions comes back through
+            // the worker. Revert reports a data change only when it
+            // discards a new record, which clears the current record.
+            if data_changed
+                && !self.w.record_capabilities.globals.is_empty()
+                && self.script.saving == Some(self.w.id)
+                && self.script.saving_record == Some((layout, record))
+                && previous.layout == state.layout
+                && previous.record == state.record
+                && state.drafts.is_empty()
+                && state.uncommitted.is_empty()
+            {
+                if let Some(session) = &self.w.session {
+                    self.w.calcs.show_saved_globals(
+                        session,
+                        record,
+                        &previous.drafts,
+                        &previous.uncommitted.related,
+                    );
+                }
+            }
             // A refused worker save may have read a newer row. It must not
             // replace the originals of the UI draft whose accepted version
             // is retained: that would turn a real conflict into "unchanged".
@@ -3123,6 +3303,34 @@ impl OpenMakerApp {
                     .place_cursor(ctx, at, field, state.selection, len);
             }
         }
+        if omitted.is_none() {
+            self.apply_script_edits(&state, &previous);
+        }
+        if let Some(focus) = &state.focus {
+            if state.field_focus || self.w.document.active.as_ref() != Some(focus) {
+                self.w.document.focus = Some(focus.clone());
+                self.w.document.select_all = state.select;
+                if state.field_focus {
+                    self.w.document.focus_first = false;
+                }
+            }
+        }
+        self.w.document.scroll.queue(scroll, &state);
+        self.w.hidden = state.hidden;
+        self.w.title = state.title;
+        self.w.show_toolbar = state.toolbar;
+        self.w.toolbar_locked = state.toolbar_locked;
+        self.w.formatting_allowed = state.formatting_allowed;
+        self.w.menubar = state.menubar;
+        self.w.document.zoom.set_percent(state.zoom);
+        self.w.zoom_locked = state.zoom_locked;
+        self.w.requests = state.requests;
+        self.w.uuid = state.uuid;
+        self.w.style = state.style;
+    }
+
+    fn apply_script_edits(&mut self, state: &WindowState, previous: &WindowState) {
+        self.w.script_edit_revision = self.w.script_edit_revision.wrapping_add(1);
         self.w.uncommitted = state
             .layout
             .zip(state.record)
@@ -3222,27 +3430,6 @@ impl OpenMakerApp {
                 }
             }
         }
-        if let Some(focus) = &state.focus {
-            if state.field_focus || self.w.document.active.as_ref() != Some(focus) {
-                self.w.document.focus = Some(focus.clone());
-                self.w.document.select_all = state.select;
-                if state.field_focus {
-                    self.w.document.focus_first = false;
-                }
-            }
-        }
-        self.w.document.scroll.queue(scroll, &state);
-        self.w.hidden = state.hidden;
-        self.w.title = state.title;
-        self.w.show_toolbar = state.toolbar;
-        self.w.toolbar_locked = state.toolbar_locked;
-        self.w.formatting_allowed = state.formatting_allowed;
-        self.w.menubar = state.menubar;
-        self.w.document.zoom.set_percent(state.zoom);
-        self.w.zoom_locked = state.zoom_locked;
-        self.w.requests = state.requests;
-        self.w.uuid = state.uuid;
-        self.w.style = state.style;
     }
 
     /// The user's input in the viewport being drawn, any window of the
@@ -4622,6 +4809,37 @@ mod queued_window_tests {
         );
     }
 
+    /// An edit published by this script on the same record is its own.
+    /// Revert must clear it even though the script started on another row.
+    #[test]
+    fn a_reverted_script_edit_does_not_take_the_place_of_an_omitted_edit() {
+        let mut app = crate::app::tests::two_record_windows();
+        let ctx = egui::Context::default();
+        let mut open = Uncommitted::default();
+        open.cells.insert(1, Some("original".into()));
+        app.w.uncommitted = Some((1, 17, open));
+        let mut window = crate::scripting::window::Window::default();
+        window.adopt(app.window_state());
+        assert_eq!(window.state.record, Some(1));
+        window.state.record = Some(17);
+        window
+            .state
+            .uncommitted
+            .cells
+            .insert(1, Some("later".into()));
+        window.touch();
+        app.apply_window(&ctx, window.take_update(false).unwrap());
+        assert_eq!(
+            app.w.uncommitted.as_ref().unwrap().2.cells[&1].as_deref(),
+            Some("later")
+        );
+        window
+            .revert(&mut om_data::mock::MockProvider::new())
+            .unwrap();
+        app.apply_window(&ctx, window.take_update(true).unwrap());
+        assert!(app.w.uncommitted.is_none());
+    }
+
     /// A script can finish after changing layouts but before the desktop
     /// has the new page. Quit must save the script's record unless the user
     /// has requested Revert while the layout is loading.
@@ -4666,6 +4884,110 @@ mod queued_window_tests {
                 assert!(app.closing.is_none());
                 assert!(app.w.deferred_action.is_none());
             }
+        }
+
+        // A different record can arrive while closing waits for the
+        // layout or a trigger. A repeated close must still protect 17.
+        for waiting in ["layout", "close trigger", "commit trigger", "repeat close"] {
+            let mut app = loading();
+            let repeat = waiting == "repeat close";
+            app.apply(&ctx, if repeat { CloseWindow } else { Quit });
+            let held = matches!(waiting, "close trigger" | "commit trigger").then(|| {
+                let close = app.w.after_layout.take().unwrap().2;
+                loaded(&mut app);
+                if waiting == "commit trigger" {
+                    app.w.deferred_action = Some(close);
+                    app.scoped_close_action(Action::CommitRecord)
+                } else {
+                    close
+                }
+            });
+            let session = app.w.session.as_mut().unwrap();
+            session.layouts.push(om_data::LayoutInfo {
+                id: 3,
+                name: "Invoices".into(),
+            });
+            let key = session.refresh().unwrap();
+            let page = om_data::RecordPage {
+                versions: Default::default(),
+                fields: vec![],
+                records: [18, 17]
+                    .map(|id| om_data::Record { id, values: vec![] })
+                    .into(),
+                total: 2,
+            };
+            session.accept_page(key, Ok(page)).unwrap();
+            if repeat {
+                app.apply(&ctx, CloseWindow);
+            } else if let Some(action) = held {
+                app.resume_held(&ctx, FIRST, Held::Action(action, 1), true, None);
+            } else {
+                loaded(&mut app);
+            }
+            assert_eq!(app.window_ids(), [FIRST, 2]);
+            assert!(app.closing.is_none());
+            assert!(app.w.deferred_action.is_none());
+            let message = app.error().unwrap();
+            assert!(
+                message.contains("17")
+                    && message.contains("Invoices")
+                    && message.contains(&app.window_title()),
+                "{waiting}: {message}"
+            );
+            assert!(app.script_edits().is_none());
+            app.error = None;
+            if waiting == "layout" {
+                // Even a script that changes nothing sends its window
+                // back. Its empty reply must leave 17's edits alone.
+                let related = crate::document::RelatedField {
+                    layout: 3,
+                    parent: 17,
+                    table: 2,
+                    row: RelatedRow::Record(8),
+                    field: 1,
+                };
+                app.w
+                    .document
+                    .put_related_edit(related, 2, None, "old", "typed");
+                let mut window = crate::scripting::window::Window::default();
+                window.adopt(app.window_state());
+                let update = window.take_update(true).unwrap();
+                assert_eq!(update.state.record, Some(18));
+                assert!(update.state.uncommitted.is_empty());
+                app.script.running = true;
+                app.on_script_event(
+                    &ctx,
+                    ScriptEvent::Finished {
+                        window: Box::new(update),
+                        globals: Box::default(),
+                        message: None,
+                    },
+                );
+                let (layout, record, edit) = app.w.uncommitted.as_ref().unwrap();
+                assert_eq!((*layout, *record), (3, 17));
+                assert_eq!(edit.cells[&1].as_deref(), Some("edited"));
+                assert_eq!(app.w.document.related_edits(3, 17)[0].value, "typed");
+            }
+            app.apply(&ctx, Quit);
+            assert_eq!(app.window_ids(), [FIRST, 2]);
+            assert!(app.error().is_some_and(|s| s.contains("17")));
+            assert!(app.closing.is_none());
+            assert!(app.script.started.is_empty());
+            app.error = None;
+            app.apply(&ctx, Action::GoToRecord(1));
+            if repeat {
+                // Going back before the layout arrives must not revive
+                // the Close Window that the alert stopped.
+                loaded(&mut app);
+                assert!(app.script.started.is_empty());
+                assert_eq!(app.window_ids(), [FIRST, 2]);
+            }
+            assert_eq!(
+                app.script_edits().unwrap().1.cells[&1].as_deref(),
+                Some("edited")
+            );
+            app.apply(&ctx, Quit);
+            assert_eq!(app.script.saving_record, Some((3, 17)));
         }
 
         // Quit starts saving the other window before this layout arrives.
@@ -4731,6 +5053,102 @@ mod queued_window_tests {
             loaded(&mut app);
             assert_eq!(app.script.started, ["Commit"], "quiet: {quiet}");
         }
+    }
+
+    #[test]
+    fn closing_a_peer_checks_the_record_edit_in_its_hidden_window() {
+        let ctx = egui::Context::default();
+        let mut app = crate::app::tests::two_record_windows();
+        let (worker, jobs) = crate::worker::Worker::capture_jobs();
+        app.worker = worker;
+        let peer = &mut app.windows[0];
+        peer.file_id = 22;
+        peer.hidden = true;
+        peer.title = Some("Invoices".into());
+        let mut open = Uncommitted::default();
+        open.cells.insert(1, Some("original".into()));
+        peer.uncommitted = Some((1, 2, open));
+        let check = |app: &mut OpenMakerApp, edits| {
+            app.on_script_event(
+                &ctx,
+                ScriptEvent::CheckCloseFile {
+                    id: 5,
+                    file: 22,
+                    edits,
+                },
+            );
+            let Request::Answer {
+                prompt: 5,
+                answer: Answer::CloseFile(result),
+            } = jobs.try_recv().unwrap().request
+            else {
+                panic!("expected the Close File answer");
+            };
+            result
+        };
+        let reason = check(&mut app, CloseFileEdits::new()).unwrap_err();
+        assert!(reason.contains("Invoices") && reason.contains("record ID 2"));
+        assert_eq!(app.script.closing_peer, None);
+        assert_eq!(app.w.id, FIRST);
+        let edit = app.windows[0].uncommitted.as_ref().unwrap();
+        assert_eq!(edit.2.cells[&1].as_deref(), Some("original"));
+
+        let matching = CloseFileEdits::from([((2, 1, 2), HashMap::new())]);
+        assert!(check(&mut app, matching.clone()).is_err());
+        // The user returns to record 2 before the worker picks up its edit.
+        let session = app.windows[0].session.as_mut().unwrap();
+        session.current = 1;
+        assert!(check(&mut app, CloseFileEdits::new()).is_err());
+        assert!(check(
+            &mut app,
+            CloseFileEdits::from([((FIRST, 1, 2), HashMap::new())])
+        )
+        .is_err());
+
+        // The worker has the script's value but not what the user typed over it.
+        for value in ["typed", "Cy"] {
+            let peer = &mut app.windows[0];
+            peer.document
+                .put_draft(1, 2, "Name", "Cy".into(), "original".into());
+            peer.document
+                .set_field(peer.session.as_ref().unwrap(), "Name", value.into())
+                .unwrap();
+            let reason = check(&mut app, matching.clone()).unwrap_err();
+            assert!(reason.contains("Show Window"));
+        }
+        let peer = &mut app.windows[0];
+        peer.document
+            .put_draft(1, 2, "Name", "Cy".into(), "original".into());
+        check(&mut app, matching.clone()).unwrap();
+        app.script.closing_peer = None;
+
+        // The worker may have entered a portal value itself. Only the
+        // same entry can close, even after a redraw updates the UI draft.
+        let field = crate::document::RelatedField {
+            layout: 1,
+            parent: 2,
+            table: 2,
+            row: RelatedRow::Record(8),
+            field: 1,
+        };
+        let enter = |app: &mut OpenMakerApp, value| {
+            app.with_window(2, |app| {
+                app.w
+                    .document
+                    .put_related_edit(field, 2, None, "old", value);
+                app.sync_related_edits();
+                app.w.uncommitted.as_ref().unwrap().2.related_input()
+            })
+            .unwrap()
+        };
+        let original = enter(&mut app, "inserted");
+        assert!(check(&mut app, matching).is_err());
+        let worker = CloseFileEdits::from([((2, 1, 2), original)]);
+        enter(&mut app, "later");
+        assert!(check(&mut app, worker.clone()).is_err());
+        enter(&mut app, "inserted");
+        check(&mut app, worker).unwrap();
+        assert_eq!(app.script.closing_peer, Some(22));
     }
 
     /// A script's Close File closes the file once the script has ended,

@@ -137,6 +137,9 @@ pub(crate) struct WindowState {
     pub portal: Option<PortalRow>,
     /// What scripts left on the current record that no commit has kept.
     pub uncommitted: window::Uncommitted,
+    /// Layout, record and revision of the edit the desktop left out of
+    /// this snapshot. An empty reply cannot acknowledge that edit.
+    pub omitted_edit: Option<(u32, i64, u64)>,
     pub title: Option<String>,
     pub toolbar: bool,
     pub toolbar_locked: bool,
@@ -260,6 +263,7 @@ impl Default for WindowState {
             select: false,
             portal: None,
             uncommitted: window::Uncommitted::default(),
+            omitted_edit: None,
             title: None,
             toolbar: true,
             toolbar_locked: false,
@@ -741,6 +745,12 @@ pub(crate) struct OpenedFile {
     pub privileges: Option<om_data::host::Privileges>,
 }
 
+/// Pending records by window, layout and record ID. Keep just the text
+/// entered in related cells, keyed by the draft shared across the two
+/// copies of a window, including rows without a record ID yet.
+pub(crate) type CloseFileEdits =
+    std::collections::BTreeMap<(u32, u32, i64), std::collections::HashMap<(DraftKey, u64), String>>;
+
 /// What the worker tells the UI while scripts run.
 #[derive(Debug)]
 pub(crate) enum ScriptEvent {
@@ -750,10 +760,11 @@ pub(crate) enum ScriptEvent {
     },
     FileOpened(Box<OpenedFile>),
     FileClosed(u64),
-    /// Check the owning file's layout drafts before the worker commits or closes it.
+    /// Check the desktop's drafts before committing any window of another file.
     CheckCloseFile {
         id: u64,
         file: u64,
+        edits: CloseFileEdits,
     },
     /// Release the UI's preflight hold if the approved close could not finish.
     FileCloseRefused(u64),
