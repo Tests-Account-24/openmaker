@@ -422,8 +422,10 @@ pub struct Receiving {
     digest: Hash,
     /// The rows taken, in order.
     rows: Vec<(TreeName, Hash)>,
-    /// Under a new offer of the same state that continues the copy: the
+    /// Planted (`consensus::Plant::RowsComparedAgain`, round 4's rule):
+    /// under a new offer of the same state that continues the copy, the
     /// next row taken to compare with the leader's again, until each is.
+    #[cfg(test)]
     rows_again: Option<u32>,
     /// The most pages the offer said the state has: the copy asks for no
     /// more.
@@ -449,6 +451,8 @@ pub struct Receiving {
     uncapped: bool,
     #[cfg(test)]
     digest_unchecked: bool,
+    #[cfg(test)]
+    rows_compared_again: bool,
 }
 
 impl fmt::Debug for Receiving {
@@ -504,6 +508,7 @@ impl Receiving {
             digest,
             declared,
             rows: Vec::new(),
+            #[cfg(test)]
             rows_again: None,
             asked: BTreeMap::new(),
             wanted: BTreeSet::new(),
@@ -519,26 +524,22 @@ impl Receiving {
             uncapped: false,
             #[cfg(test)]
             digest_unchecked: false,
+            #[cfg(test)]
+            rows_compared_again: false,
         })
     }
 
-    /// Sets the simulator's planted defects of the walk.
+    /// Sets the simulator's planted defect of the walk, if `plant` is one.
     #[cfg(test)]
-    pub(crate) fn plant(
-        &mut self,
-        unchecked: bool,
-        part_way: bool,
-        pages_kept: bool,
-        kept_unchecked: bool,
-        uncapped: bool,
-        digest_unchecked: bool,
-    ) {
-        self.unchecked = unchecked;
-        self.part_way = part_way;
-        self.kept_unchecked = kept_unchecked;
-        self.uncapped = uncapped;
-        self.digest_unchecked = digest_unchecked;
-        if pages_kept {
+    pub(crate) fn plant(&mut self, plant: crate::store::CopyPlant) {
+        use crate::store::CopyPlant;
+        self.unchecked = plant == CopyPlant::HashUnchecked;
+        self.part_way = plant == CopyPlant::PartWay;
+        self.kept_unchecked = plant == CopyPlant::KeptUnchecked;
+        self.uncapped = plant == CopyPlant::Uncapped;
+        self.digest_unchecked = plant == CopyPlant::DigestUnchecked;
+        self.rows_compared_again = plant == CopyPlant::RowsAgain;
+        if plant == CopyPlant::PagesKept {
             self.copy.plant_pages_kept();
         }
     }
@@ -557,6 +558,12 @@ impl Receiving {
     /// The entry of the member's version it compares with.
     pub fn own_entry(&self) -> u64 {
         self.own.entry()
+    }
+
+    /// Whether the whole table is taken, and the pages received (tests).
+    #[cfg(test)]
+    pub(crate) fn progress(&self) -> (bool, u64) {
+        (self.rows.len() == self.trees as usize, self.received)
     }
 
     /// Pages received and written, and places kept.
@@ -590,33 +597,40 @@ impl Receiving {
         asked + wanted + kept + rows + self.copy.memory()
     }
 
-    /// Whether every row and every page asked for is taken, and every row
-    /// compared again under a continuing offer: the copy can be installed.
+    /// Whether every row and every page asked for is taken: the copy can
+    /// be installed. A copy whose table is not the offer's digest's never
+    /// gets here: it is dropped as it takes its last row.
     pub fn complete(&self) -> bool {
         #[cfg(test)]
         if self.part_way && self.rows.len() == self.trees as usize && self.received > 0 {
             return true;
         }
-        self.rows.len() == self.trees as usize
-            && self.wanted.is_empty()
-            && self.rows_again.is_none()
+        #[cfg(test)]
+        if self.rows_again.is_some() {
+            return false;
+        }
+        self.rows.len() == self.trees as usize && self.wanted.is_empty()
     }
 
-    /// The copy goes on under a new offer of the same state (section 7.5,
-    /// "The pin"): the rows it took are asked for again and compared, so
-    /// that a copy goes on only with the rows of the state now offered. A
-    /// row that differs ends the copy ([`Receiving::take`]).
+    /// Planted (`consensus::Plant::RowsComparedAgain`, round 4's rule): the
+    /// copy, going on under a new offer of the same state, asks for the
+    /// rows it took again, from the first, and compares them; a row that
+    /// differs ends the copy. Unplanted, a copy that goes on keeps every
+    /// row and page it took and asks for nothing again (section 7.5, "The
+    /// pin"): what it took is the state the same digest names.
+    #[cfg(test)]
     pub fn continued(&mut self) {
-        self.rows_again = (!self.rows.is_empty()).then_some(0);
+        if self.rows_compared_again {
+            self.rows_again = (!self.rows.is_empty()).then_some(0);
+        }
     }
 
-    /// What to ask next: the rows still to compare or missing, and the
-    /// first places not received.
+    /// What to ask next: the rows missing, and the first places not
+    /// received.
     pub fn want(&self) -> Want {
-        let rows = match self.rows_again {
-            Some(k) => Some(k),
-            None => (self.rows.len() < self.trees as usize).then_some(self.rows.len() as u32),
-        };
+        let rows = (self.rows.len() < self.trees as usize).then_some(self.rows.len() as u32);
+        #[cfg(test)]
+        let rows = self.rows_again.or(rows);
         Want {
             rows,
             places: self.wanted.iter().take(MAX_PLACES).cloned().collect(),
@@ -625,12 +639,12 @@ impl Receiving {
 
     /// Takes what an answer gives: rows in order, and pages asked for, each
     /// checked (module docs). What fails a check, or was not asked for, is
-    /// passed over and counted. An error of the page file, or a row that
-    /// differs from the one taken when the copy compares its rows again,
-    /// ends the copy.
+    /// passed over and counted. An error of the page file, or a table
+    /// whose digest is not the offer's, ends the copy.
     pub fn take(&mut self, give: &Give) -> Result<Taken, CopyFault> {
         let mut taken = Taken::default();
         for row in &give.rows {
+            #[cfg(test)]
             if let Some(k) = self.rows_again {
                 if row.index != k {
                     taken.refused += 1;

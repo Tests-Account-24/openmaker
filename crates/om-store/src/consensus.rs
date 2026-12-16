@@ -135,7 +135,15 @@ pub struct Config {
     /// A defect planted for the simulator to find (section 12).
     #[cfg(test)]
     pub plant: Option<Plant>,
+    /// A fixed schedule's pin, scaled down: the election timeouts a copy
+    /// stays open for, in place of [`PIN_TIMEOUTS`].
+    #[cfg(test)]
+    pub pin_timeouts: Option<u64>,
 }
+
+/// The election timeouts a copy stays open for at most (section 7.5, "The
+/// pin"; OpenMaker's bound): its leader then ends its pin, and offers again.
+pub const PIN_TIMEOUTS: u64 = 64;
 
 impl Config {
     /// Refused settings: members missing or repeated, this member not
@@ -365,6 +373,11 @@ pub enum Plant {
     /// A copy's table is taken without comparing its digest with the one
     /// the offer gave.
     DigestUnchecked,
+    /// A copy that goes on under a new offer of the same state asks for the
+    /// rows it took again, from the first, and compares them (round 4's
+    /// rule, `d85fb9bcb`): a table that takes longer than a pin to give is
+    /// never got past.
+    RowsComparedAgain,
 }
 
 /// How a member's open keeps the fence, by the planted defect.
@@ -694,8 +707,10 @@ pub enum Action {
         pages: u64,
         digest: [u8; 32],
     },
-    /// Go on with the copy under a new offer of the same state: the rows
-    /// it took are asked for again and compared.
+    /// Planted (`Plant::RowsComparedAgain`): go on with the copy under a
+    /// new offer of the same state, asking for the rows it took again and
+    /// comparing them.
+    #[cfg(test)]
     ContinueCopy,
     /// Ask `to` for what copy `copy` lacks ([`Body::StateWant`]).
     WantState {
@@ -1185,6 +1200,15 @@ impl Core {
         out
     }
 
+    /// The election timeouts a copy stays open for ([`PIN_TIMEOUTS`]).
+    fn pin_timeouts(&self) -> u64 {
+        #[cfg(test)]
+        if let Some(n) = self.cfg.pin_timeouts {
+            return n;
+        }
+        PIN_TIMEOUTS
+    }
+
     fn tick_in(&mut self, out: &mut Vec<Action>) {
         let out = &mut *out;
         if self.role == Role::Leader {
@@ -1216,7 +1240,8 @@ impl Core {
                 .iter()
                 .filter(|(_, p)| {
                     p.copy.is_some_and(|c| {
-                        let aged = now - c.opened >= 64 * election && !planted!(self, PinAgeless);
+                        let aged = now - c.opened >= self.pin_timeouts().saturating_mul(election)
+                            && !planted!(self, PinAgeless);
                         now - c.heard >= 2 * election || aged
                     })
                 })
@@ -1953,18 +1978,24 @@ impl Core {
             }
             // A new copy of the same state from the same leader and start,
             // its last pin ended (by age, or by a pause in the member's
-            // requests): the member goes on with what it took, under the
-            // new copy's number (OpenMaker's decision: what it took is
-            // still that state's). It compares the rows it took with the
-            // leader's again first, and a row that differs ends the copy:
-            // it goes on only with the rows of the state offered now.
+            // requests): the member goes on with every row and page it
+            // took, under the new copy's number, and asks for nothing again
+            // (OpenMaker's decision: the same digest names the same table,
+            // so what it took is that state's; a table that takes longer
+            // than a pin to give is still got past). An offer of the same
+            // entry with another digest is another state.
             if (r.at, r.hash, r.trees, r.digest)
                 == (offer.at, offer.hash, offer.trees, offer.digest)
                 && !planted!(self, CopyNotContinued)
             {
                 r.copy = offer.copy;
-                out.push(Action::ContinueCopy);
-                self.want(out);
+                #[cfg(test)]
+                if planted!(self, RowsComparedAgain) {
+                    out.push(Action::ContinueCopy);
+                }
+                if !r.complete {
+                    self.want(out);
+                }
                 return;
             }
         }
@@ -2887,6 +2918,7 @@ impl Member {
                 Some(Plant::OfferUnchecked) => Some(CopyPlant::OfferUnchecked),
                 Some(Plant::TableUnchecked) => Some(CopyPlant::TableUnchecked),
                 Some(Plant::DigestUnchecked) => Some(CopyPlant::DigestUnchecked),
+                Some(Plant::RowsComparedAgain) => Some(CopyPlant::RowsAgain),
                 _ => None,
             };
             if let Some(copy) = copy {
@@ -3265,6 +3297,7 @@ impl Member {
                 None => self.core.copy_dropped(),
             },
             Action::DropCopy => self.store.drop_state_copy(),
+            #[cfg(test)]
             Action::ContinueCopy => self.store.continue_state_copy(),
             Action::SendAppend {
                 to,

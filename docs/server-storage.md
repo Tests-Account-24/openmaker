@@ -5348,27 +5348,37 @@ is marked as OpenMaker's decision, with its reason.
   leader's next heartbeat to a member that is still behind offers a new
   copy, of its newest checkpoint then. When that is the state the member
   is copying (the same entry, hash, number of trees and digest), from the same
-  leader and leader start, the member goes on with what it took, under
-  the new copy's number (OpenMaker's decision: what it took is still that
-  state's, and a re-pin of the leader's newest checkpoint holds nothing a
-  pin of an older one would not). It first asks for the table's rows
-  again and compares them with those it took: a row that differs ends the
-  copy, so that a copy goes on only with the rows of the state offered
-  now, and a row damaged in flight, whose root page can never match it,
-  costs one copy rather than every copy of that state. Otherwise it
-  begins again from its own published state, and gives back what the
-  copy took.
+  leader and leader start, the member goes on with every row and page it
+  took, under the new copy's number, and asks for nothing again
+  (OpenMaker's decision: the same digest names the same table, so what it
+  took is that state's, and a re-pin of the leader's newest checkpoint
+  holds nothing a pin of an older one would not). An offer of the same
+  entry with another digest is another state. Otherwise the member begins
+  again from its own published state, and gives back what the copy took.
+  Round 4 of #1896's review had a continued copy ask for its rows again
+  from the first; a table that takes longer than a pin to give then never
+  got past the rows its first pin took (the narrow re-check of round 4: at
+  40,960 trees and a five-tick round trip, 160 answers of rows against a
+  pin of 128). A row damaged on the way holds no later copy back: the
+  digest drops the copy as its table is taken (below, "The walk"), and the
+  next offer begins again from the first row.
 
-  The limit this leaves: a leader that checkpoints at least once every
-  64 election timeouts, as one under writes does, offers another state
-  after each pin, so a copy must complete within one pin. The member
-  keeps one request's places outstanding, an answer carries at most
-  `min(64, batch_bytes / 16 KiB)` pages, and each level of a tree costs a
-  round trip, so a state that differs from the member's by more than
-  about `64 × election timeout / round trip × pages per answer` pages is
-  never copied from such a leader, and the member stays behind: about
-  82,000 pages (1.3 GB) with a 1 s election timeout, a 50 ms round trip
-  and 1 MiB answers
+  What a copy needs, and the limit left. The member keeps one request
+  outstanding. Its table of `T` trees takes `T / 256` answers; the pages
+  go with the rows, at most `min(64, batch_bytes / 16 KiB)` an answer (at
+  least one), and each level of a tree costs a round trip at least. So a
+  copy of `P` pages takes about `max(T / 256, P / pages per answer)` round
+  trips, plus one for each level. A copy of a checkpoint that does not
+  move completes across any number of pins, each going on with all the
+  last took. A leader that checkpoints at least once every 64 election
+  timeouts, as one under writes does, offers another state after each
+  pin, so there a copy must complete within one pin: a state that differs
+  from the member's by more than about `64 × election timeout / round trip
+  × pages per answer` pages, or whose table passes `64 × election timeout
+  / round trip × 256` trees, is never copied from such a leader, and the
+  member stays behind: about 82,000 pages (1.3 GB) with a 1 s election
+  timeout, a 50 ms round trip and 1 MiB answers, and more trees than a
+  page file holds
   ([#1913](https://github.com/OpenMaker-Dev/openmaker/issues/1913)).
 - **The walk.** The member asks for what it lacks (`Body::StateWant`):
   - the table of the state's trees, each tree's name with its root's

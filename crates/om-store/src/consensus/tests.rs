@@ -825,6 +825,11 @@ struct World {
     held_give: Option<Message>,
     /// A fixed schedule's fault: every request of a copy is lost.
     lose_wants: bool,
+    /// A fixed schedule's record of every request of a copy sent, as it
+    /// left: the member, the copy's number, what it asked.
+    wants_sent: Option<Vec<(usize, u64, crate::copy::Want)>>,
+    /// A fixed schedule's pin, scaled ([`Config::pin_timeouts`]).
+    pin_timeouts: Option<u64>,
     /// The table of each checkpoint a leader pinned for a copy, by its
     /// entry's index, as the leader's disk holds it: what a member that
     /// installs the state at that entry must hold (section 7.5, "State, as
@@ -950,6 +955,8 @@ impl World {
             hold_rows: false,
             held_give: None,
             lose_wants: false,
+            wants_sent: None,
+            pin_timeouts: None,
             tables: BTreeMap::new(),
             installed: Vec::new(),
             lose_gives: false,
@@ -1016,6 +1023,7 @@ impl World {
 
     fn config(&self, i: usize) -> Config {
         Config {
+            pin_timeouts: self.pin_timeouts,
             me: self.ids[i],
             members: self.ids.clone(),
             election: self.timing.0,
@@ -1609,6 +1617,11 @@ impl World {
                         }
                     );
                     let storm = self.faults && self.storm.weight > 0;
+                    if let (Body::StateWant { copy, want }, Some(log)) =
+                        (&m.body, self.wants_sent.as_mut())
+                    {
+                        log.push((i, *copy, want.clone()));
+                    }
                     let want = matches!(m.body, Body::StateWant { .. });
                     let give = matches!(m.body, Body::StateGive { .. });
                     let rows =
@@ -4188,6 +4201,10 @@ impl World {
                     ),
                 ));
             }
+            // Not recorded by a schedule of thousands of trees.
+            if roots.is_empty() {
+                continue;
+            }
             match self.oracle.roots.get(&index) {
                 Some(known) if *known != roots => {
                     return Err(self.fail(
@@ -5014,14 +5031,6 @@ fn injure(sim: &Sim, shape: u64, tail: u64, published: u64) -> Option<Injured> {
     Some((hits_state.then_some(unreadable), done_tail, bad))
 }
 
-/// Whether a tree name is an open group's (`group:` and its id).
-fn is_group(name: &TreeName) -> bool {
-    matches!(
-        crate::apply::TreeId::from_name(name.as_bytes()),
-        Some(crate::apply::TreeId::Group(_))
-    )
-}
-
 /// Runs one schedule.
 fn run(seed: u64, setup: Setup) -> Outcome<Coverage> {
     run_counting(seed, setup).0
@@ -5305,7 +5314,7 @@ const MEASURED: [Plant; 11] = [
 /// passes part way): each must be
 /// found by a case of its fixed schedule ([`scheduled_case`]), whatever the
 /// seeds find, and the seeded runs only measure them.
-const SCHEDULED: [Plant; 22] = [
+const SCHEDULED: [Plant; 23] = [
     Plant::EndOfEarlierTerm,
     Plant::EndOfEarlierStart,
     Plant::EndNotReplaced,
@@ -5328,6 +5337,7 @@ const SCHEDULED: [Plant; 22] = [
     Plant::OfferUnchecked,
     Plant::TableUnchecked,
     Plant::DigestUnchecked,
+    Plant::RowsComparedAgain,
 ];
 
 /// How many cases the fixed schedule that must find `plant` has.
@@ -5353,6 +5363,7 @@ fn copy_case(plant: Plant) -> Option<usize> {
         Plant::PinAgeless => Some(4),
         Plant::CopyNotContinued => Some(5),
         Plant::TableUnchecked => Some(6),
+        Plant::RowsComparedAgain => Some(8),
         Plant::AckBeforeStateClearing => Some(1),
         Plant::LeaveByStateBeforeEnd => Some(2),
         Plant::StateOfEarlierTerm | Plant::LeaveByStateEarlierTerm => Some(3),
@@ -5564,6 +5575,9 @@ fn expected(plant: Plant) -> (&'static [Check], &'static [&'static str]) {
         // A row's root hash bound to nothing: a state installed with a
         // tree that is not its leader's checkpoint's.
         Plant::DigestUnchecked => (&[Check::Installed, Check::SameState], &[]),
+        // A copy that never gets past the rows a pin allows, or asks for
+        // them again.
+        Plant::RowsComparedAgain => (&[Check::Settle], &[]),
         // Held by the store's own tests: no cluster schedule reaches them.
         Plant::InstallFinishedByShape | Plant::KeptUnchecked => (&[Check::Installed], &[]),
         // What a member in repair stored counted as acknowledged, seen in
@@ -5706,6 +5720,14 @@ fn planted_defects_found_by_how_many_seeds() {
     }
 }
 
+/// Whether a tree name is an open group's (`group:` and its id).
+fn is_group(name: &TreeName) -> bool {
+    matches!(
+        crate::apply::TreeId::from_name(name.as_bytes()),
+        Some(crate::apply::TreeId::Group(_))
+    )
+}
+
 /// A member's id in the core-level tests.
 fn id(n: u8) -> ServerId {
     [n; 16]
@@ -5714,6 +5736,7 @@ fn id(n: u8) -> ServerId {
 /// The core of member `me` of three, its log holding entries of `terms`.
 fn core_of(me: u8, terms: &[u64], term: u64) -> Core {
     let cfg = Config {
+        pin_timeouts: None,
         me: id(me),
         members: vec![id(1), id(2), id(3)],
         election: 4,
@@ -5985,6 +6008,7 @@ fn a_member_takes_nothing_after_a_failed_action() {
         .map(|s| Store::create_member(Arc::new(s.fs()), &s.random(), STORE).unwrap())
         .collect();
     let cfg = Config {
+        pin_timeouts: None,
         me: ids[1],
         members: ids.clone(),
         election: 10,
@@ -6356,6 +6380,7 @@ impl Net {
             .zip(logs)
             .map(|(me, terms)| {
                 let cfg = Config {
+                    pin_timeouts: None,
                     me: id(me),
                     members: vec![id(1), id(2), id(3)],
                     election: 4,
@@ -6530,6 +6555,7 @@ impl Net {
     fn restart(&mut self, i: usize, max_entry: u64) {
         let c = &self.cores[i];
         let cfg = Config {
+            pin_timeouts: None,
             max_entry,
             ..c.cfg.clone()
         };
@@ -6780,6 +6806,7 @@ fn a_member_does_not_open_below_the_largest_entry_it_holds() {
     let fs = || -> Arc<dyn crate::sys::Fs> { Arc::new(sim.fs()) };
     let me = Store::create_member(fs(), &sim.random(), STORE).unwrap();
     let cfg = |max_entry| Config {
+        pin_timeouts: None,
         me,
         members: vec![me],
         election: 4,
@@ -6864,6 +6891,7 @@ fn a_size_refusal_counts_only_for_an_entry_carried_and_not_acknowledged() {
     };
     // B retires through 4 and opens again, its largest entry 512 bytes.
     let cfg = Config {
+        pin_timeouts: None,
         me: id(2),
         members: vec![id(1), id(2), id(3)],
         election: 4,
@@ -7514,6 +7542,7 @@ fn a_vote_asked_before_the_opening_election_is_not_held_to_its_timing() {
 /// The core of member `me` of five, with an election timeout of 4.
 fn core_of_five(me: u8, plant: Option<Plant>) -> Core {
     let cfg = Config {
+        pin_timeouts: None,
         me: id(me),
         members: (1..=5).map(id).collect(),
         election: 4,
@@ -8812,6 +8841,7 @@ impl Timed {
         let cores = (0..n)
             .map(|i| {
                 let cfg = Config {
+                    pin_timeouts: None,
                     me: members[i],
                     members: members.clone(),
                     election: timing.0,
@@ -9409,6 +9439,11 @@ fn copy_change(k: u64) -> Payload {
 ///   not hold against): M refuses the install before it writes anything
 ///   (the fourth review by reading of #1896, finding 2); A then gives its
 ///   honest table, and M copies it and catches up;
+/// - 8: half way through the pages, the whole table taken and pages
+///   received, every request M sends is lost for two election timeouts:
+///   A's pin ends unasked, and A offers a new copy of the same state. M
+///   goes on under it with every row and page it took, asks for no row
+///   again, and catches up;
 /// - 7: the first answer that carries the table's rows reaches M with the
 ///   row of the file, `file:2`, given M's own root of `file:2` (the narrow
 ///   re-check of #1896's round 4, its first case): M would keep its own
@@ -9524,6 +9559,7 @@ fn copy_behind(plant: Option<Plant>, case: usize) -> Outcome<World> {
     // The narrow re-check of round 4, its first case: a row given M's own
     // root of its name.
     w.own_root_rows = case == 7;
+    w.wants_sent = (case == 8).then(Vec::new);
     let copying = |w: &World| {
         w.nodes[m]
             .member
@@ -9537,6 +9573,49 @@ fn copy_behind(plant: Option<Plant>, case: usize) -> Outcome<World> {
         w.lose_gives = true;
         w.run_until(70 * election, |_| false)?;
         w.lose_gives = false;
+    }
+    if case == 8 {
+        // Half way through its pages: the whole table taken and pages
+        // received, more still asked for.
+        let progress = |w: &World| {
+            w.nodes[m]
+                .member
+                .as_ref()
+                .and_then(|x| x.store.copy_progress())
+        };
+        let half = |w: &World| progress(w).is_some_and(|(table, received)| table && received >= 3);
+        if !w.run_until(20 * election, half)? {
+            return Err(w.fail(Check::Settle, "M's copy took no table and pages"));
+        }
+        let copy = w.core_of(m).receiving().unwrap().copy;
+        let (_, received) = progress(&w).unwrap();
+        // Its requests lost: A's pin ends unasked, and A offers again.
+        w.lose_wants = true;
+        let moved = |w: &World| w.core_of(m).receiving().is_some_and(|r| r.copy != copy);
+        if !w.run_until(10 * election, moved)? {
+            return Err(w.fail(Check::Settle, "A offered no new copy of its state"));
+        }
+        w.lose_wants = false;
+        let now = w.core_of(m).receiving().unwrap().copy;
+        let kept = progress(&w);
+        let first = w
+            .wants_sent
+            .as_ref()
+            .and_then(|l| l.iter().find(|(i, c, _)| *i == m && *c == now))
+            .map(|(_, _, want)| want.clone());
+        let asks_again = first.as_ref().is_none_or(|want| want.rows.is_some());
+        // An answer to a request sent before may still have arrived.
+        let all_kept = kept.is_some_and(|(table, now)| table && now >= received);
+        if !all_kept || asks_again {
+            return Err(w.fail(
+                Check::Settle,
+                format!(
+                    "M went on under copy {now} with {kept:?}, having taken the table and \
+                     {received} pages, and asked {first:?}: not every row and page it took kept, \
+                     or rows asked again"
+                ),
+            ));
+        }
     }
     let began = w.now;
     if case == 5 {
@@ -9638,11 +9717,155 @@ fn copy_behind(plant: Option<Plant>, case: usize) -> Outcome<World> {
 /// was in it, every check holding on the way.
 #[test]
 fn a_member_behind_the_leader_s_base_copies_its_state_and_catches_up() {
-    for case in 0..8 {
+    for case in 0..9 {
         let w = copy_behind(None, case).unwrap_or_else(|e| panic!("case {case}: {e}"));
         let left = w.cov.left_by_install;
         assert_eq!(left, u64::from(case == 1), "case {case}: {:?}", w.cov);
     }
+}
+
+/// The narrow re-check of #1896's round 4, its finding on continued
+/// copies, as a fixed schedule: a stable checkpoint whose table takes
+/// longer than a pin to give. Of three, A leads term 1 with B and M, an
+/// election timeout of 10 ticks and a heartbeat of 3 (the re-check's); M
+/// stops, and A writes 4,095 files, the most a page file holds with the
+/// store tree in the crate's tests (`MAX_TREES`, 4,096 trees), and A and B
+/// checkpoint until A's log no longer reaches M's. M starts again, and A
+/// offers it a copy. Every answer reaches M four ticks late (a round trip
+/// of four or five ticks), nothing is lost and nothing more is written.
+///
+/// The table takes 16 answers of 256 rows. A pin lasts 6 election
+/// timeouts (60 ticks) here, where it lasts 64: scaled by the table. A
+/// copy that asks for its rows again from the first under each new pin
+/// (round 4's rule) never takes more rows than one pin allows, whatever
+/// the number of pins, so whether it ever completes is decided by the
+/// table's answers of rows against the most round trips a pin allows. At
+/// the production limit (40,960 trees) that is 160 answers against 128
+/// round trips of five ticks in 640 ticks, 1.25; here 16 against 15 in 60
+/// ticks, 1.07: above 1 in both.
+///
+/// With `round_4_first`, M first copies under round 4's rule
+/// (`Plant::RowsComparedAgain`, `d85fb9bcb`'s code) for 40 pins and must
+/// never complete; it then starts again with the rule fixed. Either way M
+/// must then complete the copy across several pins and catch up.
+fn table_past_a_pin(round_4_first: bool) -> Outcome<World> {
+    let (a, b, m) = (0, 1, 2);
+    let mut w = World::scripted_with(3, None, 64, (10, 3));
+    let election = w.timing.0;
+    w.batch = (64, 1 << 20);
+    w.pin_timeouts = Some(6);
+    for i in 0..3 {
+        w.restart(i)?;
+    }
+    w.win(a, &[b, m])?;
+    w.exchange(a, &[b, m])?;
+    // M stops; A writes the files, and A and B checkpoint. Every entry's
+    // state is compared between members by its root hashes, which costs
+    // every tree at every entry: left out while the files are written. The
+    // install is compared with the leader's checkpoint all the same
+    // ([`World::check_installed_roots`]).
+    w.nodes[m].member = None;
+    w.nodes[m].sim.crash(Fates::KeepAll);
+    w.take(|_, f, t| f == m || t == m);
+    for i in [a, b] {
+        w.nodes[i]
+            .member
+            .as_mut()
+            .unwrap()
+            .store
+            .record_roots(false);
+    }
+    let trees = crate::pagefile::MAX_TREES as u32;
+    for k in 0..trees - 1 {
+        let added = Payload::File(FileEvent::Added {
+            name: format!("f{k}").into_bytes(),
+            flags: 0,
+            page0: vec![7; 16],
+        });
+        w.write(a, added)?;
+        if k % 64 == 63 {
+            w.exchange(a, &[b])?;
+        }
+    }
+    w.tick_member(a, 1)?;
+    w.exchange(a, &[b])?;
+    w.take(|_, _, t| t == m);
+    for i in [a, b] {
+        w.nodes[i].member.as_mut().unwrap().store.record_roots(true);
+    }
+    for _ in 0..2 {
+        w.checkpoint(a)?;
+        w.checkpoint(b)?;
+    }
+    assert!(w.base_of(a) > 2, "A's log still reaches M's");
+    w.delay_gives = 4;
+    let caught_up = |w: &World| {
+        let l = &w.nodes[a].member.as_ref().unwrap().core;
+        w.nodes[m].member.as_ref().is_some_and(|x| {
+            x.core.published() >= l.committed()
+                && x.core.receiving().is_none()
+                && !l.behind().contains(&x.core.me())
+        })
+    };
+    let pins = 40 * 6 * election;
+    for planted in [true, false] {
+        if planted && !round_4_first {
+            continue;
+        }
+        w.setup.plant = planted.then_some(Plant::RowsComparedAgain);
+        if w.nodes[m].member.is_some() {
+            w.restart(m)?;
+        } else {
+            w.nodes[m].sim.restart();
+            w.open(m)?;
+        }
+        let copying = |w: &World| w.core_of(m).receiving().is_some();
+        if !w.run_until(20 * election, copying)? {
+            return Err(w.fail(Check::Settle, "M began no copy of A's state"));
+        }
+        if w.core_of(m).receiving().unwrap().trees != trees {
+            return Err(w.fail(Check::Settle, "A's table is not at the limit"));
+        }
+        let first = w.core_of(m).receiving().unwrap().copy;
+        let offered = w.core_of(a).copies;
+        let done = w.run_until(pins, caught_up)?;
+        let last = w.core_of(m).receiving().map(|r| r.copy);
+        let progress = w.nodes[m].member.as_ref().unwrap().store.copy_progress();
+        if planted {
+            // Round 4's rule: never past the rows the first pin took.
+            if done || progress.is_none_or(|(table, _)| table) {
+                return Err(w.fail(
+                    Check::Settle,
+                    format!(
+                        "under round 4's rule M took the whole table: copies {first} to \
+                         {last:?}, {progress:?}"
+                    ),
+                ));
+            }
+            continue;
+        }
+        let across = w.core_of(a).copies - offered + 1;
+        if !done || across < 3 {
+            return Err(w.fail(
+                Check::Settle,
+                format!(
+                    "M did not complete the copy across pins: done {done}, {across} pins, \
+                     copies {first} to {last:?}, {progress:?}"
+                ),
+            ));
+        }
+    }
+    if w.cov.installs != 1 {
+        return Err(w.fail(Check::Settle, "M did not install once"));
+    }
+    Ok(w)
+}
+
+/// [`table_past_a_pin`]: under round 4's rule the copy never completes;
+/// with the rule fixed it completes across several pins, and M catches up.
+#[test]
+fn a_table_that_takes_longer_than_a_pin_is_copied_across_pins() {
+    table_past_a_pin(true).unwrap_or_else(|e| panic!("{e}"));
 }
 
 /// The narrow re-check of #1896's round 4, its second case, as a fixed
@@ -9895,6 +10118,7 @@ fn a_copy_s_messages_past_their_bounds_are_malformed() {
 fn a_member_takes_an_offer_only_from_its_leader_of_its_term_and_start() {
     let core_with = |repair: Option<Repair>, plant: Option<Plant>| {
         let cfg = Config {
+            pin_timeouts: None,
             me: id(2),
             members: vec![id(1), id(2), id(3)],
             election: 4,
@@ -10004,7 +10228,7 @@ fn a_member_takes_an_offer_only_from_its_leader_of_its_term_and_start() {
     // A new copy of the same state from the same leader and start goes on
     // with what was taken, under the new number; one of another state,
     // at the same entry or another, begins again.
-    let copy_of = |copy: u64, index: u64, hash: u8| Message {
+    let copy_with = |copy: u64, index: u64, hash: u8, digest: u8| Message {
         from: id(1),
         to: id(2),
         term: 2,
@@ -10017,9 +10241,10 @@ fn a_member_takes_an_offer_only_from_its_leader_of_its_term_and_start() {
             format,
             trees: 2,
             pages: 40,
-            digest: [hash; 32],
+            digest: [digest; 32],
         },
     };
+    let copy_of = |copy: u64, index: u64, hash: u8| copy_with(copy, index, hash, hash);
     let went_on = c.receive(copy_of(8, 9, 4));
     assert!(!begins(&went_on));
     assert!(went_on
@@ -10027,10 +10252,15 @@ fn a_member_takes_an_offer_only_from_its_leader_of_its_term_and_start() {
         .any(|a| matches!(a, Action::WantState { copy: 8, .. })));
     assert_eq!(c.receiving().unwrap().copy, 8);
     assert!(
-        begins(&c.receive(copy_of(9, 9, 5))),
+        begins(&c.receive(copy_with(9, 9, 4, 5))),
+        "the same entry and hash, another digest"
+    );
+    assert!(!begins(&c.receive(copy_with(10, 9, 4, 5))), "and on");
+    assert!(
+        begins(&c.receive(copy_of(11, 9, 5))),
         "another state at the same entry"
     );
-    assert!(begins(&c.receive(copy_of(10, 11, 5))), "another state");
+    assert!(begins(&c.receive(copy_of(12, 11, 5))), "another state");
     // A higher term drops the copy.
     let higher = c.receive(Message {
         from: id(3),

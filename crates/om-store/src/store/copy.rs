@@ -178,6 +178,13 @@ impl Store {
         self.copy_plant = Some(plant);
     }
 
+    /// The copy under way: whether its whole table is taken, and the pages
+    /// it received.
+    #[cfg(test)]
+    pub(crate) fn copy_progress(&self) -> Option<(bool, u64)> {
+        self.copying.as_ref().map(|r| r.progress())
+    }
+
     /// Why each copy was dropped part way, oldest first.
     #[cfg(test)]
     pub(crate) fn copy_drops(&self) -> &[String] {
@@ -262,14 +269,9 @@ impl Store {
             #[allow(unused_mut)]
             Ok(mut r) => {
                 #[cfg(test)]
-                r.plant(
-                    self.copy_plant == Some(super::CopyPlant::HashUnchecked),
-                    self.copy_plant == Some(super::CopyPlant::PartWay),
-                    self.copy_plant == Some(super::CopyPlant::PagesKept),
-                    self.copy_plant == Some(super::CopyPlant::KeptUnchecked),
-                    self.copy_plant == Some(super::CopyPlant::Uncapped),
-                    self.copy_plant == Some(super::CopyPlant::DigestUnchecked),
-                );
+                if let Some(plant) = self.copy_plant {
+                    r.plant(plant);
+                }
                 self.copying = Some(r);
                 Ok(true)
             }
@@ -283,8 +285,10 @@ impl Store {
         }
     }
 
-    /// The copy goes on under a new offer of the same state: the rows it
-    /// took are compared again ([`Receiving::continued`]).
+    /// Planted (`consensus::Plant::RowsComparedAgain`): the copy, going on
+    /// under a new offer of the same state, compares its rows again
+    /// ([`Receiving::continued`]).
+    #[cfg(test)]
     pub(crate) fn continue_state_copy(&mut self) {
         if let Some(r) = self.copying.as_mut() {
             r.continued();

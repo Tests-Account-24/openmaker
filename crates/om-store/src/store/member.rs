@@ -520,8 +520,16 @@ impl Store {
                 hash: Hash(e.hash),
             };
             #[cfg(test)]
-            self.applied
-                .push((e.index, e.hash, newest_root_hashes(&self.pages)));
+            {
+                // A schedule of thousands of trees leaves the roots out
+                // ([`Store::record_roots`]): each costs every tree's name.
+                let roots = if self.record_roots {
+                    newest_root_hashes(&self.pages)
+                } else {
+                    Vec::new()
+                };
+                self.applied.push((e.index, e.hash, roots));
+            }
         }
         self.publish_at(last)
     }
@@ -566,6 +574,14 @@ impl Store {
             .iter()
             .map(|(name, root)| (name.clone(), root.hash))
             .collect()
+    }
+
+    /// Whether each entry applied records the hashes of the state's trees
+    /// after it (tests): a fixed schedule that writes thousands of trees
+    /// leaves them out while it does, since each record costs every tree.
+    #[cfg(test)]
+    pub(crate) fn record_roots(&mut self, record: bool) {
+        self.record_roots = record;
     }
 
     /// Each entry applied since the last call, with its hash and the hashes
