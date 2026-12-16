@@ -632,6 +632,23 @@ impl Value {
             ValueType::Container => self.clone(),
         }
     }
+
+    /// The parsed value a stored time or timestamp is written as into a
+    /// field of `ty`, or `None` when the value is written as it is. Its
+    /// stored text goes into a field of its own type and into a text
+    /// field, as text reads give it; into a field of another type it is
+    /// written as its plain time or timestamp, which converts as one does
+    /// (`13` stored in a Time field is 1:00 PM in a Timestamp field, not
+    /// text the timestamp cannot read).
+    pub fn parsed_for_field(&self, ty: ValueType) -> Option<Value> {
+        match (self, ty) {
+            (Value::TimeText(..), ValueType::Time | ValueType::Text)
+            | (Value::TimestampText(..), ValueType::Timestamp | ValueType::Text) => None,
+            (Value::TimeText(t, _), _) => Some(Value::Time(*t)),
+            (Value::TimestampText(t, _), _) => Some(Value::Timestamp(*t)),
+            _ => None,
+        }
+    }
 }
 
 /// Text to number with the locale's separators (spec 2.8).

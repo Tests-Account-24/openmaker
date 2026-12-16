@@ -2957,6 +2957,9 @@ impl ServerHost {
             return Err(FIELD_LOCKED.into());
         }
         let ty = values::value_type(def.data_type);
+        // A stored time or timestamp keeps its spelling only in a field of
+        // its own type or text.
+        let value = value.parsed_for_field(ty).unwrap_or(value);
         // A global's value is the session's, but it is set as a record's
         // field is (inferred: FileMaker's answer for a set whose records
         // are view only is unmeasured). It needs no record, lock or save,
@@ -3277,15 +3280,15 @@ impl ServerHost {
                 matched.iter(),
                 &all,
                 order,
-                |record, i| -> Result<String, FindError> {
+                &cx,
+                |record, i| -> Result<Value, FindError> {
                     // Each value is a calculation computed on the record.
                     if self.aborted() {
                         return Err(canceled());
                     }
-                    let value = self
+                    Ok(self
                         .read_field(occurrence, record, evaluated[i].0, 1)
-                        .unwrap_or_else(|_| Value::invalid());
-                    Ok(value.to_text(&cx).into_string())
+                        .unwrap_or_else(|_| Value::invalid()))
                 },
             )?;
             matched = kept.into_iter().collect();
