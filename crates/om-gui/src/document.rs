@@ -5100,6 +5100,34 @@ fn button_click(
     }))
 }
 
+/// The style state a button draws in (layout-model.md 6.4), from the
+/// pointer on its response `id` as this frame's hit test found it: Hover
+/// (2) while the pointer rests on it, else Normal (1); a bar's active
+/// segment uses checkedhover (10) and Checked (7). A state with no saved
+/// value falls back in the style cascade (6.7). Pressed (3) and
+/// checkedpressed (11) are not drawn yet
+/// ([#2143](https://github.com/OpenMaker-Dev/openmaker/issues/2143)): while
+/// the primary button is down the button draws its plain state, Normal or
+/// Checked. egui keeps a held click's response hovered only until the
+/// press passes a click's distance or duration, so without that check a
+/// held press would draw Hover at first and Normal later. FileMaker Pro's
+/// transitions are unmeasured.
+fn button_state(ui: &Ui, id: egui::Id, checked: bool) -> i32 {
+    let hovered = !ui.input(|i| i.pointer.primary_down())
+        && ui.ctx().read_response(id).is_some_and(|response| {
+            ui.is_enabled()
+                && response.enabled()
+                && response.contains_pointer()
+                && response.hovered()
+        });
+    match (checked, hovered) {
+        (false, true) => 2,
+        (false, false) => 1,
+        (true, true) => 10,
+        (true, false) => 7,
+    }
+}
+
 /// Whether the current record's named editor for `object` has the
 /// keyboard focus on the record at `record_index`, in Browse: its control,
 /// whether an edit box, pop-up menu, drop-down list, calendar or option
@@ -5388,14 +5416,20 @@ fn paint_object_repetition(
     });
     let field_focused = (portal.is_none() || current_row.is_some())
         && field_has_focus(ui, session, layout, object, record_index, finding);
-    let style_state =
-        if active || matches!(object.kind(), ObjectKind::TabPanel | ObjectKind::SlidePanel) {
-            7
-        } else if field_focused {
-            4
-        } else {
-            1
-        };
+    // The response a button, a popover button or a segment gives below,
+    // after it is painted. Its state is this frame's already.
+    let button_id = ui
+        .scope_id()
+        .with((layout.id, object.id, record_index, portal, "button"));
+    let style_state = if matches!(object.kind(), ObjectKind::TabPanel | ObjectKind::SlidePanel) {
+        7
+    } else if field_focused {
+        4
+    } else if object.script_step().is_some() || object.popover_button.is_some() || segment {
+        button_state(ui, button_id, active)
+    } else {
+        1
+    };
     let mut style = state
         .layout_cache
         .formatted_style(layout, object, conditions, 1, style_state);
@@ -5439,12 +5473,7 @@ fn paint_object_repetition(
         && !state.painting_stale;
     let popover_button = object.popover_button.as_ref().filter(|_| portal.is_none());
     if let Some(button) = popover_button {
-        let response = ui.interact(
-            rect,
-            ui.scope_id()
-                .with((layout.id, object.id, record_index, "popover")),
-            Sense::click(),
-        );
+        let response = ui.interact(rect, button_id, Sense::click());
         let response = if hand_cursor
             && response.enabled()
             && layout
@@ -5522,12 +5551,7 @@ fn paint_object_repetition(
     {
         // A portal row's button runs in its row: the window's record stays
         // the button's record, the row's related record its active row.
-        let response = ui.interact(
-            rect,
-            ui.scope_id()
-                .with((layout.id, object.id, record_index, portal, "button")),
-            Sense::click(),
-        );
+        let response = ui.interact(rect, button_id, Sense::click());
         let response = if hand_cursor && response.enabled() {
             response.on_hover_cursor(egui::CursorIcon::PointingHand)
         } else {
@@ -5591,12 +5615,7 @@ fn paint_object_repetition(
     {
         // A segment without an action still exposes its bar's selection,
         // but does not gain a click or focus action.
-        let response = ui.interact(
-            rect,
-            ui.scope_id()
-                .with((layout.id, object.id, record_index, portal, "segment")),
-            Sense::hover(),
-        );
+        let response = ui.interact(rect, button_id, Sense::hover());
         let text = object_text(
             session,
             object,
