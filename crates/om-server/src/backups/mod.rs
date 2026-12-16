@@ -58,7 +58,8 @@
 //! file holds what it held at this schedule's last complete backup made in
 //! this process ([`Contents`]: on the file engine the same load of the
 //! file and no save since, `Store::saves`; on the store engine the same
-//! imported `.fmp12`), its entry is a hard link to that backup's copy,
+//! file of the store, by its id, and the same entry last changing its
+//! tree), its entry is a hard link to that backup's copy,
 //! while that copy is still the file the run made. A file closed and
 //! opened again keeps its id, and is linked only when what it holds is
 //! the same. After a restart, the first run of each schedule copies every

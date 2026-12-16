@@ -5923,7 +5923,10 @@ commit's error, not 0.
      1). Its standard error says, after `error: ` and in the server's own
      words (`folder::open_words`), what happened, that nothing of the
      files the store holds was changed (the open may have written the
-     store's own `state` and incident journal), and the one remedy that
+     store's own `state` and incident journal: `State::open` writes
+     before the page file is opened,
+     [#1964](https://github.com/OpenMaker-Dev/openmaker/issues/1964)),
+     and the one remedy that
      works while no file takes a change: move the folder aside, which
      imports every hosted `.fmp12` again; where something else can help
      first (a full disk, a disk that failed, other settings), that comes
@@ -5946,8 +5949,10 @@ commit's error, not 0.
 
      These words change with the store engine's first write (PR 5): once
      a file holds changes no `.fmp12` has, moving the folder aside loses
-     them ([#1957](https://github.com/OpenMaker-Dev/openmaker/issues/1957)). Nothing the open could not do is worked around: accepting a
-     loss is the administrator's explicit call (section 6.12), not yet a
+     them
+     ([#1957](https://github.com/OpenMaker-Dev/openmaker/issues/1957)).
+     Nothing the open could not do is worked around: accepting a loss
+     is the administrator's explicit call (section 6.12), not yet a
      command of the server's.
   3. **Incidents.** An open that reports incidents no administrator has
      acknowledged (`Opened::incidents`; section 6.12, "Recorded first,
@@ -5955,7 +5960,10 @@ commit's error, not 0.
      after a passed-over copy of `state` may be lost
      (`Opened::last_batch_may_be_lost`), writes an error line for each
      and raises one alert for the store, at every start until they are
-     acknowledged. The Admin Console shows it with the server's other
+     acknowledged. The alert counts incidents only: a last batch that may
+     be lost is recorded as an incident that says so, and the open's own
+     note of it is said again, uncounted, only when no incident does. The
+     Admin Console shows it with the server's other
      alerts: a line for the store, not for a file. Acknowledging the
      incidents (`Store::acknowledge`) is not yet a command of the
      server's ([#1871](https://github.com/OpenMaker-Dev/openmaker/issues/1871)):
@@ -6003,6 +6011,17 @@ commit's error, not 0.
     its source is unknown, so its `.fmp12` was not compared. In this step
     no file takes changes, so an empty store folder imports every file
     again with nothing lost.
+
+  Whether a change reached a file's tree is decided by its stamp: the
+  record's entry against the index of the last entry that changed the
+  tree, which its root page carries (`Tree::last_entry`). The record's
+  entry is filled only while it is empty, before the file is first
+  served. Every entry that changes a tree writes its path to the root
+  anew, so the store engine's first write (PR 5) moves the stamp; a
+  replay makes the same stamps, a checkpoint writes no page of a tree,
+  and a group's discard brings back the earlier root, with no change
+  left. A restore of a file, which does not exist yet, will have to say
+  what it does to the stamp.
 
   The `.fmp12`'s stamp is taken first: the file's length, modification
   time and, on Unix, its change time and inode (other systems give the
@@ -6095,8 +6114,8 @@ commit's error, not 0.
   write. The entry is recorded after the publication, or, when a stop or
   a failure came first, at the next hold of the file, before it is
   served: nothing reaches a file's tree before the server serves it. The
-  file is read with bounds (16 MiB, 65,536 records) and checked by its
-  first line and its SHA-256: one that is missing, cut short, damaged or
+  file is read with bounds (65,536 records, so at most 3,670,088 bytes:
+  `sources::MAX_LEN`) and checked by its first line and its SHA-256: one that is missing, cut short, damaged or
   of another format counts as no record (every file's source unknown,
   never "import again"), and the next import writes it anew with its own
   record alone.

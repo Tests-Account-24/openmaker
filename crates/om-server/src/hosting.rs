@@ -1900,7 +1900,8 @@ pub enum HostingError {
         why: Insecure,
     },
     /// The store engine could not hold the file: its import refused it
-    /// (the typed reason, `paged::ImportError`), or the store failed.
+    /// (the typed reason, `paged::ImportError`), the disk that holds the
+    /// store folder was full, or the store failed.
     Store {
         name: String,
         error: crate::engine::store::StoreError,

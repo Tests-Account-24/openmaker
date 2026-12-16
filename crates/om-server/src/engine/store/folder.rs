@@ -33,8 +33,9 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use log::{error, info, warn};
 use om_store::entry::{Change, FileEvent, Group, GroupEvent, Payload, Step};
+use om_store::incident::What;
 use om_store::log::LogError;
-use om_store::store::{Opened, Store, View, WriteError};
+use om_store::store::{CheckpointFailed, Opened, Store, View, WriteError};
 use om_store::sys::{Fs, Random};
 use om_store::tree::Edit;
 
@@ -113,6 +114,11 @@ pub enum StoreError {
     /// The store has stopped (a failure after a unit committed, or of a
     /// flush or a checkpoint): every later hold fails until a restart.
     Stopped(String),
+    /// The disk that holds the store folder had no room for a write of the
+    /// store's: why, as the store says it, and whether the store stopped
+    /// for it (a flush's or a checkpoint's write) or refused the write and
+    /// goes on. Nothing of the file being held was published.
+    DiskFull { why: String, stopped: bool },
     /// The source file could not be written: why. Nothing of the file was
     /// served.
     Sources(String),
@@ -197,6 +203,21 @@ impl std::fmt::Display for StoreError {
                 named(folder.as_deref())
             ),
             StoreError::Store(why) => write!(f, "the store: {why}"),
+            StoreError::DiskFull { why, stopped } => {
+                write!(
+                    f,
+                    "the disk that holds the store folder is full ({why}): nothing of the file \
+                     was published"
+                )?;
+                if *stopped {
+                    f.write_str(
+                        ", and the store has stopped: no file is held until room is made on \
+                         that disk and the server is started again",
+                    )
+                } else {
+                    f.write_str("; make room on that disk and start the server again")
+                }
+            }
             StoreError::Stopped(why) => write!(
                 f,
                 "the store has stopped ({why}): no file is held until the server is started \
@@ -611,20 +632,33 @@ impl StoreFolder {
                 compacted.checkpoints, compacted.entry, compacted.retired, compacted.freed
             );
         }
-        let mut told = Vec::new();
+        let mut incidents = Vec::new();
         for incident in &opened.incidents {
             error!("the store reports an incident not acknowledged: {incident}");
-            told.push(incident.to_string());
+            incidents.push(incident.to_string());
         }
-        if opened.last_batch_may_be_lost {
+        // The store records a last batch that may be lost as an incident,
+        // which says so; the open's note is said again only when no
+        // incident does, and is never counted as one.
+        let said = opened.incidents.iter().any(|incident| {
+            matches!(
+                incident.what,
+                What::LastBatch { .. }
+                    | What::LogDamage {
+                        last_batch_after: Some(_),
+                        ..
+                    }
+            )
+        });
+        let last_batch = opened.last_batch_may_be_lost && !said;
+        if last_batch {
             error!(
                 "the store: the last batch it confirmed before a copy of its state was passed \
                  over may be lost"
             );
-            told.push("the last batch confirmed may be lost".into());
         }
-        if !told.is_empty() {
-            events.alert(Event::store_incidents(&told));
+        if !incidents.is_empty() || last_batch {
+            events.alert(Event::store_incidents(&incidents, last_batch));
         }
         let folder = self.lock();
         info!("the store: {}", folder.space_line());
@@ -868,10 +902,10 @@ impl Folder {
                 .iter()
                 .any(|kept| kept.entry.index < entry)
         {
-            let taken = self
-                .store
-                .checkpoint(None)
-                .map_err(|e| StoreError::Stopped(format!("a checkpoint failed: {e}")))?;
+            let taken = match self.store.checkpoint(None) {
+                Ok(taken) => taken,
+                Err(e) => return Err(self.not_checkpointed(e)),
+            };
             done.checkpoints += 1;
             done.retired += taken.retired;
             done.freed += taken.freed;
@@ -909,12 +943,36 @@ impl Folder {
         self.store.view().map_err(|e| self.failed(e))
     }
 
-    /// A write's error as the hold returns it: the store's stop, or its
-    /// refusal.
+    /// A write's error as the hold returns it: a full disk, the store's
+    /// stop, or its refusal.
     fn failed(&self, e: WriteError) -> StoreError {
-        match self.store.stopped() {
-            Some(why) => StoreError::Stopped(why.to_owned()),
-            None => StoreError::Store(e.to_string()),
+        let stopped = self.store.stopped();
+        match e {
+            WriteError::Full(_) | WriteError::Log(LogError::NoSpace(_)) => StoreError::DiskFull {
+                why: e.to_string(),
+                stopped: stopped.is_some(),
+            },
+            WriteError::NoSpace(why) => StoreError::DiskFull { why, stopped: true },
+            e => match stopped {
+                Some(why) => StoreError::Stopped(why.to_owned()),
+                None => StoreError::Store(e.to_string()),
+            },
+        }
+    }
+
+    /// A checkpoint's failure as the hold returns it: a full disk, the
+    /// store's stop, or its refusal.
+    fn not_checkpointed(&self, e: CheckpointFailed) -> StoreError {
+        let stopped = self.store.stopped();
+        match e {
+            CheckpointFailed::NoSpace(why) => StoreError::DiskFull {
+                why,
+                stopped: stopped.is_some(),
+            },
+            e => match stopped {
+                Some(why) => StoreError::Stopped(why.to_owned()),
+                None => StoreError::Store(format!("a checkpoint was refused: {e}")),
+            },
         }
     }
 
@@ -1054,10 +1112,7 @@ impl Folder {
     fn checkpoint(&mut self) -> Result<(), StoreError> {
         match self.store.checkpoint(None) {
             Ok(_) => Ok(()),
-            Err(e) => Err(match self.store.stopped() {
-                Some(why) => StoreError::Stopped(why.to_owned()),
-                None => StoreError::Store(format!("a checkpoint was refused: {e}")),
-            }),
+            Err(e) => Err(self.not_checkpointed(e)),
         }
     }
 
@@ -1089,6 +1144,10 @@ impl Folder {
         self.append(id, &Payload::Group(GroupEvent::NewFile))?;
         let made = (|| {
             let mut waiting = 0;
+            // Why a part was not appended, as the store said it: the walk
+            // stops on it and it is returned as it is, a full disk as a
+            // full disk, never as the file's fault.
+            let mut unappended = None;
             let walked = paged::import_parts(
                 io::BufReader::with_capacity(64 << 10, &mut *source),
                 self.batch,
@@ -1110,7 +1169,11 @@ impl Folder {
                             Ok(())
                         }
                     });
-                    appended.map_err(|e| ImportError::Log(e.to_string()))
+                    appended.map_err(|e| {
+                        let why = e.to_string();
+                        unappended = Some(e);
+                        ImportError::Log(why)
+                    })
                 },
             );
             // A source that changed while it was read is reported as such,
@@ -1119,12 +1182,7 @@ impl Folder {
                 Ok(walked) => walked,
                 Err(e) => {
                     return Err(match unchanged(source) {
-                        Ok(true) => match e {
-                            ImportError::Log(_) => {
-                                self.usable().err().unwrap_or(StoreError::Import(e))
-                            }
-                            e => StoreError::Import(e),
-                        },
+                        Ok(true) => unappended.unwrap_or(StoreError::Import(e)),
                         Ok(false) => StoreError::SourceChanged,
                         Err(read) => read,
                     })

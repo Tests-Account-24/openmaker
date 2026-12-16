@@ -1029,27 +1029,101 @@ fn a_file_imported_again_at_every_start_keeps_its_page_file_level() {
 }
 
 /// An open that reports incidents no administrator acknowledged (here the
-/// incident journal lost, which the store records) writes them and raises
-/// one alert for the store, at every start until they are acknowledged.
+/// incident journal lost, which the store records; then, at the third
+/// start, the newest copy of `state` damaged, which the store records as a
+/// last batch that may be lost) writes them and raises one alert for the
+/// store, at every start until they are acknowledged, counting each
+/// incident once: the open's note that the last batch may be lost is the
+/// incident's, not one more (before round 1 of #1872 the alert said "3
+/// incident(s)" for these two).
 #[test]
 fn incidents_are_alerted_at_each_start() {
     let sim = Sim::new(91);
     drop(open(&sim));
     sim.fs().remove("incidents").unwrap();
     sim.fs().flush_folder("").unwrap();
-    for start in 0..2 {
+    for start in 0..3 {
         sim.restart();
+        if start == 2 {
+            damage_newest_state(&sim);
+        }
         let folder = open(&sim);
-        assert!(!folder.opened.incidents.is_empty(), "start {start}");
+        let incidents = folder.opened.incidents.len();
+        assert!(incidents > 0, "start {start}");
+        assert_eq!(folder.opened.last_batch_may_be_lost, start == 2);
         let events = EventLog::new("test".into());
         folder.report(&events);
         let alerts = events.alerts();
         assert_eq!(alerts.len(), 1, "start {start}: {alerts:?}");
+        let counted = format!("{incidents} incident(s) no administrator has acknowledged");
+        assert!(alerts[0].message.contains(&counted), "{alerts:?}");
         assert!(
-            alerts[0]
-                .message
-                .contains("no administrator has acknowledged"),
+            !alerts[0].message.contains("And the last batch"),
             "{alerts:?}"
         );
     }
+}
+
+/// Damage the newest of `state`'s two copies, as a disk might: the next
+/// open passes it over.
+fn damage_newest_state(sim: &Sim) {
+    use om_store::state::{FILE, SLOT};
+    let state = sim.durable(FILE).unwrap();
+    let number = |slot: usize| {
+        let at = slot * SLOT + 16;
+        u64::from_le_bytes(state[at..at + 8].try_into().unwrap())
+    };
+    let newest = usize::from(number(1) > number(0));
+    sim.damage(FILE, (newest * SLOT + 40) as u64, 4).unwrap();
+}
+
+/// A disk that fills while a file is imported is reported as a full disk
+/// at whatever write it fills, never as the file's fault, and the next
+/// start with room holds the file whole. Before round 1 of #1872 a disk
+/// that filled during the parts gave "the import refused the file", which
+/// hosting logged and alerted as a file the import refuses.
+#[test]
+fn a_disk_that_fills_during_an_import_says_so() {
+    let source = file("store-full", 4_000);
+    let used = |sim: &Sim| -> u64 {
+        sim.image()
+            .iter()
+            .filter_map(|(_, bytes)| bytes.as_ref())
+            .map(|bytes| bytes.len() as u64)
+            .sum()
+    };
+    let (base, grown) = {
+        let sim = Sim::new(71);
+        let folder = open(&sim);
+        let base = used(&sim);
+        folder.hold(NAME, Cursor::new(&source)).unwrap();
+        folder.close();
+        (base, used(&sim))
+    };
+    // Disks between what the folder takes empty and what it takes with
+    // the file: the pages fill at the parts, the last at the source file.
+    let mut in_parts = 0;
+    for k in 0..=24 {
+        let sim = Sim::new(71);
+        let folder = open(&sim);
+        sim.set_capacity(base + (grown - base) * k / 24);
+        match folder.hold(NAME, Cursor::new(&source)) {
+            Ok(_) => {}
+            Err(e @ StoreError::DiskFull { .. }) => {
+                assert!(e.to_string().contains("the disk is full"), "{k}: {e}");
+                in_parts += 1;
+            }
+            Err(e @ StoreError::Sources(_)) => {
+                assert!(e.to_string().contains("the disk is full"), "{k}: {e}")
+            }
+            Err(e) => panic!("{k}: {e}"),
+        }
+        drop(folder);
+        sim.set_capacity(om_store::sim::DEFAULT_CAPACITY);
+        sim.restart();
+        let folder = open(&sim);
+        folder.hold(NAME, Cursor::new(&source)).unwrap();
+        assert_eq!(content(&folder, NAME).unwrap().1, imported(&source), "{k}");
+    }
+    assert!(in_parts > 0);
 }
