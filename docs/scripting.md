@@ -1408,7 +1408,11 @@ Open items:
   verifies certificates even when a script turns that off (deliberate),
   refuses with 3 cURL options that could split the request (a method
   or header with CR or LF, framing headers that disagree with the body),
-  which cURL would send, and a cancelled transfer keeps its connection
+  which cURL would send, sends a variable named in its data (`-d @$var`)
+  as its text in the file's formats, as `GetAsText` gives it (the text
+  FileMaker sends for a number, date or time is unmeasured), refuses with
+  3 one holding a container (what FileMaker sends is unmeasured), and
+  a cancelled transfer keeps its connection
   until the server answers or the transfer's time limit passes (the step
   itself ends at once).
 - Script Workspace does not save to FileMaker Server. It saves step edits

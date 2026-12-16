@@ -6295,7 +6295,13 @@ Steps
   unmeasured): a method (`-X`) that is not an HTTP token (a space, CR or
   LF), a header (`-H`, `-A`, `-e`) with a byte other than visible ASCII,
   space or tab, a `Content-Length` other than the body's length or given
-  twice, a `Transfer-Encoding` other than one `chunked`, or both. The
+  twice, a `Transfer-Encoding` other than one `chunked`, or both. A
+  variable a data option names (`-d @$var`, `--data-urlencode
+  name@$var`) is sent as its `GetAsText` text in the file's formats
+  (`42`, `12/16/2026`; Claris documents it as the variable's contents,
+  and FileMaker's text for a number, date or time is unmeasured); one
+  holding a container fails with 3 before anything is sent
+  (OpenMaker's choice, FileMaker unmeasured). The
   step ends with 1629 at `-m` (else an hour), also during a DNS lookup,
   and its connect timeout is cut to that limit; in a server script
   neither outlasts the script's time limit, whatever `-m` asks (the
