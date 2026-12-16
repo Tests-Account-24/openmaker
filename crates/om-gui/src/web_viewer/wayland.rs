@@ -235,7 +235,8 @@ const MAX_SOCKET_TABLE: u64 = 64 * 1024 * 1024;
 /// connected stream socket that is not listening. The table is read a row
 /// at a time, never whole: a row longer than any the kernel writes is
 /// passed over, and a table longer than [`MAX_SOCKET_TABLE`] is read only
-/// that far (the socket then counts as not found). A path is a socket's
+/// that far: a socket listed within it is still found, and one listed only
+/// past it counts as not found. A path is a socket's
 /// name in whatever bytes it was bound with, so one that is not UTF-8, in
 /// any row, leaves the other rows readable. The header row has no number
 /// in its `Inode` column, so it is never taken for a socket's.
