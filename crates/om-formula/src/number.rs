@@ -220,27 +220,61 @@ impl Decimal {
     /// [`FORMAT_SCIENTIFIC`] one digit, the point, the other digits (`0` if
     /// none) and a signed exponent (`1.5E+20`), as calc-values.md 2.7
     /// describes number text.
+    ///
+    /// The text reads back as the same literal, its precision included:
+    /// [`Decimal::parse_literal`] gives precision 16, or the count of
+    /// fractional digits written when that is more. So a precision above
+    /// 16 keeps the trailing zeros it counts (`.0000000000000000000` for a
+    /// zero of precision 19), and `.0` is left out where it would count one
+    /// digit too many (`1E-16`). How FileMaker shows these is unmeasured
+    /// (calc-encoding.md 4.2); where calc-values.md 2.7's text already reads
+    /// back, it is that text.
     pub fn display(&self, format: u16) -> String {
         let (int, frac) = self.digits();
-        let sign = if self.negative { "-" } else { "" };
-        if int.is_empty() && frac.is_empty() {
-            return "0".into();
-        }
+        // Zero has no sign (calc-values.md 2.7).
+        let zero = int.is_empty() && frac.is_empty();
+        let sign = if self.negative && !zero { "-" } else { "" };
+        let precision = usize::from(self.precision);
         if format & FORMAT_SCIENTIFIC == 0 {
-            return if frac.is_empty() {
-                format!("{sign}{int}")
+            let frac = if precision > 16 && frac.len() < precision {
+                format!("{frac:0<precision$}")
             } else {
-                format!("{sign}{int}.{frac}")
+                frac
+            };
+            return match (int.is_empty(), frac.is_empty()) {
+                (true, true) => "0".into(),
+                (false, true) => format!("{sign}{int}"),
+                _ => format!("{sign}{int}.{frac}"),
             };
         }
         let all = format!("{int}{frac}");
-        let first = all.find(|c| c != '0').unwrap_or(0);
-        let exponent = int.len() as i64 - first as i64 - 1;
-        let significant = all[first..].trim_end_matches('0');
-        let (lead, rest) = significant.split_at(1);
-        let rest = if rest.is_empty() { "0" } else { rest };
+        let (lead, rest, exponent) = match all.find(|c| c != '0') {
+            Some(first) => {
+                let (lead, rest) = all[first..].trim_end_matches('0').split_at(1);
+                (lead, rest, int.len() as i64 - first as i64 - 1)
+            }
+            // Zero, written `0.0E+0`, or `0.0E-(p-1)` for a precision p
+            // above 16.
+            None if precision > 16 => ("0", "", 1 - precision as i64),
+            None => ("0", "", 0),
+        };
+        // `lead.restE±n` reads back with precision max(16, d - n), d the
+        // number of digits in `rest`.
+        let wanted = precision as i64 + exponent;
+        let rest = if precision > 16 && wanted >= rest.len() as i64 {
+            format!("{rest:0<width$}", width = wanted as usize)
+        } else if rest.is_empty() && exponent > -16 {
+            "0".into()
+        } else {
+            rest.into()
+        };
         let exp_sign = if exponent < 0 { '-' } else { '+' };
-        format!("{sign}{lead}.{rest}E{exp_sign}{}", exponent.unsigned_abs())
+        let exponent = exponent.unsigned_abs();
+        if rest.is_empty() {
+            format!("{sign}{lead}E{exp_sign}{exponent}")
+        } else {
+            format!("{sign}{lead}.{rest}E{exp_sign}{exponent}")
+        }
     }
 }
 

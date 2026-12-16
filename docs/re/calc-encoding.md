@@ -373,7 +373,16 @@ token [O]:
   names that need it are quoted as `${name}` (`QuoteName` `0xe32970`) [I for
   when].
 - numbers: `FixPt::GetFormattedText(format, 0, locale)` with the stored
-  format word.
+  format word. Unmeasured: how it shows a literal that calc-values.md 2.7's
+  number text would not compile back to with its stored precision (2.2),
+  such as one written with more than 16 fractional digits ending in zeros
+  (`0.0000000000000000000`, precision 19, which 2.7 writes `0`) or `1E-16`
+  (2.7's `1.0E-16` counts 17 fractional digits) (10, item 9).
+  `om-formula`'s printer, OpenMaker's choice, writes text that compiles
+  back to the same token: it keeps the trailing zeros the precision counts
+  (`.0000000000000000000`), leaves out a `.0` that would add a digit
+  (`1E-16`, `1E-400`) and shows a scientific zero as `0.0E+0`; any other
+  literal shows as 2.7 writes it.
 - text literals: `Text::MakeLiteral`: wrapped in `"`, with `"` and `\`
   escaped by `\` [O for the escape characters, I for the full rule, 6.1].
 - whitespace and comments: verbatim; a separator `03` prints as `;` (it has
@@ -494,7 +503,8 @@ r = ... ] ; result )`: `curl` = slot 3, `r` = 4, the repeated `r`s and
 - A symbol that is not a local variable or parameter resolves to a field of
   the context table occurrence by name (`On` in fmSyntaxColorizer field 4
   compiles to `16 00 04 03d00019 02 0106 0001`).
-- Number literals compile to `10` FixPt with precision 16.
+- Number literals compile to `10` FixPt with precision 16, or the number of
+  fractional digits written when that is more (2.2).
 
 ## 6. Source grammar
 
@@ -869,6 +879,10 @@ Status after the engine runs of 10.1 (settled items keep their number):
    two rule corrections (`Lookup`/`LookupNext` field references, 5.3;
    `Evaluate` trigger lists, 3.1). Still never produced: `0b` in Polish
    code and the data opcodes `11` (boolean) and `12` (date/time).
+9. Open: how FileMaker displays a number literal whose stored precision its
+   2.7 text would not compile back to (4.2), and whether its own round trip
+   changes such a literal's precision; every corpus literal has precision
+   16 and reads back (11).
 
 ### 10.1 Engine answers (compile mode)
 
