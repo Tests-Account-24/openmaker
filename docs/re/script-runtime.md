@@ -2261,7 +2261,10 @@ shows whether it was stored.
     kept as typed).
   - 4-digit year: the value as Set Field gives it: `1/2/26` and `abc`
     500, `1/2/2026` and `1/2/0026` accepted; on a timestamp `1/2/26 10:00`
-    500.
+    500. An accepted value read back with `GetRepetition` before Commit
+    in the file's padded format: `1/2/2026` and `1/2/26` as `01/02/2026`,
+    `1/2/26 10:00` as `01/02/2026 10:00 AM`. The stored cells were not
+    read.
   - Time of day: `25:00`, `-1:00`, `abc` 501; `10:30` accepted.
   - In range 1...10 (a number field): `11` and `abc` 503, `5` accepted.
   - Value lists: Title (`Mr.`, `Mrs.`, `Ms.`, `-`, `Prof.`, `-`): `Dr.`

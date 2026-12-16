@@ -299,6 +299,19 @@ impl WorkerHost<'_> {
                 .check_entry(table, cell, &text)
                 .map_err(|e| self.failed(e))?;
         }
+        // After the entry checks, which read the date as given: both Set
+        // Field steps store a valid date in the file's format (#1464).
+        if def.value_type == om_data::calc::ValueType::Date
+            && matches!(
+                assignment,
+                Assignment::SetField | Assignment::SetFieldByName
+            )
+        {
+            let today = om_data::host::session::today(om_provider::local_utc_offset());
+            if let Some(date) = om_data::rules::scripted_date(&schema, table, &text, today) {
+                text = date;
+            }
+        }
         if let Some(target) = target {
             return self.set_related_target(
                 target,
