@@ -2641,6 +2641,44 @@ fn committing_a_typed_clear_saves_its_self_default() {
     common::wait_for_label(&mut app, "saved [Draft] 2");
     app.get_by_label("OK").click();
     wait_for_saved_default(&mut app, "the default's commit");
+
+    // Memo stores Draft now. A clear the default puts back on exit is
+    // still an edit for the exit's triggers, whether Tab shares the
+    // clear's frame or comes after its preparation finished. Both read
+    // the record closed: the value left is its stored one, no draft.
+    common::text_field(&app, "Memo").focus();
+    app.run_steps(2);
+    let key = |key, modifiers, pressed| egui::Event::Key {
+        key,
+        physical_key: None,
+        pressed,
+        repeat: false,
+        modifiers,
+    };
+    let none = egui::Modifiers::NONE;
+    app.input_mut().events.extend([
+        key(egui::Key::A, egui::Modifiers::COMMAND, true),
+        key(egui::Key::A, egui::Modifiers::COMMAND, false),
+        key(egui::Key::Backspace, none, true),
+        key(egui::Key::Backspace, none, false),
+        key(egui::Key::Tab, none, true),
+        key(egui::Key::Tab, none, false),
+    ]);
+    common::wait_for_label(&mut app, "saved [Draft] 0");
+    app.get_by_label("OK").click();
+    common::save_record(&mut app);
+    common::wait_until(&mut app, "the record to close", |app| {
+        app.state().is_settled() && !common::editing(app)
+    });
+
+    common::replace(&mut app, "Memo", "");
+    common::wait_until(&mut app, "the clear's preparation", |app| {
+        common::unsaved(app) && app.state().is_settled()
+    });
+    assert_eq!(memo(&app), "");
+    app.key_press(egui::Key::Tab);
+    common::wait_for_label(&mut app, "saved [Draft] 0");
+    assert_eq!(memo(&app), "Draft");
 }
 
 /// Set Field through a global match key creates the first child, whose
