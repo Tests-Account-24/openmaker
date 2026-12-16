@@ -2524,9 +2524,12 @@ saved value. FileMaker was read only before and after that point, and
 not for Set Field on such a line, so this rule is inferred. Insert
 Calculated Result begins lines through the same draft and follows the
 same rule, but its count was not compared with FileMaker. A later
-insert into the line must name the field the line began with. Into
-another field of the line, even one the user typed into, it returns 3
-and keeps what was typed.
+insert into the line must name the field the line began with, or a
+field a later Set Field assigned on the line once the window shows it,
+which follows the rule for an
+[assigned input](https://github.com/OpenMaker-Dev/openmaker/issues/1622)
+on a line the user began. Into another field of the line, even one the
+user typed into, it returns 3 and keeps what was typed.
 Insert Text into a line begun by Set Field follows Insert Calculated
 Result's rule for that case, which is inferred for Insert Text. Empty
 text on a portal row is refused (3). Commit after these inserts, the
