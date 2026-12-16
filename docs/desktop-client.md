@@ -1492,24 +1492,32 @@ unzoomed raster.
 
 Zoomed rasters share epaint's one font atlas with all other text, and they
 take it within a budget (`scaled_text`). epaint 0.37 clears the atlas at the
-start of a pass only once it is more than 80% full, and a glyph that does
-not fit below the last row of glyphs is written a third of the way down,
-over glyphs the pass may be drawing. So a galley's 100% rasters are laid out
-first, and it gets zoomed rasters only while they keep the atlas within 70%
-of its side: they are counted per distinct raster (character, font, size,
-pixel density and up to four subpixel positions, not per occurrence), each
-no larger than its 100% raster times the zoom and a few texels, without
-those already in the atlas, and packed as epaint packs them. Past the budget, text keeps its
-100% raster, which the layer scales: soft, never corrupt. The 10% up to the
-clear is for text laid out at 100% later in the pass, so a frame drawn
-again holds the atlas; a frame that took an atlas past the clear anyway
-zooms less in the next one, by what its 100% text took. A caller that lays
-out much more 100% text after its zoomed text than the last 30% of the
-atlas, such as a page of large text, lays that out first. An atlas that
-held older text before any zoomed text, or (after a second) zoomed text no
-longer drawn that would free the room, may be filled to 90% instead, so
-that epaint clears it at the next pass and the text drawn is zoomed in a
-fresh atlas.
+start of a pass, any window's, only once it is more than 80% full, and a
+glyph that does not fit below the last row of glyphs is written a third of
+the way down, over glyphs the pass may be drawing. So a galley's 100%
+rasters are laid out first, and it gets zoomed rasters only while they keep
+the atlas within 70% of its side. They are counted per distinct raster, not
+per occurrence: per 100% raster, whose position in the atlas stands for one
+glyph (a cluster such as a letter and a combining mark, or a contextual
+form, is a glyph of its own), up to four subpixel positions each, without
+those already in the atlas. A character's ordinary glyph is found at each
+position by laying the character out alone, so its 100% rasters count as
+one. Each raster is no larger than its 100% raster times the zoom and a few
+texels, and they are packed as epaint packs them. Past the budget, text
+keeps its 100% raster, which the layer scales: soft.
+
+Zoomed text never takes the atlas past 80%: OpenMaker draws a window before
+the windows it shows, and a clear at their pass would drop the rasters of
+text the first window has not painted yet. The budget is kept once per atlas
+across windows and pixel densities. The 10% up to the clear is for text
+laid out at 100% later in the pass, so a frame drawn again holds the atlas;
+a frame that took an atlas past the clear anyway zooms less in the next
+one, by what its 100% text took. The last 30% is that text's room before
+an overflow, so zoomed text corrupts no glyph only while a pass lays out no
+more 100% text than that after its zoomed text. A caller with more, such as
+a page of large text, lays it out first, as an option set does with its
+labels. Text past the budget stays soft until epaint clears the atlas for
+other text.
 
 List view draws its header, records and footer in the same zoomed layer,
 in the layout's coordinates, so its rows scroll and take clicks as at 100%.

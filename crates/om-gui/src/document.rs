@@ -9183,11 +9183,7 @@ pub(crate) fn layer_scale(ui: &Ui) -> f32 {
 /// page of large text) lays that out first.
 pub(crate) fn layer_galley(ui: &Ui, job: egui::text::LayoutJob) -> std::sync::Arc<egui::Galley> {
     let scale = layer_scale(ui);
-    let galley = ui.fonts_mut(|fonts| scaled_text::layout_galley(fonts, job, scale));
-    if scaled_text::take_clearing() {
-        ui.ctx().request_repaint();
-    }
-    galley
+    ui.fonts_mut(|fonts| scaled_text::layout_galley(fonts, job, scale))
 }
 
 /// `Painter::text` for the texts OpenMaker draws itself in `ui`'s layer:
