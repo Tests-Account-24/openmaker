@@ -2677,16 +2677,19 @@ impl<'a> WorkerHost<'a> {
             source = source.with_overlay(table, record, values);
         }
         // Summaries break into the groups of the window's sort. A related
-        // key stays in place as unresolved rather than being dropped.
+        // key stays in place as unresolved rather than being dropped. A
+        // sort that left out every entry sorted by no field: no group, but
+        // still sorted (#2120).
         let window = &self.s.file.window;
         if let (true, Some(occurrence)) = (window.sorted, self.s.file.occurrence) {
             if let Some(table) = schema.table_of(occurrence) {
                 let fields: Arc<[u64]> = window
                     .last_sort
                     .iter()
+                    .flatten()
                     .map(|s| schema.sort_key_field(table.id, &s.field))
                     .collect();
-                source = source.with_found_sort(occurrence, fields);
+                source = source.with_found_sort(occurrence, Some(fields));
             }
         }
         if let Some(info) = &self.report_session {
@@ -3519,10 +3522,34 @@ impl<'a> WorkerHost<'a> {
     }
 
     fn change(&mut self, change: FoundSetChange) -> HostResult {
+        let sorted_on = match change {
+            FoundSetChange::Sort(_) => self.occurrence(),
+            _ => None,
+        };
         let (window, provider) = self.wp();
         let result = window.change_found_set(provider, change);
         *self.s.file.cache.borrow_mut() = CalcData::default();
+        if let (Ok(_), Some(occurrence)) = (&result, sorted_on) {
+            self.keep_sorted_order(occurrence);
+        }
         result.map(|_| ()).map_err(data_error)
+    }
+
+    /// The window's sort order as the records were sorted by it: without
+    /// the entries a sort of `occurrence` left out, as the provider's found
+    /// set keeps it (`om_data::host::kept_sort_order`), so that summaries'
+    /// break fields and a grouped export follow the sort (#2120). Judged
+    /// once, here: the table's other layouts and Sort Records without a
+    /// stored order use the kept order as it is. The stored order the Sort
+    /// Records dialog shows (`Window::last_sort_spec`) stays as accepted.
+    fn keep_sorted_order(&mut self, occurrence: u64) {
+        let Ok(Some(schema)) = self.p().calc_schema() else {
+            return;
+        };
+        let window = &mut self.s.file.window;
+        if let Some(sort) = &mut window.last_sort {
+            *sort = om_data::host::kept_sort_order(&schema, occurrence, sort);
+        }
     }
 
     /// The window's find requests, or 400 outside Find mode.
@@ -6798,6 +6825,8 @@ impl FoundSets for WorkerHost<'_> {
     }
 
     fn sort_records(&mut self, order: Option<&OwnedNode>, with_dialog: bool) -> HostResult {
+        // The window's last order, sorted by again.
+        let mut repeated = order.is_none();
         let (mut sort, mut spec) = match order {
             Some(node) => {
                 let spec = om_data::specs::SortSpec::from_node(node)
@@ -6805,9 +6834,9 @@ impl FoundSets for WorkerHost<'_> {
                 // With the dialog, the order the user chooses is checked,
                 // so a stored key this host cannot sort by can be replaced.
                 let sort = if with_dialog {
-                    Vec::new()
+                    None
                 } else {
-                    self.sort_fields(spec.clone())?
+                    Some(self.sort_fields(spec.clone())?)
                 };
                 (sort, Some(spec))
             }
@@ -6846,7 +6875,7 @@ impl FoundSets for WorkerHost<'_> {
             let (layout, fields) = self.sort_dialog_layout();
             let current = match spec.clone() {
                 Some(spec) => spec,
-                None => self.spec_of(&sort, &fields),
+                None => self.spec_of(sort.as_deref().unwrap_or_default(), &fields),
             };
             let occurrence = self.occurrence();
             match self.ask(Prompt::Sort {
@@ -6856,8 +6885,9 @@ impl FoundSets for WorkerHost<'_> {
                 current,
             }) {
                 Some(Answer::Sort(BrowseSort::Sort(chosen))) => {
-                    sort = self.sort_fields(chosen.clone())?;
+                    sort = Some(self.sort_fields(chosen.clone())?);
                     spec = Some(chosen);
+                    repeated = false;
                 }
                 // The dialog's Unsort, as Records > Unsort (OpenMaker's
                 // reading for a script's dialog: the step then succeeds).
@@ -6865,9 +6895,12 @@ impl FoundSets for WorkerHost<'_> {
                 _ => return Err(ErrorCode::CANCELED.into()),
             }
         }
-        if sort.is_empty() {
+        // Without fields there is nothing to sort by. The last order is
+        // empty after a sort that left out every entry: repeated, the
+        // records keep their order, sorted by no field (#2120).
+        let Some(sort) = sort.filter(|sort| repeated || !sort.is_empty()) else {
             return Ok(());
-        }
+        };
         self.commit_window()?;
         self.change(FoundSetChange::Sort(sort))?;
         let table = self.s.file.window.table;
