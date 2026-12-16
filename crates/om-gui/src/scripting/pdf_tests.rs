@@ -3191,11 +3191,13 @@ fn checkbox_sets_print_the_list_and_mark_each_records_choices() {
             assert_eq!(page.get_pixel(x, y)[0] < 180, checked, "{label} row {i}");
         }
     }
-    // Preview exposes each drawn item as a read-only checkbox in its own
-    // row, top to bottom, with the state its marker shows: the first two
-    // related records chose opposite items. A field too narrow for its
-    // labels still names its markers by their values.
+    // Preview exposes each item it draws as a read-only checkbox, top to
+    // bottom, with the state its marker shows and what of it the field, its
+    // portal row and the printable width leave. The labels the report
+    // prepared name no node of their own: a field too narrow for its labels
+    // still names its markers by their values.
     let exposed = |layout: &Layout, rows: &mut Rows| {
+        use egui::accesskit::{Role, Toggled};
         use egui_kittest::kittest::{NodeT, Queryable};
         let plan = render(layout, rows).unwrap().plan;
         let scene = report::prepare_page(layout, &plan, 0, &Default::default(), rows).unwrap();
@@ -3206,28 +3208,78 @@ fn checkbox_sets_print_the_list_and_mark_each_records_choices() {
         let preview = egui_kittest::Harness::builder()
             .with_context_setup(crate::theme::install)
             .build_ui(move |ui| crate::preview::paint(ui, &scene, &plan.paper));
-        let mut items: Vec<_> = (preview.query_all_by_role(egui::accesskit::Role::CheckBox))
+        for value in ["Red", "Blue"] {
+            for node in preview.query_all_by_label(value) {
+                assert_eq!(node.accesskit_node().role(), Role::CheckBox, "{value}");
+            }
+        }
+        let mut items: Vec<_> = (preview.query_all_by_role(Role::CheckBox))
             .map(|node| {
                 let item = node.accesskit_node();
                 assert!(item.is_disabled());
-                let checked = item.toggled() == Some(egui::accesskit::Toggled::True);
-                (node.rect().top(), item.label().unwrap(), checked)
+                let checked = item.toggled() == Some(Toggled::True);
+                (item.label().unwrap(), checked, node.rect())
             })
             .collect();
-        items.sort_by(|a, b| a.0.total_cmp(&b.0));
-        let items: Vec<_> = items.into_iter().map(|(_, l, c)| (l, c)).collect();
+        items.sort_by(|a, b| a.2.top().total_cmp(&b.2.top()));
         (labels, items)
     };
+    let states = |items: &[(String, bool, egui::Rect)]| -> Vec<(String, bool)> {
+        (items.iter()).map(|(l, c, _)| (l.clone(), *c)).collect()
+    };
+    let item = |label: &str, checked| (label.to_string(), checked);
     // The field holds both items, records 101 and 102 one each, 103 none.
-    let checked = [true, true, true, false, false, true, false, false];
-    let expected: Vec<_> = (["Red", "Blue"].iter().cycle())
-        .zip(checked)
-        .map(|(label, checked)| (label.to_string(), checked))
-        .collect();
-    assert_eq!(exposed(&layout, &mut rows), (vec![2; 4], expected.clone()));
+    let expected = [
+        item("Red", true),
+        item("Blue", true),
+        item("Red", true),
+        item("Blue", false),
+        item("Red", false),
+        item("Blue", true),
+        item("Red", false),
+        item("Blue", false),
+    ];
+    let (labels, items) = exposed(&layout, &mut rows);
+    assert_eq!((labels, states(&items)), (vec![2; 4], expected.to_vec()));
     let mut narrow = layout.clone();
     narrow.objects.objects[0].bounds = Some(rect(20., 0., 12., 40.));
-    assert_eq!(exposed(&narrow, &mut rows), (vec![0, 2, 2, 2], expected));
+    let (labels, items) = exposed(&narrow, &mut rows);
+    assert_eq!(
+        (labels, states(&items)),
+        (vec![0, 2, 2, 2], expected.to_vec())
+    );
+    // Preview draws a page at 100% 16 points inside its gutter.
+    let (left, top) = (16. + margins.left as f32, 16. + margins.top as f32);
+    // Low in its row, the related field shows only Red there; Blue falls
+    // in the next row, where record 102's checked Blue must not be read.
+    let mut low = layout.clone();
+    low.objects.objects[2].bounds = Some(rect(20., 28., 150., 40.));
+    let (_, items) = exposed(&low, &mut rows);
+    assert_eq!(
+        states(&items),
+        [
+            item("Red", true),
+            item("Blue", true),
+            item("Red", true),
+            item("Red", false),
+            item("Red", false),
+        ]
+    );
+    for (row, (.., bounds)) in items[2..].iter().enumerate() {
+        let bottom = top + 80. + 40. * row as f32;
+        let cut = (bounds.bottom() - bottom).abs() < 0.01;
+        assert!(bounds.top() > bottom - 40. && cut, "{bounds:?}");
+    }
+    // Past the printable width, Red is cut at its edge and Blue not drawn.
+    let mut wide = layout.clone();
+    wide.def.as_mut().unwrap().base_width = 700.;
+    wide.objects.objects[0].bounds = Some(rect(530., 0., 150., 20.));
+    let (_, items) = exposed(&wide, &mut rows);
+    assert_eq!(states(&items[..1]), [item("Red", true)]);
+    assert_eq!(states(&items[1..]), expected[2..]);
+    let edge = left + printed.plan.paper.printable_width() as f32;
+    let cut = (items[0].2.right() - edge).abs() < 0.01;
+    assert!(items[0].2.left() < edge && cut, "{:?}", items[0].2);
     // Denying the field, limiting the records or denying the list must
     // also guard a source that reads labels without reading field values.
     let mut access = super::print_tests::no_print_no_export();

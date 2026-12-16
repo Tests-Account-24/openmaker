@@ -671,9 +671,17 @@ pub(crate) fn paint(
                     // drawn, in its own portal row, named by its value even
                     // when the field is too narrow for its label. As Browse
                     // exposes a set the user may not change, it is checked or
-                    // not and disabled.
+                    // not and disabled. Only the part of an item that the
+                    // field, its row and the part let show is exposed; an
+                    // item cut away entirely, as in the next row or past the
+                    // printable width, is not.
                     for check in &object.checks {
-                        let response = ui.allocate_rect(visible(rect(&check.item)), Sense::hover());
+                        let shown =
+                            visible(rect(&check.item).intersect(r).intersect(rect(&part.bounds)));
+                        if !shown.is_positive() {
+                            continue;
+                        }
+                        let response = ui.allocate_rect(shown, Sense::hover());
                         response.widget_info(|| {
                             egui::WidgetInfo::selected(
                                 egui::Role::CheckBox,

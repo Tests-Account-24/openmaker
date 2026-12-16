@@ -106,9 +106,11 @@ Screen readers read each printed line of text as a label. A
 instead: each is a checkbox where it is drawn, in its own portal row, named
 by its value, checked when its box is crossed, and disabled, as Browse
 exposes a set the user may not change. A choice whose label does not fit
-beside its box is still named by its value; a choice outside the field,
-which draws nothing, is not exposed. How FileMaker Pro's Preview exposes
-its pages to assistive technologies is unmeasured.
+beside its box is still named by its value. A checkbox covers only what of
+its choice the field, the portal row and the printable width leave; a choice
+cut away entirely, outside the field, in the next portal row or past the
+printable width, draws nothing and is not exposed. How FileMaker Pro's
+Preview exposes its pages to assistive technologies is unmeasured.
 
 Focused checks use the existing synthetic PDF fixture: nine shuffled records on
 three pages, repeated parts, per-record calculations, formatted currency and a
