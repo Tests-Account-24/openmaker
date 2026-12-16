@@ -1429,9 +1429,16 @@ OpenMaker reads the stream forms the
 [local history rule](#local-history-on-an-edit) accepts. That rule writes
 its own styles. A result that reads no formatted text replaces formatted
 text with plain text. That FileMaker Pro does the same is inferred.
-OpenMaker Server's own writes supply no stored formatting, so they write
+OpenMaker Server's own writes read no stored formatting, so they write
 calculated values as plain text; how they read formatted cells is
-[#1428](https://github.com/OpenMaker-Dev/openmaker/issues/1428). For a
+[#1428](https://github.com/OpenMaker-Dev/openmaker/issues/1428). A
+server script's write refuses, as the client does, a calculation that
+reads or replaces a cell with no formatting whose text it cannot read
+([#2041](https://github.com/OpenMaker-Dev/openmaker/issues/2041)), in
+the record as stored or as the script left it, a cell Duplicate Record
+copied included. The server's recalculation of stored values after a
+schema change still reads such a cell as empty
+([#2222](https://github.com/OpenMaker-Dev/openmaker/issues/2222)). For a
 styled Text global from another table, the client has no stored record
 cell to keep. That separate rule still requires plain session text.
 
