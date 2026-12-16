@@ -3521,10 +3521,32 @@ impl<'a> WorkerHost<'a> {
     }
 
     fn change(&mut self, change: FoundSetChange) -> HostResult {
+        let sorted_on = match change {
+            FoundSetChange::Sort(_) => self.occurrence(),
+            _ => None,
+        };
         let (window, provider) = self.wp();
         let result = window.change_found_set(provider, change);
         *self.s.file.cache.borrow_mut() = CalcData::default();
+        if let (Ok(_), Some(occurrence)) = (&result, sorted_on) {
+            self.keep_sorted_order(occurrence);
+        }
         result.map(|_| ()).map_err(data_error)
+    }
+
+    /// The window's sort order as the records were sorted by it: without
+    /// the entries a sort of `occurrence` left out, as the provider's found
+    /// set keeps it (`om_data::host::kept_sort_order`), so that summaries'
+    /// break fields and a grouped export follow the sort (#2120). Judged
+    /// once, here: the table's other layouts and Sort Records without a
+    /// stored order use the kept order as it is. The stored order the Sort
+    /// Records dialog shows (`Window::last_sort_spec`) stays as accepted.
+    fn keep_sorted_order(&mut self, occurrence: u64) {
+        let Ok(Some(schema)) = self.p().calc_schema() else {
+            return;
+        };
+        let window = &mut self.s.file.window;
+        window.last_sort = om_data::host::kept_sort_order(&schema, occurrence, &window.last_sort);
     }
 
     /// The window's find requests, or 400 outside Find mode.

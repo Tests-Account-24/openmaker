@@ -40,11 +40,15 @@ use crate::{download_records, download_tree, failure, record_ids, NativeProvider
 const SORT_BATCH: usize = 500;
 
 /// One table's found set. `ids` is in display order (sorted, when `sort`
-/// is not empty); `None` is every record in creation order.
+/// is set); `None` is every record in creation order.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct TableFound {
     ids: Option<Vec<u64>>,
-    sort: Vec<SortField>,
+    /// The order the records were sorted by, without the entries the sort
+    /// left out (`om_data::host::kept_sort_order`): what summaries' break
+    /// fields read. Empty when every entry was left out, a found set
+    /// sorted by no field; `None` when unsorted.
+    sort: Option<Vec<SortField>>,
 }
 
 impl TableFound {
@@ -81,12 +85,19 @@ pub(crate) struct SavedFound {
 impl NativeProvider {
     /// The names of the fields `table`'s found set is sorted by, in
     /// priority order and as requested (`Occurrence::Field` or a bare
-    /// field name); empty when unsorted.
+    /// field name), less the entries the sort left out; empty when
+    /// unsorted.
     pub(crate) fn found_sort(&self, table: u64) -> Vec<String> {
         self.found
             .get(&table)
-            .map(|f| f.sort.iter().map(|s| s.field.clone()).collect())
+            .and_then(|f| f.sort.as_ref())
+            .map(|sort| sort.iter().map(|s| s.field.clone()).collect())
             .unwrap_or_default()
+    }
+
+    /// Whether `table`'s found set is sorted, if by no field.
+    fn found_sorted(&self, table: u64) -> bool {
+        self.found.get(&table).is_some_and(|f| f.sort.is_some())
     }
 
     /// The found set of `table` in display order, without records deleted
@@ -157,11 +168,11 @@ impl NativeProvider {
         let state = match sorted {
             Some((ids, sort)) => TableFound {
                 ids: Some(ids),
-                sort,
+                sort: Some(sort),
             },
             None => TableFound {
                 ids: (!saved.all).then(|| ids.clone()),
-                sort: Vec::new(),
+                sort: None,
             },
         };
         self.found.insert(table.id, state);
@@ -294,7 +305,7 @@ impl NativeProvider {
         FoundSet {
             found: found.len() as u64,
             total: all.len() as u64,
-            sorted: !self.found_sort(table).is_empty(),
+            sorted: self.found_sorted(table),
         }
     }
 
@@ -442,7 +453,7 @@ impl NativeProvider {
                 if state.ids.is_some() {
                     state.ids = Some(all.iter().filter(|id| current.contains(id)).collect());
                 }
-                state.sort.clear();
+                state.sort = None;
             }
             FoundSetChange::Sort(sort) => {
                 let ids = if let Some(translated) = imported_sort {
@@ -456,9 +467,14 @@ impl NativeProvider {
                 } else {
                     self.sorted(Some(occurrence), &table, &current, &sort)?
                 };
+                // The order the records were sorted by, which summaries'
+                // break fields read: an entry the sort left out does not
+                // stand before the later fields as an unresolved key
+                // (#2120). Judged once, here, as the sort judged it.
+                let schema = self.calc_schema_cached()?;
                 state = TableFound {
                     ids: Some(ids),
-                    sort,
+                    sort: Some(om_data::host::kept_sort_order(&schema, occurrence, &sort)),
                 };
             }
             FoundSetChange::Omit(records) => {
@@ -472,7 +488,7 @@ impl NativeProvider {
             FoundSetChange::ShowOmitted => {
                 state = TableFound {
                     ids: Some(all.iter().filter(|id| !current.contains(id)).collect()),
-                    sort: Vec::new(),
+                    sort: None,
                 };
             }
             FoundSetChange::Records(records) => {
@@ -484,7 +500,7 @@ impl NativeProvider {
                             .filter(|id| all.contains(*id))
                             .collect(),
                     ),
-                    sort: Vec::new(),
+                    sort: None,
                 };
             }
             FoundSetChange::Find { requests, kind }
@@ -514,7 +530,7 @@ impl NativeProvider {
                 no_match = ids.is_empty();
                 state = TableFound {
                     ids: Some(ids),
-                    sort: Vec::new(),
+                    sort: None,
                 };
             }
             FoundSetChange::QuickFind(groups) => {
@@ -539,12 +555,12 @@ impl NativeProvider {
                 }
                 state = TableFound {
                     ids: Some(matched.iter().collect()),
-                    sort: Vec::new(),
+                    sort: None,
                 };
             }
         }
         let found = state.ids.as_ref().map_or(all.len(), Vec::len) as u64;
-        let sorted = !state.sort.is_empty();
+        let sorted = state.sort.is_some();
         self.calc.page = om_data::host::CalcData::default();
         self.found.insert(table.id, state);
         if no_match {

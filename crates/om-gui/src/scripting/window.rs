@@ -627,11 +627,14 @@ pub(crate) struct Window {
     /// ([`Self::start_on_saved_record`]).
     first_visit: bool,
     pub last_find: Vec<FindRequest>,
+    /// The last sort order, as the records were sorted by it: without the
+    /// entries the sort left out (`WorkerHost::keep_sorted_order`), which
+    /// summaries' break fields and grouped exports read.
     pub last_sort: Vec<SortField>,
-    /// `last_sort` as the stored order it came from (a Sort Records order
-    /// or dialog) and the base table it sorted, which the Sort Records
-    /// dialog shows again on that table; `None` after a sort from names
-    /// (Sort Records by Field).
+    /// The stored order `last_sort` came from (a Sort Records order or
+    /// dialog), as accepted, and the base table it sorted, which the Sort
+    /// Records dialog shows again on that table; `None` after a sort from
+    /// names (Sort Records by Field).
     pub last_sort_spec: Option<LastSortSpec>,
     /// `last_sort` and `last_sort_spec` of the other tables the window
     /// showed: FileMaker Pro keeps the last sort order per table in a

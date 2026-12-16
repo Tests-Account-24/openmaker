@@ -20,14 +20,21 @@ use om_transfer::spec::{ExportField, ExportOptions, FieldSpec};
 use om_transfer::{ExportCharset, FileType, Profile};
 
 fn sort(fields: &[u64]) -> ScriptStep {
+    let entries: Vec<_> = fields.iter().map(|&field| (OCCURRENCE, field)).collect();
+    sort_by(&entries)
+}
+
+/// Sort Records [Restore; No dialog] by (occurrence, field) entries,
+/// ascending.
+fn sort_by(entries: &[(u64, u64)]) -> ScriptStep {
     let spec = SortSpec {
         keep_sorted: true,
         blanks_last: false,
-        fields: fields
+        fields: entries
             .iter()
-            .map(|&field| SortEntry {
+            .map(|&(occurrence, field)| SortEntry {
                 field: SpecField {
-                    occurrence: Some(OCCURRENCE),
+                    occurrence: Some(occurrence),
                     field,
                     repetition: 1,
                 },
@@ -98,8 +105,12 @@ fn set_variable(name: &str, text: &str) -> ScriptStep {
     step
 }
 
+/// An occurrence of Notes that no relationship links to Tasks.
+const STRAY: u64 = 0xd0_0032;
+
 /// The hosted Tasks file with `scripts`, Status Open for odd ids and Done
-/// for even ones, opened in the desktop client.
+/// for even ones, and the occurrence [`STRAY`], opened in the desktop
+/// client.
 fn open_tasks(
     name: &str,
     scripts: &[om_scripts::Script],
@@ -107,6 +118,7 @@ fn open_tasks(
     let mut root = fixture::tree(scripts, true);
     fixture::add_tasks(&mut root, 3..=6);
     fixture::add_calculated(&mut root);
+    fixture::add_occurrence(&mut root, STRAY, "Stray", fixture::NOTES);
     let t = uint_segment(TABLE);
     for id in 1..=6u64 {
         let status = if id % 2 == 1 { "Open" } else { "Done" };
@@ -160,28 +172,55 @@ fn export_to(name: &str) -> ScriptStep {
     )
 }
 
+/// Sorted by Status and Name, then by Stray::Body, Status and Name, whose
+/// first entry the sort leaves out (#628). The window keeps the order
+/// without that entry, so the second export groups by Status with the
+/// same rows, and GetSummary by Status reads the first record's group,
+/// Done (#2120). Before, the window kept the whole order: that export
+/// failed with 1224 and GetSummary was empty.
 #[test]
 fn a_grouped_export_summarizes_each_group() {
     let name = format!("om-gui-grouped-{}.tab", std::process::id());
-    let scripts = vec![fixture::script(
-        1,
-        "Export groups",
-        vec![
-            fixture::on(86, true),
-            sort(&[STATUS, fixture::NAME]),
-            export_to(&name),
-            export_grouped(),
-            show("\"exported \" & Get ( LastError )"),
-        ],
-    )];
+    let left_out = format!("om-gui-left-out-{}.tab", std::process::id());
+    let scripts = vec![
+        fixture::script(
+            1,
+            "Export groups",
+            vec![
+                fixture::on(86, true),
+                sort(&[STATUS, fixture::NAME]),
+                export_to(&name),
+                export_grouped(),
+                show("\"exported \" & Get ( LastError )"),
+            ],
+        ),
+        fixture::script(
+            2,
+            "Export left out",
+            vec![
+                fixture::on(86, true),
+                sort_by(&[
+                    (STRAY, fixture::BODY),
+                    (OCCURRENCE, STATUS),
+                    (OCCURRENCE, fixture::NAME),
+                ]),
+                export_to(&left_out),
+                export_grouped(),
+                show(
+                    "\"left out \" & Get ( LastError ) & \" \" & \
+                     GetSummary ( Tasks::Total ; Tasks::Status )",
+                ),
+            ],
+        ),
+    ];
     let (mut app, _hosted, _file) = open_tasks("grouped-export", &scripts);
     run(&mut app, "Export groups", "exported 0");
     // Done: Ship 5, Task 4 4, Task 6 6; Open: Task 3 3, Task 5 5, Write
     // tests 3.
-    assert_eq!(
-        take_export(&name),
-        "Done\tShip\t15\t15\t1\t26\rOpen\tTask 3\t11\t11\t1\t\r"
-    );
+    let grouped = "Done\tShip\t15\t15\t1\t26\rOpen\tTask 3\t11\t11\t1\t\r";
+    assert_eq!(take_export(&name), grouped);
+    run(&mut app, "Export left out", "left out 0 15");
+    assert_eq!(take_export(&left_out), grouped);
 }
 
 /// A found set sorted by one script and saved as Excel by another (as
