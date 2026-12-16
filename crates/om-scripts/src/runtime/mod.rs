@@ -762,14 +762,18 @@ impl Runtime {
             self.final_result = None;
             self.abort_error = None;
         }
-        self.apply_queue_mode(host, call.mode);
+        let uncovered = self.apply_queue_mode(host, call.mode);
         let preset = call.preset_error;
         let mut frame = self.script_frame(host, call.file, call.script, call.parameter, false)?;
         if call.window.is_some() {
             frame.window = call.window;
         }
         let id = frame.id;
-        self.push(frame, !call.queue_at_bottom);
+        let immediate = !call.queue_at_bottom;
+        self.push(frame, immediate);
+        if let Some(uncovered) = uncovered.filter(|_| immediate) {
+            self.queued.insert(uncovered);
+        }
         if idle {
             self.final_frame = Some(id);
         }
@@ -1177,8 +1181,9 @@ impl Runtime {
                 self.halt_on_host_error(host, code);
                 continue;
             }
+            let stepping = self.stack.last().map(|frame| frame.id);
             let waiting = self.next_step(host);
-            self.debug_stepped();
+            self.debug_stepped(stepping);
             if waiting {
                 return RunState::Waiting;
             }
@@ -1740,15 +1745,16 @@ impl Runtime {
         self.budget_used = 0;
     }
 
-    /// `QueueScript`/`SetupRuntimeState` for a host-started script.
-    fn apply_queue_mode(&mut self, host: &mut dyn ScriptHost, mode: QueueMode) {
+    /// `QueueScript`/`SetupRuntimeState` for a host-started script. Exit
+    /// returns the queued frame it uncovered ([`Self::exit_for_new_script`]).
+    fn apply_queue_mode(&mut self, host: &mut dyn ScriptHost, mode: QueueMode) -> Option<u64> {
         if self.stack.is_empty() {
-            return;
+            return None;
         }
         match mode {
             QueueMode::Continue => {}
             QueueMode::Halt => self.halt_script(host),
-            QueueMode::Exit => self.exit_frame(host, true),
+            QueueMode::Exit => return self.exit_for_new_script(host),
             QueueMode::Resume => self.resume(),
             QueueMode::Pause => {
                 if let Some(top) = self.stack.last_mut() {
@@ -1756,6 +1762,7 @@ impl Runtime {
                 }
             }
         }
+        None
     }
 
     /// `ExitStackFrame` (script-runtime.md 3.4): the frame ends with
@@ -1799,6 +1806,9 @@ impl Runtime {
             self.halt_script(host);
             return;
         };
+        // A frame queued below has become the running one: a frame that
+        // comes on top of it now is its sub-script or trigger (debug.rs).
+        self.queued.remove(&caller.id);
         if triggered {
             self.allow_abort = caller.saved_allow_abort;
             self.capture = caller.saved_capture;
@@ -1811,6 +1821,23 @@ impl Runtime {
                 let _ = host.use_window(caller_window);
             }
         }
+    }
+
+    /// Queue mode Exit: the running frame ends for a script started in its
+    /// place. Returns the frame queued below it, now on top, which
+    /// [`Self::exit_frame`] made the running one. The caller marks it queued
+    /// again only once the new script is pushed on top of it: that script
+    /// is no sub-script of it, and it runs after that script. A new script
+    /// queued at the bottom, or one that cannot start, leaves it running.
+    fn exit_for_new_script(&mut self, host: &mut dyn ScriptHost) -> Option<u64> {
+        let queued = self
+            .stack
+            .len()
+            .checked_sub(2)
+            .map(|below| self.stack[below].id)
+            .filter(|id| self.queued.contains(id));
+        self.exit_frame(host, true);
+        queued.filter(|&id| self.stack.last().is_some_and(|f| f.id == id))
     }
 
     /// The host met an error that ends the run ([`ScriptHost::take_step_error`]):

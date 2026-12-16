@@ -2657,8 +2657,18 @@ the starting occurrence, must be as FileMaker Pro writes them. It holds:
   used an indexed Date (`0x80000400`). OpenMaker infers the same copy
   for a Date without the index bit (`0x400`) with these keys. The local
   host maintains the indexes the file holds, including any built on
-  demand. Relookup Field Contents still refuses a calculation
-  target with 201, even though FileMaker Pro refreshed these copies
+  demand. Relookup Field Contents with the local key as its target
+  copies each found record's Date again, as FileMaker Pro did. An empty
+  source keeps the copy, as in FileMaker Pro; a miss keeps it too
+  (inferred from the lookup's option). A record whose copies stay is not
+  written, so its modification values and count stay; FileMaker Pro was
+  not measured on those. A record whose copies change takes its
+  modification values as an ordinary relookup does (also unmeasured).
+  The key is not written, and Set Field into it still returns 201. A
+  record that does not store the key's `1` refuses the step (3) before
+  any record is written, rather than matching nothing. Inside an open
+  transaction this relookup returns 3. FileMaker was not measured there.
+  Other calculated targets keep 201
   ([#1315](https://github.com/OpenMaker-Dev/openmaker/issues/1315));
 - for other lookups, a field of another table of the same file through
   one relationship with only `=` predicates on stored Text match fields,

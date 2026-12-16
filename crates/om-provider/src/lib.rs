@@ -903,20 +903,7 @@ impl NativeProvider {
         }
     }
 
-    /// Refuse a change to a read-only file before anything is sent:
-    /// FileMaker's error 6, "File is read-only".
-    fn refuse_read_only(&self) -> Result<(), DataError> {
-        if self.read_only() {
-            Err(DataError::with_code(
-                6,
-                "This file is read-only: changes to it cannot be saved.",
-            ))
-        } else {
-            Ok(())
-        }
-    }
-
-    /// [`Self::refuse_read_only`], then refuse a change the account's
+    /// [`DataProvider::refuse_read_only`], then refuse a change the account's
     /// privilege set does not allow.
     fn require_writable(&self) -> Result<(), DataError> {
         self.refuse_read_only()?;
@@ -4285,6 +4272,19 @@ impl DataProvider for NativeProvider {
         i64::try_from(id).map_err(|_| DataError::new("Record ID exceeds the supported range."))
     }
 
+    /// FileMaker's error 6, "File is read-only", for a file this provider
+    /// cannot write ([`Self::read_only`]).
+    fn refuse_read_only(&self) -> Result<(), DataError> {
+        if self.read_only() {
+            Err(DataError::with_code(
+                6,
+                "This file is read-only: changes to it cannot be saved.",
+            ))
+        } else {
+            Ok(())
+        }
+    }
+
     fn prepare_record_edit(
         &mut self,
         request: &om_data::RecordEditRequest,
@@ -4524,7 +4524,12 @@ impl DataProvider for NativeProvider {
             ));
         }
         let (_, plan) = self.table_plan(table)?;
-        let cell = plan.relookup_target(field)?;
+        let cell = match plan.relookup_through(field)? {
+            om_data::rules::RelookupTarget::Field(cell) => cell,
+            om_data::rules::RelookupTarget::Calculation(key) => {
+                return self.relookup_calculation(layout_id, (table, key), ids, privilege_set);
+            }
+        };
         // Every record's own value first, so that a refusal writes none:
         // a plain value written back is no change to the record (the rules
         // fire the lookups through it, `RecordPlan::is_lookup_match`), but

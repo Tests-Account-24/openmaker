@@ -821,6 +821,75 @@ fn scripts_menu_and_workspace_run_actual_catalog_scripts_and_save_drafts() {
         Some("script-save")
     );
 }
+/// A Scripts menu longer than the window is tall scrolls its scripts
+/// ([#2038](https://github.com/OpenMaker-Dev/openmaker/issues/2038)):
+/// from the frame the catalog arrives, Script Workspace stays below the
+/// menu bar rather than the menu moving up over it, and the last script,
+/// scrolled to, runs.
+#[test]
+fn a_scripts_menu_taller_than_the_window_scrolls_below_the_menu_bar() {
+    let mut catalog = scripts();
+    let create = catalog.scripts[0].steps.clone();
+    catalog.scripts.extend((4..60).map(|id| Script {
+        id,
+        name: format!("Filler {id}"),
+        ..Default::default()
+    }));
+    catalog.scripts.push(Script {
+        id: 60,
+        name: "Last script".into(),
+        steps: create,
+        ..Default::default()
+    });
+    let state = Arc::new(Mutex::new(State {
+        rows: vec![Record {
+            id: 1,
+            values: vec![Some("Original".into())],
+        }],
+        scripts: catalog,
+        ..Default::default()
+    }));
+    let mut app =
+        common::harness_sized(Box::new(Provider(state.clone())), egui::vec2(1060.0, 500.0));
+    common::fill(
+        &mut app,
+        "Path",
+        "fmnet:/scripts.example.invalid/Scripts.fmp12",
+    );
+    common::click(&mut app, "Open");
+    common::wait_for_label(&mut app, "SCRIPTED ENTRY");
+    common::open_menu(&mut app, "Scripts");
+    let bar = app
+        .get_by_role_and_label(egui::Role::Button, "Scripts")
+        .rect()
+        .bottom();
+    let top = |app: &common::App| app.get_by_label("Script Workspace...").rect().top();
+    let mut arrived = None;
+    common::wait_until(&mut app, "the script catalog", |app| {
+        let shown = app.query_by_label("Last script").is_some();
+        if shown {
+            arrived = Some(top(app));
+        }
+        shown
+    });
+    let arrived = arrived.unwrap();
+    assert!(
+        arrived >= bar,
+        "the menu covers the menu bar: {arrived} < {bar}"
+    );
+    assert_eq!(
+        top(&app),
+        arrived,
+        "the menu moved after its catalog arrived"
+    );
+    common::click(&mut app, "Last script");
+    common::wait_until(&mut app, "the last script", |app| {
+        state.lock().unwrap().events.len() == 2
+            && !app.state().script_running()
+            && app.state().is_settled()
+    });
+    assert_eq!(state.lock().unwrap().events, ["create", "update"]);
+}
 /// Unsort Records commits the record first, as the other found-set steps
 /// do: a field the script set is saved, not dropped with the record.
 #[test]

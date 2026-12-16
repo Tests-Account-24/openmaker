@@ -175,20 +175,17 @@ pub(super) fn field_def_at(
     Some(def)
 }
 
-fn custom_function(entry: &Node<'_>) -> Option<(u64, CustomFunction)> {
+/// A custom function, when its name, parameters and body read. Its
+/// parameter names are read within the limits the bulk source reader
+/// keeps ([`meta::custom_functions`]), before they are split: when the
+/// count (the calculation's arity) is stored, only as many as it says.
+fn custom_function(
+    entry: &Node<'_>,
+    budget: &mut meta::FunctionBudget,
+) -> Option<(u64, CustomFunction)> {
     let id = entry.id()?;
     let name = entry.get(16)?.text()?.ok()?;
-    let parameters = entry
-        .get(33)
-        .and_then(|n| n.text())
-        .and_then(Result::ok)
-        .map(|p| {
-            p.split(';')
-                .filter(|s| !s.is_empty())
-                .map(str::to_owned)
-                .collect()
-        })
-        .unwrap_or_default();
+    let parameters = meta::calculation_parameters(entry, budget)?;
     let body = entry.get(35)?.get(6)?.assembled()?;
     let body = om_formula::polish::decode(&body).ok()?;
     Some((
@@ -308,8 +305,9 @@ pub fn calc_schema(tree: &KeyTree<'_>, catalog: &Catalog, file_name: &str) -> Ca
     }
     schema.set_scripts(meta::scripts(tree));
     if let Some(entries) = tree.at(&[CUSTOM_FUNCTIONS, 5]) {
+        let mut budget = meta::FunctionBudget::new();
         for entry in &entries.children {
-            if let Some((id, function)) = custom_function(entry) {
+            if let Some((id, function)) = custom_function(entry, &mut budget) {
                 schema.add_custom_function(id, function);
             }
         }

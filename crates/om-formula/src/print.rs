@@ -3,6 +3,8 @@
 //! comments are verbatim, names come from the current catalogs, literals are
 //! re-quoted, numbers re-formatted from their stored value.
 
+use std::fmt::{self, Write};
+
 use crate::catalog;
 use crate::formatted::Token;
 use crate::lex::{is_identifier_char, is_quote, is_reserved_name, is_whitespace};
@@ -20,57 +22,66 @@ pub const FUNCTION_MISSING: &str = "<Function Missing>";
 /// Show a formatted stream as text, with the names of `ctx.names` and the
 /// file's decimal separator.
 pub fn print(tokens: &[Token], ctx: &Context<'_>) -> String {
-    let names = ctx.names;
     let mut out = String::new();
+    // Writing to a String does not fail.
+    let _ = print_into(tokens, ctx, &mut out);
+    out
+}
+
+/// [`print`], written into `out` a piece at a time, so a caller can bound
+/// what it keeps of a text that a few tokens expand into (a long name
+/// repeated many times). An error from `out` stops the printing.
+pub fn print_into(tokens: &[Token], ctx: &Context<'_>, out: &mut dyn Write) -> fmt::Result {
+    let names = ctx.names;
     for token in tokens {
         match token {
-            Token::Separator => out.push(';'),
-            Token::LeftParen => out.push('('),
-            Token::RightParen => out.push(')'),
-            Token::LeftBracket => out.push('['),
-            Token::RightBracket => out.push(']'),
-            Token::Whitespace(t) => out.push_str(&t.value),
+            Token::Separator => out.write_char(';')?,
+            Token::LeftParen => out.write_char('(')?,
+            Token::RightParen => out.write_char(')')?,
+            Token::LeftBracket => out.write_char('[')?,
+            Token::RightBracket => out.write_char(']')?,
+            Token::Whitespace(t) => out.write_str(&t.value)?,
             Token::BlockComment(t) => {
-                out.push_str("/*");
-                out.push_str(&t.value);
-                out.push_str("*/");
+                out.write_str("/*")?;
+                out.write_str(&t.value)?;
+                out.write_str("*/")?;
             }
             Token::LineComment(t) => {
-                out.push_str("//");
-                out.push_str(&t.value);
+                out.write_str("//")?;
+                out.write_str(&t.value)?;
             }
             Token::Number(n, format) => match n {
                 Number::Decimal(d) if ctx.decimal_comma => {
-                    out.push_str(&d.display(*format).replace('.', ","))
+                    out.write_str(&d.display(*format).replace('.', ","))?
                 }
-                Number::Decimal(d) => out.push_str(&d.display(*format)),
-                Number::NotANumber => out.push('?'),
+                Number::Decimal(d) => out.write_str(&d.display(*format))?,
+                Number::NotANumber => out.write_char('?')?,
                 Number::Empty => {}
             },
-            Token::Text(t) => literal(&t.value, &mut out),
-            Token::Field(f) => field(f, names, &mut out),
-            Token::Symbol(s) => name_or(Some(&s.name.value), "", &mut out),
-            Token::Variable(name) => out.push_str(name),
+            Token::Text(t) => literal(&t.value, out)?,
+            Token::Field(f) => field(f, names, out)?,
+            Token::Symbol(s) => name_or(Some(&s.name.value), "", out)?,
+            Token::Variable(name) => out.write_str(name)?,
             Token::GetSelector(sel) => {
-                out.push_str(catalog::get_selector_name(*sel).unwrap_or(FUNCTION_MISSING))
+                out.write_str(catalog::get_selector_name(*sel).unwrap_or(FUNCTION_MISSING))?
             }
             Token::CustomFunction(key) => {
                 let name = key
                     .id()
                     .and_then(|id| names.custom_function(id))
                     .map(|f| f.name);
-                catalog_name(name, FUNCTION_MISSING, &mut out);
+                catalog_name(name, FUNCTION_MISSING, out)?;
             }
             Token::PluginFunction(id) => {
                 let name = catalog::builtin(*id)
                     .map(|b| b.name)
                     .or_else(|| names.plugin_function(*id).map(|f| f.name));
-                catalog_name(name, FUNCTION_MISSING, &mut out);
+                catalog_name(name, FUNCTION_MISSING, out)?;
             }
-            Token::Op(op) => out.push_str(op.name().unwrap_or(FUNCTION_MISSING)),
+            Token::Op(op) => out.write_str(op.name().unwrap_or(FUNCTION_MISSING))?,
         }
     }
-    out
+    Ok(())
 }
 
 /// `Text::MakeLiteral`: the value in quotes, with every quote (all of
@@ -80,41 +91,41 @@ pub fn print(tokens: &[Token], ctx: &Context<'_>) -> String {
 /// quote), as FileMaker shows `\\server` as `"\\\server"`. U+E004, which a
 /// return typed inside the quotes leaves in the value (5.6), shows as that
 /// return.
-fn literal(value: &str, out: &mut String) {
-    out.push('"');
+fn literal(value: &str, out: &mut dyn Write) -> fmt::Result {
+    out.write_char('"')?;
     let mut chars = value.chars().peekable();
     while let Some(c) = chars.next() {
         match c {
             c if is_quote(c) => {
-                out.push('\\');
-                out.push(c);
+                out.write_char('\\')?;
+                out.write_char(c)?;
             }
             '\\' => {
                 let escapes = chars
                     .peek()
                     .map_or(true, |&n| n == '\\' || n == '¶' || n == '\r' || is_quote(n));
-                out.push_str(if escapes { "\\\\" } else { "\\" });
+                out.write_str(if escapes { "\\\\" } else { "\\" })?;
             }
-            '\r' => out.push('¶'),
-            '¶' => out.push_str("\\¶"),
-            '\u{E004}' => out.push('\r'),
-            c => out.push(c),
+            '\r' => out.write_char('¶')?,
+            '¶' => out.write_str("\\¶")?,
+            '\u{E004}' => out.write_char('\r')?,
+            c => out.write_char(c)?,
         }
     }
-    out.push('"');
+    out.write_char('"')
 }
 
-fn field(f: &Field, names: &dyn Names, out: &mut String) {
+fn field(f: &Field, names: &dyn Names, out: &mut dyn Write) -> fmt::Result {
     let occurrence = f.occurrence.id();
     if f.flags & Field::TABLE_PRESENT != 0 {
         let name = occurrence.and_then(|o| names.occurrence_name(o));
-        catalog_name(name, TABLE_MISSING, out);
-        out.push_str("::");
+        catalog_name(name, TABLE_MISSING, out)?;
+        out.write_str("::")?;
     }
     let name = occurrence
         .zip(f.field.id())
         .and_then(|(o, id)| names.field_name(o, id));
-    catalog_name(name, FIELD_MISSING, out);
+    catalog_name(name, FIELD_MISSING, out)
 }
 
 /// The current name of a field, occurrence or function the formula refers
@@ -123,19 +134,19 @@ fn field(f: &Field, names: &dyn Names, out: &mut String) {
 /// missing, a text that does not compile, rather than as one that would
 /// compile to another reference (OpenMaker's choice; no text names it in
 /// FileMaker either, calc-encoding.md 6.1).
-fn catalog_name(name: Option<&str>, missing: &str, out: &mut String) {
-    name_or(name.filter(|name| !name.contains('}')), missing, out);
+fn catalog_name(name: Option<&str>, missing: &str, out: &mut dyn Write) -> fmt::Result {
+    name_or(name.filter(|name| !name.contains('}')), missing, out)
 }
 
-fn name_or(name: Option<&str>, missing: &str, out: &mut String) {
+fn name_or(name: Option<&str>, missing: &str, out: &mut dyn Write) -> fmt::Result {
     match name {
         Some(name) if needs_quotes(name) => {
-            out.push_str("${");
-            out.push_str(name);
-            out.push('}');
+            out.write_str("${")?;
+            out.write_str(name)?;
+            out.write_char('}')
         }
-        Some(name) => out.push_str(name),
-        None => out.push_str(missing),
+        Some(name) => out.write_str(name),
+        None => out.write_str(missing),
     }
 }
 
@@ -159,12 +170,12 @@ mod tests {
     #[test]
     fn literals_escape_quotes_backslashes_and_pilcrows() {
         let mut out = String::new();
-        literal("a\"b\\c\rd¶e\u{E004}f„", &mut out);
+        literal("a\"b\\c\rd¶e\u{E004}f„", &mut out).unwrap();
         assert_eq!(out, "\"a\\\"b\\c¶d\\¶e\rf\\„\"");
         // FileMaker doubles a backslash only where it would escape.
         let shown = |v: &str| {
             let mut out = String::new();
-            literal(v, &mut out);
+            literal(v, &mut out).unwrap();
             out
         };
         assert_eq!(shown("\\\\server\\share"), "\"\\\\\\server\\share\"");
