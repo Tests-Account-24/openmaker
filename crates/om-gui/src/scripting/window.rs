@@ -6,10 +6,15 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 
 use om_data::calc::eval::{FieldId, NumericAggregate};
+use om_data::calc::ValueType;
 use om_data::found::{code, FindRequest, FoundSet, FoundSetChange, SortField};
+use om_data::host::{FieldClass, FieldDef, TableDef};
 use om_data::rules::RecordNumber;
 use om_data::runtime::Mode;
-use om_data::{DataError, DataProvider, Field, FieldChanges, Record, RecordCreation, ScriptWrite};
+use om_data::{
+    DataError, DataProvider, Field, FieldChanges, FieldKind, Record, RecordCapabilities,
+    RecordCreation, ScriptWrite,
+};
 
 use super::host::transaction::{missing_related_parent, Staged};
 use super::{ScrollRequest, WindowState, WindowUpdate};
@@ -80,15 +85,17 @@ pub(crate) struct RelatedDraft {
     pub record: Option<u64>,
     pub cells: Cells,
     /// Cells edited in Browse or entered by Insert Calculated Result or
-    /// Insert Text on a portal row. These take entry validation
-    /// (`ScriptWrite::typed`).
+    /// Insert Text on a portal row: the field's editor change its triggers
+    /// see. A commit checks them by entry validation (`ScriptWrite::typed`)
+    /// except a value Insert Text wrote ([`Self::user_typed`]).
     pub typed: BTreeSet<u64>,
     /// Numeric readings for line inputs and calculated amounts.
     pub first_totals: BTreeMap<u64, FirstTotals>,
-    /// A saved field first edited by Insert Calculated Result or Insert
-    /// Text, and the original text its editor needs if the script leaves
-    /// the edit open.
-    pub inserted_original: Option<(u64, String)>,
+    /// The saved record's cells an insert step entered into their field's
+    /// editor (Insert Calculated Result, Insert Text), as typing does:
+    /// the editor the window shows for each if the script leaves the edit
+    /// open.
+    pub inserted: BTreeMap<u64, InsertedEntry>,
     /// Editor baselines on a saved line. On a new line, the inputs
     /// visible to calculations at assignment. Commit takes `cells`.
     pub assigned_inputs: Cells,
@@ -169,6 +176,24 @@ pub(crate) struct PreparedDraft {
     pub context: Option<Vec<om_data::PendingRecord>>,
 }
 
+/// An insert step's entry into a saved related field's editor
+/// ([`RelatedDraft::inserted`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct InsertedEntry {
+    /// The field's stored text: the editor's original.
+    pub original: String,
+    /// This entry's own key. The window shows each entry once, so a
+    /// repeated update cannot overwrite what the user typed since, and a
+    /// later insert into the same field still shows.
+    pub key: DraftKey,
+    /// The value Insert Text wrote into the field entered on the row: a
+    /// script's, committed under a script's write rules while the cell
+    /// still holds it ([`RelatedDraft::user_typed`]). `None` for the
+    /// entry of Insert Calculated Result, or of Insert Text into a Number
+    /// on the selected row, which commits as the user's (13.24).
+    pub scripted: Option<Option<String>>,
+}
+
 /// A related draft's identity ([`RelatedDraft::key`]), unique in the
 /// process and kept by its copies.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -183,6 +208,27 @@ impl DraftKey {
 }
 
 impl RelatedDraft {
+    /// The cells of `typed` a write checks as the user's entry
+    /// (`ScriptWrite::typed`, `PendingRecord::typed`): all but one still
+    /// holding what Insert Text wrote, a script's value, which keeps a
+    /// script's write rules until the user types another value into its
+    /// editor. `typed` keeps that cell, so the field's triggers and editor
+    /// still see the entry
+    /// ([#1807](https://github.com/OpenMaker-Dev/openmaker/issues/1807)).
+    pub fn user_typed(&self) -> BTreeSet<u64> {
+        self.typed
+            .iter()
+            .copied()
+            .filter(|cell| {
+                !self
+                    .inserted
+                    .get(cell)
+                    .and_then(|entry| entry.scripted.as_ref())
+                    .is_some_and(|value| self.cells.get(cell) == Some(value))
+            })
+            .collect()
+    }
+
     /// A refused save exposes the entry to List and numeric totals
     /// without marking it saved for the next exit (13.24).
     pub(super) fn input_visible(&self, field: u64, value: &Option<String>) -> bool {
@@ -299,6 +345,11 @@ pub(crate) struct Uncommitted {
     pub refreshed_totals: BTreeMap<u64, BTreeMap<u64, Vec<NumericAggregate>>>,
     /// Related records changed, created or deleted through the record.
     pub related: Vec<RelatedDraft>,
+    /// References displaced by a Records menu deletion, keyed by its
+    /// deletion marker. Keep them out of the cells a save would write.
+    /// A save settles unused acquisitions in the record session. Revert
+    /// still needs the field ids to check which references to release.
+    pub deleted_row_containers: HashMap<DraftKey, Cells>,
     /// Delete Portal Row removed a draft. The parent stays open for
     /// record triggers even when there is nothing left to write (13.24).
     pub discarded_related_draft: bool,
@@ -413,7 +464,7 @@ impl Pending {
 /// A new record [`Window::make_new_record`] made, for
 /// [`Window::adopt_new_record`].
 pub(crate) struct NewRecord {
-    record: Record,
+    pub record: Record,
     /// Held in the window's record session.
     session: bool,
     /// Made at once on the host.
@@ -421,6 +472,129 @@ pub(crate) struct NewRecord {
     /// Its place in the found set when it was made, if known
     /// ([`Uncommitted::record_number`]).
     record_number: Option<RecordNumber>,
+}
+
+/// What Duplicate Record (the Records menu's command and the script step)
+/// writes into the copy of a record, by name and by cell, and the container
+/// references the copy took (op87 +1, containers.md 5.1).
+pub(crate) struct DuplicateCopy {
+    pub values: FieldChanges,
+    pub cells: Cells,
+    pub taken: Vec<String>,
+}
+
+impl DuplicateCopy {
+    /// The copy of `record` (`fields` its layout's fields) of `layout`'s
+    /// table, `table` its definitions: the stored fields Browse may change
+    /// and every stored container holding a value, whose data the copy
+    /// references too. An auto-entered value is not copied: the copy's
+    /// own is entered as it is created, a serial number the next one, a
+    /// replacing calculation evaluated on the copy
+    /// (`FieldDef::duplicate_copies`, #473), so no direct write reaches a
+    /// field the provider refuses one into (#1313). In a transaction that
+    /// skips auto-entry (`skips_entry`) the copy enters none, and takes the
+    /// record's values, a serial number's aside, as before [I: FileMaker's
+    /// duplicate there is unmeasured]. Without `table` every field Browse
+    /// may change is copied, and a container field refuses the copy (3).
+    pub fn of(
+        provider: &mut dyn DataProvider,
+        layout: u32,
+        table: Option<&TableDef>,
+        capabilities: &RecordCapabilities,
+        (fields, record): (&[Field], &Record),
+        skips_entry: bool,
+    ) -> Result<Self, DataError> {
+        let container = |field: &Field| field.kind == FieldKind::Container;
+        let Some(table) = table else {
+            if fields.iter().any(container) {
+                return Err(DataError::with_code(
+                    code::UNSUPPORTED,
+                    "Duplicate Record cannot copy a container without the table's definitions.",
+                ));
+            }
+            let values = fields
+                .iter()
+                .zip(&record.values)
+                .filter(|(field, _)| capabilities.can_edit(field))
+                .map(|(field, value)| (field.name.clone(), value.clone()))
+                .collect();
+            return Ok(Self {
+                values,
+                cells: Cells::new(),
+                taken: Vec::new(),
+            });
+        };
+        let stored = |f: &&FieldDef| f.class == FieldClass::Data && f.stored && !f.global;
+        let containers: BTreeSet<&str> = table
+            .fields
+            .values()
+            .filter(stored)
+            .filter(|f| f.value_type == ValueType::Container)
+            .map(|f| f.name.as_str())
+            .collect();
+        let copied: BTreeSet<&str> = table
+            .fields
+            .values()
+            .filter(|f| {
+                if skips_entry {
+                    // A serial number is not copied: the copy takes none
+                    // there, as before #473.
+                    stored(f) && !f.auto_enters_serial()
+                } else {
+                    f.duplicate_copies()
+                }
+            })
+            .map(|f| f.name.as_str())
+            .collect();
+        let values: FieldChanges = fields
+            .iter()
+            .zip(&record.values)
+            .filter(|(field, value)| {
+                capabilities.can_edit(field) && copied.contains(field.name.as_str())
+                    || container(field)
+                        && containers.contains(field.name.as_str())
+                        && value.as_ref().is_some_and(|v| !v.is_empty())
+            })
+            .map(|(field, value)| (field.name.clone(), value.clone()))
+            .collect();
+        let ids: HashMap<&str, u64> = table
+            .fields
+            .values()
+            .map(|f| (f.name.as_str(), f.id))
+            .collect();
+        let cells = values
+            .iter()
+            .filter_map(|(name, value)| Some((*ids.get(name.as_str())?, value.clone())))
+            .collect();
+        let copied: Vec<String> = values
+            .iter()
+            .filter(|(name, _)| containers.contains(name.as_str()))
+            .filter_map(|(_, value)| value.as_ref())
+            .filter(|value| om_data::containers::reference(value).is_some())
+            .cloned()
+            .collect();
+        let mut taken = Vec::new();
+        for reference in copied {
+            if let Err(error) = provider.adjust_container(layout, &reference, 1) {
+                release_containers(provider, layout, &taken);
+                return Err(error);
+            }
+            taken.push(reference);
+        }
+        Ok(Self {
+            values,
+            cells,
+            taken,
+        })
+    }
+}
+
+/// Take back the references `references` name in `layout`'s table library
+/// (op87 -1); a failure only leaves a count off, never data lost.
+fn release_containers(provider: &mut dyn DataProvider, layout: u32, references: &[String]) {
+    for reference in references {
+        let _ = provider.adjust_container(layout, reference, -1);
+    }
 }
 
 /// What [`Window::commit`] writes with, as its caller gave it.
@@ -448,7 +622,7 @@ const ONE: u32 = 1;
 
 /// A table's last sort order in a window: by names, and the stored order it
 /// came from (`Window::last_sort_spec`).
-type TableSort = (Vec<SortField>, Option<LastSortSpec>);
+type TableSort = (Option<Vec<SortField>>, Option<LastSortSpec>);
 
 /// A stored sort order as last accepted ([`Window::last_sort_spec`]).
 #[derive(Clone)]
@@ -499,11 +673,16 @@ pub(crate) struct Window {
     /// ([`Self::start_on_saved_record`]).
     first_visit: bool,
     pub last_find: Vec<FindRequest>,
-    pub last_sort: Vec<SortField>,
-    /// `last_sort` as the stored order it came from (a Sort Records order
-    /// or dialog) and the base table it sorted, which the Sort Records
-    /// dialog shows again on that table; `None` after a sort from names
-    /// (Sort Records by Field).
+    /// The last sort order, as the records were sorted by it: without the
+    /// entries the sort left out (`WorkerHost::keep_sorted_order`), which
+    /// summaries' break fields and grouped exports read. `None` before the
+    /// table's first sort in the window; empty after a sort that left out
+    /// every entry, which Sort Records without a stored order repeats.
+    pub last_sort: Option<Vec<SortField>>,
+    /// The stored order `last_sort` came from (a Sort Records order or
+    /// dialog), as accepted, and the base table it sorted, which the Sort
+    /// Records dialog shows again on that table; `None` after a sort from
+    /// names (Sort Records by Field).
     pub last_sort_spec: Option<LastSortSpec>,
     /// `last_sort` and `last_sort_spec` of the other tables the window
     /// showed: FileMaker Pro keeps the last sort order per table in a
@@ -516,8 +695,10 @@ pub(crate) struct Window {
     pub early_line_totals: HashMap<(u64, u64, FieldId), Vec<NumericAggregate>>,
     /// The record of the active portal row, by its occurrence, as the
     /// step's calculations read it (`Rel::Field` is that row's value;
-    /// `None` on the creation row, where it reads empty).
-    pub row_record: Option<(u64, Option<u64>)>,
+    /// `None` on the creation row, where it reads empty). A row the host
+    /// could not identify is the error its reads fail with: it is not
+    /// the creation row, and an empty read would pass for a verified one.
+    pub row_record: Option<(u64, Result<Option<u64>, om_data::calc::CalcError>)>,
     /// Fallback for Go to Layout [original layout] outside the script's
     /// starting window or without a script frame.
     pub original_layout: Option<u32>,
@@ -1231,7 +1412,7 @@ impl Window {
             }
             if let Some(draft) = own {
                 cells.extend(draft.cells.clone());
-                typed.extend(draft.typed.iter().copied());
+                typed.extend(draft.user_typed());
             }
             let pinned = own
                 .and_then(|draft| draft.version.map(|version| (draft.table, version)))
@@ -1322,7 +1503,7 @@ impl Window {
                 record: record.or(reserved),
                 cells: draft.cells.clone(),
                 fields: FieldChanges::new(),
-                typed: draft.typed.clone(),
+                typed: draft.user_typed(),
                 skip_validation,
                 privilege_set: privilege_set.clone(),
                 record_number: record_numbers.get(&index).copied(),
@@ -1904,6 +2085,51 @@ impl Window {
         })
     }
 
+    /// Duplicate Record's write of `copy` ([`DuplicateCopy::of`] the
+    /// current record), as [`Self::make_new_record`] writes a new record:
+    /// held in the session [`Self::open_new_record`] opened (`session`),
+    /// with the creation rules of `RecordCreation::DuplicateRecord`. The
+    /// copy's place in the found set, which a calculation it enters reads
+    /// as Get ( RecordNumber ), is after the records of an unsorted found
+    /// set (script oracle s46-record-number-ae: a duplicate of the first of
+    /// nine stores 10), from the provider's found set as it is now, not the
+    /// window's last read of it. A sorted found set's is unmeasured: the
+    /// copy has none, and such a calculation refuses the save (3).
+    pub fn make_duplicate(
+        &mut self,
+        provider: &mut dyn DataProvider,
+        session: bool,
+        copy: DuplicateCopy,
+        privilege_set: Option<String>,
+    ) -> Result<NewRecord, DataError> {
+        let record_number = self
+            .next_unsorted_record_number(provider)
+            .map(RecordNumber::Window);
+        let DuplicateCopy {
+            values,
+            cells,
+            taken,
+        } = copy;
+        self.make_new_record(
+            provider,
+            session,
+            (values, cells),
+            (privilege_set, record_number),
+            RecordCreation::DuplicateRecord,
+            None,
+        )
+        .inspect_err(|error| {
+            // A coded refusal did not create a record. A transport or
+            // verification failure may have committed: retain its
+            // references rather than risk deleting stored data. A
+            // session's own went with it.
+            if error.code.is_some() && !session {
+                let layout = self.state.layout.unwrap_or_default();
+                release_containers(provider, layout, &taken);
+            }
+        })
+    }
+
     /// Make the record [`Self::make_new_record`] made the window's current
     /// one, held as new. A refresh failure does not undo it.
     pub fn adopt_new_record(
@@ -2093,7 +2319,7 @@ impl Window {
             return result;
         }
         if let Some(sort) = sort {
-            self.last_sort = sort;
+            self.last_sort = Some(sort);
             self.last_sort_spec = None;
         }
         self.leave_record();
@@ -2276,20 +2502,24 @@ mod scroll_tests {
             om_data::found::SortOrder::Descending,
         )];
         window.set_layout(1, Some(10));
-        window.last_sort = tasks.clone();
+        window.last_sort = Some(tasks.clone());
         window.set_layout(2, Some(10));
-        assert_eq!(window.last_sort, tasks, "another layout of the same table");
+        assert_eq!(
+            window.last_sort.as_ref(),
+            Some(&tasks),
+            "another layout of the same table"
+        );
         window.set_layout(3, Some(20));
-        assert!(window.last_sort.is_empty(), "a table not sorted yet");
+        assert!(window.last_sort.is_none(), "a table not sorted yet");
         let assignees = vec![SortField::new(
             "First Name",
             om_data::found::SortOrder::Descending,
         )];
-        window.last_sort = assignees.clone();
+        window.last_sort = Some(assignees.clone());
         window.set_layout(1, Some(10));
-        assert_eq!(window.last_sort, tasks);
+        assert_eq!(window.last_sort, Some(tasks));
         window.set_layout(3, Some(20));
-        assert_eq!(window.last_sort, assignees);
+        assert_eq!(window.last_sort, Some(assignees));
     }
 
     #[test]

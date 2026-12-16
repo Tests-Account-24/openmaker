@@ -1056,6 +1056,28 @@ was not instrumented; its position before Save follows the documented
 validation/save contract. Hosted files, portals, other field types,
 Windows and other commit/shortcut paths were not measured by this case.
 
+[O] Records > Go to Record, FileMaker Pro 26.1.1 on macOS
+([#2016](https://github.com/OpenMaker-Dev/openmaker/issues/2016)).
+In fresh local copies with two records, a user typed one character in
+an empty Text field. Ctrl+Down from record 1 and Ctrl+Up from record 2
+each ran OnObjectValidate, OnObjectSave, OnObjectExit and OnRecordCommit,
+in that order. The same field was active on the other record with
+`Get ( RecordOpenState )` 0. Next and Previous from the menu and clicks
+on the [status toolbar arrows](https://github.com/OpenMaker-Dev/openmaker/issues/2028)
+gave the same results. With OnObjectSave returning False, Ctrl+Down,
+Next from the menu and the toolbar's right arrow each stopped after
+Validate and Save. Record 1 stayed current with open state 2 and the
+field retained focus and the character. With OnRecordCommit returning
+False instead, the toolbar's right arrow ran all four triggers. Record
+1 again stayed current with open state 2, but no field was active.
+The triggers appended markers to a global variable. A separate script
+read the markers, record number, active field name and open state after
+each command.
+
+[U] The record number box and slider, exit auto-entry, selection range,
+duplicate objects for the same field, portal rows, hosted files and
+other platforms in these moves.
+
 ### 7.2 Storage
 
 A layout or layout object carries a `ScriptTriggerCache` of `ScriptTrigger`
@@ -2539,8 +2561,16 @@ creating Attachments; its option word is 257.
   Set Field left 77 and 7. Both steps (Set Field and Revert) returned 0
   in all four copies. RecordOpenState was 0 at script start and after
   Revert. [U] A preceding commit or scripted move, a different display
-  order, a click while an edited field is leaving and activation by
-  assistive technology with an editor focused.
+  order and activation by assistive technology with an editor focused.
+- [O] FileMaker Pro 26.1.1 on macOS, two local copies. After Insert Text
+  edited a parent field, a click on the background of saved row 2 ran
+  the [parent's OnObjectExit](https://github.com/OpenMaker-Dev/openmaker/issues/1763).
+  It read active row 0 and related price 33 (the first record). When it
+  returned true, the next script read row 2 and price 7. When it returned
+  false, the next script read row 0 and price 33. Both readings in each
+  copy gave RecordOpenState 2. Revert Record returned 0 and restored
+  state 0. [I] OnObjectValidate and OnObjectSave precede selection too.
+  [U] An exit that changes focus, a paused trigger and hosted files.
 - [O] In [two local copies](https://github.com/OpenMaker-Dev/openmaker/issues/1537)
   in FileMaker Pro 26.1.1 on macOS, four scripts per copy read
   `Last ( Related::Value )` through an unsorted Text equality allowing
@@ -2617,6 +2647,19 @@ creating Attachments; its option word is 257.
   refusal again kept the caret at 4. When the exit was allowed and
   the destination requested Select/perform, the step returned 0 and
   selected both digits in row 1. [U] Partial selections and hosted files.
+- [O] FileMaker Pro 26.1.1 on macOS, local file. Go to Field with
+  Select/perform targeted a payment amount on a back tab. The source
+  field's [OnObjectExit changed layouts](https://github.com/OpenMaker-Dev/openmaker/issues/1688)
+  and returned true. Both destinations used the original table occurrence.
+  On an empty layout the step returned 102 with row 0 and no active
+  field. On a duplicate of the original layout it returned 0 with
+  row 1 active, an active field name of length 14 and the payments
+  panel in front.
+  [I] Look up the field on the destination layout by occurrence and
+  field ID. Reusing the original object IDs for a different field
+  should not bring its panel forward. [U] Different object IDs for
+  the same field, a row already active, Go to Object, Go to Portal Row
+  and hosted files.
 
   [O] In two further local copies on macOS, FileMaker Pro 26.1.1 ran
   [constructed Insert Text steps](https://github.com/OpenMaker-Dev/openmaker/issues/1712)
@@ -2731,6 +2774,19 @@ creating Attachments; its option word is 257.
   [U] When an entered new line starts contributing to the count,
   the trigger sequence for inserts, and counts across windows,
   transactions and hosted files.
+- [O] In FileMaker Pro 26.1.1 on macOS, a local Browse layout had a
+  popover holding two saved rows. Go to Field entered the related
+  Number, Go to Portal Row [2] without Select chose row 2, and Go to
+  Field entered the Number again. The active row read 2 and the field
+  held 7. [Insert Text with no target](https://github.com/OpenMaker-Dev/openmaker/issues/2150),
+  Select off and 9 in text slot 0 returned 0 and left 79 in row 2.
+  Closing the popover then ran validation, save and field exit, and
+  Revert returned 0. [I] With no caret the insert goes at the end of
+  the row's text, as for a field of the layout's own table. [U] A Text
+  field, a caret or selection inside the text, rows being created,
+  hosted files, an empty value (Insert Calculated Result with no
+  calculation), and other steps with no target there, such as Set
+  Field.
 - Delete Portal Row without an active row is 3; with one it deletes the
   row's record (the creation row: nothing) and no row is active
   afterwards; the deletion is the parent's: Revert Record brings it back.
@@ -5644,9 +5700,28 @@ Triggers (7)
   Record, Go to Layout, a mode step, Go to Field, Go to Portal Row, Go to
   Object) runs that field object's OnObjectValidate and OnObjectSave
   before its OnObjectExit, as the user's own exit does (#1030). Changed
-  means the user's typing in that field: a field of the layout's table, or
-  a portal row's field the user typed into its related record. A script's
-  Set Field does not count, and neither does another field of the record.
+  means an unsaved editor change of that field: the user's typing in it
+  (a field of the layout's table, or a portal row's field in that row's
+  related record), or an insert step's entry into its editor. Insert
+  Calculated Result or Insert Text with Select into a Number on the
+  selected portal row enters it (13.24: moving to another column after
+  Insert Calculated Result ran OnObjectSave). [I] So does Insert Text into
+  the field that has the focus, though its value still commits under a
+  script's rules (Writes). On a portal row OpenMaker runs that step
+  only with "Select entire contents" and through an occurrence of the
+  layout's own table (into another table's field it is 3), and counts it
+  as an entry only on a saved row; on a row being created only a cell the
+  user typed into counts. A script's Set Field does not count, and neither
+  does another field of the record or another row's edit.
+  Close Popover applies the same rule to a portal row's field and to a
+  later repetition of the layout's own field
+  ([#1807](https://github.com/OpenMaker-Dev/openmaker/issues/1807)). [O]
+  FileMaker Pro ran only OnObjectExit for an unchanged portal row's
+  Number field, and OnObjectValidate, OnObjectSave and OnObjectExit after
+  Insert Text appended to it (layout-model.md, Close Popover); other
+  cases are [I]. For a named field of the
+  layout's table it still counts a script's Set Field into the field
+  ([#2158](https://github.com/OpenMaker-Dev/openmaker/issues/2158)).
   Revert Record runs OnObjectExit only. A record or related record that
   OnObjectSave's script writes joins the step's own commit. An edit is saved
   once: after its OnObjectSave stage has passed, through a step or the
@@ -6369,7 +6444,15 @@ Writes (2026-10-29; 13.20-13.22; `scripting/host/writes.rs`, `om-provider`
   script's commit writes it: the typed cells of a `ScriptWrite`
   (`ScriptWrite::typed`, a value no script set) are checked as a user's
   entry, and typing into a global sets the session's value, never the
-  record's.
+  record's. [I] Insert Text into the field entered on a portal row's saved
+  record is that field's editor entry for its triggers (Triggers), but its
+  value is a script's: it is committed under a script's rules, with or
+  without Commit Records' "Skip data entry validation", until the user
+  types another value into the editor (`RelatedDraft::user_typed`;
+  [#1807](https://github.com/OpenMaker-Dev/openmaker/issues/1807)).
+  FileMaker's behavior for this insert is unmeasured. Insert Calculated
+  Result, or Insert Text into a Number, on the selected row is the user's
+  entry (13.24).
 - What scripts leave on a record (2026-10-29): the cells Set Field set
   (repetitions too), the related records changed, created or deleted
   through it, and a record New Record made stay with the record when the
@@ -6626,8 +6709,14 @@ Files (the data file steps; Claris script steps reference)
   a volume `private`, which does not exist (826); FileMaker Pro's save
   panels write the volume (`/Macintosh HD/private/tmp/report.pdf`), and
   whether its steps take such a path as one on the startup disk is [U]
-  (#570). OpenMaker's in-app file dialogs convert a native absolute path
-  to this form before the step reads it.
+  (#570). OpenMaker's in-app file dialogs that hand the step text convert
+  a native absolute path to this form before the step reads it. Save
+  Records as PDF's dialog does not: the step saves to the native path
+  chosen, as the system names it, since as text a name that is not UTF-8
+  would become U+FFFD and name another file. That path is not resolved:
+  one that is not absolute or has a `..` part is 826 (`..` folded on
+  the text can leave the folder a symbolic link led to), and it is refused
+  where its text would be under the policy below (`files::chosen_file`).
 - Policy: the steps reach what the user's own OS permissions allow, as in
   FileMaker Pro, and nothing a path does not name plainly. `.` and `..`
   are resolved on the text before the path is used; a relative path whose

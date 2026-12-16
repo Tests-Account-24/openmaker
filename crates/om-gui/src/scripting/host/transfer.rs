@@ -31,10 +31,10 @@ use std::io::Read;
 use std::path::PathBuf;
 
 use om_data::calc::eval::{CalcHost, Context, FieldId};
-use om_data::calc::Value;
+use om_data::calc::{CalcError, Value};
 use om_data::found::FoundSetChange;
-use om_data::host::{CalcNeed, CalcSchema, FieldClass};
-use om_data::runtime::{ErrorCode, HostError, HostResult, TransferCall};
+use om_data::host::{CalcNeed, CalcSchema, FieldClass, FileCalc, VariableSnapshot};
+use om_data::runtime::{ErrorCode, HostError, HostResult, StepVariables, TransferCall};
 use om_data::scripts::save_records::Records;
 use om_transfer::export::{
     self, ExportContext, ExportRecord, ExportRequest, ExportSource, FieldInfo,
@@ -146,7 +146,12 @@ impl WorkerHost<'_> {
     }
 
     /// Export Records and Save Records as Excel (module docs).
-    pub(super) fn export_step(&mut self, call: &TransferCall<'_>) -> HostResult {
+    pub(super) fn export_step(
+        &mut self,
+        call: &TransferCall<'_>,
+        variables: Option<StepVariables<'_>>,
+    ) -> HostResult {
+        self.require_options(false, true)?;
         self.commit_window()?;
         let schema = self.transfer_schema()?;
         let occurrence = self.occurrence().ok_or(ErrorCode::RECORD_MISSING)?;
@@ -266,6 +271,7 @@ impl WorkerHost<'_> {
         let sort = self.sorted_fields(&schema, occurrence);
         let mut source = GuiExport {
             host: self,
+            variables: variables.and_then(|v| VariableSnapshot::of(v.locals, v.globals)),
             schema,
             occurrence,
             found,
@@ -319,6 +325,7 @@ impl WorkerHost<'_> {
             .window
             .last_sort
             .iter()
+            .flatten()
             .filter_map(|s| {
                 let (occurrence, name) = match s.field.split_once("::") {
                     Some((to, name)) => (schema.occurrence_named(to)?.id, name),
@@ -338,18 +345,7 @@ impl WorkerHost<'_> {
         create_folders: bool,
     ) -> HostResult<PathBuf> {
         let documents = self.s.file.data_files.folders.documents.clone();
-        for path in files::candidates(paths, &documents)? {
-            let Some(parent) = path.parent() else {
-                continue;
-            };
-            if path.is_dir() {
-                continue;
-            }
-            if parent.is_dir() || (create_folders && std::fs::create_dir_all(parent).is_ok()) {
-                return Ok(path);
-            }
-        }
-        Err(ErrorCode(om_transfer::code::CANNOT_CREATE).into())
+        export_target(files::candidates(paths, &documents)?, create_folders)
     }
 
     /// Import Records (module docs).
@@ -611,6 +607,9 @@ impl WorkerHost<'_> {
 /// The window's found set as an export reads it.
 struct GuiExport<'a, 'h> {
     host: &'a mut WorkerHost<'h>,
+    /// One copy for the export. Assignments in field calculations stay
+    /// here and do not change the running script's variables.
+    variables: Option<VariableSnapshot>,
     schema: std::sync::Arc<CalcSchema>,
     occurrence: u64,
     found: Vec<i64>,
@@ -629,6 +628,28 @@ struct GuiExport<'a, 'h> {
 }
 
 impl GuiExport<'_, '_> {
+    fn read<T>(
+        &self,
+        read: impl Fn(FileCalc<'_>) -> Result<T, CalcError>,
+    ) -> om_transfer::Result<T> {
+        self.host
+            .file(|file| read(file.with_variables(self.variables.as_ref())))
+            .unwrap_or(Err(CalcError::NOT_SUPPORTED))
+            .map_err(calc_error)
+    }
+
+    /// A raw field read would give an unstored calculation's empty cell.
+    fn computed(
+        &self,
+        occurrence: u64,
+        record: u64,
+        field: u64,
+        repetition: u32,
+    ) -> om_transfer::Result<ExportValue> {
+        self.read(|f| f.read_field(occurrence, record, field, repetition))
+            .map(ExportValue::Computed)
+    }
+
     /// Read the found set's pages once (stored text as entered).
     fn page_text(&mut self, record: i64, name: &str) -> Option<String> {
         if self.pages.is_empty() {
@@ -699,6 +720,7 @@ impl ExportSource for GuiExport<'_, '_> {
                 .occurrence(occurrence)
                 .map_or_else(String::new, |o| o.name.clone()),
             related: occurrence != self.occurrence,
+            qualified: occurrence != self.occurrence,
             ty: field_type(def),
             kind: field_kind(def),
             repetitions: def.repetitions.max(1),
@@ -745,12 +767,7 @@ impl ExportSource for GuiExport<'_, '_> {
                 .into_iter()
                 .map(|r| {
                     (1..=reps)
-                        .map(|rep| {
-                            self.host
-                                .field_value(occurrence, r, field, rep)
-                                .map(ExportValue::Computed)
-                                .map_err(calc_error)
-                        })
+                        .map(|rep| self.computed(occurrence, r, field, rep))
                         .collect()
                 })
                 .collect();
@@ -764,12 +781,7 @@ impl ExportSource for GuiExport<'_, '_> {
                     continue;
                 }
             }
-            out.push(
-                self.host
-                    .field_value(occurrence, record, field, rep)
-                    .map(ExportValue::Computed)
-                    .map_err(calc_error)?,
-            );
+            out.push(self.computed(occurrence, record, field, rep)?);
         }
         Ok(vec![out])
     }
@@ -796,11 +808,7 @@ impl ExportSource for GuiExport<'_, '_> {
                 },
             );
             if !self.groups.contains_key(&key) {
-                let values = self
-                    .host
-                    .file(|f| f.group_summaries(key.0, key.1))
-                    .unwrap_or(Err(om_data::calc::CalcError::NOT_SUPPORTED))
-                    .map_err(calc_error)?;
+                let values = self.read(|f| f.group_summaries(key.0, key.1))?;
                 self.groups.insert(key, values);
             }
             if self.positions.is_empty() {
@@ -818,21 +826,10 @@ impl ExportSource for GuiExport<'_, '_> {
                 .cloned()
                 .map_or_else(ExportValue::empty, ExportValue::Computed));
         }
-        let (bo, bf) = (occurrence, field);
-        om_data::summary::or_invalid(self.host.summary(
-            &Context {
-                occurrence: Some(self.occurrence),
-                record: Some(first),
-                ..Context::new()
-            },
-            FieldId { occurrence, field },
-            FieldId {
-                occurrence: bo,
-                field: bf,
-            },
-        ))
-        .map(ExportValue::Computed)
-        .map_err(calc_error)
+        let summary = FieldId { occurrence, field };
+        let context = Context::record(self.occurrence, first);
+        self.read(|f| om_data::summary::or_invalid(f.export_grand_summary(&context, summary)))
+            .map(ExportValue::Computed)
     }
 
     /// Each record's value as the window's found set shows it, the current
@@ -843,11 +840,7 @@ impl ExportSource for GuiExport<'_, '_> {
         field: u64,
         records: &[u64],
     ) -> om_transfer::Result<Vec<ExportValue>> {
-        let values = self
-            .host
-            .file(|f| f.record_summaries(FieldId { occurrence, field }, records))
-            .unwrap_or(Err(om_data::calc::CalcError::NOT_SUPPORTED))
-            .map_err(calc_error)?;
+        let values = self.read(|f| f.record_summaries(FieldId { occurrence, field }, records))?;
         Ok(values.into_iter().map(ExportValue::Computed).collect())
     }
 }
@@ -1033,6 +1026,26 @@ impl ImportTarget for GuiImport<'_, '_> {
         }
         Ok(())
     }
+}
+
+/// The first of the native `paths` an export can write: no folder, in a
+/// folder that exists, or one made with Create folders (800 otherwise).
+pub(super) fn export_target(
+    paths: impl IntoIterator<Item = PathBuf>,
+    create_folders: bool,
+) -> HostResult<PathBuf> {
+    for path in paths {
+        let Some(parent) = path.parent() else {
+            continue;
+        };
+        if path.is_dir() {
+            continue;
+        }
+        if parent.is_dir() || (create_folders && std::fs::create_dir_all(parent).is_ok()) {
+            return Ok(path);
+        }
+    }
+    Err(ErrorCode(om_transfer::code::CANNOT_CREATE).into())
 }
 
 #[cfg(test)]

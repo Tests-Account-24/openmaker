@@ -640,6 +640,21 @@ impl CalcSchema {
         self.relationships.push(relationship);
     }
 
+    /// `file`'s locale, custom functions and value lists, for a schema
+    /// decoded from a file's table, field, occurrence and relationship
+    /// catalogs alone (Manage Database's edited copy), which do not hold
+    /// them.
+    pub fn adopt_file_settings(&mut self, file: &CalcSchema) {
+        self.locale = file.locale.clone();
+        self.locale_unreadable = file.locale_unreadable;
+        for (id, function) in &file.custom_functions {
+            self.names
+                .add_custom_function(*id, &function.name, function.parameters.len() as u16);
+            self.custom_functions.insert(*id, Arc::clone(function));
+        }
+        self.value_lists.clone_from(&file.value_lists);
+    }
+
     pub fn add_custom_function(&mut self, id: u64, function: CustomFunction) {
         self.names
             .add_custom_function(id, &function.name, function.parameters.len() as u16);
@@ -712,8 +727,10 @@ impl CalcSchema {
 
     /// This file's calculation schema with its base tables, fields and
     /// occurrences replaced by `schema`'s, in `schema`'s order: what
-    /// Specify Calculation names while Manage Database edits the schema.
-    /// Functions, the locale and everything else are kept.
+    /// Specify Calculation names while Manage Database edits the schema,
+    /// as the draft compiles it. The other files' tables its occurrences
+    /// show are kept with their fields. Functions, the locale and
+    /// everything else are kept.
     pub fn with_database_schema(&self, schema: &crate::DatabaseSchema) -> CalcSchema {
         let mut out = self.clone();
         out.tables.clear();
@@ -740,10 +757,28 @@ impl CalcSchema {
                 out.add_field(table.id, def);
             }
         }
+        // An occurrence of another file's table shows that table's fields
+        // as Manage Database's draft names them
+        // (`FormulaSettings::add_occurrences`): bound to the table this
+        // schema imported, which keeps its client-only id.
+        let related = crate::calc_field::RelatedTables::from_calc_schema(self);
         for occurrence in &schema.occurrences {
-            if let Some(table) = occurrence.table_id {
-                out.add_occurrence(occurrence.id, &occurrence.name, table);
+            let table = occurrence
+                .table_id
+                .or_else(|| related.occurrences.get(&occurrence.id).copied());
+            let Some(table) = table else {
+                continue;
+            };
+            if !out.tables.contains_key(&table) {
+                let Some(imported) = self.tables.get(&table) else {
+                    continue;
+                };
+                out.add_table(table, &imported.name);
+                for field in imported.fields.values() {
+                    out.add_field(table, field.clone());
+                }
             }
+            out.add_occurrence(occurrence.id, &occurrence.name, table);
         }
         out
     }

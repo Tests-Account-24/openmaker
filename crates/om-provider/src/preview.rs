@@ -148,13 +148,29 @@ struct Snapshot {
 /// drawn once by a preview and kept by its held record.
 #[derive(Clone, Debug)]
 pub(crate) struct Stamp {
-    uuid: String,
-    date: String,
-    time: String,
-    timestamp: String,
+    pub(crate) uuid: String,
+    pub(crate) date: String,
+    pub(crate) time: String,
+    pub(crate) timestamp: String,
 }
 
 impl Stamp {
+    /// A new UUID and the local clock read now, as a write's rules read
+    /// them unless its record keeps a stamp of its own.
+    pub(crate) fn draw() -> Result<Self, DataError> {
+        let uuid = om_data::rules::record_uuid()
+            .ok_or_else(|| DataError::new("Cannot obtain randomness for a new UUID."))?;
+        let now = chrono::Local::now();
+        let date = now.format("%-m/%-d/%Y").to_string();
+        let time = now.format("%-I:%M:%S %p").to_string();
+        Ok(Self {
+            uuid,
+            timestamp: format!("{date} {time}"),
+            date,
+            time,
+        })
+    }
+
     pub(crate) fn of(environment: &RecordEnvironment) -> Self {
         Self {
             uuid: environment.uuid.clone(),
@@ -826,18 +842,10 @@ impl NativeProvider {
                             let context = match replaced {
                                 // As in hold(), the edit supplies the current
                                 // context, but what the record read at
-                                // creation stays (#1105, #1466). Its clock
-                                // samples do not: their log is shared with
-                                // the held record, and a pending read that
-                                // drew a new one would change what it saves
-                                // (#2032).
+                                // creation stays (#1105, #1466).
                                 true => {
                                     let fresh = window(self)?;
-                                    let clock = fresh.creation_utc_clock.clone();
-                                    WriteContext {
-                                        creation_utc_clock: clock,
-                                        ..crate::transaction::kept_from_creation(&context, fresh)
-                                    }
+                                    crate::transaction::kept_from_creation(&context, fresh)
                                 }
                                 false => context,
                             };
@@ -922,6 +930,18 @@ impl NativeProvider {
                     )
                 }
             };
+        // It replays the clock samples drawn and draws none: a held
+        // record's log is its own, and a sample a pending read added would
+        // be what its commit saves, even after the window discards the
+        // change read (#2032). A value needing a sample not drawn yet is
+        // unknown until a write draws it.
+        let context = WriteContext {
+            creation_utc_clock: context
+                .creation_utc_clock
+                .as_ref()
+                .map(om_data::rules::CreationUtcClock::replay_only),
+            ..context
+        };
         let mut environment = self.rule_environment(record.table, &plan, context)?;
         environment.serials = serials;
         if let Some(stamp) = &stamp {

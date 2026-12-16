@@ -77,6 +77,22 @@ struct CachedReport {
     groups: Option<GroupsResult>,
     plan: Option<PlanResult>,
     list: Option<ListGroupsResult>,
+    /// What Preview found drawing this plan's pages.
+    tried: Option<TriedPages>,
+}
+
+/// The pages of one report plan Preview showed, and whether each drew.
+/// Kept with the plan and the tab panels they were drawn with: a new plan
+/// starts with none, and so does another panel in front, which can make a
+/// page draw that did not.
+#[derive(Debug)]
+struct TriedPages {
+    plan: std::sync::Arc<om_layout::pagination::ReportPlan>,
+    /// The panel each tab control of the layout showed, by control.
+    panels: BTreeMap<u64, u64>,
+    pages: BTreeMap<usize, bool>,
+    /// The layout is refused whichever page is drawn.
+    every_page: bool,
 }
 
 /// The state of an open file.
@@ -611,6 +627,16 @@ impl Session {
         self.record_at(self.current)
     }
 
+    /// A refresh leaves the previous page visible, even if the read fails.
+    /// Its record at this position can belong to a different found set.
+    pub(crate) fn delete_target(&self) -> Option<(u32, i64)> {
+        let key = self.record_page_key(self.current)?;
+        if key.revision != self.revision || Some(key.layout_id) != self.layout {
+            return None;
+        }
+        Some((key.layout_id, self.current_record()?.1.id))
+    }
+
     fn record_page(&self, index: u64) -> Option<&Page> {
         self.cache
             .get(&self.page_offset(index))
@@ -743,6 +769,7 @@ impl Session {
                 groups: None,
                 plan: None,
                 list: None,
+                tried: None,
             });
         }
         std::cell::RefMut::map(cache, |cache| cache.as_mut().unwrap())
@@ -971,10 +998,116 @@ impl Session {
             .map(String::as_str)
     }
 
+    /// The page Preview is on and how many pages it can show: `None` until
+    /// the report is planned, and while no page of it can be drawn
+    /// ([`Self::preview_unavailable`]): the navigator, the Records menu and
+    /// the keyboard offer no pages then (#1368).
     pub fn preview_position(&self) -> Option<(u64, u64)> {
         let plan = self.report_plan().ok()??;
+        if self.unavailable_in(&plan) {
+            return None;
+        }
+        Some(self.planned_position(&plan))
+    }
+
+    /// The page Preview is on and its plan's page count, also while none of
+    /// its pages can be drawn: what calculations read as the page number,
+    /// and the page Preview tries.
+    pub fn planned_preview_position(&self) -> Option<(u64, u64)> {
+        let plan = self.report_plan().ok()??;
+        Some(self.planned_position(&plan))
+    }
+
+    fn planned_position(&self, plan: &om_layout::pagination::ReportPlan) -> (u64, u64) {
         let count = plan.pages.len() as u64;
-        Some((self.preview_page.min(count.saturating_sub(1)), count))
+        (self.preview_page.min(count.saturating_sub(1)), count)
+    }
+
+    /// Preview draws `plan`'s pages with `panels` in front, the panel each
+    /// tab control of the layout shows, by control. What it found drawing
+    /// them with other panels goes: a tab chosen in Browse keeps the plan,
+    /// and a page refused with one panel may draw with another. Whether
+    /// anything known of this plan's pages went.
+    pub fn preview_panels(
+        &self,
+        plan: &std::sync::Arc<om_layout::pagination::ReportPlan>,
+        panels: &BTreeMap<u64, u64>,
+    ) -> bool {
+        let mut cache = self.report.borrow_mut();
+        let Some(cached) = cache.as_mut().filter(|cached| {
+            matches!(&cached.plan, Some(Ok(current)) if std::sync::Arc::ptr_eq(current, plan))
+        }) else {
+            return false;
+        };
+        let this_plan = |tried: &TriedPages| std::sync::Arc::ptr_eq(&tried.plan, plan);
+        if (cached.tried.as_ref()).is_some_and(|tried| this_plan(tried) && tried.panels == *panels)
+        {
+            return false;
+        }
+        let known = cached.tried.as_ref().is_some_and(this_plan);
+        cached.tried = Some(TriedPages {
+            plan: plan.clone(),
+            panels: panels.clone(),
+            pages: BTreeMap::new(),
+            every_page: false,
+        });
+        known
+    }
+
+    /// Preview drew `page` of `plan`, or could not, with the panels last
+    /// given to [`Self::preview_panels`]. Whether that changes what is
+    /// known of the report's pages.
+    pub fn note_preview_page(
+        &self,
+        plan: &std::sync::Arc<om_layout::pagination::ReportPlan>,
+        page: usize,
+        drawn: bool,
+    ) -> bool {
+        self.tried_pages(plan, |tried| {
+            // A page that draws shows the layout's objects are not refused.
+            let refused = tried.every_page && drawn;
+            tried.every_page &= !drawn;
+            tried.pages.insert(page, drawn) != Some(drawn) || refused
+        })
+    }
+
+    /// No page of `plan` can be drawn, whichever it is
+    /// ([`crate::report::objects_refusal`]).
+    pub fn note_preview_refused(
+        &self,
+        plan: &std::sync::Arc<om_layout::pagination::ReportPlan>,
+    ) -> bool {
+        self.tried_pages(plan, |tried| {
+            !std::mem::replace(&mut tried.every_page, true)
+        })
+    }
+
+    fn tried_pages(
+        &self,
+        plan: &std::sync::Arc<om_layout::pagination::ReportPlan>,
+        note: impl FnOnce(&mut TriedPages) -> bool,
+    ) -> bool {
+        let mut cache = self.report.borrow_mut();
+        (cache.as_mut().and_then(|cached| cached.tried.as_mut()))
+            .filter(|tried| std::sync::Arc::ptr_eq(&tried.plan, plan))
+            .is_some_and(note)
+    }
+
+    /// Whether the report Preview shows cannot be drawn at all: its layout
+    /// is refused, or Preview tried every page of its plan and drew none.
+    pub fn preview_unavailable(&self) -> bool {
+        (self.report_plan().ok().flatten()).is_some_and(|plan| self.unavailable_in(&plan))
+    }
+
+    fn unavailable_in(&self, plan: &std::sync::Arc<om_layout::pagination::ReportPlan>) -> bool {
+        let cache = self.report.borrow();
+        (cache.as_ref().and_then(|cached| cached.tried.as_ref()))
+            .filter(|tried| std::sync::Arc::ptr_eq(&tried.plan, plan))
+            .is_some_and(|tried| {
+                tried.every_page
+                    || (tried.pages.len() == plan.pages.len()
+                        && tried.pages.values().all(|drawn| !drawn))
+            })
     }
 
     pub fn go_to_preview(&mut self, page: u64) {
@@ -987,7 +1120,7 @@ impl Session {
         (
             self.layout,
             self.revision,
-            self.preview_position().map_or(0, |p| p.0),
+            self.planned_preview_position().map_or(0, |p| p.0),
             self.paper_revision,
         )
     }

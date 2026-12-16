@@ -47,6 +47,7 @@ pub(crate) struct ToolbarContext<'a> {
     pub height: f32,
     pub mode: Mode,
     pub session: &'a Session,
+    pub document: &'a crate::document::DocumentState,
     pub find: &'a FindState,
     pub tool: LayoutTool,
     pub inspector: bool,
@@ -60,6 +61,8 @@ pub(crate) struct ToolbarContext<'a> {
     /// The toolbar can be used: not under Minimum menus (2.3), which leave
     /// none of its commands.
     pub usable: bool,
+    /// Layout management needs design access and a connection.
+    pub design: bool,
     /// Its record commands (New and Delete Record, Find, Sort, Quick Find)
     /// are available: all menu commands; Editing only leaves them out and
     /// keeps record navigation and Show All (FileMaker Pro 26.0.3, #137's
@@ -138,7 +141,11 @@ fn browse(
         loading: session.is_loading_records(),
     };
     if let Some(index) = navigation(ui, bar, &nav, &mut state.nav_text) {
-        actions.push(Action::GoToRecord(index));
+        // The click also leaves the editor. As in Records > Go to Record,
+        // let the field's exit triggers approve or cancel the move.
+        let mut chosen = vec![Action::GoToRecord(index)];
+        context.document.menu_leaves_field(ui, &mut chosen);
+        actions.extend(chosen);
     }
 
     let disabled_reason = |reason| {
@@ -602,7 +609,7 @@ fn layout(ui: &mut Ui, bar: Rect, context: &ToolbarContext<'_>, actions: &mut Ve
         column(bar, 120.0, 108.0),
         Icon::NewLayout,
         "New Layout / Report",
-        true,
+        context.design,
         false,
     )
     .clicked()
@@ -647,14 +654,15 @@ fn layout(ui: &mut Ui, bar: Rect, context: &ToolbarContext<'_>, actions: &mut Ve
         ),
         Icon::Manage,
         "Manage",
-        true,
+        context.design,
         true,
     );
     egui::Popup::menu(&manage)
         .style(theme::menu_popup_style)
-        // Only Layout mode shows it, and only a design-allowed account
-        // enters Layout mode.
-        .show(|ui| crate::menubar::manage_items(&mut crate::menubar::Drawn(ui), true, actions));
+        // The connection can drop while this menu is open.
+        .show(|ui| {
+            crate::menubar::manage_items(&mut crate::menubar::Drawn(ui), context.design, actions)
+        });
     let inspector = Rect::from_center_size(
         pos2(bar.right() - 35.0, bar.center().y),
         vec2(60.0, bar.height()),

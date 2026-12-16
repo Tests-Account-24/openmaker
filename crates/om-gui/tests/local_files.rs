@@ -2569,6 +2569,19 @@ fn tab_to_name(app: &mut App) {
     });
 }
 
+/// Wait until the text typed into the closed record is the record's edit.
+/// Typing asks the worker to prepare the edit (lock the record), and until
+/// it answers the record counts nothing unsaved. Tab moves the focus
+/// meanwhile and only holds the field's exit, so `Name` having the focus
+/// says nothing of the answer
+/// ([#2092](https://github.com/OpenMaker-Dev/openmaker/issues/2092)).
+fn wait_for_typed_edit(app: &mut App) {
+    common::wait_until(app, "the typed edit's preparation", |app| {
+        assert!(app.state().error().is_none(), "{:?}", app.state().error());
+        common::unsaved(app) && app.state().is_settled()
+    });
+}
+
 /// Type a character and delete it in one frame (the harness's queued
 /// events would each take a frame): the record stays closed.
 fn type_and_delete_in_memo(app: &mut App) {
@@ -2631,10 +2644,12 @@ fn clearing_typed_text_back_to_blank_takes_the_self_default_on_exit() {
         "an untouched field opened the record"
     );
 
-    // A visit that ended with a move to another record takes nothing to
-    // a later one that types nothing.
-    type_and_delete_in_memo(&mut app);
+    // Moving through the blank field without typing also leaves it blank.
+    common::text_field(&app, "Memo").focus();
+    app.run_steps(2);
     move_to_record(&mut app, egui::Key::ArrowDown, "2");
+    assert!(common::text_field(&app, "Memo").is_focused());
+    assert_eq!(memo(&app), "");
     move_to_record(&mut app, egui::Key::ArrowUp, "1");
     assert_eq!(memo(&app), "");
     assert!(!common::editing(&app));
@@ -2653,8 +2668,8 @@ fn clearing_typed_text_back_to_blank_takes_the_self_default_on_exit() {
     app.event(egui::Event::Text("proof".into()));
     app.run_steps(2);
     tab_to_name(&mut app);
+    wait_for_typed_edit(&mut app);
     assert_eq!(memo(&app), "proof");
-    assert!(common::unsaved(&app));
     common::replace(&mut app, "Memo", "");
     assert_eq!(memo(&app), "");
     tab_to_name(&mut app);
@@ -2671,7 +2686,7 @@ fn clearing_typed_text_back_to_blank_takes_the_self_default_on_exit() {
     app.event(egui::Event::Text("proof".into()));
     app.run_steps(2);
     tab_to_name(&mut app);
-    assert!(common::unsaved(&app));
+    wait_for_typed_edit(&mut app);
     common::replace(&mut app, "Memo", "");
     let name = common::text_field(&app, "Name").rect();
     let background = egui::pos2(name.center().x, name.max.y + 50.0);
@@ -2713,6 +2728,20 @@ fn committing_a_typed_clear_saves_its_self_default() {
     common::wait_for_label(&mut app, "saved [Draft] 2");
     app.get_by_label("OK").click();
     wait_for_saved_default(&mut app, "the default's commit");
+
+    // Moving off record 2 must also prepare the default for OnObjectSave.
+    // The untouched field on record 1 must not run the trigger again.
+    move_to_record(&mut app, egui::Key::ArrowDown, "2");
+    type_and_delete_in_memo(&mut app);
+    app.key_press_modifiers(egui::Modifiers::CTRL, egui::Key::ArrowUp);
+    common::wait_for_label(&mut app, "saved [Draft] 2");
+    app.get_by_label("OK").click();
+    common::wait_until(&mut app, "record 1 after the save", |app| {
+        app.state().is_settled() && common::record_number(app) == "1"
+    });
+    move_to_record(&mut app, egui::Key::ArrowDown, "2");
+    assert_eq!(memo(&app), "Draft");
+    assert!(!common::editing(&app));
 
     // Memo stores Draft now. A clear the default puts back on exit is
     // still an edit for the exit's triggers, whether Tab shares the

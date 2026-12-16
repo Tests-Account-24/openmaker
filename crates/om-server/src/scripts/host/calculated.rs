@@ -34,7 +34,7 @@ use om_data::summary::{Break, Found, Summary};
 use om_formula::{Expr, Names};
 use om_hbam::slot::uint_segment;
 use om_hbam::{Field, FieldKind};
-use om_scripts::specs::{SortEntry, SortSpec};
+use om_scripts::specs::SortEntry;
 
 use super::{values, ServerHost, Window};
 use crate::engine::{ReadError, View, NO_LIMIT};
@@ -219,12 +219,13 @@ impl ServerHost {
     /// `GetSummary ( summary ; break )` on the context's record: over the
     /// record's group when the window's found set is sorted by the break
     /// field, over the whole found set when the break field is the summary
-    /// itself, else empty.
+    /// itself, else empty. No break field requests an export's grand
+    /// summary, which also gives a fraction without a sort (x05 gu).
     pub(super) fn get_summary(
         &self,
         context: &Context,
         summary: FieldId,
-        break_field: FieldId,
+        break_field: Option<FieldId>,
     ) -> Result<Value, CalcError> {
         let (table, def) = self
             .schema
@@ -238,6 +239,11 @@ impl ServerHost {
             return Ok(Value::invalid());
         };
         let input = self.summary_input(summary.occurrence, table, &definition, 1)?;
+        let cx = self.cx();
+        let Some(break_field) = break_field else {
+            let value = definition.export_grand(&input.found(), &cx)?;
+            return Ok(value.convert_declared(values::value_type(def.data_type), &cx));
+        };
         let in_table = context
             .occurrence
             .and_then(|o| self.schema.table_of(o))
@@ -261,7 +267,6 @@ impl ServerHost {
                 None => Break::Unsorted,
             }
         };
-        let cx = self.cx();
         let value = definition.group_value(&input.found(), position, by, &cx)?;
         Ok(value.convert_declared(values::value_type(def.data_type), &cx))
     }
@@ -416,28 +421,26 @@ impl ServerHost {
 
     /// Each record's group by `field` when the window's found set is
     /// sorted by it: records equal in every sort field up to that one share
-    /// a group; `None` when the sort does not include the field.
+    /// a group, each read through the occurrence the found set was sorted
+    /// on (#2149); `None` when the sort does not include the field.
     fn break_groups(
         &self,
         window: &Window,
         records: &[u64],
         field: FieldId,
     ) -> Result<Option<Vec<usize>>, CalcError> {
-        let Some(spec) = &window.sort else {
+        let Some(sort) = &window.sort else {
             return Ok(None);
         };
-        let Some(level) = spec
+        let Some(level) = sort
+            .spec
             .fields
             .iter()
             .position(|entry| self.sorts_by(window, entry, field))
         else {
             return Ok(None);
         };
-        let prefix = SortSpec {
-            fields: spec.fields[..=level].to_vec(),
-            ..spec.clone()
-        };
-        self.groups(window.occurrence, records, &prefix)
+        self.groups(sort, level + 1, records)
             .map(Some)
             .map_err(|e| CalcError::from_code(e.0 as u16).unwrap_or(CalcError::NOT_SUPPORTED))
     }

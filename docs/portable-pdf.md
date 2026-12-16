@@ -25,8 +25,10 @@ The other symbols Browse shows, `{{RecordNumber}}`, `{{CurrentDate}}`,
 [calc values](re/calc-values.md), layout calculations), print as Browse shows
 them (`om_data::host::layout::merge_text`): each the value of its `Get`
 function, evaluated on the record the part prints, as a calculation field there
-would be. So do merge variables (`<<$$name>>`, `<<$name>>`, with an optional
-`[n]`) in Preview, with the window's variables. Merge variables in Save
+would be. So do layout calculations (`<<ƒ:formula>>`), compiled from their
+text as Browse compiles them ([desktop client](desktop-client.md)), and merge
+variables (`<<$$name>>`, `<<$name>>`, with an optional `[n]`) in Preview, with
+the window's variables. Merge variables in Save
 Records as PDF and Print still return error 3. `{{RecordNumber}}` is the
 record's position in the found set, or the
 row's number in a portal row. In a header, footer, title or summary part the
@@ -47,14 +49,20 @@ Browse reads them. Refused with 3:
 - A `<<$...>>` Browse shows as written because it is no variable reference
   OpenMaker reads, such as a name with a space, which Set Variable accepts
   ([script runtime](re/script-runtime.md) 13.6).
-- A merge variable, or a symbol other than `{{PageNumber}}`, in an object whose
-  data format presents numbers, dates or times (other than General or as
-  entered): FileMaker formats an object's merge fields with it
-  ([data formats](re/data-format.md)), but whether it formats variables and
-  symbols is unmeasured, and Browse does not.
-- A symbol or variable whose evaluation fails, waits for data that cannot be
-  read, or gives `?`: the report is refused, as for a field, where Browse
-  shows `?`.
+- A merge variable, a layout calculation, or a symbol other than
+  `{{PageNumber}}`, in an object whose data format presents numbers, dates or
+  times (other than General or as entered): FileMaker formats an object's
+  merge fields with it ([data formats](re/data-format.md)), but whether it
+  formats variables, calculations and symbols is unmeasured. Browse formats
+  only a symbol's or a layout calculation's date or time result, with the
+  object's date or time format, and never a number or a merge variable.
+
+A symbol, variable or layout calculation whose evaluation fails, waits for data
+that cannot be read, or gives `?` refuses the report too, as a field does, where
+Browse shows `?`. That refusal carries the evaluation's own error code, such as
+1204 for a layout calculation that does not compile; Save Records as PDF and
+Print return 3 only when the evaluation gives no code, as for `?` or a pending
+read.
 
 ## Supported layout and output contract
 
@@ -65,26 +73,13 @@ Browse reads them. Refused with 3:
   anchors, group summaries, costs and limits.
   Summary parts and ordinary bodies move to a fresh page when needed.
   One [fixed body](report-sections.md#fixed-body-continuation) can span
-  two pages when the break falls between objects.
+  two pages when the break falls between objects. One sliding body
+  without part flag `0x80` keeps its saved height on blank
+  [continuation pages](report-sections.md#sliding-body-continuation).
   Objects that slide up and parts they resize print at their measured heights
   ([report sliding](report-sliding.md)).
-- A fixed caption followed by one merge field may extend up to 2 pt below
-  a trailing grand summary. Preview, PDF and Print keep the label in place
-  and clip it to the part. The label must be upright and at the top level.
-  It cannot slide up or left, have a hide condition or use conditional
-  formatting. The caption cannot contain symbols or merge variables.
-  If sliding shortens the summary, OpenMaker refuses the report. The
-  same text style limits apply as for labels inside the part.
-  [FileMaker Pro's PDF](re/layout-model.md#43-parts) included the label
-  at 2 pt even when the footer began at the summary edge. The ink ended
-  2.75 pt above that edge. At 9 pt Pro sometimes omitted the label.
-  OpenMaker refuses overhangs greater than 2 pt. It checks the frame,
-  so it can clip text, borders or fills at the edge where Pro might
-  omit the label. Even in a top-aligned 17 pt box, a different font or
-  size can put the bottom of a letter below the edge. The limit and
-  clipping behavior for other fonts, sizes, short boxes, vertical
-  alignments, borders and fills are inferred, as are Preview and
-  physical printing.
+- An object may extend below the part that holds its top. It prints at
+  its saved position ([Objects below their part](#objects-below-their-part)).
 - Objects set to Hide when printing (bit `0x200` of their flags,
   [report sliding](report-sliding.md)) do not print, nor does anything they
   hold; like an object beyond the printable width they are not read or
@@ -118,10 +113,19 @@ Browse reads them. Refused with 3:
   Solid colors/borders, font size, regular, bold and italic faces (italic in
   Arial, Helvetica and Optima only), horizontal/vertical alignment,
   padding and measured line wrapping are supported. Header/footer/body backgrounds
-  use the layout style cascade. A body prints in its normal style on
-  every record. FileMaker Pro uses the alternate fill on even rows when
-  body style property 616 is on (layout-model.md 4.3). OpenMaker still
-  omits it ([#1358](https://github.com/OpenMaker-Dev/openmaker/issues/1358)).
+  use the layout style cascade. When the body's normal style turns on
+  property 616 and the part stores an alternate style, every second
+  record prints its body with the alternate style's fill (property 7)
+  in place of the normal fill, as FileMaker Pro 26.1.1 does
+  (layout-model.md 4.3). The count runs over the selected records in
+  print order across groups and pages, and both pieces of a body split
+  across pages take its record's fill. Only the fill was compared with
+  Pro, so the alternate style's borders and other properties are not
+  used: the body keeps its normal borders. Keeping a split body in one
+  fill and counting a print of the current record only as its first
+  record are OpenMaker's inferences. An alternate style with a nonzero,
+  relative or elliptical corner radius (properties 32-35) refuses with
+  error 3, as a rounded part does ([rounded frames](#rounded-frames)).
   Fonts are
   covered in [report fonts](#report-fonts).
 - Calculations the report evaluates when a script prints it, with Save Records
@@ -148,12 +152,19 @@ Browse reads them. Refused with 3:
   relative Documents paths and Create folders convention. With dialog On (or no
   output path), a desktop modal offers the file as a save panel does (Save As
   and Where, opening on the step's own output file or Untitled.pdf in
-  Documents), the record scope, Save and Cancel. The file chosen is a native
-  path, given to the step in FileMaker's form (`files::chosen_path`, as Export
-  Records' dialog does): `/private/tmp/report.pdf` on macOS is
-  `file:/Macintosh HD/private/tmp/report.pdf` (script-runtime.md, Files). The
-  panel is OpenMaker's own chooser, not the platform's, and was not compared
-  with FileMaker Pro's.
+  Documents), the record scope, Save and Cancel. The file chosen is the
+  native path the step saves to, as the system names it. Its FileMaker path,
+  which is text, is made only for the checks below, never to save to: a
+  name that is not UTF-8 would become one with U+FFFD and save over another
+  file. It is not resolved either: a path that is not absolute
+  (`C:report.pdf` on Windows) or has a `..` part is 826, since `..` folded on the text can leave the folder a symbolic
+  link led the panel to, so Where `A/link/..` saves nothing. What a typed
+  path refuses (a NUL, a `:` in a Windows name, a macOS volume that is not
+  mounted) is refused too (script-runtime.md, Files). The panel is
+  OpenMaker's own chooser, not the platform's, and was not compared with
+  FileMaker Pro's; how FileMaker Pro treats a chosen name that
+  is not UTF-8 is unmeasured (macOS refuses such names, and FileMaker Pro
+  does not run on Linux).
   File > Save/Send Records As > PDF and the toolbars' Save as PDF run this step
   with its dialog ([desktop client](desktop-client.md#export-records-and-savesend-records-as)).
   Automatically open uses the existing system-open helper after successful saving.
@@ -177,7 +188,9 @@ of one such report on a single page ([layout model 4.3](re/layout-model.md#43-pa
 A combined desktop build printed the same text at 90% on landscape
 Letter paper. The last row started about 5.4 pt higher in OpenMaker
 after normalizing the pages to the same width. Support for other layouts,
-including ones with a header, is inferred.
+including ones with a header, is inferred. Without the bit, FileMaker Pro
+printed the same body on six pages and OpenMaker
+[continues it](report-sections.md#sliding-body-continuation) in the same way.
 
 In a grouped report, clearing the leading sub-summary's `0x80` or the
 body's `0x8` left the pages unchanged. Treating the flags as having no
@@ -198,7 +211,8 @@ and text insets are approximations and can change wrapping.
 For multiple cells, Preview, PDF and Print support repetitions 1 through
 255 within the field's declared count, with at most 4,096 repeated cells
 per part. They refuse containers, summaries, other control styles, portal
-rows, hide conditions, sliding left and vertical stacks that slide up.
+rows, sliding left and vertical stacks that slide up. A hide condition
+covers the whole field ([Hide object when](#hide-object-when)).
 A horizontal row can [shrink as a unit](report-sliding.md) and keep a 1 pt overlap
 with another aligned row under the conditions described there.
 An unsupported combination makes Preview unavailable and returns error 3
@@ -211,7 +225,7 @@ print in one column, #925),
 other part flags and combinations,
 malformed or unsupported sub-summary breaks and sorts, break
 keys on other parts, unknown part options or explicit part breaks,
-oversized parts outside the fixed-body case, objects inside any
+oversized parts outside the fixed and sliding body cases, objects inside any
 container but a group, a portal or a tab control's front panel,
 the tab controls [Tab controls](#tab-controls) lists,
 the portals [Portals](#portals) lists, dynamic pictures, the button icons
@@ -226,15 +240,7 @@ variables listed above, mixed rich text outside the cases below,
 unsupported character faces in the runs described below, italic text in a
 family other than Arial, Helvetica or Optima,
 colors outside 0-1, unsupported glyphs/shaping, text overflow outside the
-[field text](#field-text) cases, and objects crossing part boundaries.
-Three kinds of label are the exceptions: a plain header caption that
-extends into the first printed body row ([Page background](#page-background)),
-a fixed label up to 2 pt below the body of a body-only layout
-([Fixed body labels](#fixed-body-labels)), and a fixed caption with one
-merge field up to 2 pt below a trailing grand summary
-([Supported layout and output contract](#supported-layout-and-output-contract)).
-A portal's objects can also extend past the portal's part; each prints
-only inside its row ([Portals](#portals)). Ordinary
+[field text](#field-text) cases. Ordinary
 flat character and paragraph styles, including uniform paragraph leading, can
 be used. A text object's or button's character runs that differ in nothing but
 their color print each in its own: a run's color, else the object's text color,
@@ -283,7 +289,7 @@ The pair must fit on one line, and the value's ink must fit vertically
 on the caption's baseline.
 Conditional formatting, case transforms, symbols in the caption and
 other mixtures of fonts, sizes or faces across the caption and value
-still refuse output. The usual part boundary check still applies.
+still refuse output.
 
 [FileMaker Pro's PDF](re/layout-model.md#82-styled-merge-values) showed
 an 11 pt Arial caption and a 12 pt Helvetica value in a trailing grand
@@ -416,28 +422,15 @@ Each page is painted as FileMaker Pro 26's PDFs paint it (layout-model.md 4.3):
 1. The layout background's fill covers the printable area.
 2. The parts are drawn over it.
 3. From the bottom of the last part down to the bottom of the printable area,
-   the body part's fill continues, without its borders.
+   the body part's fill continues, without its borders. OpenMaker uses
+   the normal fill there even after a row in the alternate fill
+   (inferred; the alternate-fill trial records only the rows).
 
 So a starter Details page is gray down to its bottom margin, as in Pro, and a
 list page is white below its last row.
 
-A plain text label starting in an ordinary header can extend into the
-first body row. The header keeps its height. The label paints in order
-with the other header objects, above the first row's background but
-below its fields. In a FileMaker Pro PDF a filled field covered part of
-two captions ([layout-model.md 4.3](re/layout-model.md#43-parts)).
-The background order, painting the body's borders after the label,
-applying the same rule to labels with frames, repeated headers and
-Preview are inferred.
-The label must be upright, at the top level, without merges, symbols,
-conditional formatting or a hide condition. The next part must be the
-body and the label must fit through the first printed row on that page,
-even after sliding. A portal's object that extends below the header is
-not such a caption: its row clips it inside the header
-([Portals](#portals)). Apart from these captions, portal objects,
-[fixed body labels](#fixed-body-labels) and the trailing grand-summary
-caption in the [output contract](#supported-layout-and-output-contract),
-an object crossing a part boundary refuses.
+A header object that extends below the header paints over the fills of
+the parts it reaches ([Objects below their part](#objects-below-their-part)).
 
 A part edge whose border style is unset draws no line, in Preview, PDF, Print
 and Browse. The starter lists' headers and sub-summaries store a width and
@@ -453,21 +446,54 @@ On a page with a footer, OpenMaker stops the body fill at the footer and
 uses the body's fill even if a summary part ends the page. Both choices are inferred, since Pro was measured only on pages
 that end with a body.
 
-### Fixed body labels
+### Objects below their part
 
-On a layout with just a body, Preview, PDF and Print keep the saved
-frame of a fixed, top-level Text label and clip it at the body bottom.
-OpenMaker accepts a lower edge up to two points past the body bottom
-rounded to the nearest point. The label must be upright, without a hide
-condition, conditional formatting, merge fields or variables. Supported
-layout symbols such as the current date can print there. A label must
-still fit if sliding shortens the body.
+An object belongs to the part that holds its top and may extend below
+it. Preview, PDF and Print keep its saved frame, so its text stays where
+it was placed, and the part keeps its height. What shows below the edge
+depends on the part:
 
-This limit follows [two labels in FileMaker Pro's saved PDFs](re/layout-model.md#43-parts).
-Pro cut ink at the edge and omitted text in lower positions. OpenMaker
-refuses a larger crossing because the omission rule is unknown. Applying
-the limit to other body heights, multiple records, Preview and Print
-is inferred.
+- **Headers.** A top-level object in a header or title header keeps its
+  ink below the header, down to the bottom of the printable area, where
+  it is cut. It paints in order with the other header
+  objects, over the fills of the parts it reaches and under their
+  objects, and over the body fill below the last part. A group, portal
+  or tab control is cut at the header with what it holds, and a portal's
+  object keeps its row clip ([Portals](#portals)).
+- **Other parts.** The part clips the object at its lower edge. The
+  clipped text stays in the PDF.
+- **Below the page.** An object that extends below the printable area,
+  and more than 2 pt below its part, does not print, nor does anything
+  it holds. The 2 pt are measured from the part's edge or, if lower, from
+  that edge rounded to the nearest point. The whole frame decides, so a
+  repeating field prints or is left out with all its repetitions.
+
+These rules follow [FileMaker Pro's saved PDFs](re/layout-model.md#43-parts).
+Captions starting at y=62 in a 76 pt header printed. Ink from captions
+moved lower continued below the header until a filled body field
+covered it. Pro cut a body label and a trailing grand-summary total at
+their part's edge, both at the end of a page. It left out body labels
+whose frames ended 1 pt or more below where the printable area probably
+ended, and printed one ending there. Pro was measured with plain labels
+in a header followed by a body row. Other objects, other following parts,
+title headers, repeated headers, painting the following parts' borders
+after the object, clipping where another part follows on the same page,
+the printable area as the limit, and Preview are inferred.
+
+The body labels and summary totals Pro printed ended at most 2 pt below
+their part, or below the part's edge rounded to the nearest point, and
+OpenMaker printed such labels before it could leave any out. Pro was
+never measured with a part ending at the bottom of the printable area,
+so OpenMaker keeps printing these small overhangs there, cut at the
+part's edge. Whether Pro does is unknown.
+
+Pro also left out a total extending 9 pt below a trailing grand summary
+that met the footer, well inside the printable area, while one extending
+2 pt printed. That rule is unknown, and OpenMaker prints such a total
+cut at the summary's edge
+([#2071](https://github.com/OpenMaker-Dev/openmaker/issues/2071)).
+If sliding shortens a part, an object below its new edge still refuses
+the report ([#108](https://github.com/OpenMaker-Dev/openmaker/issues/108)).
 
 ## Field borders and fill
 
@@ -505,8 +531,12 @@ prints such values is unverified.
 Preview and PDF share the positions, marker styles and labels. They use
 Browse's column layout and omit a label that does not fit beside its box.
 Reports measure the labels in the embedded fonts, so column breaks can
-differ from Browse. The appearance in FileMaker Pro's printed output is
-unmeasured (layout-model.md 5.4).
+differ from Browse. FileMaker Pro was measured printing one 9 point set:
+its marker is an 8 point square 2 points from the field's top left,
+whatever the field's height (layout-model.md 5.4). OpenMaker does not
+print that geometry yet
+([#1353](https://github.com/OpenMaker-Dev/openmaker/issues/1353)); other
+sizes, spacing and clipping are unmeasured.
 
 Reports refuse sliding sets, repeated fields, fields from another file,
 tables with restricted record visibility, the single unlabelled option,
@@ -769,9 +799,12 @@ static picture.
   cloned per shape; arcs flattened into billions of segments; filter
   results at the filter's whole region). `om-gui-pdf-worker --svg`, the PDF
   worker's executable (#566), draws one picture with its allocator capped
-  512 MiB past its input; om-gui kills it after 30 seconds, reads back at
-  most the picture's pixels, runs one at a time, and takes any failure for
-  an SVG that does not draw (error 3). Without the worker beside om-gui,
+  512 MiB past its input. On Linux it turns off its own core dumps: an
+  SVG it cannot bound ends it with an abort, and a dump would first copy
+  up to that memory to the system's crash handler, which the kernel can
+  wait for before the worker exits. om-gui kills it after 30 seconds,
+  reads back at most the picture's pixels, runs one at a time, and takes
+  any failure for an SVG that does not draw (error 3). Without the worker beside om-gui,
   SVG pictures refuse. Preview waits for none of this: a picture or button
   icon not drawn yet is drawn on OpenMaker's one Preview drawing thread
   while the page shows "Loading report pictures…" and the window keeps
@@ -1049,6 +1082,25 @@ A true condition (including a FileMaker `?` result) leaves the object
 out of the page entirely, including its frame, text and container data.
 Its space remains. Hide when printing still takes precedence.
 
+A field object evaluates its condition once, in its first displayed
+repetition, before its cells are drawn, so a hidden field skips the
+reads only drawing needs (`Self` and the condition's own references
+are still read to decide). There `Get ( CalculationRepetitionNumber )`
+is that repetition, `Self` and an unsubscripted reference to the
+repeating field read it, and other fields keep their values. A true
+condition leaves out every cell. For an ordinary (non-repeating) field
+the repetition number is 1, as in its conditional formatting (5.4);
+for hiding that is inferred, not measured: before #1388 OpenMaker
+gave 0, so a field hidden by `Get ( CalculationRepetitionNumber ) = 0`
+now prints. Other objects (a text object's merge fields) keep
+repetition 0. In FileMaker Pro's saved PDFs, two horizontal
+rows starting at repetition 2 compared the repetition number, the
+unsubscripted field and a non-repeating global, and only the row whose
+condition was false printed
+([layout model 5.4](re/layout-model.md#54-field-control-styles-fieldlayoutobjectdisplaytype)).
+Single fields bound to a later repetition, vertical stacks and `Self`
+follow Browse's rule, unmeasured in print.
+
 Inside a portal, the condition runs separately in each populated row.
 It sees that row's related record and row number. Hiding an object
 leaves the row background and spacing intact. In FileMaker Pro's PDF,
@@ -1180,7 +1232,8 @@ Refused (error 3, before any output file or print job):
   on every side;
 - a rounded frame whose border is as wide as, or wider than, its smaller
   dimension (OpenMaker refuses a collapsed or reversed inset);
-- a rounded frame on a picture, and a rounded part.
+- a rounded frame on a picture, and a rounded part, including a body's
+  alternate style when it prints.
 
 This print geometry is inferred from the layout model. FileMaker Pro's
 printed and PDF output for rounded frames is unmeasured. OpenMaker's

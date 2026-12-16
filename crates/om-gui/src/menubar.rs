@@ -68,8 +68,7 @@ pub(crate) struct MenuContext<'a> {
     /// prepared (`om_data::scripts::relookup::available`). A related field
     /// leaves it off: the step does not look up through one (3).
     pub relookup: bool,
-    /// The account may change the file's design: File > Manage's dialogs,
-    /// Layout mode and Script Workspace (`App::design_allowed`).
+    /// The account has design access and the window is connected.
     pub design: bool,
     pub export_records: bool,
     /// The account may print (File > Print, Page Setup; session-identity.md
@@ -102,8 +101,7 @@ pub(crate) struct MenuContext<'a> {
     /// copies the record (Copy Record/Request).
     pub record_copy: bool,
     pub client_license: bool,
-    /// Layout mode has a field placed with the Field tool and not yet
-    /// saved (Save Layout, Revert Layout).
+    /// Layout mode has unsaved changes and can send them to the host.
     pub layout_edit: bool,
     /// A draft or a redo branch can be discarded explicitly.
     pub layout_revert: bool,
@@ -433,7 +431,12 @@ fn app_menu(rows: &mut dyn MenuRows, context: &MenuContext<'_>, actions: &mut Ve
 }
 
 fn file_menu(rows: &mut dyn MenuRows, context: &MenuContext<'_>, actions: &mut Vec<Action>) {
-    if rows.item(om_data::new_file::CREATE_FILE_LABEL, None, false, true) {
+    if rows.item(
+        om_data::new_file::CREATE_FILE_LABEL,
+        None,
+        false,
+        context.launch_available,
+    ) {
         actions.push(Action::ShowCreateNew);
     }
     rows.separator();
@@ -504,7 +507,12 @@ fn file_menu(rows: &mut dyn MenuRows, context: &MenuContext<'_>, actions: &mut V
             actions.push(Action::OpenNetworkFile(String::new()));
         }
     });
-    if rows.item("Open...", Some(shortcuts::OPEN), false, true) {
+    if rows.item(
+        "Open...",
+        Some(shortcuts::OPEN),
+        false,
+        context.launch_available,
+    ) {
         actions.push(Action::ShowOpenFile);
     }
     pending(rows, "Open Quickly...", command(CMD, Key::K));
@@ -1214,7 +1222,7 @@ fn layouts_menu(rows: &mut dyn MenuRows, context: &MenuContext<'_>, actions: &mu
         "New Layout / Report...",
         command(CMD, Key::N),
         false,
-        context.open(),
+        context.open() && context.design,
     ) {
         actions.push(Action::NewLayout);
     }
@@ -1250,7 +1258,12 @@ fn layouts_menu(rows: &mut dyn MenuRows, context: &MenuContext<'_>, actions: &mu
     ) {
         actions.push(Action::LayoutSetup);
     }
-    if rows.item("Manage Layouts...", None, false, true) {
+    if rows.item(
+        "Manage Layouts...",
+        None,
+        false,
+        context.open() && context.design,
+    ) {
         actions.push(Action::ManageLayouts);
     }
     if rows.item(

@@ -34,6 +34,8 @@ pub mod style;
 pub mod triggers;
 pub mod wire;
 
+use std::borrow::Cow;
+
 pub use calcs::{CfCondition, ConditionalFormat, ObjectCalcs};
 pub use data_format::{
     DataFormat, DateFormat, GraphicAlign, GraphicFormat, NumberFormat, TimeFormat,
@@ -54,7 +56,7 @@ pub use triggers::ScriptTrigger;
 pub use wire::{Error, RawField, RawValue, Result};
 
 /// `KScriptTriggers`: the trigger record of a layout or object.
-const TRIGGERS: u64 = 0x30;
+const TRIGGERS: u64 = triggers::CACHE;
 /// A catalog member's name; under a layout's object attributes, the
 /// object's name (layout-model.md 5.5).
 const NAME: u64 = 0x10;
@@ -68,6 +70,8 @@ const TAB_INDEX: u64 = 0x15;
 /// The layout's separate table-view layout `4/5/<id>/0d` (file-metadata.md
 /// 7.1), with an object list of its own.
 const TABLE_VIEW: u64 = 0x0d;
+/// The layout's object store `4/5/<id>/7` (layout-model.md 5).
+const OBJECT_STORE: u64 = 0x07;
 
 /// One decoded layout.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -125,6 +129,14 @@ impl Layout {
         })
     }
 
+    /// The bytes of layout `id`'s object store in `tree`, the record
+    /// [`Self::decode_from_tree`] decodes its objects from: a reader that
+    /// checks the objects before they are decoded reads them here, so it
+    /// checks those that would be decoded, however the key is written.
+    pub fn object_store<'a>(tree: &om_hbam::KeyTree<'a>, id: u64) -> Option<Cow<'a, [u8]>> {
+        tree.at(&[4, 5, id]).and_then(object_store_of)
+    }
+
     /// Decode one layout with its per-object text and its referenced theme.
     /// The tree may be a full file or merged hosted layout (4), theme (6),
     /// font (25) and image-library (31) catalogs.
@@ -145,7 +157,7 @@ impl Layout {
                 .and_then(std::result::Result::ok)
                 .unwrap_or_default(),
             layout_def: bytes(node, 2),
-            object_store: bytes(node, 7),
+            object_store: object_store_of(node).map(Cow::into_owned),
             parts: node
                 .get(3)
                 .into_iter()
@@ -494,6 +506,48 @@ impl Layout {
             property,
         )
     }
+
+    /// One cascaded property of a body `part`'s alternate rows, when its
+    /// normal style turns on property 616 (`-fm-body-alt-background`) and
+    /// the part stores an alternate style (`altStyle`, type `body_alt`,
+    /// whose parent type is `body`); `None` otherwise. With these,
+    /// FileMaker Pro 26.1.1 prints every second record's body in the
+    /// alternate fill (layout-model.md 4.3).
+    pub fn alternate_part_property<'a>(
+        &'a self,
+        part: &'a Part,
+        component: i32,
+        state: i32,
+        property: i32,
+    ) -> Option<&'a Property> {
+        const BODY_ALT: i32 = 35;
+        const BODY_ALT_BACKGROUND: i32 = 616;
+        let on = (self.part_property(part, 1, 1, BODY_ALT_BACKGROUND))
+            .and_then(|p| p.int)
+            .is_some_and(|v| v != 0);
+        if part.kind() != PartKind::Body || !on {
+            return None;
+        }
+        style::resolve_property(
+            Some(part.alt_style.as_ref()?),
+            BODY_ALT,
+            self.def.as_ref().and_then(|def| def.local_styles.as_ref()),
+            &self.theme_styles,
+            component,
+            state,
+            property,
+        )
+    }
+
+    /// The fill (property 7) of a body `part`'s alternate rows, as
+    /// [`Layout::alternate_part_property`] resolves it. Only this fill was
+    /// compared with FileMaker; how the alternate style's other properties
+    /// combine with the normal style is unmeasured.
+    pub fn alternate_part_fill(&self, part: &Part, component: i32, state: i32) -> Option<Color> {
+        self.alternate_part_property(part, component, state, 7)
+            .and_then(|p| p.color)
+    }
+
     pub fn background_style(&self, component: i32, state: i32) -> ResolvedStyle {
         self.resolve_style(
             self.def.as_ref().and_then(|d| d.background_style.as_ref()),
@@ -626,6 +680,12 @@ pub fn theme_reference(tree: &om_hbam::KeyTree<'_>, id: u64) -> Option<u64> {
     catalog_reference(&reference)
 }
 
+/// The object store of the layout `member`: its first key that is the
+/// number 7, as each of its records is looked up.
+fn object_store_of<'a>(member: &om_hbam::Node<'a>) -> Option<Cow<'a, [u8]>> {
+    member.get(OBJECT_STORE).and_then(|store| store.assembled())
+}
+
 /// Layout-model.md 10.5: a field can have a position only in the tab
 /// index. Read the nine-byte entries for repetition one. The object key
 /// is a length-prefixed serial key padded to three bytes.
@@ -698,10 +758,74 @@ fn split_merge_text(text: &str, fields: &[String]) -> Vec<TextRun> {
     out
 }
 
+/// How a layout calculation starts in layout text: Insert > Layout
+/// Calculation writes `<<ƒ:formula>>` into a text object (issue #1247).
+pub const LAYOUT_CALCULATION: &str = "<<ƒ:";
+
+/// The longest layout calculation formula read, in bytes. OpenMaker's
+/// bound [I]: FileMaker Pro's is unmeasured.
+const MAX_LAYOUT_CALCULATION: usize = 64 << 10;
+
+/// The layout calculation `text` starts with: its formula and the byte
+/// length of the whole `<<ƒ:formula>>`. The formula ends at the first `>>`
+/// that closes every `<<` opened in it, outside quoted text (where `\`
+/// escapes the next character) and `/* */` comments. A `//` comment is
+/// not skipped: on one line it cannot be told from the `>>` that ends it.
+/// `None` when `text` starts with none, or with one that is unclosed or
+/// longer than [`MAX_LAYOUT_CALCULATION`]; it is then text.
+pub fn layout_calculation(text: &str) -> Option<(&str, usize)> {
+    let rest = text.strip_prefix(LAYOUT_CALCULATION)?;
+    // Every delimiter is ASCII, which never occurs inside a multibyte
+    // character, so bytes are read and each cut is on a character boundary.
+    let bytes = &rest.as_bytes()[..rest.len().min(MAX_LAYOUT_CALCULATION + 2)];
+    let (mut at, mut depth) = (0, 0usize);
+    while at < bytes.len() {
+        match &bytes[at..] {
+            [b'"', ..] => {
+                at += 1;
+                while *bytes.get(at)? != b'"' {
+                    at += if bytes[at] == b'\\' { 2 } else { 1 };
+                }
+            }
+            [b'/', b'*', ..] => {
+                at += bytes[at + 2..].windows(2).position(|w| w == b"*/")? + 3;
+            }
+            [b'<', b'<', ..] => {
+                depth += 1;
+                at += 1;
+            }
+            [b'>', b'>', ..] if depth == 0 => {
+                return Some((&rest[..at], LAYOUT_CALCULATION.len() + at + 2));
+            }
+            [b'>', b'>', ..] => {
+                depth -= 1;
+                at += 1;
+            }
+            _ => {}
+        }
+        at += 1;
+    }
+    None
+}
+
+/// Byte ranges of the merge-field control tokens in stored layout text. A
+/// layout calculation is passed whole: a token inside it is the formula's.
+/// After an unclosed one no other is looked for, as Browse reads the rest
+/// as text (`om_data::host::layout::merge_text`), so the text is scanned
+/// for calculations once, whatever it holds.
 fn merge_field_ranges(text: &str) -> impl Iterator<Item = std::ops::Range<usize>> + '_ {
-    let mut at = 0;
+    let (mut at, mut calculations) = (0, true);
     std::iter::from_fn(move || loop {
         let start = text[at..].find("<<")? + at;
+        if calculations && text[start..].starts_with(LAYOUT_CALCULATION) {
+            match layout_calculation(&text[start..]) {
+                Some((_, length)) => {
+                    at = start + length;
+                    continue;
+                }
+                None => calculations = false,
+            }
+        }
         let end = text[start + 2..].find(">>")? + start + 2;
         at = end + 2;
         if object::merge_field_spec(&text[start + 2..end]).is_some() {
@@ -871,6 +995,53 @@ mod tests {
                 TextRun::Literal("<<plain>> <<\u{1}\u{3}\u{e}0003D000020101>> ".into()),
                 TextRun::MergeField("Related::Value".into()),
                 TextRun::Literal("!".into())
+            ]
+        );
+    }
+    #[test]
+    fn layout_calculations_end_at_the_brackets_that_close_them() {
+        let token = "<<\u{1}\u{1}\u{e}0003D000020101>>";
+        let long = "1".repeat(MAX_LAYOUT_CALCULATION);
+        for (text, formula) in [
+            (
+                r#"<<ƒ:Get ( RecordNumber ) & "/" & Get ( FoundCount )>> left"#,
+                Some(r#"Get ( RecordNumber ) & "/" & Get ( FoundCount )"#),
+            ),
+            // `>>` and `<<` in quoted text, past an escaped quote, and in
+            // a comment, and a nested `<<...>>`, are the formula's.
+            (
+                r#"<<ƒ:"é>>\"<<" & /* >> " */ x>> & "y">>"#,
+                Some(r#""é>>\"<<" & /* >> " */ x"#),
+            ),
+            (
+                format!("<<ƒ:{token} & 1>> <<ƒ:2>>").as_str(),
+                Some(format!("{token} & 1").as_str()),
+            ),
+            (format!("<<ƒ:{long}>>").as_str(), Some(long.as_str())),
+            // Unclosed, or too long: text.
+            (format!("<<ƒ:{long}1>>").as_str(), None),
+            (r#"<<ƒ:"a>>"#, None),
+            (r#"<<ƒ:"a\">>"#, None),
+            ("<<ƒ:a /* >>", None),
+            ("<<ƒ:<<a>>", None),
+            ("<<ƒ:a >", None),
+            ("<<f:a>>", None),
+        ] {
+            let found = layout_calculation(text);
+            assert_eq!(found.map(|(formula, _)| formula), formula, "{text}");
+            if let Some((formula, length)) = found {
+                assert_eq!(&text[LAYOUT_CALCULATION.len()..length - 2], formula);
+                assert_eq!(&text[length - 2..length], ">>");
+            }
+        }
+        // A merge field's token inside a calculation, even past a quoted
+        // `>>`, is the formula's, and the name goes to the next one.
+        let text = format!(r#"<<ƒ:"a>>" & {token}>> {token}"#);
+        assert_eq!(
+            split_merge_text(&text, &["Name".into()]),
+            [
+                TextRun::Literal(format!(r#"<<ƒ:"a>>" & {token}>> "#)),
+                TextRun::MergeField("Name".into()),
             ]
         );
     }

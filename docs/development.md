@@ -27,6 +27,8 @@ in [architecture.md](architecture.md).
     `libxkbcommon-x11-0`, `libx11-xcb1`, `libxcursor1`, `libxi6`).
     Without them the windows stay on Wayland and web viewers show a note.
     On macOS they use the system's WKWebView, with nothing to install.
+    On Windows they need the Microsoft Edge WebView2 Runtime. The native
+    viewer tests need an interactive desktop with both test windows visible.
   - Saving a FileMaker client license: an unlocked desktop Secret Service
     on Linux (Keychain on macOS, Credential Manager on Windows).
   - Print: CUPS (`lp`).
@@ -40,7 +42,7 @@ in [architecture.md](architecture.md).
 cargo run -p om-gui                                  # desktop client
 OPENMAKER_PROVIDER=mock cargo run -p om-gui          # labeled sample data, no server
 cargo build -p om-gui --features web-viewer          # with embedded web viewers: om-gui and its page host, om-gui-webview
-cargo run -p om-gui --features web-viewer            # then run it (Linux: painted on Wayland, child windows on X11; macOS)
+cargo run -p om-gui --features web-viewer            # then run it on Linux, macOS or Windows
 cargo run -p om-server -- --list-all <file.fmp12>... # OpenMaker Server (see Hosting a file below)
 OM_ADMIN_PASSWORD=<password> cargo run -p om-admin --example mock_console  # Admin Console on sample data, https://localhost:16000
 cargo run -p om-client                               # protocol probe: prints isa/connect/open/login/files usage
@@ -848,11 +850,26 @@ Each of these cost a debugging round:
   keys until it ends. After a test clicks OK in a script's dialog, the
   script still has to end on the worker: wait for `is_settled()` before
   the next key or click.
+- Where the provider prepares edits (`RecordCapabilities::prepare_edit`,
+  local files too), typing into a closed record first asks the worker to
+  lock it. The text shows and a Tab moves the focus at once, but until the
+  answer the record counts nothing unsaved and `is_settled()` is false:
+  wait for both before checking the edit or acting on it.
 - A frame takes the worker's answers until none is left, so a request one
   answer sends (a save after a trigger approves) can be answered in the
   same frame. A test can then never see the state in between, such as
   `common::saving`: check the state before the input and wait for the
   end state.
+- A script that puts a window on another layout (Go to Layout, New Window)
+  can end before the window has that layout's definition. Until the
+  definition arrives the window knows none of that layout's own triggers:
+  on a clean record, File > Close can skip an OnWindowClose stored on the
+  still-loading layout
+  ([#2237](https://github.com/OpenMaker-Dev/openmaker/issues/2237)). A
+  pending script edit makes the close wait for the layout, and the file's
+  own OnWindowClose does not depend on it. Before a command whose layout
+  trigger the test relies on, wait for that window to be in front and
+  `is_settled()`.
 
 ## Debugging
 

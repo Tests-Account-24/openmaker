@@ -419,10 +419,77 @@ pub(super) fn pdf(ui: &mut egui::Ui, d: &mut crate::scripting::PdfDialog) -> Opt
             answer = Some(Answer::Pdf(None));
         }
         let save = widgets::dialog_button(ui, "Save", true, chosen.is_some()).clicked();
-        if let (true, Some(path)) = (save || enter, &chosen) {
-            d.path = path.display().to_string();
+        if let (true, Some(path)) = (save || enter, chosen) {
+            d.path = path;
             answer = Some(Answer::Pdf(Some(d.clone())));
         }
     });
     answer
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+    use super::*;
+
+    /// Save Records as PDF answers with the chosen file's native path
+    /// (#2114), so a name the chooser shows that is not UTF-8 (#670) is
+    /// saved to as itself, not as its lookalike.
+    #[test]
+    fn a_pdf_path_that_is_not_utf8_is_saved_to_as_itself() {
+        use crate::scripting::PdfDialog;
+        use egui_kittest::kittest::Queryable;
+        use egui_kittest::Harness;
+        use std::ffi::OsStr;
+        use std::os::unix::ffi::OsStrExt;
+        let dir = std::env::temp_dir().join(format!("om-gui-pdf-names-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let lookalike = dir.join("Bad\u{FFFD}.pdf");
+        for path in [
+            dir.join(OsStr::from_bytes(b"Bad\xff.pdf")),
+            lookalike.clone(),
+        ] {
+            std::fs::write(path, b"kept").unwrap();
+        }
+        let dialog = PdfDialog {
+            chooser: crate::open_file::SaveChooser::new(dir.clone(), String::new(), "pdf"),
+            path: std::path::PathBuf::new(),
+            current_record: false,
+        };
+        // The bundled fonts have no U+FFFD: it is drawn as a box.
+        let mut app = Harness::builder()
+            .with_context_setup(crate::theme::install)
+            .allow_missing_glyphs()
+            .build_ui_state(
+                |ui, (d, answer): &mut (PdfDialog, Option<Answer>)| {
+                    if let Some(chosen) = pdf(ui, d) {
+                        *answer = Some(chosen);
+                    }
+                },
+                (dialog, None),
+            );
+        // The rows look alike; the second is `Bad\xff.pdf`.
+        let save_row = |app: &mut Harness<'_, (PdfDialog, Option<Answer>)>, row: usize| {
+            app.get_all_by_label("Bad\u{FFFD}.pdf")
+                .nth(row)
+                .unwrap()
+                .click();
+            app.run_steps(2);
+            app.get_by_role_and_label(egui::Role::Button, "Save")
+                .click();
+            app.run_steps(2);
+        };
+        save_row(&mut app, 1);
+        let Some(Answer::Pdf(Some(saved))) = &app.state().1 else {
+            panic!("the row that is not UTF-8 was not saved to");
+        };
+        assert_eq!(saved.path, dir.join(OsStr::from_bytes(b"Bad\xff.pdf")));
+        app.state_mut().1 = None;
+        save_row(&mut app, 0);
+        let Some(Answer::Pdf(Some(saved))) = &app.state().1 else {
+            panic!("the lookalike row was not saved to");
+        };
+        assert_eq!(saved.path, lookalike);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 }

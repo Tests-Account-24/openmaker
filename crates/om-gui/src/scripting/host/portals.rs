@@ -26,10 +26,12 @@
 //! `portal_sort` with portal option `0x8`, `portal_filter`) numbers them as
 //! Browse shows them (#192, [`WorkerHost::order_rows`]), and a row a step
 //! moves to keeps its record from then on ([`Portal::own_order`]). Only a
-//! sort or filter that does not decode leaves the order unknown: the active
-//! row then reads no record, and a step that writes, deletes or goes to its
-//! record is refused (3; the error alert says why) rather than reach
-//! another record.
+//! sort or filter that does not decode leaves the order unknown: a read
+//! through the active row then fails (3), and a step that writes, deletes
+//! or goes to its record is refused (3; the error alert says why) rather
+//! than reach another record. The creation row is the exception for reads
+//! where that order cannot move it ([`WorkerHost::fixed_creation_row`]):
+//! a step that chose it there reads it empty, as a click on it does.
 //!
 //! A click in a portal row (a button there, `Start::Button`) brings the
 //! row's record from the window, which drew the rows in the portal's own
@@ -63,7 +65,7 @@ use om_layout::ObjectKind;
 use super::super::window::{Cells, PreparedDraft, RelatedDraft, RelatedSelfPreview};
 use super::super::PortalRow;
 use super::writes::{cell_of, Assignment};
-use super::{data_error, note_failure, Act, WorkerHost, BEGUN_RECORD};
+use super::{data_error, note_failure, Act, PortalTarget, WorkerHost, BEGUN_RECORD};
 use crate::scripting::PortalIdentity as Row;
 use crate::worker::{LineParent, LinePreview};
 
@@ -262,7 +264,7 @@ impl super::Held {
     fn held_row(&mut self, window: u32, owner: Option<(u32, i64)>) -> Option<&mut PortalRow> {
         match &mut self.act {
             Act::Portal {
-                row_owner: Some(parent),
+                target: PortalTarget::Bound(parent),
                 row: Some(row),
                 ..
             } if self.window == window && Some(*parent) == owner => Some(row),
@@ -302,10 +304,18 @@ impl WorkerHost<'_> {
     /// Resolve the selected row and its Number editor together
     /// (Insert Calculated Result and Insert Text, script-runtime.md 13.24).
     pub(super) fn insert_editor(&mut self, field: FieldRef) -> Option<InsertEditor> {
+        let row = self.s.file.window.state.portal?;
+        // In an order that does not read, a creation row a step chose is
+        // written as Set Field writes it there: refused (3).
+        if row.identity == Some(Row::Creation)
+            && !row.uses_identity()
+            && self.portal_by_id(row.object).is_some_and(|p| p.ordered)
+        {
+            return None;
+        }
         let file = &self.s.file;
         let state = &file.window.state;
         let layout = state.layout?;
-        let row = state.portal?;
         if row.occurrence != field.occurrence
             || row.row == 0
             || (row.field.is_some() && !matches!(row.identity, Some(Row::New(_))))
@@ -377,7 +387,7 @@ impl WorkerHost<'_> {
                         || !key.matches(draft)
                         || !draft.typed.is_empty()
                         || !draft.saved.is_empty()
-                        || draft.inserted_original.is_some()
+                        || !draft.inserted.is_empty()
                         || draft.related_self.is_some()
                         || draft.cells.len() != 1
                         || draft.cells.contains_key(&field.field)
@@ -897,6 +907,30 @@ impl WorkerHost<'_> {
             .ok_or(HostError::Error(ErrorCode::RECORD_MISSING))
     }
 
+    /// The number of the creation row of a portal whose order does not read
+    /// ([`Portal::ordered`]), when that order cannot move it. In a portal
+    /// that scrolls the creation row follows the saved rows and the records
+    /// being created; in one that does not it comes before the saved rows
+    /// or not at all. So only how many saved rows show can move it. An
+    /// unread sort leaves that count alone. A filter, readable or not, can
+    /// change it unless no related record is left past the initial row:
+    /// even a readable filter can read the row's number (`Get (
+    /// RecordNumber )`), which follows the sort.
+    pub(super) fn fixed_creation_row(&mut self, portal: &Portal) -> HostResult<Option<u64>> {
+        if Some(portal.occurrence) == self.s.file.occurrence {
+            return Ok(None);
+        }
+        if portal.scrolls
+            && portal.filtered
+            && !self
+                .related_rows(portal.occurrence)?
+                .is_none_or(|rows| rows.len() <= portal.first)
+        {
+            return Ok(None);
+        }
+        self.number_of(portal, Row::Creation)
+    }
+
     /// A step that writes, deletes or goes to the record of `portal`'s
     /// active row is refused (3) when the portal sorts or filters its
     /// rows, whose order is not known here.
@@ -1055,14 +1089,18 @@ impl WorkerHost<'_> {
         };
         // Choose from the same rows we numbered. A trigger may remove
         // this record or draft before the step can enter it.
+        let numbered = row
+            .checked_sub(first)
+            .and_then(|n| usize::try_from(n).ok())
+            .and_then(|index| targets.get(index).copied());
+        let layout = self
+            .s
+            .file
+            .window
+            .state
+            .layout
+            .ok_or(ErrorCode::RECORD_MISSING)?;
         let identity = if found {
-            let layout = self
-                .s
-                .file
-                .window
-                .state
-                .layout
-                .ok_or(ErrorCode::RECORD_MISSING)?;
             let (id, _) = self
                 .found_row(layout, row)?
                 .ok_or(ErrorCode::RECORD_MISSING)?;
@@ -1073,14 +1111,12 @@ impl WorkerHost<'_> {
             }
             Some(Row::Record(id as u64))
         } else if portal.ordered {
-            None
+            // Which record a row shows is unknown here, but the creation
+            // row can still be where its number says.
+            (numbered == Some(Row::Creation) && self.fixed_creation_row(&portal)? == Some(row))
+                .then_some(Row::Creation)
         } else {
-            Some(
-                row.checked_sub(first)
-                    .and_then(|n| usize::try_from(n).ok())
-                    .and_then(|index| targets.get(index).copied())
-                    .ok_or(ErrorCode::RECORD_MISSING)?,
-            )
+            Some(numbered.ok_or(ErrorCode::RECORD_MISSING)?)
         };
         // Without Select the active field and repetition stay put (13.24).
         // A peer may have replaced the record at this number during a pause.
@@ -1092,6 +1128,15 @@ impl WorkerHost<'_> {
                 r.occurrence == portal.occurrence && r.row == row && r.identity == identity
             })
         {
+            // In an order that does not read, the move below binds the
+            // creation row by its number, so a write there is refused (3).
+            // Keeping the user's click binding would let Set Field create
+            // a record through it.
+            if !found && portal.ordered {
+                if let Some(active) = self.s.file.window.state.portal.as_mut() {
+                    active.binding = crate::scripting::PortalBinding::Position;
+                }
+            }
             return Ok(true);
         }
         let target = PortalRow {
@@ -1104,10 +1149,12 @@ impl WorkerHost<'_> {
             repetition,
         };
         if found {
-            let state = &self.s.file.window.state;
-            let (layout, from) = state
-                .layout
-                .zip(state.record)
+            let from = self
+                .s
+                .file
+                .window
+                .state
+                .record
                 .ok_or(ErrorCode::RECORD_MISSING)?;
             self.run_act(
                 Act::FoundRow {
@@ -1125,7 +1172,7 @@ impl WorkerHost<'_> {
             // row if the trigger starts a draft there.
             self.run_act(
                 Act::Portal {
-                    row_owner: None,
+                    target: PortalTarget::Object(layout),
                     row: Some(target),
                     select,
                 },
@@ -1295,7 +1342,7 @@ impl WorkerHost<'_> {
             }
             return self.run_act(
                 Act::Portal {
-                    row_owner: None,
+                    target: PortalTarget::Object(layout),
                     row: Some(PortalRow {
                         object: portal.object,
                         occurrence: portal.occurrence,
@@ -1311,7 +1358,12 @@ impl WorkerHost<'_> {
             );
         }
         if let Some(portal) = self.portal_of(id) {
-            return self.enter_portal_field(portal, id, (repetition.max(1), false));
+            return self.enter_portal_field(
+                portal,
+                id,
+                (repetition.max(1), false),
+                PortalTarget::Object(layout),
+            );
         }
         let result = match field {
             Some(field) => self.run_act(
@@ -1372,7 +1424,7 @@ impl WorkerHost<'_> {
     pub(super) fn leave_objects(&mut self) -> HostResult {
         self.run_act(
             Act::Portal {
-                row_owner: None,
+                target: PortalTarget::Leave,
                 row: None,
                 select: false,
             },
@@ -1403,7 +1455,7 @@ impl WorkerHost<'_> {
             .ok_or(ErrorCode::RECORD_MISSING)?;
         self.run_act(
             Act::Portal {
-                row_owner: Some(owner),
+                target: PortalTarget::Bound(owner),
                 row: Some(row),
                 select,
             },
@@ -1419,11 +1471,39 @@ impl WorkerHost<'_> {
         portal: Portal,
         object: u64,
         (repetition, select): (u32, bool),
+        target: PortalTarget,
     ) -> HostResult {
+        let row = self.portal_entry_row(portal, object, repetition)?;
+        if row.identity.is_some() {
+            return self.enter_bound_row(row, select);
+        }
+        self.run_act(
+            Act::Portal {
+                target,
+                row: Some(row),
+                select: select && row.field.is_some(),
+            },
+            0,
+        )?;
+        if row.field.is_none() {
+            return Err(ErrorCode::RECORD_MISSING.into());
+        }
+        Ok(())
+    }
+
+    fn portal_entry_row(
+        &mut self,
+        portal: Portal,
+        object: u64,
+        repetition: u32,
+    ) -> HostResult<PortalRow> {
         if let Some(mut row) = self.active_related_row(&portal) {
+            // A trigger can select a row on the new layout. Never fall
+            // back to its position if that row has already disappeared.
+            row.identity.ok_or(ErrorCode::RECORD_MISSING)?;
             row.field = Some(object);
             row.repetition = repetition;
-            return self.enter_bound_row(row, select);
+            return Ok(row);
         }
         // Its first drawn row: the initial row.
         let (offset, rows) = self.numbered_rows(&portal)?;
@@ -1440,27 +1520,15 @@ impl WorkerHost<'_> {
             .filter(|r| r.object == portal.object && r.row > 0)
             .map_or(first, |r| r.row);
         let some = rows >= first;
-        self.run_act(
-            Act::Portal {
-                row_owner: None,
-                row: Some(PortalRow {
-                    object: portal.object,
-                    occurrence: portal.occurrence,
-                    row: if some { row.clamp(first, rows) } else { 0 },
-                    identity: None,
-                    binding: crate::scripting::PortalBinding::Position,
-                    field: some.then_some(object),
-                    repetition: if some { repetition } else { 1 },
-                }),
-                // Go to Field [Select/perform] selects the field's text.
-                select: select && some,
-            },
-            0,
-        )?;
-        if !some {
-            return Err(ErrorCode::RECORD_MISSING.into());
-        }
-        Ok(())
+        Ok(PortalRow {
+            object: portal.object,
+            occurrence: portal.occurrence,
+            row: if some { row.clamp(first, rows) } else { 0 },
+            identity: None,
+            binding: crate::scripting::PortalBinding::Position,
+            field: some.then_some(object),
+            repetition: if some { repetition } else { 1 },
+        })
     }
 
     /// The name of the active portal object, or of the field in its row
@@ -1529,6 +1597,44 @@ impl WorkerHost<'_> {
         Some((field, table))
     }
 
+    fn related_field_object(&mut self, field: FieldRef) -> Option<(u32, u64)> {
+        let layout = self.s.file.window.state.layout?;
+        let render = self.render(layout)?;
+        let object = render
+            .layout
+            .objects
+            .objects
+            .iter()
+            .find(|o| {
+                o.field_spec().is_some_and(|s| {
+                    om_layout::occurrence_id(s.table_key) == Some(field.occurrence)
+                        && s.field_id() == Some(field.field)
+                })
+            })
+            .map(|o| o.id)?;
+        let repetitions = self
+            .schema()
+            .and_then(|s| s.field(field.occurrence, field.field))
+            .map_or(1, |f| f.repetitions.max(1));
+        (field.repetition.max(1) <= repetitions).then_some((layout, object))
+    }
+
+    /// The exit already ran. Resolve the destination without firing another exit.
+    pub(super) fn portal_field_after_switch(&mut self, field: FieldRef) -> HostResult<PortalRow> {
+        let (_, object) = self
+            .related_field_object(field)
+            .ok_or(ErrorCode::FIELD_MISSING)?;
+        let portal = self.portal_of(object).ok_or(HostError::Unsupported)?;
+        if portal.occurrence != field.occurrence {
+            return Err(HostError::Unsupported);
+        }
+        let row = self.portal_entry_row(portal, object, field.repetition.max(1))?;
+        if row.field.is_none() {
+            return Err(ErrorCode::RECORD_MISSING.into());
+        }
+        Ok(row)
+    }
+
     /// Go to Field into a field of a related occurrence (s35 A3): the
     /// field of a portal of that occurrence, entered in the active row,
     /// else the first row (a portal without rows: 101); a related field
@@ -1536,34 +1642,19 @@ impl WorkerHost<'_> {
     /// repetition it does not have, is 102. A missing active row stays
     /// the target so a later write also fails.
     pub(super) fn go_to_portal_field(&mut self, field: FieldRef, select: bool) -> HostResult {
-        let object = self.s.file.window.state.layout.and_then(|layout| {
-            let render = self.render(layout)?;
-            render
-                .layout
-                .objects
-                .objects
-                .iter()
-                .find(|o| {
-                    o.field_spec().is_some_and(|s| {
-                        om_layout::occurrence_id(s.table_key) == Some(field.occurrence)
-                            && s.field_id() == Some(field.field)
-                    })
-                })
-                .map(|o| o.id)
-        });
-        let repetitions = self
-            .schema()
-            .and_then(|s| s.field(field.occurrence, field.field))
-            .map_or(1, |f| f.repetitions.max(1));
-        let Some(object) = object.filter(|_| field.repetition.max(1) <= repetitions) else {
+        let Some((layout, object)) = self.related_field_object(field) else {
             self.leave_objects()?;
             return Err(ErrorCode::FIELD_MISSING.into());
         };
         // Act::Portal applies Select/perform only after the exit triggers agree.
         match self.portal_of(object) {
             Some(portal) => {
-                let entered =
-                    self.enter_portal_field(portal, object, (field.repetition.max(1), select));
+                let entered = self.enter_portal_field(
+                    portal,
+                    object,
+                    (field.repetition.max(1), select),
+                    PortalTarget::Field(layout, field),
+                );
                 // Clearing a missing active target would send the next
                 // Set Field to the first related record.
                 if entered.is_err() && self.active_related_row(&portal).is_none() {
@@ -1640,7 +1731,7 @@ impl WorkerHost<'_> {
                 related.retain(|d| !removed(d));
                 related.push(RelatedDraft {
                     first_totals: Default::default(),
-                    inserted_original: None,
+                    inserted: Default::default(),
                     line_display: Default::default(),
                     assigned_inputs: Default::default(),
                     key: crate::scripting::DraftKey::fresh(),
@@ -1746,9 +1837,9 @@ impl WorkerHost<'_> {
     }
 
     /// A scalar read and Go to Related Record must agree on which row
-    /// the script chose. In a related portal a stale position has no
-    /// value and cannot supply the destination record. A found-set
-    /// portal still reads by position.
+    /// the script chose. In a related portal a stale position cannot be
+    /// read and cannot supply the destination record. A found-set portal
+    /// still reads by position.
     pub(super) fn active_row_target(&mut self, occurrence: u64) -> HostResult<Option<Row>> {
         let Some((portal, active)) = self.active_row(occurrence) else {
             return Ok(None);
@@ -1763,6 +1854,15 @@ impl WorkerHost<'_> {
             return Ok(Some(unsaved));
         }
         if portal.ordered {
+            // Go to Portal Row chose the creation row where the order
+            // could not move it. It must still be there.
+            if active.identity == Some(Row::Creation) {
+                match self.fixed_creation_row(&portal)? {
+                    Some(row) if row == active.row => return Ok(Some(Row::Creation)),
+                    Some(_) => return Err(ErrorCode::RECORD_MISSING.into()),
+                    None => {}
+                }
+            }
             return Err(ErrorCode::UNAVAILABLE.into());
         }
         if Some(occurrence) == self.s.file.occurrence {
@@ -1966,6 +2066,7 @@ impl WorkerHost<'_> {
                         }
                         // A replacement supersedes an earlier field save.
                         draft.typed.remove(&cell);
+                        draft.inserted.remove(&cell);
                         draft.saved.remove(&cell);
                         if let Some(baseline) = assigned {
                             draft.assigned_inputs.insert(cell, baseline);
@@ -1975,7 +2076,7 @@ impl WorkerHost<'_> {
                     }
                     None => related.push(RelatedDraft {
                         first_totals: Default::default(),
-                        inserted_original: None,
+                        inserted: Default::default(),
                         line_display: Default::default(),
                         assigned_inputs: assigned.into_iter().map(|v| (cell, v)).collect(),
                         key: crate::scripting::DraftKey::fresh(),
@@ -2034,7 +2135,7 @@ impl WorkerHost<'_> {
                     .related
                     .push(RelatedDraft {
                         first_totals: Default::default(),
-                        inserted_original: None,
+                        inserted: Default::default(),
                         line_display: Default::default(),
                         assigned_inputs: Default::default(),
                         key,
@@ -2448,7 +2549,7 @@ impl WorkerHost<'_> {
             // OnObjectSave reads the new value before its stage completes.
             let saving = (self.s.file.window.id(), TriggerEvent::ObjectSave.id());
             if !self.s.firing.values().any(|f| *f == saving)
-                || self.calculation_row(occurrence, record) != Some((related, Some(row)))
+                || self.calculation_row(occurrence, record) != Some((related, Ok(Some(row))))
             {
                 return None;
             }
@@ -2820,17 +2921,21 @@ impl WorkerHost<'_> {
         Some(cache)
     }
 
+    /// The active line while OnObjectSave runs. A row the host could not
+    /// identify is none of the lines.
     fn saving_line(&self, parent: u64, current: u64) -> Option<(u64, Option<u64>)> {
         let saving = (
             self.s.file.window.id(),
             om_data::runtime::TriggerEvent::ObjectSave.id(),
         );
-        self.s
+        let (portal, row) = self
+            .s
             .firing
             .values()
             .any(|f| *f == saving)
             .then(|| self.calculation_row(parent, current))
-            .flatten()
+            .flatten()?;
+        Some((portal, row.ok()?))
     }
 
     /// A total can be read in a different script before there is any
@@ -3447,15 +3552,27 @@ impl WorkerHost<'_> {
         draft.cells.get(&cell).cloned().flatten()
     }
 
-    // Delete Portal Row drops these drafts before Revert can see them.
-    // A provider transaction settles its own acquisitions at commit or revert.
     fn release_removed_containers(&mut self, removed: impl Fn(&RelatedDraft) -> bool) {
+        let references = self.related_container_releases(removed);
+        self.release_related_containers(references);
+    }
+
+    /// Check ownership while the provider still holds its transaction.
+    /// Commit or rollback will settle the provider's own acquisitions.
+    pub(super) fn related_container_releases(
+        &mut self,
+        removed: impl Fn(&RelatedDraft) -> bool,
+    ) -> Vec<(u64, String)> {
         let mut references = self.related_container_drafts(removed);
         if !references.is_empty() {
             self.leave_provider_owned(&mut Vec::new(), &mut references);
-            for (table, reference) in references {
-                let _ = self.p().adjust_related_container(table, &reference, -1);
-            }
+        }
+        references
+    }
+
+    pub(super) fn release_related_containers(&mut self, references: Vec<(u64, String)>) {
+        for (table, reference) in references {
+            let _ = self.p().adjust_related_container(table, &reference, -1);
         }
     }
 
@@ -3468,19 +3585,28 @@ impl WorkerHost<'_> {
             return Vec::new();
         };
         let mut out = Vec::new();
-        for draft in &self.s.file.window.state.uncommitted.related {
+        let open = &self.s.file.window.state.uncommitted;
+        for draft in &open.related {
             if !selected(draft) {
                 continue;
             }
             let Some(table) = schema.table(draft.table) else {
                 continue;
             };
-            for (cell, value) in &draft.cells {
+            let cells = if draft.deleted {
+                let Some(cells) = open.deleted_row_containers.get(&draft.key) else {
+                    continue;
+                };
+                cells
+            } else {
+                &draft.cells
+            };
+            for (cell, value) in cells {
                 let container = table
                     .fields
                     .values()
                     .any(|f| f.id == *cell && f.value_type == om_data::calc::ValueType::Container);
-                if let Some(value) = value.as_ref().filter(|_| container && !draft.deleted) {
+                if let Some(value) = value.as_ref().filter(|_| container) {
                     if om_data::containers::reference(value).is_some() {
                         out.push((draft.table, value.clone()));
                     }
@@ -3878,7 +4004,7 @@ impl WorkerHost<'_> {
             record: None,
             cells: draft.cells.clone(),
             fields: om_data::FieldChanges::new(),
-            typed: draft.typed.clone(),
+            typed: draft.user_typed(),
             skip_validation: false,
             privilege_set: set.clone(),
             record_number: numbers.get(&index).copied(),
@@ -4004,7 +4130,7 @@ impl WorkerHost<'_> {
                 && draft.record == record.and_then(|id| u64::try_from(id).ok())
             {
                 cells.extend(draft.cells.clone());
-                typed.extend(draft.typed.iter().copied());
+                typed.extend(draft.user_typed());
             }
         }
         if !cells.is_empty() {
@@ -4029,7 +4155,7 @@ impl WorkerHost<'_> {
                     None => None,
                 },
                 cells: draft.previewed_cells(),
-                typed: draft.typed.clone(),
+                typed: draft.user_typed(),
             });
         }
         Some(pending)

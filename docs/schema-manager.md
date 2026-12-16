@@ -554,7 +554,20 @@ established:
     stored fields, by a value list's order or by Japanese text, or one
     with other than `=` predicates on stored text fields whose start side
     has no auto-entry other than a `Get ( UUID )` key (record-writes.md,
-    Lookups);
+    Lookups). In a file on this computer, a lookup refused only for its
+    match fields is saved when the record rules the file's writes use
+    plan its table with it, as the draft would save it: the local Number
+    key matched by its text against an indexed Text calculation
+    ([#1435](https://github.com/OpenMaker-Dev/openmaker/issues/1435)),
+    for example. The draft's table, field, occurrence and relationship
+    catalogs are planned with the open file's locale, custom functions
+    and value lists. A table the rules refuse for another reason keeps
+    the lookup refused, as does a relationship or order the check above
+    refuses, and a match key computed from `Random`, which a write draws
+    again each time it computes the record (record-writes.md, "A match
+    field the write computes itself"). Only the tables holding such a
+    lookup are planned, once per change. Hosted files keep the check
+    above;
   - deleting a relationship, occurrence, table or copied field a lookup
     reads, and changing the match fields or sort order of a relationship
     a lookup or related auto-entered formula follows (their triggers are
@@ -765,12 +778,26 @@ wrote under the primary weights alone does not stay behind.
   such a formula shows `Items::<Field Missing>`. FileMaker Pro opens the
   related file when Manage Database opens (file-metadata.md U11). What it
   shows for such a field when the file cannot be opened was not measured.
-  Such formulas cannot be staged yet: the draft refuses a formula that
-  reads a field of another file's table with error 3, also a calculation
-  field's unchanged one when another of its options changes
-  ([#1945](https://github.com/OpenMaker-Dev/openmaker/issues/1945)). An
-  auto-entered or validation formula left as it is keeps its options
-  editable.
+  Specify Calculation names an open related file's fields as the draft
+  does. New formulas over them cannot be staged yet: what FileMaker
+  writes for such an input (its trigger, its listing in the dependency
+  index, the reader's storage and option `0x80000`) is not established
+  (schema-path.md 5.12), so the draft refuses a formula typed or edited to
+  read a field of another file's table with error 3
+  ([#1945](https://github.com/OpenMaker-Dev/openmaker/issues/1945)).
+  While that file is not open, the field's name is not known and such
+  text does not compile: error 102 (Field is missing). A calculation
+  field's formula left as it is keeps what the file lists for it, open or
+  not (Specify Calculation's OK compiles the text shown, so the dialog
+  needs the file open): its direct triggers, the table's lists and option
+  `0x80000` stay as they are, so only the options none of them depends on
+  (result, repetitions, indexing) may change, and a change of its stored
+  or global storage or of "Do not evaluate if all referenced fields are
+  empty" is refused with error 3. When another calculation's change
+  rebuilds the table's lists, such a calculation keeps option `0x80000`
+  as the file has it, cleared only when an input of its own file is not
+  pure (OpenMaker's choice). An auto-entered or validation formula left
+  as it is keeps its options editable.
 - **Tables OpenMaker then opens read-only.** A table with a value from
   the last visited record opens read-only in OpenMaker's own browsing, as
   it does for files FileMaker Pro made
@@ -879,6 +906,19 @@ wrote under the primary weights alone does not stay behind.
 - `cargo test -p om-gui --test database a_lookup_is_set_on_an_openmaker_server`:
   a lookup set through Lookup for Field and saved on an OpenMaker Server
   on loopback, read back, and performed by a write of its match field.
+- `cargo test -p om-provider --test local_files
+  a_lookup_from_a_number_to_a_text_calculation`: in a new file on this
+  computer, a lookup from a Number auto-entering 5 to an indexed Text
+  calculation is refused until the Number's auto-entry makes it one the
+  record rules perform, then saved; making the auto-entry replace values,
+  or auto-entering `Random`, is refused. Four more lookups by the same
+  key, through occurrences of their own, are saved too. After the file
+  opens again, New Record and Set Field copy into all five the records
+  whose codes are spelled `5` and `05`.
+- `cargo test -p om-data --lib
+  a_lookup_sorted_by_a_value_list_stays_refused_with_the_record_rules`:
+  with the record rules, a lookup through a relationship sorted by a
+  custom value list's order stays refused.
 - `cargo test -p om-data --lib related_formulas_are_written`: runs a15
   (an auto-entered `Contacts::Company & "!"` in Phone Numbers) and v28 (a
   validation by `Contacts::Company ≠ ""`) made through Create and Options

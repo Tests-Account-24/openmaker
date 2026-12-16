@@ -551,6 +551,31 @@ impl Server {
         self
     }
 
+    /// Run every operation that changes a file again on the store engine's
+    /// backing and compare, when `OM_STORE_SHADOW` asks for it
+    /// (`engine::shadow`, "Under real clients"): for a debug build of the
+    /// server under real clients, without the read and write checks of
+    /// [`Self::checking_reads`]. A difference is logged as an error and
+    /// changes nothing a client sees; the notes go to the file
+    /// `OM_STORE_SHADOW_LOG` names, which is made new: an error when it
+    /// exists or cannot be made, and the server is not to start. Only in
+    /// debug builds.
+    #[cfg(debug_assertions)]
+    #[doc(hidden)]
+    pub fn shadowing_writes_when_asked(self) -> std::io::Result<Self> {
+        if self.shared.engine.shadow_writes_when_asked()? {
+            log::warn!(
+                "OM_STORE_SHADOW is set: every operation that changes a file is run again on \
+                 the store engine's backing and compared, and a difference is logged as an \
+                 error (a debug build's check). Each file's tree is held twice; an operation \
+                 takes about twice as long, and the file's other clients wait while it is run \
+                 again and while a file's twin is made, at its first change and now and then \
+                 after. The deferred work a file was opened with at this start is not compared"
+            );
+        }
+        Ok(self)
+    }
+
     /// Answer every download and find (op90, op15, op92, op86) through a
     /// second, test-only view of the hosted files as well as the file
     /// engine's, and panic when the two answers differ
@@ -1171,9 +1196,37 @@ fn handle(
         tcp: &tcp,
         at: accepted + limits.handshake,
     };
+    // On Windows a shutdown on the server's clone can leave an already
+    // blocked read asleep until the handshake deadline, holding the file
+    // past a local close. Only the handshake needs this extra check:
+    // established connections already wake for back-channel calls.
+    #[cfg(windows)]
+    if shared.local {
+        if let Err(e) = tcp.set_nonblocking(true) {
+            warn!("{peer}: {e}");
+            return;
+        }
+    }
     while conn.is_handshaking() {
+        #[cfg(windows)]
+        if shared.local && closed.load(Ordering::Acquire) {
+            return;
+        }
         if let Err(e) = conn.complete_io(&mut handshake) {
+            #[cfg(windows)]
+            if shared.local && e.kind() == io::ErrorKind::WouldBlock {
+                let left = handshake.at.saturating_duration_since(Instant::now());
+                std::thread::sleep(left.min(Duration::from_millis(5)));
+                continue;
+            }
             info!("{peer}: TLS handshake failed: {e}");
+            return;
+        }
+    }
+    #[cfg(windows)]
+    if shared.local {
+        if let Err(e) = tcp.set_nonblocking(false) {
+            warn!("{peer}: {e}");
             return;
         }
     }

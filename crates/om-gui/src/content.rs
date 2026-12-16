@@ -185,24 +185,44 @@ fn loaded_page<'a>(ui: &mut Ui, session: &'a Session) -> Option<&'a Page> {
             if session.layout.is_some() || session.layouts_loading {
                 ui.horizontal(|ui| {
                     ui.spinner();
-                    ui.label(RichText::new("Loading...").color(theme::WEAK_TEXT));
+                    page_note(ui, "Loading...");
                 });
             } else {
-                ui.label(RichText::new("This file has no layouts.").color(theme::WEAK_TEXT));
+                page_note(ui, "This file has no layouts.");
             }
         });
         return None;
     };
     if page.data.total == 0 {
         padded(ui, |ui| {
-            ui.label(RichText::new("No records").color(theme::WEAK_TEXT));
+            page_note(ui, "No records");
         });
         return None;
     }
     Some(page)
 }
 
-fn padded(ui: &mut Ui, add_contents: impl FnOnce(&mut Ui)) {
+/// `loaded_page`'s message. Table view shows it in the document's zoom
+/// layer, where it is rasterized at the zoom (`document::layer_galley`)
+/// and wraps within the page as it does at 100%.
+fn page_note(ui: &mut Ui, text: &str) -> egui::Response {
+    let text = RichText::new(text).color(theme::WEAK_TEXT);
+    if crate::document::layer_scale(ui) == 1.0 {
+        return ui.label(text);
+    }
+    let mut job = std::sync::Arc::unwrap_or_clone(egui::WidgetText::from(text).into_layout_job(
+        ui.style(),
+        egui::FontSelection::Default,
+        Align::Center,
+    ));
+    job.wrap = egui::text::TextWrapping::wrap_at_width(ui.available_width());
+    let galley = crate::document::layer_galley(ui, job);
+    ui.add(egui::Label::new(galley))
+}
+
+/// A loading, empty or unavailable state in place of the content, inset
+/// from the window's edges. Preview's states use it too.
+pub(crate) fn padded(ui: &mut Ui, add_contents: impl FnOnce(&mut Ui)) {
     egui::Frame::new()
         .inner_margin(egui::Margin::symmetric(20, 16))
         .show(ui, add_contents);
@@ -844,7 +864,7 @@ fn table_grid(
                     let absolute = index as u64;
                     let Some((_, record)) = session.record_at(absolute) else {
                         row.col(|ui| {
-                            ui.label("Loading…");
+                            table_label(ui, RichText::new("Loading…"), false);
                         });
                         for _ in fields {
                             row.col(|_| {});
@@ -1260,6 +1280,8 @@ pub(crate) struct LayoutWorkspace {
     parts_hold: Option<PartsHold>,
     /// The refused move or deletion's revision, until the requested read.
     pub(crate) object_conflict: Option<om_data::layout_placement::Revision>,
+    /// The refused addition's layout and revision, until the requested read.
+    placement_conflict: Option<(u32, om_data::layout_placement::Revision)>,
 }
 
 /// A change of the layout's parts sent from a window: by Part Setup
@@ -1456,13 +1478,9 @@ impl LayoutWorkspace {
         self.canvas.new_portal()
     }
 
-    /// Whether a new field, button, text or portal waits for Save Layout.
+    /// Whether a new object waits for Save Layout.
     pub(crate) fn has_new_object(&self) -> bool {
-        self.new_field().is_some()
-            || self.new_button().is_some()
-            || self.new_text().is_some()
-            || self.new_portal().is_some()
-            || self.new_web_viewer().is_some()
+        self.new_field().is_some() || self.canvas.placing_non_field()
     }
 
     /// The web viewer drawn with the Web Viewer tool and not yet saved.
@@ -1523,6 +1541,7 @@ impl LayoutWorkspace {
     /// Revert Layout, or the host's answer to Save Layout. Revert waits
     /// while the placement is with the host (`saving`).
     pub(crate) fn drop_new_object(&mut self) {
+        self.placement_conflict = None;
         self.canvas.drop_new_object();
         self.button_setup = None;
         self.portal_setup = None;
@@ -1633,13 +1652,33 @@ impl LayoutWorkspace {
         }
     }
 
+    pub(crate) fn placement_refused(&mut self, layout: u32) {
+        self.placement_conflict = self
+            .canvas
+            .placement_revision_mut()
+            .and_then(|revision| revision.map(|sent| (layout, sent)));
+    }
+
     /// Only a reported conflict allows a later Save to use a new revision.
     /// A read in a different window, or an uncertain save, does not.
     pub(crate) fn objects_read(
         &mut self,
+        layout: u32,
         old: &crate::session::Geometry,
         new: Option<&om_data::LayoutGeometry>,
     ) {
+        // An addition has no stored object to overwrite. A later Save
+        // checks its frame and setup against the refreshed layout. Leave
+        // edits to existing objects and field bindings on their own revisions.
+        if let (Some((id, sent)), Some(revision), Some(current)) = (
+            self.placement_conflict.take(),
+            new.and_then(|geometry| geometry.revision),
+            self.canvas.placement_revision_mut(),
+        ) {
+            if id == layout && *current == Some(sent) {
+                *current = Some(revision);
+            }
+        }
         let (Some(sent), crate::session::Geometry::Loaded(old), Some(new)) =
             (self.object_conflict.take(), old, new)
         else {
@@ -1981,11 +2020,7 @@ pub(crate) fn layout(
         let table = crate::calc::layout_occurrence(session)
             .and_then(|own| schema?.table_of(own))
             .map(|table| table.name.as_str());
-        let frozen = draft_held
-            || state.new_button().is_some()
-            || state.new_text().is_some()
-            || state.new_portal().is_some()
-            || state.new_web_viewer().is_some();
+        let frozen = draft_held || state.canvas.placing_non_field();
         if let Some(index) = state.objects.show(
             &mut child,
             session,
@@ -2392,5 +2427,22 @@ mod tests {
         };
         assert_eq!(column_value(&record, 0, &field, None), "Provider value");
         assert!(!calculated_column(&field, None));
+    }
+
+    /// A page message in a narrow Table view wraps within the page when
+    /// zoomed, as it does at 100%, instead of running past its edge.
+    #[test]
+    fn a_zoomed_page_note_wraps_within_the_page() {
+        let ctx = egui::Context::default();
+        let mut widths = (0.0, 0.0);
+        let output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            crate::document::zoom::show(ui, vec2(80.0, 200.0), 4.0, |ui| {
+                let available = ui.available_width();
+                let note = page_note(ui, "No records in this table");
+                widths = (available, note.rect.width());
+            });
+        });
+        output.drop_without_applying_deltas();
+        assert!(widths.1 <= widths.0 + 0.5, "{widths:?}");
     }
 }

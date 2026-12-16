@@ -1,6 +1,6 @@
 //! Focused end-to-end acceptance through the real desktop script host.
 use super::*;
-use crate::scripting::Prompt;
+use crate::scripting::{PdfDialog, Prompt};
 use om_layout::{
     Color, DataFormat, FieldObject, Layout, LayoutDef, LayoutObject, NumberFormat, ObjectStore,
     ObjectStyle, Part, Property, Rect, StyleSet,
@@ -306,6 +306,69 @@ pub(super) fn title_grand_document() -> RenderLayout {
         layout.objects.objects.push(object);
     }
     layout.objects.root = layout.objects.objects.iter().map(|o| o.id).collect();
+    document
+}
+
+/// The ordinary report as layout 3, whose tab panels decide which pages
+/// Preview draws (#1368). Its header prints on the first page only, with a
+/// field showing two repetitions of the field's one, refused there. A tab
+/// control in the body shows Alpha by default, whose label has an object
+/// option reports refuse on every page; Beta prints.
+pub(super) fn tabbed_document() -> RenderLayout {
+    let mut document = document();
+    let layout = &mut document.layout;
+    layout.id = 3;
+    layout.name = "Tabbed".into();
+    layout.parts[0].part_type = 0;
+    layout.objects.objects.retain(|o| o.id != 2);
+    layout.objects.root.retain(|id| *id != 2);
+    let mut repeated = field(40, 1, rect(12.0, 44.0, 330.0, 26.0));
+    repeated.field_obj.as_mut().unwrap().num_of_reps = 2;
+    let control = LayoutObject {
+        id: 50,
+        object_type: 11,
+        bounds: Some(rect(350.0, 168.0, 160.0, 42.0)),
+        tab: Some(om_layout::TabObject {
+            tab_height: 18,
+            default_panel_key: 51,
+            ..Default::default()
+        }),
+        children: vec![51, 52],
+        ..Default::default()
+    };
+    let panel = |id: u64, name: &str, left: i32, content: u64| LayoutObject {
+        id,
+        object_type: 12,
+        parent: Some(50),
+        bounds: Some(rect(0.0, 0.0, 160.0, 42.0)),
+        text: Some(name.into()),
+        tab_panel: Some(om_layout::TabPanelObject {
+            tab_left_edge: left,
+            tab_width: 80,
+            ..Default::default()
+        }),
+        children: vec![content],
+        ..Default::default()
+    };
+    let content = |id: u64, text: &str, panel: u64| LayoutObject {
+        parent: Some(panel),
+        ..label(id, text, rect(6.0, 20.0, 148.0, 18.0), 11.0, false)
+    };
+    // An object option no report prints (`printed_flags`), and nothing
+    // else reads.
+    let alpha = LayoutObject {
+        flags: 0x0010_0000,
+        ..content(53, "Alpha content", 51)
+    };
+    layout.objects.root.extend([40, 50]);
+    layout.objects.objects.extend([
+        repeated,
+        control,
+        panel(51, "Alpha", 0, 53),
+        panel(52, "Beta", 80, 54),
+        alpha,
+        content(54, "Beta content", 52),
+    ]);
     document
 }
 
@@ -874,17 +937,15 @@ fn title_grand_pdf_and_fake_print_share_complete_report_and_physical_page_contex
     assert_eq!(total(&text) - total(&moved), 845.0 - 368.0);
     assert_eq!(fake.jobs.lock().unwrap()[1].bytes, existing);
 
-    // Larger overhangs and unsupported part options preserve the file and never spool.
+    // Unsupported part options preserve the file and never spool.
     let mut invalid = title_grand_document();
     invalid.layout.parts[4].flags = 1;
-    for refused in [edge(3.0), invalid] {
-        c.server.lock().unwrap().refresh_render = Some(refused);
-        c.session.s.file.rendered.clear();
-        c.run();
-        assert!(c.result().starts_with("3|3|"));
-        assert_eq!(std::fs::read(&path).unwrap(), existing);
-        assert_eq!(fake.jobs.lock().unwrap().len(), 2);
-    }
+    c.server.lock().unwrap().refresh_render = Some(invalid);
+    c.session.s.file.rendered.clear();
+    c.run();
+    assert!(c.result().starts_with("3|3|"));
+    assert_eq!(std::fs::read(&path).unwrap(), existing);
+    assert_eq!(fake.jobs.lock().unwrap().len(), 2);
 }
 #[test]
 fn grouped_pdf_print_and_preview_pages_share_sorted_sub_summaries() {
@@ -1409,6 +1470,67 @@ fn report_cells_keep_the_starting_repetition_and_blank_slots() {
     assert_eq!(c.result(), "3|3");
     assert_eq!(std::fs::read(&path).unwrap(), formatted);
     assert_eq!(fake.jobs.lock().unwrap().len(), 5);
+
+    // #1388: a field decides Hide object when once, in its first displayed
+    // repetition (layout-model.md 5.4). A row, a single cell and a stack
+    // each start at repetition 2 ("Oak"); the upper conditions are false
+    // there and the lower ones true. Rows::Setting is a non-repeating
+    // global, as in FileMaker's third trial.
+    let mut jobs = 5;
+    for (upper, lower) in [
+        (
+            "Get ( CalculationRepetitionNumber ) = 0",
+            "Get ( CalculationRepetitionNumber ) = 2",
+        ),
+        (r#"Rows::Cells = "Skip""#, r#"Rows::Cells = "Oak""#),
+        ("IsEmpty ( Rows::Setting )", "not IsEmpty ( Rows::Setting )"),
+    ] {
+        let mut hiding = document();
+        let objects = &mut hiding.layout.objects.objects;
+        objects.truncate(2);
+        for (id, left, top, reps, source) in [
+            (3, 12.0, 86.0, -7, upper),
+            (4, 12.0, 112.0, -7, lower),
+            (5, 12.0, 140.0, 1, upper),
+            (6, 120.0, 140.0, 1, lower),
+            (7, 230.0, 140.0, 2, upper),
+            (8, 340.0, 140.0, 2, lower),
+        ] {
+            let width = if reps < 0 { 490.0 } else { 100.0 };
+            let mut cells = field(id, 14, rect(left, top, width, 26.0 * reps.max(1) as f64));
+            cells.style = Some(style(12.0, false, Some(CONDITION_FILL)));
+            let shown = cells.field_obj.as_mut().unwrap();
+            shown.num_of_reps = reps;
+            shown.field_spec.as_mut().unwrap().repetition = 2;
+            cells.flags |= 0x4;
+            cells.calcs.hide = Some(conditional_formula(source));
+            objects.push(cells);
+        }
+        hiding.layout.objects.root = objects.iter().map(|o| o.id).collect();
+        // A hidden field leaves nothing on the page, not even its fill.
+        let mut shown = hiding.clone();
+        let objects = &mut shown.layout.objects;
+        objects.objects.retain(|o| o.id < 3 || o.id % 2 == 1);
+        objects.root.retain(|id| *id < 3 || id % 2 == 1);
+        for object in &mut objects.objects {
+            object.flags &= !0x4;
+            object.calcs.hide = None;
+        }
+        let mut printed = Vec::new();
+        for report in [hiding, shown] {
+            c.server.lock().unwrap().refresh_render = Some(report);
+            c.session.s.file.rendered.clear();
+            c.run();
+            assert_eq!(c.result(), "0|0", "{upper}");
+            let saved = std::fs::read(&path).unwrap();
+            assert!(fake.jobs.lock().unwrap()[jobs].bytes == saved);
+            jobs += 1;
+            printed.push(saved);
+        }
+        let output = String::from_utf8_lossy(&printed[1]);
+        assert_eq!(text_origins(&output, 3, "Oak").len(), 27, "{upper}");
+        assert!(printed[0] == printed[1], "{upper}");
+    }
 }
 
 #[test]
@@ -2077,32 +2199,8 @@ fn desktop_pdf_outputs_found_set_and_current_record_and_preserves_existing_on_re
     assert_eq!(std::fs::read(&all).unwrap(), existing);
     let mut dialog = pdf(&path(&all), false);
     dialog.flags &= !flag::NO_INTERACT;
-    let mut c = client(vec![dialog, exit("Get ( LastError )")]);
-    let sender = c._keep_jobs.clone();
-    let responses = std::mem::replace(&mut c.events, mpsc::channel().1);
-    let cancel = std::thread::spawn(move || {
-        while let Ok(response) = responses.recv_timeout(std::time::Duration::from_secs(10)) {
-            if let worker::Reply::Script(ScriptEvent::Prompt {
-                id,
-                prompt: Prompt::Pdf(_),
-            }) = response.reply
-            {
-                sender
-                    .send(Job {
-                        epoch: 1,
-                        window: 1,
-                        ctx: Default::default(),
-                        request: Request::Answer {
-                            prompt: id,
-                            answer: Answer::Pdf(None),
-                        },
-                    })
-                    .unwrap();
-                return;
-            }
-        }
-        panic!("The PDF output dialog was not shown");
-    });
+    let mut c = client(vec![dialog.clone(), exit("Get ( LastError )")]);
+    let cancel = answer_pdf_dialog(&mut c, |_| None);
     c.run();
     cancel.join().unwrap();
     assert_eq!(c.result(), "1");
@@ -2114,6 +2212,87 @@ fn desktop_pdf_outputs_found_set_and_current_record_and_preserves_existing_on_re
         .events
         .iter()
         .any(|s| s.ends_with(":write")));
+    // The dialog's file is the native path chosen: a name that is not
+    // UTF-8 gets the report, and the file its lossy text names is kept.
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::unix::ffi::OsStrExt as _;
+        let chosen = temporary
+            .path()
+            .join(std::ffi::OsStr::from_bytes(b"Bad\xff.pdf"));
+        let lossy = temporary.path().join("Bad\u{FFFD}.pdf");
+        std::fs::write(&chosen, b"chosen").unwrap();
+        std::fs::write(&lossy, b"sibling").unwrap();
+        let mut c = client(vec![dialog.clone(), exit("Get ( LastError )")]);
+        let path = chosen.clone();
+        let save = answer_pdf_dialog(&mut c, move |dialog| Some(PdfDialog { path, ..dialog }));
+        c.run();
+        save.join().unwrap();
+        assert_eq!(c.result(), "0");
+        assert!(std::fs::read(&chosen).unwrap().starts_with(b"%PDF-1.7"));
+        assert_eq!(std::fs::read(&lossy).unwrap(), b"sibling");
+        assert_eq!(std::fs::read(&all).unwrap(), existing);
+        // Where `A/link/..` lists the folder holding the link's target, B.
+        // Its file is refused with 826, not saved over A's, which `..`
+        // folded on the text names and the chooser never showed (review
+        // of #2127).
+        let (listed, unlisted) = (temporary.path().join("B"), temporary.path().join("A"));
+        std::fs::create_dir_all(listed.join("sub")).unwrap();
+        std::fs::create_dir_all(&unlisted).unwrap();
+        std::os::unix::fs::symlink(listed.join("sub"), unlisted.join("link")).unwrap();
+        std::fs::write(listed.join("report.pdf"), b"listed").unwrap();
+        std::fs::write(unlisted.join("report.pdf"), b"unlisted").unwrap();
+        let chooser = crate::open_file::SaveChooser::new(
+            unlisted.join("link").join(".."),
+            "report.pdf".into(),
+            "pdf",
+        );
+        let path = chooser.chosen().unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), b"listed");
+        let mut c = client(vec![dialog, exit("Get ( LastError )")]);
+        let save = answer_pdf_dialog(&mut c, move |dialog| Some(PdfDialog { path, ..dialog }));
+        c.run();
+        save.join().unwrap();
+        assert_eq!(c.result(), "826");
+        assert_eq!(std::fs::read(listed.join("report.pdf")).unwrap(), b"listed");
+        assert_eq!(
+            std::fs::read(unlisted.join("report.pdf")).unwrap(),
+            b"unlisted"
+        );
+    }
+}
+
+/// Answers the PDF dialog the script shows: `save` gives what Save sends
+/// for the dialog shown, or `None` for Cancel.
+fn answer_pdf_dialog(
+    c: &mut Client,
+    save: impl FnOnce(PdfDialog) -> Option<PdfDialog> + Send + 'static,
+) -> std::thread::JoinHandle<()> {
+    let sender = c._keep_jobs.clone();
+    let responses = std::mem::replace(&mut c.events, mpsc::channel().1);
+    std::thread::spawn(move || {
+        while let Ok(response) = responses.recv_timeout(std::time::Duration::from_secs(10)) {
+            if let worker::Reply::Script(ScriptEvent::Prompt {
+                id,
+                prompt: Prompt::Pdf(dialog),
+            }) = response.reply
+            {
+                sender
+                    .send(Job {
+                        epoch: 1,
+                        window: 1,
+                        ctx: Default::default(),
+                        request: Request::Answer {
+                            prompt: id,
+                            answer: Answer::Pdf(save(dialog)),
+                        },
+                    })
+                    .unwrap();
+                return;
+            }
+        }
+        panic!("The PDF output dialog was not shown");
+    })
 }
 
 /// A restored step as a production solution stores it (script-steps.md
@@ -2194,6 +2373,13 @@ fn conditional_formula(source: &str) -> om_data::formula::Formula {
     schema.add_field(
         5,
         FieldDef::data(14, "Cells", ValueType::Text).with_repetitions(8),
+    );
+    schema.add_field(
+        5,
+        FieldDef {
+            global: true,
+            ..FieldDef::data(2, "Setting", ValueType::Text)
+        },
     );
     let mut cx = om_data::formula::Context::new(schema.names());
     cx.support_self = true;
@@ -2464,6 +2650,7 @@ fn conditional_formatting_and_hide_conditions_follow_the_printed_record() {
 
 #[test]
 fn desktop_pdf_continues_a_fixed_body_only_at_a_clear_break_and_checks_overflow() {
+    use om_layout::sliding::{RESIZE_PART, UP};
     let mut layout = document().layout;
     // A single fixed body can continue on the next sheet. Each label
     // must be read only on its own page, with the same record context.
@@ -2507,6 +2694,95 @@ fn desktop_pdf_continues_a_fixed_body_only_at_a_clear_break_and_checks_overflow(
         assert_eq!(hidden.pages[1][0].body_offset, Some(720.0));
         tall.objects.objects[0].flags &= !om_layout::sliding::NON_PRINTING;
     }
+    // A break 1/128 pt above the body's end still has no border: the plan
+    // continues the body on page two.
+    let mut edge = tall.clone();
+    edge.parts[0].height = 720.0078125;
+    edge.objects.root = vec![1];
+    edge.objects.objects.truncate(1);
+    edge.objects.objects[0].bounds = Some(rect(12.0, 20.0, 100.0, 20.0));
+    let mut framed = style(12.0, false, None);
+    rounded(&mut framed, 0.0, 6, 2.0, Color::default());
+    edge.parts[0].style = Some(framed);
+    let plan = om_layout::pagination::paginate(&edge, 1, paper.clone(), &[]).unwrap();
+    let edges: Vec<_> = (0..2)
+        .map(|page| {
+            let mut content =
+                |o: &LayoutObject, _: crate::report::ContentContext| Ok(o.text.clone().unwrap());
+            let pictures = Default::default();
+            let page =
+                crate::report::prepare_page(&edge, &plan, page, &pictures, &mut content).unwrap();
+            let body = (page.parts.iter())
+                .find(|part| part.style.border_width[1] == Some(2.0))
+                .unwrap();
+            (body.style.border_width[0], body.style.border_width[2])
+        })
+        .collect();
+    assert_eq!(edges, [(Some(2.0), Some(0.0)), (Some(0.0), Some(2.0))]);
+
+    // #1385: one record's 3,348 pt sliding body with a footer, on US
+    // Letter landscape at 90%. FileMaker Pro printed one page with part
+    // flag 0x80 and six without it. Page one's text was the same in both
+    // and each later page's text was probably the footer's
+    // (layout-model.md 4.3).
+    let mut sliding = tall.clone();
+    sliding.parts = vec![
+        Part {
+            part_type: 4,
+            flags: 0x80,
+            height: 3348.0,
+            ..Default::default()
+        },
+        Part {
+            part_type: 7,
+            top: 3348.0,
+            height: 18.0,
+            ..Default::default()
+        },
+    ];
+    let mut empty = field(1, 1, rect(12.0, 20.0, 300.0, 3000.0));
+    empty.flags |= UP | RESIZE_PART;
+    let mut last = label(2, "Last", rect(12.0, 3100.0, 100.0, 20.0), 11.0, false);
+    last.flags |= UP | RESIZE_PART;
+    let footer = label(3, "Footer", rect(12.0, 3348.0, 100.0, 18.0), 11.0, false);
+    sliding.objects = ObjectStore {
+        root: vec![1, 2, 3],
+        objects: vec![empty, last, footer],
+        ..Default::default()
+    };
+    let landscape = om_layout::paper::PaperSettings {
+        orientation: om_layout::paper::Orientation::Landscape,
+        scale: 0.9,
+        ..Default::default()
+    }
+    .for_layout(&sliding)
+    .unwrap();
+    let print = |layout: &Layout| {
+        let report = crate::report::render_pdf(layout, 1, landscape.clone(), &[], |o, c| {
+            // The body's objects are read on page one only.
+            assert!(o.id == 3 || c.page == 0);
+            Ok(o.text.clone().unwrap_or_default())
+        })
+        .unwrap();
+        let pages = hayro::hayro_interpret::hayro_syntax::Pdf::new(Arc::new(report.bytes.clone()))
+            .unwrap()
+            .pages()
+            .len();
+        (pages, String::from_utf8_lossy(&report.bytes).into_owned())
+    };
+    let (one, shrunk) = print(&sliding);
+    sliding.parts[0].flags = 0;
+    let (six, kept) = print(&sliding);
+    assert_eq!((one, six), (1, 6));
+    let last = text_origins(&shrunk, 1, "Last");
+    assert_eq!(last.len(), 1);
+    assert_eq!(text_origins(&kept, 6, "Last"), last);
+    let footer = text_origins(&shrunk, 1, "Footer");
+    let [(0, x, y)] = footer[..] else {
+        panic!("one footer")
+    };
+    let every_page: Vec<_> = (0..6).map(|page| (page, x, y)).collect();
+    assert_eq!(text_origins(&kept, 6, "Footer"), every_page);
 
     let long = "A long title that cannot fit inside the deliberately tiny text box";
     layout.objects.objects[0].text = Some(long.into());
@@ -2547,10 +2823,201 @@ fn desktop_pdf_continues_a_fixed_body_only_at_a_clear_break_and_checks_overflow(
     assert_eq!(page.get_pixel(x + 60, y + 3).0, [255, 255, 0, 255]);
     assert!((y + 1..y + 12).any(|j| (x..x + 50).any(|i| page.get_pixel(i, j)[0] < 128)));
     crossing.objects.objects[1].text_runs = vec![om_layout::TextRun::MergeField("Page".into())];
-    assert!(render(&crossing)
-        .unwrap_err()
-        .message
-        .contains("crosses its part"));
+    assert!(render(&crossing).is_ok());
+    // Pro printed 15 pt captions from y=62 in a 76 pt header, with ink
+    // below it from captions moved to y=71, and a fixed label 2 pt past a
+    // trailing grand summary (layout-model.md 4.3). Here the header meets
+    // a leading grand summary, whose fill moves behind the lower caption.
+    let mut summaries = crossing.clone();
+    let mut top = 0.0;
+    summaries.parts = [(1, 76.0), (2, 24.0), (4, 40.0), (6, 25.0), (7, 33.0)]
+        .into_iter()
+        .map(|(part_type, height)| {
+            top += height;
+            Part {
+                part_type,
+                top: top - height,
+                height,
+                style: (part_type == 2).then(|| crossing.parts[1].style.clone().unwrap()),
+                ..Default::default()
+            }
+        })
+        .collect();
+    summaries.objects = ObjectStore {
+        root: vec![1, 2, 3],
+        objects: vec![
+            label(
+                1,
+                "Header caption",
+                rect(12.0, 62.0, 200.0, 15.0),
+                12.0,
+                false,
+            ),
+            label(2, "Below", rect(410.0, 71.0, 90.0, 15.0), 12.0, false),
+            label(
+                3,
+                "Summary caption",
+                rect(12.0, 148.0, 200.0, 17.0),
+                12.0,
+                false,
+            ),
+        ],
+        ..Default::default()
+    };
+    let total = |report: &crate::report::PdfReport| {
+        let pdf = String::from_utf8_lossy(&report.bytes).into_owned();
+        assert_eq!(text_origins(&pdf, 1, "Header caption").len(), 1);
+        let [(0, _, y)] = text_origins(&pdf, 1, "Summary caption")[..] else {
+            panic!("one summary caption on the page");
+        };
+        y
+    };
+    let at_edge = total(&render(&summaries).unwrap());
+    summaries.objects.objects[2].bounds = Some(rect(12.0, 150.0, 200.0, 17.0));
+    let report = render(&summaries).unwrap();
+    assert_eq!(at_edge - total(&report), 2.0);
+    let page = raster(&report.bytes, 0);
+    let x = report.plan.paper.margins.left as u32 + 410;
+    let y = report.plan.pages[0]
+        .iter()
+        .find(|p| p.part == 1)
+        .unwrap()
+        .top as u32;
+    assert_eq!(page.get_pixel(x + 60, y + 3).0, [255, 255, 0, 255]);
+    assert!((y + 1..y + 12).any(|j| (x..x + 50).any(|i| page.get_pixel(i, j)[0] < 128)));
+    // Below the last row the page takes the body's fill, also behind the
+    // caption: here from y=80, under a 4 pt row.
+    let mut short = summaries.clone();
+    short.parts = vec![
+        Part {
+            part_type: 1,
+            height: 76.0,
+            ..Default::default()
+        },
+        Part {
+            part_type: 4,
+            top: 76.0,
+            height: 4.0,
+            style: crossing.parts[1].style.clone(),
+            ..Default::default()
+        },
+    ];
+    short.objects.root = vec![2];
+    short.objects.objects = vec![label(
+        2,
+        "Below",
+        rect(410.0, 75.0, 90.0, 20.0),
+        12.0,
+        false,
+    )];
+    let report = render(&short).unwrap();
+    let page = raster(&report.bytes, 0);
+    let y = report.plan.paper.margins.top as u32 + 80;
+    assert_eq!(page.get_pixel(x + 60, y + 3).0, [255, 255, 0, 255]);
+    assert!((y..y + 12).any(|j| (x..x + 50).any(|i| page.get_pixel(i, j)[0] < 128)));
+    // A frame up to 2 pt below its part prints, cut at the part's edge, at
+    // the bottom of the printable area too: a total below a trailing grand
+    // summary, and a label below the last of two rows. A third point
+    // leaves the total out. A repeating field prints or is left out whole.
+    let at_bottom = |layout: &Layout, records, text: &str| {
+        let report = crate::report::render_pdf(
+            layout,
+            records,
+            om_layout::pagination::PageSize::default(),
+            &[],
+            |o, _| match o.field_obj.as_ref().and_then(|f| f.field_spec.as_ref()) {
+                Some(spec) => Ok(format!("Value{}", spec.repetition)),
+                None => Ok(o.text.clone().unwrap()),
+            },
+        )
+        .unwrap();
+        text_origins(&String::from_utf8_lossy(&report.bytes), 1, text).len()
+    };
+    let mut bottom = short.clone();
+    bottom.parts = vec![
+        Part {
+            part_type: 4,
+            height: 696.0,
+            ..Default::default()
+        },
+        Part {
+            part_type: 6,
+            top: 696.0,
+            height: 24.0,
+            ..Default::default()
+        },
+    ];
+    bottom.objects.objects = vec![label(
+        2,
+        "Total",
+        rect(12.0, 705.0, 200.0, 17.0),
+        12.0,
+        false,
+    )];
+    assert_eq!(at_bottom(&bottom, 1, "Total"), 1);
+    bottom.objects.objects[0].bounds = Some(rect(12.0, 706.0, 200.0, 17.0));
+    assert_eq!(at_bottom(&bottom, 1, "Total"), 0);
+    bottom.parts = vec![Part {
+        part_type: 4,
+        height: 360.0,
+        ..Default::default()
+    }];
+    bottom.objects.objects = vec![label(
+        2,
+        "Date",
+        rect(12.0, 341.0, 200.0, 20.0),
+        12.0,
+        false,
+    )];
+    assert_eq!(at_bottom(&bottom, 2, "Date"), 2);
+    bottom.parts[0].height = 720.0;
+    for (top, printed) in [(662.0, 1), (680.0, 0)] {
+        let mut cells = field(2, 14, rect(12.0, top, 100.0, 60.0));
+        cells.field_obj.as_mut().unwrap().num_of_reps = 2;
+        bottom.objects.objects = vec![cells];
+        assert_eq!(at_bottom(&bottom, 1, "Value1"), printed);
+        assert_eq!(at_bottom(&bottom, 1, "Value2"), printed);
+    }
+    // A header object ending 2 pt below its part prints, but leaves no ink
+    // in the bottom margin: under a title header that fills the printable
+    // area, and under a header ending 1 pt above its bottom.
+    for (part_type, height) in [(0, 720.0), (1, 719.0)] {
+        bottom.parts = vec![
+            Part {
+                part_type,
+                height,
+                ..Default::default()
+            },
+            Part {
+                part_type: 4,
+                top: height,
+                height: 1.0,
+                ..Default::default()
+            },
+        ];
+        bottom.objects.objects = vec![LayoutObject {
+            id: 2,
+            object_type: 5,
+            bounds: Some(rect(20.0, height - 18.0, 100.0, 20.0)),
+            style: Some(style(
+                12.0,
+                false,
+                Some(Color {
+                    blue: 1.0,
+                    alpha: 1.0,
+                    ..Default::default()
+                }),
+            )),
+            ..Default::default()
+        }];
+        let report = render(&bottom).unwrap();
+        let page = raster(&report.bytes, 0);
+        let x = report.plan.paper.margins.left as u32 + 54;
+        let edge = (report.plan.paper.height - report.plan.paper.margins.bottom) as u32;
+        assert_eq!(page.get_pixel(x, edge - 1).0, [0, 0, 255, 255]);
+        assert_eq!(page.get_pixel(x, edge).0, [255, 255, 255, 255]);
+        assert_eq!(page.get_pixel(x, edge + 1).0, [255, 255, 255, 255]);
+    }
     let name = layout
         .objects
         .objects
@@ -3191,6 +3658,95 @@ fn checkbox_sets_print_the_list_and_mark_each_records_choices() {
             assert_eq!(page.get_pixel(x, y)[0] < 180, checked, "{label} row {i}");
         }
     }
+    // Preview exposes each item it draws as a read-only checkbox, top to
+    // bottom, with the state its marker shows and what of it the field, its
+    // portal row and the printable width leave. The labels the report
+    // prepared name no node of their own: a field too narrow for its labels
+    // still names its markers by their values.
+    let exposed = |layout: &Layout, rows: &mut Rows| {
+        use egui::accesskit::{Role, Toggled};
+        use egui_kittest::kittest::{NodeT, Queryable};
+        let plan = render(layout, rows).unwrap().plan;
+        let scene = report::prepare_page(layout, &plan, 0, &Default::default(), rows).unwrap();
+        let labels: Vec<_> = (scene.parts.iter().flat_map(|part| &part.objects))
+            .filter(|object| !object.checks.is_empty())
+            .map(|object| object.text.len())
+            .collect();
+        let preview = egui_kittest::Harness::builder()
+            .with_context_setup(crate::theme::install)
+            .build_ui(move |ui| crate::preview::paint(ui, &scene, &plan.paper));
+        for value in ["Red", "Blue"] {
+            for node in preview.query_all_by_label(value) {
+                assert_eq!(node.accesskit_node().role(), Role::CheckBox, "{value}");
+            }
+        }
+        let mut items: Vec<_> = (preview.query_all_by_role(Role::CheckBox))
+            .map(|node| {
+                let item = node.accesskit_node();
+                assert!(item.is_disabled());
+                let checked = item.toggled() == Some(Toggled::True);
+                (item.label().unwrap(), checked, node.rect())
+            })
+            .collect();
+        items.sort_by(|a, b| a.2.top().total_cmp(&b.2.top()));
+        (labels, items)
+    };
+    let states = |items: &[(String, bool, egui::Rect)]| -> Vec<(String, bool)> {
+        (items.iter()).map(|(l, c, _)| (l.clone(), *c)).collect()
+    };
+    let item = |label: &str, checked| (label.to_string(), checked);
+    // The field holds both items, records 101 and 102 one each, 103 none.
+    let expected = [
+        item("Red", true),
+        item("Blue", true),
+        item("Red", true),
+        item("Blue", false),
+        item("Red", false),
+        item("Blue", true),
+        item("Red", false),
+        item("Blue", false),
+    ];
+    let (labels, items) = exposed(&layout, &mut rows);
+    assert_eq!((labels, states(&items)), (vec![2; 4], expected.to_vec()));
+    let mut narrow = layout.clone();
+    narrow.objects.objects[0].bounds = Some(rect(20., 0., 12., 40.));
+    let (labels, items) = exposed(&narrow, &mut rows);
+    assert_eq!(
+        (labels, states(&items)),
+        (vec![0, 2, 2, 2], expected.to_vec())
+    );
+    // Preview draws a page at 100% 16 points inside its gutter.
+    let (left, top) = (16. + margins.left as f32, 16. + margins.top as f32);
+    // Low in its row, the related field shows only Red there; Blue falls
+    // in the next row, where record 102's checked Blue must not be read.
+    let mut low = layout.clone();
+    low.objects.objects[2].bounds = Some(rect(20., 28., 150., 40.));
+    let (_, items) = exposed(&low, &mut rows);
+    assert_eq!(
+        states(&items),
+        [
+            item("Red", true),
+            item("Blue", true),
+            item("Red", true),
+            item("Red", false),
+            item("Red", false),
+        ]
+    );
+    for (row, (.., bounds)) in items[2..].iter().enumerate() {
+        let bottom = top + 80. + 40. * row as f32;
+        let cut = (bounds.bottom() - bottom).abs() < 0.01;
+        assert!(bounds.top() > bottom - 40. && cut, "{bounds:?}");
+    }
+    // Past the printable width, Red is cut at its edge and Blue not drawn.
+    let mut wide = layout.clone();
+    wide.def.as_mut().unwrap().base_width = 700.;
+    wide.objects.objects[0].bounds = Some(rect(530., 0., 150., 20.));
+    let (_, items) = exposed(&wide, &mut rows);
+    assert_eq!(states(&items[..1]), [item("Red", true)]);
+    assert_eq!(states(&items[1..]), expected[2..]);
+    let edge = left + printed.plan.paper.printable_width() as f32;
+    let cut = (items[0].2.right() - edge).abs() < 0.01;
+    assert!(items[0].2.left() < edge && cut, "{:?}", items[0].2);
     // Denying the field, limiting the records or denying the list must
     // also guard a source that reads labels without reading field values.
     let mut access = super::print_tests::no_print_no_export();
@@ -3768,6 +4324,196 @@ fn details_body_flag_prints_the_body_style_on_every_record() {
     for page in 0..2 {
         assert_eq!(body(page), image::Rgba([204, 204, 204, 255]), "page {page}");
     }
+}
+
+/// With property 616 on the body, FileMaker Pro 26.1.1 prints every second
+/// record in the alternate fill, counting across groups and pages
+/// ([#1358](https://github.com/OpenMaker-Dev/openmaker/issues/1358),
+/// layout-model.md 4.3). Its trial: six records grouped one, one, one and
+/// three, a 75 point header, 38 point headings, 22 point rows and a 559
+/// point footer, leaving 100 points between them, print on five pages with
+/// rows 2, 4 and 6 orange; a 29 point footer fits them on one page. Below
+/// the last row the page keeps the normal fill.
+#[test]
+fn alternate_body_fill_counts_records_across_groups_and_pages() {
+    let fill = |color: Color, alternates: bool| {
+        let mut properties = vec![Property {
+            id: 7,
+            color: Some(color),
+            ..Default::default()
+        }];
+        if alternates {
+            properties.push(Property {
+                id: 616,
+                int: Some(1),
+                ..Default::default()
+            });
+        }
+        Some(ObjectStyle {
+            local_styles: Some(StyleSet {
+                components: vec![om_layout::style::ComponentStyle {
+                    component: 1,
+                    state: 1,
+                    properties,
+                    ..Default::default()
+                }],
+                ..Default::default()
+            }),
+            ..Default::default()
+        })
+    };
+    let gray = Color {
+        red: 0.8,
+        green: 0.8,
+        blue: 0.8,
+        alpha: 1.0,
+    };
+    let orange = Color {
+        red: 1.0,
+        green: 0.6,
+        blue: 0.0,
+        alpha: 1.0,
+    };
+    let region = vec![0x06, 0x05, 0x00, 0x01, 0x05, 0x01, 10];
+    let mut paper = om_layout::pagination::PageSize::default();
+    paper.margins.top = 18.0;
+    paper.margins.bottom = 40.0;
+    let groups = [om_layout::pagination::BreakGroups {
+        field: om_layout::BreakField {
+            occurrence: 5,
+            field: 10,
+        },
+        depth: 0,
+        groups: vec![0, 1, 2, 3, 3, 3],
+    }];
+    // Rows as (page, top, alternate), and where the fill below the last
+    // part starts on each page. The parts start 93 points down.
+    let five_pages = (
+        559.0,
+        vec![
+            (0, 131.0, false),
+            (1, 131.0, true),
+            (2, 131.0, false),
+            (3, 131.0, true),
+            (3, 153.0, false),
+            (4, 93.0, true),
+        ],
+        vec![153.0, 153.0, 153.0, 175.0, 115.0],
+    );
+    let one_page = (
+        29.0,
+        vec![
+            (0, 131.0, false),
+            (0, 191.0, true),
+            (0, 251.0, false),
+            (0, 311.0, true),
+            (0, 333.0, false),
+            (0, 355.0, true),
+        ],
+        vec![377.0],
+    );
+    for (footer, rows, below) in [five_pages, one_page] {
+        let mut top = 0.0;
+        let parts = [(1, 75.0), (3, 38.0), (4, 22.0), (7, footer)]
+            .into_iter()
+            .map(|(part_type, height)| {
+                let body = part_type == 4;
+                let part = Part {
+                    part_type,
+                    top,
+                    height,
+                    break_field_key: if part_type == 3 {
+                        region.clone()
+                    } else {
+                        Vec::new()
+                    },
+                    style: if body { fill(gray, true) } else { None },
+                    alt_style: if body { fill(orange, false) } else { None },
+                    ..Default::default()
+                };
+                top += height;
+                part
+            })
+            .collect();
+        let layout = Layout {
+            def: Some(LayoutDef {
+                base_width: 540.0,
+                ..Default::default()
+            }),
+            parts,
+            ..Default::default()
+        };
+        let report =
+            crate::report::render_pdf(&layout, 6, paper.clone(), &groups, |_, _| Ok(String::new()))
+                .unwrap();
+        assert_eq!(report.plan.pages.len(), below.len(), "footer {footer}");
+        let pages: Vec<_> = (0..below.len())
+            .map(|page| raster(&report.bytes, page))
+            .collect();
+        let pixel = |page: usize, y: f64| *pages[page].get_pixel(136, y as u32);
+        let (gray, orange) = (
+            image::Rgba([204, 204, 204, 255]),
+            image::Rgba([255, 153, 0, 255]),
+        );
+        for (record, &(page, top, alternate)) in rows.iter().enumerate() {
+            let expected = if alternate { orange } else { gray };
+            assert_eq!(
+                pixel(page, top + 11.0),
+                expected,
+                "footer {footer}, record {}",
+                record + 1
+            );
+        }
+        for (page, &end) in below.iter().enumerate() {
+            assert_eq!(
+                pixel(page, end + 10.0),
+                gray,
+                "footer {footer}, page {page}"
+            );
+        }
+    }
+    // A rounded alternate refuses (error 3) rather than print square: one
+    // corner alone (property 32), or four in a relative unit.
+    let rounded_alternate = |corners: &[i32], unit: i32| {
+        let mut alt_style = fill(orange, false);
+        let local = alt_style.as_mut().unwrap().local_styles.as_mut().unwrap();
+        local.components[0]
+            .properties
+            .extend(corners.iter().map(|&id| Property {
+                id,
+                length: Some(om_layout::Length {
+                    value: 4.0,
+                    unit,
+                    ..Default::default()
+                }),
+                ..Default::default()
+            }));
+        let layout = Layout {
+            def: Some(LayoutDef {
+                base_width: 540.0,
+                ..Default::default()
+            }),
+            parts: vec![Part {
+                part_type: 4,
+                height: 22.0,
+                style: fill(gray, true),
+                alt_style,
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        crate::report::render_pdf(&layout, 2, paper.clone(), &[], |_, _| Ok(String::new()))
+            .unwrap_err()
+    };
+    let error = rounded_alternate(&[32], 6);
+    assert_eq!(error.code, 3);
+    assert_eq!(
+        error.message,
+        "A report body's alternate style has corners of different radii; only equal corners print"
+    );
+    let error = rounded_alternate(&[32, 33, 34, 35], 1);
+    assert_eq!(error.code, 3);
+    assert!(error.message.contains("relative unit"), "{}", error.message);
 }
 
 /// A page is painted as FileMaker Pro 26's PDFs paint it (#536): the layout
@@ -4781,8 +5527,9 @@ fn wide_layouts_print_what_fits_the_page() {
         };
         (x, y)
     };
-    // A whole-point label can end just below the fractional body edge.
-    // Keep its baseline and refuse a larger crossing (layout-model.md 4.3).
+    // A label keeps its baseline below the fractional body edge, and
+    // the body clips it. A frame below the printable area leaves it out
+    // (layout-model.md 4.3).
     let mut edge = layout.clone();
     let caption = &mut edge.objects.objects[1];
     caption.bounds = Some(rect(10.0, 80.0, 200.0, 20.0));
@@ -4806,7 +5553,15 @@ fn wide_layouts_print_what_fits_the_page() {
     edge.objects.objects[1].bounds = Some(rect(10.0, 82.0, 200.0, 20.0));
     assert_eq!(printed(&edge).1, at_bottom.1 - 2.0);
     edge.objects.objects[1].bounds = Some(rect(10.0, 83.0, 200.0, 20.0));
-    assert!(render(&edge).unwrap_err().contains("crosses its part"));
+    assert_eq!(printed(&edge).1, at_bottom.1 - 3.0);
+    let last = om_layout::pagination::PageSize::for_layout(&edge)
+        .unwrap()
+        .printable_height();
+    edge.objects.objects[1].bounds = Some(rect(10.0, 83.0, 200.0, last - 83.0));
+    printed(&edge);
+    edge.objects.objects[1].bounds = Some(rect(10.0, 83.0, 200.0, last - 82.0));
+    let pdf = String::from_utf8_lossy(&render(&edge).unwrap().bytes).into_owned();
+    assert!(text_origins(&pdf, 1, "Printed").is_empty());
 
     // "Use fixed page margins" (flag 0x40, #609): within stored 36 pt
     // margins the text prints 18 pt further right and lower than within the
@@ -5549,9 +6304,10 @@ fn report_calculations_read_the_running_scripts_variables() {
 /// (#106). Stored styles compare every byte but the color's, so an explicit
 /// size 0 differs from an unset size. A single merge field prints in the
 /// opening run's style. A caption and a following unstyled merge field
-/// share the caption's baseline. A size override on the first of two
-/// literal runs uses the greater ascent for both. Incomplete partitions,
-/// other mixed sizes and multicolor merged values still refuse output.
+/// share the caption's baseline, and Preview reads them as one label. A
+/// size override on the first of two literal runs uses the greater ascent
+/// for both. Incomplete partitions, other mixed sizes and multicolor merged
+/// values still refuse output.
 #[test]
 fn character_runs_print_in_their_own_colors() {
     use om_layout::{CharacterStyle, StyledRun};
@@ -5769,6 +6525,56 @@ fn character_runs_print_in_their_own_colors() {
             .count(),
         1
     );
+    // Preview paints each run in its own size, but reads the caption and
+    // its value as one label, as written, and the caption alone when the
+    // value is empty. Another text object on the same baseline keeps its
+    // own label.
+    let mut row = summary.clone();
+    let mut note = row.objects.objects[0].clone();
+    note.id = 2;
+    note.bounds = Some(rect(12.0, 10.0, 60.0, 17.0));
+    note.text_runs = vec![om_layout::TextRun::Literal("Note".into())];
+    note.merge_source = None;
+    let rich = note.rich_text.as_mut().unwrap();
+    rich.text = "Note".into();
+    rich.character_runs.truncate(1);
+    rich.character_runs[0].range = 0..4;
+    row.objects.root.push(2);
+    row.objects.objects.push(note);
+    let exposed = |value: &'static str| {
+        use egui_kittest::kittest::{NodeT, Queryable};
+        let paper = om_layout::pagination::PageSize::for_layout(&row).unwrap();
+        let mut content = |object: &LayoutObject, _| {
+            Ok::<_, crate::report::ReportError>(if object.id == 1 { value } else { "Note" }.into())
+        };
+        let plan = (crate::report::render_pdf(&row, 1, paper, &[], &mut content).unwrap()).plan;
+        let scene =
+            crate::report::prepare_page(&row, &plan, 0, &Default::default(), &mut content).unwrap();
+        let sizes: Vec<Vec<(f64, f64)>> = (scene.parts.iter().flat_map(|part| &part.objects))
+            .map(|object| object.text.iter().map(|l| (l.size, l.baseline)).collect())
+            .collect();
+        let preview = egui_kittest::Harness::builder()
+            .with_context_setup(crate::theme::install)
+            .build_ui(move |ui| crate::preview::paint(ui, &scene, &plan.paper));
+        let mut labels: Vec<String> = (preview.query_all_by_role(egui::accesskit::Role::Label))
+            .map(|node| node.accesskit_node().value().unwrap())
+            .collect();
+        labels.sort();
+        (sizes, labels)
+    };
+    let (sizes, labels) = exposed("Daily Balance:$0.00");
+    let baseline = sizes[0][0].1;
+    assert_eq!(
+        sizes,
+        [
+            vec![(11.0, baseline), (12.0, baseline)],
+            vec![(11.0, baseline)]
+        ]
+    );
+    assert_eq!(labels, ["Daily Balance:$0.00", "Note"]);
+    let (sizes, labels) = exposed("Daily Balance:");
+    assert_eq!(sizes, [vec![(11.0, baseline)], vec![(11.0, baseline)]]);
+    assert_eq!(labels, ["Daily Balance:", "Note"]);
     assert_eq!(render(&summary, "Daily Balance:1\n2").unwrap_err().0, 3);
     // A style on the field itself puts the pair outside the measured case.
     let mut styled = summary.clone();
@@ -6219,13 +7025,15 @@ fn page_number_symbols_print_each_pages_number() {
         ("Page {{PageNumber}}", false),
         ("Printed {{CurrentDate}}", true),
         ("Total <<$$total>>", true),
+        ("Due <<ƒ:Get ( CurrentDate ) + 30>>", true),
     ] {
         formatted.objects.objects[1].text = Some(text.into());
         assert_eq!(
             render(&formatted).err(),
             refused.then(|| {
-                "Report object 2 formats numbers, dates or times and holds a merge variable \
-                 or layout symbol; whether FileMaker formats them is unmeasured"
+                "Report object 2 formats numbers, dates or times and holds a merge variable, \
+                 layout symbol or layout calculation; whether FileMaker formats them is \
+                 unmeasured"
                     .to_owned()
             }),
             "{text}"

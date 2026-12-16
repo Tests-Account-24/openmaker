@@ -2505,6 +2505,7 @@ fn a_related_sort_orders_by_the_first_related_records_value() {
         let cartesian = 0xd0_0005;
         fixture::add_occurrence(root, cartesian, "All notes", NOTES);
         fixture::add_relationship(root, 4, (OCCURRENCE, NAME), 6, (cartesian, TASK));
+        fixture::add_occurrence(root, 0xd0_0006, "Loose notes", NOTES);
         let notes = uint_segment(NOTES);
         for (id, task, body, due) in [
             (2, "Ship", "z", "12/01/2025"),
@@ -2560,6 +2561,18 @@ fn a_related_sort_orders_by_the_first_related_records_value() {
         assert_eq!(error.code, Some(3), "{field}");
         assert_eq!(ids_of(&all_records(&mut provider, tasks)), before);
     }
+    // No relationship leads from Tasks to Loose notes: that entry is left
+    // out and Name orders the tasks (Claris; #628).
+    provider
+        .change_found_set(
+            tasks,
+            FoundSetChange::Sort(vec![
+                SortField::new("Loose notes::Body", SortOrder::Ascending),
+                SortField::new("Name", SortOrder::Ascending),
+            ]),
+        )
+        .unwrap();
+    assert_eq!(ids_of(&all_records(&mut provider, tasks)), [3, 4, 2, 1]);
     // From the Notes layout, by its related task's unstored number
     // calculation Tasks::Notes (`Count ( Notes::Body )`): note 1 has no
     // task (empty), notes 4 and 5 count 1, notes 2 and 3 count 2.
@@ -2684,6 +2697,9 @@ fn projected_pages_keep_sort_context_for_lazy_summaries() {
 
     let file = file_with("projected-sort", &[], |root| {
         fixture::add_calculated(root);
+        fixture::add_part(root);
+        // An occurrence of Notes that no relationship links to Tasks.
+        fixture::add_occurrence(root, 0xd0_0006, "Loose notes", fixture::NOTES);
         let table = uint_segment(TABLE);
         let status = uint_segment(fixture::STATUS);
         for (id, group) in [(1, "A"), (2, "B")] {
@@ -2724,7 +2740,10 @@ fn projected_pages_keep_sort_context_for_lazy_summaries() {
             },
         ])
         .unwrap();
-    assert_eq!(data.sorts[&OCCURRENCE].as_ref(), &[fixture::STATUS]);
+    assert_eq!(
+        data.sorts[&OCCURRENCE].as_deref(),
+        Some(&[fixture::STATUS][..])
+    );
     let cache = RefCell::new(data);
     let today = Date::from_ymd(2026, 10, 29).unwrap();
     let summary = FieldId {
@@ -2752,6 +2771,66 @@ fn projected_pages_keep_sort_context_for_lazy_summaries() {
         assert_eq!(total.to_text(&file.cx()).into_string(), "5");
         assert!(!cached.has_missing());
     }
+    // A sort entry the layout's occurrence cannot reach is left out of the
+    // order the found set keeps too (#2120): Status is its first break
+    // field, so GetSummary by Status reads the group's subtotal and a
+    // Status sub-summary has its groups. Before, the left-out entry stood
+    // before Status as an unresolved key: an empty summary, and a report
+    // refused with 3.
+    let loose = SortField::new("Loose notes::Body", SortOrder::Ascending);
+    let by_status = SortField::new("Status", SortOrder::Ascending);
+    provider
+        .change_found_set(tasks, FoundSetChange::Sort(vec![loose.clone(), by_status]))
+        .unwrap();
+    let needs = [
+        CalcNeed::FoundSet {
+            occurrence: OCCURRENCE,
+            table: TABLE,
+        },
+        CalcNeed::Record {
+            table: TABLE,
+            record: 1,
+        },
+        CalcNeed::Record {
+            table: TABLE,
+            record: 2,
+        },
+    ];
+    let data = provider.calc_data(&needs).unwrap();
+    assert_eq!(
+        data.sorts[&OCCURRENCE].as_deref(),
+        Some(&[fixture::STATUS][..])
+    );
+    {
+        let cache = RefCell::new(data);
+        let cached = CachedSource::new(&cache);
+        let file = FileCalc::new(&schema, &cached, today);
+        let total = file
+            .summary(&Context::record(OCCURRENCE, 2), summary, group)
+            .unwrap();
+        assert_eq!(total.to_text(&file.cx()).into_string(), "5");
+        let groups = file.found_groups(OCCURRENCE, &[fixture::STATUS]).unwrap();
+        assert_eq!(groups.breaks, [Some((0, vec![0, 1]))]);
+    }
+    // With every entry left out the records keep their order, sorted by no
+    // field (#628): no break field, yet sorted, so Part, a fraction of
+    // empty values, is 0 on the first record, as on OpenMaker Server
+    // (#2120). Before, the found set's calculations read it as unsorted:
+    // Part was empty.
+    let only_loose = provider
+        .change_found_set(tasks, FoundSetChange::Sort(vec![loose]))
+        .unwrap();
+    assert!(only_loose.sorted);
+    let part = |cache: &RefCell<_>| {
+        let cached = CachedSource::new(cache);
+        let file = FileCalc::new(&schema, &cached, today);
+        let part = file.field_value(OCCURRENCE, 1, fixture::PART, 1).unwrap();
+        part.to_text(&file.cx()).into_string()
+    };
+    assert_eq!(
+        part(&RefCell::new(provider.calc_data(&needs).unwrap())),
+        "0"
+    );
     provider
         .change_found_set(tasks, FoundSetChange::Unsort)
         .unwrap();
@@ -2764,10 +2843,11 @@ fn projected_pages_keep_sort_context_for_lazy_summaries() {
             table: TABLE,
         }])
         .unwrap();
-    assert!(unsorted.sorts[&OCCURRENCE].is_empty());
+    assert_eq!(unsorted.sorts.get(&OCCURRENCE), Some(&None));
     cache.borrow_mut().merge(unsorted);
+    assert_eq!(part(&cache), "");
     let cached = CachedSource::new(&cache);
-    assert!(cached.found_sort(OCCURRENCE).unwrap().is_empty());
+    assert!(cached.found_sort(OCCURRENCE).is_none());
     let file = FileCalc::new(&schema, &cached, today);
     let running = file
         .field_value(OCCURRENCE, 2, fixture::RUNNING, 1)

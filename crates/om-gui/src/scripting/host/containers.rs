@@ -577,7 +577,7 @@ impl WorkerHost<'_> {
                     record: record.or(reserved),
                     cells: draft.cells.clone(),
                     fields: Default::default(),
-                    typed: draft.typed.clone(),
+                    typed: draft.user_typed(),
                     skip_validation: false,
                     privilege_set: None,
                     record_number: None,

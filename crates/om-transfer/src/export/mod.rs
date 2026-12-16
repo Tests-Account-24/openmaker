@@ -16,11 +16,16 @@
 //! only on the row that starts its group, a summary field with a break
 //! field shows the summary of the break field's group on the row starting
 //! it, and a summary field without one shows the grand summary on the first
-//! row only. Without groups a summary field shows its value on the row's
-//! record ([`ExportSource::record_summaries`]): a total or count the found
-//! set's on every row, a running total so far and a fraction of total the
-//! record's own (measured on FileMaker Pro 26.0.3 without restart or
-//! subtotal); one with a break field is empty.
+//! row only. A summary by a requested group field missing from the sort
+//! is omitted. With no sort at all, such an export still has one row per
+//! record but shows grand summaries on the first row only (x05 gu, gk).
+//!
+//! Without grouping, ordinary summary columns show each record's value
+//! ([`ExportSource::record_summaries`]). FileMaker Pro 26.0.3 wrote the
+//! found set's total or count, the running total so far and the record's
+//! fraction of total (without restart or subtotal). A column with an
+//! explicit break field shows the grand summary on every row when sorted
+//! by other fields only. Otherwise it is empty (x05 kb, ub, sb).
 
 mod dbf;
 mod delimited;
@@ -40,8 +45,14 @@ pub struct FieldInfo {
     pub name: String,
     /// The table occurrence's name (`Addresses` of `Addresses::City`).
     pub occurrence: String,
-    /// Through a relationship: not the layout's table occurrence.
+    /// Read through a relationship: one value per related record
+    /// ([`ExportSource::values`]).
     pub related: bool,
+    /// Of another occurrence than the layout's: FMPXMLRESULT names it with
+    /// its occurrence (`Addresses::City`). Usually `related` too; OpenMaker
+    /// Server reads a group key of another occurrence of the window's table
+    /// from the record itself and still names it so (#2149).
+    pub qualified: bool,
     pub ty: FieldType,
     pub kind: FieldKind,
     /// Maximum repetitions (1 for a field that does not repeat).
@@ -106,9 +117,9 @@ pub trait ExportSource {
     ) -> Result<Vec<Vec<ExportValue>>>;
 
     /// A summary field's value over `records`: the found set's grand
-    /// summary (`by` none; `GetSummary ( s ; s )`, a running total's total
-    /// and a fraction's 1, as FileMaker Pro 26.0.3 writes a grouped
-    /// export's first row) or the group of records sharing the break field
+    /// summary (`by` none; a running total's total and a fraction's 1
+    /// for a nonzero total, even without the subtotal field in the sort)
+    /// or the group of records sharing the break field
     /// `by` (the found set is sorted by it; `records` are the group's, the
     /// first starts it).
     fn summary(
@@ -184,7 +195,7 @@ impl ExportRequest {
     }
 }
 
-/// What a column shows on group rows.
+/// What a column shows on export rows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Role {
     Plain,
@@ -192,8 +203,11 @@ enum Role {
     Level(usize),
     /// A summary field broken by the group level.
     SummaryBy(usize),
-    /// A summary field broken by a field that is not a level.
-    SummaryOff,
+    /// The break field is not a level. The column is empty unless the
+    /// ungrouped export calls for the grand summary on every record.
+    UnmatchedBreak {
+        grand: bool,
+    },
     /// A summary field without a break field.
     Summary,
 }
@@ -220,7 +234,7 @@ impl Column {
 
     /// The name FMPXMLRESULT writes (`Addresses::City`).
     pub fn xml_name(&self) -> String {
-        if self.info.related {
+        if self.info.qualified {
             format!("{}::{}", self.info.occurrence, self.info.name)
         } else {
             self.info.name.clone()
@@ -404,10 +418,13 @@ pub(crate) fn build(source: &mut dyn ExportSource, request: &ExportRequest) -> R
         };
         let role = if info.kind == FieldKind::Summary {
             match by_ids {
-                Some(b) => levels
-                    .iter()
-                    .position(|l| *l == b)
-                    .map_or(Role::SummaryOff, Role::SummaryBy),
+                Some(b) if group_by.contains(&b) && !levels.contains(&b) => continue,
+                Some(b) => match levels.iter().position(|l| *l == b) {
+                    Some(l) => Role::SummaryBy(l),
+                    None => Role::UnmatchedBreak {
+                        grand: group_by.is_empty() && !sort.is_empty() && !sort.contains(&b),
+                    },
+                },
                 None => Role::Summary,
             }
         } else {
@@ -433,7 +450,9 @@ pub(crate) fn build(source: &mut dyn ExportSource, request: &ExportRequest) -> R
     let records = source.records()?;
     let formatting = options.formatting;
     let mut rows = Vec::new();
-    if levels.is_empty() {
+    // With a group request but no matching level, a different sort
+    // gives record values (x05 gk), no sort gives grand summaries (gu).
+    if levels.is_empty() && (group_by.is_empty() || !sort.is_empty()) {
         // Each summary column's value on every row's record, read at once.
         let ids: Vec<RecordId> = records.iter().map(|r| r.id).collect();
         let mut summaries: Vec<Vec<ExportValue>> = vec![Vec::new(); columns.len()];
@@ -447,6 +466,9 @@ pub(crate) fn build(source: &mut dyn ExportSource, request: &ExportRequest) -> R
                     ));
                 }
                 summaries[i] = values;
+            } else if matches!(c.role, Role::UnmatchedBreak { grand: true }) && !ids.is_empty() {
+                // Read the whole found set once for this column (x05 kb).
+                summaries[i].push(source.summary(c.occurrence, c.field, &ids, None)?);
             }
         }
         for (row, record) in records.iter().enumerate() {
@@ -457,7 +479,8 @@ pub(crate) fn build(source: &mut dyn ExportSource, request: &ExportRequest) -> R
             for (i, c) in columns.iter().enumerate() {
                 cells.push(match c.role {
                     Role::Summary => Cell::Values(vec![summaries[i][row].clone()]),
-                    Role::SummaryBy(_) | Role::SummaryOff => Cell::empty(),
+                    Role::UnmatchedBreak { .. } => Cell::Values(summaries[i].clone()),
+                    Role::SummaryBy(_) => Cell::empty(),
                     _ => field_cell(source, record.id, c, formatting)?,
                 });
             }
@@ -485,10 +508,10 @@ pub(crate) fn build(source: &mut dyn ExportSource, request: &ExportRequest) -> R
             }
             keys.push(k);
         }
-        // The finest groups: runs of equal keys.
+        // Without a sort each record gets its own row.
         let mut starts = Vec::new();
         for i in 0..records.len() {
-            if i == 0 || keys[i] != keys[i - 1] {
+            if levels.is_empty() || i == 0 || keys[i] != keys[i - 1] {
                 starts.push(i);
             }
         }
@@ -529,7 +552,7 @@ pub(crate) fn build(source: &mut dyn ExportSource, request: &ExportRequest) -> R
                             Some(levels[l]),
                         )?])
                     }
-                    Role::SummaryBy(_) | Role::SummaryOff => Cell::empty(),
+                    Role::SummaryBy(_) | Role::UnmatchedBreak { .. } => Cell::empty(),
                     Role::Summary if g == 0 => {
                         Cell::Values(vec![source.summary(c.occurrence, c.field, &all, None)?])
                     }

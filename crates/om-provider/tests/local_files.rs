@@ -1038,6 +1038,28 @@ fn a_commit_reads_the_script_local_and_keeps_the_previous_history_runs() {
     let rows = om_hbam::record::records(&tree, TABLE);
     assert_eq!(rows[0].cells[&40], om_hbam::Cell::from_owned(&old));
     assert!(!rows[0].cells.contains_key(&42));
+
+    // Nor is an input it cannot read logged as blank (#2012): record 2's
+    // Rate holds a lone surrogate, which is not masked SCSU text.
+    let rate = OwnedNode::leaf([43], [0x0e, 0xd8, 0].map(|b| b ^ 0x5a));
+    let path = folder.file("Unread.fmp12", PASSWORD, |root| {
+        configure(root, HELPER);
+        root.put(
+            &[&om_hbam::slot::uint_segment(TABLE), &[5], &[2], &[43]],
+            rate.clone(),
+        );
+    });
+    let mut provider = opened(&path);
+    let error = provider
+        .update_record(layout, 2, [("Units".into(), Some("4".into()))].into())
+        .unwrap_err();
+    assert_eq!(error.code, Some(3));
+    assert!(error.message.contains("cannot read"), "{error:?}");
+    provider.close();
+    let file = om_hbam::HbamFile::open(path).unwrap();
+    let rows = om_hbam::record::records(&file.key_tree().unwrap(), TABLE);
+    assert_eq!(rows[1].cells[&43], om_hbam::Cell::from_owned(&rate));
+    assert!(!rows[1].cells.contains_key(&40));
 }
 
 #[test]
@@ -1102,7 +1124,8 @@ fn a_replacing_auto_entry_reads_its_styled_previous_value() {
 /// write path: an edit, a held edit, and a transaction's import and the
 /// edits after it. It refuses what it cannot write exactly: a style the
 /// formula sets itself, also on a new record; a change or read of a stored
-/// style's attributes; and text it cannot read (#1429).
+/// style's attributes; and text it cannot read, formatted or not (#1429,
+/// #2012).
 #[test]
 fn a_calculation_adding_to_formatted_text_keeps_its_runs() {
     use fixture::{COUNT, LAYOUT, OCCURRENCE};
@@ -1151,6 +1174,22 @@ fn a_calculation_adding_to_formatted_text_keeps_its_runs() {
     // Record 2's header counts one byte more than its text chunk holds.
     let malformed = cell_with("Ada😀", prior.clone(), 1);
     let prior = cell("Ada😀", prior);
+    // Unformatted, record 3's 8-byte header has the same extra byte, and
+    // record 4 holds a lone surrogate, which is not masked SCSU text.
+    let bytes = om_scsu::encode_scsu("Ada😀");
+    let header = [bytes.len() as u32 + 1, 5]
+        .into_iter()
+        .flat_map(u32::to_be_bytes);
+    let unformatted = OwnedNode::list(
+        uint_segment(LOG),
+        vec![
+            OwnedNode::leaf([0], header.collect::<Vec<_>>()),
+            OwnedNode::leaf(serial::encode(1), bytes),
+        ],
+    );
+    let surrogate = [0x0e, 0xd8, 0].map(|b| b ^ 0x5a).to_vec();
+    assert!(om_scsu::decode_scsu(&surrogate).is_err());
+    let undecodable = OwnedNode::leaf(uint_segment(LOG), surrogate);
     let folder = Folder::new("calculated-formatting");
     let path = folder.file(FILE, PASSWORD, |root| {
         let mut names = fixture::names();
@@ -1168,7 +1207,9 @@ fn a_calculation_adding_to_formatted_text_keeps_its_runs() {
         let check = r##"If ( Name = "Check" ; PatternCount ( GetAsCSS ( Log ) ; "#FF0000" ) ; 1 )"##;
         fixture::set_field_validation(root, TABLE, fixture::NAME, 0x1);
         fixture::add_formula(root, &names, (TABLE, OCCURRENCE), fixture::NAME, 0x19, check);
-        for (record, cell) in [(1, &prior), (2, &malformed)] {
+        fixture::add_tasks(root, 3..=4);
+        let cells = [(1, &prior), (2, &malformed), (3, &unformatted), (4, &undecodable)];
+        for (record, cell) in cells {
             let key = [&uint_segment(TABLE)[..], &[5], &serial::encode(record)];
             root.put(&[key[0], key[1], key[2], &cell.segment], cell.clone());
         }
@@ -1188,8 +1229,12 @@ fn a_calculation_adding_to_formatted_text_keeps_its_runs() {
     let created = provider.create_record(layout, name("Red")).unwrap_err();
     assert_eq!(created.code, Some(3), "{created:?}");
     // Its text is not read: the formula must not read it as empty.
-    let unread = provider.update_record(layout, 2, name("Bob")).unwrap_err();
-    assert_eq!(unread.code, Some(3), "{unread:?}");
+    for record in 2..=4 {
+        let unread = provider.update_record(layout, record, name("Bob"));
+        let unread = unread.unwrap_err();
+        assert_eq!(unread.code, Some(3), "{record}: {unread:?}");
+        assert!(unread.message.contains("cannot read"), "{unread:?}");
+    }
     provider.update_record(layout, 1, name("Café")).unwrap();
     let read = |path: &Path, row: usize| {
         let file = om_hbam::HbamFile::open(path).unwrap();
@@ -1200,8 +1245,14 @@ fn a_calculation_adding_to_formatted_text_keeps_its_runs() {
         )
     };
     provider.close();
-    let unchanged = ("Ship".into(), om_hbam::Cell::from_owned(&malformed));
-    assert_eq!(read(&path, 1), unchanged);
+    for (row, kept_name, kept) in [
+        (1, "Ship", &malformed),
+        (2, "Task 3", &unformatted),
+        (3, "Task 4", &undecodable),
+    ] {
+        let unchanged = (kept_name.into(), om_hbam::Cell::from_owned(kept));
+        assert_eq!(read(&path, row), unchanged);
+    }
     let written = cell(
         "Café\rAda😀",
         stream(&[(0, 0), (5, 1), (8, 2), (10, 0)], &styles(2)),
@@ -2910,6 +2961,377 @@ fn manage_database_saves_a_new_relationship_in_a_local_file() {
     again.close();
 }
 
+/// A lookup Manage Database's own checks do not know, from a Number key to
+/// an indexed Text calculation
+/// ([#1435](https://github.com/OpenMaker-Dev/openmaker/issues/1435)), is
+/// saved in a file on this computer because the record rules perform it
+/// (record-writes.md, Lookups): in a new file, Number auto-enters 5
+/// without replacing a value, and Caption looks up the Caption of the
+/// first Codes record whose Key, a stored and indexed calculation of its
+/// Code, is the Number's text. While Number is not auto-entered so, or
+/// once its auto-entry would replace a value, the rules cannot perform
+/// the lookup, and the change is refused; so is a Number auto-entering
+/// `Random`, whose key each computation of the record draws again. Four
+/// more Text fields look up the same caption through four more
+/// occurrences of Codes. After the file opens again, New Record copies
+/// the caption of `5` into all five, its independent lookups read
+/// together rather than one round each, and Set Field with the text `05`
+/// that of `05`, not of `5.0` or `5`. Three lookups in a chain, each key
+/// computed from the lookup before it, are each read once their key is
+/// final, not for the key a computation leaves before then.
+#[test]
+fn a_lookup_from_a_number_to_a_text_calculation_is_saved_in_a_local_file() {
+    use om_data::calc_field::CalculationField;
+    use om_data::field_options::{
+        AutoCalculation, AutoEnterValue, FieldOptions, Indexing, Lookup, NoMatch, OptionFormula,
+    };
+    use om_data::layout_catalog::LayoutRequest;
+    use om_data::new_file::{blank, internal_creation, NewFile};
+    use om_data::{FieldKind, RelationshipMatch, RelationshipSide, SchemaChange, ScriptWrite};
+    let folder = Folder::new("number-text-lookup");
+    let path = folder.0.join("Lookups.fmp12");
+    let new = NewFile {
+        name: "Lookups".into(),
+        locale: om_calc::Locale::en_us(),
+        user: "Tester".into(),
+        time: om_collate::timestamp_key("12/16/2026 12:00:00", om_collate::DateOrder::MonthDayYear)
+            .unwrap(),
+        internal_creation: internal_creation(1_797_422_400),
+    };
+    let mut next = 0u8;
+    let bytes = blank(&new, &mut |out: &mut [u8]| {
+        for byte in out {
+            next = next.wrapping_add(1);
+            *byte = next;
+        }
+    })
+    .unwrap();
+    std::fs::write(&path, bytes).unwrap();
+    let open = || {
+        let mut provider = clean_client();
+        provider
+            .open_local(&local(&path, Some(("Admin", ""))))
+            .unwrap();
+        provider
+    };
+
+    let mut provider = open();
+    let schema = provider.begin_schema_edit().unwrap();
+    let lookups = schema.tables[0].id;
+    let starting = schema.occurrences[0].id;
+    let schema = provider
+        .apply_schema_change(SchemaChange::CreateTable {
+            name: "Codes".into(),
+            comment: String::new(),
+        })
+        .unwrap();
+    let codes = schema.tables.iter().find(|t| t.name == "Codes").unwrap().id;
+    let related = schema
+        .occurrences
+        .iter()
+        .find(|o| o.table_id == Some(codes))
+        .unwrap()
+        .id;
+    let mut stage = |change: SchemaChange| provider.apply_schema_change(change);
+    let field = |schema: &om_data::DatabaseSchema, table: u64, name: &str| {
+        let field = schema
+            .table(table)
+            .and_then(|t| t.fields.iter().find(|f| f.name == name))
+            .unwrap();
+        (field.id, field.options.clone())
+    };
+    let create = |table_id, name: &str, data_type| SchemaChange::CreateField {
+        table_id,
+        name: name.into(),
+        data_type,
+        comment: String::new(),
+    };
+    let set = |table_id, field_id, options: FieldOptions| SchemaChange::SetFieldOptions {
+        table_id,
+        field_id,
+        options: Box::new(options),
+    };
+    stage(create(codes, "Code", FieldKind::Text)).unwrap();
+    let schema = stage(create(codes, "Caption", FieldKind::Text)).unwrap();
+    let (caption, _) = field(&schema, codes, "Caption");
+    let mut calculation = CalculationField::new("Code", related);
+    calculation.storage.indexing = Indexing::Minimal;
+    let schema = stage(SchemaChange::CreateCalculationField {
+        table_id: codes,
+        name: "Key".into(),
+        comment: String::new(),
+        calculation,
+    })
+    .unwrap();
+    let (key, _) = field(&schema, codes, "Key");
+    stage(create(lookups, "Number", FieldKind::Number)).unwrap();
+    let schema = stage(create(lookups, "Caption", FieldKind::Text)).unwrap();
+    let (number, plain) = field(&schema, lookups, "Number");
+    let (looked_up, options) = field(&schema, lookups, "Caption");
+    stage(SchemaChange::CreateRelationship {
+        left_occurrence: starting,
+        right_occurrence: related,
+        matches: vec![RelationshipMatch {
+            left_field: number,
+            operator: 0,
+            right_field: key,
+        }],
+        left: RelationshipSide::default(),
+        right: RelationshipSide::default(),
+    })
+    .unwrap();
+    let first = Lookup {
+        from: starting,
+        to: related,
+        copied: caption,
+        copy_empty: false,
+        no_match: NoMatch::DoNotCopy,
+    };
+    let mut lookup = options.unwrap();
+    lookup.auto_enter.value = AutoEnterValue::LookedUp(Some(first.clone()));
+    let auto_entered = |formula: &str, replace_existing| {
+        let mut options = plain.clone().unwrap();
+        options.auto_enter.value = AutoEnterValue::Calculated(AutoCalculation {
+            formula: OptionFormula::new(formula, starting),
+            replace_existing,
+            skip_when_empty: true,
+        });
+        options
+    };
+    // The record rules match a Number key by its text only when it is
+    // auto-entered without replacing a value, and a write performs the
+    // lookup only for a key it does not draw anew each time it computes
+    // the record.
+    let refused = stage(set(lookups, looked_up, lookup.clone())).unwrap_err();
+    assert_eq!(refused.code, Some(3), "{refused:?}");
+    stage(set(lookups, number, auto_entered("Random", false))).unwrap();
+    let refused = stage(set(lookups, looked_up, lookup.clone())).unwrap_err();
+    assert_eq!(refused.code, Some(3), "{refused:?}");
+    stage(set(lookups, number, auto_entered("5", false))).unwrap();
+    stage(set(lookups, looked_up, lookup)).unwrap();
+    for (formula, replace) in [("Random", false), ("5", true)] {
+        let options = auto_entered(formula, replace);
+        let refused = stage(set(lookups, number, options)).unwrap_err();
+        assert!(refused.message.contains("“Caption”"), "{refused:?}");
+    }
+    // Four more lookups of the caption by the same key, each through an
+    // occurrence of its own.
+    let mut more = Vec::new();
+    for n in 2..=5 {
+        let name = format!("Codes {n}");
+        let schema = stage(SchemaChange::CreateOccurrence {
+            table_id: codes,
+            name: name.clone(),
+        })
+        .unwrap();
+        let other = schema
+            .occurrences
+            .iter()
+            .find(|o| o.name == name)
+            .unwrap()
+            .id;
+        stage(SchemaChange::CreateRelationship {
+            left_occurrence: starting,
+            right_occurrence: other,
+            matches: vec![RelationshipMatch {
+                left_field: number,
+                operator: 0,
+                right_field: key,
+            }],
+            left: RelationshipSide::default(),
+            right: RelationshipSide::default(),
+        })
+        .unwrap();
+        let schema = stage(create(lookups, &format!("Caption {n}"), FieldKind::Text)).unwrap();
+        let (id, options) = field(&schema, lookups, &format!("Caption {n}"));
+        let mut options = options.unwrap();
+        options.auto_enter.value = AutoEnterValue::LookedUp(Some(Lookup {
+            to: other,
+            ..first.clone()
+        }));
+        stage(set(lookups, id, options)).unwrap();
+        more.push(id);
+    }
+    // Three lookups in a chain, each through an occurrence of its own of
+    // Directory: Key 1 auto-enters "A", whose Label is B; Key 2 the
+    // looked-up Label 1; Key 3 "good" once Label 2 holds a value, "bad"
+    // before. Day looks up the Day of Key 3. Each key replaces a value and
+    // is computed with empty inputs too.
+    let table = |schema: &om_data::DatabaseSchema, name: &str| {
+        let table = schema.tables.iter().find(|t| t.name == name).unwrap().id;
+        let occurrence = schema
+            .occurrences
+            .iter()
+            .find(|o| o.table_id == Some(table))
+            .unwrap()
+            .id;
+        (table, occurrence)
+    };
+    let new_table = |name: &str| SchemaChange::CreateTable {
+        name: name.into(),
+        comment: String::new(),
+    };
+    let (chain, chained) = table(&stage(new_table("Chain")).unwrap(), "Chain");
+    let (directory, listed) = table(&stage(new_table("Directory")).unwrap(), "Directory");
+    stage(create(directory, "Name", FieldKind::Text)).unwrap();
+    stage(create(directory, "Label", FieldKind::Text)).unwrap();
+    let schema = stage(create(directory, "Day", FieldKind::Date)).unwrap();
+    let (name, _) = field(&schema, directory, "Name");
+    let (label, _) = field(&schema, directory, "Label");
+    let (day, _) = field(&schema, directory, "Day");
+    let mut links = Vec::new();
+    for (n, copied, target, kind) in [
+        (1, label, "Label 1", FieldKind::Text),
+        (2, label, "Label 2", FieldKind::Text),
+        (3, day, "Day", FieldKind::Date),
+    ] {
+        let occurrence = format!("Directory {n}");
+        let schema = stage(SchemaChange::CreateOccurrence {
+            table_id: directory,
+            name: occurrence.clone(),
+        })
+        .unwrap();
+        let other = schema
+            .occurrences
+            .iter()
+            .find(|o| o.name == occurrence)
+            .unwrap()
+            .id;
+        stage(create(chain, &format!("Key {n}"), FieldKind::Text)).unwrap();
+        let schema = stage(create(chain, target, kind)).unwrap();
+        let (key, plain) = field(&schema, chain, &format!("Key {n}"));
+        stage(SchemaChange::CreateRelationship {
+            left_occurrence: chained,
+            right_occurrence: other,
+            matches: vec![RelationshipMatch {
+                left_field: key,
+                operator: 0,
+                right_field: name,
+            }],
+            left: RelationshipSide::default(),
+            right: RelationshipSide::default(),
+        })
+        .unwrap();
+        let (id, options) = field(&schema, chain, target);
+        let mut options = options.unwrap();
+        options.auto_enter.value = AutoEnterValue::LookedUp(Some(Lookup {
+            from: chained,
+            to: other,
+            copied,
+            ..first.clone()
+        }));
+        stage(set(chain, id, options)).unwrap();
+        links.push((key, id, plain.unwrap()));
+    }
+    // The keys' auto-entered values, once the lookups they read are set.
+    for ((key, _, plain), formula) in links.iter().zip([
+        "\"A\"",
+        "Label 1",
+        "If ( IsEmpty ( Label 2 ) ; \"bad\" ; \"good\" )",
+    ]) {
+        let mut options = plain.clone();
+        options.auto_enter.value = AutoEnterValue::Calculated(AutoCalculation {
+            formula: OptionFormula::new(formula, chained),
+            replace_existing: true,
+            skip_when_empty: false,
+        });
+        stage(set(chain, *key, options)).unwrap();
+    }
+    provider.commit_schema_changes().unwrap();
+    let main = layout(&mut provider, "Lookups");
+    let mut layout_of = |name: &str, occurrence| {
+        provider
+            .create_layout(LayoutRequest {
+                name: name.into(),
+                occurrence,
+                like: Some(main),
+            })
+            .unwrap()
+            .layout
+    };
+    let codes_layout = layout_of("Codes", related);
+    let chain_layout = layout_of("Chain", chained);
+    let directory_layout = layout_of("Directory", listed);
+    provider.close();
+
+    let mut provider = open();
+    for (code, label) in [("05", "Zero"), ("5.0", "Dot"), ("5", "Exact")] {
+        provider
+            .create_record(
+                codes_layout,
+                FieldChanges::from([
+                    ("Code".to_owned(), Some(code.to_owned())),
+                    ("Caption".to_owned(), Some(label.to_owned())),
+                ]),
+            )
+            .unwrap();
+    }
+    let created = provider.create_record(main, FieldChanges::new()).unwrap();
+    let set = provider.create_record(main, FieldChanges::new()).unwrap();
+    provider
+        .write_record(&ScriptWrite {
+            layout: main,
+            record: Some(set.id),
+            cells: [(number, Some("05".to_owned()))].into(),
+            ..ScriptWrite::default()
+        })
+        .unwrap();
+    // The chain's New Record reads each lookup once its key is final: the
+    // Day of `bad`, text that is no date, is never read (a read of it is
+    // refused with 3), and the Day of `good` is copied.
+    for (name, label, given) in [
+        ("A", "B", ""),
+        ("B", "C", ""),
+        ("bad", "", "Widget 42"),
+        ("good", "", "1/2/2020"),
+    ] {
+        let named = provider
+            .create_record(
+                directory_layout,
+                FieldChanges::from([
+                    ("Name".to_owned(), Some(name.to_owned())),
+                    ("Label".to_owned(), Some(label.to_owned())),
+                ]),
+            )
+            .unwrap();
+        // Set Field stores text that is no date without validating it.
+        provider
+            .write_record(&ScriptWrite {
+                layout: directory_layout,
+                record: Some(named.id),
+                cells: [(day, Some(given.to_owned()))].into(),
+                ..ScriptWrite::default()
+            })
+            .unwrap();
+    }
+    let linked = provider
+        .create_record(chain_layout, FieldChanges::new())
+        .unwrap();
+    provider.close();
+
+    let file = om_hbam::HbamFile::open(&path).unwrap();
+    let rows = file.records(lookups).unwrap();
+    let cell = |id: i64, field: u64| {
+        let row = rows.iter().find(|r| r.id == id as u64).unwrap();
+        row.text(field).transpose().unwrap()
+    };
+    assert_eq!(cell(created.id, number).as_deref(), Some("5"));
+    assert_eq!(cell(set.id, number).as_deref(), Some("05"));
+    for field in std::iter::once(looked_up).chain(more) {
+        assert_eq!(cell(created.id, field).as_deref(), Some("Exact"), "{field}");
+        assert_eq!(cell(set.id, field).as_deref(), Some("Zero"), "{field}");
+    }
+    let rows = file.records(chain).unwrap();
+    let row = rows.iter().find(|r| r.id == linked.id as u64).unwrap();
+    let values: Vec<_> = links
+        .iter()
+        .flat_map(|(key, copied, _)| [*key, *copied])
+        .map(|field| row.text(field).transpose().unwrap())
+        .collect();
+    let expected = ["A", "B", "B", "C", "good", "1/2/2020"];
+    assert_eq!(values, expected.map(|v| Some(v.to_owned())));
+}
+
 /// Calculation fields made through the local-file path (#432), for
 /// FileMaker's own tools to open the file afterwards (schema-manager.md,
 /// "Validation"): a concatenation, an `IsEmpty` test, a constant and
@@ -3960,13 +4382,22 @@ fn local_new_record_keeps_utc_clock_samples_through_commit() {
     });
     for name in ["First edit", "Second edit"] {
         std::thread::sleep(std::time::Duration::from_millis(20));
-        let edited = provider
-            .write_record(&ScriptWrite {
-                record: Some(held.id),
-                cells: [(NAME, Some(name.into()))].into(),
-                ..request.clone()
-            })
-            .unwrap();
+        let edit = ScriptWrite {
+            record: Some(held.id),
+            cells: [(NAME, Some(name.into()))].into(),
+            ..request.clone()
+        };
+        // Its pending values replay the samples too, never a fresh one
+        // (#2032).
+        let pending = provider.compute_pending(&edit, &[]).unwrap().unwrap();
+        for (field, value) in &held_samples {
+            assert!(!pending.unknown.contains(field), "{field}: {pending:?}");
+            assert_eq!(
+                pending.values.get(field).and_then(Option::as_deref),
+                Some(value.as_str())
+            );
+        }
+        let edited = provider.write_record(&edit).unwrap();
         for ((_, index), (_, value)) in tracked.iter().zip(&held_samples) {
             assert_eq!(edited.values[*index].as_deref(), Some(value.as_str()));
         }
@@ -3987,6 +4418,189 @@ fn local_new_record_keeps_utc_clock_samples_through_commit() {
                 Some(value.as_str())
             );
         }
+    }
+
+    // A sample a pending read or a refused check would draw is not the
+    // held record's (#2031's review), and a check that passes judges the
+    // samples its write holds (#2166's review). SourceTime, a creation
+    // Timestamp, is cleared at New Record, so Stamp, `Case ( SourceTime ;
+    // clock )`, has no sample. Code is blank for an empty or even Stamp and
+    // "Ship" for an odd one, and is checked always against a value list of
+    // a related file's field, which refuses any value (error 3). The test
+    // gives the clock its samples, so a second draw decides otherwise.
+    const SOURCE: u64 = 42;
+    const STAMP: u64 = 43;
+    const EVEN: i64 = 63_933_015_796_508;
+    const ODD: i64 = EVEN + 1;
+    const SET: &str = "12/16/2026 10:00:00 AM";
+    let path = folder.file("Stamps.fmp12", PASSWORD, |root| {
+        related::reference(root, (PEER_ROWS, "Peer rows"), 0x8001, "Peer");
+        let mut names = fixture::names();
+        names.add_field(TABLE, SOURCE, "SourceTime");
+        names.add_field(TABLE, STAMP, "Stamp");
+        fixture::add_field(root, TABLE, SOURCE, "SourceTime", 1, 5, 2, 1, 0);
+        fixture::add_field(root, TABLE, STAMP, "Stamp", 1, 2, 0, 8, 0);
+        let clock = "Case ( SourceTime ; Get ( CurrentTimeUTCMilliseconds ) )";
+        fixture::add_formula(root, &names, (TABLE, OCCURRENCE), STAMP, 5, clock);
+        fixture::code_in_list_of(root, NAME);
+        let list = [&[0x21][..], &[5], &[5], &[2]];
+        let mut definition = root.at(&list).unwrap().value.clone().unwrap();
+        definition[5..8].copy_from_slice(&[0xd0, 0, 0x40]);
+        root.put(&list, OwnedNode::leaf(Vec::new(), definition));
+        fixture::set_field_options(root, TABLE, fixture::CODE, 0x88);
+        let code = "If ( IsEmpty ( Stamp ) or Mod ( Stamp ; 2 ) = 0 ; \"\" ; \"Ship\" )";
+        fixture::add_formula(root, &names, (TABLE, OCCURRENCE), fixture::CODE, 5, code);
+    });
+    folder.file("Peer.fmp12", PASSWORD, |_| {});
+    let mut provider = opened(&path);
+    let write = |record: Option<i64>, field: u64, value: &str| ScriptWrite {
+        record,
+        cells: [(field, (!value.is_empty()).then(|| value.to_owned()))].into(),
+        typed: [field].into(),
+        ..request.clone()
+    };
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum Case {
+        /// A pending read sets SourceTime, and the window discards it.
+        Pending,
+        /// An edit sets SourceTime, and its check draws an odd Stamp.
+        Refused,
+        /// A write sets SourceTime: its check draws an even Stamp, and the
+        /// next sample is odd.
+        Passed,
+    }
+    let mut saved = Vec::new();
+    for previewed in [false, true] {
+        for case in [Case::Pending, Case::Refused, Case::Passed] {
+            provider.begin_record_commit().unwrap();
+            let prepared = previewed.then(|| {
+                let cleared = write(None, SOURCE, "");
+                provider.preview_new_record(&cleared).unwrap().unwrap().id
+            });
+            // A preview's first write sets SourceTime itself; else an edit
+            // of the held record does.
+            let creates_set = previewed && case == Case::Passed;
+            let create = ScriptWrite {
+                prepared,
+                ..write(None, SOURCE, if creates_set { SET } else { "" })
+            };
+            om_data::rules::script_creation_utc_samples(match case {
+                Case::Pending => vec![],
+                Case::Refused => vec![ODD],
+                Case::Passed => vec![EVEN, ODD],
+            });
+            let held = provider.write_record(&create).unwrap().id;
+            let set = write(Some(held), SOURCE, SET);
+            match case {
+                Case::Pending => {
+                    // Stamp needs a sample not drawn yet: unknown, as Code.
+                    let pending = provider.compute_pending(&set, &[]).unwrap().unwrap();
+                    assert!(pending.unknown.contains(&STAMP), "{pending:?}");
+                    assert!(pending.unknown.contains(&fixture::CODE), "{pending:?}");
+                }
+                Case::Refused => {
+                    let error = provider.write_record(&set).unwrap_err();
+                    assert_eq!(error.code, Some(3), "{error:?}");
+                }
+                Case::Passed if !creates_set => {
+                    provider.write_record(&set).unwrap();
+                }
+                Case::Passed => {}
+            }
+            // The check drew the sample its write holds, and the write
+            // drew no other.
+            let unused = om_data::rules::script_creation_utc_samples([]);
+            let expected = match case {
+                Case::Passed => vec![ODD],
+                Case::Pending | Case::Refused => vec![],
+            };
+            assert_eq!(unused, expected, "previewed {previewed}, {case:?}");
+            provider
+                .write_record(&write(Some(held), NAME, "Unrelated"))
+                .unwrap_or_else(|e| panic!("previewed {previewed}, {case:?}: {e:?}"));
+            provider.commit_record_session(false).unwrap();
+            saved.push((held, case));
+        }
+    }
+    provider.close();
+    let file = om_hbam::HbamFile::open(&path).unwrap();
+    let records = file.records(TABLE).unwrap();
+    for (held, case) in saved {
+        let stored = records.iter().find(|r| r.id == held as u64).unwrap();
+        let text = |field| stored.text(field).transpose().unwrap();
+        assert_eq!(text(NAME).as_deref(), Some("Unrelated"));
+        assert_eq!(text(SOURCE).is_some(), case == Case::Passed, "{held}");
+        let stamp = (case == Case::Passed).then(|| EVEN.to_string());
+        assert_eq!(text(STAMP), stamp, "{held}");
+        assert_eq!(text(fixture::CODE), None, "{held}");
+    }
+}
+
+#[test]
+fn local_new_record_check_and_write_share_one_uuid() {
+    use fixture::{LAYOUT, NAME, OCCURRENCE};
+    use om_data::ScriptWrite;
+    use om_hbam::OwnedNode;
+
+    // A new record held without a preview: its related-value-list check and
+    // the values it holds read one UUID and clock (#2186). Code is blank for
+    // a UUID starting with 0 and "Ship" for another, and is checked always
+    // against a value list of a related file's field, which refuses any
+    // value (error 3). The test gives the UUIDs: the first passes the
+    // check, and any later draw would hold "Ship", which the commit
+    // refuses. A later edit's check reads the record's UUID too.
+    const PASS: &str = "00000000-0000-4000-8000-000000000000";
+    const SHIP: &str = "10000000-0000-4000-8000-000000000000";
+    let folder = Folder::new("held-create-uuid");
+    let path = folder.file("Stamps.fmp12", PASSWORD, |root| {
+        related::reference(root, (PEER_ROWS, "Peer rows"), 0x8001, "Peer");
+        let names = fixture::names();
+        fixture::code_in_list_of(root, NAME);
+        let list = [&[0x21][..], &[5], &[5], &[2]];
+        let mut definition = root.at(&list).unwrap().value.clone().unwrap();
+        definition[5..8].copy_from_slice(&[0xd0, 0, 0x40]);
+        root.put(&list, OwnedNode::leaf(Vec::new(), definition));
+        fixture::set_field_options(root, TABLE, fixture::CODE, 0x88);
+        let code = "If ( Left ( Get ( UUID ) ; 1 ) = \"0\" ; \"\" ; \"Ship\" )";
+        fixture::add_formula(root, &names, (TABLE, OCCURRENCE), fixture::CODE, 5, code);
+    });
+    folder.file("Peer.fmp12", PASSWORD, |_| {});
+    let mut provider = opened(&path);
+    let mut saved = Vec::new();
+    // A script's write (`hold_script`), then New Record (`hold_create`).
+    for (by_script, name) in [(true, "Scripted"), (false, "Created")] {
+        provider.begin_record_commit().unwrap();
+        let later = std::iter::repeat_n(SHIP.to_owned(), 64);
+        om_data::rules::script_record_uuids(std::iter::once(PASS.to_owned()).chain(later));
+        let write = |record, name: &str| ScriptWrite {
+            layout: LAYOUT as u32,
+            record,
+            cells: [(NAME, Some(name.to_owned()))].into(),
+            ..Default::default()
+        };
+        let held = if by_script {
+            provider.write_record(&write(None, "New")).unwrap()
+        } else {
+            let values = [("Name".to_owned(), Some("New".to_owned()))].into();
+            provider.create_record(LAYOUT as u32, values).unwrap()
+        };
+        provider
+            .write_record(&write(Some(held.id), name))
+            .unwrap_or_else(|e| panic!("{name}, edit: {e:?}"));
+        provider
+            .commit_record_session(false)
+            .unwrap_or_else(|e| panic!("{name}: {e:?}"));
+        om_data::rules::script_record_uuids([]);
+        saved.push((held.id, name));
+    }
+    provider.close();
+    let file = om_hbam::HbamFile::open(&path).unwrap();
+    let records = file.records(TABLE).unwrap();
+    for (held, name) in saved {
+        let stored = records.iter().find(|r| r.id == held as u64).unwrap();
+        let text = |field| stored.text(field).transpose().unwrap();
+        assert_eq!(text(NAME).as_deref(), Some(name));
+        assert_eq!(text(fixture::CODE), None, "{name}");
     }
 }
 

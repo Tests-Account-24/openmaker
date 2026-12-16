@@ -1789,6 +1789,19 @@ templates).
   - Unmeasured: when FileMaker chooses to store numbers instead of names
     and whether it recognizes the other inferred numeric forms in Browse
     and Preview.
+  - Insert > Layout Calculation... ([client-ui.md](client-ui.md), Insert
+    menu) puts `<<ƒ:formula>>` (U+0192) into a text object. Browse and
+    Preview show the formula's result and Layout mode the marker [I: the
+    menu item and the `KLayoutCalcs` / `GetLayoutCalculationResult` row of
+    [layout-model.md](layout-model.md); not run here].
+  - [O] On a hosted file, `om-author get-layout` reported such a text as
+    `<<ƒ:Case ( T::a ; T::a - $$v ; U::b - $$v )>>`: the formula's source,
+    with fields named `Occurrence::Field` and global variables by name
+    ([#1247](https://github.com/OpenMaker-Dev/openmaker/issues/1247)).
+  - Unknown: how FileMaker stores the compiled formula beside the text
+    (`KLayoutCalcs` 0x90, calc-encoding.md 8, no corpus file holds one);
+    how it ends a formula whose quoted text or comment holds `>>`; what
+    it shows for a formula that no longer compiles, and in Find mode.
 - **Unstored calculations with every reference empty [O-run].** "Do not
   evaluate if all referenced fields are empty" (option `0x20` clear, the
   default) applies to unstored calculations too: on FileMaker Server's
@@ -1844,14 +1857,16 @@ templates).
   inputs show. The summary cache keys
   each result by the copy's `Variables::revision` pair (every assignment
   takes a new one), so a total read again after an assignment in the same
-  evaluation is read again. A `FileCalc` used without a host reads with no
-  variables, as ExecuteSQL's summary columns do
-  ([#1997](https://github.com/OpenMaker-Dev/openmaker/issues/1997)). Export
-  Records' unstored values and summaries
-  ([#1998](https://github.com/OpenMaker-Dev/openmaker/issues/1998)), and
-  OpenMaker Server scripts' summaries
-  ([#1999](https://github.com/OpenMaker-Dev/openmaker/issues/1999)), do not
-  read the running script's variables. Nested reads the host starts itself
+  evaluation is read again. For Export Records and Save Records as Excel
+  the desktop takes one copy of the script's variables for the export
+  (`Files::export_records_with`). It evaluates unstored columns through
+  `FileCalc::read_field` with that copy and uses it for summary inputs
+  too [I, unmeasured in FileMaker]. ExecuteSQL summary columns take a
+  copy of the query's variables when computing a summary [I, see
+  [ExecuteSQL implementation notes](execute-sql.md#implementation-notes-om-sql)].
+  OpenMaker Server scripts' summaries still omit the script's variables
+  ([#1999](https://github.com/OpenMaker-Dev/openmaker/issues/1999)).
+  Nested reads the host starts itself
   (a summary of an unstored calculation that reads a summary) stop at 32
   levels with `?`, as only a circular, broken file gets there.
 - **Summaries [O-run, I].** `om_data::summary` computes them for the

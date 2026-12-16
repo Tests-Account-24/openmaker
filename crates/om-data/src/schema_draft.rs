@@ -298,6 +298,44 @@ pub struct SchemaDraft {
     /// The host converts stored values for a type change as FileMaker
     /// Server does ([`SchemaDraft::with_host_conversion`]).
     host_converts: bool,
+    /// How the caller's record rules plan the file's tables
+    /// ([`SchemaDraft::with_record_rules`]).
+    rules: Option<RecordRules>,
+    /// Lookups the change being applied sets whose match fields
+    /// [`SchemaDraft::check_hop`] does not accept, by table and field, with
+    /// that refusal: the record rules judge them once the change is made
+    /// ([`SchemaDraft::apply`]).
+    unjudged: Vec<(Vec<u8>, Vec<u8>, DataError)>,
+}
+
+/// The rules OpenMaker's record writes plan a file's tables with
+/// (`rules::RecordPlan::from_desktop_file_schema`): the file's calculation
+/// schema, for its locale, custom functions and value lists, and whether
+/// they plan as for a file on this computer.
+#[derive(Clone, Debug)]
+struct RecordRules {
+    file: std::sync::Arc<crate::host::CalcSchema>,
+    local: bool,
+    planned: PlannedTables,
+}
+
+/// The tables, by key, holding a lookup the record rules judge that they
+/// plan with the draft's catalogs as they are, with the lookups among them
+/// keyed by `Random` ([`SchemaDraft::rules_perform`]), worked out once for
+/// them. A copy starts again: the draft is copied to be changed.
+#[derive(Debug, Default)]
+struct PlannedTables(std::sync::OnceLock<BTreeMap<Vec<u8>, BTreeSet<u64>>>);
+
+/// [`SchemaDraft::check_hop`]'s refusal of a relationship's match fields:
+/// for a lookup, the one refusal the record rules judge instead
+/// ([`SchemaDraft::check_lookup`]).
+const MATCH_FIELDS: &str =
+    "it matches with = on stored text fields without auto-entered values only.";
+
+impl Clone for PlannedTables {
+    fn clone(&self) -> Self {
+        Self::default()
+    }
 }
 
 /// The error for a change the draft refuses.
@@ -1020,6 +1058,8 @@ impl SchemaDraft {
             formulas: FormulaSettings::default(),
             empty_tables: BTreeSet::new(),
             host_converts: false,
+            rules: None,
+            unjudged: Vec::new(),
         }
     }
 
@@ -1049,6 +1089,25 @@ impl SchemaDraft {
     /// hosted file's may be one that does not (#1267).
     pub fn with_host_conversion(mut self, converts: bool) -> Self {
         self.host_converts = converts;
+        self
+    }
+
+    /// The record rules the caller plans the file's tables with: `file`,
+    /// its calculation schema, and `local` as
+    /// `rules::RecordPlan::from_desktop_file_schema` takes it. A lookup
+    /// whose match fields the draft's own check does not accept is then
+    /// saved when these rules perform it as the draft would save it
+    /// ([`SchemaDraft::rules_perform`]); without them it is refused.
+    pub fn with_record_rules(
+        mut self,
+        file: std::sync::Arc<crate::host::CalcSchema>,
+        local: bool,
+    ) -> Self {
+        self.rules = Some(RecordRules {
+            file,
+            local,
+            planned: PlannedTables::default(),
+        });
         self
     }
 
@@ -1143,6 +1202,16 @@ impl SchemaDraft {
         let before = self.performable_options();
         let mut next = self.clone();
         next.apply_inner(change)?;
+        if let Some(rules) = &mut next.rules {
+            rules.planned = PlannedTables::default();
+        }
+        // A lookup the change sets that the draft's own check refuses for
+        // its match fields is saved only if the record rules plan it.
+        for (table, field, refusal) in std::mem::take(&mut next.unjudged) {
+            if next.related_options(&table, &field) != Some(true) {
+                return Err(refusal);
+            }
+        }
         next.keep_options(&before)?;
         *self = next;
         Ok(())
@@ -1175,17 +1244,15 @@ impl SchemaDraft {
         let mut parts = Vec::new();
         let options_word = u32::from_be_bytes(definition[OPTIONS].try_into().expect("4 bytes"));
         if options_word & field_options::AUTO_LOOKUP != 0 {
-            let mut options = FieldOptions::decode(&definition, None, None)?;
-            let names = om_formula::NameTable::default();
-            options.read_members(&DraftMembers {
-                member,
-                names: &names,
-                decimal_comma: false,
-            });
+            let options = Self::related_members(member, &definition)?;
             parts.push(match &options.auto_enter.value {
-                AutoEnterValue::LookedUp(Some(lookup)) => self
-                    .check_lookup(table, &definition, &options, lookup)
-                    .is_ok(),
+                AutoEnterValue::LookedUp(Some(lookup)) => {
+                    match self.check_lookup(table, &definition, &options, lookup) {
+                        Ok(None) => true,
+                        Ok(Some(_)) => self.rules_perform(table, field),
+                        Err(_) => false,
+                    }
+                }
                 _ => false,
             });
         }
@@ -2139,7 +2206,14 @@ impl SchemaDraft {
                 None
             }
             (_, AutoEnterValue::LookedUp(Some(lookup))) => {
-                self.check_lookup(table, &definition, &new, lookup)?;
+                if let Some(refusal) = self.check_lookup(table, &definition, &new, lookup)? {
+                    if self.rules.is_none() {
+                        return Err(refusal);
+                    }
+                    // Judged once the lookup is in the catalog (`apply`).
+                    self.unjudged
+                        .push((table.to_vec(), field.to_vec(), refusal));
+                }
                 Some(vec![(lookup.from, lookup.to)])
             }
             (_, AutoEnterValue::Calculated(after)) => Some(
@@ -2559,19 +2633,20 @@ impl SchemaDraft {
     /// on plain stored text fields, unsorted or sorted by stored fields of
     /// that table (`check_hop`); a lookup that does not start
     /// from an occurrence of the field's table is refused as FileMaker Pro
-    /// does not offer it.
+    /// does not offer it. A lookup refused for its relationship's match
+    /// fields alone ([`MATCH_FIELDS`]) is `Ok(Some(refusal))`, for the
+    /// record rules to judge once it is in the catalog
+    /// ([`Self::rules_perform`]).
     fn check_lookup(
         &self,
         table: &[u8],
         definition: &[u8],
         options: &FieldOptions,
         lookup: &Lookup,
-    ) -> Result<(), DataError> {
-        let cannot = |why: &str| {
-            Err(unsupported(format!(
-                "OpenMaker cannot yet perform this lookup: {why}"
-            )))
-        };
+    ) -> Result<Option<DataError>, DataError> {
+        let refusal =
+            |why: &str| unsupported(format!("OpenMaker cannot yet perform this lookup: {why}"));
+        let cannot = |why: &str| Err(refusal(why));
         let from = self.occurrence(&key_of(lookup.from))?;
         if Self::occurrence_table(from).as_deref() != Some(table) {
             return Err(refuse(
@@ -2620,9 +2695,120 @@ impl SchemaDraft {
                  date into a date field.",
             );
         }
-        self.check_hop(table, lookup.from, lookup.to, &to_table, false)
-            .or_else(cannot)?;
-        Ok(())
+        match self.check_hop(table, lookup.from, lookup.to, &to_table, false) {
+            Ok(()) => Ok(None),
+            // The rules judge other match fields; a relationship or an
+            // order the draft refuses stays refused.
+            Err(why) if why == MATCH_FIELDS => Ok(Some(refusal(why))),
+            Err(why) => cannot(why),
+        }
+    }
+
+    /// Whether OpenMaker's record rules perform field `field` of `table`'s
+    /// lookup (both by key) as the draft's catalogs now define them: the
+    /// judge of a lookup whose match fields [`Self::check_lookup`] does not
+    /// accept. They plan the table, its lookups included
+    /// (`rules::lookup_matches`), and its match key is not drawn by
+    /// `Random`, which a write draws again each time it computes the record
+    /// (`RecordPlan::lookups_keyed_by_random`). The rules plan over the
+    /// caller's schema of the file for what the catalogs do not hold: its
+    /// locale, custom functions and value lists. Not without the caller's
+    /// rules ([`Self::with_record_rules`]).
+    fn rules_perform(&self, table: &[u8], field: &[u8]) -> bool {
+        let Some(rules) = &self.rules else {
+            return false;
+        };
+        let planned = rules.planned.0.get_or_init(|| self.tables_planned(rules));
+        planned
+            .get(table)
+            .zip(id_of(field))
+            .is_some_and(|(drawn, field)| !drawn.contains(&field))
+    }
+
+    /// The tables holding a lookup the record rules judge
+    /// ([`Self::judged_by_rules`]) that they plan, with their lookups keyed
+    /// by `Random` ([`Self::rules_perform`]): those tables alone, all from
+    /// one decoding of the catalogs.
+    fn tables_planned(&self, rules: &RecordRules) -> BTreeMap<Vec<u8>, BTreeSet<u64>> {
+        let judged: Vec<&Vec<u8>> = self
+            .current
+            .fields
+            .iter()
+            .filter(|(table, catalog)| {
+                members(catalog)
+                    .iter()
+                    .any(|member| self.judged_by_rules(table, member))
+            })
+            .map(|(table, _)| table)
+            .collect();
+        if judged.is_empty() {
+            return BTreeMap::new();
+        }
+        let Some(wire) = self.current.to_root().to_wire() else {
+            return BTreeMap::new();
+        };
+        let Ok(tree) = om_hbam::KeyTree::from_slots(om_hbam::SlotReader::with_path(
+            &wire,
+            Vec::<om_hbam::KeySegment<'_>>::new(),
+        )) else {
+            return BTreeMap::new();
+        };
+        let Ok(catalog) = om_hbam::Catalog::from_tree(&tree) else {
+            return BTreeMap::new();
+        };
+        let mut file = crate::rules::schema::calc_schema(&tree, &catalog, &rules.file.file_name);
+        file.adopt_file_settings(&rules.file);
+        judged
+            .into_iter()
+            .filter_map(|key| {
+                let id = id_of(key);
+                let table = catalog.tables.iter().find(|t| Some(t.id) == id)?;
+                let plan = crate::rules::RecordPlan::from_desktop_file_schema(
+                    table,
+                    &tree,
+                    &file,
+                    rules.local,
+                )
+                .ok()?;
+                Some((key.clone(), plan.lookups_keyed_by_random()))
+            })
+            .collect()
+    }
+
+    /// Whether field `member` of `table` has a lookup the draft's own
+    /// check refuses for its match fields alone, for the record rules to
+    /// judge ([`Self::check_lookup`]).
+    fn judged_by_rules(&self, table: &[u8], member: &OwnedNode) -> bool {
+        let Ok(definition) = Self::definition_of(member) else {
+            return false;
+        };
+        let word = u32::from_be_bytes(definition[OPTIONS].try_into().expect("4 bytes"));
+        if definition[0] != KIND_NORMAL || word & field_options::AUTO_LOOKUP == 0 {
+            return false;
+        }
+        let Some(options) = Self::related_members(member, &definition) else {
+            return false;
+        };
+        let AutoEnterValue::LookedUp(Some(lookup)) = &options.auto_enter.value else {
+            return false;
+        };
+        matches!(
+            self.check_lookup(table, &definition, &options, lookup),
+            Ok(Some(_))
+        )
+    }
+
+    /// Field `member`'s options with what [`Self::related_options`] reads
+    /// of its members: its lookup and its formulas.
+    fn related_members(member: &OwnedNode, definition: &[u8]) -> Option<FieldOptions> {
+        let mut options = FieldOptions::decode(definition, None, None)?;
+        let names = om_formula::NameTable::default();
+        options.read_members(&DraftMembers {
+            member,
+            names: &names,
+            decimal_comma: false,
+        });
+        Some(options)
     }
 
     /// Why OpenMaker's record rules cannot follow the relationship from
@@ -2736,9 +2922,7 @@ impl SchemaDraft {
             let theirs = definition_of(to_table, &key_of(theirs))
                 .is_some_and(|d| stored_value_of(&d) && d[1] == type_code(FieldKind::Text));
             if predicate.op != crate::meta::JoinOp::Equal || !ours || !theirs {
-                return Err(
-                    "it matches with = on stored text fields without auto-entered values only.",
-                );
+                return Err(MATCH_FIELDS);
             }
         }
         if relationship.predicates.is_empty() {
@@ -2900,24 +3084,32 @@ impl SchemaDraft {
 
     /// A formula that reads a field through an occurrence of another
     /// file's table is refused: the text names it as Manage Database shows
-    /// it, but OpenMaker does not yet write such a formula's inputs
-    /// ([#1945](https://github.com/OpenMaker-Dev/openmaker/issues/1945)).
+    /// it, but what FileMaker writes for such an input (its trigger, its
+    /// listing, the reader's storage and option `0x80000`) is not
+    /// established (schema-path.md 5.12;
+    /// [#1945](https://github.com/OpenMaker-Dev/openmaker/issues/1945)).
+    /// A calculation field's formula left as it is keeps what the file
+    /// lists for it ([`Self::change_calculation`]).
     fn check_own_reads(&self, expr: &om_formula::Expr) -> Result<(), DataError> {
-        for field in expr.field_references() {
-            let Some(occurrence) = field.occurrence.id() else {
-                continue;
-            };
-            let Ok(member) = self.occurrence(&key_of(occurrence)) else {
-                continue;
-            };
-            if Self::occurrence_table(member).is_none() {
-                return Err(unsupported(
-                    "OpenMaker cannot yet save a formula that reads a field of another file's \
-                     table (#1945).",
-                ));
-            }
+        if self.reads_other_file(expr) {
+            return Err(unsupported(
+                "OpenMaker cannot yet save a formula that reads a field of another file's \
+                 table: what FileMaker writes for such an input is not established (#1945).",
+            ));
         }
         Ok(())
+    }
+
+    /// Whether `expr` reads a field through an occurrence of another
+    /// file's table.
+    fn reads_other_file(&self, expr: &om_formula::Expr) -> bool {
+        expr.field_references().iter().any(|field| {
+            field
+                .occurrence
+                .id()
+                .and_then(|occurrence| self.occurrence(&key_of(occurrence)).ok())
+                .is_some_and(|member| Self::occurrence_table(member).is_none())
+        })
     }
 
     /// The base table of occurrence `occurrence` and the 26-byte
@@ -3025,7 +3217,9 @@ impl SchemaDraft {
     /// compiled again, so a change to the field's other options keeps it
     /// byte for byte whatever its text would compile to (a name the text
     /// cannot tell apart, a comment that ends early). Its Polish stream
-    /// must decode; one that does not is refused, not replaced.
+    /// must decode; one that does not is refused, not replaced. One that
+    /// reads another file's field is kept whether or not that file is open
+    /// ([`Self::change_calculation`]).
     fn unchanged_formula(
         &self,
         stored: &OwnedNode,
@@ -3044,7 +3238,6 @@ impl SchemaDraft {
         let expr = om_formula::polish::decode(&polish).map_err(|_| {
             unsupported("OpenMaker cannot read this calculation's stored formula to keep it.")
         })?;
-        self.check_own_reads(&expr)?;
         Ok(Some(CompiledFormula {
             formatted,
             polish,
@@ -3169,8 +3362,16 @@ impl SchemaDraft {
                 .map(|compiled| (compiled, stored.clone())),
             None => None,
         };
+        // A kept formula that reads a field of another file's table keeps
+        // what the file lists for it: its triggers, the table's lists and
+        // option `0x80000`, which OpenMaker does not derive for such an
+        // input (5.12: not established).
+        let mut other_file = false;
         let (compiled, formula) = match kept {
-            Some(kept) => kept,
+            Some((compiled, stored)) => {
+                other_file = self.reads_other_file(&compiled.expr);
+                (compiled, stored)
+            }
             None => {
                 let compiled = self.compile_formula(&calculation.formula, calculation.context)?;
                 let formula = Self::formula_node(calculation.context, &compiled);
@@ -3180,31 +3381,51 @@ impl SchemaDraft {
         let old_options = u32::from_be_bytes(old_definition[OPTIONS].try_into().expect("4 bytes"));
         let old = CalculationField::decode(&old_definition, String::new(), calculation.context)
             .ok_or_else(|| unsupported("The field's definition cannot be read."))?;
+        // A summary's type follows what it summarizes (5.11). As
+        // `change_field` does for a data field, a kept formula over
+        // another file's field does not change its result under a summary.
+        if other_file && calculation.result != old.result && self.summary_uses(table, field) {
+            return Err(unsupported(
+                "OpenMaker cannot yet change the result type of a calculation a summary field \
+                 uses.",
+            ));
+        }
         let mut calculation = calculation.clone();
         // The index language is not edited (OpenMaker does not rebuild an
         // index in a new language).
         calculation.storage.language = old.storage.language;
         self.check_triggers(table)?;
-        let inputs = calc_triggers::formula_triggers(
-            &compiled.expr,
-            calculation.context,
-            calculation.skip_when_empty,
-            &|occurrence, id| self.resolve_field(occurrence, id),
-            field,
-        )
-        .map_err(unsupported)?;
         let mut definition = old_definition.clone();
-        self.encode_calculation(
-            table,
-            &mut calculation,
-            &mut definition,
-            &inputs,
-            Some(&old),
-        );
-        let uses_get = inputs.uses_get;
-        let triggers = inputs.triggers;
+        let (triggers, uses_get) = if other_file {
+            let triggers = self.listed_inputs(table, field, &old, &calculation)?;
+            // Option `0x80000` is not edited; byte 2 is kept, as the
+            // storage is (`encode_calculation`).
+            calculation.encode(&mut definition);
+            definition[2] = old_definition[2];
+            (triggers, false)
+        } else {
+            let inputs = calc_triggers::formula_triggers(
+                &compiled.expr,
+                calculation.context,
+                calculation.skip_when_empty,
+                &|occurrence, id| self.resolve_field(occurrence, id),
+                field,
+            )
+            .map_err(unsupported)?;
+            self.encode_calculation(
+                table,
+                &mut calculation,
+                &mut definition,
+                &inputs,
+                Some(&old),
+            );
+            (inputs.triggers, inputs.uses_get)
+        };
         self.check_computable(table, field, &calculation, &compiled, &triggers)?;
-        self.check_global_summary_inputs(table, &triggers, &definition, uses_get)?;
+        // Inputs and lists kept as they are not written again.
+        if !other_file {
+            self.check_global_summary_inputs(table, &triggers, &definition, uses_get)?;
+        }
         let same_formula = old_formula.as_ref() == Some(&formula);
         if same_formula && definition == old_definition {
             return Ok(());
@@ -3280,8 +3501,10 @@ impl SchemaDraft {
             member.set_child(OwnedNode::leaf(vec![DEFINITION], definition.clone()));
             member.set_child(formula);
         }
-        self.list_summary_reader(table, field, &triggers)?;
-        self.write_calculation_dependencies(table, field, &triggers)?;
+        if !other_file {
+            self.list_summary_reader(table, field, &triggers)?;
+            self.write_calculation_dependencies(table, field, &triggers)?;
+        }
         if !created {
             if work & (WORK_DELETE | WORK_REPETITIONS | WORK_CONVERT) != 0 {
                 self.field_data_changed
@@ -3299,6 +3522,45 @@ impl SchemaDraft {
         }
         self.touch(which, field);
         Ok(())
+    }
+
+    /// The direct triggers `fff0` lists for calculation `field` of `table`,
+    /// whose kept formula reads a field of another file's table, when
+    /// `calculation` leaves `old`'s storage and evaluation as they are.
+    /// What FileMaker writes for such an input is not established
+    /// (schema-path.md 5.12), so the triggers, the lists built from them
+    /// and option `0x80000` are kept rather than derived again: only the
+    /// options none of them depends on (the result, the repetitions and
+    /// the indexing) may change.
+    fn listed_inputs(
+        &self,
+        table: &[u8],
+        field: &[u8],
+        old: &CalculationField,
+        calculation: &CalculationField,
+    ) -> Result<Triggers, DataError> {
+        if calculation.storage.global != old.storage.global
+            || calculation.storage.unstored != old.storage.unstored
+            || calculation.skip_when_empty != old.skip_when_empty
+        {
+            return Err(unsupported(
+                "OpenMaker cannot yet change the storage or the evaluation of a calculation that \
+                 reads a field of another file's table: what FileMaker writes for such an input \
+                 is not established (#1945).",
+            ));
+        }
+        self.fields(table)?
+            .at(&[&[INDEX], &[DEPENDENCIES], FIELD_DEPENDENCIES])
+            .map(calc_triggers::read)
+            .transpose()
+            .map_err(unsupported)?
+            .and_then(|mut direct| direct.remove(field))
+            .ok_or_else(|| {
+                unsupported(
+                    "OpenMaker cannot yet change this calculation: the dependency index does not \
+                     list what its formula reads.",
+                )
+            })
     }
 
     /// A calculation over its table's global or summary fields, in the
@@ -3937,12 +4199,25 @@ impl SchemaDraft {
                 .and_then(|(o, f)| self.resolve_field(o, f))
                 .is_some_and(|(_, d)| is_calc(&d) && options(&d) & PURE != 0)
         };
+        // A trigger through an occurrence of another file's table, of
+        // any type.
+        let other_file = |key: &[u8]| {
+            calc_triggers::related_input(key).is_some_and(|(o, _)| {
+                self.occurrence(&key_of(o))
+                    .is_ok_and(|occurrence| Self::occurrence_table(occurrence).is_none())
+            })
+        };
         let mut pure: BTreeMap<Vec<u8>, bool> = BTreeMap::new();
         // Least fixed point from "every calculation is pure": a field
-        // turns impure when one of its inputs is not pure.
-        for field in direct.keys() {
-            if definition(field).is_some_and(|d| is_calc(&d)) {
-                pure.insert(field.clone(), true);
+        // turns impure when one of its inputs is not pure. A reader of
+        // another file's field starts from the bit the file gave it, since
+        // what FileMaker counts there is not established (5.12), whatever
+        // its trigger's type; an impure input of its own still clears it.
+        for (field, triggers) in &direct {
+            if let Some(d) = definition(field).filter(|d| is_calc(d)) {
+                let seeded =
+                    !triggers.iter().any(|(key, _)| other_file(key)) || options(&d) & PURE != 0;
+                pure.insert(field.clone(), seeded);
             }
         }
         loop {
@@ -3956,17 +4231,23 @@ impl SchemaDraft {
                         return false;
                     }
                     if let Some((o, f)) = calc_triggers::related_input(key) {
-                        // Through another occurrence of this same table,
-                        // the field's purity is the one being computed.
-                        let same = self
-                            .occurrence(&key_of(o))
-                            .ok()
-                            .and_then(Self::occurrence_table)
-                            .is_some_and(|t| t == table);
-                        if same {
-                            return !pure.get(&key_of(f)).copied().unwrap_or(false);
-                        }
-                        return !related_pure(key);
+                        let Ok(occurrence) = self.occurrence(&key_of(o)) else {
+                            return true;
+                        };
+                        return match Self::occurrence_table(occurrence) {
+                            // Through another occurrence of this same
+                            // table, the field's purity is the one being
+                            // computed.
+                            Some(t) if t == table => {
+                                !pure.get(&key_of(f)).copied().unwrap_or(false)
+                            }
+                            Some(_) => !related_pure(key),
+                            // A field of another file's table: what
+                            // FileMaker counts is not established (5.12),
+                            // so the reader keeps the bit the file gave it,
+                            // cleared only by an impure input of its own.
+                            None => !definition(field).is_some_and(|d| options(&d) & PURE != 0),
+                        };
                     }
                     !pure.get(key).copied().unwrap_or(false)
                 });
@@ -9667,6 +9948,88 @@ mod tests {
             refused.message
         );
         assert_eq!(definition(&draft), before);
+    }
+
+    /// The record rules of a file on this computer judge a lookup the
+    /// draft refuses for its match fields alone
+    /// ([#1435](https://github.com/OpenMaker-Dev/openmaker/issues/1435)).
+    /// One through a relationship sorted by a value list's order stays
+    /// refused, as without them, though the rules order by a custom list
+    /// the file holds.
+    #[test]
+    fn a_lookup_sorted_by_a_value_list_stays_refused_with_the_record_rules() {
+        use om_scripts::specs::{SortEntry, SortSpec, SpecField};
+        let (base, _) = engine_runs(include_str!(
+            "../tests/fixtures/contacts-related-options.txt"
+        ));
+        let mut file = crate::host::CalcSchema::new("Contacts", om_calc::Locale::en_us());
+        file.add_value_list(crate::meta::ValueList {
+            id: 7,
+            name: "Order".into(),
+            source: crate::meta::ValueSource::Custom(vec!["Work".into(), "Home".into()]),
+            options: 0,
+            sort_locale: 0,
+            separator: " ".into(),
+        });
+        let mut draft = SchemaDraft::new(engine_catalogs(&base))
+            .with_record_rules(std::sync::Arc::new(file), true);
+        // Relationship 2, Contacts::PrimaryKey = Phone Numbers::ForeignKey,
+        // with Phone Numbers' records in value list 7's order of field 2.
+        draft
+            .apply(&SchemaChange::ChangeRelationship {
+                relationship_id: 2,
+                matches: vec![RelationshipMatch {
+                    left_field: 9,
+                    operator: 0,
+                    right_field: 5,
+                }],
+                left: crate::RelationshipSide::default(),
+                right: crate::RelationshipSide {
+                    allow_creation: true,
+                    sort: true,
+                    order: Some(SortSpec {
+                        keep_sorted: true,
+                        blanks_last: false,
+                        fields: vec![SortEntry {
+                            field: SpecField {
+                                occurrence: Some(0xd00004),
+                                field: 2,
+                                repetition: 1,
+                            },
+                            summary: None,
+                            value_list: Some(7),
+                            descending: false,
+                            locale: 0,
+                        }],
+                    }),
+                    ..crate::RelationshipSide::default()
+                },
+            })
+            .unwrap_or_else(|e| panic!("order: {}", e.message));
+        draft
+            .apply(&SchemaChange::CreateField {
+                table_id: 0x8002,
+                name: "L".into(),
+                data_type: FieldKind::Text,
+                comment: String::new(),
+            })
+            .unwrap();
+        let mut options = FieldOptions::default();
+        options.auto_enter.value = AutoEnterValue::LookedUp(Some(Lookup {
+            from: 0xd00002,
+            to: 0xd00004,
+            copied: 2,
+            copy_empty: false,
+            no_match: crate::field_options::NoMatch::DoNotCopy,
+        }));
+        let refused = draft
+            .apply(&SchemaChange::SetFieldOptions {
+                table_id: 0x8002,
+                field_id: 0x0e,
+                options: Box::new(options),
+            })
+            .unwrap_err();
+        assert!(refused.message.contains("value list order"), "{refused:?}");
     }
 
     /// An order that only reads as the stored one is a change (#945's

@@ -4923,10 +4923,12 @@ dependencies = [
  "om-transfer",
  "om-url",
  "pdf-writer",
+ "percent-encoding",
  "quick-xml",
  "raw-window-handle",
  "rcgen 0.13.2",
  "resvg",
+ "rustix 1.1.6",
  "serde",
  "serde_json",
  "skrifa 0.44.0",
@@ -4936,6 +4938,7 @@ dependencies = [
  "wayland-client",
  "webkit2gtk",
  "winit",
+ "winsafe",
  "wry",
  "x11-dl",
  "x11rb",
@@ -5084,6 +5087,7 @@ dependencies = [
  "signal-hook",
  "socket2",
  "ureq 3.5.2",
+ "winapi-util",
  "zeroize",
 ]
 
@@ -9299,6 +9303,12 @@ checksum = "8c3b93199df0ab874cdf0c6a94f0a0dc3423fe41f1cafb62b8bd7b1deb277aef"
 dependencies = [
  "memchr",
 ]
+
+[[package]]
+name = "winsafe"
+version = "0.0.29"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9ef0ffc427f045c0cc9ebffd6f4f91153dcd2a1547b5c3c29ee3f541e16e95c6"
 
 [[package]]
 name = "wit-bindgen"

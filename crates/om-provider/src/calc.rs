@@ -494,7 +494,7 @@ pub(crate) struct NativeSource<'a> {
     tables: RefCell<HashMap<u64, Arc<[u64]>>>,
     /// The window's found sets by occurrence, and their sort fields.
     found: RefCell<HashMap<u64, Arc<[u64]>>>,
-    sorts: RefCell<HashMap<u64, Arc<[u64]>>>,
+    sorts: RefCell<HashMap<u64, Option<Arc<[u64]>>>>,
     globals: RefCell<HashMap<u64, Arc<RecordValues>>>,
     related: RefCell<RelatedCache>,
     related_first: RefCell<HashMap<(u64, u64, u64), Option<u64>>>,
@@ -771,7 +771,7 @@ impl<'a> NativeSource<'a> {
         for occurrence in data.found.keys() {
             sorts.remove(occurrence);
         }
-        sorts.extend(data.sorts.iter().map(|(k, v)| (*k, Arc::clone(v))));
+        sorts.extend(data.sorts.iter().map(|(k, v)| (*k, v.clone())));
         self.globals.borrow_mut().extend(data.globals.clone());
         self.related.borrow_mut().extend(data.related.clone());
         self.related.borrow_mut().extend(data.related_ids.clone());
@@ -1036,7 +1036,7 @@ impl CalcSource for NativeSource<'_> {
     }
 
     fn found_sort(&self, occurrence: u64) -> Option<Arc<[u64]>> {
-        self.sorts.borrow().get(&occurrence).cloned()
+        self.sorts.borrow().get(&occurrence).cloned()?
     }
 
     fn scan_rows(&self, table: u64, fields: &[u64]) -> Option<om_data::host::ScanRows> {
@@ -1225,10 +1225,14 @@ impl CalcSource for NativeSource<'_> {
     /// A SimpleFind for the whole value on the field's value index, on the
     /// connection holding the table and in its file's date order. A text's
     /// finder is made from its index key, not read as find text, so `#`,
-    /// `.` or quotes in it are its own characters (#1068); a text of
-    /// several lines is several index keys and is not looked up. A find
-    /// the host refuses (an error) or cannot answer from an existing value
-    /// index ([`crate::found::indexed_find`]) leaves the query to scan.
+    /// `.` or quotes in it are its own characters (#1068), and in the form
+    /// that index keys text in (`om_data::host::join_text_keys`, #2044):
+    /// a Unicode raw index holds `B`, not `b`. A text of several lines is
+    /// several index keys and is not looked up, nor is a text in an index
+    /// whose form OpenMaker does not build
+    /// ([#2100](https://github.com/OpenMaker-Dev/openmaker/issues/2100)).
+    /// A find the host refuses (an error) or cannot answer from an existing
+    /// value index ([`crate::found::indexed_find`]) leaves the query to scan.
     fn lookup(&self, table: u64, field: u64, text: &str) -> Result<Option<Arc<[u64]>>, CalcError> {
         self.check_sort_read()?;
         let key = (table, field, Arc::from(text));
@@ -1248,7 +1252,24 @@ impl CalcSource for NativeSource<'_> {
             }
             let by = match def.value_type {
                 ValueType::Text => {
-                    let text = text.trim();
+                    // An index in a language whose keys OpenMaker does not
+                    // build (a tailoring), or of a file whose language is
+                    // unknown, need not hold a text under its English key
+                    // (Swedish keys `Øre` otherwise): what it finds there is
+                    // no answer, so a read scans. A write's lookup through
+                    // it is refused before it asks
+                    // (`RecordPlan::unbuilt_index`,
+                    // [#2100](https://github.com/OpenMaker-Dev/openmaker/issues/2100)).
+                    let Some(form) = om_data::host::join_text_keys(self.schema, table, def) else {
+                        return Ok(None);
+                    };
+                    // English is looked up trimmed, as before. Another
+                    // form is keyed as the index keys a line, edge spaces
+                    // and all: a raw key holds their code units.
+                    let text = match form {
+                        om_query::keys::TextKeys::Collated => text.trim(),
+                        _ => text,
+                    };
                     if text.is_empty()
                         || text
                             .chars()
@@ -1256,7 +1277,10 @@ impl CalcSource for NativeSource<'_> {
                     {
                         return Ok(None);
                     }
-                    By::Key(om_collate::text_key(text))
+                    let Some(key) = form.whole_key(text) else {
+                        return Ok(None);
+                    };
+                    By::Key(key)
                 }
                 ValueType::Date => By::Criterion(om_hbam::DataType::Date, format!("=={text}")),
                 ValueType::Number => {
@@ -1602,14 +1626,8 @@ impl NativeProvider {
         seed.tables.insert(table.id, all.iter().copied().collect());
         // The page may project out every calculation. Its deferred
         // summaries still need the found set's break fields, including an
-        // explicit empty list when a previous sort was removed. A key of
-        // an occurrence of another table keeps its place as unresolved, so
-        // later keys never group without it.
-        let sort: Arc<[u64]> = self
-            .found_sort(table.id)
-            .iter()
-            .map(|key| schema.sort_key_field(table.id, key))
-            .collect();
+        // explicit unsorted state when a previous sort was removed.
+        let sort = self.found_sort(&schema, table.id);
         // A window's found set belongs to the base table. An imported
         // calculation switches from the layout's external occurrence to its
         // owning occurrence; both must retain this window's set and order.
@@ -1618,7 +1636,7 @@ impl NativeProvider {
         let found: Arc<[u64]> = found.into();
         for alias in schema.occurrences().filter(|o| o.table == table.id) {
             seed.found.insert(alias.id, Arc::clone(&found));
-            seed.sorts.insert(alias.id, Arc::clone(&sort));
+            seed.sorts.insert(alias.id, sort.clone());
         }
         let fonts = self.page_fonts(table.id, rows)?;
         for row in rows {
@@ -2055,15 +2073,11 @@ impl NativeProvider {
         page: &mut CalcData,
     ) -> Result<(), DataError> {
         let (found, _) = self.found_ids(table)?;
-        let sort: Arc<[u64]> = self
-            .found_sort(table)
-            .iter()
-            .map(|key| schema.sort_key_field(table, key))
-            .collect();
+        let sort = self.found_sort(schema, table);
         let found: Arc<[u64]> = found.into();
         for alias in schema.occurrences().filter(|o| o.table == table) {
             page.found.insert(alias.id, Arc::clone(&found));
-            page.sorts.insert(alias.id, Arc::clone(&sort));
+            page.sorts.insert(alias.id, sort.clone());
         }
         Ok(())
     }

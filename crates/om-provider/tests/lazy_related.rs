@@ -47,6 +47,21 @@ fn changes(field: &str, text: &str) -> FieldChanges {
     [(field.into(), Some(text.into()))].into()
 }
 
+/// Seed Notes::Body's value index `[T, 01, F, 00, key]`, one note per key,
+/// and its counts, entries then distinct keys (query-program.md 7.1).
+fn body_index(root: &mut OwnedNode, entries: &[(&[u8], u64)]) {
+    let (table, field) = (uint_segment(NOTES), uint_segment(BODY));
+    for (key, note) in entries {
+        let ids: om_hbam::RidList = [*note].into_iter().collect();
+        root.put(&[&table, &[1], &field, &[0], key], ids.to_node(Vec::new()));
+    }
+    let count = (entries.len() as u64).to_be_bytes();
+    root.put(
+        &[&table, &[1], &field, &[0x10]],
+        OwnedNode::leaf(Vec::new(), [count, count].concat()),
+    );
+}
+
 fn matching(field: u64) -> OwnedNode {
     let mut root = fixture::tree(&[], true);
     put(&mut root, NOTES, 1, BODY, "Write tests");
@@ -304,6 +319,123 @@ fn a_key_with_find_operators_reads_the_index_not_the_table() {
     );
 }
 
+/// The key FileMaker Server writes for `Øre` in a Swedish (41) value index
+/// (index-key-vectors.tsv); English keys it as `Ore`.
+const SWEDISH_ORE: [u8; 7] = [0x01, 0x14, 0xb0, 0x13, 0xda, 0x12, 0x6b];
+
+/// A write's lookup through a match field indexed in a language whose keys
+/// OpenMaker does not build (Swedish, 41) is refused with 3, on every
+/// write that fires it, and the stored value is kept
+/// ([#2100](https://github.com/OpenMaker-Dev/openmaker/issues/2100)).
+/// The index holds note 1's `Øre` under the key FileMaker Server writes in
+/// Swedish (index-key-vectors.tsv) and note 2's `Ore` under its own, which
+/// English shares with `Øre`. Probed in English, `Øre` finds no note and
+/// the no-match value `none` replaces `prior`; scanned in English, `Ore`
+/// relates note 1 first and copies its empty Payload over `prior`, where
+/// Swedish relates note 2. A key with no line relates nothing in either
+/// language, so its write applies the no-match option
+/// ([#2204](https://github.com/OpenMaker-Dev/openmaker/issues/2204)).
+#[test]
+fn a_lookup_through_a_tailored_index_does_not_clear_the_stored_value() {
+    use om_data::field_options::{Lookup, NoMatch};
+    use om_data::ScriptWrite;
+    const COPIED: u64 = 21;
+    const PAYLOAD: u64 = 3;
+    let mut root = matching(NAME);
+    fixture::set_field_language(&mut root, NOTES, BODY, 41);
+    fixture::add_field(&mut root, NOTES, PAYLOAD, "Payload", 1, 1, 0, 0, 0);
+    let notes: om_hbam::RidList = (1..=2).collect();
+    put(&mut root, NOTES, 1, BODY, "Øre");
+    put(&mut root, NOTES, 2, BODY, "Ore");
+    put(&mut root, NOTES, 2, PAYLOAD, "correct");
+    root.put(&[&uint_segment(NOTES), &[0x0d]], notes.to_node(Vec::new()));
+    let ore = om_collate::text_key("Ore");
+    assert_eq!(om_collate::text_key("Øre"), ore);
+    body_index(&mut root, &[(&SWEDISH_ORE[..], 1), (&ore[..], 2)]);
+    fixture::add_field(&mut root, TABLE, COPIED, "Copied", 1, 1, 0, 0x400, 0);
+    let lookup = Lookup {
+        from: OCCURRENCE,
+        to: NOTES_OCCURRENCE,
+        copied: PAYLOAD,
+        copy_empty: true,
+        no_match: NoMatch::Constant("none".into()),
+    };
+    let copied = uint_segment(COPIED);
+    root.put(
+        &[&uint_segment(TABLE), &[3], &[5], &copied, &[8]],
+        OwnedNode::leaf([], lookup.encode().unwrap()),
+    );
+    root.put(
+        &[&uint_segment(TABLE), &[3], &[5], &copied, &[0x0b]],
+        om_scripts::text_node(&[], "none"),
+    );
+    put(&mut root, TABLE, 1, NAME, "Øre");
+    put(&mut root, TABLE, 1, COPIED, "prior");
+    let host = Host::new("s4-tailored-lookup", vec![(FILE, root)]);
+    let refused = |path: &str, result: Result<(), om_data::DataError>| {
+        let error = result.expect_err(path);
+        assert_eq!(error.code, Some(3), "{path}: {}", error.message);
+        assert!(
+            error.message.contains("Notes::Body"),
+            "{path}: {}",
+            error.message
+        );
+    };
+    let mut p = host.open(FILE);
+    for name in ["Ore", "Øre"] {
+        refused(
+            "edit",
+            p.update_record(1, 1, changes("Name", name)).map(drop),
+        );
+    }
+    refused(
+        "New Record",
+        p.create_record(1, changes("Name", "Ore")).map(drop),
+    );
+    let cells: std::collections::BTreeMap<u64, Option<String>> =
+        [(NAME, Some("Ore".to_owned()))].into();
+    let write = ScriptWrite {
+        layout: 1,
+        table: None,
+        record: Some(1),
+        cells: cells.clone(),
+        fields: Default::default(),
+        typed: Default::default(),
+        skip_validation: false,
+        privilege_set: None,
+        record_number: None,
+        prepared: None,
+        single_field_step: false,
+        assignments: None,
+        assigned_history: None,
+    };
+    refused("Set Field", p.write_record(&write).map(drop));
+    refused(
+        "import",
+        p.import_record(1, Some(1), &cells, true).map(drop),
+    );
+    refused("Relookup", p.relookup(1, "Name", &[1], None));
+    let page = host.open(FILE).records(1, 0, 10).unwrap();
+    let at = |name: &str| page.fields.iter().position(|f| f.name == name).unwrap();
+    let task = page.records.iter().find(|r| r.id == 1).unwrap();
+    assert_eq!(task.values[at("Copied")].as_deref(), Some("prior"));
+    assert_eq!(task.values[at("Name")].as_deref(), Some("Øre"));
+    assert_eq!(page.records.len(), 2, "New Record created nothing");
+
+    for name in ["", "\r\n"] {
+        p.update_record(1, 1, changes("Copied", "prior")).unwrap();
+        p.update_record(1, 1, changes("Name", name))
+            .unwrap_or_else(|e| panic!("{name:?}: {}", e.message));
+        let page = host.open(FILE).records(1, 0, 10).unwrap();
+        let task = page.records.iter().find(|r| r.id == 1).unwrap();
+        assert_eq!(
+            task.values[at("Copied")].as_deref(),
+            Some("none"),
+            "{name:?}"
+        );
+    }
+}
+
 /// An indexed relationship's related set is put in creation order, the
 /// record ids' order (file-metadata.md 4.3), by sorting what the index
 /// gives: neither one record's read nor a batch of records' reads the
@@ -492,6 +624,121 @@ fn a_record_the_transaction_deleted_is_not_related() {
         .unwrap();
     assert_eq!(same(&mut provider), [1]);
     provider.revert_transaction().unwrap();
+}
+
+/// A Text key relates the records whose match field shares a line with
+/// it as that field's value index keys lines (#2044): the scan a key of
+/// two lines is read with and the index's lookup of each line agree. Task
+/// `A¶B` relates notes `b`, `A¶B` and `C¶a` in English (21); in Unicode raw
+/// (2), whose keys are code units, `A¶B` alone.
+#[test]
+fn a_text_key_relates_the_lines_the_targets_index_language_keys_alike() {
+    for (language, related) in [(21, &[2, 3, 4][..]), (2, &[3][..])] {
+        let mut root = fixture::tree(&[], true);
+        fixture::set_field_options(&mut root, NOTES, BODY, 0x8000_0000);
+        fixture::set_field_language(&mut root, NOTES, BODY, language);
+        put(&mut root, TABLE, 1, NAME, "A\rB");
+        for (note, body) in [(2, "b"), (3, "A\rB"), (4, "C\ra")] {
+            put(&mut root, NOTES, note, BODY, body);
+        }
+        let notes: om_hbam::RidList = (1..=4).collect();
+        root.put(&[&uint_segment(NOTES), &[0x0d]], notes.to_node(Vec::new()));
+        fixture::add_relationship(
+            &mut root,
+            9,
+            (OCCURRENCE, NAME),
+            0,
+            (NOTES_OCCURRENCE, BODY),
+        );
+        let host = Host::new(&format!("s4-language-{language}"), vec![(FILE, root)]);
+        let mut provider = host.open(FILE);
+        let lookup = |text: &str| CalcNeed::Lookup {
+            table: NOTES,
+            field: BODY,
+            text: text.into(),
+        };
+        // The host builds a value index the first time a find needs it.
+        provider.calc_data(&[lookup("Z")]).unwrap();
+        let answer = provider
+            .calc_data(&[need(1, NOTES_OCCURRENCE), lookup("A"), lookup("B")])
+            .unwrap();
+        assert_eq!(ids(&answer, 1, NOTES_OCCURRENCE), related, "{language}");
+        let indexed: std::collections::BTreeSet<u64> = ["A", "B"]
+            .into_iter()
+            .flat_map(|text| {
+                answer.lookups[&(NOTES, BODY, text.into())]
+                    .as_deref()
+                    .expect("the index answers")
+                    .to_vec()
+            })
+            .collect();
+        assert_eq!(Vec::from_iter(indexed), related, "{language}");
+    }
+}
+
+/// A Text key of separators only has no line, so it relates nothing and
+/// the target is not read for it, also when OpenMaker does not build the
+/// target index's form (Swedish, 41; #2044): a read without scans answers
+/// the set, empty, rather than deferring it as a scan.
+#[test]
+fn a_key_of_separators_only_relates_nothing_without_reading_the_target() {
+    let mut root = matching(NAME);
+    fixture::set_field_language(&mut root, NOTES, BODY, 41);
+    put(&mut root, TABLE, 1, NAME, "\r\n");
+    let host = Host::new("s4-separators-only", vec![(FILE, root)]);
+    let mut provider = host.open(FILE);
+    let answer = provider
+        .calc_data_without_scans(&[need(1, NOTES_OCCURRENCE)], &CalcCancel::default())
+        .unwrap();
+    assert!(answer.deferred.is_empty(), "{:?}", answer.deferred);
+    assert!(answer.failures.is_empty(), "{:?}", answer.failures);
+    assert_eq!(ids(&answer, 1, NOTES_OCCURRENCE), NO_IDS);
+}
+
+/// Records read together relate what each relates read alone when the
+/// target's index form is unknown
+/// ([#2175](https://github.com/OpenMaker-Dev/openmaker/issues/2175)):
+/// Notes::Body is indexed in language 0 and the file's locale record does
+/// not decode, so its language, and how its index keys text, are unknown.
+/// One record's read scans; a batch must not probe the index in English.
+/// The index holds note 1's `Øre` under its Swedish key and note 2's `Ore`
+/// under the English key it shares with `Øre`: probed in English, task
+/// `Øre` relates note 2 alone, where the scan relates both.
+#[test]
+fn records_read_together_scan_an_index_whose_language_is_unknown() {
+    let mut root = matching(NAME);
+    root.put(
+        &[&[2], &[13]],
+        OwnedNode::leaf(Vec::new(), vec![0, 0, 0, 21]),
+    );
+    fixture::set_field_language(&mut root, NOTES, BODY, 0);
+    put(&mut root, NOTES, 1, BODY, "Øre");
+    put(&mut root, NOTES, 2, BODY, "Ore");
+    let notes: om_hbam::RidList = (1..=2).collect();
+    root.put(&[&uint_segment(NOTES), &[0x0d]], notes.to_node(Vec::new()));
+    body_index(
+        &mut root,
+        &[(&SWEDISH_ORE[..], 1), (&om_collate::text_key("Ore")[..], 2)],
+    );
+    put(&mut root, TABLE, 1, NAME, "Øre");
+    put(&mut root, TABLE, 2, NAME, "Ore");
+    let host = Host::new("s4-unknown-language", vec![(FILE, root)]);
+    let mut provider = host.open(FILE);
+    let alone: Vec<Vec<u64>> = [1, 2]
+        .into_iter()
+        .map(|task| {
+            let data = provider.calc_data(&[need(task, NOTES_OCCURRENCE)]).unwrap();
+            ids(&data, task, NOTES_OCCURRENCE)
+        })
+        .collect();
+    assert_eq!(alone[0], [1, 2], "task Øre read alone");
+    let together = host
+        .open(FILE)
+        .calc_data(&[need(1, NOTES_OCCURRENCE), need(2, NOTES_OCCURRENCE)])
+        .unwrap();
+    for (task, alone) in [1, 2].into_iter().zip(alone) {
+        assert_eq!(ids(&together, task, NOTES_OCCURRENCE), alone, "task {task}");
+    }
 }
 
 #[test]
@@ -991,7 +1238,10 @@ fn refresh_window_flushes_join_candidates_but_keeps_found_order_and_held_edits()
         }])
         .unwrap();
     assert_eq!(&*found.found[&OCCURRENCE], &[2, 1]);
-    assert_eq!(&*found.sorts[&OCCURRENCE], &[fixture::COUNT]);
+    assert_eq!(
+        found.sorts[&OCCURRENCE].as_deref(),
+        Some(&[fixture::COUNT][..])
+    );
     let name = page.fields.iter().position(|f| f.name == "Name").unwrap();
     assert_eq!(page.records[0].values[name].as_deref(), Some("Held edit"));
     assert_eq!(

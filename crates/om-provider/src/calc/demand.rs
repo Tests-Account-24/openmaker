@@ -15,6 +15,9 @@
 //! - A calculation reading a waiting occurrence asks for it
 //!   ([`CalcNeed::Occurrence`]); the related reads of a calculation open
 //!   their files before they are planned ([`NativeProvider::grow_for_needs_until`]).
+//! - A read of another file's scripts opens the file its data source
+//!   names, whether or not an occurrence uses the source
+//!   ([`NativeProvider::related_script_files`], #1937).
 //! - Growing builds the schema again from the opened file's own, kept here,
 //!   with no download: the files already open import first, in the order
 //!   they opened, so every id handed out stays; the newly wanted ones are
@@ -22,12 +25,15 @@
 //!   no id changed. The window takes the grown schema with the answer
 //!   ([`om_data::DataProvider::take_grown_schema`]).
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use om_data::host::{CalcNeed, CalcSchema};
+use om_data::meta::ScriptEntry;
 use om_data::DataError;
+use om_data::ScriptKind;
 
+use crate::external::ScriptFile;
 use crate::NativeProvider;
 
 /// The root's extra catalogs and decoded schema before any related file is
@@ -308,6 +314,75 @@ impl NativeProvider {
     ) -> Result<Arc<CalcSchema>, DataError> {
         self.grow_related(occurrences)?;
         self.calc_schema_cached()
+    }
+
+    /// The file each of the opened file's data `sources` names, for a step
+    /// performing one of its scripts (#1937): on demand the files open as
+    /// files a read of their tables opens (module docs), whether or not an
+    /// occurrence uses the source, and the schema grows with them. `None`
+    /// for a source no file opened for: it names none this client opens,
+    /// its file could not be opened (its warning says why), or related
+    /// files do not open on demand. Sources naming one file give the same
+    /// [`ScriptFile`]; one naming the opened file gives its own.
+    pub fn related_script_files(
+        &mut self,
+        sources: impl IntoIterator<Item = u64>,
+    ) -> Result<BTreeMap<u64, Option<ScriptFile>>, DataError> {
+        let schema = self.calc_schema_cached()?;
+        let sources: BTreeSet<u64> = sources
+            .into_iter()
+            .filter(|source| schema.data_sources().contains_key(source))
+            .collect();
+        let mut wanted = false;
+        if self.calc.root.is_some() {
+            for &source in &sources {
+                wanted |= self.external.want_source(source);
+            }
+        }
+        if wanted {
+            self.regrow_schema()?;
+        }
+        Ok(sources
+            .into_iter()
+            .map(|source| (source, self.external.script_file(source)))
+            .collect())
+    }
+
+    /// The scripts `file`'s script catalog index names
+    /// ([`om_data::meta::named_indexed_scripts`]), read now on that file's
+    /// own session. `None` when they do not read: a related file whose
+    /// session fails to read them leaves them unnamed rather than failing
+    /// the read.
+    pub fn script_file_names(
+        &mut self,
+        file: &ScriptFile,
+    ) -> Result<Option<Vec<ScriptEntry>>, DataError> {
+        match &file.0 {
+            None => self.script_names(),
+            Some(key) => Ok(self
+                .external
+                .script_file_owner(key)
+                .and_then(|mut owner| owner.script_names().ok().flatten())),
+        }
+    }
+
+    /// What member `id` of `file`'s script catalog is, read now on that
+    /// file's own session: a script, a folder or a separator, which the
+    /// index does not tell apart ([`Self::script_file_names`]). `None`
+    /// when it is absent or does not read.
+    pub fn script_file_member_kind(
+        &mut self,
+        file: &ScriptFile,
+        id: u64,
+    ) -> Result<Option<ScriptKind>, DataError> {
+        let member = match &file.0 {
+            None => self.script_member(id)?,
+            Some(key) => self
+                .external
+                .script_file_owner(key)
+                .and_then(|mut owner| owner.script_member(id).ok().flatten()),
+        };
+        Ok(member.map(|(script, _)| script.kind))
     }
 
     /// Ask for the files of `occurrences`, and when that changes what the

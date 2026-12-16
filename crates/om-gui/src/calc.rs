@@ -1793,7 +1793,7 @@ pub(crate) fn session_info(
         },
         layout_table_name,
         found_count: session.total(),
-        page_number: session.preview_position().map(|p| p.0 + 1),
+        page_number: session.planned_preview_position().map(|p| p.0 + 1),
         active_record_number: session
             .total()
             .filter(|t| *t > 0)
@@ -3356,6 +3356,21 @@ impl<'a> Evaluator<'a> {
         if occurrence != self.occurrence && own == Some(table) && record == parent {
             return None;
         }
+        self.related_record_at(spec, record)
+    }
+
+    /// Field object `spec`'s field in record `record` of its occurrence's
+    /// table, as last read: what [`Self::related_record`] gives once it
+    /// has chosen the record, without choosing it again. A related
+    /// field's editor keeps the record it was entered on this way
+    /// (`DocumentState::bound_related`). `None` while the record is read,
+    /// and for a record that is gone.
+    pub fn related_record_at(&self, spec: &FieldSpec, record: u64) -> Option<RelatedRecord> {
+        let occurrence = om_layout::occurrence_id(spec.table_key)?;
+        let field = spec.field_id()?;
+        let repetition = u32::try_from(spec.repetition.max(1)).ok()?;
+        let def = self.schema.field(occurrence, field)?;
+        let table = self.schema.table_of(occurrence)?.id;
         // The stored values, not the window's unsaved ones over them.
         let stored = self
             .calcs
@@ -4020,17 +4035,23 @@ impl<'a> Evaluator<'a> {
         Some(value)
     }
 
-    /// Layout text with its merge variables and symbols, optionally with
-    /// byte ranges for remapping static styles. `None` while fetching data.
+    /// Layout text with its merge variables, symbols and layout
+    /// calculations, optionally with byte ranges for remapping static
+    /// styles. Each layout calculation shows `calculations` unevaluated
+    /// when that is given. `None` while fetching data.
     pub fn merge_text_in_portal(
         &self,
         text: &str,
         record: Option<u64>,
         portal: Option<PortalRow>,
         format: Option<&om_layout::DataFormat>,
+        calculations: Option<&str>,
         track_substitutions: bool,
     ) -> Option<(String, Vec<layout::TextSubstitution>)> {
-        if !text.contains("<<$") && !text.contains("{{") {
+        if !text.contains("<<$")
+            && !text.contains("{{")
+            && !text.contains(om_layout::LAYOUT_CALCULATION)
+        {
             return Some((text.to_owned(), Vec::new()));
         }
         let context = match record {
@@ -4046,6 +4067,7 @@ impl<'a> Evaluator<'a> {
                 host,
                 text,
                 &context,
+                calculations,
                 |kind, shown| match (kind, format) {
                     (ValueType::Date | ValueType::Time, Some(format)) => {
                         crate::document::data_format::display(
@@ -4304,6 +4326,7 @@ mod tests {
                 None,
                 None,
                 Some(&format),
+                None,
                 true,
             )
             .unwrap();
@@ -4746,7 +4769,7 @@ mod tests {
             cells: [(cell, Some("37".into()))].into(),
             typed: [cell].into(),
             first_totals: Default::default(),
-            inserted_original: None,
+            inserted: Default::default(),
             assigned_inputs: Default::default(),
             line_display: Default::default(),
             reserved: None,
@@ -6005,7 +6028,14 @@ mod tests {
             assert_eq!(state.label.as_deref(), Some(expected), "{portal:?}");
             assert_eq!(
                 evaluator
-                    .merge_text_in_portal("Row {{RecordNumber}}", Some(1), portal, None, false)
+                    .merge_text_in_portal(
+                        "Row {{RecordNumber}}",
+                        Some(1),
+                        portal,
+                        None,
+                        None,
+                        false
+                    )
                     .unwrap()
                     .0,
                 format!("Row {expected}")

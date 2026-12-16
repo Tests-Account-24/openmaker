@@ -149,6 +149,25 @@ impl Engine {
         }
     }
 
+    /// Run each of the file engine's operations again on the store
+    /// engine's backing and compare, when `OM_STORE_SHADOW` asks for it
+    /// (`Server::shadowing_writes_when_asked`): whether it is on now, as a
+    /// server's under real clients (`Shadow::live`), its notes in the file
+    /// `OM_STORE_SHADOW_LOG` names, made new; an error when that file
+    /// cannot be made new. The store engine writes nothing, so it has
+    /// nothing to shadow.
+    #[cfg(debug_assertions)]
+    pub(crate) fn shadow_writes_when_asked(&self) -> std::io::Result<bool> {
+        match self {
+            Engine::File(engine) if super::shadow::asked() => {
+                let log = std::env::var_os("OM_STORE_SHADOW_LOG").map(std::path::PathBuf::from);
+                engine.shadow_writes_live(log.as_deref())?;
+                Ok(true)
+            }
+            _ => Ok(false),
+        }
+    }
+
     /// The reads the test view compared on a store copy, and those it did
     /// not (`ServerHandle::store_comparisons`): the file engine's alone.
     #[cfg(debug_assertions)]

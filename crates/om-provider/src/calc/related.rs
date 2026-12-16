@@ -8,13 +8,13 @@ use std::sync::Arc;
 use om_data::calc::ops::CompareOp;
 use om_data::calc::{CalcError, Ctx, Date, Locale, Number, TimeStyle, Timestamp, Value, ValueType};
 use om_data::host::{
-    join_compare_op, join_matches, CalcSchema, CalcSource, FieldClass, FieldDef, Hop, JoinOp,
-    RecordValues, TableDef,
+    join_compare_op, join_matches_in, join_text_keys, CalcSchema, CalcSource, FieldClass, FieldDef,
+    Hop, JoinOp, RecordValues, TableDef,
 };
 use om_query::find::{
     value_match_finder, value_range_finder, FieldIndex, IndexKind, RelatedClause,
 };
-use om_query::keys::{EMPTY_TEXT_KEY, INVALID_KEY};
+use om_query::keys::{TextKeys, EMPTY_TEXT_KEY, INVALID_KEY};
 
 use super::NativeSource;
 
@@ -629,16 +629,22 @@ struct HopPlan<'s> {
     from_table: &'s TableDef,
     to_table: &'s TableDef,
     fields: Vec<(CompareOp, &'s FieldDef, &'s FieldDef)>,
+    /// For each of `fields`, the form a Text equality compares lines in,
+    /// its target field's index form, as the scan does
+    /// ([`join_text_keys`]); `None` for any other comparison.
+    forms: Vec<Option<TextKeys>>,
     indexed: Vec<usize>,
     eq_index: Option<usize>,
     target: &'s Locale,
 }
 
 /// Whether one predicate can be narrowed by its target field's value index.
+/// `form` is the predicate's [`HopPlan::forms`] entry.
 fn predicate_indexable(
     op: CompareOp,
     left: &FieldDef,
     right: &FieldDef,
+    form: Option<TextKeys>,
     target: &Locale,
     cx: &Ctx,
 ) -> bool {
@@ -647,12 +653,24 @@ fn predicate_indexable(
         && left.value_type == right.value_type
         && match right.value_type {
             ValueType::Text => {
-                // Language 0 is the field's file's own.
+                // The finders and joins below key Text in English
+                // (`om_collate::text_key`), the form of an English index
+                // only: a target indexed in another language is scanned,
+                // in its own form (#2044). Language 0 is the field's
+                // file's own. A file whose locale record does not decode
+                // reads as English but its language is unknown, so its
+                // index form is too (`join_text_keys` is `None`):
+                // `NativeSource::lookup` gives no answer for it and one
+                // record's read scans, so a batch of records does too
+                // ([#2175](https://github.com/OpenMaker-Dev/openmaker/issues/2175)).
                 let language = match right.language {
                     0 => u32::from(target.language.id()),
                     language => language,
                 };
-                op == CompareOp::Eq && cx.locale.language.id() == 21 && language == 21
+                op == CompareOp::Eq
+                    && form == Some(TextKeys::Collated)
+                    && cx.locale.language.id() == 21
+                    && language == 21
             }
             ValueType::Number | ValueType::Date | ValueType::Time | ValueType::Timestamp => true,
             _ => false,
@@ -685,6 +703,14 @@ fn hop_plan<'s>(schema: &'s CalcSchema, hop: &Hop, cx: &Ctx) -> Option<HopPlan<'
     if fields.is_empty() {
         return None;
     }
+    let forms: Vec<Option<TextKeys>> = fields
+        .iter()
+        .map(|(op, _, right)| {
+            (*op == CompareOp::Eq)
+                .then(|| join_text_keys(schema, to_table.id, right))
+                .flatten()
+        })
+        .collect();
     // A lookup's text is in the formats of the file holding the table it
     // finds in (`CalcSource::lookup`), which may be a related file's.
     let target = schema
@@ -692,8 +718,11 @@ fn hop_plan<'s>(schema: &'s CalcSchema, hop: &Hop, cx: &Ctx) -> Option<HopPlan<'
         .map_or(&schema.locale, |file| &file.locale);
     let indexed: Vec<usize> = fields
         .iter()
+        .zip(&forms)
         .enumerate()
-        .filter(|(_, (op, left, right))| predicate_indexable(*op, left, right, target, cx))
+        .filter(|(_, ((op, left, right), form))| {
+            predicate_indexable(*op, left, right, **form, target, cx)
+        })
         .map(|(i, _)| i)
         .collect();
     if indexed.is_empty() {
@@ -710,6 +739,7 @@ fn hop_plan<'s>(schema: &'s CalcSchema, hop: &Hop, cx: &Ctx) -> Option<HopPlan<'
         from_table,
         to_table,
         fields,
+        forms,
         indexed,
         eq_index,
         target,
@@ -1141,7 +1171,7 @@ fn match_keys<S: CalcSource + ?Sized>(
 
 /// Whether `row` relates to the record whose [`match_keys`] are `keys`:
 /// every predicate holds for some value of each side, with the scan's
-/// comparison.
+/// comparison, a Text equality in its target's index form.
 fn relates(
     plan: &HopPlan,
     keys: &[Vec<Value>],
@@ -1151,13 +1181,14 @@ fn relates(
 ) -> bool {
     plan.fields
         .iter()
+        .zip(&plan.forms)
         .enumerate()
-        .all(|(index, (op, _, right))| {
+        .all(|(index, ((op, _, right), form))| {
             let theirs = values(right, row, right_globals);
             keys[index].iter().any(|ours| {
                 theirs
                     .iter()
-                    .any(|theirs| join_matches(ours, *op, theirs, cx))
+                    .any(|theirs| join_matches_in(ours, *op, theirs, *form, cx))
             })
         })
 }

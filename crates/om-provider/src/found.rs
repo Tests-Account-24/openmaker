@@ -17,13 +17,14 @@
 //! forms (10.3) on the client.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 use om_collate::DateOrder;
 use om_data::calc::Ctx;
 use om_data::found::{
     self, code, FindKind, FindRequest, Findable, FoundSet, FoundSetChange, SortField,
 };
-use om_data::host::{CalcSource, FileCalc, Hop, SortNesting};
+use om_data::host::{CalcSchema, CalcSource, FileCalc, Hop, SortNesting};
 use om_data::{DataError, Record};
 use om_hbam::{RidList, Table};
 use om_query::find::{
@@ -40,11 +41,15 @@ use crate::{download_records, download_tree, failure, record_ids, NativeProvider
 const SORT_BATCH: usize = 500;
 
 /// One table's found set. `ids` is in display order (sorted, when `sort`
-/// is not empty); `None` is every record in creation order.
+/// is set); `None` is every record in creation order.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct TableFound {
     ids: Option<Vec<u64>>,
-    sort: Vec<SortField>,
+    /// The order the records were sorted by, without the entries the sort
+    /// left out (`om_data::host::kept_sort_order`): what summaries' break
+    /// fields read. Empty when every entry was left out, a found set
+    /// sorted by no field; `None` when unsorted.
+    sort: Option<Vec<SortField>>,
 }
 
 impl TableFound {
@@ -79,14 +84,25 @@ pub(crate) struct SavedFound {
 }
 
 impl NativeProvider {
-    /// The names of the fields `table`'s found set is sorted by, in
-    /// priority order and as requested (`Occurrence::Field` or a bare
-    /// field name); empty when unsorted.
-    pub(crate) fn found_sort(&self, table: u64) -> Vec<String> {
-        self.found
-            .get(&table)
-            .map(|f| f.sort.iter().map(|s| s.field.clone()).collect())
-            .unwrap_or_default()
+    /// The fields `table`'s found set is sorted by, less the entries the
+    /// sort left out, as calculations read them
+    /// ([`CalcSource::found_sort`]): `None` when unsorted, an empty list
+    /// when sorted by no field (#2120). A key of an occurrence of another
+    /// table keeps its place as unresolved
+    /// ([`CalcSchema::sort_key_field`]), so later keys never group
+    /// without it.
+    pub(crate) fn found_sort(&self, schema: &CalcSchema, table: u64) -> Option<Arc<[u64]>> {
+        let sort = self.found.get(&table)?.sort.as_ref()?;
+        Some(
+            sort.iter()
+                .map(|key| schema.sort_key_field(table, &key.field))
+                .collect(),
+        )
+    }
+
+    /// Whether `table`'s found set is sorted, if by no field.
+    fn found_sorted(&self, table: u64) -> bool {
+        self.found.get(&table).is_some_and(|f| f.sort.is_some())
     }
 
     /// The found set of `table` in display order, without records deleted
@@ -157,11 +173,11 @@ impl NativeProvider {
         let state = match sorted {
             Some((ids, sort)) => TableFound {
                 ids: Some(ids),
-                sort,
+                sort: Some(sort),
             },
             None => TableFound {
                 ids: (!saved.all).then(|| ids.clone()),
-                sort: Vec::new(),
+                sort: None,
             },
         };
         self.found.insert(table.id, state);
@@ -294,7 +310,7 @@ impl NativeProvider {
         FoundSet {
             found: found.len() as u64,
             total: all.len() as u64,
-            sorted: !self.found_sort(table).is_empty(),
+            sorted: self.found_sorted(table),
         }
     }
 
@@ -442,7 +458,7 @@ impl NativeProvider {
                 if state.ids.is_some() {
                     state.ids = Some(all.iter().filter(|id| current.contains(id)).collect());
                 }
-                state.sort.clear();
+                state.sort = None;
             }
             FoundSetChange::Sort(sort) => {
                 let ids = if let Some(translated) = imported_sort {
@@ -456,9 +472,14 @@ impl NativeProvider {
                 } else {
                     self.sorted(Some(occurrence), &table, &current, &sort)?
                 };
+                // The order the records were sorted by, which summaries'
+                // break fields read: an entry the sort left out does not
+                // stand before the later fields as an unresolved key
+                // (#2120). Judged once, here, as the sort judged it.
+                let schema = self.calc_schema_cached()?;
                 state = TableFound {
                     ids: Some(ids),
-                    sort,
+                    sort: Some(om_data::host::kept_sort_order(&schema, occurrence, &sort)),
                 };
             }
             FoundSetChange::Omit(records) => {
@@ -472,7 +493,7 @@ impl NativeProvider {
             FoundSetChange::ShowOmitted => {
                 state = TableFound {
                     ids: Some(all.iter().filter(|id| !current.contains(id)).collect()),
-                    sort: Vec::new(),
+                    sort: None,
                 };
             }
             FoundSetChange::Records(records) => {
@@ -484,7 +505,7 @@ impl NativeProvider {
                             .filter(|id| all.contains(*id))
                             .collect(),
                     ),
-                    sort: Vec::new(),
+                    sort: None,
                 };
             }
             FoundSetChange::Find { requests, kind }
@@ -514,7 +535,7 @@ impl NativeProvider {
                 no_match = ids.is_empty();
                 state = TableFound {
                     ids: Some(ids),
-                    sort: Vec::new(),
+                    sort: None,
                 };
             }
             FoundSetChange::QuickFind(groups) => {
@@ -539,12 +560,12 @@ impl NativeProvider {
                 }
                 state = TableFound {
                     ids: Some(matched.iter().collect()),
-                    sort: Vec::new(),
+                    sort: None,
                 };
             }
         }
         let found = state.ids.as_ref().map_or(all.len(), Vec::len) as u64;
-        let sorted = !state.sort.is_empty();
+        let sorted = state.sort.is_some();
         self.calc.page = om_data::host::CalcData::default();
         self.found.insert(table.id, state);
         if no_match {
@@ -1372,8 +1393,10 @@ impl NativeProvider {
                             ),
                         ));
                     }
+                    // A field `from` cannot reach adds no column, so its
+                    // entry orders nothing and the rest of the order applies.
                     Some(from) if field.field.contains("::") => {
-                        related.push(self.related_sort_field(from, field)?);
+                        related.extend(self.related_sort_field(from, field)?);
                     }
                     _ => return Err(missing(&field.field)),
                 }
@@ -1432,14 +1455,16 @@ impl NativeProvider {
     /// field of an occurrence of this file's tables that a relationship
     /// path reaches from `from`, a self join's included, sorted by each
     /// record's first related record's value (Claris documents "the value in
-    /// the first matching record"; client-ui.md, Sort Records). A related
-    /// file's table, an unrelated occurrence, a summary or a container
-    /// field is refused (3).
+    /// the first matching record"; client-ui.md, Sort Records). `None` for
+    /// an occurrence of another table that no relationship reaches, which
+    /// the sort leaves out (`om_data::host::unreachable_sort_field`). A
+    /// related file's table, another unrelated occurrence, a summary or a
+    /// container field is refused (3).
     fn related_sort_field(
         &mut self,
         from: u64,
         sort: &SortField,
-    ) -> Result<RelatedSort, DataError> {
+    ) -> Result<Option<RelatedSort>, DataError> {
         let name = sort.field.as_str();
         let missing = || {
             DataError::with_code(
@@ -1471,30 +1496,40 @@ impl NativeProvider {
             .table(table)
             .and_then(|t| t.field_by_name(field_name))
             .ok_or_else(missing)?;
-        if !matches!(
+        let sorts = matches!(
             field.kind,
             om_hbam::FieldKind::Normal | om_hbam::FieldKind::Calculation
-        ) || field.data_type == om_hbam::DataType::Container
+        ) && field.data_type != om_hbam::DataType::Container;
+        let (id, kind) = (field.id, sort_kind(field.data_type));
+        let schema = if occurrence == from {
+            None
+        } else {
+            Some(self.calc_schema_cached()?)
+        };
+        if schema
+            .as_ref()
+            .is_some_and(|schema| om_data::host::unreachable_sort_field(schema, from, occurrence))
         {
+            return Ok(None);
+        }
+        if !sorts {
             return Err(unsupported(
                 "only a related text, number, date or time field sorts.",
             ));
         }
-        let (id, kind) = (field.id, sort_kind(field.data_type));
-        if occurrence != from {
-            let schema = self.calc_schema_cached()?;
+        if let Some(schema) = schema {
             let path = schema
                 .path(from, occurrence)
                 .ok_or_else(|| unsupported("its occurrence is not related to the layout's."))?;
             check_sort_path(&schema, &path)?;
         }
-        Ok(RelatedSort {
+        Ok(Some(RelatedSort {
             name: name.to_owned(),
             occurrence,
             field: id,
             kind,
             custom_order: sort.value_list.is_some(),
-        })
+        }))
     }
 
     /// Each of `records`' value of each `related` sort field, as `Rel::field`
