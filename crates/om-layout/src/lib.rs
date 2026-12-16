@@ -34,6 +34,8 @@ pub mod style;
 pub mod triggers;
 pub mod wire;
 
+use std::borrow::Cow;
+
 pub use calcs::{CfCondition, ConditionalFormat, ObjectCalcs};
 pub use data_format::{
     DataFormat, DateFormat, GraphicAlign, GraphicFormat, NumberFormat, TimeFormat,
@@ -68,6 +70,8 @@ const TAB_INDEX: u64 = 0x15;
 /// The layout's separate table-view layout `4/5/<id>/0d` (file-metadata.md
 /// 7.1), with an object list of its own.
 const TABLE_VIEW: u64 = 0x0d;
+/// The layout's object store `4/5/<id>/7` (layout-model.md 5).
+const OBJECT_STORE: u64 = 0x07;
 
 /// One decoded layout.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -125,6 +129,14 @@ impl Layout {
         })
     }
 
+    /// The bytes of layout `id`'s object store in `tree`, the record
+    /// [`Self::decode_from_tree`] decodes its objects from: a reader that
+    /// checks the objects before they are decoded reads them here, so it
+    /// checks those that would be decoded, however the key is written.
+    pub fn object_store<'a>(tree: &om_hbam::KeyTree<'a>, id: u64) -> Option<Cow<'a, [u8]>> {
+        tree.at(&[4, 5, id]).and_then(object_store_of)
+    }
+
     /// Decode one layout with its per-object text and its referenced theme.
     /// The tree may be a full file or merged hosted layout (4), theme (6),
     /// font (25) and image-library (31) catalogs.
@@ -145,7 +157,7 @@ impl Layout {
                 .and_then(std::result::Result::ok)
                 .unwrap_or_default(),
             layout_def: bytes(node, 2),
-            object_store: bytes(node, 7),
+            object_store: object_store_of(node).map(Cow::into_owned),
             parts: node
                 .get(3)
                 .into_iter()
@@ -624,6 +636,12 @@ pub fn decode_all(catalog: &om_hbam::Catalog) -> Result<Vec<Layout>> {
 pub fn theme_reference(tree: &om_hbam::KeyTree<'_>, id: u64) -> Option<u64> {
     let reference = tree.at(&[4, 5, id, 11])?.assembled()?;
     catalog_reference(&reference)
+}
+
+/// The object store of the layout `member`: its first key that is the
+/// number 7, as each of its records is looked up.
+fn object_store_of<'a>(member: &om_hbam::Node<'a>) -> Option<Cow<'a, [u8]>> {
+    member.get(OBJECT_STORE).and_then(|store| store.assembled())
 }
 
 /// Layout-model.md 10.5: a field can have a position only in the tab

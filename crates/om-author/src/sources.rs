@@ -413,11 +413,14 @@ fn json_len(value: &Value) -> usize {
 }
 
 /// A text written a piece at a time: kept from its start while its JSON
-/// (between the quotes) fits `room` bytes, and measured whole.
+/// (between the quotes) fits `room` bytes, and measured whole; or, for a
+/// search, while the text itself fits.
 struct Kept {
     text: String,
-    /// The JSON bytes left for more of the text.
+    /// The JSON bytes left for more of the text, or a searched text's.
     room: usize,
+    /// A character's size in `room`: its JSON's, or its UTF-8 bytes'.
+    size: fn(char) -> usize,
     /// The whole text's bytes.
     len: usize,
     /// A piece did not fit, so nothing after it is kept.
@@ -432,9 +435,18 @@ impl Kept {
         Self {
             text: String::new(),
             room,
+            size: escaped_len,
             len: 0,
             cut: false,
             stop,
+        }
+    }
+
+    /// A text to search, kept while it fits `room` bytes, and no further.
+    fn searched(room: usize) -> Self {
+        Self {
+            size: char::len_utf8,
+            ..Self::new(room, true)
         }
     }
 
@@ -449,10 +461,11 @@ impl Kept {
     fn tabs(&mut self, n: usize) -> fmt::Result {
         self.len = self.len.saturating_add(n);
         if !self.cut {
-            // A tab is `\t` in JSON.
-            let fit = n.min(self.room / 2);
+            // A tab is `\t` in JSON, two bytes; one in a searched text.
+            let size = (self.size)('\t');
+            let fit = n.min(self.room / size);
             self.text.extend(std::iter::repeat_n('\t', fit));
-            self.room -= 2 * fit;
+            self.room -= size * fit;
             self.cut = fit < n;
         }
         self.going_on()
@@ -465,7 +478,7 @@ impl fmt::Write for Kept {
         if !self.cut {
             let mut end = s.len();
             for (at, c) in s.char_indices() {
-                let size = escaped_len(c);
+                let size = (self.size)(c);
                 if size > self.room {
                     end = at;
                     self.cut = true;
@@ -1375,7 +1388,7 @@ fn search_object<'a>(
                 search_text(&mut hits, rank, text, needle, &mut ring);
             }
             Body::Formula(formula) => {
-                let mut kept = Kept::new(MAX_SEARCHED_BYTES, true);
+                let mut kept = Kept::searched(MAX_SEARCHED_BYTES);
                 if formula.print(names, &mut kept).is_err() || kept.cut {
                     let reason = "the text is too long to search (16 MiB)";
                     hits.not_searched.push((part.name, part.index, reason));

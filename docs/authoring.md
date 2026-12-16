@@ -1594,8 +1594,10 @@ each context occurrence's name measured once, so a summary that does not
 fit is never built with its names. The layout catalog is downloaded
 whole, as `get_layout` downloads it, up to 512 MiB: a larger one fails
 the read (`connection`), for `get_layout` too. Its layouts are read one
-at a time, each layout's objects counted before they are decoded: a
-layout of more than 100,000 objects is not decoded, and once the
+at a time, each layout's objects counted, then their ids read, in the
+store that is decoded, before the layout is decoded: a layout of more
+than 100,000 objects, or whose objects repeat an id (ids are unique
+within a layout, layout-model.md 5.2), is not decoded, and once the
 layouts' formulas and actions kept reach 1,000,000, no more layouts are
 read (a layout is read whole or not at all). A layout not read is listed
 with an `objects` part, its text null and the reason, and named in a

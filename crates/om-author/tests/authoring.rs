@@ -2143,10 +2143,12 @@ fn bulk_source_reads_layout_formulas() {
 }
 
 /// What a bulk read of layouts bounds: a formula stored without its
-/// formatted text whose names print it past 16 MiB is not searched; a
-/// trigger whose event is not keyed by two bytes is listed with no index
-/// and not searched, so it takes no other trigger's place; a layout of
-/// more than 100,000 objects is counted, not decoded, and said so.
+/// formatted text whose names print it past 16 MiB is not searched, one
+/// past 16 MiB only as JSON is; a trigger whose event is not keyed by two
+/// bytes is listed with no index and not searched, so it takes no other
+/// trigger's place; a layout of more than 100,000 objects, its store
+/// keyed `00 07`, is counted, not decoded, and said so, as is a layout
+/// whose objects repeat an id.
 #[test]
 fn bulk_source_bounds_layout_formulas() {
     use om_author::api::{SearchSourceParams, SourceKind, SourceParams};
@@ -2155,13 +2157,17 @@ fn bulk_source_bounds_layout_formulas() {
     use serde_json::json;
 
     const TASKS: &str = "layout:1@Tasks.fmp12";
+    const LABEL: &str = "layout_object:1.1@Tasks.fmp12";
     const RECTANGLE: &str = "layout_object:1.3@Tasks.fmp12";
     const NOTES: &str = "layout:2@Tasks.fmp12";
+    const COPIES: &str = "layout:3@Tasks.fmp12";
     const LENGTHY: u64 = 40;
+    const SLASHED: u64 = 41;
     let mut root = form_tree();
     let mut names = fixture::names();
     // Compiled with a short name, read with its stored one.
     names.add_field(fixture::TABLE, LENGTHY, "Lengthy");
+    names.add_field(fixture::TABLE, SLASHED, "Slashed");
     let mut ctx = om_formula::Context::new(&names);
     ctx.occurrence = Some(fixture::OCCURRENCE);
     let context = Some(om_formula::Key::from_id(fixture::OCCURRENCE).0);
@@ -2200,6 +2206,30 @@ fn bulk_source_bounds_layout_formulas() {
         ],
         compiled_only.encode(&[]),
     );
+    // The label hides by "Ping" and a field of 10,000 characters, most of
+    // them backslashes, named 900 times: about 9,000,000 bytes as text,
+    // twice that as JSON.
+    let slashed = format!("Slashed{}", "\\".repeat(9_993));
+    fixture::add_field(&mut root, fixture::TABLE, SLASHED, &slashed, 1, 1, 0, 0, 0);
+    let group = format!("( {} )", vec!["Slashed"; 30].join(" & "));
+    let text = format!("\"Ping\" & {}", vec![group; 30].join(" & "));
+    let compiled = om_formula::compile(&text, &ctx).unwrap();
+    let compiled_only = om_scripts::Calculation {
+        context: context.clone(),
+        formatted: None,
+        polish: Some(om_formula::polish::encode(&compiled.expr)),
+    };
+    root.put(
+        &[
+            &[4],
+            &[5],
+            &tasks,
+            &[5],
+            &serial::encode(NAME_LABEL),
+            &[0x8d],
+        ],
+        compiled_only.encode(&[]),
+    );
     // The Tasks layout's OnLayoutEnter (`00 65`) and an event keyed by one
     // byte (`65`), each with the parameter "Ping".
     for event in [&[0, 0x65][..], &[0x65]] {
@@ -2208,23 +2238,35 @@ fn bulk_source_bounds_layout_formulas() {
             formula("\"Ping\""),
         );
     }
-    // The Notes layout with 100,001 rectangles, about 800 KB, the first
-    // hidden by a formula that holds "Ping".
-    let mut store = Vec::new();
-    for key in 1..=100_001u64 {
-        let mut object = Vec::new();
-        encode::uint(1, 5, &mut object);
-        encode::uint(2, key, &mut object);
-        encode::bytes(2, &object, &mut store);
+    // The Notes layout with 100,001 rectangles, about 800 KB, its store
+    // keyed `00 07`, the number 7 as decoding reads it, the first
+    // rectangle hidden by a formula that holds "Ping"; and a Copies
+    // layout of three rectangles that each have the id 1, hidden by it.
+    let rectangles = |keys: &mut dyn Iterator<Item = u64>| {
+        let mut store = Vec::new();
+        for key in keys {
+            let mut object = Vec::new();
+            encode::uint(1, 5, &mut object);
+            encode::uint(2, key, &mut object);
+            encode::bytes(2, &object, &mut store);
+        }
+        om_scripts::bytes_node(&[], &store)
+    };
+    let copies = uint_segment(3);
+    root.put(
+        &[&[4], &[5], &copies, &[16]],
+        om_scripts::text_node(&[], "Copies"),
+    );
+    for (layout, store, objects) in [
+        (&notes, &[0, 7][..], rectangles(&mut (1..=100_001))),
+        (&copies, &[7], rectangles(&mut [1, 1, 1].into_iter())),
+    ] {
+        root.put(&[&[4], &[5], layout, store], objects);
+        root.put(
+            &[&[4], &[5], layout, &[5], &serial::encode(1), &[0x8d]],
+            formula("\"Ping\" = \"\""),
+        );
     }
-    root.put(
-        &[&[4], &[5], &notes, &[7]],
-        om_scripts::bytes_node(&[], &store),
-    );
-    root.put(
-        &[&[4], &[5], &notes, &[5], &serial::encode(1), &[0x8d]],
-        formula("\"Ping\" = \"\""),
-    );
     let file = TempFile::from_tree("author-bulk-layout-bounds", &root);
     let host = host(&file, "OpenMaker Server test");
     let mut service = Service::new(target(&host, ACCOUNT, PASSWORD));
@@ -2235,21 +2277,28 @@ fn bulk_source_bounds_layout_formulas() {
         ..SearchSourceParams::default()
     })));
     assert_eq!(
-        page["matches"],
-        json!([{"ref": TASKS, "kind": "layout", "name": "Tasks", "part": "script_trigger",
-                "index": 101, "event": "OnLayoutEnter", "line": 1, "column": 2,
-                "line_text": "\"Ping\""}])
+        page["matches"][0],
+        json!({"ref": TASKS, "kind": "layout", "name": "Tasks", "part": "script_trigger",
+               "index": 101, "event": "OnLayoutEnter", "line": 1, "column": 2,
+               "line_text": "\"Ping\""})
     );
-    assert_eq!(page["total"], 1);
+    let label = &page["matches"][1];
+    assert_eq!(
+        (&label["ref"], &label["part"], &label["column"]),
+        (&json!(LABEL), &json!("hide_condition"), &json!(2))
+    );
+    assert_eq!(page["total"], 2);
     let malformed = "the trigger's event is not keyed by two bytes, so its parameter was not read";
     let many = "the layout has more than 100,000 objects, so their formulas were not read";
+    let repeated = "the layout's objects repeat an id, so their formulas were not read";
     assert_eq!(
         page["not_searched"],
-        json!({"total": 3, "texts": [
+        json!({"total": 4, "texts": [
             {"ref": TASKS, "part": "script_trigger", "reason": malformed},
             {"ref": RECTANGLE, "part": "hide_condition",
              "reason": "the text is too long to search (16 MiB)"},
             {"ref": NOTES, "part": "objects", "reason": many},
+            {"ref": COPIES, "part": "objects", "reason": repeated},
         ]})
     );
 
@@ -2276,6 +2325,9 @@ fn bulk_source_bounds_layout_formulas() {
         notes_page["items"],
         json!([{"kind": "layout", "ref": NOTES, "id": 2, "name": "Notes",
                 "formulas": [{"part": "objects", "context": null, "text": null,
-                              "unreadable": many}]}])
+                              "unreadable": many}]},
+               {"kind": "layout", "ref": COPIES, "id": 3, "name": "Copies",
+                "formulas": [{"part": "objects", "context": null, "text": null,
+                              "unreadable": repeated}]}])
     );
 }

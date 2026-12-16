@@ -12,18 +12,20 @@
 //! `om_scripts::display::calculation_text` shows it; a button's step as
 //! `get_layout`'s action `text`.
 //!
-//! What is kept is bounded: a layout's objects are counted before they
-//! are decoded, and a layout of more than [`MAX_LAYOUT_OBJECTS`] is not
-//! read; a layout whose sources would take those kept past
+//! What is kept is bounded: a layout's objects are counted, then their
+//! ids read, in the store that is decoded, before the layout is decoded,
+//! and a layout of more than [`MAX_LAYOUT_OBJECTS`], or whose objects
+//! repeat an id, is not read; a layout whose sources would take those kept past
 //! [`MAX_SOURCES`] is not read, nor any after it. A layout not read is
 //! listed with an `objects` source that says why.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 
 use om_data::layout_catalog::{self, LayoutWord};
 use om_data::layout_placement;
 use om_hbam::slot::{be_uint, uint_segment};
 use om_hbam::{serial, OwnedNode};
+use om_layout::wire::{Fields, Value};
 use om_layout::{calcs, triggers, LayoutObject};
 use om_provider::LayoutCatalogSnapshot;
 use om_scripts::{Calculation, ScriptStep};
@@ -33,12 +35,10 @@ use crate::service::object_kind;
 /// Layout catalog member flags of folders, their ends and separators
 /// (file-metadata.md 1.1): not layouts.
 const NOT_A_LAYOUT: u64 = 0x1 | 0x2 | 0x10;
-/// A member's name, a layout's object attributes `[4, 5, L, 5]` and its
-/// object store `[4, 5, L, 7]`, whose objects are its field 2
-/// (layout-model.md 5).
+/// A member's name and a layout's object attributes `[4, 5, L, 5]`.
 const NAME: u8 = 0x10;
 const ATTRIBUTES: u8 = 0x05;
-const OBJECT_STORE: u8 = 0x07;
+/// A layout's objects: its object store's field 2 (layout-model.md 5).
 const STORED_OBJECT: u32 = 2;
 
 /// The most objects a layout may have for them to be decoded, each a
@@ -110,11 +110,10 @@ pub(crate) fn read(snapshot: &LayoutCatalogSnapshot) -> Layouts {
         let mut items = Vec::new();
         let read = if budget.passed {
             Err(PAST_SOURCES)
-        } else if object_count(member, MAX_LAYOUT_OBJECTS) > MAX_LAYOUT_OBJECTS {
-            Err("the layout has more than 100,000 objects, so their formulas were not read")
         } else {
-            layout_placement::decode(member)
-                .ok_or("the layout's objects do not decode, so their formulas were not read")
+            layout_placement::decode_checked(member, check_objects).and_then(|layout| {
+                layout.ok_or("the layout's objects do not decode, so their formulas were not read")
+            })
         };
         match read {
             Ok(layout) => {
@@ -144,8 +143,7 @@ pub(crate) fn read(snapshot: &LayoutCatalogSnapshot) -> Layouts {
             own = vec![not_read_because(PAST_SOURCES)];
         }
         for (key, item) in items {
-            // The first of a repeated key is listed.
-            out.items.entry((id, Some(key))).or_insert(item);
+            out.items.insert((id, Some(key)), item);
         }
         if !own.is_empty() {
             let item = Item {
@@ -198,18 +196,36 @@ fn not_read_because(reason: &'static str) -> Source {
     }
 }
 
-/// How many objects `member`'s object store holds, counted without
-/// decoding them, up to one past `most`.
-fn object_count(member: &OwnedNode, most: usize) -> usize {
-    let Some(store) = member.child(&[OBJECT_STORE]).and_then(OwnedNode::assembled) else {
-        return 0;
+/// Whether the layout whose object `store` this is, the one that is
+/// decoded, is decoded: its objects are counted without decoding them,
+/// then each object's id is read as decoding reads it, one object at a
+/// time and without its attributes. Decoding the layout gives each object
+/// its id's attributes, formulas among them, so an id held by many
+/// objects would be decoded once for each; ids are unique within a layout
+/// (layout-model.md 5.2). A store that does not decode is left for
+/// decoding to refuse.
+fn check_objects(store: &[u8]) -> Result<(), &'static str> {
+    let objects = || {
+        Fields::new(store, "LayoutObjectStore")
+            .map_while(Result::ok)
+            .filter(|field| field.number == STORED_OBJECT)
     };
-    let fields = om_layout::wire::Fields::new(&store, "LayoutObjectStore");
-    fields
-        .map_while(Result::ok)
-        .filter(|field| field.number == STORED_OBJECT)
-        .take(most.saturating_add(1))
-        .count()
+    if objects().take(MAX_LAYOUT_OBJECTS + 1).count() > MAX_LAYOUT_OBJECTS {
+        return Err("the layout has more than 100,000 objects, so their formulas were not read");
+    }
+    let mut ids = HashSet::new();
+    for field in objects() {
+        let Value::Bytes(bytes) = field.value else {
+            continue;
+        };
+        let Ok(object) = LayoutObject::decode(bytes) else {
+            return Ok(());
+        };
+        if !ids.insert(object.id) {
+            return Err("the layout's objects repeat an id, so their formulas were not read");
+        }
+    }
+    Ok(())
 }
 
 /// The formula `node` holds as `part`.
