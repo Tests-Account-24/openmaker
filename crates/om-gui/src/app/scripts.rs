@@ -1234,6 +1234,11 @@ impl OpenMakerApp {
     /// record scripts left changes on: the worker does it, with those
     /// changes; the window waits as for its own save.
     pub(super) fn save_on_worker(&mut self, ctx: &egui::Context, start: Start) {
+        // Recovery can ask for a revert directly, without a menu action.
+        if self.worker_stopped {
+            self.fail(&crate::worker::stopped_error());
+            return;
+        }
         self.w.document.pending = true;
         self.w.in_flight = Some(super::recovery::Write::Scripted);
         self.start_script(ctx, start);
@@ -1357,6 +1362,10 @@ impl OpenMakerApp {
     /// running script there (the worker queues it between steps).
     pub(super) fn start_script_now(&mut self, ctx: &egui::Context, start: Start) {
         if self.w.session.is_none() || self.w.connection_lost.is_some() {
+            return;
+        }
+        if self.worker_stopped {
+            self.fail(&crate::worker::stopped_error());
             return;
         }
         // The menus' New Record focus is that job's alone (`Action::NewRecord`).
@@ -1639,7 +1648,7 @@ impl OpenMakerApp {
         prepare: bool,
     ) -> bool {
         // Nor while a reconnect holds edits: a script could save them.
-        if self.w.connection_lost.is_some() || self.recovery_holds() {
+        if self.worker_stopped || self.w.connection_lost.is_some() || self.recovery_holds() {
             return false;
         }
         let Some(record) = self.trigger_record(event, object) else {
@@ -2014,6 +2023,19 @@ impl OpenMakerApp {
         let bypass = std::mem::take(&mut self.script.bypass);
         if self.stop_close_for_other_record(action) {
             return true;
+        }
+        if self.worker_stopped {
+            // A new Quit can close a clean window without its triggers.
+            // Never wait for a save that cannot run or clear its drafts.
+            if *action == Action::CommitRecord
+                || (*action == Action::RevertRecord && self.script_edits().is_some())
+            {
+                self.w.deferred_action = None;
+                self.closing = None;
+                self.fail(&crate::worker::stopped_error());
+                return true;
+            }
+            return false;
         }
         let pending = self.w.after_layout.as_ref().map(|(_, _, action)| action);
         // The same close can return while its commit waits for the layout,
@@ -3230,6 +3252,29 @@ impl OpenMakerApp {
             } else if !self.script.taken_over {
                 // A close a trigger took over is that script's now.
                 self.cancel_close(close_id);
+            }
+        }
+    }
+
+    /// The reply channel closed. Unlike a lost host connection, no job
+    /// will ever finish, even in another file. Do not replay an approved
+    /// action or assume a save succeeded without its final window state.
+    pub(super) fn stop_worker_scripts(&mut self) {
+        self.script = ScriptUi {
+            started: std::mem::take(&mut self.script.started),
+            ..Default::default()
+        };
+        self.closing = None;
+        self.launch_after_close = None;
+        for doc in std::iter::once(&mut self.w).chain(&mut self.windows) {
+            doc.timer = None;
+            doc.pending_enter = None;
+            doc.keys = Keys::default();
+            doc.document.release_related_focus();
+            doc.deferred_action = None;
+            if doc.in_flight == Some(super::recovery::Write::Scripted) {
+                doc.in_flight = None;
+                doc.document.pending = false;
             }
         }
     }
@@ -5984,6 +6029,58 @@ mod queued_window_tests {
                 app.quit_ready || app.quit_waiting.is_some(),
                 "{exit_application}"
             );
+        }
+    }
+
+    /// No Finished event follows a disconnected reply channel. Don't
+    /// continue the old Quit or leave a new one waiting for its script.
+    #[test]
+    fn quit_after_the_worker_stops_during_a_script() {
+        let ctx = egui::Context::default();
+        for saving in [true, false] {
+            let mut app = crate::app::tests::two_record_windows();
+            let (worker, jobs, replies) = crate::worker::Worker::capture_jobs_with_replies();
+            app.worker = worker;
+            app.w.session.as_mut().unwrap().render = RenderState::Unavailable;
+            app.windows[0].session.as_mut().unwrap().render = RenderState::Unavailable;
+            if saving {
+                let mut edit = Uncommitted::default();
+                edit.cells.insert(1, Some("keep".into()));
+                app.w.uncommitted = Some((1, 1, edit));
+            } else {
+                let mut schema =
+                    om_data::host::CalcSchema::new("Tasks", om_data::calc::Locale::en_us());
+                schema.file_options = Some(om_data::meta::FileOptions {
+                    window_close: Some(7),
+                    ..Default::default()
+                });
+                app.w.calcs.set_schema(Some(std::sync::Arc::new(schema)));
+            }
+            app.apply(&ctx, Action::Quit);
+            assert!(app.script.busy() && app.close_waits());
+            assert_eq!(app.w.document.pending, saving);
+            drop(jobs);
+            drop(replies);
+            app.poll_worker(&ctx);
+            assert_eq!(app.window_ids(), [FIRST, 2]);
+            assert!(!app.close_waits() && app.closing.is_none());
+            assert!(app.w.deferred_action.is_none());
+            assert!(app.lifecycle_blocked_by_alert());
+            assert_eq!(app.error, Some(crate::worker::stopped_error().message));
+
+            app.error = None;
+            app.apply(&ctx, Action::Quit);
+            if saving {
+                assert_eq!(app.window_ids(), [FIRST, 2]);
+                assert_eq!(
+                    app.script_edits().unwrap().1.cells[&1].as_deref(),
+                    Some("keep")
+                );
+                assert_eq!(app.error, Some(crate::worker::stopped_error().message));
+                assert!(!app.close_waits() && app.closing.is_none());
+            } else {
+                assert!(!app.is_open() && app.quit_ready);
+            }
         }
     }
 
