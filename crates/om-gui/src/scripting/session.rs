@@ -1613,7 +1613,18 @@ impl ScriptSession {
                 // The run loop finds the session interrupted and ends it.
                 return None;
             }
-            if self.s.abort.swap(false, Ordering::SeqCst) || cancel {
+            // Esc and Command-period stop the script after what the UI
+            // asked before them, as between steps (`abort_requested` serves
+            // the queue before it takes the flag). A Continue already sent
+            // carries the window's edits: taken first, the script stops
+            // with them, not with the window as it paused
+            // ([#2087](https://github.com/OpenMaker-Dev/openmaker/issues/2087)).
+            let queued = if self.s.abort.load(Ordering::SeqCst) && !cancel {
+                io.jobs.try_recv().ok()
+            } else {
+                None
+            };
+            if queued.is_none() && (self.s.abort.swap(false, Ordering::SeqCst) || cancel) {
                 let mut host = WorkerHost::new(io, &mut self.s);
                 if self.runtime.user_abort(&mut host) {
                     host.send(ScriptEvent::Started);
@@ -1629,11 +1640,11 @@ impl ScriptSession {
                 d.saturating_duration_since(Instant::now())
                     .min(CALLBACK_POLL)
             });
-            match io
-                .jobs
-                .recv_timeout(wait)
-                .map(|job| job.serve_license(io.store, io.responses))
-            {
+            let received = match queued {
+                Some(job) => Ok(job),
+                None => io.jobs.recv_timeout(wait),
+            };
+            match received.map(|job| job.serve_license(io.store, io.responses)) {
                 Ok(Some(job)) => match job.request {
                     Request::Answer {
                         answer: Answer::Resume(window),

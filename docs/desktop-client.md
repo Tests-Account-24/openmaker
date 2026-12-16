@@ -1636,6 +1636,9 @@ Esc that ends the pause before the answer still leaves the field, so the
 script's window has no field entered. An Esc while a Continue waits
 cancels in its place when Allow User Abort is on, so the script takes the
 window's edits before it stops; with it off, Esc does nothing more.
+With it on, an Esc after Continue has gone stops the script once it has
+taken Continue's window: in a pause, as between steps, a stop comes after
+the requests sent before it.
 
 If the record cannot be locked, the pause does not end: the window shows
 why, the typed text stays in the field to copy, and **Discard Input**
