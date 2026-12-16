@@ -91,6 +91,15 @@
 //! the records node's first page while the records before it wait to be
 //! applied (docs/performance/transaction-backings.md). With `OM_STORE_SHADOW_LOG` set to a file, each
 //! operation notes there its binary, test, kind and what became of it.
+//!
+//! **Under real clients.** A debug build of the server switches the shadow
+//! on at its start when `OM_STORE_SHADOW` is set
+//! (`Server::shadowing_writes_when_asked`), without the read and write
+//! checks of a test server, so that the operations real clients send are
+//! run on both backings. A difference panics there too, which ends the
+//! connection of the client whose operation it was and leaves the server
+//! running; set to `log`, a difference is written to the log as an error
+//! instead and the operation answers as the file engine answered it.
 
 use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap};
@@ -131,6 +140,12 @@ pub(crate) fn in_twin() -> bool {
 /// and not to `0`.
 pub(crate) fn asked() -> bool {
     std::env::var("OM_STORE_SHADOW").is_ok_and(|value| value != "0")
+}
+
+/// Whether a difference is logged rather than panicked with (the module
+/// doc's "Under real clients"): `OM_STORE_SHADOW` set to `log`.
+pub(crate) fn logs_differences() -> bool {
+    std::env::var("OM_STORE_SHADOW").is_ok_and(|value| value == "log")
 }
 
 /// A server's shadow: the twins of its files and what it compared.

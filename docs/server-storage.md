@@ -2305,7 +2305,13 @@ check (`Server::checking_reads`) and the oracles switch the shadow on when
 `OM_STORE_SHADOW` is set to anything but `0`; it is off otherwise, as it
 made om-server's suite take 1.9 times as long
 (docs/performance/transaction-backings.md). `OM_STORE_SHADOW_LOG` notes
-each operation's kind and what became of it in a file.
+each operation's kind and what became of it in a file. A debug build of
+the server switches the shadow on at its start too when the variable is
+set, without a test server's read and write checks, so that what real
+clients send is run on both backings: a difference there panics, which
+ends that client's connection and leaves the server running, or, with
+the variable set to `log`, is written to the log as an error while the
+operation answers as the file engine answered it.
 
 Three more things the transaction offers, for op73's field work and the
 deferred work a file is opened with (`engine::field_work`), each what the

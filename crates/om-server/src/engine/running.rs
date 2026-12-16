@@ -140,6 +140,21 @@ impl Engine {
         }
     }
 
+    /// Run each of the file engine's operations again on the store
+    /// engine's backing and compare, when `OM_STORE_SHADOW` asks for it
+    /// (`Server::shadowing_writes_when_asked`): whether it is on now. The
+    /// store engine writes nothing, so it has nothing to shadow.
+    #[cfg(debug_assertions)]
+    pub(crate) fn shadow_writes_when_asked(&self) -> bool {
+        match self {
+            Engine::File(engine) if super::shadow::asked() => {
+                engine.shadow_writes();
+                true
+            }
+            _ => false,
+        }
+    }
+
     /// The reads the test view compared on a store copy, and those it did
     /// not (`ServerHandle::store_comparisons`): the file engine's alone.
     #[cfg(debug_assertions)]

@@ -685,11 +685,21 @@ impl FileEngine {
         transaction::release(file.locks(&WRITER), held);
         #[cfg(debug_assertions)]
         if let Some(difference) = differs {
-            panic!(
-                "{:?}: the store engine's backing answered otherwise than the file engine's: \
-                 {difference}",
-                file.name
-            );
+            // Under real clients a server may be asked to log it and go on
+            // (`shadow::logs_differences`); a test fails on it.
+            if super::shadow::logs_differences() {
+                log::error!(
+                    "{:?}: the store engine's backing answered otherwise than the file \
+                     engine's: {difference}",
+                    file.name
+                );
+            } else {
+                panic!(
+                    "{:?}: the store engine's backing answered otherwise than the file \
+                     engine's: {difference}",
+                    file.name
+                );
+            }
         }
         outcome
     }

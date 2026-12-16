@@ -550,6 +550,26 @@ impl Server {
         self
     }
 
+    /// Run every operation that changes a file again on the store engine's
+    /// backing and compare, when `OM_STORE_SHADOW` asks for it
+    /// (`engine::shadow`, "Under real clients"): for a debug build of the
+    /// server under real clients, without the read and write checks of
+    /// [`Self::checking_reads`]. A difference panics, which ends the
+    /// connection of the client whose operation it was, or is logged as an
+    /// error when the variable is `log`. Only in debug builds.
+    #[cfg(debug_assertions)]
+    #[doc(hidden)]
+    pub fn shadowing_writes_when_asked(self) -> Self {
+        if self.shared.engine.shadow_writes_when_asked() {
+            log::warn!(
+                "OM_STORE_SHADOW is set: every operation that changes a file is run again on \
+                 the store engine's backing and compared (a debug build's check; operations \
+                 take about twice as long, and each file's tree is held twice)"
+            );
+        }
+        self
+    }
+
     /// Answer every download and find (op90, op15, op92, op86) through a
     /// second, test-only view of the hosted files as well as the file
     /// engine's, and panic when the two answers differ
