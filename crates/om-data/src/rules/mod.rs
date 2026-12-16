@@ -2613,7 +2613,7 @@ impl RecordPlan {
     /// tables, occurrences or custom functions).
     #[cfg(test)]
     pub fn from_schema(table: &Table, tree: &KeyTree<'_>) -> Result<Self, DataError> {
-        Self::plan(table, tree, None, false, false, None)
+        Self::plan(table, tree, None, false, false, None).map_err(Self::refused)
     }
 
     /// The rules of `table` from its current definitions in `tree`, within
@@ -2624,7 +2624,7 @@ impl RecordPlan {
         tree: &KeyTree<'_>,
         file: &CalcSchema,
     ) -> Result<Self, DataError> {
-        Self::plan(table, tree, Some(file), false, false, None)
+        Self::plan(table, tree, Some(file), false, false, None).map_err(Self::refused)
     }
 
     /// The desktop's provider handles the session-global side of New
@@ -2640,7 +2640,21 @@ impl RecordPlan {
         static SYSTEM: std::sync::LazyLock<Option<Locale>> =
             std::sync::LazyLock::new(crate::new_file::configured_system_locale);
         let system = if local { SYSTEM.as_ref() } else { None };
-        Self::plan(table, tree, Some(file), true, local, system)
+        Self::plan(table, tree, Some(file), true, local, system).map_err(Self::refused)
+    }
+
+    /// A table the planner refuses is refused with the refusal's own code,
+    /// else 3, OpenMaker's code for an unsupported operation: a field kind,
+    /// option or formula it cannot evaluate for a write, and a definition
+    /// it cannot read alike. A script step that writes the table then gets
+    /// the same code on the desktop as on OpenMaker Server, and never the
+    /// desktop's -1 for an unclassified failure. A coded error tells
+    /// callers that nothing was written (Duplicate Record releases the
+    /// container references it took), which holds here: a write plans its
+    /// tables before it sends any record data.
+    fn refused(mut refusal: DataError) -> DataError {
+        refusal.code.get_or_insert(error::UNAVAILABLE);
+        refusal
     }
 
     fn plan(
@@ -10794,8 +10808,9 @@ mod tests {
         assert_eq!(refusal.code, Some(error::UNAVAILABLE));
         assert!(refusal.message.contains("GetField"));
         // So must the helper in a validation, a stored calculation, or an
-        // unstored calculation an auto-entry reads, local or hosted: -1
-        // would hide that the operation is unsupported.
+        // unstored calculation an auto-entry reads, local or hosted, and
+        // GetField in a validation without one, whose refusal carries no
+        // code of its own: -1 would hide that the operation is unsupported.
         let mut names = om_formula::NameTable::default();
         names.add_occurrence(0xd0_0002, &table.name, table.id);
         for id in [2, 21] {
@@ -10808,10 +10823,15 @@ mod tests {
             om_formula::polish::encode(&om_formula::compile(source, &context).unwrap().expr)
         };
         let (helper, unstored_read) = (code("ReadNamed ( Field2 )"), code("Field21"));
+        let direct = code("GetField ( Field2 )");
         let always = VALIDATE_BY_CALCULATION | VALIDATE_ALWAYS;
         let validated = field(21, FieldKind::Normal, DataType::Text, 0, 0, always);
         for (fields, formulas) in [
-            (vec![validated], vec![(21, FIELD_VALIDATION, &helper)]),
+            (
+                vec![validated.clone()],
+                vec![(21, FIELD_VALIDATION, &helper)],
+            ),
+            (vec![validated], vec![(21, FIELD_VALIDATION, &direct)]),
             (
                 vec![field(21, FieldKind::Calculation, DataType::Text, 0, 0, 0)],
                 vec![(21, FIELD_FORMULA, &helper)],
