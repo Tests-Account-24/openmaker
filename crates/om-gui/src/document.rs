@@ -646,6 +646,7 @@ pub(crate) struct PortalFocus {
     pub parent: i64,
     pub row: u64,
     pub field: u64,
+    pub repetition: u32,
     pub select: bool,
 }
 
@@ -4944,7 +4945,7 @@ fn button_click(
     }))
 }
 
-/// Whether field `object` on the layout (not in a portal row) has the
+/// Whether the current record's named editor for `object` has the
 /// keyboard focus on the record at `record_index`, in Browse: its control,
 /// whether an edit box, pop-up menu, drop-down list, calendar or option
 /// set, has the id of the field's editor. Such a field draws in its theme's
@@ -4957,11 +4958,9 @@ fn field_has_focus(
     layout: &Layout,
     object: &LayoutObject,
     record_index: u64,
-    portal: Option<PortalRow>,
     finding: bool,
 ) -> bool {
     object.kind() == ObjectKind::Field
-        && portal.is_none()
         && !finding
         && session.record_at(record_index).is_some_and(|(_, record)| {
             let id = ui.scope_id().with((layout.id, object.id, record.id));
@@ -5223,10 +5222,21 @@ fn paint_object_repetition(
     let segment = state
         .segment_bar
         .is_some_and(|(bar, _)| object.parent == Some(bar));
+    // A found-set portal can show the same object on many rows. Only
+    // the current position with the matching record can use its editor.
+    let current_row = portal.filter(|row| {
+        object.kind() == ObjectKind::Field
+            && record_index == session.current
+            && record == Some(row.record)
+            && record_index.checked_add(1) == Some(row.number as u64)
+            && crate::calc::layout_occurrence(session) == Some(row.occurrence)
+    });
+    let field_focused = (portal.is_none() || current_row.is_some())
+        && field_has_focus(ui, session, layout, object, record_index, finding);
     let style_state =
         if active || matches!(object.kind(), ObjectKind::TabPanel | ObjectKind::SlidePanel) {
             7
-        } else if field_has_focus(ui, session, layout, object, record_index, portal, finding) {
+        } else if field_focused {
             4
         } else {
             1
@@ -5908,6 +5918,33 @@ fn paint_object_repetition(
                 state.empty_field_click = None;
                 actions.push(Action::ClickEmptyField(layout.id));
             }
+            // Hand a script's request to the named editor of the
+            // current record. Its changes go through the same buffer
+            // and record lock as a field outside the portal.
+            let entry = state.portal_focus.filter(|focus| {
+                focus.field == object.id
+                    && focus.layout == layout.id
+                    && focus.repetition == 1
+                    && current_row.is_some_and(|row| {
+                        focus.row == row.number as u64
+                            && u64::try_from(focus.parent).ok() == Some(row.record)
+                    })
+            });
+            let found_editor = (entry.is_some() || field_focused)
+                && current_row.is_some_and(|row| {
+                    object.field_spec().is_some_and(|spec| {
+                        spec.repetition <= 1
+                            && om_layout::occurrence_id(spec.table_key) == Some(row.occurrence)
+                    })
+                })
+                && document.field_bindings.contains_key(&object.id)
+                && allows_browse_entry(object)
+                && object
+                    .field_obj
+                    .as_ref()
+                    .is_some_and(|field| field.display_type == 0)
+                && !is_container(session, document, object.id, record_index);
+            let portal = portal.filter(|_| !found_editor);
             let (mut value, mut rich_value, data) =
                 field_content(session, document, calc, object, record_index, portal, state);
             // The value the editor begins from: a Refresh Object's, or a
@@ -6171,6 +6208,18 @@ fn paint_object_repetition(
                 edit_id,
             ) {
                 state.note_first_candidate(object, target, widget);
+            }
+            if let Some(focus) = entry.filter(|_| {
+                found_editor
+                    && editable
+                    && !state.pending
+                    && !state.painting_stale
+                    && !session.is_loading_records()
+                    && ui.memory(|memory| memory.allows_interaction(ui.layer_id()))
+            }) {
+                state.portal_focus = None;
+                state.focus = document.field_bindings.get(&object.id).cloned();
+                state.select_all = focus.select;
             }
             let editing = editable
                 && document.field_bindings.get(&object.id).is_some_and(|name| {
