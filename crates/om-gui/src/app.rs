@@ -1428,6 +1428,22 @@ impl OpenMakerApp {
             .then_some(self.w.document.pending)
     }
 
+    /// Why Browse refuses typing in field `name` of the current record
+    /// with an alert (`document::browse_refusal`): the record's
+    /// `Get ( RecordAccess )` and the set's access to the field. For tests
+    /// and agents.
+    pub fn typing_refusal(&self, name: &str) -> Option<om_data::EditRefusal> {
+        let session = self.w.session.as_ref()?;
+        let (fields, _) = session.current_record()?;
+        let field = fields.iter().find(|field| field.name == name)?;
+        crate::document::browse_refusal(
+            session,
+            &self.w.document.capabilities,
+            field,
+            session.current,
+        )
+    }
+
     /// Whether the window has settled: a file is open, its layout and
     /// records have loaded, the data its calculations, portals and their
     /// rows' records read is in (`Calculations::awaiting_data`), no portal
