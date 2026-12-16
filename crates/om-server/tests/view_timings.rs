@@ -17,8 +17,8 @@
 //!   hundred records spread over the table and of a thousand in a row
 //!   (op92);
 //! - a find on Name, whose value index the server builds on demand: each run
-//!   on a server of its own, its folder read-only so that storing the index
-//!   fails at once instead of saving the whole file.
+//!   on a server of its own, with the file (Windows) or folder (Unix)
+//!   read-only so the server cannot save the index between runs.
 //!
 //! `OM_VIEW_PARTS` names the parts to run, of `finds`, `downloads` and
 //! `demand` (all by default).
@@ -117,17 +117,10 @@ impl Folder {
         std::fs::create_dir_all(&root).unwrap();
         Folder(root)
     }
-
-    fn set_read_only(&self, read_only: bool) {
-        let mut permissions = std::fs::metadata(&self.0).unwrap().permissions();
-        permissions.set_readonly(read_only);
-        std::fs::set_permissions(&self.0, permissions).unwrap();
-    }
 }
 
 impl Drop for Folder {
     fn drop(&mut self) {
-        self.set_read_only(false);
         let _ = std::fs::remove_dir_all(&self.0);
     }
 }
@@ -268,7 +261,19 @@ fn downloads_and_finds_on_a_large_file() {
 
 /// The finds on Name whose index each server builds on demand.
 fn demand(folder: &Folder, file: &fixture::TempFile, runs: usize) {
-    folder.set_read_only(true);
+    // A Windows folder's read-only attribute still allows a save's copy.
+    // Restore the original permissions before the fixture removes the file.
+    struct Restore<'a>(&'a std::path::Path, std::fs::Permissions);
+    impl Drop for Restore<'_> {
+        fn drop(&mut self) {
+            let _ = std::fs::set_permissions(self.0, self.1.clone());
+        }
+    }
+    let path = if cfg!(windows) { &file.0 } else { &folder.0 };
+    let mut permissions = path.metadata().unwrap().permissions();
+    let _restore = Restore(path, permissions.clone());
+    permissions.set_readonly(true);
+    std::fs::set_permissions(path, permissions).unwrap();
     let name_find = |file_id| {
         let name = "==Task 000123 of the generated file, for timing reads";
         finder_program(file_id, fixture::NAME, DataType::Text, name)
@@ -276,6 +281,8 @@ fn demand(folder: &Folder, file: &fixture::TempFile, runs: usize) {
     let mut times = Vec::new();
     for _ in 0..runs {
         let (port, handle) = server::start_configured_with_handle(file, |server| server);
+        #[cfg(windows)]
+        assert!(handle.files()[0].read_only.is_some());
         let (mut session, file_id) = server::logged_in(port, "timings");
         let program = name_find(file_id);
         let started = Instant::now();
