@@ -89,26 +89,10 @@ fn add_name_field(root: &mut om_hbam::OwnedNode) {
 }
 
 fn add_name_repetitions(root: &mut om_hbam::OwnedNode, shown: u16) {
+    use om_hbam::serial;
     use om_hbam::slot::uint_segment;
-    use om_hbam::{serial, OwnedNode};
     const NAME_OBJECT: u64 = 1;
     let alias = serial::decode(&uint_segment(fixture::OCCURRENCE)).unwrap();
-    let layout = uint_segment(fixture::LAYOUT);
-    let mut def = Vec::new();
-    uint(2, alias, &mut def);
-    double(8, 480.0, &mut def);
-    root.put(
-        &[&[4], &[5], &layout, &[2]],
-        OwnedNode::leaf(Vec::new(), def),
-    );
-    let mut body = Vec::new();
-    uint(1, 4, &mut body);
-    double(4, 0.0, &mut body);
-    double(5, 200.0, &mut body);
-    root.put(
-        &[&[4], &[5], &layout, &[3], &[1], &[2]],
-        OwnedNode::leaf(Vec::new(), body),
-    );
     let mut bounds = Vec::new();
     let bottom = 20.0 + 20.0 * f64::from(shown);
     for (number, value) in [(1, 20.0), (2, 10.0), (3, bottom), (4, 210.0)] {
@@ -130,6 +114,30 @@ fn add_name_repetitions(root: &mut om_hbam::OwnedNode, shown: u16) {
     let mut store = Vec::new();
     uint(1, NAME_OBJECT, &mut store);
     bytes(2, &object, &mut store);
+    put_tasks_layout(root, store);
+}
+
+/// Layout 1 "Tasks" with a 200-point Body part and object store `store`.
+fn put_tasks_layout(root: &mut om_hbam::OwnedNode, store: Vec<u8>) {
+    use om_hbam::slot::uint_segment;
+    use om_hbam::{serial, OwnedNode};
+    let alias = serial::decode(&uint_segment(fixture::OCCURRENCE)).unwrap();
+    let layout = uint_segment(fixture::LAYOUT);
+    let mut def = Vec::new();
+    uint(2, alias, &mut def);
+    double(8, 480.0, &mut def);
+    root.put(
+        &[&[4], &[5], &layout, &[2]],
+        OwnedNode::leaf(Vec::new(), def),
+    );
+    let mut body = Vec::new();
+    uint(1, 4, &mut body);
+    double(4, 0.0, &mut body);
+    double(5, 200.0, &mut body);
+    root.put(
+        &[&[4], &[5], &layout, &[3], &[1], &[2]],
+        OwnedNode::leaf(Vec::new(), body),
+    );
     root.put(
         &[&[4], &[5], &layout, &[7]],
         OwnedNode::leaf(Vec::new(), store),
@@ -1631,9 +1639,16 @@ fn close_current_uses_the_open_identity_after_a_cross_folder_alias() {
 /// it had pending on it (#307): one New Record made, one committed into
 /// the transaction and edited after, and one a second window made. A
 /// record an earlier transaction saved, with an edit pending in its
-/// window, is not the reverted transaction's and keeps the edit.
+/// window, is not the reverted transaction's and keeps the edit. A field
+/// a second transaction restores reads the restored value after Commit
+/// Records, as FileMaker Pro's does, and Commit Transaction stores it
+/// (script-runtime.md 13.10,
+/// [#1889](https://github.com/OpenMaker-Dev/openmaker/issues/1889)).
+/// Another window on the record reads the saved value meanwhile, as
+/// FileMaker keeps a transaction to its window (8.5; inferred), and both
+/// read it after the revert.
 #[test]
-fn revert_transaction_lets_go_only_of_the_records_it_removes() {
+fn local_transactions_revert_their_own_records_and_read_staged_values() {
     use egui_kittest::kittest::{By, NodeT};
     use om_scripts::{flag, ScriptStep};
     let folder = Folder::new("revert-transaction");
@@ -1655,6 +1670,8 @@ fn revert_transaction_lets_go_only_of_the_records_it_removes() {
         s
     };
     let place = "Get ( RecordNumber ) & \"|\" & Get ( RecordID ) & \"|\" & Get ( FoundCount )";
+    let restored = "Get ( LastError ) & \"/\" & Get ( TransactionOpenState ) & \"/\" & ( Tasks::Count = 1234567 )";
+    let other = "Get ( RecordID ) & \"/\" & Tasks::Count";
     let scripts = [
         fixture::script(
             1,
@@ -1703,7 +1720,7 @@ fn revert_transaction_lets_go_only_of_the_records_it_removes() {
             4,
             "Keep an earlier save",
             vec![
-                capture,
+                capture.clone(),
                 fixture::set_variable("$main", "Get ( WindowName )"),
                 transaction(205, 6),
                 window(122, "\"C\""),
@@ -1719,6 +1736,56 @@ fn revert_transaction_lets_go_only_of_the_records_it_removes() {
                 window(123, "\"C\""),
                 step(75),
                 show("\"saved:\" & Tasks::Name & \"|\" & Get ( FoundCount ) & \"|\" & Get ( LastError )"),
+                step(121),
+            ],
+        ),
+        fixture::script(
+            5,
+            "Restore in a second transaction",
+            vec![
+                capture.clone(),
+                fixture::go_to_record(1),
+                fixture::set_variable("$old", "Tasks::Count"),
+                transaction(205, 6),
+                fixture::set_field(fixture::COUNT, "1234567"),
+                fixture::go_to_record(2),
+                transaction(206, 6),
+                fixture::go_to_record(1),
+                fixture::set_variable("$set", "Tasks::Count = 1234567"),
+                transaction(205, 14),
+                fixture::set_field(fixture::COUNT, "$old"),
+                fixture::set_variable("$field", restored),
+                step(75),
+                fixture::set_variable("$commit", restored),
+                transaction(206, 14),
+                show(&format!(
+                    "\"restored:\" & $set & \"|\" & $field & \"|\" & $commit & \"|\" & {restored} & \"|\" & Tasks::Count"
+                )),
+            ],
+        ),
+        fixture::script(
+            6,
+            "Read in another window",
+            vec![
+                capture,
+                fixture::set_variable("$main", "Get ( WindowName )"),
+                fixture::go_to_record(1),
+                window(122, "\"D\""),
+                window(123, "$main"),
+                transaction(205, 13),
+                fixture::set_field(fixture::COUNT, "1234567"),
+                step(75),
+                fixture::set_variable("$a", "Tasks::Count"),
+                window(123, "\"D\""),
+                fixture::set_variable("$b", other),
+                window(123, "$main"),
+                step(207),
+                transaction(206, 13),
+                fixture::set_variable("$c", "Tasks::Count"),
+                window(123, "\"D\""),
+                show(&format!(
+                    "\"other:\" & $a & \"|\" & $b & \"|\" & $c & \"|\" & {other}"
+                )),
                 step(121),
             ],
         ),
@@ -1739,6 +1806,16 @@ fn revert_transaction_lets_go_only_of_the_records_it_removes() {
         ("Revert committed new", "committed:", "committed:2|2|2"),
         ("Revert another window's", "window:", "window:2|2|2"),
         ("Keep an earlier save", "saved:", "saved:kept|3|0"),
+        (
+            "Restore in a second transaction",
+            "restored:",
+            "restored:1|0/1/0|0/1/0|0/0/0|3",
+        ),
+        (
+            "Read in another window",
+            "other:",
+            "other:1234567|1/3|3|1/3",
+        ),
     ] {
         common::open_menu(&mut app, "Scripts");
         common::click(&mut app, script);
@@ -2403,6 +2480,276 @@ fn a_committed_untouched_new_record_can_be_edited_in_its_window() {
     assert!(stored("Edited"), "the next edit must reach the stored row");
 }
 
+const MEMO: u64 = 30;
+
+/// The Tasks file with a blank Text field `Memo` (Minimal indexing, no
+/// validation) whose replacing auto-entry is
+/// `If ( IsEmpty ( Self ) ; "Draft" ; Self )`, drawn above `Name` so Tab
+/// goes from one to the other; open in Browse mode on record 1 of 2.
+/// `on_save`: Memo's OnObjectSave shows "saved [Memo] RecordOpenState".
+fn open_blank_self_default(tag: &str, on_save: bool) -> (Folder, App) {
+    use fixture::{OCCURRENCE, TABLE};
+    use om_hbam::slot::uint_segment;
+    use om_layout::{encode, Rect};
+
+    let folder = Folder::new(tag);
+    let mut names = fixture::names();
+    names.add_field(TABLE, MEMO, "Memo");
+    let mut ctx = om_formula::Context::new(&names);
+    ctx.occurrence = Some(OCCURRENCE);
+    let report = om_formula::compile(
+        r#""saved [" & Tasks::Memo & "] " & Get ( RecordOpenState )"#,
+        &ctx,
+    )
+    .unwrap();
+    let mut show = show(r#""""#);
+    show.set_calculation(
+        1,
+        Some(&om_scripts::Calculation::new(
+            Some(om_formula::formatted::encode(&report.tokens)),
+            om_formula::polish::encode(&report.expr),
+        )),
+    );
+    let mut root = fixture::tree(
+        &[
+            fixture::script(1, "Greet", Vec::new()),
+            fixture::script(2, "Report on save", vec![show]),
+        ],
+        true,
+    );
+    fixture::add_local_accounts(&mut root);
+    fixture::add_field(&mut root, TABLE, MEMO, "Memo", 1, 1, 0, 0x8000_0088, 0);
+    fixture::add_formula(
+        &mut root,
+        &names,
+        (TABLE, OCCURRENCE),
+        MEMO,
+        5,
+        r#"If ( IsEmpty ( Self ) ; "Draft" ; Self )"#,
+    );
+    let alias = om_hbam::serial::decode(&uint_segment(OCCURRENCE)).unwrap();
+    let objects = [(1, MEMO, 20.0), (2, fixture::NAME, 50.0)].map(|(key, field, top)| {
+        let bounds = Rect {
+            top,
+            left: 10.0,
+            bottom: top + 20.0,
+            right: 210.0,
+            ..Default::default()
+        };
+        encode::field_object(key, &bounds, alias, field)
+    });
+    put_tasks_layout(&mut root, encode::append_to_store(&[], &[1, 2], &objects));
+    if on_save {
+        common::add_object_triggers(
+            &mut root,
+            fixture::LAYOUT,
+            1,
+            &[(om_data::runtime::TriggerEvent::ObjectSave, 2)],
+        );
+    }
+    fixture::write_tree(&folder.file(), &root);
+
+    let mut app = app();
+    common::open_menu(&mut app, "File");
+    common::click(&mut app, "Open...");
+    choose(&mut app, &folder.file());
+    sign_in(&mut app, fixture::PASSWORD);
+    wait_open(&mut app);
+    (folder, app)
+}
+
+fn memo(app: &App) -> String {
+    common::text_field(app, "Memo").value().unwrap_or_default()
+}
+
+fn tab_to_name(app: &mut App) {
+    app.key_press(egui::Key::Tab);
+    common::wait_until(app, "Tab to Name", |app| {
+        common::text_field(app, "Name").is_focused()
+    });
+}
+
+/// Type a character and delete it in one frame (the harness's queued
+/// events would each take a frame): the record stays closed.
+fn type_and_delete_in_memo(app: &mut App) {
+    common::text_field(app, "Memo").focus();
+    app.run_steps(2);
+    let backspace = |pressed| egui::Event::Key {
+        key: egui::Key::Backspace,
+        physical_key: None,
+        pressed,
+        repeat: false,
+        modifiers: egui::Modifiers::NONE,
+    };
+    app.input_mut().events.extend([
+        egui::Event::Text("x".into()),
+        backspace(true),
+        backspace(false),
+    ]);
+    app.run_steps(2);
+    assert_eq!(memo(app), "");
+    assert!(!common::editing(app));
+}
+
+/// Wait until a save of the record was seen in flight and nothing is left
+/// unsaved, with `Memo` reading `Draft`. The default shows before its
+/// record lock comes back: a commit that left it out would leave it
+/// unsaved, never saving. Called right after the input, unstepped, so the
+/// save cannot be missed.
+fn wait_for_saved_default(app: &mut App, what: &str) {
+    let mut saving = false;
+    common::wait_until(app, what, |app| {
+        assert!(app.state().error().is_none(), "{:?}", app.state().error());
+        saving |= common::saving(app);
+        saving && !common::editing(app) && app.state().is_settled() && memo(app) == "Draft"
+    });
+}
+
+/// Ctrl+Down or Ctrl+Up to record `number`.
+fn move_to_record(app: &mut App, key: egui::Key, number: &str) {
+    app.key_press_modifiers(egui::Modifiers::CTRL, key);
+    common::wait_until(app, "the record move", |app| {
+        app.state().is_settled() && common::record_number(app) == number
+    });
+}
+
+/// FileMaker Pro 26.1.1 showed the replacing `Self` default of a blank
+/// Text field once Tab left it cleared, even though the clear returned it
+/// to its stored blank (#1475). Tabbing through it untouched does not.
+#[test]
+fn clearing_typed_text_back_to_blank_takes_the_self_default_on_exit() {
+    let (folder, mut app) = open_blank_self_default("blank-self-default", false);
+    common::text_field(&app, "Memo").focus();
+    app.run_steps(2);
+    tab_to_name(&mut app);
+    assert_eq!(memo(&app), "");
+    assert!(
+        !common::editing(&app),
+        "an untouched field opened the record"
+    );
+
+    // A visit that ended with a move to another record takes nothing to
+    // a later one that types nothing.
+    type_and_delete_in_memo(&mut app);
+    move_to_record(&mut app, egui::Key::ArrowDown, "2");
+    move_to_record(&mut app, egui::Key::ArrowUp, "1");
+    assert_eq!(memo(&app), "");
+    assert!(!common::editing(&app));
+    common::text_field(&app, "Memo").focus();
+    app.run_steps(2);
+    tab_to_name(&mut app);
+    assert_eq!(memo(&app), "", "an untouched visit took the default");
+    assert!(
+        !common::editing(&app),
+        "an untouched visit opened the record"
+    );
+
+    // Type, leave with the record open, come back and clear it.
+    common::text_field(&app, "Memo").focus();
+    app.run_steps(2);
+    app.event(egui::Event::Text("proof".into()));
+    app.run_steps(2);
+    tab_to_name(&mut app);
+    assert_eq!(memo(&app), "proof");
+    assert!(common::unsaved(&app));
+    common::replace(&mut app, "Memo", "");
+    assert_eq!(memo(&app), "");
+    tab_to_name(&mut app);
+    shot(&mut app, "blank-self-default-exit");
+    assert_eq!(memo(&app), "Draft");
+    assert!(common::text_field(&app, "Name").is_focused());
+    common::save_edited_record(&mut app);
+
+    // Record 2: a click on the layout's background leaves the cleared
+    // field, and commits the record with the default it took.
+    move_to_record(&mut app, egui::Key::ArrowDown, "2");
+    common::text_field(&app, "Memo").focus();
+    app.run_steps(2);
+    app.event(egui::Event::Text("proof".into()));
+    app.run_steps(2);
+    tab_to_name(&mut app);
+    assert!(common::unsaved(&app));
+    common::replace(&mut app, "Memo", "");
+    let name = common::text_field(&app, "Name").rect();
+    let background = egui::pos2(name.center().x, name.max.y + 50.0);
+    for pressed in [true, false] {
+        app.event(egui::Event::PointerButton {
+            pos: background,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::default(),
+        });
+    }
+    wait_for_saved_default(&mut app, "the background click's commit");
+
+    common::open_menu(&mut app, "File");
+    common::click(&mut app, "Close");
+    common::wait_until(&mut app, "the file to close", |app| !app.state().is_open());
+    let rows = om_hbam::HbamFile::open(folder.file())
+        .unwrap()
+        .records(fixture::TABLE)
+        .unwrap();
+    for id in [1, 2] {
+        let row = rows.iter().find(|row| row.id == id).unwrap();
+        assert_eq!(
+            row.text(MEMO).transpose().unwrap().as_deref(),
+            Some("Draft"),
+            "record {id}"
+        );
+    }
+}
+
+/// The default a typed clear takes on exit is an edit like typing. Commit
+/// right after it, the record still closed, prepares it before the field's
+/// OnObjectSave reads it, then saves it.
+#[test]
+fn committing_a_typed_clear_saves_its_self_default() {
+    let (_folder, mut app) = open_blank_self_default("blank-self-default-commit", true);
+    type_and_delete_in_memo(&mut app);
+    app.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Enter);
+    common::wait_for_label(&mut app, "saved [Draft] 2");
+    app.get_by_label("OK").click();
+    wait_for_saved_default(&mut app, "the default's commit");
+
+    // Memo stores Draft now. A clear the default puts back on exit is
+    // still an edit for the exit's triggers, whether Tab shares the
+    // clear's frame or comes after its preparation finished. Both read
+    // the record closed: the value left is its stored one, no draft.
+    common::text_field(&app, "Memo").focus();
+    app.run_steps(2);
+    let key = |key, modifiers, pressed| egui::Event::Key {
+        key,
+        physical_key: None,
+        pressed,
+        repeat: false,
+        modifiers,
+    };
+    let none = egui::Modifiers::NONE;
+    app.input_mut().events.extend([
+        key(egui::Key::A, egui::Modifiers::COMMAND, true),
+        key(egui::Key::A, egui::Modifiers::COMMAND, false),
+        key(egui::Key::Backspace, none, true),
+        key(egui::Key::Backspace, none, false),
+        key(egui::Key::Tab, none, true),
+        key(egui::Key::Tab, none, false),
+    ]);
+    common::wait_for_label(&mut app, "saved [Draft] 0");
+    app.get_by_label("OK").click();
+    common::save_record(&mut app);
+    common::wait_until(&mut app, "the record to close", |app| {
+        app.state().is_settled() && !common::editing(app)
+    });
+
+    common::replace(&mut app, "Memo", "");
+    common::wait_until(&mut app, "the clear's preparation", |app| {
+        common::unsaved(app) && app.state().is_settled()
+    });
+    assert_eq!(memo(&app), "");
+    app.key_press(egui::Key::Tab);
+    common::wait_for_label(&mut app, "saved [Draft] 0");
+    assert_eq!(memo(&app), "Draft");
+}
+
 /// Set Field through a global match key creates the first child, whose
 /// stored position is visible before Commit and is written with that row.
 #[test]
@@ -2843,6 +3190,46 @@ fn related_totals_read_the_first_draft_then_the_saved_amount_until_commit() {
                & "|" & Last ( Notes::Amount ) & "|" & Last ( Notes::Extended )"#,
         )),
     );
+    // Insert Text with Select enters the price on saved rows 2 then 1
+    // and stops at the creation row (script-runtime.md 13.24).
+    let typed_prices = {
+        let amount = fixture::set_field_in(NOTES_OCCURRENCE, AMOUNT, "0").field_spec();
+        let typed = |text| {
+            let mut step = ScriptStep::new(61);
+            step.flags |= flag::SELECT_ALL;
+            step.set_field_spec(0, amount);
+            step.set_text(0, Some(text));
+            step
+        };
+        let mut row = ScriptStep::new(99);
+        row.flags |= flag::MENU_SELECTION | flag::NO_INTERACT | flag::SELECT_ALL;
+        let mut last = row.clone();
+        last.value = 2;
+        row.value = 5;
+        let mut revert = ScriptStep::new(51);
+        revert.flags |= flag::NO_INTERACT;
+        let mut enter = ScriptStep::new(17);
+        enter.set_field_spec(0, amount);
+        let log = fixture::set_variable(
+            "$log",
+            r#"$log & Get ( LastError ) & "/" & Get ( RecordOpenState ) & "/"
+               & Get ( RecordOpenCount ) & ";""#,
+        );
+        let mut steps = vec![fixture::on(86, true), enter.clone()];
+        for (number, text) in [("2", "11"), ("1", "13")] {
+            row.set_calculation(0, Some(&fixture::calc(number)));
+            steps.extend([row.clone(), typed(text), log.clone()]);
+        }
+        steps.extend([
+            revert,
+            log,
+            show(r#""typed " & $log"#),
+            enter,
+            last,
+            typed("11"),
+        ]);
+        steps
+    };
     let mut root = related_tree(&[
         fixture::script(1, "Related total", steps),
         fixture::script(2, "Report on save", vec![report, allow]),
@@ -2880,6 +3267,7 @@ fn related_totals_read_the_first_draft_then_the_saved_amount_until_commit() {
             "Read saved price",
             vec![reading(r#""saved " & Sum ( Notes::Amount )"#)],
         ),
+        fixture::script(19, "Insert typed prices", typed_prices),
     ]);
     fixture::add_field(
         &mut root,
@@ -3532,6 +3920,34 @@ fn related_totals_read_the_first_draft_then_the_saved_amount_until_commit() {
             .as_deref(),
         Some("8")
     );
+
+    // FileMaker Pro 26.1.1 gave 2/2 then 2/3 and Revert closed the
+    // record. Leaving row 2 runs its OnObjectSave dialog.
+    let amounts = || {
+        let rows = om_hbam::HbamFile::open(folder.file())
+            .unwrap()
+            .records(NOTES)
+            .unwrap();
+        rows.iter()
+            .map(|row| row.text(AMOUNT).transpose().unwrap())
+            .collect::<Vec<_>>()
+    };
+    let before = amounts();
+    common::open_menu(&mut app, "Scripts");
+    common::click(&mut app, "Insert typed prices");
+    common::wait_for_label(&mut app, "Saving in state 2");
+    common::click(&mut app, "OK");
+    common::wait_for_label(&mut app, "typed 0/2/2;0/2/3;0/0/0;");
+    common::click(&mut app, "OK");
+    common::wait_until(&mut app, "the refused creation row", |app| {
+        !app.state().script_running()
+            && app
+                .state()
+                .error()
+                .is_some_and(|e| e.contains("not supported here yet"))
+    });
+    assert!(!common::unsaved(&app));
+    assert_eq!(amounts(), before);
 }
 
 fn local_first_related(probe: RelatedProbe) {
@@ -3940,15 +4356,37 @@ fn scripted_close_file_preserves_a_peer_windows_layout_draft() {
     }
 }
 
+/// A field step rewrites a bare time and a date into the field's type
+/// before the draft is visible; Duplicate copies a stored time alone.
+/// FileMaker Pro 26.1.1 read and stored `02/28/2024` and `01/02/26` set by
+/// name as `2/28/2024` and `1/2/2026` (auto-entry.md, Script locals at New
+/// Record); a date that does not exist keeps its text. A date copied from
+/// a Date field keeps its stored spelling, as on OpenMaker Server, and
+/// `1/2/26` keeps its own where `1/2/2026` would break a six-character
+/// limit Commit checks again.
 #[test]
-fn duplicate_keeps_a_time_only_stamp_and_set_field_supplies_the_date() {
+fn field_steps_rewrite_dates_and_stamps_and_duplicate_keeps_a_time_only_stamp() {
     use fixture::{OCCURRENCE, TABLE};
     use om_hbam::slot::uint_segment;
     use om_scripts::ScriptStep;
 
     const STAMP: u64 = 40;
+    const AT: u64 = 41;
+    const DUE: u64 = 42;
+    const SHORT: u64 = 43;
+    const SOURCE: u64 = 44;
     let folder = Folder::new("timestamp-copy");
     let read = r#"GetAsText ( GetField ( "Tasks::Stamp" ) )"#;
+    let due = r#"GetAsText ( GetField ( "Tasks::Deadline" ) )"#;
+    let limited = r#"GetAsText ( GetField ( "Tasks::Short" ) )"#;
+    let into = |field: &str, text: &str| {
+        let mut step = ScriptStep::new(147);
+        step.flags |= om_scripts::flag::FIELD_SPEC_BY_CALC;
+        step.set_calculation(0, Some(&fixture::calc(text)));
+        step.set_calculation(1, Some(&fixture::calc(&format!(r#""Tasks::{field}""#))));
+        step
+    };
+    let by_name = |text: &str| into("Deadline", text);
     let mut commit = ScriptStep::new(75);
     commit.flags |= om_scripts::flag::NO_INTERACT;
     let script = fixture::script(
@@ -3965,8 +4403,31 @@ fn duplicate_keeps_a_time_only_stamp_and_set_field_supplies_the_date() {
             ),
             fixture::set_field(STAMP, r#""09:41:43""#),
             fixture::set_variable("$draft", read),
+            commit.clone(),
+            fixture::set_variable("$saved", read),
+            // A Time field holding `13` (an hour alone), which reads as
+            // its stored text, is written into the Timestamp as its time,
+            // not as text the Timestamp cannot read.
+            fixture::set_field(STAMP, r#"GetField ( "Tasks::At" )"#),
+            by_name(r#""02/28/2024""#),
+            fixture::set_variable("$padded", due),
+            fixture::set_field(DUE, r#""01/02/26""#),
+            fixture::set_variable("$short", due),
+            by_name(r#""02/30/2024""#),
+            fixture::set_variable("$invalid", due),
+            fixture::set_field(DUE, r#"GetField ( "Tasks::Source" )"#),
+            fixture::set_variable("$copied", due),
+            by_name(r#""01/02/26""#),
+            into("Short", r#""1/2/26""#),
+            fixture::set_variable(
+                "$limited",
+                &format!(r#"Get ( LastError ) & "/" & {limited}"#),
+            ),
             commit,
-            show(&format!(r#"$copy & "|" & $draft & "|" & {read}"#)),
+            fixture::set_variable("$committed", "Get ( LastError )"),
+            show(&format!(
+                r#"$copy & "|" & $draft & "|" & $saved & "|" & {read} & "|" & GetField ( "Tasks::At" ) & "|" & $padded & "|" & $short & "|" & $invalid & "|" & $copied & "|" & {due} & "|" & $limited & "|" & $committed"#
+            )),
         ],
     );
     let mut root = fixture::tree(&[script], true);
@@ -3974,6 +4435,12 @@ fn duplicate_keeps_a_time_only_stamp_and_set_field_supplies_the_date() {
     add_name_field(&mut root);
     // A non-replacing auto-entry is copied from the original record.
     fixture::add_field(&mut root, TABLE, STAMP, "Stamp", 1, 5, 0, 8, 0);
+    // A table's field names are unique; the fixture has a Due (3).
+    fixture::add_field(&mut root, TABLE, DUE, "Deadline", 1, 3, 0, 0, 0);
+    // At most six characters, validated Always.
+    fixture::add_field(&mut root, TABLE, SHORT, "Short", 1, 3, 0, 0, 0x600);
+    fixture::set_field_byte_limit(&mut root, TABLE, SHORT, 6);
+    fixture::add_field(&mut root, TABLE, SOURCE, "Source", 1, 3, 0, 0, 0);
     fixture::add_formula(
         &mut root,
         &fixture::names(),
@@ -3982,15 +4449,18 @@ fn duplicate_keeps_a_time_only_stamp_and_set_field_supplies_the_date() {
         5,
         r#""""#,
     );
-    root.put(
-        &[
-            &uint_segment(TABLE),
-            &[5],
-            &om_hbam::serial::encode(1),
-            &uint_segment(STAMP),
-        ],
-        om_scripts::text_node(&[], "3:44:33 AM"),
-    );
+    fixture::add_field(&mut root, TABLE, AT, "At", 1, 4, 0, 0, 0);
+    for (field, text) in [(STAMP, "3:44:33 AM"), (AT, "13"), (SOURCE, "01/02/2026")] {
+        root.put(
+            &[
+                &uint_segment(TABLE),
+                &[5],
+                &om_hbam::serial::encode(1),
+                &uint_segment(field),
+            ],
+            om_scripts::text_node(&[], text),
+        );
+    }
     fixture::write_tree(&folder.file(), &root);
     let mut app = app();
     common::open_menu(&mut app, "File");
@@ -4002,7 +4472,19 @@ fn duplicate_keeps_a_time_only_stamp_and_set_field_supplies_the_date() {
     common::click(&mut app, "Check stamp");
     common::wait_for_label(
         &mut app,
-        "3:44:33 AM|1/1/0001 9:41:43 AM|1/1/0001 9:41:43 AM",
+        "3:44:33 AM|1/1/0001 9:41:43 AM|1/1/0001 9:41:43 AM|1/1/0001 1:00 PM|13|2/28/2024|\
+         1/2/2026|02/30/2024|01/02/2026|1/2/2026|0/1/2/26|0",
     );
     common::click(&mut app, "OK");
+    let rows = om_hbam::HbamFile::open(folder.file())
+        .unwrap()
+        .records(TABLE)
+        .unwrap();
+    let stored = |field| -> Vec<_> {
+        rows.iter()
+            .filter_map(|row| row.text(field).transpose().unwrap())
+            .collect()
+    };
+    assert_eq!(stored(DUE), ["1/2/2026"]);
+    assert_eq!(stored(SHORT), ["1/2/26"]);
 }

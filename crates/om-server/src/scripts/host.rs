@@ -2175,6 +2175,7 @@ impl ServerHost {
             creation_defaults: None,
             file_variables: None,
             other_globals: None,
+            stored_formatting: None,
         }
     }
 
@@ -2957,6 +2958,9 @@ impl ServerHost {
             return Err(FIELD_LOCKED.into());
         }
         let ty = values::value_type(def.data_type);
+        // A stored time or timestamp keeps its spelling only in a field of
+        // its own type or text.
+        let value = value.parsed_for_field(ty).unwrap_or(value);
         // A global's value is the session's, but it is set as a record's
         // field is (inferred: FileMaker's answer for a set whose records
         // are view only is unmeasured). It needs no record, lock or save,
@@ -3277,15 +3281,15 @@ impl ServerHost {
                 matched.iter(),
                 &all,
                 order,
-                |record, i| -> Result<String, FindError> {
+                &cx,
+                |record, i| -> Result<Value, FindError> {
                     // Each value is a calculation computed on the record.
                     if self.aborted() {
                         return Err(canceled());
                     }
-                    let value = self
+                    Ok(self
                         .read_field(occurrence, record, evaluated[i].0, 1)
-                        .unwrap_or_else(|_| Value::invalid());
-                    Ok(value.to_text(&cx).into_string())
+                        .unwrap_or_else(|_| Value::invalid()))
                 },
             )?;
             matched = kept.into_iter().collect();
@@ -3747,13 +3751,17 @@ fn matching_text(value: &Value, cx: &Ctx) -> Option<String> {
     let whole = |micros: i128| micros.rem_euclid(1_000_000) == 0;
     Some(match value {
         Value::Number(n) | Value::NumberText(n, _) => n.to_plain_text_with('.'),
-        Value::Time(t) if whole(t.micros()) => clock(t.micros()),
-        Value::Timestamp(t) if whole(t.time_of_day().micros()) => format!(
-            "{} {}",
-            t.date().format(cx.locale),
-            clock(t.time_of_day().micros())
-        ),
-        Value::Time(_) | Value::Timestamp(_) => return None,
+        Value::Time(t) | Value::TimeText(t, _) if whole(t.micros()) => clock(t.micros()),
+        Value::Timestamp(t) | Value::TimestampText(t, _) if whole(t.time_of_day().micros()) => {
+            format!(
+                "{} {}",
+                t.date().format(cx.locale),
+                clock(t.time_of_day().micros())
+            )
+        }
+        Value::Time(_) | Value::TimeText(..) | Value::Timestamp(_) | Value::TimestampText(..) => {
+            return None
+        }
         other => other.to_text(cx).into_string(),
     })
 }

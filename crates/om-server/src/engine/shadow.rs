@@ -31,7 +31,12 @@
 //! and given those answers on the twin's, which touches no table: the same
 //! calls, in the same order) and what the operation keeps of its locks to
 //! release once stored or to take back;
-//! the draws, the same in number, kind and order; and, once the file
+//! the draws, the same in number, kind and order; how the change ended
+//! ([`FileEnd`]) against the store engine's refusal before logging (a save
+//! that failed on content refused by the store engine with the same error,
+//! whose text the reply carries, counted as refused alike; a change the
+//! file engine stored, which the store engine would store, but for the
+//! stated differences); and, once the file
 //! engine stored the change or took it back, the tree node for node and
 //! kind for kind (the twin's net edits applied in one unit, or the twin as
 //! it was) at and beneath every path either backing changed (the paths the
@@ -61,16 +66,23 @@
 //! file with a node that has children and no list flag, which the store
 //! holds as a list and the backings then answer otherwise
 //! ([`unlisted_parent`]); a file whose tree the store holds otherwise.
-//! **Counted differences**: a write past what the store holds
-//! (`super::backing::store`'s "Bounds"), which the file engine accepts,
-//! holds whole and saves in pieces; the twin is then made again only once
-//! the file engine's tree holds nothing past what the store holds, so not
-//! until the file is hosted again, each operation of that load counted as
-//! not run until then; net edits past one entry's bounds (`Bounds::of` the
-//! default log), which this pull request's store logs nothing of; an
-//! operation whose failed save took an index the file cannot hold out of
-//! the file engine's tree, whose outcome is compared and whose tree and
-//! state are not (the twin still holds the index, and is made again). The
+//! **Counted differences**: a value over 65,535 bytes, which the store
+//! holds in the writer's pieces (`super::backing::store`'s "Bounds") and
+//! the file engine whole until it loads its save again, a list carrying an
+//! empty value, and a write past what the store holds, which no operation
+//! is known to make: counted only when the file engine kept the change,
+//! as known once its save ended; a change it did not keep (refused on
+//! content, or taken back) is compared as any other, so a refusal is
+//! compared with the refusal before logging (review of #1838, round 3).
+//! The run's answers are not compared then. The twin is
+//! then made again only once the file engine's tree holds nothing past what
+//! the store holds, so not until the file is hosted again, each operation
+//! of that load counted as not run until then; net edits past one entry's
+//! bounds (`Bounds::of` the default log), which this pull request's store
+//! logs nothing of; an operation whose failed save took an index the file
+//! cannot hold out of the file engine's tree, whose outcome is compared and
+//! whose tree, state and end are not (the twin still holds the index, and
+//! is made again). The
 //! oracles print these counts at their end ([`ShadowCounts::line`]). While
 //! the twin runs, the tests' hooks that panic on this thread are switched
 //! off, and a test's failed read (`READ_FAULT`) is counted from where it
@@ -101,7 +113,7 @@ use om_hbam::OwnedNode;
 use om_store::draft::Bounds;
 use om_store::page::{MemStore, Numbering, Root, TreeName};
 
-use super::backing::store::{put_tree, Beneath, State, Stats, StoreBacking};
+use super::backing::store::{put_tree, Beneath, State, Stats, StoreBacking, Unstorable};
 use super::backing::{shown_path, shown_read_error, Backing};
 use super::paged::{apply_unit, PagedView};
 use super::transaction::{Hold, LockAnswer, LockAsk, Locks, LocksState, Transaction};
@@ -160,6 +172,10 @@ pub struct ShadowCounts {
     pub compared: BTreeMap<String, u64>,
     /// Of those compared, the operations whose change was taken back.
     pub taken_back: u64,
+    /// Of those taken back, the changes whose save failed on content on the
+    /// file engine and that the store engine's backing refused before
+    /// logging alike, with the same error.
+    pub refused: u64,
     /// Operations not run on the twin, by kind and why.
     pub skipped: BTreeMap<(String, &'static str), u64>,
     /// Twins made from the file engine's tree, by why.
@@ -188,6 +204,7 @@ impl ShadowCounts {
         }
         sum(&mut self.compared, &other.compared);
         self.taken_back += other.taken_back;
+        self.refused += other.refused;
         sum(&mut self.skipped, &other.skipped);
         sum(&mut self.made, &other.made);
         sum(&mut self.stated, &other.stated);
@@ -212,9 +229,11 @@ impl ShadowCounts {
             }
         }
         format!(
-            "shadow: compared {} ({} taken back); not run: {}; counted differences: {}",
+            "shadow: compared {} ({} taken back, {} refused alike); not run: {}; counted \
+             differences: {}",
             self.compared.values().sum::<u64>(),
             self.taken_back,
+            self.refused,
             by_why(&self.skipped),
             by_why(&self.stated),
         )
@@ -279,6 +298,23 @@ pub(super) const PAST_BOUNDS: &str = "a value or a path past what the store hold
 /// file engine accepts (the module doc).
 pub(super) const BEYOND: &str = "a write past what the store holds";
 
+/// The counted difference of a change the file engine keeps in memory
+/// without a save, which the store engine's backing refuses before logging:
+/// the file engine's next save fails on it.
+pub(super) const UNSAVED_REFUSED: &str =
+    "a change the file engine keeps unsaved, refused before logging";
+
+/// The counted difference of a value over 65,535 bytes, which the store
+/// holds in the writer's pieces and the file engine whole (the module doc).
+pub(super) const SPLIT: &str = "a value over 65,535 bytes, held in the writer's pieces";
+
+/// The counted difference of a list carrying an empty value, stored: the
+/// file engine's save writes a bare list, so after its next load a download
+/// of that node differs from the store engine's, which keeps the empty
+/// value ([#754](https://github.com/OpenMaker-Dev/openmaker/issues/754)).
+pub(super) const EMPTY_LIST_VALUE: &str =
+    "a list carrying an empty value, which the file engine's save writes bare";
+
 /// Whether a node of `root`, but the root, has children and no list flag
 /// (`push`). A file can hold one: the file engine's reader keeps a key that
 /// slots beneath it made a parent without a push of its own as it found it
@@ -297,6 +333,135 @@ fn unlisted_parent(root: &OwnedNode) -> bool {
         stack.extend(node.children.iter());
     }
     false
+}
+
+#[cfg(test)]
+impl Shadow {
+    /// The twin of the load `key` as the store engine's export of it would
+    /// be: written into `target` with `page_zero` from `change_number`
+    /// (`export::write_checked`). `None` when the load has no twin now.
+    pub(crate) fn export_twin(
+        &self,
+        key: (u32, u64),
+        page_zero: &[u8],
+        change_number: u64,
+        target: &mut std::fs::File,
+    ) -> Option<Result<(), super::export::ExportError>> {
+        let twins = self.twins.lock().unwrap_or_else(PoisonError::into_inner);
+        let twin = twins.get(&key)?;
+        let view = match PagedView::open(&*twin.pages, twin.root) {
+            Ok(view) => view,
+            Err(error) => return Some(Err(super::export::ExportError::Read(error))),
+        };
+        Some(super::export::write_checked(
+            &view,
+            page_zero,
+            change_number,
+            target,
+            super::export::Progress::none(),
+        ))
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// A defect planted in the store engine's backing of each twin run on
+    /// this thread, for a test to see the shadow find it.
+    pub(crate) static TWIN_PLANT: std::cell::Cell<Option<super::backing::store::Plant>> =
+        const { std::cell::Cell::new(None) };
+}
+
+/// How the file engine's change ended (`FileEngine::submit_write`): the
+/// twin follows it, and the store engine's refusal before logging must
+/// agree with it.
+#[derive(Debug)]
+pub(crate) enum FileEnd {
+    /// Saved, or written with an unknown outcome: the file holds it.
+    Stored,
+    /// Kept in memory without a save: what a file hosted read-only holds,
+    /// or an operation that saves nothing.
+    Unsaved,
+    /// Its save failed on content (`InvalidData`): what the file writer
+    /// refused, or a write of the change that was refused. The save's
+    /// error, whose text the reply carries.
+    Content(String),
+    /// Not stored for another reason: a test's failed save, a file hosted
+    /// read-only, a read that failed.
+    NotStored,
+}
+
+impl FileEnd {
+    fn kept(&self) -> bool {
+        matches!(self, FileEnd::Stored | FileEnd::Unsaved)
+    }
+}
+
+/// What the store engine does with an operation's change once its run is
+/// over, before anything would be logged (docs/server-storage.md 5, "A
+/// read that fails" and "The refusal before logging"): the accounts follow
+/// the change, as on the file engine; then a transaction that met a read
+/// that failed is never stored; then the refusal before logging; else it
+/// is stored, the net edits its entry carries.
+#[derive(Debug)]
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) enum StoreEnd {
+    Stored(Vec<om_store::tree::Edit>),
+    Unread,
+    Refused(Unstorable),
+}
+
+#[cfg_attr(not(test), allow(dead_code))]
+impl StoreEnd {
+    /// The end of `tx`'s change, over the store engine's backing.
+    pub(crate) fn of(tx: Transaction<'_>) -> StoreEnd {
+        let unread = tx.failed_read();
+        let Transaction { backing, .. } = tx;
+        let Some(mut backing) = backing.into_store() else {
+            unreachable!("a transaction over the store engine's backing");
+        };
+        backing.follow_accounts();
+        if unread.or_else(|| backing.read_failure()).is_some() {
+            return StoreEnd::Unread;
+        }
+        match backing.refusal() {
+            Ok(Some(refused)) => StoreEnd::Refused(refused),
+            Err(_) => StoreEnd::Unread,
+            Ok(None) => {
+                let unbounded = Bounds {
+                    edits: usize::MAX,
+                    bytes: usize::MAX,
+                    pages: None,
+                };
+                match backing.net(&unbounded) {
+                    Ok(net) => StoreEnd::Stored(net.edits),
+                    Err(_) => StoreEnd::Unread,
+                }
+            }
+        }
+    }
+}
+
+/// The page store of a twin of `store`'s tree and a store engine's backing
+/// over it, made anew at each call: for a test that runs an operation on
+/// the store engine's backing alone. `None` when the store cannot hold the
+/// tree as the file engine holds it.
+#[cfg(test)]
+pub(crate) fn twin_backings(store: &Store) -> Option<(Arc<MemStore>, impl Fn() -> StoreBacking)> {
+    let twin = Twin::of(store).ok()?;
+    let (version, read_only) = (store.version(), store.is_read_only());
+    let pages = Arc::clone(&twin.pages);
+    let backing = move || {
+        StoreBacking::over(
+            Arc::clone(&twin.beneath),
+            twin.root,
+            twin.entry,
+            version,
+            twin.state.clone(),
+            read_only,
+        )
+        .expect("a draft of the twin")
+    };
+    Some((pages, backing))
 }
 
 impl Twin {
@@ -845,12 +1010,18 @@ impl Shadowed {
                     twin: Some(twin),
                     backing: None,
                     differences,
-                    stated: None,
+                    exempt: None,
                     written: theirs.written.clone(),
                 };
             }
         };
         let replay = Replayer::new(draws);
+        #[cfg(test)]
+        let backing = {
+            let mut backing = backing;
+            backing.plant(TWIN_PLANT.with(std::cell::Cell::get));
+            backing
+        };
         let mut tx = Transaction::over(Backing::store(backing));
         #[cfg(not(test))]
         let fault = ();
@@ -894,7 +1065,7 @@ impl Shadowed {
                     twin: None,
                     backing: None,
                     differences,
-                    stated: None,
+                    exempt: None,
                     written: theirs.written.clone(),
                 };
             }
@@ -904,20 +1075,33 @@ impl Shadowed {
         let Some(mut backing) = backing.into_store() else {
             unreachable!("the twin's transaction is over the store backing");
         };
-        if backing.beyond().is_some() {
-            // A counted difference: the twin is made again.
+        // A counted difference the run met: what the run answered is not
+        // compared, and whether it is counted is decided once the file
+        // engine's save ended ([`TwinRun::finish`]): a change refused on
+        // content is compared with the refusal before logging as any other
+        // (review of #1838, round 3).
+        let exempt = if backing.beyond().is_some() {
+            Some(BEYOND)
+        } else if backing.holds_split() {
+            Some(SPLIT)
+        } else if backing.stores_empty_list_value() {
+            Some(EMPTY_LIST_VALUE)
+        } else {
+            None
+        };
+        backing.follow_accounts();
+        if exempt.is_some() {
             return TwinRun {
                 shadow,
                 key,
                 kind,
-                twin: None,
-                backing: None,
+                twin: Some(twin),
+                backing: Some(backing),
                 differences,
-                stated: Some(BEYOND),
+                exempt,
                 written: theirs.written.clone(),
             };
         }
-        backing.follow_accounts();
         if let Some(difference) = faulted {
             differences.push(difference);
         }
@@ -947,7 +1131,7 @@ impl Shadowed {
             twin: Some(twin),
             backing: Some(backing),
             differences,
-            stated: None,
+            exempt: None,
             written: theirs.written.clone(),
         }
     }
@@ -963,8 +1147,11 @@ pub(crate) struct TwinRun {
     twin: Option<Twin>,
     backing: Option<Box<StoreBacking>>,
     differences: Vec<String>,
-    /// A counted difference, after which the twin is made again.
-    stated: Option<&'static str>,
+    /// A counted difference the run met (a write past what the store
+    /// holds, a value held in pieces, a list carrying an empty value):
+    /// counted when the file engine kept the change, after which the twin
+    /// is made again; a change it did not keep is compared as any other.
+    exempt: Option<&'static str>,
     /// The paths the file engine's writes changed.
     written: Vec<Vec<Vec<u8>>>,
 }
@@ -974,7 +1161,7 @@ impl TwinRun {
     /// `kept`, or taken back: the twin follows, and its tree and state
     /// must be `store`'s. A difference is returned, for the engine to
     /// panic with once the operation is done.
-    pub(crate) fn finish(self, store: &Store, kept: bool) -> Result<(), String> {
+    pub(crate) fn finish(self, store: &Store, end: FileEnd) -> Result<(), String> {
         let TwinRun {
             shadow,
             key,
@@ -982,10 +1169,10 @@ impl TwinRun {
             twin,
             backing,
             mut differences,
-            stated,
+            exempt,
             mut written,
         } = self;
-        if let Some(what) = stated {
+        if let Some(what) = exempt.filter(|_| end.kept()) {
             shadow.count(
                 |c| *c.stated.entry((kind.clone(), what)).or_default() += 1,
                 &kind,
@@ -996,6 +1183,72 @@ impl TwinRun {
         let (Some(mut twin), Some(mut backing)) = (twin, backing) else {
             return Err(differences.join("; "));
         };
+        let kept = end.kept();
+        // A failed save that took out an index the file cannot hold failed
+        // on what the tree held before the operation, which the refusal
+        // before logging does not see (it checks what the operation
+        // changed): its end is not compared, and the operation is counted
+        // apart below (`INDEX_DROPPED`).
+        let indexes_dropped = store.dropped_indexes().len() != twin.dropped;
+        // The store engine's refusal before logging agrees with how the
+        // file engine's save ended: what its save failed on content, the
+        // store engine refuses with the same error, whose text the reply
+        // carries; what it stored, the store engine stores, but for the
+        // stated differences.
+        let mut refused_alike = false;
+        let refusal = backing.refusal();
+        let stated = match (&end, refusal) {
+            _ if indexes_dropped => None,
+            (_, Err(_)) => {
+                differences.push("a read failed as the twin's net edits were made".into());
+                None
+            }
+            (FileEnd::Content(theirs), Ok(Some(ours))) => match ours.stated {
+                Some(why) => Some(why),
+                None if *theirs == ours.error.to_string() => {
+                    refused_alike = true;
+                    None
+                }
+                None => {
+                    differences.push(
+                        "the file engine's save failed on content and the store engine's \
+                         backing refuses with another error"
+                            .into(),
+                    );
+                    None
+                }
+            },
+            (FileEnd::Content(_), Ok(None)) => {
+                differences.push(
+                    "the file engine's save failed on content, and the store engine's backing \
+                     would store the change"
+                        .into(),
+                );
+                None
+            }
+            (FileEnd::Stored, Ok(Some(ours))) => match ours.stated {
+                Some(why) => Some(why),
+                None => {
+                    differences.push(
+                        "the store engine's backing refuses before logging a change the file \
+                         engine stored"
+                            .into(),
+                    );
+                    None
+                }
+            },
+            (FileEnd::Unsaved, Ok(Some(_))) => Some(UNSAVED_REFUSED),
+            _ => None,
+        };
+        if let Some(what) = stated.filter(|_| differences.is_empty()) {
+            // A counted difference: the twin is made again.
+            shadow.count(
+                |c| *c.stated.entry((kind.clone(), what)).or_default() += 1,
+                &kind,
+                what,
+            );
+            return Ok(());
+        }
         if kept {
             let unbounded = Bounds {
                 edits: usize::MAX,
@@ -1097,12 +1350,13 @@ impl TwinRun {
             |c| {
                 *c.compared.entry(kind.clone()).or_default() += 1;
                 c.taken_back += u64::from(!kept);
+                c.refused += u64::from(refused_alike);
             },
             &kind,
-            if kept {
-                "compared"
-            } else {
-                "compared, taken back"
+            match (kept, refused_alike) {
+                (true, _) => "compared",
+                (false, true) => "compared, refused alike",
+                (false, false) => "compared, taken back",
             },
         );
         shadow

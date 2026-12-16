@@ -7,7 +7,7 @@
 //! (calc-values.md 6.5); writing stores the value's text in the file's
 //! formats, the way FileMaker Pro uploads what a user typed.
 
-use om_calc::{Container, Ctx, Text, Value, ValueType};
+use om_calc::{Container, Ctx, Text, Timestamp, Value, ValueType};
 use om_hbam::{Cell, DataType, OwnedNode};
 
 /// The calculation type of a field's data (or result) type.
@@ -40,7 +40,9 @@ pub fn decode(ty: ValueType, cell: Option<&OwnedNode>, cx: &Ctx) -> Value {
 ///
 /// A number field keeps text that is not the number's own form
 /// (`NumberText`: "12abc" computes as 12 and shows as typed); a date, time
-/// or timestamp field whose text does not convert reads as `?`.
+/// or timestamp keeps its stored text (`DateText`, `TimeText`,
+/// `TimestampText`: `13:30` is not shown as `13:30:00`), and one whose
+/// text does not convert reads as `?`.
 pub fn from_text(ty: ValueType, text: &str, cx: &Ctx) -> Value {
     if text.is_empty() {
         return Value::empty(ty);
@@ -66,7 +68,17 @@ pub fn from_text(ty: ValueType, text: &str, cx: &Ctx) -> Value {
             Value::Date(date) => Value::DateText(date, Text::plain(text)),
             other => other,
         },
-        ValueType::Time | ValueType::Timestamp => Value::text(text).convert_declared(ty, cx),
+        ValueType::Time => match Value::text(text).convert_declared(ty, cx) {
+            Value::Time(time) => Value::TimeText(time, Text::plain(text)),
+            other => other,
+        },
+        // As the desktop reads it (`om_data::host::stored_text`): a time
+        // alone stays one, so that declaring it a timestamp gives its date.
+        ValueType::Timestamp => match Timestamp::parse_stored(text, cx.locale, cx.today) {
+            Ok(Some(stamp)) => Value::TimestampText(stamp, Text::plain(text)),
+            Ok(None) => Value::empty(ty),
+            Err(_) => Value::invalid(),
+        },
     }
 }
 
@@ -139,11 +151,14 @@ mod tests {
         let padded = stored(ValueType::Date, "02/17/2014");
         assert_eq!(padded.to_date(&cx).unwrap(), due.to_date(&cx).unwrap());
         assert_eq!(text_of(&padded, &cx), "02/17/2014");
-        let at = stored(ValueType::Time, "13:30:05");
+        // Times and timestamps keep their stored text, as dates do.
+        let at = stored(ValueType::Time, "13:30");
         assert_eq!(at.value_type(), ValueType::Time);
-        assert_eq!(text_of(&at, &cx), "13:30:05");
-        let stamp = stored(ValueType::Timestamp, "10/28/2026 3:12:42 PM");
+        assert_eq!(text_of(&at, &cx), "13:30");
+        assert_eq!(at.to_number(&cx).to_i64(), Some(48_600));
+        let stamp = stored(ValueType::Timestamp, "10/28/2026 15:12:42");
         assert_eq!(stamp.value_type(), ValueType::Timestamp);
+        assert_eq!(text_of(&stamp, &cx), "10/28/2026 15:12:42");
         assert!(stored(ValueType::Date, "not a date").is_invalid());
 
         let photo = stored(ValueType::Container, "8001\u{e000}");
@@ -190,6 +205,23 @@ mod tests {
             to_stored(ValueType::Date, &Value::empty(ValueType::Date), &cx),
             None
         );
+
+        // Stored text read and written back is kept as it is, except a time
+        // alone in a timestamp field, which gets its date (auto-entry.md,
+        // "Get ( CurrentTimeUTCMilliseconds )").
+        for (ty, text, kept) in [
+            (ValueType::Date, "02/17/2014", "02/17/2014"),
+            (ValueType::Time, "01:02:03.500", "01:02:03.500"),
+            (
+                ValueType::Timestamp,
+                "11/14/2026 14:45:53",
+                "11/14/2026 14:45:53",
+            ),
+            (ValueType::Timestamp, "9:41:43 AM", "1/1/0001 9:41:43 AM"),
+        ] {
+            let read = decode(ty, Some(&cell(&[2], text)), &cx);
+            assert_eq!(to_stored(ty, &read, &cx).as_deref(), Some(kept), "{text}");
+        }
 
         // A stored value reads back as the value it came from.
         for (ty, value) in [

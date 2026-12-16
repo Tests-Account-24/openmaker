@@ -12,7 +12,7 @@ use super::host::{encoding, visibility, Bar, StepArg};
 use super::*;
 use crate::params::Item;
 use crate::step::flag;
-use crate::{FieldSpec, ScriptStep, VARIABLE_NAME_SLOT};
+use crate::{FieldSpec, ScriptStep, ScriptTarget, VARIABLE_NAME_SLOT};
 
 /// `Get` selectors the insert steps read.
 const CURRENT_DATE: u8 = 2;
@@ -425,6 +425,9 @@ impl Runtime {
             Some(field) if step.id() == 77 && insert.select_all => {
                 Exec::from_host(host.insert_calculated(field, value))
             }
+            Some(field) if step.id() == 61 && insert.select_all => {
+                Exec::from_host(host.insert_text(field, value))
+            }
             _ => Exec::from_host(host.insert(insert, value)),
         }
     }
@@ -547,50 +550,42 @@ impl Runtime {
         step: &ScriptStep,
     ) -> Result<(FileId, u64), ErrorCode> {
         let file = self.current_file();
-        let name_slot = if step.list_value(1) == Some(1) && step.calculation(2).is_some() {
-            Some(2)
-        } else if step.script_key().is_none() && step.calculation(1).is_some() {
-            Some(1)
-        } else {
-            None
-        };
-        if let Some(slot) = name_slot {
-            let name = self.slot_text(host, step, slot).unwrap_or_default();
-            // A data source the file does not have: no such script
-            // (script-runtime.md 13.16).
-            let (file, name, exact) = match name.split_once("::") {
-                Some((source, name)) => (
-                    host.file_named_from(file, source)
-                        .ok_or(ErrorCode::SCRIPT_MISSING)?,
-                    name.to_owned(),
-                    true,
-                ),
-                None => (file, name, false),
-            };
-            let id = host
-                .script_named(file, &name)
-                .filter(|id| !exact || host.script(file, *id).is_some_and(|s| s.name == name))
-                .ok_or(ErrorCode::SCRIPT_MISSING)?;
-            return Ok((file, id));
-        }
+        // A layout button's step names its script whatever its flags say
+        // (the old prototype relied on it; layouts store kScriptKey).
         let in_button = matches!(
             self.stack.last().map(|f| &f.kind),
             Some(FrameKind::Step { .. })
         );
-        let key = step.script_id();
-        // A layout button's step names its script whatever its flags say
-        // (the old prototype relied on it; layouts store kScriptKey).
-        let key = key.or_else(|| in_button.then(|| step.target_script_id()).flatten());
-        let id = key.ok_or(ErrorCode::SCRIPT_MISSING)?;
-        let file = match step.data_leaf(crate::StepData::FILE_REFERENCES) {
-            Some(reference) if step.has_flag(flag::FILE_REFERENCE) => {
-                match host.resolve_file(file, reference) {
-                    Ok(file) => file,
-                    Err(HostError::Error(code)) => return Err(code),
-                    Err(_) => return Err(ErrorCode::FILE_MISSING),
-                }
+        let (key, reference) = match step.script_target(in_button) {
+            ScriptTarget::Key { id, file } => (id, file),
+            ScriptTarget::Named(slot) => {
+                let name = self.slot_text(host, step, slot).unwrap_or_default();
+                // A data source the file does not have: no such script
+                // (script-runtime.md 13.16).
+                let (file, name, exact) = match name.split_once("::") {
+                    Some((source, name)) => (
+                        host.file_named_from(file, source)
+                            .ok_or(ErrorCode::SCRIPT_MISSING)?,
+                        name.to_owned(),
+                        true,
+                    ),
+                    None => (file, name, false),
+                };
+                let id = host
+                    .script_named(file, &name)
+                    .filter(|id| !exact || host.script(file, *id).is_some_and(|s| s.name == name))
+                    .ok_or(ErrorCode::SCRIPT_MISSING)?;
+                return Ok((file, id));
             }
-            _ => file,
+        };
+        let id = key.ok_or(ErrorCode::SCRIPT_MISSING)?;
+        let file = match reference {
+            Some(reference) => match host.resolve_file(file, reference) {
+                Ok(file) => file,
+                Err(HostError::Error(code)) => return Err(code),
+                Err(_) => return Err(ErrorCode::FILE_MISSING),
+            },
+            None => file,
         };
         Ok((file, id))
     }

@@ -383,6 +383,7 @@ impl WorkerHost<'_> {
         target: Target,
         container: &Container,
     ) -> HostResult {
+        self.check_record_edit()?;
         let mixed = self.s.file.window.state.uncommitted.session
             && (self.s.file.window.state.uncommitted.new
                 || self

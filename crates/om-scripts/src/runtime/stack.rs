@@ -66,12 +66,18 @@ fn text_size(text: &str) -> u64 {
 }
 
 /// A value: [`DATA`] and its text, or a container's reference text and
-/// streams. Numbers, dates and times count [`DATA`] alone.
+/// streams. Numbers, dates and times count [`DATA`] alone; one read from a
+/// field with the text it stored (`NumberText`, `DateText`, `TimeText`,
+/// `TimestampText`) holds that text too, which counts as a text value's
+/// does (inferred: the runs measured text values only).
 fn value_size(value: &Value) -> u64 {
     DATA + match value {
-        Value::Text(text) | Value::NumberText(_, text) | Value::InvalidDate(text) => {
-            text_size(text.as_str())
-        }
+        Value::Text(text)
+        | Value::InvalidDate(text)
+        | Value::NumberText(_, text)
+        | Value::DateText(_, text)
+        | Value::TimeText(_, text)
+        | Value::TimestampText(_, text) => text_size(text.as_str()),
         Value::Container(container) => {
             text_size(container.text.as_str())
                 + container
@@ -95,5 +101,11 @@ mod tests {
         assert_eq!(text_size("e\u{301}"), 4);
         assert_eq!(value_size(&Value::number(123_456)), DATA);
         assert_eq!(value_size(&Value::text("ab")), DATA + 4);
+        // A stored time's text is retained with it (`13:30:00.` and 1,000
+        // zeroes is a valid time).
+        let long = format!("13:30:00.{}", "0".repeat(1000));
+        let time = om_calc::Time::from_micros(48_600_000_000, om_calc::TimeStyle::TimeOfDay);
+        let stored = Value::TimeText(time, om_calc::Text::plain(long));
+        assert_eq!(value_size(&stored), DATA + 2 * 1009);
     }
 }

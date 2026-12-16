@@ -41,6 +41,19 @@ pub(crate) fn cell_of(field: u64, repetition: u32) -> u64 {
     }
 }
 
+/// Whether `error` is an entry rule refusing a value
+/// (`DataProvider::check_entry`: maximum characters 511, strict data
+/// types 500-502, range 503, value list 506), not a failure to check it.
+fn entry_refusal(error: &om_data::DataError) -> bool {
+    use om_data::rules::error::{DATE, NOT_IN_LIST, NUMBER, RANGE, TIME, TOO_LONG};
+    !error.lost
+        && !error.unsupported
+        && matches!(
+            error.code,
+            Some(DATE | TIME | NUMBER | RANGE | NOT_IN_LIST | TOO_LONG)
+        )
+}
+
 /// Both Set Field steps apply local Date rules immediately. Only the
 /// direct step can request ordered GetField entry and related creation.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -213,7 +226,12 @@ impl WorkerHost<'_> {
         {
             return Err(HostError::Unsupported);
         }
-        let mut text = self.text(value);
+        // A stored time or timestamp keeps its spelling only in a field of
+        // its own type or text (`Value::parsed_for_field`).
+        let mut text = match value.parsed_for_field(def.value_type) {
+            Some(parsed) => self.text(&parsed),
+            None => self.text(value),
+        };
         if def.global {
             // A global field holds this session's value, in Browse and
             // Find mode alike (it takes no criterion, script-runtime.md
@@ -294,10 +312,36 @@ impl WorkerHost<'_> {
                 text = dated;
             }
         }
+        // Both Set Field steps store a valid date given as text in the
+        // file's format (#1464). A date read from a Date field keeps its
+        // stored spelling, as OpenMaker Server's `to_stored` keeps it.
+        // The day is the one this host's calculations use, so the two-digit
+        // year window is theirs.
+        let formatted = (def.value_type == om_data::calc::ValueType::Date
+            && matches!(value, Value::Text(_))
+            && matches!(
+                assignment,
+                Assignment::SetField | Assignment::SetFieldByName
+            ))
+        .then(|| om_data::rules::scripted_date(&schema, table, &text, self.today))
+        .flatten();
         if !text.is_empty() {
             self.p()
                 .check_entry(table, cell, &text)
                 .map_err(|e| self.failed(e))?;
+        }
+        // The entry checks read the date as given: a two-digit year fails
+        // a four-digit-year rule (script oracle s18). Commit checks the
+        // stored spelling again, so one they refuse, such as `1/2/2026`
+        // past a six-character limit, keeps the given text instead. Any
+        // other error, such as a failed read of a value list's source,
+        // fails the step before the draft changes.
+        if let Some(date) = formatted {
+            match self.p().check_entry(table, cell, &date) {
+                Ok(()) => text = date,
+                Err(e) if entry_refusal(&e) => {}
+                Err(e) => return Err(self.failed(e)),
+            }
         }
         if let Some(target) = target {
             return self.set_related_target(
@@ -401,6 +445,33 @@ impl WorkerHost<'_> {
             return self.set_named(name, text);
         };
         self.write_field(field, &Value::text(text), Assignment::Other)
+    }
+
+    /// The text a step inserts or replaces for `value` in `field`, or in
+    /// the layout's field `name`: a stored time or timestamp keeps its
+    /// spelling only in a field of its own type or text, as Set Field
+    /// writes it (`Value::parsed_for_field`).
+    pub(super) fn written_text(
+        &self,
+        field: Option<FieldRef>,
+        name: &str,
+        value: &Value,
+    ) -> String {
+        let ty = self.schema().and_then(|schema| {
+            let def = match field {
+                Some(field) => schema.field(field.occurrence, field.field),
+                None => schema
+                    .table_of(self.s.file.occurrence?)?
+                    .fields
+                    .values()
+                    .find(|f| f.name == name),
+            };
+            def.map(|def| def.value_type)
+        });
+        match ty.and_then(|ty| value.parsed_for_field(ty)) {
+            Some(parsed) => self.text(&parsed),
+            None => self.text(value),
+        }
     }
 
     /// The layout's field named `name` as a step's target.

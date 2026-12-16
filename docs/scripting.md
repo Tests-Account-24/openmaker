@@ -464,8 +464,13 @@ and OnWindowTransaction, as FileMaker Server's engine answered them
   In a [found-set portal](https://github.com/OpenMaker-Dev/openmaker/issues/1873)
   on a saved record in Browse, Go to Portal Row makes the requested
   record current. With Select on, the script selects the whole row.
-  With Select off, the script reports an active field, but during a pause
-  the desktop can leave it [without an editor](https://github.com/OpenMaker-Dev/openmaker/issues/1879).
+  With Select off, the script activates a field. During a pause, the
+  desktop gives [keyboard focus](https://github.com/OpenMaker-Dev/openmaker/issues/1879)
+  to an editable text box on the current row when its record ID and
+  position match the current record. This covers the first repetition
+  of a field on the layout's own occurrence. Continue passes the typed
+  text to the script for Commit or Revert. FileMaker Pro activated a
+  field in the local comparison. Typing during a pause is unmeasured.
   Next and Previous count from the current record. Selecting it leaves an
   edit open. A number outside the found set returns 101 and keeps the
   selection. Moving to another record commits pending edits. In the
@@ -487,8 +492,24 @@ and OnWindowTransaction, as FileMaker Server's engine answered them
   OpenMaker still runs OnRecordCommit on a modified record when Go to
   Portal Row changes records or a separate record session commits.
   Those cases, field exit triggers, hosted files and mobile are inferred.
-  A [field reference](https://github.com/OpenMaker-Dev/openmaker/issues/1889)
-  can show the previous value between Commit Records and Commit Transaction.
+  After Commit Records inside the transaction, a
+  [field reference](https://github.com/OpenMaker-Dev/openmaker/issues/1889)
+  reads the staged value, as in FileMaker Pro. In the window that opened
+  the transaction, the script's other calculations read it too,
+  including unstored calculations and summaries over the record, and so
+  does a return to the record later in the transaction. Only the field
+  reference was compared with FileMaker; the rest is inferred.
+  Another window's calculations read the saved values until Commit
+  Transaction, as FileMaker keeps a transaction to its window
+  (script-runtime.md 8.5; inferred). That holds for a change the other
+  window itself made, which [joins the transaction](https://github.com/OpenMaker-Dev/openmaker/issues/282).
+  Record pages differ: every window's Browse display shows
+  [the staged values](https://github.com/OpenMaker-Dev/openmaker/issues/2014),
+  but a page computes its [unstored calculations and summaries](https://github.com/OpenMaker-Dev/openmaker/issues/2015)
+  from the saved ones. Until Commit Transaction, a staged record's
+  [stored calculations](https://github.com/OpenMaker-Dev/openmaker/issues/2007)
+  keep their stored values, and its related sets follow its stored match
+  fields.
 
   Two differences remain in the portal trial. OpenMaker kept the field
   active on [Open Transaction](https://github.com/OpenMaker-Dev/openmaker/issues/1884),
@@ -629,9 +650,11 @@ and OnWindowTransaction, as FileMaker Server's engine answered them
   Revert cancels a close in either order, even if Quit has started saving
   another window. If that job prevents Revert, both commands stop and
   the edit stays pending. The job that interrupted Revert cannot then
-  close that file with Close File or quit with Exit Application, even
-  when the trigger started in another file. It can still close an
-  unrelated file.
+  close that file with Close File or quit with Exit Application. If
+  Quit was running another file's OnWindowClose, that trigger's Close
+  File also stops. Both files stay open and the trigger runs only once
+  ([#1902](https://github.com/OpenMaker-Dev/openmaker/issues/1902)).
+  A separate File > Close on the other file can still finish.
   A veto or a refused save stops the close. A failed layout read, a
   new layout request (even a reload), a different current record or
   a script busy when the layout arrives cancels the waiting command.
@@ -650,29 +673,41 @@ and OnWindowTransaction, as FileMaker Server's engine answered them
   step starts a separate close and can run the close triggers again.
   This safeguard is unmeasured in FileMaker Pro
   ([#1908](https://github.com/OpenMaker-Dev/openmaker/issues/1908)).
-  If the record is unreachable (for example, a script deleted it), the
-  user cannot close the window or quit while the edit remains. There is
-  no separate discard command
+  If the record is unreachable, choose **Discard Changes** in the close
+  alert to revert just that record's edit. This also removes an unsaved
+  new record. **Keep Changes** is the default (Return or Escape). Neither
+  choice resumes the close. Try closing again after the discard succeeds.
+  While a script runs or pauses, or a save or recovery needs attention,
+  finish that work first. A changed edit needs fresh confirmation and a
+  refused discard keeps the edit. This is an OpenMaker safeguard,
+  unmeasured in FileMaker Pro
   ([#1907](https://github.com/OpenMaker-Dev/openmaker/issues/1907)).
 - The Close Window script step returns error 3 if the desktop left a
   hidden edit out of the script's copy of the target window or any of
   its cards. The step checks all of them before switching windows,
   committing or closing anything. This applies to the current window,
-  a named window and the last window of a file. The check uses the
-  window state the script received, so it can still refuse a close
-  after another edit has replaced the hidden one. This is an OpenMaker
-  safeguard, unmeasured in FileMaker Pro
+  a named window and the last window of a file. At the start of a new
+  script run, the worker also checks windows in other files. If either
+  copy of a window marks an edit as hidden, the worker takes the
+  desktop's copy before a script in that file can update or close the
+  window ([#1916](https://github.com/OpenMaker-Dev/openmaker/issues/1916)).
+  A change during the run can still leave the check out of date.
+  This is an OpenMaker safeguard, unmeasured in FileMaker Pro
   ([#1912](https://github.com/OpenMaker-Dev/openmaker/issues/1912)).
-- A script on the visible record starts without the hidden edit. Even
-  if it goes back to the original record, the script cannot commit
-  or revert an edit it never received. Until the script sends back an
-  edit of its own, the window keeps the hidden edit and the related
-  field buffers for both records
+- A script that starts without the hidden edit can still read and
+  navigate. The desktop keeps the edit and the related field buffers
+  for both records
   ([#1905](https://github.com/OpenMaker-Dev/openmaker/issues/1905)).
-  If the script sends back a new edit, even on the same record, that
-  edit can replace the first one
+  While the edit is missing from the script's copy of the window,
+  OpenMaker refuses competing record edits with error 3. This includes
+  setting stored fields and portal values, creating, duplicating or
+  deleting records, Import Records, Relookup Field Contents and Replace
+  Field Contents. Find requests and direct assignments to global
+  fields do not need the record's edit. Commit Records and Revert
+  Record cannot settle the hidden edit. Even if the script returns to
+  the original record or freezes the window, it must receive the edit
+  from the desktop before it can change it
   ([#1910](https://github.com/OpenMaker-Dev/openmaker/issues/1910)).
-  Commit and Revert then clear the new edit.
   When typing requires the provider to prepare an edit, the desktop
   checks for a pending edit on another layout or record before sending
   the request and again when the reply arrives. If the two edits
@@ -829,6 +864,12 @@ window keeps explicit choices by layout when navigating away and
 back. Changing the selection expires cached session results. These
 client rules are inferred. Server calculations still check the saved
 current panel first.
+
+`GetLayoutObjectAttribute` and `Get ( ActiveLayoutObjectName )` read
+the layout the window shows by its id, so a layout that shares its name
+with another answers for itself. A host without a window id reads the
+first listed layout of that name. How FileMaker treats layouts with the
+same name is unmeasured.
 
 All 140 Get selectors were measured on the server across 19 script
 states and in file context, where every Design function but
@@ -1234,6 +1275,10 @@ Open items:
   does. The write commits with the current record. Partial insertion,
   implicit creation of a related record, and clipboard, index and last
   visited steps with explicit related record targets fail with error 3.
+  For a field in another table, only Insert Calculated Result and
+  Insert Text with Select can enter a portal row's Number (see
+  [portal focus](#portal-focus-between-desktop-scripts)). Other inserts
+  fail with error 3.
   Shared globals still address the session's value. The related insertion
   limits are OpenMaker's. FileMaker Pro 26.1.1 has not been compared for
   these cases ([#531](https://github.com/OpenMaker-Dev/openmaker/issues/531)).
@@ -2299,9 +2344,23 @@ line leaves the count at 1. Changing another line brings it to 2.
 Changing one line and deleting another brings it to 3. The desktop
 uses the current window's edits for both scripts and layout calculations.
 Counts during typing, across windows and through multiple relationships
-are inferred. In two further trials, OpenMaker stopped at
+are inferred.
+
 [Insert Text with Select](https://github.com/OpenMaker-Dev/openmaker/issues/1809)
-on a saved or blank row before it could report a count.
+on a selected saved row enters the related Number as Insert Calculated
+Result does, under the same conditions (see
+[a saved related row](#aggregates-on-a-saved-related-row)). As in the
+local comparison, inserts on saved rows 2 then 1 each return 0 and
+give state and count 2/2 then 2/3. Revert returns them to 0/0 and
+leaves the stored records unchanged. On the blank creation row the
+step still stops with error 3. FileMaker read 2/1 there while the
+price stayed entered, but OpenMaker would count the new line at once,
+and a second insert into that line is not supported
+([#2017](https://github.com/OpenMaker-Dev/openmaker/issues/2017)).
+Insert Text into a line begun by Set Field follows Insert Calculated
+Result's rule for that case, which is inferred for Insert Text. Empty
+text on a portal row is refused (3). Commit after these inserts and
+the OnRecordRevert timing are unmeasured.
 
 [Deleting the only draft](https://github.com/OpenMaker-Dev/openmaker/issues/1803)
 leaves the parent open with state 2 and count 1. Commit Records or

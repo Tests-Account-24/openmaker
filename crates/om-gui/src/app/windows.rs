@@ -626,7 +626,7 @@ impl OpenMakerApp {
         }
     }
 
-    /// Every window but the front one, least recently in front first, as
+    /// The starting file's other windows, least recently in front first, as
     /// a script finds them.
     pub(super) fn other_window_states(&mut self) -> Vec<crate::scripting::WindowState> {
         let ids: Vec<u32> = self
@@ -637,6 +637,20 @@ impl OpenMakerApp {
             .collect();
         ids.into_iter()
             .filter_map(|id| self.with_window(id, |app| app.window_state()))
+            .collect()
+    }
+
+    pub(super) fn peer_window_states(
+        &mut self,
+    ) -> std::collections::HashMap<(u64, u32), crate::scripting::WindowState> {
+        let ids: Vec<_> = self
+            .windows
+            .iter()
+            .filter(|d| d.file_id != self.w.file_id && d.session.is_some())
+            .map(|d| (d.file_id, d.id))
+            .collect();
+        ids.into_iter()
+            .filter_map(|key| self.with_window(key.1, |app| (key, app.window_state())))
             .collect()
     }
 
