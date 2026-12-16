@@ -1524,6 +1524,22 @@ Open items:
   well as a loop, stop with 3. That ends a looping relationship sort,
   which overflowed the server's stack before. The bound is OpenMaker's;
   FileMaker's handling of a loop is unmeasured.
+- In server scripts a relationship with a global match field matches by
+  the session's value of each repetition: the one a step set, an empty
+  one included, else the file's stored one (file-metadata.md 4.3,
+  inferred, unmeasured on FileMaker Server;
+  [#2103](https://github.com/OpenMaker-Dev/openmaker/issues/2103)).
+  Stored values are read for repetitions 1 to 255; above, the server
+  knows no cell id
+  ([#2260](https://github.com/OpenMaker-Dev/openmaker/issues/2260)), so
+  only a value a step set counts there. When the stored value of a
+  repetition no step has set does not read as text (it does not decode,
+  or has character styles), a hop that compares that global fails with 3
+  before any record is compared, whatever the hop's other keys hold, even
+  an empty key that would relate nothing. This over-refusal is
+  OpenMaker's choice, unverified against FileMaker Server. A calculation
+  still reads such a value as empty
+  ([#2250](https://github.com/OpenMaker-Dev/openmaker/issues/2250)).
 - Scripts: desktop steps still missing include the account steps
   ([#83](https://github.com/OpenMaker-Dev/openmaker/issues/83)) and the PDF
   steps other than Save Records as PDF
