@@ -362,6 +362,9 @@ pub enum Plant {
     /// A copy is installed without comparing its table of trees with the
     /// trees its store tree accounts for.
     TableUnchecked,
+    /// A copy's table is taken without comparing its digest with the one
+    /// the offer gave.
+    DigestUnchecked,
 }
 
 /// How a member's open keeps the fence, by the planted defect.
@@ -511,7 +514,8 @@ pub enum Body {
     /// The leader offers the member's start `start` a copy of its state
     /// (section 7.5, "State, as built"): copy `copy`, the state at entry
     /// `at` with its `hash`, in tree format `format`, of `trees` trees and
-    /// at most `pages` pages.
+    /// at most `pages` pages, its table's digest `digest`
+    /// ([`crate::copy::table_digest`]).
     StateOffer {
         start: u64,
         copy: u64,
@@ -520,6 +524,7 @@ pub enum Body {
         format: u8,
         trees: u32,
         pages: u64,
+        digest: [u8; 32],
     },
     /// The member asks for what it lacks of copy `copy`.
     StateWant {
@@ -679,14 +684,15 @@ pub enum Action {
     },
     /// End the copy pinned for that member, or for every member.
     Unpin(Option<ServerId>),
-    /// Begin a copy of the state at `at`, with `hash`, of `trees` trees and
-    /// at most `pages` pages, replacing any other; then report it
-    /// ([`Core::copy_begun`]).
+    /// Begin a copy of the state at `at`, with `hash`, of `trees` trees
+    /// whose table has the digest `digest`, and at most `pages` pages,
+    /// replacing any other; then report it ([`Core::copy_begun`]).
     BeginCopy {
         at: Pos,
         hash: [u8; 32],
         trees: u32,
         pages: u64,
+        digest: [u8; 32],
     },
     /// Go on with the copy under a new offer of the same state: the rows
     /// it took are asked for again and compared.
@@ -811,6 +817,8 @@ pub struct CopyIn {
     pub hash: [u8; 32],
     /// The number of trees the offer gave.
     pub trees: u32,
+    /// The digest of the state's table the offer gave.
+    pub digest: [u8; 32],
     /// Its clock when it last asked, or was last answered.
     asked: u64,
     /// Every page is taken: it is installed once nothing is pending.
@@ -1835,6 +1843,7 @@ impl Core {
                 format,
                 trees,
                 pages,
+                digest,
             } => {
                 let offer = CopyIn {
                     leader: m.from,
@@ -1844,6 +1853,7 @@ impl Core {
                     at,
                     hash,
                     trees,
+                    digest,
                     asked: self.clock,
                     complete: false,
                 };
@@ -1932,6 +1942,7 @@ impl Core {
                 hash: offer.hash,
                 trees,
                 pages,
+                digest: offer.digest,
             });
             return;
         };
@@ -1947,7 +1958,8 @@ impl Core {
             // still that state's). It compares the rows it took with the
             // leader's again first, and a row that differs ends the copy:
             // it goes on only with the rows of the state offered now.
-            if (r.at, r.hash, r.trees) == (offer.at, offer.hash, offer.trees)
+            if (r.at, r.hash, r.trees, r.digest)
+                == (offer.at, offer.hash, offer.trees, offer.digest)
                 && !planted!(self, CopyNotContinued)
             {
                 r.copy = offer.copy;
@@ -1962,6 +1974,7 @@ impl Core {
             hash: offer.hash,
             trees,
             pages,
+            digest: offer.digest,
         });
     }
 
@@ -2873,6 +2886,7 @@ impl Member {
                 Some(Plant::InstallNumberShared) => Some(CopyPlant::NumberShared),
                 Some(Plant::OfferUnchecked) => Some(CopyPlant::OfferUnchecked),
                 Some(Plant::TableUnchecked) => Some(CopyPlant::TableUnchecked),
+                Some(Plant::DigestUnchecked) => Some(CopyPlant::DigestUnchecked),
                 _ => None,
             };
             if let Some(copy) = copy {
@@ -3177,6 +3191,7 @@ impl Member {
                             format: crate::page::FORMAT_VERSION,
                             trees: offered.trees,
                             pages: offered.pages,
+                            digest: offered.digest.0,
                         },
                     });
                 }
@@ -3205,13 +3220,15 @@ impl Member {
                 hash,
                 trees,
                 pages,
+                digest,
             } => {
                 let at = crate::pagefile::EntryId {
                     index: at.index,
                     term: at.term,
                     hash: crate::page::Hash(hash),
                 };
-                let begun = self.store.begin_state_copy(at, trees, pages)?;
+                let digest = crate::page::Hash(digest);
+                let begun = self.store.begin_state_copy(at, trees, pages, digest)?;
                 let next = self.core.copy_begun(begun);
                 self.queue.extend(next);
             }

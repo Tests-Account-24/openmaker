@@ -15,6 +15,16 @@
 //! with its own page numbers ([`Page::rebuild`]), checks it and writes it
 //! to its page file ([`pagefile::Copy`]).
 //!
+//! The offer carries a **digest of the state's table** ([`table_digest`]),
+//! which the leader computes from its pin: over the state's entry, the
+//! tree format, the number of trees and every row in order, each name with
+//! its root's hash. The member computes it over the rows it took, as soon
+//! as it holds the whole table, and drops the copy when the two differ:
+//! the rows' root hashes are bound to the state there, and every page to a
+//! row's hash by its parents' hashes. A row's hash that equals a root the
+//! member holds under that name is bound by nothing else, since the member
+//! then keeps its own tree and asks for nothing.
+//!
 //! Everything a leader sends is input from the network: a region is
 //! rebuilt and checked as a read checks a page, its hash compared with
 //! the one its parent names, and held to what its parent says by the
@@ -78,6 +88,37 @@ impl Place {
     }
 }
 
+/// The digest of a state's table of trees, which an offer carries (module
+/// docs; section 7.5, "The offer"): SHA-256 over a tag, the state's entry
+/// (its index, term and hash), the tree format version, the number of
+/// trees, and each row in order, its name's length in four bytes, its name
+/// and its root's hash. The leader computes it from the pinned state, the
+/// member over the rows it took.
+pub fn table_digest<'a>(
+    at: EntryId,
+    format: u8,
+    count: u32,
+    rows: impl IntoIterator<Item = (&'a TreeName, &'a Hash)>,
+) -> Hash {
+    use ring::digest::{Context, SHA256};
+    let mut c = Context::new(&SHA256);
+    c.update(b"om-store table\0");
+    c.update(&at.index.to_le_bytes());
+    c.update(&at.term.to_le_bytes());
+    c.update(&at.hash.0);
+    c.update(&[format]);
+    c.update(&count.to_le_bytes());
+    for (name, hash) in rows {
+        let name = name.as_bytes();
+        c.update(&(name.len() as u32).to_le_bytes());
+        c.update(name);
+        c.update(&hash.0);
+    }
+    let mut out = [0u8; 32];
+    out.copy_from_slice(c.finish().as_ref());
+    Hash(out)
+}
+
 /// A row of a state's table of trees: its position, its name and its root's
 /// hash.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -139,6 +180,8 @@ pub struct Serving {
     /// The most pages the pinned state can have: the pages in use in the
     /// leader's file when it pinned it, the pinned version's among them.
     pub pages: u64,
+    /// The digest of the pinned state's table ([`table_digest`]).
+    pub digest: Hash,
 }
 
 impl fmt::Debug for Serving {
@@ -164,8 +207,20 @@ impl Serving {
             at,
             pin: Some(pin),
             pages: in_use(pages).max(trees.len() as u64),
+            digest: digest_of(at, &trees),
             trees,
         })
+    }
+
+    /// A leader whose offer and table are wrong, and its digest computed
+    /// over them (tests): `forge` changes the entry offered and the table
+    /// given, and the digest follows. What the digest does not hold
+    /// against (section 7.1, "Trust"); the install's checks of the staged
+    /// state do.
+    #[cfg(test)]
+    pub(crate) fn forge(&mut self, forge: Forge) {
+        forge(&mut self.at, &mut self.trees);
+        self.digest = digest_of(self.at, &self.trees);
     }
 
     /// The trees of the pinned state, in name order.
@@ -183,6 +238,20 @@ impl Serving {
             .map(|(n, _)| (size_of::<(TreeName, Root)>() + n.as_bytes().len()) as u64)
             .sum();
         size_of::<Serving>() as u64 + trees
+    }
+
+    /// The pinned checkpoint's own table, whatever a test forged
+    /// ([`Serving::forge`]): its trees' names and roots' hashes, while the
+    /// pin holds.
+    #[cfg(test)]
+    pub(crate) fn pinned_table(&self) -> Option<Vec<(TreeName, Hash)>> {
+        let pin = self.pin.as_ref()?;
+        Some(
+            pin.roots()
+                .iter()
+                .map(|(n, r)| (n.clone(), r.hash))
+                .collect(),
+        )
     }
 
     /// The pinned entry, while the pin holds.
@@ -253,6 +322,22 @@ impl Serving {
     }
 }
 
+/// A test's change of a pinned state's entry and table ([`Serving::forge`]).
+#[cfg(test)]
+pub(crate) type Forge = fn(&mut EntryId, &mut Vec<(TreeName, Root)>);
+
+/// The digest of the table `trees` of a state at `at`, in this build's tree
+/// format.
+fn digest_of(at: EntryId, trees: &[(TreeName, Root)]) -> Hash {
+    let count = u32::try_from(trees.len()).unwrap_or(u32::MAX);
+    table_digest(
+        at,
+        page::FORMAT_VERSION,
+        count,
+        trees.iter().map(|(n, r)| (n, &r.hash)),
+    )
+}
+
 /// What a page at a place must be, from its parent.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Expect {
@@ -314,6 +399,9 @@ impl From<CopyError> for CopyFault {
     }
 }
 
+/// Why a copy whose table does not have the offer's digest is dropped.
+pub const TABLE_DIFFERS: &str = "the table's rows do not have the digest the offer gave";
+
 /// The pages in use in `pages`: every page the file has that is not free,
 /// whichever versions hold it.
 fn in_use(pages: &PageFile) -> u64 {
@@ -330,6 +418,8 @@ pub struct Receiving {
     own: Arc<Pin>,
     /// The number of trees the offer gave.
     trees: u32,
+    /// The digest of the table the offer gave ([`table_digest`]).
+    digest: Hash,
     /// The rows taken, in order.
     rows: Vec<(TreeName, Hash)>,
     /// Under a new offer of the same state that continues the copy: the
@@ -357,6 +447,8 @@ pub struct Receiving {
     kept_unchecked: bool,
     #[cfg(test)]
     uncapped: bool,
+    #[cfg(test)]
+    digest_unchecked: bool,
 }
 
 impl fmt::Debug for Receiving {
@@ -381,21 +473,26 @@ pub struct Taken {
 }
 
 impl Receiving {
-    /// Begins a copy of a state at `at` of `trees` trees and at most
-    /// `declared` pages, against the member's published version `own` in
-    /// `pages`. The pages the copy needs even if it keeps every page the
-    /// member holds (the declared count less the pages in use in the
-    /// member's file) are set aside at once: a state that cannot fit is
-    /// refused before anything is asked.
+    /// Begins a copy of a state at `at` of `trees` trees whose table has
+    /// the digest `digest`, and at most `declared` pages, against the
+    /// member's published version `own` in `pages`. The pages the copy
+    /// needs even if it keeps every page the member holds (the declared
+    /// count less the pages in use in the member's file) are set aside at
+    /// once: a state that cannot fit is refused before anything is asked.
     pub fn begin(
         pages: &Arc<PageFile>,
         own: Arc<Pin>,
         at: EntryId,
         trees: u32,
+        digest: Hash,
         declared: u64,
     ) -> Result<Receiving, CopyFault> {
         if trees as usize > MAX_TREES {
             return Err(CopyFault::State("more trees than a page file holds"));
+        }
+        // A table of no trees is whole before any row.
+        if trees == 0 && digest_of(at, &[]) != digest {
+            return Err(CopyFault::State(TABLE_DIFFERS));
         }
         let mut copy = pages.begin_copy(at)?;
         copy.promise(declared.saturating_sub(in_use(pages)))?;
@@ -404,6 +501,7 @@ impl Receiving {
             pages: pages.clone(),
             own,
             trees,
+            digest,
             declared,
             rows: Vec::new(),
             rows_again: None,
@@ -419,6 +517,8 @@ impl Receiving {
             kept_unchecked: false,
             #[cfg(test)]
             uncapped: false,
+            #[cfg(test)]
+            digest_unchecked: false,
         })
     }
 
@@ -431,11 +531,13 @@ impl Receiving {
         pages_kept: bool,
         kept_unchecked: bool,
         uncapped: bool,
+        digest_unchecked: bool,
     ) {
         self.unchecked = unchecked;
         self.part_way = part_way;
         self.kept_unchecked = kept_unchecked;
         self.uncapped = uncapped;
+        self.digest_unchecked = digest_unchecked;
         if pages_kept {
             self.copy.plant_pages_kept();
         }
@@ -583,8 +685,24 @@ impl Receiving {
             .find(|(n, _)| *n == row.name)
             .map(|(_, r)| (r.page, r.hash));
         self.rows.push((row.name.clone(), row.hash));
+        // The whole table, against the offer's digest: a row's root hash
+        // that matches the member's own tree of that name is bound by
+        // nothing else (module docs).
+        if self.rows.len() == self.trees as usize && !self.table_matches() {
+            return Err(CopyFault::State(TABLE_DIFFERS));
+        }
         self.decide(place, row.hash, Expect::Root, own)?;
         Ok(true)
+    }
+
+    /// Whether the rows taken have the digest the offer gave.
+    fn table_matches(&self) -> bool {
+        #[cfg(test)]
+        if self.digest_unchecked {
+            return true;
+        }
+        let rows = self.rows.iter().map(|(n, h)| (n, h));
+        table_digest(self.at(), page::FORMAT_VERSION, self.trees, rows) == self.digest
     }
 
     /// Decides the page `hash` at `place`: kept, when `own` is the same page

@@ -3287,6 +3287,15 @@ file held for the copy (4.5); no flush comes yet. Nothing on disk names
 such a page: a crash leaves it free in every map, and the copy starts
 over.
 
+**The table's digest.** The offer carries a digest of the state's table
+(server-storage.md 7.5, "The walk"): SHA-256 over the bytes
+`om-store table` and a zero byte, the entry's index and term (8 bytes
+each, little-endian) and hash (32 bytes), the tree format version (1
+byte), the number of trees (4 bytes, little-endian), and for each row in
+order its name's length (4 bytes, little-endian), its name and its root's
+hash (32 bytes). The member computes it over the rows it took as soon as
+it holds every row, and drops the copy when it is not the offer's.
+
 **Before step 0**, the complete copy's staged state is read: the table
 of trees the copy took gives each tree's root, a page the copy wrote or
 one the member kept, and its pages are read from memory or the file,

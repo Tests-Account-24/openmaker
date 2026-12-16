@@ -4640,14 +4640,16 @@ the term is the envelope's, the sender's own):
 - State offer (section 7.5, "State, as built"): its entry is past entry
   0, before the log's largest index (a member that installs it begins its
   log after it) and of no later term than the leader's, and the pages it
-  declares are at least its trees. Checked as it arrives. Its entry relates to the
-  state it offers too, whose store tree records its own last entry
-  applied, and the table of trees the answers give relates to the trees
-  that store tree accounts for. The member holds that state only once its
-  copy is complete, so it checks both relations then, before its install
-  writes anything, and a copy that breaks one is dropped and changes
-  nothing. State answer: rows of the table in order of position and of
-  name. Checked.
+  declares are at least its trees. Checked as it arrives. Its digest
+  relates to the table of trees the answers give, with its entry, format
+  and count: checked as soon as the member holds every row, and a copy
+  that breaks it is dropped then. Its entry relates to the state it
+  offers too, whose store tree records its own last entry applied, and
+  the table relates to the trees that store tree accounts for. The member
+  holds that state only once its copy is complete, so it checks both
+  relations then, before its install writes anything, and a copy that
+  breaks one is dropped and changes nothing. State answer: rows of the
+  table in order of position and of name. Checked.
 - Left to members that follow the protocol, because no field of the
   message can show it: that a reply answers the very append it names
   (below), that a hint is where the follower's log really diverges, and
@@ -5291,7 +5293,13 @@ is marked as OpenMaker's decision, with its reason.
     own pages would read nearly every page of them, while the file's
     count costs nothing and never falls short);
   - the member's start count as the leader last heard it;
-  - a copy number.
+  - a copy number;
+  - the digest of the state's table (OpenMaker's decision): SHA-256 over
+    the state's entry (its index, term and hash), the tree format, the
+    number of trees, and each row in order, its name's length, its name
+    and its root's hash, which the leader computes from its pin. The
+    member checks it as soon as it holds the whole table (below, "The
+    walk").
 
   The member takes an offer only when all of these hold:
   - it comes from the leader the member follows in its current term;
@@ -5339,7 +5347,7 @@ is marked as OpenMaker's decision, with its reason.
   timeouts at a time (OpenMaker's bounds). Once a pin has ended, the
   leader's next heartbeat to a member that is still behind offers a new
   copy, of its newest checkpoint then. When that is the state the member
-  is copying (the same entry, hash and number of trees), from the same
+  is copying (the same entry, hash, number of trees and digest), from the same
   leader and leader start, the member goes on with what it took, under
   the new copy's number (OpenMaker's decision: what it took is still that
   state's, and a re-pin of the leader's newest checkpoint holds nothing a
@@ -5400,6 +5408,25 @@ is marked as OpenMaker's decision, with its reason.
     its owner's stream gives, written no later than its owner;
   - checks its hash against the one its parent names;
   - writes it to a free page of its page file, held for the copy.
+
+  The table is bound to the state by the offer's digest (OpenMaker's
+  decision). A page is bound to its row's root hash by its parents'
+  hashes, but a row's root hash that equals a root the member holds under
+  that name is bound by nothing: the member keeps its own tree and asks
+  for nothing of it, and the store tree accounts for trees by name, not
+  by hash. Without the digest a row changed in flight to the member's own
+  root of its name, or an answer of an earlier copy of another state
+  taken under the copy's number, installed the member's own stale tree in
+  the new state, past both checks of the install (the narrow re-check of
+  #1896's round 4). So as soon as it holds every row, the member computes
+  the digest over the offer's entry, format and count and the rows it
+  took, and a digest other than the offer's drops the copy, what it took
+  given back; the leader's next offer begins again from the first row.
+  The digest holds against a row or an answer changed, delayed, replayed
+  or mixed from another copy on the way, from an honest leader. It does
+  not hold against a leader that computes it over a wrong table or entry
+  (section 7.1, "Trust"): the install's checks of the staged state do
+  (below).
 
   The bounds on each message:
   - a request names at most 64 places;
@@ -5466,9 +5493,9 @@ is marked as OpenMaker's decision, with its reason.
     pages are asked for by a tree's position in the table, so a row whose
     name was changed, its hash and every page honest, would install a
     tree under another name, and the store tree would name a file with no
-    tree. A digest of the table carried in the offer would hold against
-    damage in flight only; this check holds against a sender whose own
-    table is wrong too, and needs no field);
+    tree. The offer's digest holds against a table changed on the way;
+    this check holds against a sender whose own table is wrong too, which
+    its digest, computed over that table, agrees with);
   - its open groups' rows do not read, or the pages they hold together
     pass a 64-bit count (OpenMaker's decision: a count a state gives is
     not room the member has; added unchecked, two rows of `2^64 - 1` and 1

@@ -394,6 +394,11 @@ struct Coverage {
     offer_damage: u64,
     row_damage: u64,
     copies_refused: u64,
+    /// Copies dropped as their table was taken, its digest not the
+    /// offer's; and rows given the receiving member's own root of their
+    /// name ([`World::own_root`]).
+    digest_drops: u64,
+    own_root_damage: u64,
     copy_losses: u64,
     pins_most: u64,
     /// Requests of a copy held back for three election timeouts, longer
@@ -494,6 +499,8 @@ impl Coverage {
         self.offer_damage += o.offer_damage;
         self.row_damage += o.row_damage;
         self.copies_refused += o.copies_refused;
+        self.digest_drops += o.digest_drops;
+        self.own_root_damage += o.own_root_damage;
         self.copy_losses += o.copy_losses;
         self.pins_most = self.pins_most.max(o.pins_most);
         self.wants_held += o.wants_held;
@@ -731,6 +738,9 @@ enum Tail {
 /// seen over the default run's 240 seeds, `install_calls_most`).
 const INSTALL_CALLS: [u64; 2] = [64, 256];
 
+/// A state a member installed: the member, the entry, its trees.
+type InstalledState = (usize, u64, Vec<(TreeName, Hash)>);
+
 struct World {
     seed: u64,
     setup: Setup,
@@ -798,12 +808,6 @@ struct World {
     /// A fixed schedule's fault: the next answer of a copy that carries a
     /// page below a root has that page damaged as it is sent.
     damage_give: bool,
-    /// A fixed schedule's fault: every offer of a copy is changed so as it
-    /// is sent.
-    change_offer: Option<fn(&mut Message)>,
-    /// A fixed schedule's fault: the next answer of a copy that carries
-    /// rows of its table is changed so as it is sent.
-    change_rows: Option<fn(&mut crate::copy::Give)>,
     /// In one schedule in four, a field of an offer or of a row of a
     /// copy's table changed in flight within its bounds, while faults are
     /// drawn: the offer's entry (its index, its term, its hash), a row's
@@ -811,6 +815,23 @@ struct World {
     /// the other schedules are the ones they would be without it; the
     /// member must never install such a state, nor elect on one.
     tamper: Option<Rng>,
+    /// A fixed schedule's fault: the next answer of a copy that carries
+    /// rows has the first row whose name its member holds under another
+    /// root given that member's own root's hash ([`World::own_root`]).
+    own_root_rows: bool,
+    /// A fixed schedule's fault: the next answer of a copy that carries
+    /// rows is held back here, for the schedule to deliver when it will.
+    hold_rows: bool,
+    held_give: Option<Message>,
+    /// A fixed schedule's fault: every request of a copy is lost.
+    lose_wants: bool,
+    /// The table of each checkpoint a leader pinned for a copy, by its
+    /// entry's index, as the leader's disk holds it: what a member that
+    /// installs the state at that entry must hold (section 7.5, "State, as
+    /// built").
+    tables: BTreeMap<u64, Vec<(TreeName, Hash)>>,
+    /// Each state a member installed: the member, the entry, its trees.
+    installed: Vec<InstalledState>,
     /// A fixed schedule's fault: every answer of a copy is lost.
     lose_gives: bool,
     /// A fixed schedule's fault: every answer of a copy is delivered this
@@ -921,12 +942,16 @@ impl World {
             small,
             judge_fence: setup.plant != Some(Plant::Unfenced),
             damage_give: false,
-            change_offer: None,
-            change_rows: None,
             tamper: {
                 let mut r = Rng::stream(seed, 19);
                 r.one_in(4).then_some(r)
             },
+            own_root_rows: false,
+            hold_rows: false,
+            held_give: None,
+            lose_wants: false,
+            tables: BTreeMap::new(),
+            installed: Vec::new(),
             lose_gives: false,
             delay_gives: 0,
             cov: Coverage {
@@ -1047,7 +1072,38 @@ impl World {
             self.one_step()?;
         }
         self.steady()?;
-        self.settle()
+        self.settle()?;
+        self.check_states_at_end()
+    }
+
+    /// At the end of a schedule: every member up holds, at its published
+    /// entry, the root hashes a member held right after applying that
+    /// entry; and every state a member installed was the checkpoint its
+    /// leader pinned at that entry, tree by tree ([`World::check_installed_roots`]).
+    fn check_states_at_end(&mut self) -> Outcome {
+        for i in self.up() {
+            let m = self.nodes[i].member.as_ref().unwrap();
+            let index = m.core.published();
+            let roots = m.store.root_hashes();
+            if self
+                .oracle
+                .roots
+                .get(&index)
+                .is_some_and(|known| *known != roots)
+            {
+                return Err(self.fail(
+                    Check::SameState,
+                    format!(
+                        "member {i}'s state at its published entry {index}, at the end, has \
+                         other root hashes than a member's that applied it"
+                    ),
+                ));
+            }
+        }
+        for (i, at, roots) in self.installed.clone() {
+            self.check_installed_roots(i, at, &roots)?;
+        }
+        Ok(())
     }
 
     /// The faults stop and every member starts, and the client goes on
@@ -1330,10 +1386,19 @@ impl World {
         }
         let member = self.nodes[i].member.as_mut().unwrap();
         let refused = member.store.copy_refusals().len();
+        let dropped = member.store.copy_drops().len();
         let result = member.perform();
         if let Some(member) = self.nodes[i].member.as_ref() {
             if member.store.copy_refusals().len() > refused {
                 self.cov.copies_refused += 1;
+            }
+            let drops = member.store.copy_drops();
+            if drops.len() > dropped
+                && drops[dropped..]
+                    .iter()
+                    .any(|d| d == crate::copy::TABLE_DIFFERS)
+            {
+                self.cov.digest_drops += 1;
             }
         }
         if matches!(front, Some(Action::Install)) {
@@ -1434,13 +1499,14 @@ impl World {
                 let mut appended = None;
                 let sent_body = done.sent.as_ref().map(|m| m.body.clone());
                 if let Some(mut m) = done.sent {
-                    if let (Body::StateOffer { .. }, Some(change)) = (&m.body, self.change_offer) {
-                        change(&mut m);
+                    if matches!(m.body, Body::StateOffer { .. }) {
+                        self.record_table(i, m.to)?;
                     }
                     if let Body::StateGive { give, .. } = &mut m.body {
-                        if !give.rows.is_empty() {
-                            if let Some(change) = self.change_rows.take() {
-                                change(give);
+                        if !give.rows.is_empty() && std::mem::take(&mut self.own_root_rows) {
+                            let to = self.who(m.to);
+                            if self.own_root(to, give).is_none() {
+                                self.own_root_rows = true;
                             }
                         }
                     }
@@ -1545,7 +1611,13 @@ impl World {
                     let storm = self.faults && self.storm.weight > 0;
                     let want = matches!(m.body, Body::StateWant { .. });
                     let give = matches!(m.body, Body::StateGive { .. });
-                    if give && self.lose_gives {
+                    let rows =
+                        matches!(&m.body, Body::StateGive { give, .. } if !give.rows.is_empty());
+                    if rows && self.hold_rows {
+                        self.hold_rows = false;
+                        self.cov.sent += 1;
+                        self.held_give = Some(m);
+                    } else if (want && self.lose_wants) || (give && self.lose_gives) {
                         self.cov.sent += 1;
                         self.cov.dropped += 1;
                     } else if give && self.delay_gives > 0 {
@@ -3069,8 +3141,81 @@ impl World {
         }
     }
 
+    /// Records the table of the checkpoint leader `i` pinned for the member
+    /// it offers a copy to, as its disk holds it: two leaders' checkpoints
+    /// at the same entry hold the same state.
+    fn record_table(&mut self, i: usize, to: ServerId) -> Outcome {
+        let store = &self.nodes[i].member.as_ref().unwrap().store;
+        let Some((index, table)) = store.pinned_table(to) else {
+            return Ok(());
+        };
+        match self.tables.get(&index) {
+            Some(known) if *known != table => Err(self.fail(
+                Check::SameState,
+                format!(
+                    "member {i} pinned a checkpoint at entry {index} with other root hashes than \
+                     another leader's there"
+                ),
+            )),
+            Some(_) => Ok(()),
+            None => {
+                self.tables.insert(index, table);
+                Ok(())
+            }
+        }
+    }
+
+    /// Gives the first row of `give` whose name member `to` holds under
+    /// another root the hash of `to`'s own: a value that passes every
+    /// check a page could make, since `to` keeps its own tree and asks for
+    /// nothing of it. The row changed, when there is one.
+    fn own_root(&mut self, to: usize, give: &mut crate::copy::Give) -> Option<usize> {
+        let own = self.nodes[to].member.as_ref()?.store.root_hashes();
+        let (k, hash) = give.rows.iter().enumerate().find_map(|(k, row)| {
+            own.iter()
+                .find(|(n, h)| *n == row.name && *h != row.hash)
+                .map(|(_, h)| (k, *h))
+        })?;
+        give.rows[k].hash = hash;
+        self.cov.own_root_damage += 1;
+        Some(k)
+    }
+
+    /// Member `i`'s state, once it installed the state at entry `at`,
+    /// against the checkpoint its leader pinned there: every tree's name
+    /// and root hash the same (section 7.5, "State, as built"). A table
+    /// changed in flight, a row given another root, an answer of another
+    /// copy or a stale one taken: a member that installs any of them holds
+    /// another tree than the state it was offered.
+    fn check_installed_roots(&self, i: usize, at: u64, roots: &[(TreeName, Hash)]) -> Outcome {
+        let Some(table) = self.tables.get(&at) else {
+            return Ok(());
+        };
+        if roots == table.as_slice() {
+            return Ok(());
+        }
+        let differs = table
+            .iter()
+            .zip(roots)
+            .find(|(a, b)| a != b)
+            .map(|((n, _), (m, _))| format!("{n} where it holds {m}"))
+            .unwrap_or_else(|| format!("{} trees where it holds {}", table.len(), roots.len()));
+        Err(self.fail(
+            Check::Installed,
+            format!(
+                "member {i} installed the state at entry {at} with other root hashes than the \
+                 checkpoint its leader pinned there: the first that differs, {differs}"
+            ),
+        ))
+    }
+
     fn check_installed(&mut self, i: usize, installed: crate::store::Installed) -> Outcome {
         let at = installed.at;
+        // The installed trees, against the checkpoint the leader pinned at
+        // that entry; again at the end of the schedule.
+        let roots = self.nodes[i].member.as_ref().unwrap().store.root_hashes();
+        self.check_installed_roots(i, at.index, &roots)?;
+        self.installed.push((i, at.index, roots));
         // Every read of the disk here with the faults off.
         let (whole, base, holds, durable) = self
             .quiet(i, |m| {
@@ -5160,7 +5305,7 @@ const MEASURED: [Plant; 11] = [
 /// passes part way): each must be
 /// found by a case of its fixed schedule ([`scheduled_case`]), whatever the
 /// seeds find, and the seeded runs only measure them.
-const SCHEDULED: [Plant; 21] = [
+const SCHEDULED: [Plant; 22] = [
     Plant::EndOfEarlierTerm,
     Plant::EndOfEarlierStart,
     Plant::EndNotReplaced,
@@ -5182,6 +5327,7 @@ const SCHEDULED: [Plant; 21] = [
     Plant::CopyKeptWhilePublishing,
     Plant::OfferUnchecked,
     Plant::TableUnchecked,
+    Plant::DigestUnchecked,
 ];
 
 /// How many cases the fixed schedule that must find `plant` has.
@@ -5193,6 +5339,7 @@ fn scheduled_cases(plant: Plant) -> usize {
         Plant::LogKeptByIndex => 1,
         Plant::CopyKeptWhilePublishing => OVERTAKEN_AT.len(),
         Plant::OfferUnchecked => OFFER_CHANGES.len(),
+        Plant::DigestUnchecked => 2,
         _ if copy_case(plant).is_some() => 1,
         _ => late_orders().len(),
     }
@@ -5227,6 +5374,8 @@ fn scheduled_case(plant: Plant, k: usize) -> Outcome<World> {
         Plant::LogKeptByIndex => copy_over_own_tail(Some(plant), None).map(|(w, _)| w),
         Plant::CopyKeptWhilePublishing => copy_overtaken(Some(plant), OVERTAKEN_AT[k]),
         Plant::OfferUnchecked => offer_against_its_state(Some(plant), k),
+        Plant::DigestUnchecked if k == 0 => copy_behind(Some(plant), 7),
+        Plant::DigestUnchecked => rows_of_an_earlier_copy(Some(plant)),
         Plant::InstallUnrecorded => {
             let (_, calls) = copy_over_own_tail(Some(plant), None)?;
             let at = (calls + k as u64).saturating_sub(60);
@@ -5412,6 +5561,9 @@ fn expected(plant: Plant) -> (&'static [Check], &'static [&'static str]) {
         // that entry, or a store that refuses the next entry of the file
         // whose tree it lost.
         Plant::TableUnchecked => (&[Check::SameState, Check::Installed, Check::Refused], &[]),
+        // A row's root hash bound to nothing: a state installed with a
+        // tree that is not its leader's checkpoint's.
+        Plant::DigestUnchecked => (&[Check::Installed, Check::SameState], &[]),
         // Held by the store's own tests: no cluster schedule reaches them.
         Plant::InstallFinishedByShape | Plant::KeptUnchecked => (&[Check::Installed], &[]),
         // What a member in repair stored counted as acknowledged, seen in
@@ -9251,11 +9403,19 @@ fn copy_change(k: u64) -> Payload {
 /// - 5: every answer of the copy arrives 25 election timeouts late, so that
 ///   the copy outlasts its pin: A offers its state again, and M goes on
 ///   with what it took and catches up;
-/// - 6: the first answer that carries the table's rows reaches M with its
-///   first row's name changed by a bit (`file:2` to `file:3`, still in
-///   order), every page honest: M refuses the install before it writes
-///   anything (the fourth review by reading of #1896, finding 2), copies
-///   A's state again and catches up.
+/// - 6: A gives its table with its first row's name changed by a bit
+///   (`file:2` to `file:3`, still in order) and its digest computed over
+///   it, every page honest (a leader's own mistake, which the digest does
+///   not hold against): M refuses the install before it writes anything
+///   (the fourth review by reading of #1896, finding 2); A then gives its
+///   honest table, and M copies it and catches up;
+/// - 7: the first answer that carries the table's rows reaches M with the
+///   row of the file, `file:2`, given M's own root of `file:2` (the narrow
+///   re-check of #1896's round 4, its first case): M would keep its own
+///   tree of entry 10 and ask for nothing of it, and the honest store tree
+///   passes both checks of the staged state. M drops the copy as it takes
+///   the table, its digest not the offer's, copies A's state again from
+///   the first row and catches up.
 fn copy_behind(plant: Option<Plant>, case: usize) -> Outcome<World> {
     let (a, b, m) = (0, 1, 2);
     let mut w = World::scripted_with(3, plant, 8, (40, 1));
@@ -9342,14 +9502,28 @@ fn copy_behind(plant: Option<Plant>, case: usize) -> Outcome<World> {
     // A sends it.
     w.damage_give = case == 0;
     if case == 6 {
-        w.change_rows = Some(|give| {
-            let row = &mut give.rows[0];
-            let mut name = row.name.as_bytes().to_vec();
-            let last = name.len() - 1;
-            name[last] ^= 1;
-            row.name = TreeName::new(name).expect("a name of the same length");
-        });
+        w.nodes[a]
+            .member
+            .as_mut()
+            .unwrap()
+            .store
+            .forge_pins(Some(|_, trees| {
+                let mut name = trees[0].0.as_bytes().to_vec();
+                let last = name.len() - 1;
+                name[last] ^= 1;
+                trees[0].0 = TreeName::new(name).expect("a name of the same length");
+            }));
+        if !w.run_until(40 * election, |w| w.cov.copies_refused > 0)? {
+            return Err(w.fail(Check::Settle, "M refused no copy of A's own table"));
+        }
+        let id = w.ids[m];
+        let store = &mut w.nodes[a].member.as_mut().unwrap().store;
+        store.forge_pins(None);
+        store.unpin(Some(id));
     }
+    // The narrow re-check of round 4, its first case: a row given M's own
+    // root of its name.
+    w.own_root_rows = case == 7;
     let copying = |w: &World| {
         w.nodes[m]
             .member
@@ -9434,10 +9608,13 @@ fn copy_behind(plant: Option<Plant>, case: usize) -> Outcome<World> {
     if case == 0 && (w.damage_give || w.cov.page_damage != 1) {
         return Err(w.fail(Check::Settle, "no page below a root was damaged in flight"));
     }
-    if case == 6 && (w.change_rows.is_some() || w.cov.copies_refused != 1) {
+    if case == 6 && w.cov.copies_refused != 1 {
+        return Err(w.fail(Check::Settle, "M did not refuse one copy"));
+    }
+    if case == 7 && (w.cov.own_root_damage != 1 || w.cov.digest_drops != 1) {
         return Err(w.fail(
             Check::Settle,
-            "no table changed in flight, or M did not refuse its copy",
+            "no row was given M's own root, or M did not drop the copy by its digest",
         ));
     }
     // The leader's pin of the copy ends once M is caught up.
@@ -9461,11 +9638,156 @@ fn copy_behind(plant: Option<Plant>, case: usize) -> Outcome<World> {
 /// was in it, every check holding on the way.
 #[test]
 fn a_member_behind_the_leader_s_base_copies_its_state_and_catches_up() {
-    for case in 0..7 {
+    for case in 0..8 {
         let w = copy_behind(None, case).unwrap_or_else(|e| panic!("case {case}: {e}"));
         let left = w.cov.left_by_install;
         assert_eq!(left, u64::from(case == 1), "case {case}: {:?}", w.cov);
     }
+}
+
+/// The narrow re-check of #1896's round 4, its second case, as a fixed
+/// schedule: an answer of an earlier copy, delayed, taken under a later
+/// copy's number, with an honest leader. Of three, A leads term 1 with B
+/// and M; 256 files are added and committed everywhere, so that A's table
+/// has 257 rows and its first answer of rows carries the 256 files' alone.
+/// M stops while A and B commit entries that change no file and
+/// checkpoint twice, which retires the log M would need; M starts again,
+/// and A offers copy 1 of its checkpoint, whose files all match M's. Copy
+/// 1's first answer, the 256 rows, is held back. Then, in the same term
+/// and starts, every request of M is lost: A changes one file and
+/// checkpoints, copy 1's pin ends unasked, A offers copy 2 of its new
+/// checkpoint and copy 2's pin ends the same way, and A offers copy 3 of
+/// the same state. The held answer reaches M first under copy 3, one bit
+/// of its copy number flipped. M takes the 256 rows, all its own trees,
+/// and row 256 and the pages from copy 3. The digest of that table is not
+/// copy 3's: M drops the copy, copies A's state again from the first row
+/// and catches up. Planted (`Plant::DigestUnchecked`, `d85fb9bcb`'s code),
+/// M installs copy 3's entry with the changed file's tree from before its
+/// change.
+fn rows_of_an_earlier_copy(plant: Option<Plant>) -> Outcome<World> {
+    let (a, b, m) = (0, 1, 2);
+    let mut w = World::scripted_with(3, plant, 64, (40, 1));
+    let election = w.timing.0;
+    w.win(a, &[b, m])?;
+    w.exchange(a, &[b, m])?;
+    let mut files = Vec::new();
+    for k in 0..256u32 {
+        let added = Payload::File(FileEvent::Added {
+            name: format!("file {k}").into_bytes(),
+            flags: 0,
+            page0: vec![7; 16],
+        });
+        w.write(a, added)?;
+        files.push(w.core_of(a).last().index);
+        if k % 32 == 31 {
+            w.exchange(a, &[b, m])?;
+        }
+    }
+    w.tick_member(a, 1)?;
+    w.exchange(a, &[b, m])?;
+    // M stops; A and B commit entries that change no file's tree, and
+    // checkpoint twice.
+    w.nodes[m].member = None;
+    w.nodes[m].sim.crash(Fates::KeepAll);
+    w.take(|_, f, t| f == m || t == m);
+    let quiet = |w: &mut World, n: usize| -> Outcome {
+        for _ in 0..n {
+            let nothing = Payload::Change(Change::default());
+            assert!(w.nodes[a]
+                .member
+                .as_mut()
+                .unwrap()
+                .propose(files[0], nothing));
+            w.drain(a)?;
+            w.exchange(a, &[b])?;
+        }
+        w.tick_member(a, 1)?;
+        w.exchange(a, &[b])?;
+        w.take(|_, _, t| t == m);
+        Ok(())
+    };
+    let last = w.core_of(a).last().index;
+    for _ in 0..8 {
+        quiet(&mut w, 40)?;
+        w.checkpoint(a)?;
+        w.checkpoint(b)?;
+        if w.base_of(a) > last + 1 {
+            break;
+        }
+    }
+    assert!(
+        w.base_of(a) > last + 1,
+        "A's log still reaches M's: base {}",
+        w.base_of(a)
+    );
+    // M starts again: copy 1's first answer of rows is held back.
+    w.hold_rows = true;
+    w.nodes[m].sim.restart();
+    w.open(m)?;
+    if !w.run_until(20 * election, |w| w.held_give.is_some())? {
+        return Err(w.fail(Check::Settle, "A gave M no rows of copy 1"));
+    }
+    let copy_of = |w: &World| w.core_of(m).receiving().map(|r| r.copy);
+    if copy_of(&w) != Some(1) {
+        return Err(w.fail(Check::Settle, "M's copy is not copy 1"));
+    }
+    // Every request lost: A changes a file and checkpoints; copy 1's pin
+    // ends unasked, then copy 2's.
+    w.lose_wants = true;
+    w.lose_gives = true;
+    let changed = files[100];
+    assert!(w.nodes[a]
+        .member
+        .as_mut()
+        .unwrap()
+        .propose(changed, copy_change(1)));
+    w.drain(a)?;
+    w.exchange(a, &[b])?;
+    w.tick_member(a, 1)?;
+    w.exchange(a, &[b])?;
+    w.checkpoint(a)?;
+    w.checkpoint(b)?;
+    if !w.run_until(40 * election, |w| copy_of(w) == Some(3))? {
+        return Err(w.fail(Check::Settle, "M did not reach copy 3"));
+    }
+    // The held answer, first, under copy 3: one bit flipped.
+    w.lose_wants = false;
+    w.lose_gives = false;
+    let mut held = w.held_give.take().unwrap();
+    if let Body::StateGive { copy, give } = &mut held.body {
+        assert_eq!((*copy, give.rows.len()), (1, 256));
+        *copy ^= 2;
+    }
+    w.seq += 1;
+    w.flight.insert(0, (w.now, w.seq, held));
+    let caught_up = |w: &World| {
+        let l = &w.nodes[a].member.as_ref().unwrap().core;
+        w.nodes[m].member.as_ref().is_some_and(|x| {
+            x.core.published() >= l.committed()
+                && x.core.receiving().is_none()
+                && !l.behind().contains(&x.core.me())
+        })
+    };
+    if !w.run_until(60 * election, caught_up)? {
+        return Err(w.fail(Check::Settle, "M did not catch up"));
+    }
+    if w.cov.digest_drops != 1 || w.cov.installs == 0 {
+        return Err(w.fail(
+            Check::Settle,
+            format!(
+                "M dropped {} copies by their digest and installed {}",
+                w.cov.digest_drops, w.cov.installs
+            ),
+        ));
+    }
+    Ok(w)
+}
+
+/// [`rows_of_an_earlier_copy`], nothing planted: M drops the mixed copy by
+/// its digest and installs A's state.
+#[test]
+fn rows_of_an_earlier_copy_are_bound_out_by_the_table_s_digest() {
+    rows_of_an_earlier_copy(None).unwrap_or_else(|e| panic!("{e}"));
 }
 
 /// The messages of a copy keep their bounds (section 7.5, "State, as
@@ -9494,6 +9816,7 @@ fn a_copy_s_messages_past_their_bounds_are_malformed() {
         format: crate::page::FORMAT_VERSION,
         trees,
         pages: u64::from(trees),
+        digest: [0; 32],
     };
     let want = |places: Vec<Place>| Body::StateWant {
         copy: 1,
@@ -9538,6 +9861,7 @@ fn a_copy_s_messages_past_their_bounds_are_malformed() {
         format: crate::page::FORMAT_VERSION,
         trees: 2,
         pages: 2,
+        digest: [0; 32],
     };
     assert!(!core.well_formed(&message(1, at(0, 0))));
     assert!(!core.well_formed(&message(1, at(3, 2))));
@@ -9554,6 +9878,7 @@ fn a_copy_s_messages_past_their_bounds_are_malformed() {
         format: crate::page::FORMAT_VERSION,
         trees: 2,
         pages: 1,
+        digest: [0; 32],
     };
     assert!(!core.well_formed(&message(1, short)));
 }
@@ -9623,6 +9948,7 @@ fn a_member_takes_an_offer_only_from_its_leader_of_its_term_and_start() {
             format,
             trees: 2,
             pages: 40,
+            digest: [4; 32],
         },
     };
     let begins = |actions: &[Action]| {
@@ -9691,6 +10017,7 @@ fn a_member_takes_an_offer_only_from_its_leader_of_its_term_and_start() {
             format,
             trees: 2,
             pages: 40,
+            digest: [hash; 32],
         },
     };
     let went_on = c.receive(copy_of(8, 9, 4));
@@ -10044,6 +10371,7 @@ fn copy_overtaken(plant: Option<Plant>, upto: u64) -> Outcome<World> {
             format: crate::page::FORMAT_VERSION,
             trees: offered.trees,
             pages: offered.pages,
+            digest: offered.digest.0,
         }),
     )?;
     if w.core_of(m).receiving().is_none() {
@@ -10145,23 +10473,10 @@ fn a_copy_the_member_publishes_past_is_dropped_and_the_member_runs_on() {
 /// sent, each within the bounds a member checks: its entry's term raised
 /// to the leader's own, a bit of its hash flipped, its index raised by one
 /// to an entry the leader has shown committed.
-const OFFER_CHANGES: [fn(&mut Message); 3] = [
-    |m| {
-        let term = m.term;
-        if let Body::StateOffer { at, .. } = &mut m.body {
-            at.term = term;
-        }
-    },
-    |m| {
-        if let Body::StateOffer { hash, .. } = &mut m.body {
-            hash[3] ^= 0x20;
-        }
-    },
-    |m| {
-        if let Body::StateOffer { at, .. } = &mut m.body {
-            at.index += 1;
-        }
-    },
+const OFFER_CHANGES: [crate::copy::Forge; 3] = [
+    |at, _| at.term = 2,
+    |at, _| at.hash.0[3] ^= 0x20,
+    |at, _| at.index += 1,
 ];
 
 /// The fourth review by reading of #1896, finding 1, as a fixed schedule:
@@ -10172,8 +10487,10 @@ const OFFER_CHANGES: [fn(&mut Message); 3] = [
 /// make 37 durable and L commits it, but A never hears the commit. L starts
 /// again and wins term 2 with A's vote, and its appends to A are lost from
 /// then on. M starts again; L finds it behind and offers its checkpoint at
-/// 36 of term 1, and every offer reaches M changed by
-/// [`OFFER_CHANGES`]`[case]`, every page honest. M must refuse the install,
+/// 36 of term 1, the entry it offers changed by [`OFFER_CHANGES`]`[case]`
+/// and its table's digest computed over it (a leader's own mistake, which
+/// the digest does not hold against: section 7.1, "Trust"; changed in
+/// flight, the digest drops the copy), every page honest. M must refuse the install,
 /// its member as it was. Then L is cut off; A and M elect a leader, which
 /// must hold 37. Planted (`Plant::OfferUnchecked`, `b413de041`'s install),
 /// M installs the state under the offer's entry: with the term raised, A
@@ -10251,7 +10568,12 @@ fn offer_against_its_state(plant: Option<Plant>, case: usize) -> Outcome<World> 
     w.take(|_, f, t| f == l && t == a);
     w.split = Some((vec![true, false, true], u64::MAX));
     // M starts again, behind: L offers its checkpoint at 36, changed.
-    w.change_offer = Some(OFFER_CHANGES[case]);
+    w.nodes[l]
+        .member
+        .as_mut()
+        .unwrap()
+        .store
+        .forge_pins(Some(OFFER_CHANGES[case]));
     w.nodes[m].sim.restart();
     w.open(m)?;
     let done = |w: &World| {

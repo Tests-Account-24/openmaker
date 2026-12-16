@@ -53,7 +53,7 @@ impl PageStore for Fresh<'_> {
 }
 
 /// What a leader offers for a copy: the state's entry and its number of
-/// trees, in this build's tree format.
+/// trees, in this build's tree format, and the digest of its table.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Offered {
     pub at: EntryId,
@@ -61,6 +61,8 @@ pub struct Offered {
     /// The most pages the state can have: the pages the leader's file held
     /// in use when it pinned it.
     pub pages: u64,
+    /// The digest of the state's table ([`crate::copy::table_digest`]).
+    pub digest: Hash,
 }
 
 /// What a complete copy's staged state holds, read before its install.
@@ -105,7 +107,12 @@ impl Store {
         {
             self.serving.remove(&to);
             match Serving::pin(&self.pages, copy, start) {
-                Ok(serving) => {
+                #[allow(unused_mut)]
+                Ok(mut serving) => {
+                    #[cfg(test)]
+                    if let Some(forge) = self.forge_pins {
+                        serving.forge(forge);
+                    }
                     self.serving.insert(to, serving);
                 }
                 Err(_) => return Ok(None),
@@ -116,6 +123,7 @@ impl Store {
             at: s.at,
             trees: s.trees().len() as u32,
             pages: s.pages,
+            digest: s.digest,
         }))
     }
 
@@ -170,6 +178,29 @@ impl Store {
         self.copy_plant = Some(plant);
     }
 
+    /// Why each copy was dropped part way, oldest first.
+    #[cfg(test)]
+    pub(crate) fn copy_drops(&self) -> &[String] {
+        &self.copy_drops
+    }
+
+    /// Makes this store a leader whose offers and tables are wrong, its
+    /// digests computed over them ([`crate::copy::Serving::forge`]), from
+    /// its next pin on.
+    #[cfg(test)]
+    pub(crate) fn forge_pins(&mut self, forge: Option<crate::copy::Forge>) {
+        self.forge_pins = forge;
+    }
+
+    /// The checkpoint pinned for member `to`, as it is on the leader's disk
+    /// whatever a test forged: its entry's index, and each tree's name and
+    /// its root's hash.
+    #[cfg(test)]
+    pub(crate) fn pinned_table(&self, to: ServerId) -> Option<(u64, Vec<(TreeName, Hash)>)> {
+        let s = self.serving.get(&to)?;
+        Some((s.entry()?, s.pinned_table()?))
+    }
+
     /// Every page of every tree of the newest version read back, each
     /// checked against the hash its parent holds: the number of pages, or
     /// the first that fails.
@@ -209,23 +240,25 @@ impl Store {
         }
     }
 
-    /// Begins a copy of a state at `at` of `trees` trees and at most `pages`
-    /// pages, replacing any other. Not begun (`false`) when the state is not
-    /// past the published entry, or the page file refuses it: the page
-    /// file's versions only move on, and the pages the copy must take at
-    /// the least do not fit.
+    /// Begins a copy of a state at `at` of `trees` trees, whose table has
+    /// the digest `digest`, and at most `pages` pages, replacing any other.
+    /// Not begun (`false`) when the state is not past the published entry,
+    /// or the page file refuses it: the page file's versions only move on,
+    /// and the pages the copy must take at the least do not fit.
     pub(crate) fn begin_state_copy(
         &mut self,
         at: EntryId,
         trees: u32,
         pages: u64,
+        digest: Hash,
     ) -> Result<bool, WriteError> {
         self.usable()?;
         self.copying = None;
         if at.index <= self.published.position.index {
             return Ok(false);
         }
-        match Receiving::begin(&self.pages, self.published.pin.clone(), at, trees, pages) {
+        let own = self.published.pin.clone();
+        match Receiving::begin(&self.pages, own, at, trees, digest, pages) {
             #[allow(unused_mut)]
             Ok(mut r) => {
                 #[cfg(test)]
@@ -235,6 +268,7 @@ impl Store {
                     self.copy_plant == Some(super::CopyPlant::PagesKept),
                     self.copy_plant == Some(super::CopyPlant::KeptUnchecked),
                     self.copy_plant == Some(super::CopyPlant::Uncapped),
+                    self.copy_plant == Some(super::CopyPlant::DigestUnchecked),
                 );
                 self.copying = Some(r);
                 Ok(true)
@@ -277,6 +311,8 @@ impl Store {
                 if self.pages.failed() {
                     return Err(self.stop(format!("a copy's page file failed: {e}")));
                 }
+                #[cfg(test)]
+                self.copy_drops.push(e.to_string());
                 Ok(None)
             }
         }
