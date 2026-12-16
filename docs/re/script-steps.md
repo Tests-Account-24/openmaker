@@ -2107,12 +2107,15 @@ c  3 3   15   5   1    .2 1   3   3                  3    3    ?                
 SNRI by B is `11 8 15`, `1 7 3` and `10` (repetitions 2 and 3 empty) in
 FMPXMLRESULT, and `11|15|18`, `1|15|18`, `10|15|18` in tab.
 
-OpenMaker Server, running the same scripts over the file FileMaker
-generated for x05, differs in:
+OpenMaker Server ran the same scripts over the file FileMaker generated
+for x05. The following differences were recorded in that run.
 
 - repeating summaries ([#190](https://github.com/OpenMaker-Dev/openmaker/issues/190));
 - `GetSummary ( s ; s )` and the grand row of restarting running summaries
-  and subtotaled fractions ([#191](https://github.com/OpenMaker-Dev/openmaker/issues/191));
+  and subtotaled fractions ([#191](https://github.com/OpenMaker-Dev/openmaker/issues/191)).
+  The shared summary calculation now gives 15, 5 and 1 for SRT, SRCR and
+  SFS in the sorted `gets s` case, checked against the recorded values
+  without rerunning the server battery.
 - a subtotaled fraction of an empty value that starts its group ([#192](https://github.com/OpenMaker-Dev/openmaker/issues/192));
 - invalid summaries, error 15 and no file ([#193](https://github.com/OpenMaker-Dev/openmaker/issues/193);
   OpenMaker now writes them in the forms above, checked by unit tests,

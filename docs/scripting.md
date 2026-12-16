@@ -1083,8 +1083,11 @@ dBase, and for imports Excel 97-2004 `.xls` too.
   inference. FileMaker Pro's behavior here is unmeasured.
 - In a grouped export a summary without a break field shows the grand
   summary on the first row only. Running totals and counts cover every
-  group. A fraction of a nonzero total is 1, even when the subtotal
-  field is missing from the sort.
+  group, even when the running values restart. A fraction of a nonzero
+  total is 1, including a subtotaled fraction, whether its break field
+  is in the sort or missing from it. These rules match FileMaker Server
+  26.0.3's x05 results. Grouped exports with restart or subtotal remain
+  unmeasured in FileMaker Pro.
 - If the [requested group field is missing from the sort](https://github.com/OpenMaker-Dev/openmaker/issues/194),
   the export omits columns summarized by it. With no remaining groups,
   each record gets a row. An unsorted found set keeps the grand summaries
