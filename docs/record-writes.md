@@ -194,13 +194,18 @@ OpenMaker does the same with the window's record session
   record is computed with the clock and
   UUID drawn at New Record, so a key a script read is the key stored. A
   modification timestamp therefore also takes New Record's time (inferred:
-  when FileMaker takes it for a new record is not measured). A refusal
-  before any record data is submitted, such as a validation, keeps the session open
-  and the record held, and leaves the session as the commit found it
-  (`DataProvider::mark_record_session`, `rollback_record_session`): the
-  window keeps its changes, and the next commit writes them once. A
-  related record the refused commit created or locked stays locked under
-  the session, its id used, until the session ends.
+  when FileMaker takes it for a new record is not measured).
+- **A refusal before any file's commit** keeps the session open and its
+  records held. This includes a failed validation or a failed upload
+  (op14). The window
+  rolls back just the changes staged for that save
+  (`DataProvider::mark_record_session`, `rollback_record_session`) and keeps
+  its edits for another attempt. A related record the attempt created or
+  locked stays locked under the session, its ID used, until the session
+  ends. Once the client attempts the commit (op70), the host may have
+  applied it even if the reply fails. OpenMaker does not reopen a
+  single-file session in that case. FileMaker Pro's handling of a failed
+  upload is unmeasured ([#2004](https://github.com/OpenMaker-Dev/openmaker/issues/2004)).
 - **Revert Record, Delete Record, or closing the window** ends it with
   op65. Nothing of the record was on the host, so nothing is deleted and
   no other client's change can be lost.

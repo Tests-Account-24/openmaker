@@ -3874,10 +3874,9 @@ impl NativeProvider {
     }
 
     /// A window record session's commit (`DataProvider::commit_record_session`):
-    /// [`Self::commit`], except that a refusal before any record data is submitted puts
-    /// the transaction back, its records still held, as FileMaker Pro keeps
-    /// a record open whose commit was refused. The serial numbers the
-    /// refused attempt reserved stay used.
+    /// [`Self::commit`], except that a refusal before the commit request
+    /// (op70) puts the transaction back with its records still held.
+    /// The serial numbers the refused attempt reserved stay used.
     pub(crate) fn commit_keeping(
         &mut self,
         skip_validation: bool,
@@ -3895,7 +3894,7 @@ impl NativeProvider {
                 return Err(error);
             }
         };
-        // submit_commit verifies both forms of the expected row, including
+        // submit_prepared verifies both forms of the expected row, including
         // the count. A held row with no changed fields may have no upload.
         let version = current.and_then(|key| {
             let row = prepared.iter().find(|p| (p.table.id, p.record) == key)?;
@@ -3904,10 +3903,11 @@ impl NativeProvider {
                 .map(|(_, v)| *v)
                 .or_else(|| row.expected.as_ref().map(|(_, v)| *v))
         });
-        match self.submit_commit(PreparedCommit {
+        let commit = PreparedCommit {
             transaction,
             prepared,
-        }) {
+        };
+        match self.submit_or_restore(commit, true) {
             CommitOutcome::Committed => Ok(version),
             CommitOutcome::NotSubmitted(error) | CommitOutcome::Ambiguous(error) => Err(error),
         }
@@ -4120,13 +4120,28 @@ impl NativeProvider {
     /// commit them all in one op70 and read every record back. The
     /// transaction ends either way (op65).
     pub(crate) fn submit_commit(&mut self, commit: PreparedCommit) -> CommitOutcome {
+        self.submit_or_restore(commit, false)
+    }
+
+    /// A window saving this file alone needs its original transaction to
+    /// roll back the work staged for this attempt. Uploads are temporary
+    /// until op70. Once attempted, the commit may already have taken effect.
+    fn submit_or_restore(
+        &mut self,
+        commit: PreparedCommit,
+        keep_on_refusal: bool,
+    ) -> CommitOutcome {
         let PreparedCommit {
             transaction,
             prepared,
         } = commit;
         let mut submitted = false;
         let result = self.submit_prepared(&transaction, prepared, &mut submitted);
-        self.end_taken(&transaction, submitted);
+        if keep_on_refusal && result.is_err() && !submitted {
+            self.transaction = Some(transaction);
+        } else {
+            self.end_taken(&transaction, submitted);
+        }
         match result {
             Ok(()) => CommitOutcome::Committed,
             Err(error) if submitted => CommitOutcome::Ambiguous(error),
