@@ -3,7 +3,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use om_hbam::{serial, KeyTree};
 
-use crate::ObjectStore;
+use crate::{LayoutObject, ObjectStore};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LibraryImageFormat {
@@ -49,6 +49,19 @@ pub struct LibraryImage {
     pub data: Vec<u8>,
 }
 
+/// The library items `object` shows as a button's, popover button's or
+/// graphic's `libraryKey`: the uses FileMaker counts (layout-model.md 10.8).
+pub fn library_keys(object: &LayoutObject) -> impl Iterator<Item = u64> {
+    [
+        object.button.as_ref().map(|b| b.library_key),
+        object.popover_button.as_ref().map(|b| b.library_key),
+        object.graphic.as_ref().map(|g| g.library_key),
+    ]
+    .into_iter()
+    .flatten()
+    .filter(|key| *key != 0)
+}
+
 pub(crate) fn decode_images(
     tree: &KeyTree<'_>,
     objects: &ObjectStore,
@@ -56,19 +69,7 @@ pub(crate) fn decode_images(
     let Some(library) = tree.at(&[31, 5]) else {
         return BTreeMap::new();
     };
-    let keys: BTreeSet<_> = objects
-        .objects
-        .iter()
-        .flat_map(|object| {
-            [
-                object.button.as_ref().map(|button| button.library_key),
-                object.graphic.as_ref().map(|graphic| graphic.library_key),
-            ]
-            .into_iter()
-            .flatten()
-            .filter(|key| *key != 0)
-        })
-        .collect();
+    let keys: BTreeSet<_> = objects.objects.iter().flat_map(library_keys).collect();
     keys.into_iter()
         .filter_map(|key| {
             let member = library.child(&serial::encode(key))?;
@@ -135,7 +136,7 @@ fn decode_stream(data: &[u8]) -> Option<LibraryImage> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{ButtonObject, Layout, LayoutObject};
+    use crate::{ButtonObject, Layout};
     use om_hbam::{KeySegment, Node};
 
     fn node<'a>(key: &'a [u8], value: Option<&'a [u8]>, children: Vec<Node<'a>>) -> Node<'a> {
@@ -209,8 +210,11 @@ mod tests {
 
     #[test]
     fn decode_from_tree_hydrates_button_images_and_tolerates_missing_library() {
-        // One button object (id 7) references library key 1.
-        let store = [0x12, 9, 8, 10, 16, 7, 0x82, 1, 2, 0x20, 1];
+        // Only the popover button references the second image.
+        let store = [
+            0x12, 9, 8, 10, 16, 7, 0x82, 1, 2, 0x20, 1, // buttonObj
+            0x12, 9, 8, 14, 16, 8, 0x8a, 1, 2, 0x20, 2, // popoverButtonObj
+        ];
         let image = b"<?xml version='1.0'?><svg xmlns='http://www.w3.org/2000/svg'></svg>";
         let layout = node(
             &[4],
@@ -235,11 +239,15 @@ mod tests {
             vec![node(
                 &[5],
                 None,
-                vec![node(&[1], None, vec![node(b"SVG ", Some(image), vec![])])],
+                vec![
+                    node(&[1], None, vec![node(b"SVG ", Some(image), vec![])]),
+                    node(&[2], None, vec![node(b"SVG ", Some(b"<svg/>"), vec![])]),
+                ],
             )],
         ));
         let layout = Layout::decode_from_tree(&tree, 2).unwrap().unwrap();
         assert_eq!(layout.library_images[&1].data, image);
+        assert_eq!(layout.library_images[&2].data, b"<svg/>");
         assert_eq!(
             layout.library_images[&1].format.mime_type(),
             "image/svg+xml"

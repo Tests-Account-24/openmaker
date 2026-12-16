@@ -42,6 +42,7 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 
 use om_hbam::slot::be_uint;
 use om_hbam::{serial, OwnedNode};
+pub use om_layout::library::library_keys;
 use om_layout::object::AutosizingAnchors;
 use om_layout::wire::{Fields, RawValue, Value};
 use om_layout::{LayoutDef, LayoutObject, ObjectKind, ObjectStore, Rect};
@@ -459,19 +460,6 @@ pub fn uses_library(object: &LayoutObject) -> bool {
             .as_ref()
             .and_then(|s| s.local_styles.as_ref())
             .is_some_and(style_image)
-}
-
-/// The library items `object` shows as a button's, popover button's or
-/// graphic's `libraryKey`: the uses FileMaker counts (layout-model.md 10.8).
-pub fn library_keys(object: &LayoutObject) -> impl Iterator<Item = u64> {
-    [
-        object.button.as_ref().map(|b| b.library_key),
-        object.popover_button.as_ref().map(|b| b.library_key),
-        object.graphic.as_ref().map(|g| g.library_key),
-    ]
-    .into_iter()
-    .flatten()
-    .filter(|key| *key != 0)
 }
 
 /// Whether `styles` holds an image from the file's library: a property's

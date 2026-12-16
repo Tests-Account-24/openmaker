@@ -23,6 +23,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     layout.id, object.id, button.library_key, button.icon_size, button.display_type
                 );
             }
+            if let Some(button) = &object.popover_button {
+                println!(
+                    "layout={} popover_button={} key={} size={} display={}",
+                    layout.id, object.id, button.library_key, button.icon_size, button.display_type
+                );
+            }
             if let Some(graphic) = &object.graphic {
                 println!(
                     "layout={} graphic={} key={} format={}",
