@@ -1989,10 +1989,13 @@ Limits:
   Export Field Contents.
 - While edit preparation holds a menu command's field exit, later menu
   choices are ignored. File > Close can still cancel the pending edit.
-- An Insert shortcut typed in the same frame as other keys runs its step
-  after the editor took those keys. If field traversal is pending or its
-  key shares the frame, the Insert shortcut is dropped. Command-minus
-  still belongs to Insert while the field is entered.
+- An [Insert shortcut](https://github.com/OpenMaker-Dev/openmaker/issues/542)
+  in a batch of keystrokes uses the caret and selection left by earlier
+  edits. Later typing in that batch waits for the step and goes to the
+  same editor if it still has focus. If field traversal is pending or its
+  key shares the frame, OpenMaker drops the Insert shortcut. Command-minus
+  still belongs to Insert while the field is entered. This timing is
+  unmeasured in FileMaker Pro.
 - ⌘- inserts the date while a field is entered and zooms out otherwise;
   FileMaker Pro's own shortcut for Zoom Out is unmeasured.
 
