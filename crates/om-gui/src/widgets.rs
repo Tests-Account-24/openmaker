@@ -186,10 +186,15 @@ pub(crate) fn toolbar_button(
     toolbar_caption(ui, column, caption, enabled);
     if response.has_focus() {
         // The button has no bezel: the ring follows its column, inside the
-        // toolbar and clear of the neighboring columns.
+        // toolbar and clear of the neighboring columns, widened where a
+        // caption nearly fills the column (New Layout / Report's is 106 pt
+        // of 108), so its sides stay 3 pt clear of the caption and its
+        // rounded corners clear it too.
+        let ring = column.shrink2(vec2(4.0, 6.0));
+        let width = ring.width().max(caption_width(ui, caption) + 2.0);
         focus_ring(
             ui.painter(),
-            column.shrink2(vec2(4.0, 6.0)),
+            Rect::from_center_size(ring.center(), vec2(width, ring.height())),
             theme::CONTROL_RADIUS,
         );
     }
@@ -436,6 +441,7 @@ pub(crate) fn segmented(ui: &mut Ui, segments: &[&str], selected: usize) -> Opti
     );
     let mut clicked = None;
     let mut focused = None;
+    let mut labels = Vec::with_capacity(segments.len());
     let mut left = rect.left();
     for (index, (segment, width)) in segments.iter().zip(&widths).enumerate() {
         let segment_rect = Rect::from_min_size(pos2(left, rect.top()), vec2(*width, rect.height()));
@@ -452,17 +458,15 @@ pub(crate) fn segmented(ui: &mut Ui, segments: &[&str], selected: usize) -> Opti
                 Stroke::new(1.0, theme::DIVIDER),
             );
         }
-        painter.text(
+        labels.push((
             segment_rect.center(),
-            Align2::CENTER_CENTER,
             *segment,
-            theme::small(),
             if is_selected {
                 theme::ON_ACCENT
             } else {
                 theme::TEXT
             },
-        );
+        ));
         response.widget_info(|| WidgetInfo::selected(Role::Button, true, is_selected, *segment));
         if response.has_focus() {
             focused = Some(segment_rect);
@@ -471,9 +475,26 @@ pub(crate) fn segmented(ui: &mut Ui, segments: &[&str], selected: usize) -> Opti
             clicked = Some(index);
         }
     }
-    // After every segment, so the next one's fill cannot cover it.
+    // After every segment, so the next one's fill cannot cover it, and
+    // across the segment's edge rather than outside it: the layout bar
+    // leaves 4.5 pt above and below the control, too little to keep a ring
+    // 2 pt outside it clear of the bar's rules. A 1 pt `CONTROL_BG` band
+    // either side keeps the ring 3:1 where it crosses a selected
+    // segment's `ICON` fill.
     if let Some(segment_rect) = focused {
-        focus_ring(painter, segment_rect, 4);
+        let corners = CornerRadius::same(4);
+        for (width, color) in [(4.0, theme::CONTROL_BG), (2.0, theme::FOCUS_RING)] {
+            painter.rect_stroke(
+                segment_rect,
+                corners,
+                Stroke::new(width, color),
+                StrokeKind::Middle,
+            );
+        }
+    }
+    // Labels last, so the band never covers a descender.
+    for (center, text, color) in labels {
+        painter.text(center, Align2::CENTER_CENTER, text, theme::small(), color);
     }
     clicked
 }
@@ -679,8 +700,9 @@ pub(crate) fn dialog_button(ui: &mut Ui, label: &str, default: bool, enabled: bo
 /// (`docs/design.md`, "Focus ring").
 ///
 /// Controls draw it while `has_focus()`. egui gives a button the focus only
-/// from the keyboard (Tab) or a request, never on a click, so a click
-/// leaves no ring behind.
+/// from the keyboard (Tab) or a request, not on a click: clicking an
+/// unfocused button shows no ring, but clicking the focused one keeps the
+/// focus and the ring until a click elsewhere, Escape or Tab moves it.
 pub(crate) fn focus_ring(painter: &egui::Painter, rect: Rect, radius: u8) {
     painter.rect_stroke(
         rect.expand(2.0),

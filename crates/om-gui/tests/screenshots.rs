@@ -129,6 +129,14 @@ fn screenshots() {
 
     click(&mut app, "Edit Layout");
     save(&mut app, "11-layout-mode");
+    // The widest toolbar caption: its ring must stay clear of it.
+    app.get_by_label("New Layout / Report").focus();
+    save_focused_to(
+        &mut app,
+        &dir,
+        "New Layout / Report",
+        "11b-new-layout-report-focused",
+    );
     click(&mut app, "Exit Layout");
 
     click(&mut app, "Preview");
