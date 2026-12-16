@@ -3829,14 +3829,24 @@ fn body_editor() -> By<'static> {
 // While the related records load, the creation row alone can supply an
 // editor. Check which row is first before giving it focus or counting rows.
 fn wait_for_first_body(app: &mut common::App, expected: &str) {
+    wait_for_body(app, 0, expected);
+}
+
+/// Wait until the window has settled with the Notes::Body editor of
+/// portal row `index` (from 0) showing `expected`. After the dialog of the
+/// script that went to the layout closes, a loaded machine can still be
+/// reading the portal's records: for some frames the portal shows no
+/// rows, or its rows without their fields
+/// ([#2051](https://github.com/OpenMaker-Dev/openmaker/issues/2051)).
+fn wait_for_body(app: &mut common::App, index: usize, expected: &str) {
     common::wait_until(
         app,
-        &format!("first portal editor showing {expected:?}"),
+        &format!("portal editor {index} showing {expected:?}"),
         |app| {
             app.state().is_settled()
                 && app
                     .query_all(body_editor())
-                    .next()
+                    .nth(index)
                     .and_then(|node| node.value())
                     .as_deref()
                     == Some(expected)
@@ -4070,10 +4080,8 @@ fn a_script_reads_the_selection_in_the_active_portal_row() {
     });
     let mut app = open(&hosted);
     expect(&mut app, "Show portals", "on Portals");
-    let body = By::new()
-        .role(egui::accesskit::Role::TextInput)
-        .label("Notes::Body");
-    app.query_all(body).nth(1).unwrap().focus();
+    wait_for_body(&mut app, 1, "second");
+    app.query_all(body_editor()).nth(1).unwrap().focus();
     app.run_steps(2);
     app.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
     app.run_steps(2);
@@ -6912,6 +6920,7 @@ fn a_paused_script_uses_the_selected_portal_record() {
     });
     let mut app = open(&hosted);
     expect(&mut app, "Show portals", "on Portals");
+    wait_for_body(&mut app, 1, "second");
     app.query_all(By::new().label("Notes::Extra"))
         .nth(1)
         .unwrap()
@@ -6986,6 +6995,7 @@ fn a_protected_click_follows_the_record_before_next() {
     });
     let mut app = open(&hosted);
     expect(&mut app, "Show portals", "on Portals");
+    wait_for_body(&mut app, 1, "second");
     app.query_all(By::new().label("Notes::Extra"))
         .nth(1)
         .unwrap()
