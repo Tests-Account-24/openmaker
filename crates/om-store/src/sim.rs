@@ -485,6 +485,18 @@ impl Sim {
         world.collect();
     }
 
+    /// A second machine whose device and cache hold what this one's hold
+    /// now, with its fault draws, placed faults and step count, and no
+    /// process running, as [`Sim::restart`] leaves one: for a test that
+    /// tries several things on one disk. This machine is left as it is.
+    pub fn fork(&self) -> Sim {
+        let fork = Sim {
+            world: Arc::new(Mutex::new(self.world().clone())),
+        };
+        fork.restart();
+        fork
+    }
+
     /// What happened so far.
     pub fn events(&self) -> Vec<Event> {
         self.world().events.clone()
@@ -832,6 +844,7 @@ impl File for SimFile {
 }
 
 /// The machine's state.
+#[derive(Clone)]
 struct World {
     /// The record of the lock the running process holds (for
     /// [`Fs::owns`]).
@@ -877,12 +890,13 @@ struct StoreEntry {
     durable: bool,
 }
 
+#[derive(Clone)]
 enum Node {
     File(FileNode),
     Folder(FolderNode),
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct FileNode {
     durable: Vec<u8>,
     cache: Vec<u8>,
@@ -893,7 +907,7 @@ struct FileNode {
     lost: Vec<(u64, u64)>,
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct FolderNode {
     durable: BTreeMap<String, u64>,
     cache: BTreeMap<String, u64>,
@@ -901,6 +915,7 @@ struct FolderNode {
 }
 
 /// A write the device has not been given yet.
+#[derive(Clone)]
 enum FileOp {
     /// The file grows to this size (with zeros).
     Extend(u64),
@@ -912,6 +927,7 @@ enum FileOp {
 
 /// A folder change the device has not been given yet. Each names the node
 /// it concerns, and lands only where the entry still is that node.
+#[derive(Clone)]
 enum FolderOp {
     Link(String, u64),
     Unlink(String, u64),

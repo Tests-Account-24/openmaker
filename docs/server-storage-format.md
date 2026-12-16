@@ -3300,8 +3300,11 @@ over.
    into the pair the newest checkpoint does not hold, each flushed. The copy's pages are on disk
    already, so the checkpoint writes only the pages still in memory that
    the new trees reach.
-4. Both slots of the other pair are cleared (zeros, 4.2), each flushed:
-   the older checkpoint is retired. In memory, the room held for open
+4. Both slots of the other pair are cleared (zeros, 4.2), each flushed
+   (`PageFile::retire_older`): the older checkpoint is retired, whether
+   the log is kept or discarded (server-storage.md 7.5, step 4, says why).
+   From here until the member's next checkpoint of its own, the install's
+   is the page file's only checkpoint. In memory, the room held for open
    groups (4.8) becomes what the installed state's open groups hold, as at
    an open (6.2); nothing of it is written.
 5. The log, as the record says:
@@ -3319,9 +3322,10 @@ over.
 |---|---|---|
 | during step 0 | the old copy of `state` in one slot at least, or the record in one: the old checkpoints and log, whole | opens on the old state; a record it reads names a checkpoint number the newest checkpoint does not carry, so it clears it (both slots) first |
 | after step 0, before step 3's first superblock copy | the record, the old checkpoints and log, whole; the copy's pages are free | the same |
-| during step 3 or 4 | the record, and the old newest checkpoint or the new one as the newest | on the old one, as above; on the new one, finishes the install |
-| after step 3 or 4, before step 5's update of `state` | the record, the new checkpoint the newest, the old log | finishes the install as the record says |
-| during step 5's update | the new run, marker and no record in one slot, or the record and the old log | reads the newer whole copy: the installed state and its new log; or, passing over a torn copy, the record, and finishes the install |
+| during step 3 | the record; the old checkpoints whole; the new one in no slot of its pair, or in one or two | on the old newest, as above; on the new one, finishes the install: step 4, then step 5 |
+| during step 4 | the record; the new checkpoint the newest; the older one's copy in one slot of the other pair, or in none; the old log | finishes the install: step 4, then step 5 |
+| after step 4, before step 5's update of `state` | the record; the new checkpoint the only one; the old log | the same; its step 4 writes zeros over zeros |
+| during step 5's update | the new run, marker and no record in one slot, or the record and the old log | reads the newer whole copy: the installed state and its new log; or, passing over a torn copy, the record, and finishes the install: step 4 again, then step 5 |
 | after step 5 | the installed state and its log | opens on it; segment files `state` no longer lists are removed (3.1) |
 
 **The record names its checkpoint by number.** The number step 0 takes
@@ -3337,8 +3341,22 @@ therefore never obeyed but by the checkpoint it names.
 
 **An open that finishes an install** acts on the record alone, never on
 the shape of the disk. With the newest checkpoint of the recorded number
-(and at the recorded entry: index, term and hash), it does step 5 as the
-record says, before it judges the log:
+(and at the recorded entry: index, term and hash), it does every step the
+install had left, in the install's order, before it judges the log.
+
+Step 4: both slots of the other pair cleared, each flushed, by the
+install's own code (`PageFile::retire_older`), whatever they hold. The
+page file's open (4.6) writes the older checkpoint's copy back into both
+slots of the other pair while one of them still shows it, as a cut from
+step 3's first superblock copy to the end of step 4 leaves them. Left
+there, it would be a fallback that a discarded log no longer leads from:
+with the install's checkpoint damaged later, an open would fall back on
+it and find a gap where the log's first entry should follow it, and the
+only route left, an acceptance of that gap, would give up every entry
+from the older checkpoint on, committed ones among them. The install's
+step 4 does not ask whether the log is kept, and neither does the open.
+
+Step 5, the log, as the record says:
 - keeping the log: its last step needs nothing of the log past the
   entry, which the install found durable with its hash, so one update of
   `state`, both slots, raises the committed position to the entry and
@@ -3348,7 +3366,12 @@ record says, before it judges the log:
 - discarding the log: it discards the log (`Log::open_discarding`)
   without reading it, so no damage of that log stops the open; a plan or
   an acceptance of damage to it (6.2) is refused, saying that the plain
-  open finishes the install with nothing of that log to accept.
+  open finishes the install with nothing of that log to accept; the
+  refusal comes before step 4.
+
+The record stays in `state` until step 5's update, which comes last, and
+each try writes the same bytes: a crash at any call of the open that
+finishes an install leaves a disk the next open finishes the same way.
 
 With any other checkpoint the newest, the install never took effect: the
 open clears the record and goes on as usual.

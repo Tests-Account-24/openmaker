@@ -6237,6 +6237,290 @@ fn a_damaged_log_after_a_crash_in_its_install_still_opens() {
     );
 }
 
+/// What the durable page file's superblock slots hold: the newest
+/// checkpoint's number, how many slots hold a copy of it, and how many hold
+/// a copy of an older one.
+fn superblock_slots(sim: &Sim) -> (u64, usize, usize) {
+    let copies = crate::pagefile::superblocks_in(&sim.durable(crate::pagefile::FILE).unwrap());
+    let newest = copies.iter().flatten().map(|sb| sb.number).max().unwrap();
+    let mine = copies.iter().flatten().filter(|sb| sb.number == newest);
+    let older = copies.iter().flatten().filter(|sb| sb.number < newest);
+    (newest, mine.count(), older.count())
+}
+
+/// The checkpoint number of the install the newest valid copy of `state`
+/// on the device records.
+fn install_recorded(sim: &Sim) -> Option<u64> {
+    crate::state::copies_in(&sim.durable(crate::state::FILE).unwrap())
+        .iter()
+        .flatten()
+        .max_by_key(|(number, _)| *number)
+        .and_then(|(_, v)| v.install)
+        .map(|i| i.checkpoint)
+}
+
+/// The shapes of a member's log under an install of a state at 30: it ends
+/// at 12, before the state; it runs past the state with 28 entries of the
+/// member's own; it holds the leader's 13 to 40 (kept).
+type Shape = (
+    &'static str,
+    fn(&[(u64, Payload)]) -> (Sim, Arc<dyn Fs>, Store),
+);
+const INSTALL_SHAPES: [Shape; 3] = [
+    ("its log ends before the state", |p| {
+        copy_member(82, &p[..12])
+    }),
+    ("its own log runs past the state", |p| {
+        member_with_tail(82, p, 12, 28)
+    }),
+    ("its log holds the state", |p| member_holding(82, p, 12, 40)),
+];
+
+/// From an install until the member's next checkpoint of its own, the
+/// install's checkpoint is the member's only one, however the install
+/// ended (format section 6.8; the third review by experiment's finding 1).
+/// The install of a state at 30 is cut at every disk call of its copy and
+/// install: power lost under every fate, or a write or a flush that fails.
+/// Where the next open comes up on the installed state, the member
+/// acknowledges entries after it (31 to 35; the shape that keeps its log
+/// holds them), and then the install's checkpoint is damaged: 4 bytes in
+/// each of its superblock copies, or 16 bytes of its first meta stream
+/// page. Every disk ends as the same damage ends after an install that ran
+/// whole: the open refused, the plan its message names refused, no
+/// approval offered, so that no route gives up an entry. Before the open
+/// did the install's step 4 too, a cut from the install's first superblock
+/// copy to the end of its step 4 left the older checkpoint as a fallback
+/// that the discarded log no longer leads from, and the route the messages
+/// name brought the member up at 13 out of repair, its entries 13 to 35
+/// given up.
+#[test]
+fn damage_to_an_install_s_checkpoint_ends_as_after_a_whole_install_however_it_was_cut() {
+    let payloads = copy_payloads(40);
+    let (_, _, mut leader) = copy_member(81, &payloads[..30]);
+    let acknowledge = |member: &mut Store| {
+        if member.durable_entry().0 < 35 {
+            for (file, payload) in &payloads[30..35] {
+                member.propose(1, *file, payload).unwrap();
+                member.flush_member(30).unwrap();
+            }
+        }
+    };
+    // The newest checkpoint damaged: both copies of its superblock, or the
+    // first page of its meta stream.
+    let damage = |sim: &Sim, superblocks: bool| {
+        let file = crate::pagefile::FILE;
+        let copies = crate::pagefile::superblocks_in(&sim.durable(file).unwrap());
+        let newest = copies.iter().flatten().map(|sb| sb.number).max().unwrap();
+        let slots: Vec<usize> = (0..crate::pagefile::SLOTS)
+            .filter(|&s| copies[s].is_some_and(|sb| sb.number == newest))
+            .collect();
+        if superblocks {
+            for s in &slots {
+                sim.damage(file, (s * crate::pagefile::SLOT + 40) as u64, 4)
+                    .unwrap();
+            }
+        } else {
+            let meta = copies[slots[0]].unwrap().meta.0;
+            sim.damage(file, meta * crate::page::PAGE_SIZE as u64 + 64, 16)
+                .unwrap();
+        }
+    };
+    // What the routes the messages name make of a disk: the open; when it
+    // fails, the plan of damage; a plan made, its acceptance, then the
+    // member's open.
+    let end = |fs: &Arc<dyn Fs>| -> String {
+        let open = match Store::open_member(fs.clone(), CONFIG, Fencing::Kept) {
+            Ok((m, _)) => {
+                return format!(
+                    "opened at {}, durable {}",
+                    m.published().index,
+                    m.durable_entry().0
+                )
+            }
+            Err(e) => e,
+        };
+        let approval = matches!(&open, OpenError::Pages(e) if e.give_up().is_some());
+        let plan = match Store::plan_damage(fs.clone(), CONFIG) {
+            Ok(plan) => plan,
+            Err(e) => {
+                return format!("refused: {open}; the plan refused: {e}; approval: {approval}")
+            }
+        };
+        if let Err(e) = Store::accept_damage(fs.clone(), CONFIG, &plan) {
+            return format!("refused: {open}; planned, the acceptance refused: {e}");
+        }
+        match Store::open_member(fs.clone(), CONFIG, Fencing::Kept) {
+            Ok((m, _)) => format!(
+                "refused: {open}; accepted: up at {}, durable {}, committed {}, repair {:?}",
+                m.published().index,
+                m.durable_entry().0,
+                m.committed_position(),
+                m.repair_record()
+            ),
+            Err(e) => format!("refused: {open}; accepted, then refused: {e}"),
+        }
+    };
+    let ends = |sim: &Sim| -> [String; 2] {
+        [true, false].map(|superblocks| {
+            let fork = sim.fork();
+            damage(&fork, superblocks);
+            end(&(Arc::new(fork.fs()) as Arc<dyn Fs>))
+        })
+    };
+    let cuts = [
+        (Fault::Crash, Fates::KeepAll),
+        (Fault::Crash, Fates::LoseAll),
+        (Fault::Crash, Fates::Drawn),
+        (Fault::FailWrite, Fates::Drawn),
+        (Fault::FailFlush, Fates::Drawn),
+    ];
+    let mut differ = Vec::new();
+    for (name, build) in INSTALL_SHAPES {
+        // The install whole: its calls, and the end of each damage.
+        let (calls, whole) = {
+            let (sim, _, mut member) = build(&payloads);
+            let begin = sim.steps();
+            copy_state(&mut leader, &mut member, 16 << 10)
+                .unwrap()
+                .unwrap();
+            let calls = sim.steps() - begin;
+            acknowledge(&mut member);
+            drop(member);
+            sim.restart();
+            (calls, ends(&sim))
+        };
+        for e in &whole {
+            assert!(
+                e.starts_with("refused") && e.ends_with("approval: false"),
+                "{name}: after a whole install: {e}"
+            );
+        }
+        let mut on_installed = 0;
+        for call in 1..=calls {
+            for (fault, fates) in cuts {
+                let (sim, fs, mut member) = build(&payloads);
+                sim.set_crash_fates(fates);
+                sim.place(sim.steps() + call, fault);
+                let _ = copy_state(&mut leader, &mut member, 16 << 10);
+                sim.unplace(fault);
+                drop(member);
+                sim.restart();
+                sim.set_crash_fates(Fates::Drawn);
+                let (mut member, _) = Store::open_member(fs, CONFIG, Fencing::Kept)
+                    .unwrap_or_else(|e| panic!("{name}, call {call}, {fault:?} {fates:?}: {e}"));
+                if member.published().index != 30 {
+                    continue;
+                }
+                on_installed += 1;
+                acknowledge(&mut member);
+                drop(member);
+                sim.restart();
+                for (got, want) in ends(&sim).iter().zip(&whole) {
+                    if got != want {
+                        differ.push(format!("{name}, call {call}, {fault:?} {fates:?}: {got}"));
+                    }
+                }
+            }
+        }
+        assert!(on_installed > 0, "{name}: no cut install took effect");
+    }
+    assert!(differ.is_empty(), "{}", differ.join("\n"));
+}
+
+/// The open that finishes an install outlasts a crash at every disk call
+/// of its own (format section 6.8), under every fate of what was not
+/// flushed, for an install that discards its log and one that keeps it.
+/// The install is cut after both copies of its checkpoint's superblock,
+/// before its step 4, so that both copies of the older checkpoint are
+/// still on disk; the open that finishes it is cut at each of its calls;
+/// and the next open comes up on the installed state, whole, with no
+/// record left and the install's checkpoint the only one on disk. Cuts
+/// land inside the open's step 4 and between it and the log's step, the
+/// record still in `state`.
+#[test]
+fn the_open_that_finishes_an_install_outlasts_a_crash_at_every_disk_call() {
+    let payloads = copy_payloads(40);
+    let (_, _, mut leader) = copy_member(81, &payloads[..30]);
+    let new = leader.root_hashes();
+    for (name, build) in [INSTALL_SHAPES[0], INSTALL_SHAPES[2]] {
+        let kept = name == INSTALL_SHAPES[2].0;
+        let calls = {
+            let (sim, _, mut member) = build(&payloads);
+            let begin = sim.steps();
+            copy_state(&mut leader, &mut member, 16 << 10)
+                .unwrap()
+                .unwrap();
+            sim.steps() - begin
+        };
+        let disk = (1..=calls)
+            .find_map(|call| {
+                let (sim, _, mut member) = build(&payloads);
+                sim.set_crash_fates(Fates::KeepAll);
+                sim.place(sim.steps() + call, Fault::Crash);
+                let _ = copy_state(&mut leader, &mut member, 16 << 10);
+                drop(member);
+                sim.restart();
+                sim.set_crash_fates(Fates::Drawn);
+                let (newest, mine, older) = superblock_slots(&sim);
+                (install_recorded(&sim) == Some(newest) && mine == 2 && older == 2).then_some(sim)
+            })
+            .unwrap_or_else(|| panic!("{name}: no cut between the checkpoint and step 4"));
+        // The open's calls, whole.
+        let calls = {
+            let fork = disk.fork();
+            let begin = fork.steps();
+            let (member, _) =
+                Store::open_member(Arc::new(fork.fs()), CONFIG, Fencing::Kept).unwrap();
+            assert_eq!(member.published().index, 30, "{name}");
+            drop(member);
+            fork.steps() - begin
+        };
+        let (mut inside, mut between) = (0, 0);
+        for call in 1..=calls {
+            for fates in [Fates::KeepAll, Fates::LoseAll, Fates::Drawn] {
+                let sim = disk.fork();
+                let fs: Arc<dyn Fs> = Arc::new(sim.fs());
+                sim.set_crash_fates(fates);
+                sim.place(sim.steps() + call, Fault::Crash);
+                drop(Store::open_member(fs.clone(), CONFIG, Fencing::Kept));
+                sim.unplace(Fault::Crash);
+                sim.restart();
+                sim.set_crash_fates(Fates::Drawn);
+                let (_, _, older) = superblock_slots(&sim);
+                if install_recorded(&sim).is_some() && fates != Fates::Drawn {
+                    inside += u64::from(older == 1);
+                    between += u64::from(older == 0);
+                }
+                let at = format!("{name}, call {call}, {fates:?}");
+                let (member, _) = Store::open_member(fs, CONFIG, Fencing::Kept)
+                    .unwrap_or_else(|e| panic!("{at}: {e}"));
+                assert_eq!(member.published().index, 30, "{at}");
+                assert_eq!(member.root_hashes(), new, "{at}");
+                trees_whole(&member).unwrap_or_else(|e| panic!("{at}: {e}"));
+                assert_eq!(member.log.state().values().install, None, "{at}");
+                assert_eq!(
+                    member.checkpoints().len(),
+                    1,
+                    "{at}: the older checkpoint kept"
+                );
+                if kept {
+                    assert_eq!(member.durable_entry().0, 40, "{at}");
+                } else {
+                    assert_eq!(member.log_base().index, 30, "{at}");
+                }
+                drop(member);
+                let (_, mine, older) = superblock_slots(&sim);
+                assert_eq!((mine, older), (2, 0), "{at}: the slots after the open");
+            }
+        }
+        assert!(
+            inside > 0 && between > 0,
+            "{name}: {inside} cuts inside the open's step 4, {between} between it and the log's \
+             step"
+        );
+    }
+}
+
 /// An open whose newest checkpoint lies past what the copy of `state` it
 /// reads covers, with no install recorded, is not taken for an install: a
 /// member that wrote entries 19 to 25 in one batch, acknowledged them and

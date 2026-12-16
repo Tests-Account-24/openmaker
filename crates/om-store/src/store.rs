@@ -1454,7 +1454,7 @@ impl Store {
             mut state,
             mut journal,
             pages,
-            checkpoint,
+            mut checkpoint,
             passed_over_state,
         } = Store::first_steps(&fs, config, approval, recorded)?;
         let start = start_of(&checkpoint);
@@ -1463,11 +1463,12 @@ impl Store {
         // checkpoint, and no checkpoint of this open or later is given it
         // either. With the newest checkpoint of that number (and at the
         // recorded entry), the install's checkpoint took effect, and the
-        // open finishes it as the record says: the log discarded, or kept
-        // and the record cleared once it is open. With any other checkpoint
-        // the newest, the install never took effect: the record is
-        // cleared, and the open goes on with the old state. The open never
-        // takes an install from the shape of the disk alone.
+        // open does every step the install had left, in its order: step 4,
+        // the older checkpoint retired, then step 5, the log as the record
+        // says. With any other checkpoint the newest, the install never
+        // took effect: the record is cleared, and the open goes on with the
+        // old state. The open never takes an install from the shape of the
+        // disk alone.
         let install = state.values().install;
         let newest_number = pages.checkpoint_entry().0;
         if let Some(i) = install {
@@ -1484,6 +1485,29 @@ impl Store {
                 .update(|v| v.install = None)
                 .map_err(OpenError::State)?;
         }
+        let discard = finish.filter(|i| !i.keep_log).is_some();
+        if discard && matches!(how, How::AcceptDamage(_)) {
+            return Err(OpenError::Refused(DISCARDS_UNREAD));
+        }
+        // Step 4, as the install does it: the other pair cleared, whatever
+        // the page file's open wrote there. That open wrote the older
+        // checkpoint back into both slots while one still showed it (a cut
+        // before or inside the install's own step 4); left there, it would
+        // be a fallback the log no longer leads from (with the log
+        // discarded), or one of the state the install replaced (section
+        // 7.5). Before the log's step, so that no disk keeps the log's step
+        // done and the older checkpoint on it.
+        if finish.is_some() {
+            pages
+                .retire_older()
+                .map_err(|e| OpenError::Pages(e.into()))?;
+            checkpoint.predecessor = None;
+            checkpoint.restore_points = pages
+                .restore_points()
+                .into_iter()
+                .map(|(rp, _)| (rp.name, rp.checkpoint))
+                .collect();
+        }
         // A record that keeps the log is settled before the log is judged:
         // its last step needs nothing of the log past the entry, which the
         // install found durable with its hash. The committed position is
@@ -1499,10 +1523,6 @@ impl Store {
                     v.install = None;
                 })
                 .map_err(OpenError::State)?;
-        }
-        let discard = finish.filter(|i| !i.keep_log).is_some();
-        if discard && matches!(how, How::AcceptDamage(_)) {
-            return Err(OpenError::Refused(DISCARDS_UNREAD));
         }
         // Planted (`consensus::Plant::InstallFinishedByShape`): a newest
         // checkpoint past the marker with no record taken for an install.

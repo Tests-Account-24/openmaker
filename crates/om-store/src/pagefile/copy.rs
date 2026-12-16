@@ -19,8 +19,8 @@ use std::fmt;
 use std::sync::Arc;
 
 use super::{
-    lock, newest_entry, pair_slots, CheckpointError, Checkpointed, EntryId, PageFile, Purpose,
-    SpaceError, TreeName, Version, COPY, SLOT,
+    newest_entry, CheckpointError, Checkpointed, EntryId, PageFile, Purpose, SpaceError, TreeName,
+    Version,
 };
 use crate::page::{Hash, Page, PageFault, PageKind, PageNo, Release, Root};
 use crate::sys;
@@ -406,27 +406,7 @@ impl Copy {
             }
         };
         // 4. The other pair cleared: the older checkpoint is retired.
-        {
-            let _io = lock(&self.file.io);
-            let pair = 1 - self.file.lock().newest.pair;
-            let zeros = [0u8; COPY];
-            for slot in pair_slots(pair) {
-                let cleared = self
-                    .file
-                    .file
-                    .write_at((slot * SLOT) as u64, &zeros)
-                    .and_then(|()| self.file.file.flush());
-                if let Err(e) = cleared {
-                    self.file.lock().failed = true;
-                    return Err(CopyError::Disk(e));
-                }
-            }
-            let mut inner = self.file.lock();
-            inner.older = None;
-            let kept = self.file.kept(&inner);
-            let mut twice = Vec::new();
-            inner.settle(Vec::new(), &kept, &mut twice);
-        }
+        self.file.retire_older().map_err(CopyError::Disk)?;
         Ok(done)
     }
 }

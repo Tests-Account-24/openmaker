@@ -1841,6 +1841,38 @@ impl PageFile {
         inner.next_number = inner.next_number.max(number.saturating_add(1));
     }
 
+    /// Retires the older checkpoint (format section 6.8, an install's step
+    /// 4): zeros over both slots of the pair the newest checkpoint does not
+    /// hold, each flushed, whatever they show, and nothing keeps that
+    /// checkpoint's pages from then on. The install runs it after its
+    /// checkpoint; the open that finishes an install runs it again over
+    /// whatever its own open wrote there (the predecessor's copy, which it
+    /// writes back while a slot of the pair shows it). The writes are the
+    /// same every time, so a crash at any of them leaves a disk the next
+    /// open finishes the same way. A failed write or flush latches the page
+    /// file's failure.
+    pub fn retire_older(&self) -> Result<(), sys::Error> {
+        let _io = lock(&self.io);
+        let pair = 1 - self.lock().newest.pair;
+        let zeros = [0u8; COPY];
+        for slot in pair_slots(pair) {
+            let cleared = self
+                .file
+                .write_at((slot * SLOT) as u64, &zeros)
+                .and_then(|()| self.file.flush());
+            if let Err(e) = cleared {
+                self.lock().failed = true;
+                return Err(e);
+            }
+        }
+        let mut inner = self.lock();
+        inner.older = None;
+        let kept = self.kept(&inner);
+        let mut twice = Vec::new();
+        inner.settle(Vec::new(), &kept, &mut twice);
+        Ok(())
+    }
+
     /// The trees that exist now, by name (the next checkpoint names exactly
     /// these).
     pub fn tree_names(&self) -> Vec<TreeName> {
@@ -3847,4 +3879,19 @@ impl PageFile {
     pub(crate) fn count_for_test(&self, n: PageNo) -> u32 {
         self.lock().map.count(n)
     }
+}
+
+/// What each slot of a page file's bytes holds: the valid copy of a
+/// checkpoint's superblock, when it holds one this code reads (for store
+/// tests that look at, or damage, what a crash left).
+#[cfg(test)]
+pub(crate) fn superblocks_in(bytes: &[u8]) -> [Option<Superblock>; SLOTS] {
+    std::array::from_fn(|s| {
+        let from = (s * SLOT).min(bytes.len());
+        let to = ((s + 1) * SLOT).min(bytes.len());
+        match superblock::decode(&bytes[from..to]) {
+            Ok(superblock::Decoded::Valid(sb)) => Some(sb),
+            _ => None,
+        }
+    })
 }

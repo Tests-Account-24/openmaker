@@ -4973,8 +4973,9 @@ of the current term.
 - The copy is installed like a checkpoint: its pages and blobs are
   flushed and checked, then its superblock is written. Until that
   superblock, the receiver's old checkpoints stand.
-- That superblock retires the receiver's older checkpoints, because the
-  receiver's log no longer leads from them to the installed entry. The
+- That superblock retires the receiver's older checkpoints. They hold
+  the state the install replaces, and unless the receiver keeps its log,
+  its log no longer leads from them to the installed entry. The
   receiver keeps its own later entries only when its log holds the
   installed entry with the same term and hash; otherwise it discards its
   log.
@@ -5179,12 +5180,26 @@ is marked as OpenMaker's decision, with its reason.
   3. A checkpoint of that version, at the entry and under the number
      step 0 took, writes its meta stream and its superblock into the pair
      the newest checkpoint does not hold.
-  4. The other pair is cleared. This retires the older checkpoint, from
-     which the log no longer leads to the installed entry (OpenMaker's
-     decision: an open must never come up on it). The groups the
-     installed state has open then hold the room for their later
-     application, as at an open (section 6.9), and what the old state's
-     groups held goes back.
+  4. The other pair is cleared. This retires the older checkpoint,
+     whether the log is kept or discarded (OpenMaker's decision: an open
+     must never come up on it):
+     - with the log discarded, the log no longer leads from it to the
+       installed entry. An open that fell back on it, the install's
+       checkpoint damaged, would find a gap after it, and the only route
+       left, accepting the gap as damage, would give up every entry from
+       the older checkpoint on, committed ones among them;
+     - with the log kept, the log does lead from it, and a fallback would
+       replay to the same entry. It goes all the same: it holds the
+       member's own state, which the install replaces. A member that
+       copies because its own state is the one in doubt (below,
+       "Comparison") holds the same entries as its leader, so it keeps its
+       log, and a fallback on its older checkpoint would bring back the
+       state found wrong. One rule for both also lets the open that
+       finishes an install repeat the step without asking which it is.
+
+     The groups the installed state has open then hold the room for their
+     later application, as at an open (section 6.9), and what the old
+     state's groups held goes back.
   5. The log, as the record says. Kept, it keeps what follows, and an
      update of `state` clears the record. Discarded:
      - a new segment is made that begins after the installed entry;
@@ -5205,8 +5220,15 @@ is marked as OpenMaker's decision, with its reason.
 
   The open acts on the record, never on the shape of the disk
   (server-storage-format.md 6.8). With the newest checkpoint of the
-  recorded number, the install took effect, and the open does step 5 as
-  the record says. With any other checkpoint the newest, the install
+  recorded number, the install took effect, and the open does every step
+  the install had left, in its order. Step 4: the other pair cleared by
+  the install's own code, whatever the page file's open wrote there (it
+  writes the older checkpoint back into both slots while one still shows
+  it, as a cut from step 3's first superblock copy to the end of step 4
+  leaves them). Then step 5, as the record says. The record stays until
+  step 5's update of `state`, and each try writes the same, so a crash at
+  any call of that open leaves a disk the next open finishes the same way.
+  With any other checkpoint the newest, the install
   never took effect: the open clears the record and comes up on the old
   state. A record is cleared when an install fails before its
   checkpoint, but one left in place would still never be obeyed: no
@@ -5223,6 +5245,24 @@ is marked as OpenMaker's decision, with its reason.
   the state holds everything committed through it. A newest checkpoint
   whose entry the log does not hold with no record is damage, as before
   state transfer: the open fails, and coming up in repair there is
+  [#1227](https://github.com/OpenMaker-Dev/openmaker/issues/1227)'s.
+- **One checkpoint after an install.** From an install until the
+  member's next checkpoint of its own, the member holds one checkpoint,
+  the install's, however the install ended: step 4 retired the older
+  one, at the install or at the open that finished it. Damage to that
+  checkpoint then leaves no route: the open fails with no checkpoint to
+  fall back on, a plan of damage has none to plan from, and nothing is
+  offered to give up. A store that never installed falls back on its
+  older checkpoint and replays its log; this one cannot. A second
+  checkpoint at the installed entry would not help: it would name the
+  same pages. The member's next checkpoint of its own makes the
+  install's its predecessor, and from then on it has a fallback again.
+  The administrator removes such a member from its cluster and adds it
+  again as a new server, which has acknowledged nothing (section 7.6; not
+  built yet:
+  [#850](https://github.com/OpenMaker-Dev/openmaker/issues/850)). A
+  member with no usable checkpoint coming back by itself, in repair, by a
+  copy of its leader's state, is
   [#1227](https://github.com/OpenMaker-Dev/openmaker/issues/1227)'s.
 - **Never at or before the published entry.** A member never installs a
   state at or before its published entry, in repair too (OpenMaker's
@@ -6449,15 +6489,36 @@ each, M drops the copy at its first publish past 27, takes the held
 answers as answers of no copy, asks its store to install nothing, and
 then catches up by A's entries.
 
-The store's own tests cover eight more things:
-- **A crash at every disk call** of a copy's pages, of an install and of
-  the open that finishes one, under every fate of what was not flushed,
-  for three members: one whose log ends before the installed entry, one
-  whose own log runs past it (its marker past it until the install's last
-  step), and one whose log holds it and is kept. After each, the member
-  opens on its old state or on the installed one, each whole, with the
-  root hashes of its entry and no record left. Without the record, a
-  crash after the install's checkpoint leaves a member that cannot open.
+The store's own tests cover ten more things:
+- **A crash at every disk call** of a copy's pages and of an install,
+  under every fate of what was not flushed, for three members: one whose
+  log ends before the installed entry, one whose own log runs past it
+  (its marker past it until the install's last step), and one whose log
+  holds it and is kept. After each, the member opens on its old state or
+  on the installed one, each whole, with the root hashes of its entry and
+  no record left. Without the record, a crash after the install's
+  checkpoint leaves a member that cannot open.
+- **A crash at every disk call of the open that finishes an install**,
+  under every fate, for a record that discards the log (61 calls) and one
+  that keeps it (154). The install is cut after its checkpoint, before its
+  step 4, both copies of the older checkpoint still on disk. After each,
+  the next open comes up on the installed state, whole, with no record
+  left and only the install's checkpoint on disk. Cuts land inside the
+  open's step 4, and between it and the log's step with the record still
+  in `state`. Without the open's step 4, the older checkpoint stays.
+- **Damage after a cut install ends as after a whole one.** The install
+  is cut at every disk call, by a power loss under every fate or a failed
+  write or flush, in the three members' shapes. Where the next open comes
+  up on the installed state, the member acknowledges entries after it,
+  then the install's checkpoint is damaged: both copies of its
+  superblock, or its first meta stream page. Each of the 588 ends equals
+  the same damage's after an install that ran whole: the open and the
+  plan refused, nothing offered to give up. Without the open's step 4, a
+  cut from the install's first superblock copy to the end of its step 4
+  left the older checkpoint: the plan and acceptance the messages name
+  brought a member whose log the install discarded up at 13, out of
+  repair, its entries 13 to 35 given up (112 ends), and a member that
+  kept its log fell back and replayed it (56).
 - **No record, no install.** A member that loses, with the newest copy
   of `state`, the batch after the surviving marker, its newest
   checkpoint past that marker, fails to open as before state transfer,
