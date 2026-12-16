@@ -327,62 +327,93 @@ fn named(folder: Option<&Path>) -> String {
 /// What happened, in the server's words, to a store that does not open,
 /// and what to try before moving the folder aside, where something else
 /// can help: an operator's words for each [`OpenError`] a start can meet.
-/// While no file takes a change (until the store engine's first write,
-/// docs/server-storage.md 11), moving the folder aside loses nothing; the
-/// store's own remedies (a backup, a cluster, its recovery calls) are no
-/// command of this server's, and are not given.
-fn open_words(error: &om_store::store::OpenError) -> (&'static str, &'static str) {
+/// A part of the store the system refused to open or read is named as
+/// such, with the system's error, and its owner and mode come first: a
+/// mode a `chmod` corrects needs no import again. While no file takes a
+/// change (until the store engine's first write, docs/server-storage.md
+/// 11), moving the folder aside loses nothing; the store's own remedies (a
+/// backup, a cluster, its recovery calls) are no command of this server's,
+/// and are not given.
+fn open_words(error: &om_store::store::OpenError) -> (String, &'static str) {
+    use om_store::log::LogError;
+    use om_store::pagefile::OpenError as PagesError;
     use om_store::state::StateError;
     use om_store::store::OpenError;
+    const AGAIN: &str = "start the server again; if it fails the same way, ";
+    const OWNER: &str = "check the owner and mode of that file and of the folder (the server's \
+                         own user must be able to read and write them) and that the disk works, \
+                         and start the server again; if it fails the same way, ";
+    let said = |what: &str, first| (what.to_owned(), first);
+    let unread = |part: &str, why: &dyn std::fmt::Display| {
+        (
+            format!("its {part} could not be opened or read ({why})"),
+            OWNER,
+        )
+    };
     match error {
-        OpenError::NoState { .. } => ("its state file is gone", ""),
-        OpenError::State(StateError::Disk(_) | StateError::Unreadable { .. }) => (
-            "the disk failed to read its state file",
-            "start the server again; if it fails the same way, ",
-        ),
-        OpenError::State(StateError::NewerFormat { .. }) => (
+        OpenError::NoState { .. } => said("its state file is gone", ""),
+        OpenError::State(StateError::Disk(e)) => unread("state file", e),
+        OpenError::State(StateError::Unreadable { .. }) => {
+            said("the disk failed to read its state file", AGAIN)
+        }
+        OpenError::State(StateError::NewerFormat { .. }) => said(
             "its state file is of a newer format than this server reads",
             "start the server that made it, or ",
         ),
-        OpenError::State(_) => ("its state file has no valid copy", ""),
-        OpenError::Pages(_) => (
-            "its page file does not open (it is missing, damaged, or of a newer format)",
+        OpenError::State(_) => said("its state file has no valid copy", ""),
+        OpenError::Pages(PagesError::Disk(e)) => unread("page file", e),
+        OpenError::Pages(PagesError::Unreadable { .. }) => {
+            said("the disk failed to read its page file", AGAIN)
+        }
+        OpenError::Pages(PagesError::Missing) => said("its page file is missing", ""),
+        OpenError::Pages(PagesError::NewerFormat { .. } | PagesError::NewerTrees { .. }) => said(
+            "its page file is of a newer format than this server reads",
+            "start the server that made it, or ",
+        ),
+        OpenError::Pages(_) => said(
+            "its page file is damaged: no checkpoint in it can be used",
             "",
         ),
-        OpenError::LogDamaged(_) | OpenError::UnreadableEnd { .. } | OpenError::Log(_) => {
-            ("its log is damaged, or could not be read", "")
+        OpenError::Log(LogError::Disk(e)) => unread("log", e),
+        OpenError::Log(LogError::Unreadable { .. }) | OpenError::UnreadableEnd { .. } => {
+            said("the disk failed to read its log", AGAIN)
         }
-        OpenError::Replay { .. } | OpenError::Unreadable(_) => (
+        OpenError::LogDamaged(_) | OpenError::Log(_) => said("its log is damaged", ""),
+        OpenError::Replay { .. } | OpenError::Unreadable(_) => said(
             "it cannot make again what it confirmed: an entry of its log does not apply, or a \
              page does not read or check",
             "",
         ),
-        OpenError::NoSpace(_) => (
+        OpenError::NoSpace(_) => said(
             "the disk has no room to open it",
             "make room on that disk and start the server again, or ",
         ),
         // Said in its own words by `StoreError::Open`'s display.
-        OpenError::Locked => ("another process holds it", ""),
-        OpenError::Disk(_) | OpenError::Start(_) => (
+        OpenError::Locked => said("another process holds it", ""),
+        OpenError::Disk(_) | OpenError::Start(_) => said(
             "the disk failed, or the server was stopped, while it opened",
-            "start the server again; if it fails the same way, ",
+            AGAIN,
         ),
-        OpenError::Journal(_) => ("its incident journal could not be read or written", ""),
-        OpenError::Config(_) => (
+        OpenError::Journal(om_store::incident::JournalError::Disk(e)) => {
+            unread("incident journal", e)
+        }
+        OpenError::Journal(_) => said("its incident journal could not be read or written", ""),
+        OpenError::Config(_) => said(
             "the store's settings cannot hold it",
             "start the server with other store settings (--store-cache-mib), or ",
         ),
         OpenError::AfterIncidents(failed) => open_words(&failed.error),
         OpenError::AfterGivingUp(failed) => open_words(&failed.error),
         OpenError::Missing | OpenError::Exists | OpenError::Refused(_) => {
-            ("it refused to open", "")
+            said("it refused to open", "")
         }
     }
 }
 
 /// The store's own words for an open that failed, without the remedies
-/// they carry, which name what this server does not do (a backup, a
-/// cluster, the store's recovery calls).
+/// they carry, which name what this server does not do: a backup, a
+/// cluster, the store's recovery calls, and what giving a checkpoint or
+/// the log's end up would lose or how to open without it.
 fn store_detail(error: &om_store::store::OpenError) -> String {
     use om_store::store::OpenError;
     let mut text = error.to_string();
@@ -394,12 +425,58 @@ fn store_detail(error: &om_store::store::OpenError) -> String {
     }
     for error in errors {
         text = text.replace(&format!(" ({})", error.remedy()), "");
+        for clause in giving_up(error) {
+            text = text.replace(&clause, "");
+        }
     }
     text.replace(
         "; restore the store from a backup, or add the server to its cluster again as a new \
          server",
         "",
     )
+}
+
+/// The clauses of the store's words for `error` that say what giving a
+/// checkpoint or the log's end up would lose, or how to open without it,
+/// as the store writes them.
+fn giving_up(error: &om_store::store::OpenError) -> Vec<String> {
+    use om_store::pagefile::{Lost, OpenError as PagesError, ReadFailure};
+    use om_store::store::OpenError;
+    let loses = |lost: &Lost| format!("; giving it up loses {lost}");
+    let mut clauses = vec![
+        "; open it again, or give up what may follow it".to_owned(),
+        ", or give up what may follow it".to_owned(),
+    ];
+    let (give_up, fallback) = match error {
+        OpenError::Pages(PagesError::Damaged {
+            passed,
+            give_up,
+            fallback,
+        }) => {
+            clauses.push(loses(&passed.lost));
+            (give_up, fallback)
+        }
+        OpenError::Pages(PagesError::Unreadable {
+            failure,
+            give_up,
+            fallback,
+        }) => {
+            match failure {
+                ReadFailure::Meta { .. } => clauses.push(loses(&Lost::Unknown)),
+                ReadFailure::Root { lost, .. } => clauses.push(loses(lost)),
+                ReadFailure::Slot { .. } => {}
+            }
+            (give_up, fallback)
+        }
+        _ => return clauses,
+    };
+    if let Some(give_up) = give_up {
+        clauses.push(format!("; to open without it: {give_up}"));
+    }
+    if let Some(fallback) = fallback {
+        clauses.push(loses(&fallback.lost));
+    }
+    clauses
 }
 
 impl From<om_store::sys::Error> for StoreError {

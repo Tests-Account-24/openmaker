@@ -5940,21 +5940,27 @@ commit's error, not 0.
      works while no file takes a change: move the folder aside, which
      imports every hosted `.fmp12` again; where something else can help
      first (a full disk, a disk that failed, other settings), that comes
-     first. The store's own words follow as the detail, without their
-     remedies: a backup, a cluster and the store's recovery calls are no
-     command of this server's. For the log damaged:
+     first. A part of the store the system refused to open or read (its
+     page file, `state`, a log segment, the incident journal: a mode or an
+     owner) is named as such, with the system's error, and checking that
+     file's and the folder's owner and mode comes first: a `chmod` needs
+     no import again (review of
+     [#1872](https://github.com/OpenMaker-Dev/openmaker/pull/1872), round
+     2, P3-1). The store's own words follow as the detail, without their
+     remedies: a backup, a cluster, the store's recovery calls and what
+     giving a checkpoint or the log's end up would lose are no command of
+     this server's. For the log damaged:
 
      ```text
-     the store folder <folder> does not open: its log is damaged, or could
-     not be read. Nothing of the files it holds was changed (the open may
-     have written the store's own state file and incident journal). No
-     file has taken a change in the store yet, so nothing is lost by
-     starting it over: move that folder aside or remove it, and start the
-     server again with an empty or new store folder (--store-dir, or the
-     default one, which is made again when it is missing): it imports
-     every hosted .fmp12 again. The store's own words: the log is damaged
-     (Header(Magic) in segment 1 at offset 0, entry 0): it cannot produce
-     everything it confirmed.
+     the store folder <folder> does not open: its log is damaged. Nothing
+     of the files it holds was changed (the open may have written the
+     store's own state file and incident journal). No file has taken a
+     change in the store yet, so nothing is lost by starting it over: move
+     that folder aside or remove it, and start the server again with an
+     empty or new store folder (--store-dir, or the default one, which is
+     made again when it is missing): it imports every hosted .fmp12 again.
+     The store's own words: the log is damaged (Header(Magic) in segment 1
+     at offset 0, entry 0): it cannot produce everything it confirmed.
      ```
 
      These words change with the store engine's first write (PR 5): once

@@ -329,11 +329,13 @@ fn a_folder_this_server_did_not_make_is_refused_untouched() {
 /// A folder whose store lost or damaged a part is refused, typed, and
 /// never created or imported over: `state` without the log, the log
 /// without `state`, both without the page file, both copies of `state`
-/// damaged, the log's first segment damaged. No case panics. What the
-/// operator reads says what happened in the server's words and the one
-/// remedy that works while no file takes a change (review of #1872,
-/// P2-1): move the folder aside, which imports every `.fmp12` again; never
-/// a backup, a cluster or a function of the store's, nor a remedy twice.
+/// damaged, the log's first segment damaged, the page file cut to its
+/// superblocks. No case panics. What the operator reads says what happened
+/// in the server's words and the one remedy that works while no file takes
+/// a change (review of #1872, P2-1): move the folder aside, which imports
+/// every `.fmp12` again; never a backup, a cluster, a function of the
+/// store's or what giving a part up would lose (round 2, P3-1), nor a
+/// remedy twice.
 #[test]
 fn a_store_folder_missing_a_part_does_not_open() {
     let source = file("store-parts", 20);
@@ -359,16 +361,33 @@ fn a_store_folder_missing_a_part_does_not_open() {
         }
         fs.flush_folder("").unwrap();
     };
-    for (what, gone, damaged) in [
-        ("state without the log", &["log"][..], &[][..]),
-        ("the log without state", &["state"][..], &[][..]),
-        ("no page file", &["pages"][..], &[][..]),
-        ("both copies of state damaged", &[][..], &["state"][..]),
+    // The page file cut to its superblocks, as a copy cut short leaves it.
+    let cut = |sim: &Sim, path: &str| {
+        let kept = sim.durable(path).unwrap()[..16 << 10].to_vec();
+        let fs = sim.fs();
+        fs.remove(path).unwrap();
+        let file = fs.create(path, om_store::sys::FileOptions::PLAIN).unwrap();
+        file.write_at(0, &kept).unwrap();
+        file.flush().unwrap();
+        fs.flush_folder("").unwrap();
+    };
+    for (what, gone, damaged, cut_short) in [
+        ("state without the log", &["log"][..], &[][..], None),
+        ("the log without state", &["state"][..], &[][..], None),
+        ("no page file", &["pages"][..], &[][..], None),
+        (
+            "both copies of state damaged",
+            &[][..],
+            &["state"][..],
+            None,
+        ),
         (
             "the log's first segment damaged",
             &[][..],
             &["log/0000000000000001"][..],
+            None,
         ),
+        ("the page file cut short", &[][..], &[][..], Some("pages")),
     ] {
         let sim = made();
         for path in gone {
@@ -378,13 +397,23 @@ fn a_store_folder_missing_a_part_does_not_open() {
             let len = sim.durable(path).unwrap().len() as u64;
             sim.damage(path, 0, len).unwrap();
         }
+        if let Some(path) = cut_short {
+            cut(&sim, path);
+        }
         let refused = try_open(&sim);
         let Err(error @ StoreError::Open { .. }) = &refused else {
             panic!("{what}: {:?}", refused.as_ref().err());
         };
         let said = error.to_string();
         eprintln!("{what}: {said}");
-        for not in ["backup", "cluster", "Store::", "Stop the server"] {
+        for not in [
+            "backup",
+            "cluster",
+            "Store::",
+            "Stop the server",
+            "giving it up",
+            "give up",
+        ] {
             assert!(!said.contains(not), "{what}: {not:?} in {said}");
         }
         assert_eq!(
@@ -394,6 +423,52 @@ fn a_store_folder_missing_a_part_does_not_open() {
         );
         assert!(sim.visible("state").is_some() || what.contains("without state"));
     }
+}
+
+/// A part of the store the system refuses to open (its mode 000 on a real
+/// disk: the page file, `state`, the log's segment, the incident journal)
+/// is named as such, with the system's error, and its owner and mode come
+/// before "move that folder aside"; with the mode set back the store opens
+/// (review of #1872, round 2, P3-1: they read "missing, damaged, or of a
+/// newer format", and "the disk failed", where a chmod corrects it). The
+/// superuser reads whatever the mode, so the test says so and stops there.
+#[cfg(unix)]
+#[test]
+fn a_part_the_system_refuses_to_read_is_named_with_its_owner_and_mode() {
+    use std::os::unix::fs::PermissionsExt;
+    if rustix::process::geteuid().is_root() {
+        eprintln!("not run: the superuser reads a file whatever its mode");
+        return;
+    }
+    let dir = std::env::temp_dir().join(format!("om-store-modes-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let open = || StoreFolder::open_dir(&dir, &[], 1 << 20);
+    let folder = open().unwrap();
+    folder.close();
+    drop(folder);
+    for (part, named) in [
+        ("pages", "its page file"),
+        ("state", "its state file"),
+        ("log/0000000000000001", "its log"),
+        ("incidents", "its incident journal"),
+    ] {
+        let path = dir.join(part);
+        let mode = std::fs::metadata(&path).unwrap().permissions().mode();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0)).unwrap();
+        let said = open().map(drop).unwrap_err().to_string();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(mode)).unwrap();
+        eprintln!("{part}: {said}");
+        let refused = format!("{named} could not be opened or read");
+        assert!(said.contains(&refused), "{part}: {said}");
+        assert!(said.contains("Permission denied"), "{part}: {said}");
+        let owner = said.find("owner and mode").unwrap_or(usize::MAX);
+        assert!(
+            owner < said.find("move that folder aside").unwrap(),
+            "{part}: {said}"
+        );
+        drop(open().unwrap());
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
 }
 
 /// A store folder another process holds (here its lock taken as another
