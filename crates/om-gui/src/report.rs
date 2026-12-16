@@ -2966,9 +2966,12 @@ fn tab_headers(
     Ok(())
 }
 
-/// A portal's rows, as Browse lays them out (`document::portals`): inside
-/// the frame's borders, each its height over its number of rows. Its first
-/// row shows the related record its initial row names.
+/// A portal's printed rows: the first starts inside the frame's borders and
+/// each is the frame's whole height over its number of rows, so the borders
+/// cut into the last row rather than shrinking every row (FileMaker Pro
+/// 26.1.1, layout-model.md 5.3.2). Browse (`document::portals`) still
+/// divides the height inside the borders; its pitch is unmeasured. The
+/// first row shows the related record its initial row names.
 struct PortalGeometry {
     /// The frame inside its borders.
     viewport: Rect,
@@ -3005,7 +3008,9 @@ fn portal_geometry(layout: &Layout, portal: &LayoutObject, rect: &Rect) -> Optio
         return None;
     }
     let count = options.num_rows.clamp(1.0, 10_000.0);
-    let row_height = ((rect.height() - border(0) - border(2)).max(1.0) / count).max(1.0);
+    // Pro printed rows of a 476 pt frame of 14 rows with 0.25 pt borders
+    // 34 pt apart, not 475.5 / 14 (layout-model.md 5.3.2).
+    let row_height = (rect.height().max(1.0) / count).max(1.0);
     Some(PortalGeometry {
         // Less a rounding error: a frame of exactly n rows shows n, not n
         // and a sliver of another.
