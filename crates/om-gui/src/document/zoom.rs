@@ -57,6 +57,41 @@ pub(crate) fn show<R>(
     factor: f32,
     paint: impl FnOnce(&mut Ui) -> R,
 ) -> InnerResponse<R> {
+    let layer = LayerId::new(ui.layer_id().order, ui.scope_id().with("document_zoom"));
+    show_in(ui, layer, logical_size, factor, paint)
+}
+
+/// What the document's zoom leaves at 100%, the layout's navigation parts
+/// (`document::navigation_parts`), in a layer over the zoom layer, so that
+/// a popover one of them opens shows over the zoomed layout. As in
+/// [`show`], the closure sees a zero-origin layout and the layer's scroll
+/// areas take the wheel under the pointer.
+pub(crate) fn show_unzoomed<R>(
+    ui: &mut Ui,
+    logical_size: Vec2,
+    paint: impl FnOnce(&mut Ui) -> R,
+) -> InnerResponse<R> {
+    let layer = unzoomed_layer(ui);
+    let shown = show_in(ui, layer, logical_size, 1.0, paint);
+    // Both layers are sublayers of the document's, in the order egui first
+    // saw them: a zoom layer made later (another layout's) would be above
+    // this one.
+    ui.ctx().move_to_top(layer);
+    shown
+}
+
+/// The layer [`show_unzoomed`] paints in, placed in `ui`.
+pub(crate) fn unzoomed_layer(ui: &Ui) -> LayerId {
+    LayerId::new(ui.layer_id().order, ui.scope_id().with("document_unzoomed"))
+}
+
+fn show_in<R>(
+    ui: &mut Ui,
+    layer: LayerId,
+    logical_size: Vec2,
+    factor: f32,
+    paint: impl FnOnce(&mut Ui) -> R,
+) -> InnerResponse<R> {
     // Preview multiplies the zoom (25% to 400%) by Page Setup's scale above
     // 100% (up to 1000%, `om_layout::paper::SCALES`).
     let factor = if factor.is_finite() && factor > 0.0 {
@@ -79,7 +114,6 @@ pub(crate) fn show<R>(
         .ctx()
         .layer_transform_to_global(ui.layer_id())
         .unwrap_or(TSTransform::IDENTITY);
-    let layer = LayerId::new(ui.layer_id().order, ui.scope_id().with("document_zoom"));
     ui.ctx().set_sublayer(ui.layer_id(), layer);
     ui.ctx()
         .set_transform_layer(layer, parent_to_global * to_parent);

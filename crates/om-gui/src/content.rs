@@ -64,13 +64,13 @@ pub(crate) fn browse(
     if matches!(view, ViewMode::Form | ViewMode::List) {
         if let crate::session::RenderState::Loaded(layout) = &session.render {
             crate::document::show(ui, session, layout, document, view, calc, actions);
-            commit_canvas_click(&background, session, document, actions);
+            commit_canvas_click(background.clicked(), session, document, actions);
             return;
         }
     }
     if view == ViewMode::Table {
         table(ui, session, document, calc, actions);
-        commit_canvas_click(&background, session, document, actions);
+        commit_canvas_click(background.clicked(), session, document, actions);
         return;
     }
     let Some(page) = loaded_page(ui, session) else {
@@ -91,12 +91,13 @@ pub(crate) fn browse(
             Geometry::Unavailable => form_view(ui, session, document, calc, actions),
         },
     }
-    commit_canvas_click(&background, session, document, actions);
+    commit_canvas_click(background.clicked(), session, document, actions);
 }
 
 /// Browse's Table view: the found set's grid, and on a drawn layout the
 /// parts its Table View Properties include around it
-/// (`document::show_table`), zoomed as Form and List view are.
+/// (`document::show_table`), zoomed as Form and List view are, but for the
+/// navigation parts (`document::navigation_parts`).
 fn table(
     ui: &mut Ui,
     session: &Session,
@@ -104,8 +105,8 @@ fn table(
     calc: Option<&crate::calc::Evaluator<'_>>,
     actions: &mut Vec<Action>,
 ) {
-    // The grid, its header, its scroll areas and the parts in the
-    // document's zoom layer.
+    // The grid, its header, its scroll areas and the header and footer
+    // parts in the document's zoom layer.
     let factor = document.zoom.factor();
     // The last column fills the width the table's previous frame
     // left: at a new zoom the table is laid out once more before it
@@ -115,6 +116,31 @@ fn table(
         ui.data_mut(|data| data.insert_temp(shown, factor));
         ui.ctx().request_discard("Table view zoom changed");
     }
+    match &session.render {
+        crate::session::RenderState::Loaded(layout) => {
+            let clicked = crate::document::navigation_parts(
+                ui,
+                (session, layout, calc),
+                document,
+                actions,
+                ViewMode::Table,
+                |ui, document, actions| zoomed_table(ui, session, document, calc, actions),
+            );
+            commit_canvas_click(clicked, session, document, actions);
+        }
+        _ => zoomed_table(ui, session, document, calc, actions),
+    }
+}
+
+/// [`table`] in the document's zoom layer.
+fn zoomed_table(
+    ui: &mut Ui,
+    session: &Session,
+    document: &mut crate::document::DocumentState,
+    calc: Option<&crate::calc::Evaluator<'_>>,
+    actions: &mut Vec<Action>,
+) {
+    let factor = document.zoom.factor();
     crate::document::zoom::show(ui, ui.available_size() / factor, factor, |ui| {
         // The canvas below the rows, in their layer (the window's
         // canvas is under it): a click there that no cell takes
@@ -142,17 +168,17 @@ fn table(
             }
             _ => grid(ui, document, actions),
         }
-        commit_canvas_click(&canvas, session, document, actions);
+        commit_canvas_click(canvas.clicked(), session, document, actions);
     });
 }
 
 fn commit_canvas_click(
-    response: &egui::Response,
+    clicked: bool,
     session: &Session,
     document: &crate::document::DocumentState,
     actions: &mut Vec<Action>,
 ) {
-    if response.clicked() && !document.pending && !document.changes(session).is_empty() {
+    if clicked && !document.pending && !document.changes(session).is_empty() {
         actions.push(Action::CommitRecord);
     }
 }
@@ -707,7 +733,7 @@ fn list_row(
     let response = response.interact(Sense::click());
     if response.clicked() {
         if selected {
-            commit_canvas_click(&response, session, document, actions);
+            commit_canvas_click(true, session, document, actions);
         } else {
             actions.push(Action::GoToRecord(index));
         }
@@ -946,7 +972,7 @@ fn table_grid(
                     }
                     if row.response().clicked() {
                         if Some(index) == current_row {
-                            commit_canvas_click(&row.response(), session, document, actions);
+                            commit_canvas_click(true, session, document, actions);
                         } else {
                             actions.push(Action::GoToRecord(absolute));
                         }

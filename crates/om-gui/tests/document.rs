@@ -47,6 +47,8 @@ struct DocumentProvider {
     web_viewer: bool,
     /// The card is [`table_parts_card`] with these layout flags.
     table_parts: Option<u64>,
+    /// The card is [`navigation_card`].
+    navigation: bool,
     update_entered: Option<mpsc::Sender<()>>,
     update_gate: Option<mpsc::Receiver<()>>,
     /// Holds the page read that follows a save, like a slow server.
@@ -77,6 +79,7 @@ impl DocumentProvider {
             list: false,
             web_viewer: false,
             table_parts: None,
+            navigation: false,
             update_entered: None,
             update_gate: None,
             reload_gate: None,
@@ -495,6 +498,9 @@ impl DataProvider for DocumentProvider {
         if let Some(flags) = self.table_parts {
             table_parts_card(&mut document.layout, flags);
         }
+        if self.navigation {
+            navigation_card(&mut document.layout);
+        }
         if self.duplicate_field {
             let index = document
                 .layout
@@ -875,12 +881,9 @@ fn web_viewer_card(layout: &mut Layout) {
     );
 }
 
-/// The card with only its title, in the header, and its name fields, and
-/// below them a footer with a note and a web viewer; `flags` are its
-/// effective layout flags, Table View Properties' among them. The header
-/// and footer are tinted so that a capture shows where they are.
-fn table_parts_card(layout: &mut Layout, flags: u64) {
-    let tint = |red: f32, green: f32, blue: f32| om_layout::ObjectStyle {
+/// A part style filled with this color, so that a capture shows the part.
+fn part_tint(red: f32, green: f32, blue: f32) -> om_layout::ObjectStyle {
+    om_layout::ObjectStyle {
         local_styles: Some(StyleSet {
             components: vec![ComponentStyle {
                 component: 1,
@@ -900,16 +903,23 @@ fn table_parts_card(layout: &mut Layout, flags: u64) {
             ..Default::default()
         }),
         ..Default::default()
-    };
+    }
+}
+
+/// The card with only its title, in the header, and its name fields, and
+/// below them a footer with a note and a web viewer; `flags` are its
+/// effective layout flags, Table View Properties' among them. The header
+/// and footer are tinted so that a capture shows where they are.
+fn table_parts_card(layout: &mut Layout, flags: u64) {
     layout.def.as_mut().unwrap().flags = flags;
-    layout.parts[0].style = Some(tint(0.85, 0.91, 0.98));
+    layout.parts[0].style = Some(part_tint(0.85, 0.91, 0.98));
     layout.parts[1].height = 160.0;
     layout.parts.push(Part {
         id: 3,
         part_type: 7,
         top: 200.0,
         height: 90.0,
-        style: Some(tint(0.93, 0.93, 0.88)),
+        style: Some(part_tint(0.93, 0.93, 0.88)),
         ..Default::default()
     });
     layout
@@ -928,6 +938,67 @@ fn table_parts_card(layout: &mut Layout, flags: u64) {
         ..object(61, 13, None, 400.0, 205.0, 380.0, 80.0)
     });
     layout.objects.root = vec![1, 3, 5, 60, 61];
+}
+
+/// The card with a top navigation part holding a note and the Family
+/// field, its title in the header, Given in the body, a footer note and a
+/// bottom navigation part with a note; Table View Properties include the
+/// four parts. The parts are tinted so that a capture shows where they
+/// are.
+fn navigation_card(layout: &mut Layout) {
+    use om_layout::layout::{
+        TABLE_BOTTOM_NAVIGATION, TABLE_FOOTER, TABLE_HEADER, TABLE_TOP_NAVIGATION,
+    };
+    layout.def.as_mut().unwrap().flags =
+        TABLE_TOP_NAVIGATION | TABLE_HEADER | TABLE_FOOTER | TABLE_BOTTOM_NAVIGATION;
+    let part = |id, part_type, top, height, style| Part {
+        id,
+        part_type,
+        top,
+        height,
+        style: Some(style),
+        ..Default::default()
+    };
+    layout.parts = vec![
+        part(4, 12, 0.0, 44.0, part_tint(0.86, 0.95, 0.86)),
+        part(1, 1, 44.0, 40.0, part_tint(0.85, 0.91, 0.98)),
+        part(2, 4, 84.0, 200.0, part_tint(1.0, 1.0, 1.0)),
+        part(3, 7, 284.0, 50.0, part_tint(0.93, 0.93, 0.88)),
+        part(5, 13, 334.0, 44.0, part_tint(0.86, 0.95, 0.86)),
+    ];
+    layout
+        .objects
+        .objects
+        .retain(|object| matches!(object.id, 1 | 3 | 5));
+    for object in &mut layout.objects.objects {
+        let bounds = object.bounds.as_mut().unwrap();
+        let (left, top) = match object.id {
+            1 => (20.0, 51.0),
+            3 => (20.0, 129.0),
+            _ => (340.0, 10.0),
+        };
+        let (width, height) = (bounds.right - bounds.left, bounds.bottom - bounds.top);
+        *bounds = Rect {
+            left,
+            top,
+            right: left + width,
+            bottom: top + height,
+            ..Default::default()
+        };
+    }
+    layout
+        .objects
+        .objects
+        .push(label(70, None, "TOP NAVIGATION", 20.0, 10.0));
+    layout
+        .objects
+        .objects
+        .push(label(60, None, "TOTALS FOOTER", 20.0, 296.0));
+    layout
+        .objects
+        .objects
+        .push(label(71, None, "BOTTOM NAVIGATION", 20.0, 344.0));
+    layout.objects.root = vec![70, 5, 1, 3, 60, 71];
 }
 
 /// Render the window to `name`.png in the `OM_SCREENSHOTS` folder and add
@@ -2115,6 +2186,40 @@ fn table_view_parts_capture() {
     }
 }
 
+/// A manual capture of the navigation parts at 150% (#981): Form view,
+/// Table view and List view, of [`navigation_card`].
+/// `OM_SCREENSHOTS=<folder> cargo test -p om-gui --test document
+/// navigation_parts_capture -- --ignored`
+#[test]
+#[ignore = "manual capture: requires OM_SCREENSHOTS, a folder for its PNGs"]
+fn navigation_parts_capture() {
+    let mut provider = DocumentProvider::new(false);
+    provider.navigation = true;
+    let mut app = open_provider(provider);
+    common::open_menu(&mut app, "View");
+    common::click(&mut app, "Zoom In");
+    shot(
+        &mut app,
+        "navigation-form-150",
+        "Form view at 150% with top and bottom navigation parts",
+    );
+    common::click(&mut app, "Table View");
+    common::wait_until(&mut app, "the table", |app| {
+        app.query_by_role_and_label(Role::Label, "Given").is_some()
+    });
+    shot(
+        &mut app,
+        "navigation-table-150",
+        "Table view at 150% with the four parts included",
+    );
+    common::click(&mut app, "List View");
+    shot(
+        &mut app,
+        "navigation-list-150",
+        "List view at 150% with top and bottom navigation parts",
+    );
+}
+
 fn select_tab(app: &mut common::App, label: &str) {
     app.get_by_role_and_label(Role::Tab, label).click();
     app.run_steps(3);
@@ -2508,6 +2613,48 @@ fn zoomed_form_keeps_chrome_size_and_edits_the_clicked_field() {
     common::click(&mut app, "Next");
     common::wait_for_label(&mut app, "Contact: Emery Chen");
     assert_eq!(app.get_by_label("Next").rect(), next);
+
+    // The navigation parts stay at 100%, at the window's top and bottom,
+    // while the rest zooms, in Form and Table view (#981); a field there
+    // takes the pointer where it is drawn.
+    let mut provider = DocumentProvider::new(false);
+    provider.writable = true;
+    provider.navigation = true;
+    let mut app = open_provider(provider);
+    let parts = |app: &common::App| {
+        ["TOP NAVIGATION", "BOTTOM NAVIGATION", "CLIENT CARD"]
+            .map(|label| app.get_by_label(label).rect())
+    };
+    let [top, bottom, title] = parts(&app);
+    let family = common::text_field(&app, "Family").rect();
+    common::open_menu(&mut app, "View");
+    common::click(&mut app, "Zoom In");
+    app.run_steps(2);
+    let [zoomed_top, zoomed_bottom, zoomed_title] = parts(&app);
+    assert_eq!((zoomed_top, zoomed_bottom), (top, bottom));
+    assert!((zoomed_title.width() - title.width() * 1.5).abs() < 0.1);
+    assert_eq!(common::text_field(&app, "Family").rect(), family);
+    click_at(&mut app, family.center());
+    app.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    app.event(egui::Event::Text("Navigation edit".into()));
+    app.run_steps(2);
+    assert_eq!(
+        common::text_field(&app, "Family").value().as_deref(),
+        Some("Navigation edit")
+    );
+    // Tab goes between the parts at 100% and the zoomed rest.
+    for field in ["Given", "Family"] {
+        app.key_press(egui::Key::Tab);
+        app.run_steps(3);
+        assert!(common::text_field(&app, field).is_focused(), "{field}");
+    }
+    common::click(&mut app, "Table View");
+    common::wait_until(&mut app, "the table", |app| {
+        app.query_by_role_and_label(Role::Label, "Given").is_some()
+    });
+    let [table_top, table_bottom, table_title] = parts(&app);
+    assert_eq!((table_top, table_bottom), (top, bottom));
+    assert!((table_title.width() - title.width() * 1.5).abs() < 0.1);
 }
 
 /// A manual capture of the web viewer's own note (#391): one window, at

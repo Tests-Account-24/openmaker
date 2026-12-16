@@ -1223,8 +1223,8 @@ the rows, stacked at the window's bottom however few the rows. They do
 not scroll sideways with the columns. Their fields show the current
 record, and a web viewer in one of them shows one page that follows the
 current record, as in a List's header and footer. Limits:
-- **Zoom:** the parts zoom with the table. Pro keeps the navigation
-  parts at 100% ([#981](https://github.com/OpenMaker-Dev/openmaker/issues/981)).
+- **Zoom:** the header and footer zoom with the table; the navigation
+  parts stay at 100%, as in Pro ([Zoom](#zoom)).
 - **Tab:** Tab goes through the table's cells as it does without the
   parts; from a part's field that has the keyboard it goes to the first
   cell (Shift-Tab: the last). New Record's first field is the table's.
@@ -1493,6 +1493,20 @@ List view draws its header, records and footer in the same zoomed layer,
 in the layout's coordinates, so its rows scroll and take clicks as at 100%.
 Find mode draws its request as Form view draws a record, so it was already
 drawn at the window's zoom; its commands now change it there too.
+
+The top and bottom navigation parts are not zoomed
+([#981](https://github.com/OpenMaker-Dev/openmaker/issues/981)). In Form,
+List and Table view, and in Find mode's request, they stay at 100% at the
+window's top and bottom, and the rest of the layout zooms and scrolls
+between them; they do not scroll, sideways either. Claris's
+[Layout part types](https://help.claris.com/en/pro-help/content/layout-part-types.html)
+says navigation parts cannot be scrolled or zoomed. FileMaker Pro 26.1.1
+was measured doing so in Table view only
+([layout-model.md](re/layout-model.md) 4.2); Form and List view follow the
+documentation [I]. The parts paint in a layer of their own over the zoomed
+one (`zoom::show_unzoomed`), so a popover one of them opens shows over the
+rest of the layout. Their fields come after the rest's in paint order,
+which decides Tab's order on a layout with no tab order of its own.
 
 Table view draws its grid, header and scroll areas in the zoomed layer too,
 whatever the layout (the grid is the found set's), so column widths, rows
