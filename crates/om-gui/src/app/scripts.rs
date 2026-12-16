@@ -422,13 +422,25 @@ impl OpenMakerApp {
     }
 
     /// The record's own field a script's window update put the focus in,
-    /// while its editor has not taken the keyboard yet (#1527).
-    fn requested_field(&self) -> Option<&String> {
+    /// while its editor has not taken the keyboard yet and the window
+    /// stays on the layout and record the script asked on (#1527).
+    fn requested_focus(&self) -> Option<&crate::document::ScriptedFocus> {
         let document = &self.w.document;
-        document
-            .focus
-            .as_ref()
-            .filter(|_| self.w.mode == Mode::Browse && document.focus == document.scripted_focus)
+        let session = self.w.session.as_ref()?;
+        let record = self
+            .script_edits()
+            .map(|(id, _)| id)
+            .or_else(|| session.current_record().map(|(_, record)| record.id));
+        document.scripted_focus.as_ref().filter(|requested| {
+            self.w.mode == Mode::Browse
+                && document.focus.as_ref() == Some(&requested.field)
+                && requested.layout == session.layout
+                && requested.record == record
+        })
+    }
+
+    fn requested_field(&self) -> Option<&String> {
+        self.requested_focus().map(|requested| &requested.field)
     }
 
     /// A script can hand off a portal field before the editor on the
@@ -563,14 +575,22 @@ impl OpenMakerApp {
                 })
             }),
             // The user's own typing counts once the field is left. A
-            // selected container is not typed into.
-            typing: self.w.document.active.clone().filter(|f| {
-                !pending
-                    && drafts.contains_key(f)
-                    && session
-                        .and_then(|s| self.w.document.selected_container(s))
-                        .is_none_or(|c| c.field != *f)
-            }),
+            // selected container is not typed into. Before the editor of
+            // a field a script asked for draws, the script's own typing
+            // into it counts, not every draft (#1527).
+            typing: match self.requested_focus() {
+                Some(requested) => requested
+                    .typing
+                    .then(|| requested.field.clone())
+                    .filter(|f| drafts.contains_key(f)),
+                None => self.w.document.active.clone().filter(|f| {
+                    !pending
+                        && drafts.contains_key(f)
+                        && session
+                            .and_then(|s| self.w.document.selected_container(s))
+                            .is_none_or(|c| c.field != *f)
+                }),
+            },
             drafts,
             focus: if self.w.mode == Mode::Find {
                 self.w.find.focused_field.clone()
@@ -3642,11 +3662,14 @@ impl OpenMakerApp {
             && document.active.is_some();
         // A field an earlier update put the focus in goes, before its
         // editor takes it, when this one leaves the focus anywhere else.
-        if document.focus.is_some()
-            && document.focus == document.scripted_focus
-            && state.focus != document.focus
-        {
-            document.focus = None;
+        if let Some(requested) = document.scripted_focus.take() {
+            if document.focus.as_ref() == Some(&requested.field) {
+                if state.focus.as_ref() == Some(&requested.field) {
+                    document.scripted_focus = Some(requested);
+                } else {
+                    document.focus = None;
+                }
+            }
         }
         document.active_object = state.object;
         document.script_focus(state.focus.as_deref());
@@ -3688,7 +3711,13 @@ impl OpenMakerApp {
         if let Some(focus) = &state.focus {
             if state.field_focus || self.w.document.active.as_ref() != Some(focus) {
                 self.w.document.focus = Some(focus.clone());
-                self.w.document.scripted_focus = Some(focus.clone());
+                self.w.document.scripted_focus =
+                    (mode == Mode::Browse).then(|| crate::document::ScriptedFocus {
+                        field: focus.clone(),
+                        layout: state.layout,
+                        record: state.record,
+                        typing: state.typing.as_ref() == Some(focus),
+                    });
                 self.w.document.select_all = state.select;
                 if state.field_focus {
                     self.w.document.focus_first = false;

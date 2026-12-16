@@ -239,10 +239,16 @@ pub(crate) struct DocumentState {
     /// triggers ran there. The next frame releases the editor without
     /// running them again.
     pub local_field_exit_pending: bool,
-    /// The field a script's window update last put in `focus`. While
-    /// `focus` still names it, its editor has not taken the keyboard yet
-    /// and a script starting meanwhile starts in that field.
-    pub scripted_focus: Option<String>,
+    /// The field a script's window update last put in `focus` in Browse.
+    /// While `focus` still names it, its editor has not taken the keyboard
+    /// yet and a script starting meanwhile on that layout and record
+    /// starts in that field. `end_frame` lets it go.
+    pub scripted_focus: Option<ScriptedFocus>,
+    /// This frame painted the current record's objects, its records read.
+    painted_record: bool,
+    /// This frame could not tell yet whether some of what it painted
+    /// shows (`visibility_undecided`).
+    undecided: bool,
     /// The editor of the record's own field that had the keyboard when
     /// this window last painted.
     field_editor: Option<egui::Id>,
@@ -684,6 +690,20 @@ pub(crate) struct RelatedField {
     pub table: u64,
     pub row: RelatedRow,
     pub field: u64,
+}
+
+/// A field of the record a script's window update put the focus in
+/// (`DocumentState::focus`), before its editor takes it (#1527).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct ScriptedFocus {
+    pub field: String,
+    /// The layout and record the script asked on.
+    pub layout: Option<u32>,
+    pub record: Option<i64>,
+    /// The script typed into the field (an insert step, the worker's
+    /// `WindowState::typing`): a step that leaves it validates and saves
+    /// it.
+    pub typing: bool,
 }
 
 /// Field object `field` in row `row` (from 1) of its portal on record
@@ -1965,6 +1985,7 @@ impl DocumentState {
     /// click's row and button, and a held related field's editor, may
     /// still show, so they keep waiting.
     fn visibility_undecided(&mut self) {
+        self.undecided = true;
         if let Some(wait) = &mut self.portal_click {
             wait.seen = true;
         }
@@ -2141,6 +2162,8 @@ impl DocumentState {
     /// A frame starts: focus and edits are seen again.
     pub fn begin_frame(&mut self) {
         self.previous_button = self.pressed_button.take();
+        self.painted_record = false;
+        self.undecided = false;
         self.row_clicked = false;
         self.left_portal = false;
         self.background_click = false;
@@ -2253,6 +2276,23 @@ impl DocumentState {
             // the window's record.
             self.seen_active = Some(selection.field.clone());
             self.seen_object = Some(selection.object);
+        }
+        // A field a script asked for whose editor this frame did not draw
+        // (`focus` still names it) cannot take the focus once a frame
+        // painted the current record with what it shows decided (hidden,
+        // not on the layout); nor once another editor took the keyboard.
+        // The request goes, and a script no longer starts in that field
+        // (#1527). One its editor took is no longer waiting.
+        if let Some(requested) = self.scripted_focus.take() {
+            if self.focus.as_ref() == Some(&requested.field) {
+                let elsewhere = self.seen_active.is_some() && self.seen_active != self.active;
+                if (self.painted_record && !self.undecided) || elsewhere {
+                    self.focus = None;
+                    self.select_all = false;
+                } else {
+                    self.scripted_focus = Some(requested);
+                }
+            }
         }
         let changed = std::mem::take(&mut self.changed);
         let painted = std::mem::replace(&mut self.painted_object, self.seen_object);
@@ -5489,6 +5529,11 @@ fn paint_object_repetition(
     // adds room for auto-resizing the objects that belong to the layout.
     if !state.layout_cache.on_layout(layout, id) {
         return;
+    }
+    // The current record shows: a field a script asked for that this frame
+    // does not draw cannot take the focus (`end_frame`).
+    if portal.is_none() && record_index == session.current && !session.is_loading_records() {
+        state.painted_record = true;
     }
     // A popover shows only while its button holds it open, and only on the
     // current record (layout-model.md 5.3).

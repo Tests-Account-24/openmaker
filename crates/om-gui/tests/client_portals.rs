@@ -3276,6 +3276,151 @@ fn selecting_a_portal_row_leaves_the_records_own_field() {
     expect_shown(&mut app, "selected :1:");
 }
 
+/// A script goes to the record's own Name field while Name's hide
+/// condition holds, then pauses
+/// ([#1527](https://github.com/OpenMaker-Dev/openmaker/issues/1527)). The
+/// redraw cannot enter Name, so the request goes. Continue reads the first
+/// portal row's Body the user put the keyboard in meanwhile, and an Insert
+/// Text with no target replaces that row's text, not Name's. With no such
+/// click Continue reads no field, and the insert has no field (102).
+#[test]
+fn a_hidden_field_a_script_asked_for_leaves_the_focus_to_the_user() {
+    for (click, expected, body) in [
+        (true, "asked Body:1:0:0", "zzz"),
+        (false, "asked :0:102:0", "first"),
+    ] {
+        let hosted = host_with("hidden-name-request", |root| {
+            // Name's hide condition (attribute key 141): 1.
+            let (layout, name) = (uint_segment(PORTALS), serial::encode(TASK_NAME));
+            root.put(
+                &[&[4], &[5], &layout, &[5], &name, &[141], &[6]],
+                OwnedNode::leaf(Vec::new(), calc("1").polish.unwrap()),
+            );
+            let mut insert = ScriptStep::new(61);
+            insert.set_text(0, Some("zzz"));
+            insert.set_flag(flag::SELECT_ALL, true);
+            add_script(
+                root,
+                &fixture::script(
+                    90,
+                    "Ask for hidden Name",
+                    vec![
+                        fixture::on(86, true),
+                        fixture::go_to_layout(PORTALS),
+                        fixture::go_to_record(1),
+                        go_to_field(OCCURRENCE, NAME),
+                        ScriptStep::new(62),
+                        note(
+                            "$field",
+                            "Get ( ActiveFieldName ) & \":\" & Get ( ActivePortalRowNumber )",
+                        ),
+                        insert,
+                        note("$inserted", "Get ( LastError )"),
+                        without_dialog(75),
+                        show(r#""asked " & $field & ":" & $inserted & ":" & Get ( LastError )"#),
+                    ],
+                ),
+            );
+        });
+        let mut app = open(&hosted);
+        let names = stored(&hosted, TABLE, &[(NAME, 1)]);
+        run_to_pause(&mut app, "Ask for hidden Name");
+        common::wait_until(&mut app, "the first portal row", |app| {
+            app.query_all(body_editor()).next().and_then(|n| n.value()) == Some("first".into())
+        });
+        assert!(
+            common::find_text_field(&app, "Name").is_none(),
+            "Name shows"
+        );
+        if click {
+            app.query_all(body_editor()).next().unwrap().focus();
+            common::wait_until(&mut app, "focus in the first portal editor", |app| {
+                app.query_all(body_editor())
+                    .next()
+                    .is_some_and(|editor| editor.is_focused())
+            });
+        }
+        app.run_steps(2);
+        common::click(&mut app, "Continue");
+        expect_shown(&mut app, expected);
+        assert_eq!(stored(&hosted, TABLE, &[(NAME, 1)]), names, "click {click}");
+        let first = stored(&hosted, NOTES, &[(BODY, 1)])
+            .into_iter()
+            .find(|(id, _)| *id == 2)
+            .unwrap()
+            .1;
+        assert_eq!(first, [body], "click {click}");
+    }
+}
+
+/// OnLayoutEnter goes to Code and types into it with Insert Text, and the
+/// queued OnRecordLoad starts before Code's editor draws: it selects
+/// portal row 1 and commits
+/// ([#1527](https://github.com/OpenMaker-Dev/openmaker/issues/1527)).
+/// Leaving Code runs its OnObjectValidate, OnObjectSave and OnObjectExit
+/// once each, and the commit stores the typing. A validation that refuses
+/// keeps the focus in Code and stores nothing.
+#[test]
+fn a_queued_script_leaving_a_field_typed_into_validates_and_saves_it() {
+    for (tag, valid, expected, code) in [
+        ("typed-code-saved", "True", "report vsx/0:0", "abc"),
+        ("typed-code-refused", "False", "report vv/20:20", ""),
+    ] {
+        let hosted = host_with(tag, |root| {
+            add_layout_trigger_script(root, TriggerEvent::LayoutEnter, 90, "enter");
+            add_layout_trigger_script(root, TriggerEvent::RecordLoad, 91, "load");
+            add_object_triggers(
+                root,
+                TASK_CODE,
+                &[
+                    (TriggerEvent::ObjectValidate, 92),
+                    (TriggerEvent::ObjectSave, 93),
+                    (TriggerEvent::ObjectExit, 94),
+                ],
+            );
+            let mut insert = ScriptStep::new(61);
+            insert.set_text(0, Some("abc"));
+            insert.set_flag(flag::SELECT_ALL, true);
+            add_script(
+                root,
+                &hidden(fixture::script(
+                    90,
+                    "Type into Code",
+                    vec![go_to_field(OCCURRENCE, CODE), insert],
+                )),
+            );
+            let mut select = go_to_portal_row_number("1");
+            select.set_flag(flag::SELECT_ALL, true);
+            add_script(
+                root,
+                &hidden(fixture::script(
+                    91,
+                    "Select a row",
+                    vec![
+                        fixture::on(86, true),
+                        select,
+                        note("$selected", "Get ( LastError )"),
+                        without_dialog(75),
+                        show(r#""report " & $$log & "/" & $selected & ":" & Get ( LastError )"#),
+                    ],
+                )),
+            );
+            for (id, stage) in [(92, "v"), (93, "s"), (94, "x")] {
+                let mut steps = vec![note("$$log", &format!("$$log & \"{stage}\""))];
+                if stage == "v" {
+                    steps.push(fixture::exit_with(valid));
+                }
+                add_script(root, &hidden(fixture::script(id, stage, steps)));
+            }
+        });
+        let mut app = open(&hosted);
+        common::select_layout(&mut app, "Portals");
+        expect_shown(&mut app, expected);
+        let codes = stored(&hosted, TABLE, &[(CODE, 1)]);
+        assert_eq!(codes[0], (1, vec![code.to_owned()]), "{tag}");
+    }
+}
+
 /// A script that leaves the portal altogether once the row's editor has
 /// the keyboard: Continue must not hand that row back
 /// ([#1789](https://github.com/OpenMaker-Dev/openmaker/issues/1789)). A
