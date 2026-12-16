@@ -495,12 +495,19 @@ alert is not shown, and a field cannot be entered
 Pro's own scripts get 6 from Set Field, New Record and Delete Record there,
 and 0 from the Commit Records after them (a relay capture of 2026-11-26,
 [#918](https://github.com/OpenMaker-Dev/openmaker/issues/918)). This
-client's scripts get 6 from New Record and Delete Record, but its Set
-Field locks the record and answers 0, and its Commit Records then answers
-6 ([#921](https://github.com/OpenMaker-Dev/openmaker/issues/921)). The
-host's word counts at Open only: a file that becomes read only later is
-refused by its host change by change ([server-storage.md](server-storage.md)
-5).
+client's scripts get the same: `record.prepare_edit` refuses Set Field
+with 6 before a record session opens or the record is locked, so Commit
+Records has nothing to commit
+([#921](https://github.com/OpenMaker-Dev/openmaker/issues/921)). Two Set
+Fields still answer 0 and leave the refusal to Commit Records (6): one
+that sets a field to the value it holds, which opens no edit, and one into
+a related record's field, which is written only at the commit; FileMaker
+Pro's answers to these are not measured
+([#2033](https://github.com/OpenMaker-Dev/openmaker/issues/2033)). On a
+local file that cannot be written FileMaker Pro's answers are inferred to
+be the same, not measured. The host's word counts at Open only: a file
+that becomes read only later is refused by its host change by change
+([server-storage.md](server-storage.md) 5).
 
 ### Messages from the host
 

@@ -41,7 +41,10 @@ FileMaker Pro's order:
   as FileMaker Pro locks it (write-path.md 4.1; [#40](https://github.com/OpenMaker-Dev/openmaker/issues/40)): Browse's first
   change of it, and a script's, goes through `record.prepare_edit`, which
   opens the window's record session and locks the record before the change
-  is taken. The lock is held until the record is saved or reverted, so
+  is taken; on a file that cannot be written it refuses the change with 6
+  before either, as FileMaker Pro refuses Set Field there
+  ([#921](https://github.com/OpenMaker-Dev/openmaker/issues/921)). The
+  lock is held until the record is saved or reverted, so
   another client's change of it is refused (301, naming the holder)
   meanwhile. Delete Record of the record being edited deletes it under
   that lock, its edits going with the session, as FileMaker Pro deletes the

@@ -1517,6 +1517,7 @@ pub trait DataProvider: Send {
     /// this result; providers without this operation leave it false.
     /// An unavailable proof preserves normal editing semantics. A genuine stale
     /// accepted version/lock failure is an error and the caller accepts no edit.
+    /// So is a file that cannot be written: 6, before any lock is sent.
     fn prepare_record_edit(
         &mut self,
         _request: &RecordEditRequest,
