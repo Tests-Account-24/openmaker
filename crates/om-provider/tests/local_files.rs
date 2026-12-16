@@ -1860,6 +1860,7 @@ fn a_local_file_opens_on_the_found_set_and_record_it_was_closed_with() {
         found: 3,
         total: 5,
         sorted: true,
+        partial: true,
     };
     let opened_on = |provider: &mut NativeProvider| {
         let (page, summary) = provider.records_with_summary(tasks, 0, 10, &[]).unwrap();
@@ -1871,11 +1872,31 @@ fn a_local_file_opens_on_the_found_set_and_record_it_was_closed_with() {
     };
     opened_on(&mut provider);
     // Show All is the window's own: the saved set is not read again.
-    provider
-        .change_found_set(tasks, om_data::found::FoundSetChange::ShowAll)
+    let show_all = |provider: &mut NativeProvider| {
+        provider
+            .change_found_set(tasks, om_data::found::FoundSetChange::ShowAll)
+            .unwrap();
+        let (page, summary) = provider.records_with_summary(tasks, 0, 10, &[]).unwrap();
+        let summary = summary.unwrap();
+        assert_eq!((page.total, summary.found, summary.partial), (5, 5, false));
+    };
+    show_all(&mut provider);
+    // A list that names a record twice has the table's count and still
+    // leaves one out, for Show All to bring back (#1487).
+    let listed = provider
+        .change_found_set(
+            tasks,
+            om_data::found::FoundSetChange::Records(vec![1, 2, 3, 4, 1]),
+        )
         .unwrap();
-    let (page, summary) = provider.records_with_summary(tasks, 0, 10, &[]).unwrap();
-    assert_eq!((page.total, summary.unwrap().found), (5, 5));
+    let (_, read) = provider.records_with_summary(tasks, 0, 10, &[]).unwrap();
+    for summary in [listed, read.unwrap()] {
+        assert_eq!(
+            (summary.found, summary.total, summary.partial),
+            (5, 5, true)
+        );
+    }
+    show_all(&mut provider);
     // Another window that has not read the table starts on it too.
     provider.use_window(2);
     opened_on(&mut provider);

@@ -75,7 +75,7 @@ pub(crate) struct ToolbarContext<'a> {
 impl ToolbarContext<'_> {
     /// A find or omit left part of the table out.
     fn partial(&self) -> bool {
-        self.found_set.is_some_and(|f| f.found < f.total)
+        self.found_set.is_some_and(|f| f.partial)
     }
 
     /// The found-set line: Total or Found, Sorted or Unsorted.

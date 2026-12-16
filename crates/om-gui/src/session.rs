@@ -307,6 +307,16 @@ impl Session {
         self.select_layout_with_schema(layout_id, None)
     }
 
+    /// Whether `layout_id` shows the base table the window's layout shows,
+    /// both known: the window's found set is that layout's too.
+    pub fn shares_table(&self, layout_id: u32, schema: Option<&CalcSchema>) -> bool {
+        let table = |layout| layout_table(schema, layout);
+        self.layout
+            .and_then(table)
+            .zip(table(layout_id))
+            .is_some_and(|(old, new)| old == new)
+    }
+
     /// Layouts of the same base table share the window's found set. Keep
     /// its current position, but reload the new layout's page and geometry.
     /// Another table's layout returns to the record that table showed last,
@@ -319,15 +329,7 @@ impl Session {
     ) -> PageKey {
         self.blank_start = false;
         self.hidden_named = false;
-        let table = |layout_id| {
-            let schema = schema?;
-            let occurrence = schema
-                .layouts()
-                .iter()
-                .find(|layout| layout.id == layout_id)?
-                .occurrence?;
-            schema.table_of(occurrence).map(|table| table.id)
-        };
+        let table = |layout| layout_table(schema, layout);
         let (old, new) = (self.layout.and_then(table), table(layout_id));
         let same_table = old.zip(new).is_some_and(|(old, new)| old == new);
         let current = if self.layout == Some(layout_id) || same_table {
@@ -1124,6 +1126,17 @@ impl Session {
             self.paper_revision,
         )
     }
+}
+
+/// The base table `layout_id` shows, when the schema tells it.
+fn layout_table(schema: Option<&CalcSchema>, layout_id: u32) -> Option<u64> {
+    let schema = schema?;
+    let occurrence = schema
+        .layouts()
+        .iter()
+        .find(|layout| layout.id == layout_id)?
+        .occurrence?;
+    schema.table_of(occurrence).map(|table| table.id)
 }
 
 #[cfg(test)]

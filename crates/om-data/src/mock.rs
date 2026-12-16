@@ -339,11 +339,7 @@ impl DataProvider for MockProvider {
         fields: &[String],
     ) -> Result<(RecordPage, Option<crate::found::FoundSet>), DataError> {
         let page = self.records_with_calculations(layout_id, offset, limit, fields)?;
-        let found = crate::found::FoundSet {
-            found: page.total,
-            total: self.records.len() as u64,
-            sorted: self.found.is_sorted(),
-        };
+        let found = self.found.summary(&self.record_fields(), &self.records);
         Ok((page, Some(found)))
     }
 

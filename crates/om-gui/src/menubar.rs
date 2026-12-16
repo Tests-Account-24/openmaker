@@ -151,6 +151,10 @@ impl MenuContext<'_> {
         self.session.and_then(Session::total).unwrap_or(0)
     }
 
+    fn records_command(&self, step: u16) -> bool {
+        records_command(self.records, self.session, step)
+    }
+
     fn current(&self) -> u64 {
         self.session.map_or(0, |session| session.current)
     }
@@ -158,6 +162,21 @@ impl MenuContext<'_> {
 
 fn command(modifiers: Modifiers, key: Key) -> Option<KeyboardShortcut> {
     Some(KeyboardShortcut::new(modifiers, key))
+}
+
+/// A Records command's availability, for the menu and its shortcut: the
+/// window's `allows`, and for Omit Record, Omit Multiple, Sort Records and
+/// Unsort a record to act on (none known before the first page).
+pub(crate) fn records_command(
+    commands: om_data::scripts::BrowseCommands,
+    session: Option<&Session>,
+    step: u16,
+) -> bool {
+    let acts_on_records = matches!(
+        step,
+        steps::OMIT_RECORD | steps::OMIT_MULTIPLE | steps::SORT_RECORDS | steps::UNSORT
+    );
+    commands.allows(step) && (!acts_on_records || session.and_then(Session::total) > Some(0))
 }
 
 const CMD: Modifiers = Modifiers::COMMAND;
@@ -1099,14 +1118,14 @@ fn records_menu(rows: &mut dyn MenuRows, context: &MenuContext<'_>, actions: &mu
             "Omit Record",
             command(CMD, Key::T),
             steps::OMIT_RECORD,
-            total > 0 && context.full_menus(),
+            context.full_menus(),
         ),
     ] {
         if rows.item(
             label,
             shortcut,
             false,
-            enabled && context.records.allows(step),
+            enabled && context.records_command(step),
         ) {
             actions.push(Action::Step(step, 0));
         }
@@ -1116,7 +1135,7 @@ fn records_menu(rows: &mut dyn MenuRows, context: &MenuContext<'_>, actions: &mu
         "Omit Multiple...",
         command(SHIFT_CMD, Key::T),
         false,
-        context.records.allows(steps::OMIT_MULTIPLE) && total > 0 && context.full_menus(),
+        context.records_command(steps::OMIT_MULTIPLE) && context.full_menus(),
     ) {
         actions.push(Action::Step(steps::OMIT_MULTIPLE, 0));
     }
@@ -1135,7 +1154,7 @@ fn records_menu(rows: &mut dyn MenuRows, context: &MenuContext<'_>, actions: &mu
         "Sort Records...",
         command(CMD, Key::S),
         false,
-        context.records.allows(steps::SORT_RECORDS) && total > 0 && context.full_menus(),
+        context.records_command(steps::SORT_RECORDS) && context.full_menus(),
     ) {
         actions.push(Action::Step(steps::SORT_RECORDS, 0));
     }
@@ -1143,7 +1162,7 @@ fn records_menu(rows: &mut dyn MenuRows, context: &MenuContext<'_>, actions: &mu
         "Unsort",
         None,
         false,
-        context.records.allows(steps::UNSORT) && total > 0 && context.full_menus(),
+        context.records_command(steps::UNSORT) && context.full_menus(),
     ) {
         actions.push(Action::Step(steps::UNSORT, 0));
     }

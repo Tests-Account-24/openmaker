@@ -1325,7 +1325,11 @@ the custom order's pop-up has no Manage Value Lists.... Related fields'
 place in Current Layout's alphabetical list (sorted here by their
 `Table::Field` text), the button order, Sort disabled for an empty
 order, and a script's step succeeding after Unsort are OpenMaker's
-readings, not compared with FileMaker Pro. A field of another occurrence
+readings, not compared with FileMaker Pro. Unsort stays available on an
+unsorted found set, unlike Records > Unsort, so from Command-S it can
+commit a pending edit and change nothing else
+([#2340](https://github.com/OpenMaker-Dev/openmaker/issues/2340)).
+A field of another occurrence
 of this file's tables, a self join's included, sorts each record by its
 first related record's value, as Claris documents ("the value in the
 first matching record"), read as `Rel::field` reads it: without a
@@ -1680,8 +1684,18 @@ FileMaker Pro 26.1.1 disabled both on a full, unsorted set and enabled
 both after a script left two of three records found and sorted. Each
 condition on its own is inferred from those readings, as is Command-J
 doing nothing, and so committing no edit, while Show All is disabled.
-Until the window has read the found set's size with a page, both stay
-available; FileMaker's menus in that state are unmeasured.
+The provider says whether a record is left out, not the window from
+the counts: a Go to List of Records list that names a record twice can
+match the table's count and still leave one out.
+The window's found set is unknown until a page of it has been read, and
+again after a switch to another table's layout until that table's page
+arrives, unless a script's find, omit or sort left it there. Show All
+and Unsort are then available, but Unsort, like Omit Record, Omit
+Multiple and Sort Records, also needs a page that counts a record in
+the found set: with none, or before the first page arrives, all four
+are off, and so are Command-T, Command-Shift-T and Command-S, which
+share the menu's check. FileMaker's menus while a page loads are
+unmeasured.
 
 [Pausing releases Freeze Window](re/script-runtime.md#63-freeze-window-animation)
 so the user sees the script's changes. OpenMaker also releases other

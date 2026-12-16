@@ -1953,7 +1953,7 @@ impl OpenMakerApp {
                 .schema()
                 .and_then(|schema| schema.authenticated_account.set_access.as_ref()),
             records: self.browse_commands(),
-            partial: self.w.found_set.is_some_and(|set| set.found < set.total),
+            partial: self.w.found_set.is_some_and(|set| set.partial),
             // Held edits wait for Keep or Discard My Changes, which
             // refuses every other command until then.
             revert_record: input
@@ -4442,17 +4442,21 @@ impl OpenMakerApp {
                     actions.push(Action::ZoomOut);
                 }
             }
+            // The Records menu's availability: a disabled Show All does
+            // nothing, so it commits no edit either.
+            let available = |step| {
+                menubar::records_command(self.browse_commands(), self.w.session.as_ref(), step)
+            };
             if browse
                 && input.consume_shortcut(&KeyboardShortcut::new(
                     Modifiers::COMMAND.plus(Modifiers::SHIFT),
                     Key::T,
                 ))
+                && available(steps::OMIT_MULTIPLE)
             {
                 actions.push(Action::Step(steps::OMIT_MULTIPLE, 0));
             }
             if browse && !input.modifiers.alt && !input.modifiers.shift {
-                // The menu's availability: a disabled Show All does
-                // nothing, so it commits no edit either.
                 for (key, step) in [
                     (Key::J, steps::SHOW_ALL),
                     (Key::T, steps::OMIT_RECORD),
@@ -4460,7 +4464,7 @@ impl OpenMakerApp {
                     (Key::S, steps::SORT_RECORDS),
                 ] {
                     if input.consume_shortcut(&KeyboardShortcut::new(Modifiers::COMMAND, key))
-                        && self.browse_commands().allows(step)
+                        && available(step)
                     {
                         actions.push(Action::Step(step, 0));
                     }
@@ -4916,7 +4920,7 @@ impl OpenMakerApp {
             create: self.w.record_capabilities.create && !self.w.document.pending,
             delete: self.delete_enabled(),
             current_record: self.delete_target().is_some(),
-            partial: self.w.found_set.map(|set| set.found < set.total),
+            partial: self.w.found_set.map(|set| set.partial),
             sorted: self.w.found_set.map(|set| set.sorted),
         }
     }
@@ -5674,6 +5678,13 @@ impl OpenMakerApp {
                 // it was ever shown: until then the window's view is the
                 // previous layout's and is not recorded for it.
                 let schema = self.w.calcs.schema().map(AsRef::as_ref);
+                // Another table's found set is unknown until its page
+                // tells it, not the table left's (Show All, Unsort).
+                if self.w.session.as_ref().is_some_and(|session| {
+                    session.layout != Some(layout_id) && !session.shares_table(layout_id, schema)
+                }) {
+                    self.w.found_set = None;
+                }
                 let key = self
                     .w
                     .session
@@ -9530,16 +9541,16 @@ mod tests {
     /// Records > Show All Records and Unsort are on only when they would
     /// change the found set, as in FileMaker Pro 26.1.1 (script-runtime.md
     /// 6.2): Show All for a set that leaves records out, Unsort for a
-    /// sorted one, each whatever the other condition is. Command-J follows
-    /// the menu, so a disabled Show All commits nothing.
+    /// sorted one, each whatever the other condition is. The shortcuts
+    /// follow the menu, so a disabled Show All commits nothing.
     #[test]
     fn show_all_and_unsort_need_a_found_set_they_would_change() {
         use crate::menu_record::{Recorder, Row};
         use om_data::found::FoundSet;
         let ctx = egui::Context::default();
         let mut app = two_record_windows();
-        let records_menu = |app: &OpenMakerApp| {
-            let mut states = (None, None);
+        let menu_item = |app: &OpenMakerApp, item: &str| {
+            let mut state = None;
             app.with_menu_context(&ctx, true, false, None, |context| {
                 menubar::menus(context, &mut Vec::new(), &mut |title, rows| {
                     if title != "Records" {
@@ -9549,23 +9560,24 @@ mod tests {
                     let mut menu = Recorder::new(title.into(), &mut chosen, true, false);
                     rows(&mut menu);
                     for row in menu.rows {
-                        if let Row::Item { label, enabled, .. } = row {
-                            match label.as_str() {
-                                "Show All Records" => states.0 = Some(enabled),
-                                "Unsort" => states.1 = Some(enabled),
-                                _ => {}
+                        match row {
+                            Row::Item { label, enabled, .. } if label == item => {
+                                state = Some(enabled);
                             }
+                            _ => {}
                         }
                     }
                 });
             });
-            (states.0.unwrap(), states.1.unwrap())
+            state.unwrap()
         };
-        let command_j = |app: &OpenMakerApp| {
+        let records_menu =
+            |app: &OpenMakerApp| (menu_item(app, "Show All Records"), menu_item(app, "Unsort"));
+        let pressed = |app: &OpenMakerApp, key, step| {
             let mut actions = Vec::new();
             let input = egui::RawInput {
                 events: vec![egui::Event::Key {
-                    key: Key::J,
+                    key,
                     physical_key: None,
                     pressed: true,
                     repeat: false,
@@ -9575,26 +9587,89 @@ mod tests {
             };
             ctx.run_ui(input, |ui| app.shortcuts(ui, &mut actions))
                 .drop_without_applying_deltas();
-            actions.contains(&Action::Step(steps::SHOW_ALL, 0))
+            actions.contains(&Action::Step(step, 0))
         };
-        let set = |found, sorted| {
+        let command_j = |app: &OpenMakerApp| pressed(app, Key::J, steps::SHOW_ALL);
+        let set = |found, sorted, partial| {
             Some(FoundSet {
                 found,
                 total: 2,
                 sorted,
+                partial,
             })
         };
         // (found set, Show All, Unsort); None: its size not read yet.
         for (found_set, show_all, unsort) in [
-            (set(2, false), false, false),
-            (set(1, false), true, false),
-            (set(2, true), false, true),
-            (set(1, true), true, true),
+            (set(2, false, false), false, false),
+            (set(1, false, true), true, false),
+            (set(2, true, false), false, true),
+            (set(1, true, true), true, true),
+            // Go to List of Records naming a record twice: the table's
+            // count, and a record left out.
+            (set(2, false, true), true, false),
             (None, true, true),
         ] {
             app.w.found_set = found_set;
             assert_eq!(records_menu(&app), (show_all, unsort), "{found_set:?}");
             assert_eq!(command_j(&app), show_all, "{found_set:?}");
+        }
+
+        // Another layout of the table keeps its found set. Another
+        // table's is unknown until its page tells it: Show All is on, and
+        // Unsort waits for a record, as Omit and Sort do.
+        let mut schema = om_data::host::CalcSchema::new("Contacts", om_data::calc::Locale::en_us());
+        schema.add_table(0x8001, "Contacts");
+        schema.add_table(0x8002, "Tasks");
+        for (layout, occurrence, table) in [
+            (1, 0xd00001, 0x8001),
+            (2, 0xd00002, 0x8001),
+            (3, 0xd00003, 0x8002),
+        ] {
+            schema.add_occurrence(occurrence, format!("Occurrence {layout}"), table);
+            schema.add_layout(layout, format!("Layout {layout}"), Some(occurrence));
+        }
+        app.w.calcs.set_schema(Some(std::sync::Arc::new(schema)));
+        let full = set(2, false, false);
+        app.w.found_set = full;
+        app.apply(&ctx, Action::SelectLayout(2));
+        assert_eq!(app.w.found_set, full);
+        app.apply(&ctx, Action::SelectLayout(3));
+        assert_eq!(app.w.found_set, None);
+        assert_eq!(records_menu(&app), (true, false), "no page yet");
+        assert!(command_j(&app));
+        // A script's found set is the table it leaves the window on; with
+        // none, the table left's goes.
+        let script_goes_to = |app: &mut OpenMakerApp, layout, found_set| {
+            let mut state = app.window_state();
+            state.layout = Some(layout);
+            let update = crate::scripting::WindowUpdate {
+                file: app.w.file_id,
+                state,
+                data_changed: false,
+                refreshed: false,
+                objects: Vec::new(),
+                scroll: Vec::new(),
+                fronted: Vec::new(),
+                originals: Default::default(),
+                found_set,
+                background: false,
+            };
+            app.apply_window(&ctx, update);
+        };
+        let found = set(1, true, true);
+        script_goes_to(&mut app, 1, Some(found));
+        assert_eq!(app.w.found_set, found);
+        script_goes_to(&mut app, 3, None);
+        assert_eq!(app.w.found_set, None);
+
+        // Omit Record and Sort Records, and Command-T and Command-S, need
+        // a record.
+        for (names, on) in [(&["Ada"][..], true), (&[][..], false)] {
+            app.w = window_with_records(1, names);
+            assert_eq!(menu_item(&app, "Omit Record"), on);
+            assert_eq!(menu_item(&app, "Sort Records..."), on);
+            assert_eq!(pressed(&app, Key::T, steps::OMIT_RECORD), on);
+            assert_eq!(pressed(&app, Key::S, steps::SORT_RECORDS), on);
         }
     }
 

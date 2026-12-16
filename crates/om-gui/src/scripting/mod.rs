@@ -496,8 +496,10 @@ pub(crate) struct WindowUpdate {
     /// The current record's stored values of the drafted fields, so the UI
     /// can show the drafts before its page arrives.
     pub originals: FieldChanges,
-    /// A find, omit or sort changed the found set.
-    pub found_set: Option<om_data::found::FoundSet>,
+    /// A find, omit or sort changed the found set: its size and sort, or
+    /// `None` when the window went to another table's layout since, which
+    /// that size does not describe.
+    pub found_set: Option<Option<om_data::found::FoundSet>>,
     /// A window the script does not work in now (Set Window Title of a
     /// named window, the window Select Window or New Window leaves): the
     /// UI shows the change where the window is, without bringing it to
