@@ -58,6 +58,21 @@ pub mod flag {
     pub const EDITOR: u32 = BREAKPOINT | DISABLE_STEP_COLLAPSED;
 }
 
+/// The script a Perform Script-like step performs
+/// ([`ScriptStep::script_target`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ScriptTarget<'a> {
+    /// The calculation in this slot gives the script's name, `Script` or
+    /// `Data source::Script`.
+    Named(u16),
+    /// The stored script key's id (`None` when the step stores none); with
+    /// `file`, a script of the file that reference names.
+    Key {
+        id: Option<u64>,
+        file: Option<&'a OwnedNode>,
+    },
+}
+
 /// A stored calculation (calc-encoding.md 1): the streams as stored, for
 /// `om-formula` to decode. Each is the reassembled value of its child.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -456,6 +471,74 @@ impl ScriptStep {
     /// slot decoder used for script-catalog steps. `None` when the id or
     /// value does not fit the descriptor.
     pub fn from_layout(step: &om_layout::ScriptStep) -> Option<Self> {
+        let descriptor = Self::layout_descriptor(step)?;
+        Some(Self {
+            data: step.data.as_ref().map(StepData::decode),
+            ..descriptor
+        })
+    }
+
+    /// [`Self::from_layout`] with only the data [`Self::script_target`]
+    /// reads: slot 1's list choice, whether slots 1 and 2 store a
+    /// calculation, and the file reference's value when it is short enough
+    /// to be a key (a length byte and at most 255 key bytes,
+    /// [`crate::specs::data_source`]). No calculation stream or other node
+    /// is copied, so a step storing any amount of data gives its target for
+    /// a few hundred bytes. It is for finding the target, not for running
+    /// or showing the step.
+    pub fn from_layout_target(step: &om_layout::ScriptStep) -> Option<Self> {
+        /// A length byte and a key of up to 255 bytes.
+        const MAX_REFERENCE_BYTES: usize = 1 + u8::MAX as usize;
+        /// The most bytes `list_value` reads.
+        const MAX_LIST_VALUE_BYTES: usize = 8;
+        // Decoding keeps the last of a repeated slot, key or slot child,
+        // and so does the outline.
+        fn last<'n>(nodes: &'n [OwnedNode], segment: &[u8]) -> Option<&'n OwnedNode> {
+            nodes.iter().rev().find(|n| n.segment == segment)
+        }
+        fn outline(node: &OwnedNode) -> StepData {
+            let mut children = Vec::new();
+            for n in [1u16, 2] {
+                let Some(slot) = last(&node.children, &n.to_be_bytes()) else {
+                    continue;
+                };
+                // A calculation is a `05` child with no value of its own
+                // (`Calculation::decode`); its streams are left out.
+                let formula = last(&slot.children, &[0x05]).filter(|c| c.value.is_none());
+                children.push(OwnedNode {
+                    segment: n.to_be_bytes().to_vec(),
+                    value: (slot.value.as_ref())
+                        .filter(|v| v.len() <= MAX_LIST_VALUE_BYTES)
+                        .cloned(),
+                    push: true,
+                    children: formula
+                        .map(|_| OwnedNode::list([0x05], Vec::new()))
+                        .into_iter()
+                        .collect(),
+                });
+            }
+            if let Some(reference) = last(&node.children, &[StepData::FILE_REFERENCES]) {
+                // A longer value, or a node that is not one, names no data
+                // source, and neither does the empty value kept for it.
+                let key = reference
+                    .assembled_at_most(MAX_REFERENCE_BYTES)
+                    .unwrap_or_default();
+                children.push(OwnedNode::leaf(
+                    [StepData::FILE_REFERENCES],
+                    key.into_owned(),
+                ));
+            }
+            StepData::decode(&OwnedNode::list(Vec::new(), children))
+        }
+        let descriptor = Self::layout_descriptor(step)?;
+        Some(Self {
+            data: step.data.as_ref().map(outline),
+            ..descriptor
+        })
+    }
+
+    /// A layout step's descriptor, with no data.
+    fn layout_descriptor(step: &om_layout::ScriptStep) -> Option<Self> {
         let mut reserved = [0; 14];
         let len = step.reserved.len().min(14);
         reserved[..len].copy_from_slice(&step.reserved[..len]);
@@ -465,7 +548,7 @@ impl ScriptStep {
             opcode: step.id.try_into().ok()?,
             value: step.value.try_into().ok()?,
             flags: step.flags as u32,
-            data: step.data.as_ref().map(StepData::decode),
+            data: None,
         })
     }
 
@@ -585,6 +668,29 @@ impl ScriptStep {
     /// layout button's Perform Script).
     pub fn target_script_id(&self) -> Option<u64> {
         self.reserved_key().serial_id()
+    }
+
+    /// Where a Perform Script-like step finds the script it performs, as
+    /// the runtime picks it (script-runtime.md 3.6, step 1). A name
+    /// calculation wins: By name's in slot 2, else, when the step has no
+    /// script key, the older one in slot 1. Otherwise the stored key, which
+    /// for a step a layout button stores (`button`) is read whatever its
+    /// flag says, with the file reference when `FILE_REFERENCE` is set.
+    /// [`Self::from_layout_target`] keeps what this reads.
+    pub fn script_target(&self, button: bool) -> ScriptTarget<'_> {
+        if self.list_value(1) == Some(1) && self.calculation(2).is_some() {
+            return ScriptTarget::Named(2);
+        }
+        if self.script_key().is_none() && self.calculation(1).is_some() {
+            return ScriptTarget::Named(1);
+        }
+        let id = self
+            .script_id()
+            .or_else(|| button.then(|| self.target_script_id()).flatten());
+        let file = self
+            .data_leaf(StepData::FILE_REFERENCES)
+            .filter(|_| self.has_flag(flag::FILE_REFERENCE));
+        ScriptTarget::Key { id, file }
     }
 
     fn slot_child(&self, slot: u16, key: u8) -> Option<&OwnedNode> {

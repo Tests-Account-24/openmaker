@@ -390,8 +390,11 @@ pub static GET_LAYOUT: CommandSpec = CommandSpec {
     tool: "openmaker_get_layout",
     title: "Get a layout",
     description: "A layout's parts, width and objects (each with a file-qualified reference, \
-                  its kind, frame, place in the stacking order, and for a field object the \
-                  field it shows), and its revision. Reads metadata only, never records.",
+                  its kind, frame, place in the stacking order, for a field object the field \
+                  it shows, and for a button, button bar segment, grouped button or popover \
+                  button its action: Perform Script with the script's reference and the \
+                  parameter's text, or a single step, each with the step's text in \
+                  get_script's form), and its revision. Reads metadata only, never records.",
     effect: Effect::Reads,
     needs: Needs::File,
     operation: Some("get_layout"),

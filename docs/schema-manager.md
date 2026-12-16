@@ -394,9 +394,12 @@ FileMaker Pro does (schema-path.md 2):
     locks with `0x201`.
 - **Verifying.** The schema is then read again over the same connection,
   and the save is reported only when the tables, fields, comments,
-  occurrences and relationships the host has are the draft's. A host that
-  stored nothing (OpenMaker Server ignores catalog uploads from an account
-  without [Full Access]) or something else is reported as not saved.
+  occurrences and relationships the host has are the draft's, and every
+  field's formulas (calculation, auto-entered, validation and message)
+  are the draft's byte for byte: their text alone does not tell apart two
+  references that show alike. A host that stored nothing (OpenMaker
+  Server ignores catalog uploads from an account without [Full Access])
+  or something else is reported as not saved.
 - **Failures.**
   - A save refused before anything was sent keeps the edit open, with its
     locks and changes, so the user can try OK again or Cancel.
@@ -667,6 +670,37 @@ wrote under the primary weights alone does not stay behind.
   it (7 and 8 exist only in memory, file-metadata.md 4.2).
 - **Comments.** A table's `[3, 16, 5, T, 03]` and a field's
   `[T, 3, 5, F, 03]`.
+- **Formulas.** Calculation, auto-entered and validation formulas are
+  printed from their formatted stream with the schema's current names
+  (calc-encoding.md 4.2). A field read through an occurrence of another
+  file's table is stored by this file's occurrence id and the other
+  file's field id, so its name comes from that file's schema
+  (`FormulaSettings::related`, filled from the calculation schema, which
+  is read when any field has a formula). When that file has not been
+  read, the formula shows the occurrence's name and `<Field Missing>`
+  (`Items::<Field Missing>`): text that does not compile back
+  ([#1258](https://github.com/OpenMaker-Dev/openmaker/issues/1258)).
+  The draft shows, compares and compiles formulas with the same names
+  (`FormulaSettings::add_occurrences`), so a text shown compiles to the
+  references it was printed from or not at all:
+  - every occurrence's name is listed, and a name two occurrences share
+    (or two fields of a table, or two custom functions), which only a
+    damaged or crafted file has, finds neither, so the text naming it
+    does not compile; a custom function's shared name fails with 1208
+    rather than reading a field of that name (`Tasks::Name` still names
+    the field);
+  - a name holding `}`, which `${…}` cannot write (it ends at the first
+    `}`), shows as `<Table Missing>`, `<Field Missing>` or
+    `<Function Missing>` (OpenMaker's choice; how FileMaker Pro shows one
+    was not measured).
+
+  A formula left as shown is not compiled again: an auto-entered or
+  validation formula whose text did not change, and a calculation field's
+  formula with the same context and text, keep their stored member byte
+  for byte when another option changes. A calculation field's kept
+  formula must have a Polish stream OpenMaker reads and a context that is
+  an occurrence of the field's own table, as a compiled one must, else
+  the change is refused.
 
 ## Limits
 
@@ -724,6 +758,19 @@ wrote under the primary weights alone does not stay behind.
   are OpenMaker's reading (schema-path.md 5.10, 7.2). FileMaker Server's
   engine opens a file with calculation fields OpenMaker made, exports it
   as XML and computes them; FileMaker Pro itself has not opened one.
+- **Formulas over other files' fields.** Their field names show only
+  when the related file is already open. The desktop and `om-author` open
+  related files when something first reads them (a layout or a
+  calculation), and reading the schema does not open them, so until then
+  such a formula shows `Items::<Field Missing>`. FileMaker Pro opens the
+  related file when Manage Database opens (file-metadata.md U11). What it
+  shows for such a field when the file cannot be opened was not measured.
+  Such formulas cannot be staged yet: the draft refuses a formula that
+  reads a field of another file's table with error 3, also a calculation
+  field's unchanged one when another of its options changes
+  ([#1945](https://github.com/OpenMaker-Dev/openmaker/issues/1945)). An
+  auto-entered or validation formula left as it is keeps its options
+  editable.
 - **Tables OpenMaker then opens read-only.** A table with a value from
   the last visited record opens read-only in OpenMaker's own browsing, as
   it does for files FileMaker Pro made

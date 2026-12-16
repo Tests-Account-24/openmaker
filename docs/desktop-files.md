@@ -187,8 +187,12 @@ are OpenMaker's choices. FileMaker Pro's prompt, save behavior and
 error code are unmeasured
 ([#1920](https://github.com/OpenMaker-Dev/openmaker/issues/1920)).
 
-If the checks pass, the worker commits the edits it holds for each
-window before closing the file.
+If the checks pass, OpenMaker temporarily disables layout editing in the
+target file while the worker commits each window's edits and closes the
+file. If the close fails or the caller closes before the worker receives
+approval, layout editing becomes available again in the target file
+([#1297](https://github.com/OpenMaker-Dev/openmaker/issues/1297)).
+
 Relationship-held sources are refused with error 3, matching the
 restriction in the [Close File reference](https://help.claris.com/en/pro-help/content/close-file.html).
 Whether a file holds the one being closed is asked by host, port and name

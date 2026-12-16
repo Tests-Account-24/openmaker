@@ -75,11 +75,42 @@ pub struct CharStyle {
     /// 0xRRGGBB.
     pub color: Option<u32>,
     pub flags: u32,
+    /// A style the evaluator knows only by this id, which its host gave
+    /// it: a stored run a record write carries through its formulas
+    /// (record-writes.md, #1429). Its attributes are not known, so the
+    /// other fields stay default. Text operations move it like any style
+    /// and merge equal neighbours; a function that would change its
+    /// attributes gives [`Self::UNKNOWN`] instead, and one that would read
+    /// them (`GetAsCSS`) stops the evaluation with
+    /// [`crate::CalcError::OPAQUE_STYLE`]. No formula can make one.
+    pub opaque: Option<u32>,
 }
 
 impl CharStyle {
+    /// [`Self::opaque`] of a style made from an opaque one by changing its
+    /// attributes or laying another style over it: nobody knows what it
+    /// is. A host gives no style this id.
+    pub const UNKNOWN: u32 = u32::MAX;
+
+    /// The opaque style the host names `id`.
+    pub fn opaque(id: u32) -> CharStyle {
+        CharStyle {
+            opaque: Some(id),
+            ..CharStyle::default()
+        }
+    }
+
     pub fn is_plain(&self) -> bool {
         *self == CharStyle::default()
+    }
+
+    /// `f`'s change of this style's attributes, or [`Self::UNKNOWN`] for
+    /// an opaque style, whose attributes `f` cannot see.
+    pub fn changed(&self, f: impl FnOnce(&CharStyle) -> CharStyle) -> CharStyle {
+        match self.opaque {
+            Some(_) => CharStyle::opaque(Self::UNKNOWN),
+            None => f(self),
+        }
     }
 
     /// `top` laid over `self`, as a replacement takes the style where it
@@ -88,7 +119,21 @@ impl CharStyle {
     /// replaces `self`'s, the high half of `flags` being the styles set to
     /// normal), so bold under italic is bold italic and `Plain` over bold is
     /// plain.
+    ///
+    /// With an opaque style on either side, the result is the side the
+    /// other leaves alone (plain, or the same style), else
+    /// [`Self::UNKNOWN`]: what it would be depends on attributes the
+    /// evaluator does not know.
     pub fn overlay(&self, top: &CharStyle) -> CharStyle {
+        if self.opaque.is_some() || top.opaque.is_some() {
+            return if top.is_plain() {
+                self.clone()
+            } else if self.is_plain() || self == top {
+                top.clone()
+            } else {
+                CharStyle::opaque(Self::UNKNOWN)
+            };
+        }
         const GROUPS: [u32; 4] = [16 | 32, 1024 | 64 | 128, 4 | 8, 8192 | 16384];
         let (top_on, top_normal) = (top.flags & 0xFFFF, top.flags >> 16);
         let (mut on, mut normal) = (self.flags & 0xFFFF, self.flags >> 16);
@@ -105,6 +150,7 @@ impl CharStyle {
             size: top.size.or(self.size),
             color: top.color.or(self.color),
             flags: on | normal << 16,
+            opaque: None,
         }
     }
 }
@@ -270,6 +316,11 @@ impl Text {
     /// Whether no character has a style (run boundaries may remain).
     pub fn is_plain(&self) -> bool {
         self.runs.iter().all(|(_, style)| style.is_plain())
+    }
+
+    /// Whether a character has an opaque style ([`CharStyle::opaque`]).
+    pub fn has_opaque(&self) -> bool {
+        self.runs.iter().any(|(_, style)| style.opaque.is_some())
     }
 
     /// The runs whose style is not the default (byte ranges).

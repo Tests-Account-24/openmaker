@@ -41,7 +41,7 @@ pub(super) fn date_arg(v: &Value, cx: &Ctx) -> Result<Result<Date, Value>, CalcE
         return Ok(Err(v.clone()));
     }
     match v {
-        Value::Time(_) => Ok(Err(Value::Empty(ValueType::Time))),
+        Value::Time(_) | Value::TimeText(..) => Ok(Err(Value::Empty(ValueType::Time))),
         Value::Text(t) => match Date::parse(t.as_str(), cx.locale, cx.today)? {
             Some(d) => Ok(Ok(d)),
             None => Err(CalcError::INVALID_DATE),
@@ -251,7 +251,7 @@ fn timestamp(args: &[Value], cx: &Ctx) -> Result<Value, CalcError> {
 
 fn timestamp_date(v: &Value, cx: &Ctx) -> Option<Date> {
     match v {
-        Value::Time(_) => None,
+        Value::Time(_) | Value::TimeText(..) => None,
         Value::Text(t) | Value::InvalidDate(t) => {
             match Date::parse(t.as_str(), cx.locale, cx.today) {
                 Ok(d) => d,

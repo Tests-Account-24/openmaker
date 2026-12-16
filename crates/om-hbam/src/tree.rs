@@ -430,15 +430,20 @@ impl OwnedNode {
     /// u32 total length header, children `1..n` = pieces; file-format.md
     /// 4.3), as [`Node::assembled`].
     pub fn assembled(&self) -> Option<Cow<'_, [u8]>> {
+        self.assembled_at_most(usize::MAX)
+    }
+
+    /// Like [`Self::assembled`], with a byte limit checked before allocation.
+    pub fn assembled_at_most(&self, limit: usize) -> Option<Cow<'_, [u8]>> {
         if let Some(v) = &self.value {
-            return Some(Cow::Borrowed(v));
+            return (v.len() <= limit).then_some(Cow::Borrowed(v));
         }
         let (header, pieces) = self.children.split_first()?;
         let header_value = header.value.as_deref().filter(|v| is_chunk_header(v))?;
         if header.segment != [0] || !header.children.is_empty() {
             return None;
         }
-        join_pieces(header_value, pieces, usize::MAX).map(Cow::Owned)
+        join_pieces(header_value, pieces, limit).map(Cow::Owned)
     }
 
     /// Insert or replace the child `node` (by segment), keeping key order.

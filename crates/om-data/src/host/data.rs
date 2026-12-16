@@ -63,15 +63,18 @@ impl RecordValues {
 }
 
 /// The value of stored text in a field of `ty`: numbers keep their text
-/// (`12abc` is 12, calc-values.md 6.5); a date that does not parse is an
-/// invalid date holding its text ([`Value::InvalidDate`]); a time or
-/// timestamp that does not parse stays text, as the field holds it.
+/// (`12abc` is 12, calc-values.md 6.5), and so do dates, times and
+/// timestamps that parse (`13:30` is not shown as `13:30:00`); a date that
+/// does not parse is an invalid date holding its text
+/// ([`Value::InvalidDate`]); a time or timestamp that does not parse stays
+/// text, as the field holds it.
 pub fn stored_value(text: &str, ty: ValueType, cx: &Ctx) -> Value {
     stored_text(Text::plain(text), ty, cx)
 }
 
-/// A stored value with its character styles. Stored dates retain the
-/// original text as well as the parsed day, unlike an explicit GetAsDate.
+/// A stored value with its character styles. Stored dates, times and
+/// timestamps retain the original text as well as the parsed value, unlike
+/// an explicit GetAsDate, GetAsTime or GetAsTimestamp.
 pub fn stored_text(text: Text, ty: ValueType, cx: &Ctx) -> Value {
     if text.is_empty() {
         return Value::empty(ty);
@@ -79,7 +82,7 @@ pub fn stored_text(text: Text, ty: ValueType, cx: &Ctx) -> Value {
     match ty {
         ValueType::Text => Value::Text(text),
         ValueType::Timestamp => match Timestamp::parse_stored(text.as_str(), cx.locale, cx.today) {
-            Ok(Some(stamp)) => Value::Timestamp(stamp),
+            Ok(Some(stamp)) => Value::TimestampText(stamp, text),
             Ok(None) => Value::empty(ty),
             Err(_) => Value::Text(text),
         },
@@ -97,6 +100,7 @@ pub fn stored_text(text: Text, ty: ValueType, cx: &Ctx) -> Value {
             v if v.is_invalid() && ty == ValueType::Date => Value::InvalidDate(text),
             v if v.is_invalid() => Value::Text(text),
             Value::Date(date) => Value::DateText(date, text),
+            Value::Time(time) => Value::TimeText(time, text),
             v => v,
         },
     }
@@ -144,6 +148,7 @@ pub fn styled_value(text: &om_layout::StyledText, ty: ValueType, cx: &Ctx) -> Va
                         None => u32::from(faces),
                     }
                 },
+                opaque: None,
             },
         ));
         at = run.range.end;
@@ -525,6 +530,8 @@ pub fn scan_values_bytes(values: &[Vec<Value>]) -> usize {
                 Value::Text(t)
                 | Value::NumberText(_, t)
                 | Value::DateText(_, t)
+                | Value::TimeText(_, t)
+                | Value::TimestampText(_, t)
                 | Value::InvalidDate(t) => t.as_str().len(),
                 Value::Container(c) => {
                     c.text.as_str().len() + c.streams.iter().map(|(_, b)| b.len()).sum::<usize>()
@@ -918,12 +925,27 @@ fn lines(s: &str) -> impl Iterator<Item = &str> {
     s.split(VALUE_SEPARATORS).filter(|line| !line.is_empty())
 }
 
+/// A stored time or timestamp as its plain value, without its stored
+/// spelling; any other value as it is.
+fn plain_temporal(value: &Value) -> std::borrow::Cow<'_, Value> {
+    match value {
+        Value::TimeText(time, _) => std::borrow::Cow::Owned(Value::Time(*time)),
+        Value::TimestampText(stamp, _) => std::borrow::Cow::Owned(Value::Timestamp(*stamp)),
+        other => std::borrow::Cow::Borrowed(other),
+    }
+}
+
 /// Compare one pair of repetitions. Only equality between Text keys
 /// matches by line (file-metadata.md 4.3). Keep the calculation's
 /// collation and leave the other operators and types to the evaluator.
 pub fn join_matches(a: &Value, op: CompareOp, b: &Value, cx: &Ctx) -> bool {
     use om_calc::text::{text_eq, text_eq_key};
 
+    // A stored time or timestamp matches by its value, not the spelling it
+    // keeps (#2009): a relationship to a text or number field finds what it
+    // found before that spelling was kept.
+    let (a, b) = (plain_temporal(a), plain_temporal(b));
+    let (a, b) = (a.as_ref(), b.as_ref());
     let (
         CompareOp::Eq,
         Value::Text(a) | Value::InvalidDate(a),
@@ -2289,5 +2311,46 @@ impl CalcSource for MemorySource {
 
     fn found_sort(&self, occurrence: u64) -> Option<Arc<[u64]>> {
         self.found.get(&occurrence)?.1.clone()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use om_calc::{Date, Locale};
+
+    /// A stored time joins a text or number key as its value does, as it
+    /// did before it kept its stored spelling (#2009).
+    #[test]
+    fn a_stored_time_joins_by_its_value() {
+        let locale = Locale::en_us();
+        let cx = Ctx::new(&locale, Date::from_ymd(2026, 12, 16).unwrap());
+        for stored in ["13:30", "13:30:00"] {
+            let kept = stored_value(stored, ValueType::Time, &cx);
+            let Value::TimeText(time, _) = kept else {
+                panic!("{stored}: {kept:?}");
+            };
+            let plain = Value::Time(time);
+            let keys = [
+                Value::text("13:30"),
+                Value::text("13:30:00"),
+                Value::number(1330),
+                Value::number(133000),
+            ];
+            for key in keys {
+                for op in [CompareOp::Eq, CompareOp::Ne, CompareOp::Lt] {
+                    assert_eq!(
+                        join_matches(&kept, op, &key, &cx),
+                        join_matches(&plain, op, &key, &cx),
+                        "{stored} {op:?} {key:?}"
+                    );
+                    assert_eq!(
+                        join_matches(&key, op, &kept, &cx),
+                        join_matches(&key, op, &plain, &cx),
+                        "{key:?} {op:?} {stored}"
+                    );
+                }
+            }
+        }
     }
 }

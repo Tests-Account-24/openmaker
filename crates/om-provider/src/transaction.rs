@@ -9,10 +9,18 @@
 //! - The first change or deletion of an existing record locks it with op60
 //!   under the transaction (refused: 301; changed by another client since
 //!   it was read: 306), and the lock is held until the transaction ends.
-//! - The values set are held here, not uploaded; record pages show them,
-//!   new records join the table and deleted ones leave it. Finds run on the
-//!   host and see its committed records only; calculations other than the
-//!   window's current record read committed values too.
+//! - The values set are held here, not uploaded. Record pages show them in
+//!   every window of the file: new records join the table, deleted ones
+//!   leave it and held cells replace stored ones, but a page's unstored
+//!   calculations and summaries are computed from the stored values first.
+//!   Calculation data (`DataProvider::calc_data`, what a script's
+//!   calculations read) has the held new records in every window
+//!   (calc.rs, `overlay_held_new`) and the held edits only in the window
+//!   the transaction was opened in (`overlay_held_edits`); another window
+//!   reads the saved values. Finds run on the host and see its committed
+//!   records only, and so do the related sets of an edited record; its
+//!   stored calculations keep their stored values until Commit
+//!   Transaction computes them.
 //!
 //! Commit Transaction applies the record rules (`om_data::rules`) to every
 //! held record with the transaction's options: auto-enter (unless "Skip
@@ -157,6 +165,12 @@ impl ScalarRecords {
 pub(crate) struct Transaction {
     txn: u32,
     kind: TransactionKind,
+    /// The window it was opened in. A script's transaction stays open
+    /// while the script or the user makes another window current
+    /// (`use_window`), and only this window's calculations read its held
+    /// edits ([`NativeProvider::held_edits`]), as FileMaker binds a
+    /// transaction to its window (script-runtime.md 8.1, 8.5).
+    window: u32,
     /// References acquired by op88/op87 while this transaction is open.
     pub(crate) containers: BTreeMap<(u64, Vec<u8>), i32>,
     // Taken before this ordinary session does any work, never after refusal.
@@ -266,6 +280,7 @@ impl Carried {
         Transaction {
             txn: 0,
             kind: TransactionKind::Record,
+            window: self.window,
             containers: BTreeMap::new(),
             before_record: None,
             upload_attempted: false,
@@ -349,6 +364,29 @@ impl Held {
 /// n` for repetition n; stored text, `None` empty.
 type Cells = BTreeMap<u64, Option<String>>;
 
+/// The held records of the transactions a window's calculations read
+/// ([`NativeProvider::held_edits`]), in the order a page applies them
+/// ([`NativeProvider::overlay_page`]): a later one's cells win.
+pub(crate) struct HeldEdits<'a>(Vec<&'a BTreeMap<(u64, u64), Held>>);
+
+impl<'a> HeldEdits<'a> {
+    pub(crate) fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    /// The cells held over existing record `key`, in that order. A lookup
+    /// per record, so that an answer costs what it reads, not every record
+    /// the transaction holds.
+    pub(crate) fn of(&self, key: (u64, u64)) -> impl Iterator<Item = &'a Cells> + '_ {
+        self.0
+            .iter()
+            .filter_map(move |held| match &held.get(&key)?.change {
+                Change::Edit { values, .. } => Some(values),
+                _ => None,
+            })
+    }
+}
+
 /// How the open transaction holds a record, for a preview computing it as
 /// Commit Transaction would (preview.rs, #1063), with the rules it would
 /// compute it by (`entry`) and what its operation supplied (`context`).
@@ -392,6 +430,10 @@ pub(crate) enum Change {
         mod_count: Option<u64>,
         cells: EncodedChanges,
         later: Cells,
+        /// The cells among `cells` whose calculation kept stored character
+        /// formatting (#1429), as they are written over `cells`: `cells`
+        /// holds their text for what reads the held row.
+        styled: Vec<OwnedNode>,
     },
     Deleted,
 }
@@ -809,6 +851,7 @@ impl NativeProvider {
                         mod_count,
                         cells,
                         later,
+                        ..
                     }),
                     base,
                 ) => {
@@ -905,6 +948,7 @@ impl NativeProvider {
         self.transaction = Some(Transaction {
             txn,
             kind,
+            window: self.window,
             containers: self.pending_assets.remove(&self.window).unwrap_or_default(),
             before_record: None,
             upload_attempted: false,
@@ -1198,6 +1242,27 @@ impl NativeProvider {
         }
     }
 
+    /// The edits of existing records the current window's calculations
+    /// read (calc.rs, `overlay_held_edits`): those of the transactions it
+    /// shows ([`Self::shown_transactions`]), but the open one's only when
+    /// it was opened in this window. Another window reads the saved values
+    /// while a script's transaction holds them, also between the script's
+    /// steps; FileMaker keeps changes made in other windows out of the
+    /// transaction (script-runtime.md 8.5), and that its reads stay out
+    /// too is inferred.
+    pub(crate) fn held_edits(&self) -> HeldEdits<'_> {
+        let open = self
+            .transaction
+            .iter()
+            .filter(|transaction| transaction.window == self.window);
+        HeldEdits(
+            open.chain(self.window_transactions())
+                .map(|transaction| &transaction.held)
+                .filter(|held| !held.is_empty())
+                .collect(),
+        )
+    }
+
     /// Whether the open transaction holds a record written from preview
     /// `id` (preview.rs).
     pub(crate) fn holds_preview(&self, id: om_data::PreparedId) -> bool {
@@ -1254,6 +1319,7 @@ impl NativeProvider {
                     mod_count,
                     cells,
                     later,
+                    ..
                 } => {
                     let mut node = match mod_count {
                         None => OwnedNode::list(serial::encode(record), Vec::new()),
@@ -1923,6 +1989,9 @@ impl NativeProvider {
         };
         // The script's held edits of the record go under the row's.
         let mut changes = BTreeMap::new();
+        let mut held_styled = Vec::new();
+        // The record as the row finds it, whose formatting the rules read.
+        let mut node = None;
         let (record, mod_count, mode, existing, mut held_cells, later) = match record {
             None => {
                 let (none, empty) = (BTreeMap::new(), EncodedChanges::new());
@@ -1941,8 +2010,9 @@ impl NativeProvider {
                         mod_count,
                         cells,
                         later,
+                        styled,
                     }) => {
-                        let mut node = match mod_count {
+                        let stored = match mod_count {
                             Some(_) => self.read_record(table.id, record)?.ok_or_else(|| {
                                 DataError::with_code(
                                     RECORD_MISSING,
@@ -1951,8 +2021,10 @@ impl NativeProvider {
                             })?,
                             None => OwnedNode::list(serial::encode(record), Vec::new()),
                         };
-                        apply_values(&mut node, cells.clone());
-                        let existing = text_values(&stored_record(record, &node));
+                        let imported = imported_node(stored, &cells, &styled);
+                        let existing = text_values(&stored_record(record, &imported));
+                        node = Some(imported);
+                        held_styled = styled;
                         (record, mod_count, WriteMode::Update, existing, cells, later)
                     }
                     Some(Change::New(values)) => {
@@ -1962,10 +2034,11 @@ impl NativeProvider {
                     }
                     Some(Change::Edit { mod_count, values }) => {
                         changes = values;
-                        let node = self.read_record(table.id, record)?.ok_or_else(|| {
+                        let stored = self.read_record(table.id, record)?.ok_or_else(|| {
                             DataError::with_code(RECORD_MISSING, "This record no longer exists.")
                         })?;
-                        let existing = text_values(&stored_record(record, &node));
+                        let existing = text_values(&stored_record(record, &stored));
+                        node = Some(stored);
                         let empty = EncodedChanges::new();
                         (
                             record,
@@ -1977,11 +2050,12 @@ impl NativeProvider {
                         )
                     }
                     None => {
-                        let node = self.read_record(table.id, record)?.ok_or_else(|| {
+                        let read = self.read_record(table.id, record)?.ok_or_else(|| {
                             DataError::with_code(RECORD_MISSING, "This record no longer exists.")
                         })?;
-                        let stored = stored_record(record, &node);
+                        let stored = stored_record(record, &read);
                         let locked = super::records::mod_count(&stored)?;
+                        node = Some(read);
                         let empty = EncodedChanges::new();
                         (
                             record,
@@ -2005,12 +2079,18 @@ impl NativeProvider {
             WriteMode::Create => Written::New((record != 0).then_some(record)),
             _ => Written::Stored(record),
         };
-        let prepared = self.prepare_record(
+        // The stored runs of the cells the row's calculations change (#1429).
+        let (stored_formatting, styles) = match &node {
+            Some(node) => super::records::formatting::read(node),
+            None => (None, Default::default()),
+        };
+        let formatted = super::records::formatting::environment(&environment, stored_formatting);
+        let mut prepared = self.prepare_record(
             &plan,
             (mode, entry, written),
             &existing,
             &changes,
-            &environment,
+            formatted.as_ref().unwrap_or(&environment),
         )?;
         self.refuse_related_lists(&table, &plan, entry, entered(&prepared.values))?;
         let record = if reserve {
@@ -2066,7 +2146,16 @@ impl NativeProvider {
             (&existing, &prepared.values),
             (written, crate::related_lists::Holding::uncomputed(&held)),
         )?;
-        held_cells.extend(prepared.values);
+        // A cell the row writes replaces what an earlier row left in it.
+        let values = prepared.values.clone();
+        held_styled.retain(|cell| {
+            om_hbam::slot::be_uint(&cell.segment).is_none_or(|id| !values.contains_key(&id))
+        });
+        if let Some(mut node) = node.filter(|_| !prepared.formatting.is_empty()) {
+            let styled = super::records::formatting::apply(&mut node, &mut prepared, &styles)?;
+            held_styled.extend(styled);
+        }
+        held_cells.extend(values);
         self.hold(
             table.id,
             record,
@@ -2074,6 +2163,7 @@ impl NativeProvider {
                 mod_count,
                 cells: held_cells,
                 later,
+                styled: held_styled,
             },
             false,
             context,
@@ -2090,12 +2180,18 @@ impl NativeProvider {
         table: &Table,
         plan: &om_data::rules::RecordPlan,
         record: u64,
-        (mod_count, cells, later, typed): (Option<u64>, &EncodedChanges, &Cells, &BTreeSet<u64>),
+        (mod_count, cells, later, styled, typed): (
+            Option<u64>,
+            &EncodedChanges,
+            &Cells,
+            &[OwnedNode],
+            &BTreeSet<u64>,
+        ),
         (entry, environment, txn): (Entry, &om_data::rules::RecordEnvironment, u32),
         unique: &mut UniqueHeld,
     ) -> Result<Prepared, DataError> {
         let record_key = serial::encode(record);
-        let mut node = match mod_count {
+        let node = match mod_count {
             None => OwnedNode::list(record_key.clone(), Vec::new()),
             Some(expected) => {
                 let node = self.read_record(table.id, record)?.ok_or_else(|| {
@@ -2110,7 +2206,8 @@ impl NativeProvider {
                 node
             }
         };
-        apply_values(&mut node, cells.clone());
+        let mut node = imported_node(node, cells, styled);
+        let mut styled = styled.to_vec();
         let file_language = self.file_language()?;
         let imported_unique = plan.unique_fields_for(Entry::import(true));
         let mut written = cells.clone();
@@ -2124,13 +2221,17 @@ impl NativeProvider {
             )?;
         } else {
             let existing = text_values(&stored_record(record, &node));
+            // The stored runs of the cells the later edits' calculations
+            // change, the import's own among them (#1429).
+            let (stored_formatting, styles) = super::records::formatting::read(&node);
+            let formatted = super::records::formatting::environment(environment, stored_formatting);
             // Over what the import left, not the stored row (#1035).
-            let ready = self.prepare_record(
+            let mut ready = self.prepare_record(
                 plan,
                 (WriteMode::Update, entry, Written::Unknown),
                 &existing,
                 later,
-                environment,
+                formatted.as_ref().unwrap_or(environment),
             )?;
             self.refuse_related_lists(table, plan, entry, entered(&ready.values))?;
             // The record's unique values are noted once, as the later edits
@@ -2168,8 +2269,14 @@ impl NativeProvider {
                 (&existing, &ready.values),
                 (Written::Unknown, crate::related_lists::Holding::none()),
             )?;
-            apply_values(&mut node, ready.values.clone());
-            written.extend(ready.values);
+            let values = ready.values.clone();
+            styled.retain(|cell| {
+                om_hbam::slot::be_uint(&cell.segment).is_none_or(|id| !values.contains_key(&id))
+            });
+            styled.extend(super::records::formatting::apply(
+                &mut node, &mut ready, &styles,
+            )?);
+            written.extend(values);
         }
         let (commit, next) = match mod_count {
             None => (OwnedNode::leaf(record_key, vec![write::COMMIT_NEW]), 0),
@@ -2193,7 +2300,7 @@ impl NativeProvider {
             entry: commit,
             expected: None,
             cells: Some((written, next)),
-            styled: Vec::new(),
+            styled,
             released: Vec::new(),
             acquired: Vec::new(),
         })
@@ -2352,13 +2459,18 @@ impl NativeProvider {
     /// that the frozen window still shows what it would save. Writes go
     /// only to the open one.
     fn shown_transactions(&self) -> impl Iterator<Item = &Transaction> {
+        self.transaction.iter().chain(self.window_transactions())
+    }
+
+    /// Of [`Self::shown_transactions`], those kept for the current window
+    /// alone: all but the open one.
+    fn window_transactions(&self) -> impl Iterator<Item = &Transaction> {
         let aside = self
             .record_sessions
             .get(&self.window)
             .and_then(|session| session.transaction.as_ref());
-        self.transaction
-            .iter()
-            .chain(aside)
+        aside
+            .into_iter()
             .chain(self.unsettled_shown())
             .chain(self.unrecreated_shown())
     }
@@ -3762,10 +3874,9 @@ impl NativeProvider {
     }
 
     /// A window record session's commit (`DataProvider::commit_record_session`):
-    /// [`Self::commit`], except that a refusal before any record data is submitted puts
-    /// the transaction back, its records still held, as FileMaker Pro keeps
-    /// a record open whose commit was refused. The serial numbers the
-    /// refused attempt reserved stay used.
+    /// [`Self::commit`], except that a refusal before the commit request
+    /// (op70) puts the transaction back with its records still held.
+    /// The serial numbers the refused attempt reserved stay used.
     pub(crate) fn commit_keeping(
         &mut self,
         skip_validation: bool,
@@ -3783,7 +3894,7 @@ impl NativeProvider {
                 return Err(error);
             }
         };
-        // submit_commit verifies both forms of the expected row, including
+        // submit_prepared verifies both forms of the expected row, including
         // the count. A held row with no changed fields may have no upload.
         let version = current.and_then(|key| {
             let row = prepared.iter().find(|p| (p.table.id, p.record) == key)?;
@@ -3792,10 +3903,11 @@ impl NativeProvider {
                 .map(|(_, v)| *v)
                 .or_else(|| row.expected.as_ref().map(|(_, v)| *v))
         });
-        match self.submit_commit(PreparedCommit {
+        let commit = PreparedCommit {
             transaction,
             prepared,
-        }) {
+        };
+        match self.submit_or_restore(commit, true) {
             CommitOutcome::Committed => Ok(version),
             CommitOutcome::NotSubmitted(error) | CommitOutcome::Ambiguous(error) => Err(error),
         }
@@ -4008,13 +4120,28 @@ impl NativeProvider {
     /// commit them all in one op70 and read every record back. The
     /// transaction ends either way (op65).
     pub(crate) fn submit_commit(&mut self, commit: PreparedCommit) -> CommitOutcome {
+        self.submit_or_restore(commit, false)
+    }
+
+    /// A window saving this file alone needs its original transaction to
+    /// roll back the work staged for this attempt. Uploads are temporary
+    /// until op70. Once attempted, the commit may already have taken effect.
+    fn submit_or_restore(
+        &mut self,
+        commit: PreparedCommit,
+        keep_on_refusal: bool,
+    ) -> CommitOutcome {
         let PreparedCommit {
             transaction,
             prepared,
         } = commit;
         let mut submitted = false;
         let result = self.submit_prepared(&transaction, prepared, &mut submitted);
-        self.end_taken(&transaction, submitted);
+        if keep_on_refusal && result.is_err() && !submitted {
+            self.transaction = Some(transaction);
+        } else {
+            self.end_taken(&transaction, submitted);
+        }
         match result {
             Ok(()) => CommitOutcome::Committed,
             Err(error) if submitted => CommitOutcome::Ambiguous(error),
@@ -4124,6 +4251,7 @@ impl NativeProvider {
                     mod_count,
                     cells,
                     later,
+                    ..
                 } => {
                     let mut node = match mod_count {
                         None => OwnedNode::list(serial::encode(key.1), Vec::new()),
@@ -4271,6 +4399,7 @@ impl NativeProvider {
                 mod_count,
                 cells,
                 later,
+                styled,
             } = &held.change
             {
                 // Its related-values lists were checked at its import, before
@@ -4288,7 +4417,7 @@ impl NativeProvider {
                     &table_def,
                     &plan,
                     record,
-                    (*mod_count, cells, later, &held.typed),
+                    (*mod_count, cells, later, styled, &held.typed),
                     (entry, &environment, txn),
                     &mut unique,
                 )?;
@@ -4331,10 +4460,15 @@ impl NativeProvider {
                 Change::New(_) => held_serials(Some(transaction), *key, values),
                 _ => (values.clone(), BTreeMap::new()),
             };
-            let environment = RecordEnvironment {
+            let (stored_formatting, styles) = match base {
+                Some(_) => super::records::formatting::read(&node),
+                None => (None, Default::default()),
+            };
+            let mut environment = RecordEnvironment {
                 serials,
                 ..environment.clone()
             };
+            environment.context.stored_formatting = stored_formatting;
             let mut ready = self.prepare_record(
                 &plan,
                 (mode, entry, Written::held(mode, record)),
@@ -4370,7 +4504,8 @@ impl NativeProvider {
                 ),
             )?;
             // Script repetitions and nested styled values need cell readback.
-            let check_cells = held.script || !ready.history_styles.is_empty();
+            let check_cells =
+                held.script || !ready.history_styles.is_empty() || !ready.formatting.is_empty();
             let expected = match check_cells {
                 true => None,
                 false => Some(expected_values(&table_def, &ready.values)?),
@@ -4409,7 +4544,7 @@ impl NativeProvider {
                 ),
                 None => Vec::new(),
             };
-            let styled = super::records::history::apply(&mut node, &mut ready)?;
+            let styled = super::records::formatting::apply(&mut node, &mut ready, &styles)?;
             let acquired = super::containers::references(
                 &table_def,
                 &text_values(&stored_record(record, &node)),
@@ -4558,6 +4693,16 @@ fn note_unique(
         }
     }
     Ok(())
+}
+
+/// Record node `node` as an import leaves it: its `cells`, then the
+/// formatted ones among them in their `styled` form.
+fn imported_node(mut node: OwnedNode, cells: &EncodedChanges, styled: &[OwnedNode]) -> OwnedNode {
+    apply_values(&mut node, cells.clone());
+    for cell in styled {
+        node.set_child(cell.clone());
+    }
+    node
 }
 
 /// A record as the transaction holds it after an import: `base` (the

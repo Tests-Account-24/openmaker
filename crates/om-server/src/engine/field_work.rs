@@ -40,7 +40,7 @@ use om_hbam::writer::{holds_value, unwritable, Unwritable};
 use om_hbam::{DataType, OwnedNode, RidList};
 use om_query::keys::TextKeys;
 
-use super::transaction::{Lent, Transaction};
+use super::transaction::{Lent, Transaction, WriteError};
 use super::view::{Direction, ReadError, View, NO_LIMIT};
 use crate::derived::{self, cell_text, counts_key, Derived};
 use crate::library::{self, BinaryData, LIBRARY};
@@ -419,24 +419,26 @@ fn update_in_upkeep(
 /// Remove the node at `path` within the upkeep, where a removal is refused
 /// only at the root, and nothing here removes the root. On the store
 /// engine's backing the removal's own read of the node can fail: that is a
-/// read that failed, which ends the work ([`unread_in_upkeep`]).
+/// read that failed, which ends the work.
 fn removed_in_upkeep(tx: &mut Transaction<'_>, path: Vec<Vec<u8>>) -> Read<()> {
-    tx.remove(path)
-        .map_err(|reason| unread_in_upkeep(tx, "a removal", reason))
+    match tx.remove(path) {
+        Ok(()) => Ok(()),
+        // A read the removal needed failed (the store engine's): the work
+        // ends there, as at any read that fails, never taken for a
+        // refusal ([#1833](https://github.com/OpenMaker-Dev/openmaker/issues/1833)).
+        Err(WriteError::Unread(_)) => Err(behind("a removal")),
+        Err(WriteError::Refused(reason)) => {
+            unreachable!("a removal in the upkeep was refused: {reason}")
+        }
+    }
 }
 
-/// The read that failed behind a write of the upkeep that answered
-/// `reason`: the store engine's backing reads the node a write replaces,
-/// and says so when that read failed (`Transaction::read_failed`). Nothing
-/// else refuses a write of the upkeep, on either backing. The error says
-/// that much and no more: `reason` is the backing's text, which names the
+/// The read that failed behind `what`, a write of the upkeep, as the work
+/// answers it: that much and no more. The backing's own error names the
 /// path read in full (a library member's key, an index's key, which is the
 /// text indexed) and the storage's own reason, and the operation's answer
 /// and the log print a read error as it is.
-fn unread_in_upkeep(tx: &Transaction<'_>, what: &str, reason: String) -> ReadError {
-    if !tx.read_failed() {
-        unreachable!("{what} in the upkeep was refused: {reason}");
-    }
+fn behind(what: &str) -> ReadError {
     ReadError::Unreadable {
         path: Vec::new(),
         why: format!("a read behind {what} of the field work failed"),
@@ -477,8 +479,16 @@ fn after_bump(at: usize, inserted: Option<usize>) -> usize {
 /// the file can hold (its question was asked before, where the store's work
 /// asked it).
 fn put_in_upkeep(tx: &mut Transaction<'_>, path: Vec<Vec<u8>>, node: OwnedNode) -> Read<()> {
-    tx.replace(path, node)
-        .map_err(|reason| unread_in_upkeep(tx, "a put", reason))
+    match tx.replace(path, node) {
+        Ok(()) => Ok(()),
+        // A read the put needed failed (the store engine's): the work ends
+        // there, as at any read that fails, never taken for a refusal
+        // ([#1833](https://github.com/OpenMaker-Dev/openmaker/issues/1833)).
+        Err(WriteError::Unread(_)) => Err(behind("a put")),
+        Err(WriteError::Refused(reason)) => {
+            unreachable!("a put in the upkeep was refused: {reason}")
+        }
+    }
 }
 
 /// Each record of `table`, read in pages of its records' listing, each
@@ -1877,6 +1887,78 @@ mod tests {
                     .is_some(),
                 "cell {cell} names a member"
             );
+        }
+    }
+
+    /// A read beneath the store engine's draft that fails as field work
+    /// writes in its upkeep ends the work with that failed read: whichever
+    /// read the put or the removal makes fails, once, it answers the
+    /// failed read, never takes it for a refusal
+    /// ([#1833](https://github.com/OpenMaker-Dev/openmaker/issues/1833)) and never lets it
+    /// go.
+    #[test]
+    fn a_failed_read_in_an_upkeep_write_ends_the_work() {
+        use std::sync::Arc;
+
+        use om_store::page::{MemStore, Numbering, TreeName};
+
+        use super::{put_in_upkeep, removed_in_upkeep};
+        use crate::engine::backing::store::{put_tree, Beneath, State, StoreBacking};
+        use crate::engine::backing::Backing;
+        use crate::engine::transaction::Transaction;
+        use crate::engine::view::ReadError;
+
+        let mut root = OwnedNode::list(Vec::new(), Vec::new());
+        for record in 1..=40u8 {
+            root.put(
+                &[&[1], &[record]],
+                OwnedNode::leaf(Vec::new(), vec![record; 300]),
+            );
+        }
+        let file = store_of(root.clone());
+        let pages = Arc::new(MemStore::new(Numbering::Sequential));
+        let name = TreeName::new(b"t".to_vec()).unwrap();
+        let (made, entry) = put_tree(&*pages, &name, &root, 7).unwrap();
+        let backing = || {
+            let state = State {
+                derived: file.derived().clone(),
+                bases: file.bases().clone(),
+                generation: 0,
+                accounts_at: 0,
+            };
+            let beneath = Arc::new(Beneath::new(Arc::clone(&pages)));
+            StoreBacking::over(beneath, made, entry, file.version(), state, false).unwrap()
+        };
+        for remove in [false, true] {
+            for n in 0.. {
+                let mut tx = Transaction::over(Backing::store(backing()));
+                let before = pages.calls();
+                pages.fail_call(Some(n));
+                let at = vec![vec![1], vec![20]];
+                let written = match remove {
+                    true => removed_in_upkeep(&mut tx, at),
+                    false => put_in_upkeep(&mut tx, at, OwnedNode::leaf(Vec::new(), b"x".to_vec())),
+                };
+                pages.fail_call(None);
+                if pages.calls() - before <= n {
+                    assert_eq!(written, Ok(()), "removal {remove}");
+                    assert!(n > 0, "removal {remove}: the write read nothing");
+                    break;
+                }
+                assert!(
+                    matches!(written, Err(ReadError::Unreadable { .. })),
+                    "removal {remove}, read {n} failing: answered {}",
+                    if written.is_ok() {
+                        "done"
+                    } else {
+                        "another error"
+                    }
+                );
+                assert!(
+                    tx.failed_read().is_some(),
+                    "removal {remove}, read {n} failing"
+                );
+            }
         }
     }
 }

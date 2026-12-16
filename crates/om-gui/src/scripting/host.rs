@@ -1804,6 +1804,7 @@ impl<'a> WorkerHost<'a> {
                 self.focus_field_object(field, object, range);
             }
             Act::NewRecord | Act::Duplicate => {
+                self.check_record_edit()?;
                 self.commit_window()?;
                 if matches!(act, Act::Duplicate) {
                     self.create_duplicate()?;
@@ -1866,6 +1867,10 @@ impl<'a> WorkerHost<'a> {
         state.views.insert(id, view);
     }
 
+    fn check_record_edit(&self) -> HostResult {
+        self.s.file.window.check_record_edit().map_err(data_error)
+    }
+
     /// Commit the current record and its related records (no triggers;
     /// the caller passed them), as a script's writes.
     fn commit_window(&mut self) -> HostResult {
@@ -1876,6 +1881,15 @@ impl<'a> WorkerHost<'a> {
     /// validation". The records written go to OnWindowTransaction, at
     /// Commit Transaction when a transaction is open.
     fn commit_window_with(&mut self, skip_validation: bool) -> HostResult {
+        // Moving off an unedited row is fine. The provider's open session
+        // belongs to the omitted edit, so even an empty commit must not
+        // claim it. Refuse any pending input on the visible row.
+        if self.s.file.window.state.omitted_edit.is_some() {
+            if self.s.file.window.is_modified() {
+                self.check_record_edit()?;
+            }
+            return Ok(());
+        }
         let locals = self
             .commit_scope
             .as_ref()
@@ -2241,12 +2255,49 @@ impl<'a> WorkerHost<'a> {
         self.discard_record().map_err(|e| e.message)
     }
 
+    /// Revert only the identified edit. The visible record may have its
+    /// own field buffers, and must remain the worker's current record.
+    pub(crate) fn discard_hidden(
+        &mut self,
+        key: (u32, i64, u64),
+        open: super::Uncommitted,
+        drafts: om_data::FieldChanges,
+    ) -> Result<(), String> {
+        if self.s.file.window.state.omitted_edit != Some(key)
+            || self.s.file.transaction.is_some()
+            || self.p().unsettled_save().is_some()
+        {
+            return Err("The pending edit cannot be discarded now.".into());
+        }
+        let mut visible = std::mem::take(&mut self.s.file.window);
+        self.s.file.window.adopt(super::WindowState {
+            id: visible.id(),
+            layout: Some(key.0),
+            record: Some(key.1),
+            uncommitted: open,
+            drafts,
+            ..Default::default()
+        });
+        self.sync_layout(true);
+        let result = self.revert_record();
+        // A failed refresh after a confirmed deletion still settles the edit.
+        let state = &self.s.file.window.state;
+        if state.uncommitted.is_empty() && state.drafts.is_empty() {
+            visible.state.omitted_edit = None;
+            self.send(ScriptEvent::HiddenEditDiscarded(key));
+        }
+        self.s.file.window = visible;
+        self.sync_layout(true);
+        result
+    }
+
     /// Revert the window's record, for the user (`Start::Revert`) and for
     /// Revert Record/Request (51), which Records > Revert Record... runs:
     /// its drafts and what scripts left on it go, and a record New Record
     /// made is deleted. The references its container values took, its
     /// related records' included, go with them (containers.md 5.1).
     fn discard_record(&mut self) -> Result<(), DataError> {
+        self.s.file.window.check_record_edit()?;
         let mut taken = self.container_drafts();
         let mut related = self.related_container_drafts(|_| true);
         self.leave_provider_owned(&mut taken, &mut related);
@@ -2554,6 +2605,7 @@ impl<'a> WorkerHost<'a> {
     /// its reference, anything else its text. A reference the same edit set
     /// before is released.
     fn set_container(&mut self, name: &str, value: Value) -> HostResult {
+        self.check_record_edit()?;
         let layout = self.s.file.window.state.layout.unwrap_or_default();
         let mut taken = None;
         let text = match &value {
@@ -3465,6 +3517,53 @@ impl<'a> WorkerHost<'a> {
                 .schema()
                 .and_then(|schema| schema.field(field.occurrence, field.field))
                 .is_some_and(|def| !def.global)
+    }
+
+    /// Insert Calculated Result or Insert Text with Select into a named
+    /// field: a related Number on the selected portal row is entered as
+    /// the step's editor (script-runtime.md 13.24). Only Insert
+    /// Calculated Result may begin a line on the creation row. FileMaker
+    /// left the line Insert Text began there out of RecordOpenCount while
+    /// the field stayed entered, but a draft here counts once it exists
+    /// ([#2017](https://github.com/OpenMaker-Dev/openmaker/issues/2017)).
+    fn insert_selecting(&mut self, field: FieldRef, value: Value, creates: bool) -> HostResult {
+        // A related field in another table has no name on the layout's
+        // own record. Resolve its editor before asking for that name.
+        if !matches!(value, Value::Container(_)) {
+            if let Some(editor) = self.insert_editor(field) {
+                if !creates && matches!(editor.target, portals::Target::Create) {
+                    return Err(HostError::Unsupported);
+                }
+                let window = &self.s.file.window;
+                if let Some(row) = window
+                    .state
+                    .portal
+                    .filter(|row| row.field.is_some_and(|object| object != editor.object))
+                {
+                    if self.text(&value).is_empty() {
+                        return Err(HostError::Unsupported);
+                    }
+                    return self.run_act(
+                        Act::InsertAssigned {
+                            window: window.id(),
+                            layout: window.state.layout.ok_or(HostError::Unsupported)?,
+                            row,
+                            field,
+                            value,
+                        },
+                        0,
+                    );
+                }
+                return self.insert_portal_value(field, editor, &value);
+            }
+        }
+        self.insert(
+            InsertTarget {
+                field: Some(field),
+                select_all: true,
+            },
+            value,
+        )
     }
 
     fn named_insert_target(&mut self, field: Option<FieldRef>) -> HostResult<String> {
@@ -5742,6 +5841,7 @@ impl Records for WorkerHost<'_> {
             self.s.file.window.touch();
             return Ok(());
         }
+        self.check_record_edit()?;
         if with_dialog {
             // FileMaker Pro's alert has no title of its own.
             self.confirm("", crate::app::DELETE_RECORD_MESSAGE.into(), "Delete")?;
@@ -5762,6 +5862,7 @@ impl Records for WorkerHost<'_> {
     }
 
     fn delete_all_records(&mut self, with_dialog: bool) -> HostResult {
+        self.check_record_edit()?;
         let ids = {
             let (window, provider) = self.wp();
             window.found_ids(provider).map_err(data_error)?
@@ -6261,40 +6362,11 @@ impl Fields for WorkerHost<'_> {
     }
 
     fn insert_calculated(&mut self, field: FieldRef, value: Value) -> HostResult {
-        // A related field in another table has no name on the layout's
-        // own record. Resolve its editor before asking for that name.
-        if !matches!(value, Value::Container(_)) {
-            if let Some(editor) = self.insert_editor(field) {
-                let window = &self.s.file.window;
-                if let Some(row) = window
-                    .state
-                    .portal
-                    .filter(|row| row.field.is_some_and(|object| object != editor.object))
-                {
-                    if self.text(&value).is_empty() {
-                        return Err(HostError::Unsupported);
-                    }
-                    return self.run_act(
-                        Act::InsertAssigned {
-                            window: window.id(),
-                            layout: window.state.layout.ok_or(HostError::Unsupported)?,
-                            row,
-                            field,
-                            value,
-                        },
-                        0,
-                    );
-                }
-                return self.insert_portal_value(field, editor, &value);
-            }
-        }
-        self.insert(
-            InsertTarget {
-                field: Some(field),
-                select_all: true,
-            },
-            value,
-        )
+        self.insert_selecting(field, value, true)
+    }
+
+    fn insert_text(&mut self, field: FieldRef, value: Value) -> HostResult {
+        self.insert_selecting(field, value, false)
     }
 
     /// Insert Text and the other insert steps: into the focused field the
@@ -6328,7 +6400,7 @@ impl Fields for WorkerHost<'_> {
         if self.s.file.window.state.mode == Mode::Browse && self.is_container_field(&name) {
             return Err(ErrorCode::UNAVAILABLE.into());
         }
-        let inserted = self.text(&value);
+        let inserted = self.written_text(target.field, &name, &value);
         let focused = self.s.file.window.state.focus.as_deref() == Some(name.as_str());
         let current = {
             let (window, provider) = self.wp();
@@ -6492,6 +6564,7 @@ impl Fields for WorkerHost<'_> {
     /// words and Find mode's 3 are OpenMaker's, unmeasured
     /// (script-runtime.md, the desktop notes).
     fn relookup(&mut self, field: Option<FieldRef>, with_dialog: bool) -> HostResult {
+        self.check_record_edit()?;
         if field.is_some_and(|f| self.is_related(f.occurrence)) {
             return Err(HostError::Unsupported);
         }
@@ -6541,6 +6614,7 @@ impl Fields for WorkerHost<'_> {
         with: &mut Replacement<'_>,
         with_dialog: bool,
     ) -> HostResult {
+        self.check_record_edit()?;
         // A field reached through a relationship, a self-join's too, is
         // the related records' (as Set Field writes it): not replaced in
         // the found set's own records.
@@ -6596,7 +6670,7 @@ impl Fields for WorkerHost<'_> {
                     .ok_or(HostError::Error(ErrorCode::UNAVAILABLE))?,
                 Replacement::Calculation(evaluate) => {
                     let value = evaluate(self);
-                    self.text(&value)
+                    self.written_text(field, &name, &value)
                 }
             };
             self.write_named(&name, text)?;
@@ -7214,6 +7288,7 @@ impl WorkerHost<'_> {
 
 impl Files for WorkerHost<'_> {
     fn import_records(&mut self, call: &om_data::runtime::TransferCall<'_>) -> HostResult {
+        self.check_record_edit()?;
         self.import_step(call)
     }
 
