@@ -1120,9 +1120,14 @@ clearing either copy no longer deletes the other's data.
 The desktop client runs OnLayoutEnter's script before OnRecordLoad's, as
 FileMaker's engine does. The client and server share one summary module
 (`om_data::summary`) for every kind. ExecuteSQL summary columns summarize
-the query's found set: the whole table without a WHERE, otherwise the
-records the WHERE leaves, and in a join only the first table's conditions
-(execute-sql.md 8.1). Finds on unstored calculations are evaluated record
+the whole table without a WHERE and the records the WHERE leaves otherwise.
+In a join only the first table's conditions count (execute-sql.md 8.1).
+On the desktop, ExecuteSQL and ExecuteSQLe in a script use the script's
+`$` and `$$` variables for calculated columns and summary inputs. If a
+calculated column changes a variable, the next summary reads the new
+value. This behavior is inferred and unmeasured in FileMaker Pro.
+
+Finds on unstored calculations are evaluated record
 by record over the candidates, on the client and in server scripts. Summary
 fields are never criteria (error 201), and Set Field into a global in Find
 mode sets its value (script-runtime.md 13.19). An unstored calculation whose

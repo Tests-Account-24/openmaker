@@ -1861,9 +1861,9 @@ templates).
   the desktop takes one copy of the script's variables for the export
   (`Files::export_records_with`). It evaluates unstored columns through
   `FileCalc::read_field` with that copy and uses it for summary inputs
-  too [I, unmeasured in FileMaker]. A `FileCalc` used without a host reads
-  with no variables, as ExecuteSQL's summary columns do
-  ([#1997](https://github.com/OpenMaker-Dev/openmaker/issues/1997)).
+  too [I, unmeasured in FileMaker]. ExecuteSQL summary columns take a
+  copy of the query's variables when computing a summary [I, see
+  [ExecuteSQL implementation notes](execute-sql.md#implementation-notes-om-sql)].
   OpenMaker Server scripts' summaries still omit the script's variables
   ([#1999](https://github.com/OpenMaker-Dev/openmaker/issues/1999)).
   Nested reads the host starts itself

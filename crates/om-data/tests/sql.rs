@@ -239,6 +239,42 @@ fn calculations_see_the_querys_found_set() {
     assert_eq!(sql("SELECT Place FROM People WHERE id = 2"), "1/1/2");
 }
 
+/// The query reuses a summary until a calculated column changes one
+/// of the two variables its input reads.
+#[test]
+fn sql_summaries_follow_assignments_in_the_same_query() {
+    let mut s = schema();
+    for (id, name, text) in [
+        (
+            12,
+            "Rated",
+            "If ( IsEmpty ( $$rate ) ; -1 ; $$rate + $fee )",
+        ),
+        (13, "RaiseRate", "Let ( $$rate = $$rate + 10 ; $$rate )"),
+        (14, "RaiseFee", "Let ( $fee = $fee + 1 ; $fee )"),
+    ] {
+        let formula = compile(&s, text);
+        s.add_field(
+            PEOPLE,
+            FieldDef::calculation(id, name, ValueType::Number, formula, false),
+        );
+    }
+    s.add_field(
+        PEOPLE,
+        FieldDef {
+            class: FieldClass::Summary,
+            summary: Some(SummaryDef::new(SummaryKind::Total, 12)),
+            ..FieldDef::data(15, "sRated", ValueType::Number)
+        },
+    );
+    let text = r#"Let ( [ $$rate = 10 ; $fee = 1 ] ;
+        ExecuteSQL ( "SELECT Rated, sRated, RaiseRate, sRated, RaiseFee, sRated FROM People WHERE id < 3" ; "|" ; "¶" ) )"#;
+    assert_eq!(
+        eval_with(&s, &source(), text),
+        ("11|22|20|42|2|44\r22|44|30|64|3|66".into(), 0)
+    );
+}
+
 #[test]
 fn calculations_over_empty_fields_are_empty_unless_evaluated_always() {
     // Record 4 has no name: Shout reads nothing; Tag is set to evaluate

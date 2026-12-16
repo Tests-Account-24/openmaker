@@ -30,7 +30,7 @@
 
 use std::sync::Arc;
 
-use om_calc::eval::{CalcHost, Context, FieldId, FieldInfo, Storage, Variables};
+use om_calc::eval::{CalcHost, Context, FieldId, FieldInfo, HostFunction, Storage, Variables};
 use om_calc::{CalcError, Locale, Value, ValueType};
 use om_hbam::OwnedNode;
 
@@ -758,6 +758,19 @@ pub trait ScriptHost:
         _variables: (&Variables, &Variables),
     ) -> Result<Value, CalcError> {
         self.summary(context, summary, break_field)
+    }
+
+    /// [`CalcHost::call_reporting`] for a script calculation. A host
+    /// evaluating a query's columns can use the same variables as the
+    /// formula that called ExecuteSQL or ExecuteSQLe.
+    fn call_reporting_with_variables(
+        &mut self,
+        function: HostFunction<'_>,
+        args: &[Value],
+        context: &Context,
+        _variables: StepVariables<'_>,
+    ) -> (Value, Option<CalcError>) {
+        self.call_reporting(function, args, context)
     }
 
     /// The MBS plug-in subset's state (`runtime::plugins`). A host without
