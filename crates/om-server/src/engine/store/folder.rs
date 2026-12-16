@@ -749,7 +749,9 @@ impl StoreFolder {
     /// replays the log and discards the groups a stop left open, or created
     /// when the folder holds nothing of one yet, its server id drawn from
     /// `random`. The source file is read last. An open that discarded a
-    /// group is compacted ([`Folder::compact`]); no other is.
+    /// group is compacted ([`Folder::compact`]); any other takes no
+    /// checkpoint and only frees what no kept checkpoint reaches
+    /// ([`Folder::free_unreached`]).
     pub(crate) fn open_with(
         fs: Arc<dyn Fs>,
         random: &dyn Random,
@@ -825,10 +827,15 @@ impl StoreFolder {
         // An open after a clean stop, or one that replayed only published
         // entries, takes none: a checkpoint replaces the older kept one,
         // and with it the fallback of every page written before the newest
-        // (docs/server-storage.md 11, "Checkpoints").
-        let compacted = match compact && opened.discarded.is_some() {
-            true => folder.compact().map_err(StoreError::not_compacted)?,
-            false => Compacted::default(),
+        // (docs/server-storage.md 11, "Checkpoints"). It still frees what no
+        // kept checkpoint reaches: a map on disk records pages free only as
+        // of its checkpoint, so what a stop's compaction freed after its
+        // checkpoint (the copy that checkpoint let go) comes back as waiting
+        // to die, and an import that met it so would grow the page file.
+        let compacted = match (compact, opened.discarded.is_some()) {
+            (true, true) => folder.compact().map_err(StoreError::not_compacted)?,
+            (true, false) => folder.free_unreached().map_err(StoreError::not_compacted)?,
+            (false, _) => Compacted::default(),
         };
         Ok(StoreFolder {
             folder: Mutex::new(folder),
@@ -1218,6 +1225,17 @@ impl Folder {
         Ok(done)
     }
 
+    /// At an open that takes no checkpoint: the pages waiting to die that no
+    /// kept checkpoint reaches freed ([`Folder::settle_dying`]), nothing
+    /// written. Nothing when the store has stopped.
+    fn free_unreached(&mut self) -> Result<Compacted, StoreError> {
+        let mut done = Compacted::default();
+        if self.store.stopped().is_none() {
+            done.freed = self.settle_dying()?;
+        }
+        Ok(done)
+    }
+
     /// Passes over the pages waiting to die ([`Store::reclaim`], every one
     /// of them), each freeing those no kept version reaches and nothing
     /// holds, and reading those whose birth, or what they refer to, is not
@@ -1429,8 +1447,15 @@ impl Folder {
     /// checkpoint, so it is of a later entry, and the two kept checkpoints
     /// stay apart ([`Folder::compact`]; review of #1872, round 3, P3-1: a
     /// guard for a checkpoint at the newest kept one's entry was never
-    /// reached).
+    /// reached). As in the compaction, the pages waiting to die are settled
+    /// before it, so that its map records settled the copy the import's
+    /// publication replaced, and what it lets go is freed after it: settled
+    /// only after an import's checkpoint, that copy was held one checkpoint
+    /// longer (server-storage-format.md 4.5, "Holds"), and a file imported
+    /// again at every start that checkpointed at its publication grew the
+    /// page file a copy more (round 3).
     fn checkpoint(&mut self) -> Result<(), StoreError> {
+        self.settle_dying()?;
         match self.store.checkpoint(None) {
             Ok(_) => {
                 debug_assert!(
@@ -1438,10 +1463,11 @@ impl Folder {
                     "two kept checkpoints at one entry: {:?}",
                     self.store.checkpoints()
                 );
-                Ok(())
             }
-            Err(e) => Err(self.not_checkpointed(e)),
+            Err(e) => return Err(self.not_checkpointed(e)),
         }
+        self.settle_dying()?;
+        Ok(())
     }
 
     /// The entry of the newest checkpoint the store keeps.

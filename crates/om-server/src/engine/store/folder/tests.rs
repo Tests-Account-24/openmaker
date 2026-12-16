@@ -1187,7 +1187,7 @@ fn a_start_killed_during_an_import_again_and_again_replays_one_attempt_at_most()
             folder.opened.replayed, 0,
             "{kills} kills: after the clean stop"
         );
-        assert_eq!(folder.compacted, Compacted::default());
+        assert_eq!(folder.compacted.checkpoints, 0);
         assert_eq!(segments(&folder), stopped, "{kills} kills: one more start");
         assert!(!folder.hold(NAME, Cursor::new(&source)).unwrap().imported);
         assert_eq!(content(&folder, NAME).unwrap().1, imported(&source));
@@ -1559,7 +1559,7 @@ fn starts_killed_with_no_import_in_flight_replay_what_was_published_since_the_ne
             let folder = open(&sim);
             folder.kept_apart();
             assert!(folder.opened.discarded.is_none(), "start {start}");
-            assert_eq!(folder.compacted, Compacted::default(), "start {start}");
+            assert_eq!(folder.compacted.checkpoints, 0, "start {start}");
             replays.push(folder.opened.replayed);
             assert!(!folder.hold(NAME, Cursor::new(&a)).unwrap().imported);
             if start >= 10 {
@@ -1609,67 +1609,95 @@ fn starts_killed_with_no_import_in_flight_replay_what_was_published_since_the_ne
 /// clean stop takes no checkpoint (round 3, P0-1), so the older kept
 /// checkpoint, the stop's before last, still reaches the copy replaced in
 /// the run before, and the import needs room beside it: the page file
-/// holds the live copy, the new one and that one, three at its peak,
-/// which is what the fallback costs. Each clean stop's compaction settles
-/// the copy its run replaced before its checkpoint, which replaces the
-/// checkpoint that reached the copy replaced in the run before, and frees
-/// that one (all but a few pages of the store's own tree), which the next
-/// import reuses: the page file stops growing from the fifth start. Seven
-/// starts on a store whose budget no import reaches, as a server's, the
-/// source alternating between two versions of 20,000 and 20,100 tasks,
-/// each stopped cleanly: a tree whose leaves a second pass reads. Settled
-/// after the checkpoint instead, or by a single pass, the copy's pages
-/// were held for a map on disk that recorded them unsettled
-/// (server-storage-format.md 4.5, "Holds", round 2, P2-1), and the page
-/// file grew a copy more.
+/// holds the live copy, the new one and that one, three at its peak, which
+/// is what the fallback costs. Each clean stop's compaction settles the
+/// copy its run replaced before its checkpoint, which replaces the
+/// checkpoint that reached the copy replaced in the run before and frees
+/// it; the map on disk records it free only at the next checkpoint, so the
+/// next open finds it waiting again and frees it before the import, which
+/// reuses it (round 3: an open that freed nothing left it to the stop's
+/// checkpoint, which grew the page file for what it wrote, to 809.6 MB for
+/// a 99 MB file). After every open from the fourth only the copy the run
+/// before replaced waits; the page file stops growing from the fifth start.
+/// Seven starts on a store whose budget no import reaches, as a server's,
+/// the source alternating between two versions of 20,000 and 20,100 tasks,
+/// each stopped cleanly: a tree whose leaves a second pass reads; and again
+/// on a budget each import passes half of, so that it checkpoints at its
+/// publication, the copy it replaced settled before that checkpoint (round
+/// 3: settled only at the stop, it was held one checkpoint more and the
+/// page file grew a fourth copy). Settled after the checkpoint instead, or
+/// by a single pass, the copy's pages were held for a map on disk that
+/// recorded them unsettled (server-storage-format.md 4.5, "Holds", round 2,
+/// P2-1), and the page file grew a copy more.
 #[test]
 fn a_file_imported_again_at_every_start_keeps_its_page_file_level() {
     let sources = [file("store-again-a", 20_000), file("store-again-b", 20_100)];
+    for budget in [unhurried().pages.dirty_budget, 250] {
+        imported_again_at_every_start(&sources, budget);
+    }
+}
+
+fn imported_again_at_every_start(sources: &[Vec<u8>; 2], budget: u64) {
+    let mut config = unhurried();
+    config.pages.dirty_budget = budget;
     let sim = Sim::new(31);
     let open = |sim: &Sim| {
-        StoreFolder::open_with(Arc::new(sim.fs()), &sim.random(), unhurried())
+        StoreFolder::open_with(Arc::new(sim.fs()), &sim.random(), config)
             .unwrap()
             .with_batch(PARTS)
     };
-    // After each stop: the pages its compaction freed, those still dying,
-    // those in use by the newest version (the live copy and the store's own
-    // tree), and the page file's pages.
-    let mut stops = Vec::new();
+    let newest = |folder: &StoreFolder| {
+        let kept = folder.lock().store.checkpoints();
+        kept.iter().map(|kept| kept.number).max().unwrap_or(0)
+    };
+    let mut own = 0;
+    // After each open, the pages it freed and those still dying; after
+    // each stop, those its compaction freed, those still dying, those in
+    // use by the newest version (the live copy and the store's own tree),
+    // and the page file's pages.
+    let mut starts = Vec::new();
     for start in 0..7 {
         let folder = open(&sim);
         folder.kept_apart();
-        assert_eq!(folder.compacted, Compacted::default(), "start {start}");
+        assert_eq!(folder.compacted.checkpoints, 0, "start {start}");
+        let opened = (folder.compacted.freed, folder.space().dying);
+        let before = newest(&folder);
         let held = folder.hold(NAME, Cursor::new(&sources[start % 2])).unwrap();
         assert!(held.imported, "start {start}");
+        own += newest(&folder) - before;
         drop(held);
         let freed = folder.compact_at_stop().freed;
         folder.kept_apart();
         let space = folder.space();
         let live = space.end - 1 - space.free - space.dying;
-        stops.push((freed, space.dying, live, space.end));
+        starts.push((opened, (freed, space.dying, live, space.end)));
         drop(folder);
         sim.restart();
     }
     // One copy: what the run replaced, settled and waiting after its stop.
-    let copy = stops[1].1;
-    let level = stops[4].3;
+    let copy = starts[1].1 .1;
+    let level = starts[4].1 .3;
     eprintln!(
-        "(freed, dying, live, pages) after each stop: {stops:?}; a copy {copy} pages, the page \
-         file {level} pages from the fifth start"
+        "budget {budget}, {own} checkpoints of the imports' own: ((freed, dying) after each \
+         open, (freed, dying, live, pages) after its stop): {starts:?}; a copy {copy} pages, the \
+         page file {level} pages from the fifth start"
     );
-    for (start, pair) in stops.windows(2).enumerate() {
-        let ((_, replaced, _, _), (freed, dying, _, _)) = (pair[0], pair[1]);
-        // Each stop frees the copy the stop before left waiting, and
-        // leaves its own run's.
-        assert!(
-            freed + 8 >= replaced && dying <= copy + 8,
-            "start {}: {stops:?}",
-            start + 1
-        );
+    assert_eq!(own > 0, budget < 1000, "budget {budget}: {own}");
+    for (start, &((freed, dying), (_, waiting, _, _))) in starts.iter().enumerate() {
+        // From the fourth open, the copy replaced two runs before is
+        // freed and only the run before's waits; after each stop, the
+        // run's own.
+        if start >= 3 {
+            assert!(
+                freed + 8 >= copy && dying <= copy + 8,
+                "open {start}: {starts:?}"
+            );
+        }
+        assert!(waiting <= copy + 8, "stop {start}: {starts:?}");
     }
     assert!(
-        stops[4..].iter().all(|&(.., end)| end == level),
-        "{stops:?}"
+        starts[4..].iter().all(|&(_, (.., end))| end == level),
+        "{starts:?}"
     );
 }
 
