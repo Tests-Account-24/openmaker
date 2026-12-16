@@ -7836,6 +7836,9 @@ fn show_field_editor(
         top: top.min(127.0).round() as i8,
         bottom: bottom.round() as i8,
     });
+    // The editor fills `inner`, so its placeholder has the field's width
+    // less the frame's sides.
+    let hint_width = inner.width() - frame.total_margin().sum().x;
     if lines {
         // Text taller than the field scrolls in it; text that fits keeps
         // the field's own place (a scroll area aligns its content to whole
@@ -7846,6 +7849,7 @@ fn show_field_editor(
         let halign = galley
             .as_ref()
             .map_or(egui::Align::Min, |galley| galley.job.halign);
+        let hint = editor_hint(&child, hint, egui::TextWrapMode::Wrap, hint_width);
         return lines_editor(
             &mut child,
             (object, inner, fits, halign),
@@ -7875,7 +7879,12 @@ fn show_field_editor(
         .interactive(interactive)
         .font(font.clone())
         .text_color(text_color)
-        .hint_text(hint);
+        .hint_text(editor_hint(
+            &child,
+            hint,
+            egui::TextWrapMode::Truncate,
+            hint_width,
+        ));
     if layer_scale(&child) == 1.0 {
         return child.add_sized(inner.size(), editor);
     }
@@ -7898,6 +7907,29 @@ fn show_field_editor(
     child.add_sized(inner.size(), editor.layouter(&mut layouter))
 }
 
+/// An empty editor's placeholder, `hint`, for `TextEdit::hint_text`: `hint`
+/// itself at 100%. Zoomed, it is laid out as the editor lays it out,
+/// `wrap`ped at `width` (the one-line editor cuts it short, the multi-line
+/// one wraps it), in egui's placeholder color, which an editor gives every
+/// placeholder it lays out itself
+/// ([#2199](https://github.com/OpenMaker-Dev/openmaker/issues/2199)); its
+/// glyphs are rasterized at the zoom (`layer_galley`), as the field's own
+/// text is. A placeholder cut short keeps the unzoomed
+/// raster, which `scaled_text` does not rebuild.
+fn editor_hint(ui: &Ui, hint: RichText, wrap: egui::TextWrapMode, width: f32) -> egui::WidgetText {
+    if layer_scale(ui) == 1.0 {
+        return hint.into();
+    }
+    let hint = egui::WidgetText::from(hint.color(ui.visuals().weak_text_color()));
+    let mut job = std::sync::Arc::unwrap_or_clone(hint.into_layout_job(
+        ui.style(),
+        egui::FontSelection::Default,
+        ui.text_valign(),
+    ));
+    job.wrap = egui::text::TextWrapping::from_wrap_mode_and_width(wrap, width);
+    layer_galley(ui, job).into()
+}
+
 /// [`field_editor`] with `lines`: a multi-line editor of [`FieldText`],
 /// laid out as the field at rest ([`field_galley`]) and anchored as it
 /// (`halign`: at its left, center or right). Text taller than the field
@@ -7915,7 +7947,7 @@ fn lines_editor(
     style: &ResolvedStyle,
     (keys, interactive): (egui::EventFilter, bool),
     frame: egui::Frame,
-    hint: RichText,
+    hint: egui::WidgetText,
 ) -> egui::Response {
     let editor_keys = egui::EventFilter {
         tab: false,
@@ -10826,65 +10858,62 @@ mod tests {
         .drop_without_applying_deltas();
     }
 
-    /// The notes OpenMaker draws itself in the document's zoom layer are
-    /// rasterized at the zoom, as the layout's own text is
-    /// ([#913](https://github.com/OpenMaker-Dev/openmaker/issues/913)): at
-    /// 200% their glyphs take twice the atlas pixels of 100%, at twice the
-    /// size.
-    #[test]
-    fn own_notes_in_the_zoom_layer_are_rasterized_at_the_zoom() {
-        // Each text's first glyph's atlas width and its painted rect, from
-        // the zoom layer's origin.
-        let paint = |factor: f32| {
-            let ctx = egui::Context::default();
-            let mut origin = egui::Pos2::ZERO;
-            let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
-                origin = zoom::show(ui, vec2(300.0, 120.0), factor, |ui| {
-                    let part = Rect::from_min_size(egui::Pos2::ZERO, vec2(300.0, 24.0));
-                    paint_note(ui, part, "Sub-summary part not shown");
-                    let mut band =
-                        ui.new_child(UiBuilder::new().max_rect(part.translate(vec2(0.0, 30.0))));
-                    list_notice(&mut band, 300.0, "No sub-summary parts");
-                    let band = part.translate(vec2(0.0, 60.0));
-                    container::paint_note(ui, band, "Media note");
-                    let icon = Rect::from_min_size(pos2(4.0, 90.0), vec2(20.0, 20.0));
-                    paint_calculated_icon(ui, "", icon, None);
-                })
-                .response
-                .rect
-                .min;
-            });
-            let shapes = std::mem::take(&mut output.shapes);
-            output.drop_without_applying_deltas();
-            shapes
-                .into_iter()
-                .filter_map(|clipped| match clipped.shape {
-                    egui::Shape::Text(text) => {
-                        let glyph = &text.galley.rows[0].glyphs[0];
-                        let rect = text.visual_bounding_rect().translate(-origin.to_vec2());
-                        Some((
-                            text.galley.text().to_owned(),
-                            (glyph.uv_rect.max[0] - glyph.uv_rect.min[0], rect),
-                        ))
-                    }
-                    _ => None,
-                })
-                .collect::<std::collections::BTreeMap<_, _>>()
-        };
-        let (actual, zoomed) = (paint(1.0), paint(2.0));
-        assert_eq!(
-            zoomed.keys().collect::<Vec<_>>(),
-            [
-                "Media note",
-                "No sub-summary parts",
-                "Sub-summary part not shown",
-                "\u{26a0}"
-            ]
-        );
-        for (text, (texels, rect)) in &zoomed {
-            let (unzoomed, at_100) = actual[text];
+    /// The texts `paint` draws in the document's zoom layer, `size` points
+    /// at `factor`: by its text, each one's first glyph's atlas width, its
+    /// painted rect from the layer's origin, and its rows as the characters
+    /// they show.
+    fn zoom_layer_texts(
+        size: egui::Vec2,
+        factor: f32,
+        mut paint: impl FnMut(&mut Ui),
+    ) -> BTreeMap<String, (u16, Rect, Vec<String>)> {
+        let ctx = egui::Context::default();
+        // The app's fonts: a document font egui does not have draws boxes,
+        // which do not scale with the zoom.
+        theme::install(&ctx);
+        let mut origin = egui::Pos2::ZERO;
+        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            origin = zoom::show(ui, size, factor, &mut paint).response.rect.min;
+        });
+        let shapes = std::mem::take(&mut output.shapes);
+        output.drop_without_applying_deltas();
+        shapes
+            .into_iter()
+            .filter_map(|clipped| match clipped.shape {
+                // An editor also paints its empty text.
+                egui::Shape::Text(text) if !text.galley.text().is_empty() => {
+                    let glyph = &text.galley.rows[0].glyphs[0];
+                    let rect = text.visual_bounding_rect().translate(-origin.to_vec2());
+                    let rows = text.galley.rows.iter();
+                    let rows = rows.map(|row| row.glyphs.iter().map(|g| g.chr).collect());
+                    Some((
+                        text.galley.text().to_owned(),
+                        (
+                            glyph.uv_rect.max[0] - glyph.uv_rect.min[0],
+                            rect,
+                            rows.collect(),
+                        ),
+                    ))
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// `texts`, from [`zoom_layer_texts`] at 100% and 200%, are rasterized
+    /// at the zoom: at 200% their glyphs take about twice the atlas pixels
+    /// of 100% (less the padding the atlas keeps around a glyph; a 100%
+    /// raster scaled up takes the same), at twice the size and place.
+    fn assert_rasterized_at_the_zoom(
+        texts: &[&str],
+        actual: &BTreeMap<String, (u16, Rect, Vec<String>)>,
+        zoomed: &BTreeMap<String, (u16, Rect, Vec<String>)>,
+    ) {
+        for text in texts {
+            let (texels, rect, _) = zoomed[*text];
+            let (unzoomed, at_100, _) = actual[*text];
             assert!(
-                f32::from(*texels) >= 1.8 * f32::from(unzoomed),
+                f32::from(texels) >= 1.5 * f32::from(unzoomed),
                 "{text}: {texels} texels at 200%, {unzoomed} at 100%"
             );
             let expected = Rect::from_min_max(at_100.min * 2.0, at_100.max * 2.0);
@@ -10893,6 +10922,114 @@ mod tests {
                     && (rect.max - expected.max).length() < 2.0,
                 "{text}: {rect:?} at 200%, {at_100:?} at 100%"
             );
+        }
+    }
+
+    /// The notes OpenMaker draws itself in the document's zoom layer are
+    /// rasterized at the zoom, as the layout's own text is
+    /// ([#913](https://github.com/OpenMaker-Dev/openmaker/issues/913)).
+    #[test]
+    fn own_notes_in_the_zoom_layer_are_rasterized_at_the_zoom() {
+        let paint = |factor: f32| {
+            zoom_layer_texts(vec2(300.0, 120.0), factor, |ui| {
+                let part = Rect::from_min_size(egui::Pos2::ZERO, vec2(300.0, 24.0));
+                paint_note(ui, part, "Sub-summary part not shown");
+                let mut band =
+                    ui.new_child(UiBuilder::new().max_rect(part.translate(vec2(0.0, 30.0))));
+                list_notice(&mut band, 300.0, "No sub-summary parts");
+                let band = part.translate(vec2(0.0, 60.0));
+                container::paint_note(ui, band, "Media note");
+                let icon = Rect::from_min_size(pos2(4.0, 90.0), vec2(20.0, 20.0));
+                paint_calculated_icon(ui, "", icon, None);
+            })
+        };
+        let (actual, zoomed) = (paint(1.0), paint(2.0));
+        let texts = [
+            "Media note",
+            "No sub-summary parts",
+            "Sub-summary part not shown",
+            "\u{26a0}",
+        ];
+        assert_eq!(zoomed.keys().collect::<Vec<_>>(), texts);
+        assert_rasterized_at_the_zoom(&texts, &actual, &zoomed);
+    }
+
+    /// The texts egui's own widgets draw in the zoom layer, an empty field
+    /// editor's placeholder and a PDF's page bar, are rasterized at the zoom
+    /// too ([#2128](https://github.com/OpenMaker-Dev/openmaker/issues/2128)).
+    /// A placeholder longer than its field is cut short in a one-line editor
+    /// and wrapped in a multi-line one, as at 100%.
+    #[test]
+    fn editor_placeholders_and_the_page_bar_are_rasterized_at_the_zoom() {
+        let object = LayoutObject {
+            field_obj: Some(om_layout::FieldObject::default()),
+            ..Default::default()
+        };
+        let layout = Layout::default();
+        let paint = |factor: f32| {
+            zoom_layer_texts(vec2(300.0, 240.0), factor, |ui| {
+                let cache = layout_cache::LayoutCache::default();
+                let editors = [
+                    ("Given name", 140.0, false),
+                    ("Notes", 160.0, true),
+                    ("A placeholder longer than its field", 90.0, false),
+                    ("A placeholder that wraps in its field", 90.0, true),
+                ];
+                for (row, (hint, width, lines)) in editors.into_iter().enumerate() {
+                    let rect = Rect::from_min_size(pos2(0.0, 40.0 * row as f32), vec2(width, 36.0));
+                    show_field_editor(
+                        ui,
+                        &cache,
+                        (&layout, &object, rect),
+                        egui::Id::unique(hint),
+                        &mut String::new(),
+                        Some(hint),
+                        egui::EventFilter::default(),
+                        true,
+                        lines,
+                    );
+                }
+                let pdf = [7; 16];
+                let mut pictures = container::Pictures::with_page_sizes(
+                    pdf,
+                    &[[100, 200], [200, 300], [100, 100]],
+                );
+                let frame = Rect::from_min_size(pos2(180.0, 0.0), vec2(120.0, 160.0));
+                container::paint_pdf_view(
+                    ui,
+                    &mut pictures,
+                    pdf,
+                    &mut || None,
+                    frame,
+                    egui::Id::unique("pdf"),
+                );
+            })
+        };
+        let (actual, zoomed) = (paint(1.0), paint(2.0));
+        assert_eq!(
+            zoomed.keys().collect::<Vec<_>>(),
+            [
+                "1 / 3",
+                "A placeholder longer than its field",
+                "A placeholder that wraps in its field",
+                "Given name",
+                "Notes",
+                "‹",
+                "›",
+            ]
+        );
+        assert_rasterized_at_the_zoom(
+            &["1 / 3", "Given name", "Notes", "‹", "›"],
+            &actual,
+            &zoomed,
+        );
+        for long in [
+            "A placeholder longer than its field",
+            "A placeholder that wraps in its field",
+        ] {
+            let (rows, at_100) = (&zoomed[long].2, &actual[long].2);
+            assert_eq!(rows, at_100, "{long}");
+            assert!(rows.len() > 1 || rows[0].ends_with('…'), "{long}: {rows:?}");
         }
     }
 
