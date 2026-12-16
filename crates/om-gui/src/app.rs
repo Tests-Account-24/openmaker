@@ -4324,7 +4324,9 @@ impl OpenMakerApp {
                 if input.consume_shortcut(&KeyboardShortcut::new(Modifiers::COMMAND, Key::D)) {
                     actions.push(Action::DuplicateRecord);
                 }
-                if input.consume_shortcut(&KeyboardShortcut::new(Modifiers::COMMAND, Key::E)) {
+                if input.consume_shortcut(&KeyboardShortcut::new(Modifiers::COMMAND, Key::E))
+                    && self.browse_commands().allows(steps::DELETE_RECORD)
+                {
                     actions.push(Action::DeleteRecord);
                 }
                 if input.consume_shortcut(&KeyboardShortcut::new(Modifiers::COMMAND, Key::Enter)) {
@@ -4823,6 +4825,7 @@ impl OpenMakerApp {
             paused: self.script_paused(),
             create: self.w.record_capabilities.create && !self.w.document.pending,
             delete: self.delete_enabled(),
+            current_record: self.current_layout_record().is_some(),
         }
     }
 
@@ -9437,6 +9440,32 @@ mod tests {
         app.w = window_with_records(1, &["Ada"]);
         app.windows = vec![window_with_records(2, &["Bob", "Cy"])];
         app
+    }
+
+    #[test]
+    fn delete_record_needs_the_record_the_confirmation_will_name() {
+        let mut app = two_record_windows();
+        app.w.record_capabilities.delete = true;
+        // A script appended a second record. The old page still gives a
+        // positive found count while the new record is on its way.
+        let session = app.w.session.as_mut().unwrap();
+        session.current = 1;
+        let key = session.refresh().unwrap();
+        assert_eq!(session.total(), Some(1));
+        assert!(!app.browse_commands().allows(steps::DELETE_RECORD));
+        assert!(app.browse_commands().allows(steps::DELETE_ALL));
+
+        let session = app.w.session.as_mut().unwrap();
+        let mut page = session.page.as_ref().unwrap().data.clone();
+        page.records.push(om_data::Record {
+            id: 17,
+            values: vec![Some("New".into())],
+        });
+        page.total = 2;
+        session.accept_page(key, Ok(page)).unwrap();
+        assert!(app.browse_commands().allows(steps::DELETE_RECORD));
+        app.apply(&egui::Context::default(), Action::DeleteRecord);
+        assert_eq!(app.w.delete_record, Some((1, 17)));
     }
 
     #[test]

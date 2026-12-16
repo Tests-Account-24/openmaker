@@ -4030,10 +4030,8 @@ fn deleting_a_scripts_new_record_leaves_the_next_records_portal_edit_to_save() {
     let hosted = host("worker-new-delete");
     let mut app = open(&hosted);
     run_without_dialog(&mut app, "Leave new");
-    // The script's edits count as unsaved as soon as it ends, while the
-    // window may still be reading the new record (`script_edits` counts
-    // them on a record not loaded yet). Delete Record before the record
-    // is in asks about no record and does nothing.
+    // The edit counts as unsaved before the new record arrives. Delete
+    // Record stays disabled until the window can ask about that record.
     common::wait_until(&mut app, "the script's new record", |app| {
         common::unsaved(app) && app.state().is_settled()
     });

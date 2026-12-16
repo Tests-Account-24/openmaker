@@ -2176,13 +2176,20 @@ the record itself; FileMaker Pro locks a record as editing begins
 (write-path.md 4.1), and whether it also locks the parent when a portal row
 is edited is unmeasured.
 
-Revert reloads the host's values. Delete Record asks "Permanently delete
-this ENTIRE record?" with Cancel and Delete, local or hosted, as FileMaker
-Pro does on a local file (client-ui.md, "Delete confirmations"; its button
-order and default are unmeasured, and OpenMaker keeps Cancel left and
-Delete right), then locks, deletes and verifies the record (write-path.md
-7). A server-side
-success is never reported for a local-only change. Save conflicts and lost
+Revert reloads the host's values. The toolbar, Records menu and keyboard
+shortcut for [Delete Record](https://github.com/OpenMaker-Dev/openmaker/issues/2005)
+wait for the current record to load before becoming available. A script
+can leave a record number on screen before its page arrives. This check
+does not affect Delete All Records or Delete Found Records. FileMaker
+Pro's behavior during that wait is unmeasured.
+
+Delete Record asks "Permanently delete this ENTIRE record?" with Cancel
+and Delete, local or hosted, as FileMaker Pro does on a local file
+(client-ui.md, "Delete confirmations"). OpenMaker puts Cancel on the
+left and Delete on the right. FileMaker's button order and default are
+unmeasured. After confirmation, OpenMaker locks, deletes and verifies
+the record (write-path.md 7). A server-side success is never reported
+for a local-only change. Save conflicts and lost
 connections are handled as in [recovery.md](recovery.md). The ignored
 `live_edit` test creates, edits, navigates and deletes a record through the
 GUI on an in-process `om-server`, checking the host's records after each
