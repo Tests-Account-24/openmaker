@@ -6550,11 +6550,29 @@ impl RecordPlan {
         existing: &BTreeMap<u64, String>,
         changes: &BTreeMap<u64, Option<String>>,
         environment: &RecordEnvironment,
-        (entry, kept, unknown): (Entry, (bool, bool), UnknownValue<'_>),
+        run: (Entry, (bool, bool), UnknownValue<'_>),
     ) -> Result<(BTreeMap<u64, String>, BTreeSet<u64>), DataError> {
+        self.pending_row_formatted(mode, existing, changes, environment, run)
+            .map(|(row, unknown, _)| (row, unknown))
+    }
+
+    /// [`Self::pending_row`], and the fields whose calculated value had
+    /// character formatting ([`Computed::formatted`]), which the row holds
+    /// as text alone: what [`Self::keep_entered_at_creation`] takes from a
+    /// new record's creation preview.
+    #[allow(clippy::type_complexity)]
+    pub fn pending_row_formatted(
+        &self,
+        mode: WriteMode,
+        existing: &BTreeMap<u64, String>,
+        changes: &BTreeMap<u64, Option<String>>,
+        environment: &RecordEnvironment,
+        (entry, kept, unknown): (Entry, (bool, bool), UnknownValue<'_>),
+    ) -> Result<(BTreeMap<u64, String>, BTreeSet<u64>, BTreeSet<u64>), DataError> {
         let all: BTreeSet<u64> = self.fields.keys().copied().collect();
-        let computed =
+        let mut computed =
             self.compute_inner(mode, existing, changes, environment, entry, Some(&all))?;
+        let formatted = std::mem::take(&mut computed.formatted);
         let sources = self.volatile_fields(kept);
         let readers = self.reads_unknown(unknown, &environment.lookups);
         // Set Field and Browse field exit already show a clamped Date.
@@ -6583,7 +6601,7 @@ impl RecordPlan {
             .chain(&computed.deferred)
             .copied()
             .collect();
-        Ok((computed.row, self.own_unknowns(seeds)))
+        Ok((computed.row, self.own_unknowns(seeds), formatted))
     }
 
     /// `seeds`, fields of the record unknown, with every field computed
@@ -7354,15 +7372,22 @@ impl RecordPlan {
                 continue;
             }
             // A held new record keeps what New Record entered here through
-            // its later edits, unless one sets the field itself. Its write
-            // refuses formatting New Record gave it, whose runs are not
-            // kept, even a color or size a direct create stores.
+            // its later edits, unless one sets the field itself: this write,
+            // or an earlier change among `changes` that an import's own
+            // `mapped_cells` leave out (OpenMaker Server's import over a
+            // script's new record). Its write refuses formatting New Record
+            // gave it, whose runs are not kept, even a color or size a
+            // direct create stores.
             if let Some(kept) = environment
                 .context
                 .creation_defaults
                 .as_ref()
                 .and_then(|defaults| defaults.entered.get(id))
-                .filter(|_| mode == WriteMode::Create && !entry.sets(changes, *id))
+                .filter(|_| {
+                    mode == WriteMode::Create
+                        && !entry.sets(changes, *id)
+                        && !changes.contains_key(id)
+                })
             {
                 if kept.formatted && validate {
                     let refusal = formatting::Unwritable::Formatted.message(&field.name);

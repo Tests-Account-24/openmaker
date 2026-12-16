@@ -603,6 +603,60 @@ fn import_into_a_duplicate_protects_only_mapped_values_from_auto_entry() {
     assert_eq!(value(&copy, NUMBER), Some("99"));
 }
 
+/// An import updating a script's new record in its transaction keeps what
+/// New Record gave a non-replacing auto-entry, as the script's own steps
+/// do (#2328): Suffix (`Name & "!"`, "!" at New Record) keeps it when the
+/// import sets Name. Mine, which the script set before the import, keeps
+/// the script's value although the import does not map it.
+#[test]
+fn import_into_a_new_record_keeps_what_new_record_entered() {
+    use fixture::{OCCURRENCE, TABLE};
+
+    const SUFFIX: u64 = 42;
+    const MINE: u64 = 43;
+    let scripts = [script(
+        1,
+        "Import into a new record",
+        vec![
+            fixture::on(86, true),
+            set_variable("$p", "Get ( DocumentsPath ) & \"new.tab\""),
+            ScriptStep::new(23),
+            ScriptStep::new(205),
+            ScriptStep::new(7),
+            fixture::set_field(MINE, "\"mine\""),
+            // Select the new record alone.
+            ScriptStep::new(25),
+            ScriptStep::new(27),
+            import_as(&["$p"], &[NAME], true, ImportAction::UpdateFoundSet),
+            ScriptStep::new(206),
+            fixture::exit_with("Get ( LastError )"),
+        ],
+    )];
+    let mut root = fixture::tree(&scripts, true);
+    let mut names = fixture::names();
+    names.add_field(TABLE, SUFFIX, "Suffix");
+    names.add_field(TABLE, MINE, "Mine");
+    // Suffix is evaluated with Name empty (0x20).
+    for (field, name, options, formula) in [
+        (SUFFIX, "Suffix", 0x28, "Name & \"!\""),
+        (MINE, "Mine", 0x8, "\"auto\""),
+    ] {
+        fixture::add_field(&mut root, TABLE, field, name, 1, 1, 0, options, 0);
+        fixture::add_formula(&mut root, &names, (TABLE, OCCURRENCE), field, 5, formula);
+    }
+    let layout = Layout::new("new-record-import");
+    let file = TempFile(layout.0.join("Tasks.fmp12"));
+    fixture::write_tree(&file.0, &root);
+    std::fs::write(layout.documents("new.tab"), "Imported\r").unwrap();
+    let port = server::start(&file);
+    let (mut client, _) = server::logged_in(port, "new-record-import");
+
+    assert_eq!(run(&mut client, 1), (0, "0".into()));
+    let record = record_named(&mut client, "Imported").expect("new record committed");
+    assert_eq!(value(&record, SUFFIX), Some("!"));
+    assert_eq!(value(&record, MINE), Some("mine"));
+}
+
 #[test]
 fn import_validates_the_cleared_value_of_a_duplicate() {
     assert_import_clears_duplicate_code(false);

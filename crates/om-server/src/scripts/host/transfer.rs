@@ -574,7 +574,12 @@ impl ServerImport<'_> {
             return mapped;
         };
         record.before_change();
-        *record.context = self.host.step_context();
+        // A script's new record keeps the values its creation entered
+        // (`ServerHost::preview_new_record`); a mapped field sets its own.
+        *record.context = om_data::rules::WriteContext {
+            creation_defaults: record.context.creation_defaults.take(),
+            ..self.host.step_context()
+        };
         for w in writes {
             let Some(def) = table.field(w.field) else {
                 continue;

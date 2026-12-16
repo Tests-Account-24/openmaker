@@ -73,6 +73,12 @@ const BY_INDEXED: u64 = 0xd0_0049;
 /// `a_stored_global_match_field_relates_until_the_session_sets_it` and
 /// `an_unreadable_global_key_gives_3_and_repetitions_above_255_relate`.
 const BY_SETTING: u64 = 0xd0_004a;
+/// Tasks::SourceTime (a creation Timestamp), OriginalYear and LiveYear
+/// (Numbers auto-entering `Year ( SourceTime )`, the first without
+/// replacing an existing value), where a test adds them.
+const SOURCE_TIME: u64 = 47;
+const ORIGINAL_YEAR: u64 = 48;
+const LIVE_YEAR: u64 = 49;
 
 fn names() -> NameTable {
     let mut names = fixture::names();
@@ -92,6 +98,9 @@ fn names() -> NameTable {
     names.add_field(NOTES, GATE, "Gate");
     names.add_field(NOTES, MATCHED, "Matched");
     names.add_field(NOTES, AMOUNT, "Amount");
+    names.add_field(TABLE, SOURCE_TIME, "SourceTime");
+    names.add_field(TABLE, ORIGINAL_YEAR, "OriginalYear");
+    names.add_field(TABLE, LIVE_YEAR, "LiveYear");
     for (occurrence, name) in [
         (BY_TEXT, "ByText"),
         (BY_NUMBER, "ByNumber"),
@@ -1381,7 +1390,8 @@ fn commit_repetition(field: u64, repetition: i16, text: &str) -> Vec<ScriptStep>
 /// global field from the script's session value (#187, schema-path.md
 /// 5.17): the file stores Setting "s"; script 8 leaves it, so a record
 /// named Ada gets Stamp "Adas"; script 9 sets it to "x" first, so a record
-/// named Bea gets "Beax".
+/// named Bea gets "Beax". Stamp replaces an existing value, so it follows
+/// Name, set after New Record.
 #[test]
 fn server_scripts_auto_enter_over_a_global_reads_the_sessions_value() {
     let make = |setting: Option<&str>, name: &str| {
@@ -1398,7 +1408,7 @@ fn server_scripts_auto_enter_over_a_global_reads_the_sessions_value() {
         steps
     };
     let mut root = tree();
-    fixture::add_field(&mut root, TABLE, STAMP, "Stamp", 1, 1, 0, 0x8, 0);
+    fixture::add_field(&mut root, TABLE, STAMP, "Stamp", 1, 1, 0, 0x88, 0);
     fixture::add_formula(
         &mut root,
         &names(),
@@ -1673,6 +1683,94 @@ fn a_value_entered_over_a_new_records_preview_stays_entered() {
     let port = server::start(&file);
     let (mut client, _) = server::logged_in(port, "client");
     assert_eq!(run(&mut client, 8), (0, "A|A|0|A".to_string()));
+}
+
+/// A new record's auto-entry that does not replace an existing value
+/// keeps the value New Record gave it when a Set Field changes its input
+/// before the first commit, and a replacing one follows the input, as
+/// FileMaker Pro 26.1.1 did in a local file with a creation Timestamp as
+/// the input (auto-entry.md, "A changed input before the first commit";
+/// FileMaker Server's engine is unmeasured,
+/// [#2328](https://github.com/OpenMaker-Dev/openmaker/issues/2328)). A
+/// Set Field of the field itself still sets it [I]. The file holds what
+/// the script read after its commit. The input here auto-enters the
+/// server's clock without replacing a value, since a creation Timestamp a
+/// server script sets is entered again by the commit
+/// ([#2411](https://github.com/OpenMaker-Dev/openmaker/issues/2411)).
+#[test]
+fn a_new_records_non_replacing_auto_entry_keeps_its_value_when_its_input_changes() {
+    let mut root = tree();
+    let names = names();
+    for (field, name, data_type, options, formula) in [
+        (
+            SOURCE_TIME,
+            "SourceTime",
+            5,
+            0x8,
+            "Get ( CurrentTimestamp )",
+        ),
+        (ORIGINAL_YEAR, "OriginalYear", 2, 0x8, "Year ( SourceTime )"),
+        (LIVE_YEAR, "LiveYear", 2, 0x88, "Year ( SourceTime )"),
+    ] {
+        fixture::add_field(&mut root, TABLE, field, name, 1, data_type, 0, options, 0);
+        fixture::add_formula(&mut root, &names, (TABLE, OCCURRENCE), field, 5, formula);
+    }
+    let years = "Tasks::OriginalYear & \"/\" & Tasks::LiveYear";
+    let changed = "Timestamp ( Date ( 1 ; 2 ; 2020 ) ; Time ( 15 ; 45 ; 0 ) )";
+    for (id, name, edits) in [
+        (8, "Changed", vec![fixture::set_field(SOURCE_TIME, changed)]),
+        (
+            9,
+            "Set itself",
+            vec![
+                fixture::set_field(ORIGINAL_YEAR, "1999"),
+                fixture::set_field(SOURCE_TIME, changed),
+            ],
+        ),
+    ] {
+        let mut steps = vec![ScriptStep::new(7), set_var("$created", years)];
+        steps.extend(edits);
+        steps.extend([
+            set_var("$edited", years),
+            ScriptStep::new(75),
+            exit_with(&format!(
+                "$created & \"|\" & $edited & \"|\" & {years} & \"|\" & Get ( LastError )"
+            )),
+        ]);
+        root.put(
+            &[&[17], &[5], &uint_segment(id)],
+            script(id, name, steps).encode(),
+        );
+    }
+    let file = TempFile::from_tree("psos-kept-auto-entry", &root);
+    let port = server::start(&file);
+    let (mut client, _) = server::logged_in(port, "client");
+    let mut made = |script: u64| {
+        let before = server::records_of(&mut client, TABLE);
+        let (error, result) = run(&mut client, script);
+        let after = server::records_of(&mut client, TABLE);
+        let (id, _) = after
+            .iter()
+            .find(|(id, _)| before.iter().all(|(old, _)| old != id))
+            .expect("the new record committed");
+        let stored = [ORIGINAL_YEAR, LIVE_YEAR].map(|field| server::cell(&after, *id, field));
+        (
+            error,
+            result,
+            stored.map(Option::unwrap_or_default).join("/"),
+        )
+    };
+    let (error, changed, stored) = made(8);
+    assert_eq!(error, 0);
+    // The server's clock gives the creation year.
+    let year = changed.split('/').next().unwrap().to_owned();
+    assert!(year.parse::<u32>().is_ok_and(|y| y >= 2026), "{changed}");
+    assert_eq!(changed, format!("{year}/{year}|{year}/2020|{year}/2020|0"));
+    assert_eq!(stored, format!("{year}/2020"));
+    let (error, set, stored) = made(9);
+    assert_eq!(error, 0);
+    assert_eq!(set, format!("{year}/{year}|1999/2020|1999/2020|0"));
+    assert_eq!(stored, "1999/2020");
 }
 
 #[test]

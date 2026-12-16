@@ -176,8 +176,7 @@ OpenMaker does the same with the window's record session
   one of a repeating field or of a formula reading Self, a field named by
   GetField, the creation date it is combined with, a `$$` variable or the
   creation clock's Case, which keep their own rules. OpenMaker Server's
-  script engine does not keep them yet
-  ([#2328](https://github.com/OpenMaker-Dev/openmaker/issues/2328)).
+  scripts keep them by the same rule (below).
   The check against a related file's value list that comes before op71,
   and that of each later change, computes the record with the same
   clock and UUID, so it judges the values the record holds and its
@@ -305,7 +304,25 @@ comes only at the commit, it presumably sees nothing until then
     s46. Set Field of a previewed value enters that value in the record.
     Duplicate Record, the transaction's other records and unique-value
     checks use the record's own cells. The commit validates the row and
-    computes its values again using the same clock and UUID. A new
+    computes its values again using the same clock and UUID. A calculated
+    auto-entry that does not replace an existing value keeps the nonempty
+    value New Record's preview (or Duplicate Record's, after the copy)
+    gave it: later previews, an import updating the record in the
+    script's transaction and the commit keep it unless a step set the
+    field itself, as the desktop keeps it for a held new record (above,
+    `RecordPlan::keep_entered_at_creation`,
+    [#2328](https://github.com/OpenMaker-Dev/openmaker/issues/2328)).
+    This follows FileMaker Pro's local-file measurement; FileMaker
+    Server's engine is unmeasured here [I]. The values the preview leaves
+    out (a `Random` draw, a formula it cannot answer) are computed again,
+    and one with character formatting refuses the commit (3), as the
+    server's commit refuses a formatted value it computes. Unlike the
+    desktop's New Record, the preview reads related records, so a
+    nonempty related value it gave is kept too [I]. A Set Field of a
+    field that auto-enters a variable (a creation timestamp) is entered
+    over again before the first commit, and an auto-entered value a step
+    clears is filled again, unlike the desktop's held create
+    ([#2411](https://github.com/OpenMaker-Dev/openmaker/issues/2411)). A new
     record's creation and modification timestamps are its creation time
     [I]. A global or related record can change between the preview and
     the commit. The commit also checks whether the record's creation
