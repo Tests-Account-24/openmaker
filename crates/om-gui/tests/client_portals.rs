@@ -5987,8 +5987,13 @@ fn root_and_portal_attachment_inserts_reconnect_before_the_first_save() {
     host.handle.close_connections();
     common::open_menu(&mut app, "Records");
     common::click(&mut app, "Refresh Window");
+    // Refresh Window saves the record first: what the scripts left goes to
+    // the worker as a commit, which finds the connection gone. The lost
+    // banner can show before that job ends, and its Reconnect… stays
+    // disabled (a click on it does nothing) until it does.
     common::wait_until(&mut app, "the lost connection", |a| {
-        a.query_by_label("Reconnect…").is_some()
+        a.query_by_role_and_label(egui::Role::Button, "Reconnect…")
+            .is_some_and(|button| !button.accesskit_node().is_disabled())
     });
     common::click(&mut app, "Reconnect…");
     common::wait_until(&mut app, "reconnect password", |a| {
