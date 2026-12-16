@@ -425,6 +425,9 @@ impl Runtime {
             Some(field) if step.id() == 77 && insert.select_all => {
                 Exec::from_host(host.insert_calculated(field, value))
             }
+            Some(field) if step.id() == 61 && insert.select_all => {
+                Exec::from_host(host.insert_text(field, value))
+            }
             _ => Exec::from_host(host.insert(insert, value)),
         }
     }
