@@ -471,6 +471,74 @@ impl ScriptStep {
     /// slot decoder used for script-catalog steps. `None` when the id or
     /// value does not fit the descriptor.
     pub fn from_layout(step: &om_layout::ScriptStep) -> Option<Self> {
+        let descriptor = Self::layout_descriptor(step)?;
+        Some(Self {
+            data: step.data.as_ref().map(StepData::decode),
+            ..descriptor
+        })
+    }
+
+    /// [`Self::from_layout`] with only the data [`Self::script_target`]
+    /// reads: slot 1's list choice, whether slots 1 and 2 store a
+    /// calculation, and the file reference's value when it is short enough
+    /// to be a key (a length byte and at most 255 key bytes,
+    /// [`crate::specs::data_source`]). No calculation stream or other node
+    /// is copied, so a step storing any amount of data gives its target for
+    /// a few hundred bytes. It is for finding the target, not for running
+    /// or showing the step.
+    pub fn from_layout_target(step: &om_layout::ScriptStep) -> Option<Self> {
+        /// A length byte and a key of up to 255 bytes.
+        const MAX_REFERENCE_BYTES: usize = 1 + u8::MAX as usize;
+        /// The most bytes `list_value` reads.
+        const MAX_LIST_VALUE_BYTES: usize = 8;
+        // Decoding keeps the last of a repeated slot, key or slot child,
+        // and so does the outline.
+        fn last<'n>(nodes: &'n [OwnedNode], segment: &[u8]) -> Option<&'n OwnedNode> {
+            nodes.iter().rev().find(|n| n.segment == segment)
+        }
+        fn outline(node: &OwnedNode) -> StepData {
+            let mut children = Vec::new();
+            for n in [1u16, 2] {
+                let Some(slot) = last(&node.children, &n.to_be_bytes()) else {
+                    continue;
+                };
+                // A calculation is a `05` child with no value of its own
+                // (`Calculation::decode`); its streams are left out.
+                let formula = last(&slot.children, &[0x05]).filter(|c| c.value.is_none());
+                children.push(OwnedNode {
+                    segment: n.to_be_bytes().to_vec(),
+                    value: (slot.value.as_ref())
+                        .filter(|v| v.len() <= MAX_LIST_VALUE_BYTES)
+                        .cloned(),
+                    push: true,
+                    children: formula
+                        .map(|_| OwnedNode::list([0x05], Vec::new()))
+                        .into_iter()
+                        .collect(),
+                });
+            }
+            if let Some(reference) = last(&node.children, &[StepData::FILE_REFERENCES]) {
+                // A longer value, or a node that is not one, names no data
+                // source, and neither does the empty value kept for it.
+                let key = reference
+                    .assembled_at_most(MAX_REFERENCE_BYTES)
+                    .unwrap_or_default();
+                children.push(OwnedNode::leaf(
+                    [StepData::FILE_REFERENCES],
+                    key.into_owned(),
+                ));
+            }
+            StepData::decode(&OwnedNode::list(Vec::new(), children))
+        }
+        let descriptor = Self::layout_descriptor(step)?;
+        Some(Self {
+            data: step.data.as_ref().map(outline),
+            ..descriptor
+        })
+    }
+
+    /// A layout step's descriptor, with no data.
+    fn layout_descriptor(step: &om_layout::ScriptStep) -> Option<Self> {
         let mut reserved = [0; 14];
         let len = step.reserved.len().min(14);
         reserved[..len].copy_from_slice(&step.reserved[..len]);
@@ -480,7 +548,7 @@ impl ScriptStep {
             opcode: step.id.try_into().ok()?,
             value: step.value.try_into().ok()?,
             flags: step.flags as u32,
-            data: step.data.as_ref().map(StepData::decode),
+            data: None,
         })
     }
 
@@ -608,6 +676,7 @@ impl ScriptStep {
     /// script key, the older one in slot 1. Otherwise the stored key, which
     /// for a step a layout button stores (`button`) is read whatever its
     /// flag says, with the file reference when `FILE_REFERENCE` is set.
+    /// [`Self::from_layout_target`] keeps what this reads.
     pub fn script_target(&self, button: bool) -> ScriptTarget<'_> {
         if self.list_value(1) == Some(1) && self.calculation(2).is_some() {
             return ScriptTarget::Named(2);

@@ -38,7 +38,9 @@ pub const MAX_ACTION_TEXT_BYTES: usize = 1 << 20;
 /// that does not fit spends it. That action and every later one keep
 /// their kind, step, and script ids and references, give their text and
 /// names as `null` and say so in `omitted`; they are not rendered and look
-/// up no names.
+/// up no names. A step is decoded only when what it stores fits what is
+/// left, so a step storing more, and every one after it, is never copied
+/// out of the layout.
 pub struct Budget {
     left: usize,
     spent: bool,
@@ -72,7 +74,7 @@ impl Budget {
 
 /// What a layout object stores as its action, before the file's names are
 /// read.
-pub enum Stored {
+pub enum Stored<'a> {
     /// A button or button bar segment with no step (step 0): clicking it
     /// does nothing.
     Nothing,
@@ -81,32 +83,46 @@ pub enum Stored {
     Popover(u64),
     /// A step whose id or value does not fit a script step.
     Unread(i32),
-    /// A step, and the bytes its descriptor and data store.
-    Step(Box<ScriptStep>, usize),
+    /// A step, left in the layout: its data is decoded only when the
+    /// budget has room for it, one step at a time.
+    Step {
+        stored: &'a om_layout::ScriptStep,
+        /// The step read only as far as the script it performs
+        /// ([`ScriptStep::from_layout_target`]), whatever it stores.
+        outline: ScriptStep,
+        /// The bytes its descriptor and data store.
+        size: usize,
+    },
 }
 
-impl Stored {
+impl<'a> Stored<'a> {
     pub fn is_step(&self) -> bool {
-        matches!(self, Stored::Step(..))
+        matches!(self, Stored::Step { .. })
+    }
+
+    /// The layout's step `stored`, without copying its data.
+    fn step(stored: &'a om_layout::ScriptStep) -> Self {
+        match ScriptStep::from_layout_target(stored) {
+            Some(outline) => Stored::Step {
+                stored,
+                outline,
+                size: stored.reserved.len() + stored.data.as_ref().map_or(0, tree_bytes),
+            },
+            None => Stored::Unread(stored.id),
+        }
     }
 }
 
 /// The action `object` stores, if it is an object that has one: a button
 /// (each button bar segment is one), a group with a step (a grouped
 /// button), or a popover button.
-pub fn stored(object: &LayoutObject) -> Option<Stored> {
+pub fn stored(object: &LayoutObject) -> Option<Stored<'_>> {
     if object.kind() == ObjectKind::PopoverButton {
         let popover = object.popover_button.as_ref().map_or(0, |p| p.popover_key);
         return Some(Stored::Popover(popover));
     }
     match object.script_step() {
-        Some(step) => Some(match ScriptStep::from_layout(step) {
-            Some(read) => {
-                let size = step.reserved.len() + step.data.as_ref().map_or(0, tree_bytes);
-                Stored::Step(Box::new(read), size)
-            }
-            None => Stored::Unread(step.id),
-        }),
+        Some(step) => Some(Stored::step(step)),
         None => (object.kind() == ObjectKind::Button).then_some(Stored::Nothing),
     }
 }
@@ -145,31 +161,40 @@ pub fn action_json(
             "step_id": id,
             "reason": "The button's step does not read: its id or value is not a script step's.",
         }),
-        Stored::Step(step, size) => step_json(step, *size, file, names, budget),
+        Stored::Step {
+            stored,
+            outline,
+            size,
+        } => step_json(stored, outline, *size, file, names, budget),
     }
 }
 
 fn step_json(
-    step: &ScriptStep,
+    stored: &om_layout::ScriptStep,
+    outline: &ScriptStep,
     size: usize,
     file: &str,
     names: &dyn StepNames,
     budget: &mut Budget,
 ) -> Value {
-    let perform = step.id() == PERFORM_SCRIPT;
+    let perform = outline.id() == PERFORM_SCRIPT;
     let mut out = json!({
         "kind": if perform { "perform_script" } else { "single_step" },
-        "step_id": step.id(),
-        "step": step.name(),
+        "step_id": outline.id(),
+        "step": outline.name(),
     });
-    let target = perform.then(|| Target::of(step));
-    // Rendering grows with the data a step stores and the names it looks
-    // up. A step storing more than is left is not rendered, and `Metered`
-    // stops its names at what is left.
-    let shown = budget
+    // Decoding and rendering grow with the data a step stores, and
+    // rendering with the names it looks up. A step storing more than is
+    // left is not decoded: its target is its outline's. `Metered` stops a
+    // rendered step's names at what is left.
+    let step = budget
         .fits(size)
-        .then(|| Shown::render(step, target.as_ref(), names, budget.left))
-        .flatten()
+        .then(|| ScriptStep::from_layout(stored))
+        .flatten();
+    let target = perform.then(|| Target::of(step.as_ref().unwrap_or(outline)));
+    let shown = step
+        .as_ref()
+        .and_then(|step| Shown::render(step, target.as_ref(), names, budget.left))
         .filter(|shown| budget.take(shown.bytes()));
     if let Some(target) = &target {
         let name = shown.as_ref().and_then(|s| s.name.as_deref());
@@ -539,11 +564,25 @@ mod tests {
         }
     }
 
+    /// `step` as a layout object stores it.
+    fn on_layout(step: &ScriptStep, data: Option<OwnedNode>) -> om_layout::ScriptStep {
+        om_layout::ScriptStep {
+            id: step.opcode.into(),
+            value: step.value.into(),
+            flags: step.flags as i32,
+            reserved: step.reserved.to_vec(),
+            data: data.or_else(|| step.data.as_ref().map(|d| d.encode(&[0x11]))),
+            ..Default::default()
+        }
+    }
+
     /// One long script name repeated by many buttons, with and without
     /// `kScriptKey` (the text shows the name only with it), stays within
     /// the budget; once it is spent, the later actions keep their script's
-    /// id and reference, are not rendered and look up no name. A step
-    /// storing more than is left is not rendered at all.
+    /// id and reference, are not rendered and look up no name. Steps
+    /// storing more than is left are not decoded: they stay the layout's,
+    /// and their target comes from an outline far smaller than what they
+    /// store, the same target the whole step gives.
     #[test]
     fn button_actions_stay_within_their_budget() {
         let names = LongNames {
@@ -556,14 +595,9 @@ mod tests {
         for n in 0..96 {
             let mut step = om_data::layout_placement::perform_script_step(5, None).unwrap();
             step.set_flag(flag::SCRIPT_KEY, n % 2 == 0);
+            let step = on_layout(&step, None);
             let asked = names.asked.get();
-            let action = action_json(
-                &Stored::Step(Box::new(step), 8),
-                1,
-                "F.fmp12",
-                &names,
-                &mut budget,
-            );
+            let action = action_json(&Stored::step(&step), 1, "F.fmp12", &names, &mut budget);
             let script = &action["script"];
             assert_eq!(script["ref"], "script:5@F.fmp12", "{action:#}");
             assert_eq!(script["id"], 5);
@@ -585,15 +619,75 @@ mod tests {
         assert!(carried <= MAX_ACTION_TEXT_BYTES, "{carried} bytes");
         assert!(spent.is_some_and(|n| n > 0), "{spent:?}");
 
-        let mut budget = Budget::default();
+        // Each step stores a 4 MiB calculation, chunked as FileMaker stores
+        // one, in the slot the case names; script 7 is in `mReserved`.
+        const LARGE: usize = 4 << 20;
+        let calculation = || om_scripts::Calculation::new(None, vec![0x10; LARGE]).encode(&[5]);
+        let slot = |n: u16, choice: Option<u32>, children: Vec<OwnedNode>| OwnedNode {
+            segment: n.to_be_bytes().to_vec(),
+            value: choice.map(|c| c.to_be_bytes().to_vec()),
+            push: true,
+            children,
+        };
+        let by_name = json!({ "by_name": null });
+        let cases = [
+            // No script key, a slot 1 name calculation.
+            (0, vec![slot(1, None, vec![calculation()])], by_name.clone()),
+            // By name: list choice 1, the name calculation in slot 2.
+            (
+                flag::SCRIPT_KEY,
+                vec![slot(1, Some(1), vec![]), slot(2, None, vec![calculation()])],
+                by_name,
+            ),
+            // Another file's script, with a parameter.
+            (
+                flag::SCRIPT_KEY | flag::FILE_REFERENCE,
+                vec![
+                    slot(0, None, vec![calculation()]),
+                    OwnedNode::leaf([om_scripts::StepData::FILE_REFERENCES], [1, 1]),
+                ],
+                json!({
+                    "data_source": { "ref": "data_source:1@F.fmp12", "name": null },
+                    "id": 7,
+                }),
+            ),
+            // Slot 1's `05` stores a value, not a calculation: the key.
+            (
+                0,
+                vec![slot(1, None, vec![OwnedNode::leaf([5], vec![0; LARGE])])],
+                json!({ "ref": "script:7@F.fmp12", "id": 7, "name": null }),
+            ),
+        ];
         let names = LongNames {
             name: "Greeting".into(),
             asked: Cell::new(0),
         };
-        let step = om_data::layout_placement::perform_script_step(5, None).unwrap();
-        let huge = Stored::Step(Box::new(step), MAX_ACTION_TEXT_BYTES + 1);
-        let action = action_json(&huge, 1, "F.fmp12", &names, &mut budget);
-        assert!(action["omitted"].is_string(), "{action:#}");
+        let mut budget = Budget::default();
+        for (flags, children, script) in cases {
+            let mut step = om_data::layout_placement::perform_script_step(7, None).unwrap();
+            step.flags = flags;
+            let step = on_layout(&step, Some(OwnedNode::list([0x11], children)));
+            let stored = Stored::step(&step);
+            let Stored::Step {
+                stored: kept,
+                outline,
+                size,
+            } = &stored
+            else {
+                panic!("{flags:#x} does not read");
+            };
+            assert!(std::ptr::eq(*kept, &step), "{flags:#x} copied the step");
+            assert!(*size > LARGE, "{size}");
+            let outline_bytes = outline.data.as_ref().unwrap().memory_within(4 << 10);
+            assert!(outline_bytes.is_some(), "{flags:#x} outline");
+
+            let action = action_json(&stored, 1, "F.fmp12", &names, &mut budget);
+            assert!(action["omitted"].is_string(), "{action:#}");
+            assert_eq!(action["script"], script, "{action:#}");
+            let whole = ScriptStep::from_layout(&step).unwrap();
+            assert_eq!(Target::of(&whole).json("F.fmp12", None), script);
+        }
         assert_eq!(names.asked.get(), 0);
+        assert_eq!(budget.left, MAX_ACTION_TEXT_BYTES);
     }
 }

@@ -1160,7 +1160,9 @@ One layout's actions carry at most 1 MiB of text and names, counted in
 the layout's stored order: each step's `text` and `stored` parts, its
 `parameter`, and the `script`'s `by_name` text, script name or data
 source name, so a name repeated by many buttons counts each time. A step
-whose stored data is more than what is left is not rendered, and its
+whose stored data is more than what is left is not decoded or rendered:
+its `script` is read from its descriptor and the few small nodes that
+choose the target, without copying its calculations. A rendered step's
 name lookups stop at what is left. The first action that does not fit
 and every later one keep their `kind`, `step`, and the `script`'s `ref`,
 `id` and data source `ref`, give `text`, `parameter` and the names as
