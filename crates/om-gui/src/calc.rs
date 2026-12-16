@@ -1247,6 +1247,15 @@ impl Calculations {
         report
     }
 
+    /// At the end of paint, after `take_wanted`, the reads still in
+    /// flight for this table. Failed reads and delayed retries do not
+    /// hold up keyboard navigation.
+    pub fn awaiting_table(&self, table: u64) -> bool {
+        self.requested
+            .iter()
+            .any(|need| self.need_table(need) == Some(table))
+    }
+
     /// The table whose records a reply to `need` brings, if any: a
     /// library member's data changes no record.
     fn need_table(&self, need: &CalcNeed) -> Option<u64> {
