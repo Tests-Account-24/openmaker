@@ -1597,11 +1597,12 @@ the read (`connection`), for `get_layout` too. Its layouts are read one
 at a time, each layout's objects counted, then their ids read, in the
 store that is decoded, before the layout is decoded: a layout of more
 than 100,000 objects, or whose objects repeat an id (ids are unique
-within a layout, layout-model.md 5.2), is not decoded, and once the
-layouts' formulas and actions kept reach 1,000,000, no more layouts are
-read (a layout is read whole or not at all). A layout not read is listed
-with an `objects` part, its text null and the reason, and named in a
-search's `not_searched`. What is kept of a layout is its formulas'
+within a layout, layout-model.md 5.2), is not decoded, so its objects'
+formulas are not read, though the layout's own triggers still are. Once
+the layouts' formulas and actions kept reach 1,000,000, no more layouts
+are read (a layout is read whole or not at all). A layout whose objects
+are not read is listed with an `objects` part, its text null and the
+reason, and named in a search's `not_searched`. What is kept of a layout is its formulas'
 stored streams and its buttons' steps, no larger than the catalog. A
 step's text, a script's or a button's, and a field's formula are still
 built whole: a file whose names repeat many times in one of them expands
