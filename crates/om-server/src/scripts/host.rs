@@ -459,9 +459,9 @@ struct Window {
     /// The current record when Find mode was entered, which a find
     /// without criteria returns to.
     browse_current: usize,
-    /// The sort order of the found set (Sort Records), until the found
-    /// set is replaced.
-    sort: Option<SortSpec>,
+    /// The sort order of the found set (Sort Records) and the occurrence
+    /// it was sorted on, until the found set is replaced.
+    sort: Option<sort::WindowSort>,
     /// The active portal row ([`portals`]).
     portal: Option<portals::ActiveRow>,
 }
@@ -491,7 +491,7 @@ struct Parked {
 fn window_data_bytes(window: Option<&Window>, requests: [&Vec<Request>; 2]) -> usize {
     let window_bytes = window.map_or(0, |window| {
         let sort = window.sort.as_ref().map_or(0, |sort| {
-            sort.fields.capacity() * size_of::<om_scripts::specs::SortEntry>()
+            sort.spec.fields.capacity() * size_of::<om_scripts::specs::SortEntry>()
         });
         let portal = window.portal.as_ref().map_or(0, |row| row.name.capacity());
         (window.found.capacity() * size_of::<u64>())
@@ -2382,8 +2382,18 @@ impl ServerHost {
             }
         }
         let plan = self.plan(record.table)?;
+        if record
+            .ruled
+            .as_ref()
+            .is_some_and(|ruled| ruled.since.is_empty())
+        {
+            return Ok(BTreeSet::new());
+        }
+        let stored = match record.new {
+            true => None,
+            false => self.committed_node(record.table, record.id),
+        };
         let (mode, existing, cells): (_, _, BTreeSet<_>) = match &record.ruled {
-            Some(ruled) if ruled.since.is_empty() => return Ok(BTreeSet::new()),
             Some(ruled) => (
                 WriteMode::Update,
                 ruled.base.clone().unwrap_or_else(|| texts(&record.node)),
@@ -2394,14 +2404,11 @@ impl ServerHost {
                 BTreeMap::new(),
                 record.changed.keys().copied().collect(),
             ),
-            None => {
-                let stored = self.committed_node(record.table, record.id);
-                (
-                    WriteMode::Update,
-                    stored.as_ref().map(texts).unwrap_or_default(),
-                    record.changed.keys().copied().collect(),
-                )
-            }
+            None => (
+                WriteMode::Update,
+                stored.as_ref().map(texts).unwrap_or_default(),
+                record.changed.keys().copied().collect(),
+            ),
         };
         let changes: BTreeMap<u64, Option<String>> = cells
             .iter()
@@ -2414,6 +2421,7 @@ impl ServerHost {
             })
             .collect();
         let mut environment = self.rules_environment(record, &plan);
+        environment.context.stored_formatting = unread_cells(stored.iter().chain([&record.node]));
         // Serials not taken yet: a new record's on creation were taken by
         // New Record.
         let missing: Vec<_> = plan
@@ -3709,6 +3717,27 @@ fn texts(node: &OwnedNode) -> BTreeMap<u64, String> {
         .collect()
 }
 
+/// The cells of `records`, a record as the file stores it and as the steps
+/// left it, whose text the rules are not given ([`texts`] cannot read it),
+/// for the rules to refuse with error 3 a calculation that reads or
+/// replaces one, rather than read it as empty and write over its bytes
+/// (<https://github.com/OpenMaker-Dev/openmaker/issues/2041>). The stored record's are marked as the desktop client
+/// marks them, even where a step gave the cell a value since
+/// (<https://github.com/OpenMaker-Dev/openmaker/issues/2042>); the open record's add a cell Duplicate Record copied.
+/// `None` when there is no such cell.
+fn unread_cells<'a>(
+    records: impl IntoIterator<Item = &'a OwnedNode>,
+) -> Option<rules::StoredFormatting> {
+    let cells: BTreeMap<u64, rules::StoredCell> = records
+        .into_iter()
+        .flat_map(crate::recalc::unread_cells)
+        .map(|cell| (cell, rules::StoredCell::Unknown))
+        .collect();
+    // No runs: the server writes no character formatting, so a calculated
+    // value with formatting stays refused, as without these cells.
+    (!cells.is_empty()).then(|| rules::StoredFormatting::new(cells, 0))
+}
+
 /// The step error of a refused write: the rule's FileMaker error, or 3 for
 /// a rule the server cannot enforce.
 fn rule_error(error: &DataError) -> HostError {
@@ -4289,7 +4318,7 @@ impl CalcHost for ServerHost {
         if !self.may_view() {
             return Err(CalcError::from_code(NO_PRIVILEGES).expect("nonzero"));
         }
-        self.get_summary(context, summary, break_field)
+        self.get_summary(context, summary, Some(break_field))
     }
 
     fn base_table_name(&self, occurrence: u64) -> Option<&str> {

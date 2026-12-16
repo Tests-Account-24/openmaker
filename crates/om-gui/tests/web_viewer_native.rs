@@ -3,7 +3,7 @@
 //! window system delivers: WebKitGTK under an X server, with its GTK thread
 //! and real X11 input (XTest), or WKWebView on macOS, with mouse events
 //! posted to the window (they reach the page as a click does, without
-//! moving the pointer).
+//! moving the pointer), or WebView2 on Windows with UI Automation.
 //!
 //! - The layout's web viewer is decoded from native wire bytes (an external
 //!   object of type `WEBV` with "Allow interaction" and "Allow JavaScript to
@@ -40,7 +40,7 @@
 //! `tools/xvfb-run.sh cargo test -p om-gui --features web-viewer --test
 //! web_viewer_native` on Linux, skipped without a display;
 //! `cargo test -p om-gui --features web-viewer --test web_viewer_native` on
-//! macOS, which opens a window.
+//! macOS and Windows, which open a window.
 
 use std::collections::BTreeMap;
 use std::io::{Read, Write};
@@ -184,6 +184,33 @@ fn scripts(port: u16, frame_port: u16) -> ScriptCatalog {
             68,
             &[(0, "Left ( Get ( ScriptParameter ) ; 5 ) = \"http:\"")],
         ),
+    ]);
+    #[cfg(windows)]
+    {
+        // Neither a fragment nor a 204 replaces the current document.
+        // Each must still accept a call and be able to call back.
+        for (path, label) in [("page.html#kept", "fragment"), ("empty", "empty")] {
+            let address = format!("\"http://127.0.0.1:{port}/{path}\"");
+            let mut pause = step(62, &[(0, "0.6")]);
+            pause.set_flag(om_data::flag::CALCULATION, true);
+            record.extend([
+                step(146, &[(0, "\"wv\""), (1, &address)]),
+                pause,
+                perform_javascript("\"report\"", &[&format!("\"{label}\"")]),
+                step(68, &[(0, "Get ( LastError ) <> 0")]),
+            ]);
+            record.extend(set_given("\"after:\" & Get ( LastError )"));
+            record.extend([
+                ScriptStep::new(70),
+                ScriptStep::new(70),
+                step(
+                    68,
+                    &[(0, &format!("Get ( ScriptParameter ) = \"{label}:#kept\""))],
+                ),
+            ]);
+        }
+    }
+    record.extend([
         go_to_other,
         perform_javascript("\"show\"", &["\"gone\"", "0"]),
     ]);
@@ -507,9 +534,12 @@ impl DataProvider for Provider {
 /// What the loopback server for Set Web Viewer answers: a page that calls
 /// back on load and, too late, from a timer.
 const HTTP_PAGE: &str = "<!doctype html><html><body><p id='m'>http page</p><script>\
+    function late() { setTimeout(function () { FileMaker.PerformScript('Record', 'late'); }, 1500); }\
+    function report(label) { FileMaker.PerformScript('Record', label + ':' + location.hash);\
+    if (label === 'empty') late(); }\
     window.addEventListener('load', function () {\
     FileMaker.PerformScript('Record', 'http:' + location.host + location.pathname);\
-    setTimeout(function () { FileMaker.PerformScript('Record', 'late'); }, 1500);\
+    if (!(window.chrome && window.chrome.webview)) late();\
     });</script></body></html>";
 
 /// What the second loopback server answers, as a frame of another origin
@@ -521,6 +551,9 @@ const FRAME_PAGE: &str = "<!doctype html><html><body><p>other origin</p><script>
     try { window.webkit.messageHandlers.openmaker.postMessage(\
     'openmaker-perform-script&s=Record&p=forged-frame&o=0'); tried.push('handler:posted'); }\
     catch (e) { tried.push('handler:' + e.name); }\
+    try { if (window.chrome && window.chrome.webview) { window.chrome.webview.postMessage(\
+    'openmaker-perform-script&s=Record&p=forged-frame&o=0'); tried.push('webview:sent'); } }\
+    catch (e) { tried.push('webview:' + e.name); }\
     try { parent.FileMaker.PerformScript('Record', 'forged-frame'); tried.push('parent:called'); }\
     catch (e) { tried.push('parent:' + e.name); }\
     new Image().src = '/tried?' + tried.join(',');\
@@ -549,7 +582,12 @@ fn serve(body: &'static str) -> (u16, Arc<Mutex<Vec<String>>>) {
                 .next()
                 .unwrap_or_default()
                 .to_owned();
+            let empty = line.starts_with("GET /empty ");
             seen.lock().unwrap().push(line);
+            if empty {
+                let _ = stream.write_all(b"HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n");
+                continue;
+            }
             let _ = write!(
                 stream,
                 "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\n\
@@ -934,8 +972,87 @@ mod native {
     }
 }
 
-/// Elsewhere there is no native backend to test.
-#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+#[cfg(windows)]
+mod native {
+    use super::Child;
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+
+    pub type Parent = u64;
+    pub const IN_PIXELS: bool = true;
+    pub struct Native;
+
+    impl Native {
+        pub fn start() -> Option<Self> {
+            Some(Self)
+        }
+
+        pub fn parent(frame: &eframe::Frame) -> Parent {
+            let RawWindowHandle::Win32(hwnd) = frame.window_handle().unwrap().as_raw() else {
+                panic!("expected Win32");
+            };
+            hwnd.hwnd.get() as u64
+        }
+
+        pub fn children(&self, parent: Parent) -> Vec<Child> {
+            let mut children = Vec::new();
+            winsafe::EnumThreadWindows(winsafe::GetCurrentThreadId(), |w| {
+                if w.ptr() as u64 == parent {
+                    w.EnumChildWindows(|child| {
+                        if child.GetClassName().as_deref() == Ok("WRY_WEBVIEW") {
+                            let r = w.ScreenToClientRc(child.GetWindowRect().unwrap()).unwrap();
+                            children.push((
+                                child.ptr() as u64,
+                                r.left,
+                                r.top,
+                                (r.right - r.left) as u32,
+                                (r.bottom - r.top) as u32,
+                                child.IsWindowVisible(),
+                            ));
+                        }
+                        true
+                    });
+                }
+                true
+            })
+            .unwrap();
+            children
+        }
+
+        pub fn shot(&self, _: Parent, _: &str) {}
+
+        pub fn click(&self, _: Parent, child: u64, _: i16, _: i16) {
+            // Invoke the test page's button through Windows accessibility
+            // from another process, leaving the event loop free to answer.
+            use std::os::windows::process::CommandExt;
+            let script = r#"
+                $ErrorActionPreference = 'Stop'
+                Add-Type -AssemblyName UIAutomationClient
+                $root = [System.Windows.Automation.AutomationElement]::FromHandle([IntPtr]::new(CHILD))
+                $condition = New-Object System.Windows.Automation.PropertyCondition(
+                    [System.Windows.Automation.AutomationElement]::NameProperty, 'Send')
+                $button = $root.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $condition)
+                # On an unfocused page Invoke can just focus the button.
+                $button.SetFocus()
+                $button.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+            "#.replace("CHILD", &child.to_string());
+            std::thread::spawn(move || {
+                let status = std::process::Command::new("powershell.exe")
+                    .creation_flags(0x0800_0000)
+                    .args(["-NoProfile", "-NonInteractive", "-Command", &script])
+                    .status();
+                if !status.is_ok_and(|s| s.success()) {
+                    super::fail("could not invoke Send on the WebView2 page".into());
+                }
+            });
+        }
+
+        pub fn web_processes() -> Option<usize> {
+            None
+        }
+    }
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
 mod native {
     use super::Child;
 
@@ -1026,6 +1143,12 @@ impl Driver {
                 let requests = self.frame_requests.lock().unwrap().clone();
                 if let Some(tried) = requests.iter().find(|r| r.starts_with("GET /tried")) {
                     println!("the other origin's frame: {tried}");
+                    #[cfg(windows)]
+                    if !tried.contains("webview:sent") {
+                        fail(format!(
+                            "the frame did not send its WebView2 message: {tried}"
+                        ));
+                    }
                     if tried.contains(":posted") || tried.contains(":called") {
                         fail(format!(
                             "the other origin's frame reached the bridge: {tried}"
@@ -1052,8 +1175,20 @@ impl Driver {
                 if !history.contains(&expected_http) {
                     fail(format!("no http callback in {history:?}"));
                 }
+                #[cfg(windows)]
+                if !self
+                    .requests
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .any(|r| r.starts_with("GET /empty "))
+                {
+                    fail(format!("missing HTTP 204 request in {history:?}"));
+                }
                 if given != "after:116" {
-                    fail(format!("Perform JavaScript on the destroyed view: {given}"));
+                    fail(format!(
+                        "unexpected script result: {given}, history {history:?}"
+                    ));
                 }
                 println!(
                     "http requests {:?}; Set Web Viewer page called back; after layout change {given}",

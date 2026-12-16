@@ -577,6 +577,16 @@ and OnWindowTransaction, as FileMaker Server's engine answered them
   Insert Text without Select inserts at the caret or replaces the
   selected text. This was measured on a local Number field in
   FileMaker Pro 26.1.1. Other field types are inferred.
+- [Close Popover](https://github.com/OpenMaker-Dev/openmaker/issues/1807)
+  runs OnObjectExit on an unchanged portal field even when another
+  row has an edit. Only unsaved input in the focused cell adds
+  OnObjectValidate and OnObjectSave before exit. The same rule applies
+  to later repetitions. FileMaker Pro was checked on a
+  [local Number field](re/layout-model.md#53-object-type-catalog-wire-layoutobjecttype)
+  using Insert Text. OpenMaker still reports a missing field for
+  [Insert Text without a target in a portal](https://github.com/OpenMaker-Dev/openmaker/issues/2150).
+  The trigger order with keyboard input, other field types, later
+  repetitions and hosted files is inferred.
 - Insert Text reads its [literal from slot 0](https://github.com/OpenMaker-Dev/openmaker/issues/1712).
   With only slot 1 present, the insert uses empty text. This can
   clear a field or variable with Select on. The script workspace
@@ -1021,18 +1031,36 @@ comma-separated, merge, HTML table, FMPXMLRESULT, Excel `.xlsx` and
 dBase, and for imports Excel 97-2004 `.xls` too.
 - Exports cover related fields, repetitions, group-by summaries, every
   export character set and FileMaker's line endings and quoting.
-- Without group-by fields each row holds its record's summaries, read in
-  one pass over the found set (`om_data::summary::Summary::values`): a
-  total or count on every row, the running total so far and the record's
-  fraction of total, as FileMaker Pro 26.0.3 wrote them without restart
-  or subtotal. Restarting running totals, subtotaled fractions, running
-  counts and FileMaker Server's own values follow the same rule but are
-  unmeasured (script-steps.md, "Implementation notes (import/export)",
-  Exports). In a grouped export a summary without a break field shows
-  `GetSummary ( s ; s )` on the first row only, in server scripts as on
-  the desktop: a running total's found-set total and a fraction's 1, as
-  FileMaker Pro 26.0.3 wrote them without restart or subtotal. Restart,
-  subtotal and FileMaker Server's own values are unmeasured.
+- On the desktop, Export Records and Save Records as Excel evaluate
+  unstored fields (including related fields) and summary inputs with a
+  copy of the running script's `$` and `$$` variables. Calculations share
+  that copy during the export. Assignments to it do not change the
+  script's variables. FileMaker Pro's behavior here is unmeasured.
+  Server scripts have a [separate limitation](https://github.com/OpenMaker-Dev/openmaker/issues/1999).
+- Without grouping, ordinary summary columns show each record's values,
+  read in one pass over the found set (`om_data::summary::Summary::values`).
+  The total or count repeats on every row. A running summary shows the
+  result so far and can restart at each sorted break. A fraction uses
+  the found set's total, or the group's total when subtotaled by a
+  sorted break field.
+- An ungrouped export can also include a [summary by a break field](https://github.com/OpenMaker-Dev/openmaker/issues/195).
+  For example, a total by Company stays blank when the records are
+  unsorted or Company is in the sort order. Sorted by Name alone, it
+  shows the grand total on every row. This matches FileMaker Server
+  26.0.3's x05 tab exports. Other formats follow the same rule by
+  inference. FileMaker Pro's behavior here is unmeasured.
+- In a grouped export a summary without a break field shows the grand
+  summary on the first row only. Running totals and counts cover every
+  group. A fraction of a nonzero total is 1, even when the subtotal
+  field is missing from the sort.
+- If the [requested group field is missing from the sort](https://github.com/OpenMaker-Dev/openmaker/issues/194),
+  the export omits columns summarized by it. With no remaining groups,
+  each record gets a row. An unsorted found set keeps the grand summaries
+  on the first row only. A different sort gives each record its own
+  summary values. These cases match FileMaker Server 26.0.3's x05 tab
+  exports. Mixed matching and missing group fields and other formats
+  follow the same rule by inference. FileMaker Pro's behavior with a
+  missing group field is unmeasured.
 - A group's summary its values cannot give (the sample standard
   deviation of a group with one value) is `?` in that group only, written
   as FileMaker Server writes it: nothing in tab, an unquoted empty field
@@ -1104,9 +1132,14 @@ clearing either copy no longer deletes the other's data.
 The desktop client runs OnLayoutEnter's script before OnRecordLoad's, as
 FileMaker's engine does. The client and server share one summary module
 (`om_data::summary`) for every kind. ExecuteSQL summary columns summarize
-the query's found set: the whole table without a WHERE, otherwise the
-records the WHERE leaves, and in a join only the first table's conditions
-(execute-sql.md 8.1). Finds on unstored calculations are evaluated record
+the whole table without a WHERE and the records the WHERE leaves otherwise.
+In a join only the first table's conditions count (execute-sql.md 8.1).
+On the desktop, ExecuteSQL and ExecuteSQLe in a script use the script's
+`$` and `$$` variables for calculated columns and summary inputs. If a
+calculated column changes a variable, the next summary reads the new
+value. This behavior is inferred and unmeasured in FileMaker Pro.
+
+Finds on unstored calculations are evaluated record
 by record over the candidates, on the client and in server scripts. Summary
 fields are never criteria (error 201), and Set Field into a global in Find
 mode sets its value (script-runtime.md 13.19). An unstored calculation whose
@@ -1321,9 +1354,16 @@ Open items:
   transactions. These limits are OpenMaker's. The combination of related
   record selection and container storage is inferred from
   [separate script probes](re/containers.md) and remains unverified in
-  FileMaker Pro. Deleting the edited portal row from the Records menu
-  before reverting can leave an unused library member
-  ([#1308](https://github.com/OpenMaker-Dev/openmaker/issues/1308)).
+  FileMaker Pro.
+- If a script [deletes the parent record](https://github.com/OpenMaker-Dev/openmaker/issues/1309)
+  before saving an attachment on a related row, OpenMaker releases
+  the reference held by the discarded edit. A saved copy on a surviving
+  row keeps its reference. If a lock blocks the deletion, the edit
+  can still be saved. If you [delete the edited portal row](https://github.com/OpenMaker-Dev/openmaker/issues/1308)
+  with Records > Delete Record and then revert, the row returns with
+  its saved contents. OpenMaker releases the pending attachment's
+  reference and keeps any saved copies. These cases are unmeasured in
+  FileMaker Pro.
 - On the desktop Replace Field Contents and Replace Field Contents by Name
   refuse with error 3 a field reached through a relationship from the
   layout's occurrence, a self-join's too, whose related records Set Field
@@ -1365,19 +1405,51 @@ Open items:
   report with 3 ([Portals](portable-pdf.md#portals)). The step gives 0,
   OpenMaker's reading of "ignored"; FileMaker's error then is unmeasured.
   The entry is judged once, when the sort runs, against the occurrence
-  it sorts. OpenMaker Server's window keeps the order without the
-  entries left out, and summaries' break fields, a grouped export and
-  the layouts the found set is carried to use it: an entry left out stays
-  out on a layout whose occurrence reaches its field, so that the found
-  set is never grouped by a key that did not order it [I]. An entry the
-  sort used is not left out later on a layout whose occurrence cannot
-  reach it; reading it there fails with 103
-  ([#2149](https://github.com/OpenMaker-Dev/openmaker/issues/2149)). With
+  it sorts. The window keeps the order without the entries left out, on
+  both hosts (on the desktop its found set and last sort order,
+  `om_data::host::kept_sort_order`), and summaries' break fields, a
+  grouped export and the layouts the found set is carried to use it: an
+  entry left out stays out on a layout whose occurrence reaches its
+  field, so that the found set is never grouped by a key that did not
+  order it [I]
+  ([#2120](https://github.com/OpenMaker-Dev/openmaker/issues/2120)). On
+  the desktop, Sort Records without a stored order sorts by that kept
+  order again, and the Sort Records dialog shows the stored order as it
+  was accepted, the entry left out included [I]. OpenMaker Server's
+  window also keeps the occurrence it was sorted on, and summaries' break
+  fields and a grouped export's group keys read the order's entries
+  through it, on any layout the found set is carried to: an entry the sort used is not
+  left out later on a layout whose occurrence cannot reach it, and a
+  related entry is read through the relationships from that occurrence,
+  even where the new layout's occurrence reaches that table differently.
+  The window keeps the occurrence the sort started from, not the keys it
+  read: each read follows the relationships and values current then.
+  While they are unchanged the groups follow the order the records are
+  in. A peer's change to a join or a related value between the sort and
+  the read can reach another related record or value, and a relationship
+  removed since fails with 103. Leaving such an entry out of
+  the groups instead would group the records by fewer keys than ordered
+  them, so one group could gather records the order keeps apart. This is
+  OpenMaker's choice, following the rule that an entry is judged once;
+  what FileMaker does is unmeasured (script-steps.md 11.10)
+  ([#2149](https://github.com/OpenMaker-Dev/openmaker/issues/2149)). An
+  export reads the sort fields up to the last one it groups by this way,
+  as group keys and as columns; its other columns read from the current
+  layout's occurrence. Such a column of another occurrence of the
+  window's table is read from the record itself, as on the layout sorted
+  on, and keeps its repetitions. FMPXMLRESULT still names it with its
+  occurrence (`Linked tasks::Status`), as any column of another
+  occurrence than the layout's, so that an import matching names does
+  not take it for the layout's own field [I]. The export matches a sort
+  field to a group-by field only when both name the same occurrence, so
+  after a layout change it does not group by an entry named through the
+  earlier layout's occurrence, although summaries do
+  ([#2196](https://github.com/OpenMaker-Dev/openmaker/issues/2196)). With
   every entry left out the records keep their order and the window counts
-  as sorted, by no field [I]. On the desktop the window's sort still
-  names the entry, so summaries and a grouped export do not follow the
-  sort yet
-  ([#2120](https://github.com/OpenMaker-Dev/openmaker/issues/2120)). An
+  as sorted, by no field, on both hosts: summaries have no break field
+  but read the found set as sorted (a fraction of total is 0 on an empty
+  first record), and on the desktop Sort Records without a stored order
+  repeats that sort [I]. An
   entry that is reachable but fails (a path the sort cannot read, a value
   that cannot be read) still fails the sort, as do relationships that did
   not all decode, where a missing path does not show the tables unrelated
@@ -1392,12 +1464,10 @@ Open items:
   steps other than Save Records as PDF
   ([#96](https://github.com/OpenMaker-Dev/openmaker/issues/96)). Set
   Web Viewer and Perform JavaScript in Web Viewer need a native web viewer
-  (the `web-viewer` feature on Linux, under X11 or, on a Wayland session,
-  XWayland, and on macOS; Browse in Form or List view, or in Table view
-  in a part its Table View Properties include; layout-model.md 9.6);
-  elsewhere
-  they fail with 116 (no live web
-  viewer) rather than succeed. On macOS, a `data:text/html,` address that
+  (the `web-viewer` feature on Linux, macOS or Windows, in Browse in Form
+  or List view, or in Table view in a part its Table View Properties
+  include, layout-model.md 9.6). Without a live viewer the steps fail
+  with 116. On macOS and Windows, a `data:text/html,` address that
   starts with literal markup after the comma keeps its hashes in the HTML
   when the viewer loads it (layout-model.md 9.6). The error codes for a
   page still loading (5), a missing or throwing function (5) and a viewer

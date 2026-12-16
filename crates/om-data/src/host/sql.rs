@@ -29,9 +29,9 @@
 //!   evaluate always), and one that fails reads as empty (implementation
 //!   notes).
 //! - A summary field's column is the summary over the cursor's found set,
-//!   in its order (12, S3: `crate::summary`, read once per found set): the
-//!   total of the records the `WHERE` leaves on every row, a running total
-//!   so far, a fraction of the row's value. `om-sql` passes the records a
+//!   in its order (12, S3: `crate::summary`). Each row shows the total
+//!   of the records the `WHERE` leaves, the running total so far or the
+//!   row's fraction of the total. `om-sql` passes the records a
 //!   query keeps after `FETCH` and `OFFSET`, in `ORDER BY` order with a
 //!   `WHERE` (execute-sql.md 8.1).
 
@@ -55,7 +55,7 @@ use om_sql::SqlError;
 use super::summary::SummaryRun;
 use super::{
     CalcSchema, CalcSource, FieldClass, FieldDef, FileCalc, FileHost, FileSchemaContext,
-    SessionInfo, Vars,
+    SessionInfo, VariableSnapshot, Vars,
 };
 use crate::meta::{self, value_list_option, ValueList, ValueSource};
 use crate::rules::schema::FieldNodes;
@@ -328,9 +328,13 @@ pub fn execute_in_context(
 /// source's found set.
 type SharedFound = (Rc<Vec<u64>>, Arc<[u64]>);
 
-/// A summary field read over a query's found set (`None`: a total of
-/// nothing), with that found set.
-type FoundSummary = (Rc<Vec<u64>>, Rc<Option<SummaryRun>>);
+/// Keep only the latest run per summary column. A calculated column
+/// can assign a variable on every row, even within the same found set.
+struct FoundSummary {
+    found: Rc<Vec<u64>>,
+    revisions: (u64, u64),
+    run: Rc<Option<SummaryRun>>,
+}
 
 /// The file as ExecuteSQL reads it.
 pub struct FileSql<'a> {
@@ -484,8 +488,9 @@ impl<'a> FileSql<'a> {
     }
 
     /// A summary field's value on `record`: the summary over the cursor's
-    /// found set (every record of the table without one), read once per
-    /// found set. A summary that fails reads as empty, as a calculation.
+    /// found set (every record of the table without one), reused while
+    /// that set and the query's variables stay the same. A failed
+    /// summary reads as empty, as a calculation.
     fn summarize(
         &mut self,
         occurrence: u64,
@@ -497,15 +502,19 @@ impl<'a> FileSql<'a> {
     ) -> Result<Value, CalcError> {
         let empty = Value::empty(def.value_type);
         let key = (occurrence, def.id, repetition);
-        let cached = match (self.summaries.get(&key), &cursor.found) {
-            (Some((found, run)), Some(current)) if Rc::ptr_eq(found, current) => {
-                Some(Rc::clone(run))
-            }
-            _ => None,
-        };
+        let (locals, globals) = self.vars.maps();
+        let revisions = (locals.revision(), globals.revision());
+        let cached = self.summaries.get(&key).filter(|entry| {
+            entry.revisions == revisions
+                && cursor
+                    .found
+                    .as_ref()
+                    .is_some_and(|found| Rc::ptr_eq(&entry.found, found))
+        });
         let run = match cached {
-            Some(run) => run,
+            Some(entry) => Rc::clone(&entry.run),
             None => {
+                let snapshot = VariableSnapshot::of(locals, globals);
                 let found = self.cursor_found(table, cursor)?;
                 let source = CursorSource {
                     inner: self.file.source,
@@ -513,14 +522,21 @@ impl<'a> FileSql<'a> {
                     found,
                 };
                 let file = FileCalc::new(self.file.schema, &source, self.file.today)
-                    .with_session(&self.session);
+                    .with_session(&self.session)
+                    .with_variables(snapshot.as_ref());
                 let run = match file.summary_run(occurrence, def, repetition) {
                     Ok(run) => Rc::new(run),
                     Err(_) => return Ok(empty),
                 };
                 if let Some(found) = &cursor.found {
-                    self.summaries
-                        .insert(key, (Rc::clone(found), Rc::clone(&run)));
+                    self.summaries.insert(
+                        key,
+                        FoundSummary {
+                            found: Rc::clone(found),
+                            revisions,
+                            run: Rc::clone(&run),
+                        },
+                    );
                 }
                 run
             }

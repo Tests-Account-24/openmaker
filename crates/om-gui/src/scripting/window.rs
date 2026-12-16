@@ -85,15 +85,17 @@ pub(crate) struct RelatedDraft {
     pub record: Option<u64>,
     pub cells: Cells,
     /// Cells edited in Browse or entered by Insert Calculated Result or
-    /// Insert Text on a portal row. These take entry validation
-    /// (`ScriptWrite::typed`).
+    /// Insert Text on a portal row: the field's editor change its triggers
+    /// see. A commit checks them by entry validation (`ScriptWrite::typed`)
+    /// except a value Insert Text wrote ([`Self::user_typed`]).
     pub typed: BTreeSet<u64>,
     /// Numeric readings for line inputs and calculated amounts.
     pub first_totals: BTreeMap<u64, FirstTotals>,
-    /// A saved field first edited by Insert Calculated Result or Insert
-    /// Text, and the original text its editor needs if the script leaves
-    /// the edit open.
-    pub inserted_original: Option<(u64, String)>,
+    /// The saved record's cells an insert step entered into their field's
+    /// editor (Insert Calculated Result, Insert Text), as typing does:
+    /// the editor the window shows for each if the script leaves the edit
+    /// open.
+    pub inserted: BTreeMap<u64, InsertedEntry>,
     /// Editor baselines on a saved line. On a new line, the inputs
     /// visible to calculations at assignment. Commit takes `cells`.
     pub assigned_inputs: Cells,
@@ -174,6 +176,24 @@ pub(crate) struct PreparedDraft {
     pub context: Option<Vec<om_data::PendingRecord>>,
 }
 
+/// An insert step's entry into a saved related field's editor
+/// ([`RelatedDraft::inserted`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct InsertedEntry {
+    /// The field's stored text: the editor's original.
+    pub original: String,
+    /// This entry's own key. The window shows each entry once, so a
+    /// repeated update cannot overwrite what the user typed since, and a
+    /// later insert into the same field still shows.
+    pub key: DraftKey,
+    /// The value Insert Text wrote into the field entered on the row: a
+    /// script's, committed under a script's write rules while the cell
+    /// still holds it ([`RelatedDraft::user_typed`]). `None` for the
+    /// entry of Insert Calculated Result, or of Insert Text into a Number
+    /// on the selected row, which commits as the user's (13.24).
+    pub scripted: Option<Option<String>>,
+}
+
 /// A related draft's identity ([`RelatedDraft::key`]), unique in the
 /// process and kept by its copies.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -188,6 +208,27 @@ impl DraftKey {
 }
 
 impl RelatedDraft {
+    /// The cells of `typed` a write checks as the user's entry
+    /// (`ScriptWrite::typed`, `PendingRecord::typed`): all but one still
+    /// holding what Insert Text wrote, a script's value, which keeps a
+    /// script's write rules until the user types another value into its
+    /// editor. `typed` keeps that cell, so the field's triggers and editor
+    /// still see the entry
+    /// ([#1807](https://github.com/OpenMaker-Dev/openmaker/issues/1807)).
+    pub fn user_typed(&self) -> BTreeSet<u64> {
+        self.typed
+            .iter()
+            .copied()
+            .filter(|cell| {
+                !self
+                    .inserted
+                    .get(cell)
+                    .and_then(|entry| entry.scripted.as_ref())
+                    .is_some_and(|value| self.cells.get(cell) == Some(value))
+            })
+            .collect()
+    }
+
     /// A refused save exposes the entry to List and numeric totals
     /// without marking it saved for the next exit (13.24).
     pub(super) fn input_visible(&self, field: u64, value: &Option<String>) -> bool {
@@ -304,6 +345,11 @@ pub(crate) struct Uncommitted {
     pub refreshed_totals: BTreeMap<u64, BTreeMap<u64, Vec<NumericAggregate>>>,
     /// Related records changed, created or deleted through the record.
     pub related: Vec<RelatedDraft>,
+    /// References displaced by a Records menu deletion, keyed by its
+    /// deletion marker. Keep them out of the cells a save would write.
+    /// A save settles unused acquisitions in the record session. Revert
+    /// still needs the field ids to check which references to release.
+    pub deleted_row_containers: HashMap<DraftKey, Cells>,
     /// Delete Portal Row removed a draft. The parent stays open for
     /// record triggers even when there is nothing left to write (13.24).
     pub discarded_related_draft: bool,
@@ -576,7 +622,7 @@ const ONE: u32 = 1;
 
 /// A table's last sort order in a window: by names, and the stored order it
 /// came from (`Window::last_sort_spec`).
-type TableSort = (Vec<SortField>, Option<LastSortSpec>);
+type TableSort = (Option<Vec<SortField>>, Option<LastSortSpec>);
 
 /// A stored sort order as last accepted ([`Window::last_sort_spec`]).
 #[derive(Clone)]
@@ -627,11 +673,16 @@ pub(crate) struct Window {
     /// ([`Self::start_on_saved_record`]).
     first_visit: bool,
     pub last_find: Vec<FindRequest>,
-    pub last_sort: Vec<SortField>,
-    /// `last_sort` as the stored order it came from (a Sort Records order
-    /// or dialog) and the base table it sorted, which the Sort Records
-    /// dialog shows again on that table; `None` after a sort from names
-    /// (Sort Records by Field).
+    /// The last sort order, as the records were sorted by it: without the
+    /// entries the sort left out (`WorkerHost::keep_sorted_order`), which
+    /// summaries' break fields and grouped exports read. `None` before the
+    /// table's first sort in the window; empty after a sort that left out
+    /// every entry, which Sort Records without a stored order repeats.
+    pub last_sort: Option<Vec<SortField>>,
+    /// The stored order `last_sort` came from (a Sort Records order or
+    /// dialog), as accepted, and the base table it sorted, which the Sort
+    /// Records dialog shows again on that table; `None` after a sort from
+    /// names (Sort Records by Field).
     pub last_sort_spec: Option<LastSortSpec>,
     /// `last_sort` and `last_sort_spec` of the other tables the window
     /// showed: FileMaker Pro keeps the last sort order per table in a
@@ -1361,7 +1412,7 @@ impl Window {
             }
             if let Some(draft) = own {
                 cells.extend(draft.cells.clone());
-                typed.extend(draft.typed.iter().copied());
+                typed.extend(draft.user_typed());
             }
             let pinned = own
                 .and_then(|draft| draft.version.map(|version| (draft.table, version)))
@@ -1452,7 +1503,7 @@ impl Window {
                 record: record.or(reserved),
                 cells: draft.cells.clone(),
                 fields: FieldChanges::new(),
-                typed: draft.typed.clone(),
+                typed: draft.user_typed(),
                 skip_validation,
                 privilege_set: privilege_set.clone(),
                 record_number: record_numbers.get(&index).copied(),
@@ -2268,7 +2319,7 @@ impl Window {
             return result;
         }
         if let Some(sort) = sort {
-            self.last_sort = sort;
+            self.last_sort = Some(sort);
             self.last_sort_spec = None;
         }
         self.leave_record();
@@ -2451,20 +2502,24 @@ mod scroll_tests {
             om_data::found::SortOrder::Descending,
         )];
         window.set_layout(1, Some(10));
-        window.last_sort = tasks.clone();
+        window.last_sort = Some(tasks.clone());
         window.set_layout(2, Some(10));
-        assert_eq!(window.last_sort, tasks, "another layout of the same table");
+        assert_eq!(
+            window.last_sort.as_ref(),
+            Some(&tasks),
+            "another layout of the same table"
+        );
         window.set_layout(3, Some(20));
-        assert!(window.last_sort.is_empty(), "a table not sorted yet");
+        assert!(window.last_sort.is_none(), "a table not sorted yet");
         let assignees = vec![SortField::new(
             "First Name",
             om_data::found::SortOrder::Descending,
         )];
-        window.last_sort = assignees.clone();
+        window.last_sort = Some(assignees.clone());
         window.set_layout(1, Some(10));
-        assert_eq!(window.last_sort, tasks);
+        assert_eq!(window.last_sort, Some(tasks));
         window.set_layout(3, Some(20));
-        assert_eq!(window.last_sort, assignees);
+        assert_eq!(window.last_sort, Some(assignees));
     }
 
     #[test]

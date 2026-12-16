@@ -5172,21 +5172,38 @@ pub(crate) fn prepare_page(
         .ok_or_else(|| ReportError::unsupported("The report page is unavailable"))?;
     // Select whole objects before reading their values. A portal child
     // belongs to its frame's page even when its own saved bounds extend
-    // outside the frame. The walk always visits the parent first.
-    if let [placement] = placements.as_slice() {
-        if let Some(offset) = placement.body_offset {
-            let mut portals = BTreeSet::new();
-            objects.retain(|(object, bounds, _)| {
-                if let Some(parent) = object.parent {
-                    return portals.contains(&parent);
-                }
-                let here = bounds.top >= offset && bounds.top < offset + placement.height;
-                if here && object.kind() == ObjectKind::Portal {
-                    portals.insert(object.id);
-                }
-                here
-            });
+    // outside the frame. The walk always visits the parent first. A body
+    // whose objects slide prints them all on its first piece, where the
+    // plan measured that they fit (`pagination::paginate_with`).
+    let mut sliding_pieces = BTreeSet::new();
+    for placement in placements {
+        let Some(offset) = placement.body_offset else {
+            continue;
+        };
+        let index = placement.part;
+        let top = layout.parts[index].top;
+        let slides = (objects.iter())
+            .any(|(object, _, p)| *p == index && sliding_way(layout, object, index).is_some());
+        if slides {
+            sliding_pieces.insert(index);
         }
+        let mut portals = BTreeSet::new();
+        objects.retain(|(object, bounds, p)| {
+            if *p != index {
+                return true;
+            }
+            if slides {
+                return offset == 0.0;
+            }
+            if let Some(parent) = object.parent {
+                return portals.contains(&parent);
+            }
+            let here = bounds.top - top >= offset && bounds.top - top < offset + placement.height;
+            if here && object.kind() == ObjectKind::Portal {
+                portals.insert(object.id);
+            }
+            here
+        });
     }
     // The printable area, as the parts span it.
     let area = Rect {
@@ -5230,13 +5247,16 @@ pub(crate) fn prepare_page(
             content,
         )?;
         // The plan placed this part at the height it measured then; content
-        // that now lays out otherwise would overlap or open gaps.
-        let planned = if placement.body_offset.is_some() {
-            part.height
-        } else {
-            placement.height
+        // that now lays out otherwise would overlap or open gaps. A sliding
+        // body's first piece only has to hold what slid onto it.
+        let changed = match placement.body_offset {
+            Some(offset) if offset == 0.0 && sliding_pieces.contains(&placement.part) => {
+                laid.height > placement.height + 0.001
+            }
+            Some(_) => (laid.height - part.height).abs() > 0.001,
+            None => (laid.height - placement.height).abs() > 0.001,
         };
-        if (laid.height - planned).abs() > 0.001 {
+        if changed {
             return Err(ReportError::unsupported(
                 "The report content changed after its pages were planned",
             ));
@@ -5254,13 +5274,24 @@ pub(crate) fn prepare_page(
                 bottom: placement.top + placement.height,
                 ..Default::default()
             },
-            style: layout.part_style(part, 1, 1),
+            style: placement_style(layout, part, placement.record)?,
             objects: Vec::new(),
         };
         if let Some(offset) = placement.body_offset {
-            // The page break is not a border of the body.
-            let inner_edge = if offset == 0.0 { 2 } else { 0 };
-            prepared.style.border_width[inner_edge] = Some(0.0);
+            // A page break is not a border of the body. The plan puts each
+            // later piece on the next page.
+            if offset > 0.0 {
+                prepared.style.border_width[0] = Some(0.0);
+            }
+            let continues = plan.pages.get(page + 1).is_some_and(|next| {
+                next.iter().any(|p| {
+                    (p.part, p.record) == (placement.part, placement.record)
+                        && p.body_offset.is_some_and(|later| later > offset)
+                })
+            });
+            if continues {
+                prepared.style.border_width[2] = Some(0.0);
+            }
         }
         // A header caption crossing into this part remains visible over the
         // part's background, but a field can cover it. Move the fill of each
@@ -5584,6 +5615,34 @@ fn omitted_objects(
             out
         })
         .collect()
+}
+
+/// The style `part` prints in for the selected record at `record`. A body
+/// whose alternate rows are on (property 616) takes its alternate fill on
+/// every second record. FileMaker Pro 26.1.1 counts the records across the
+/// whole print: a group or a page does not restart the count
+/// (layout-model.md 4.3), and both pieces of a body split across pages
+/// belong to one record. Only the fill was measured, so the alternate
+/// style's borders and other properties are not taken. A rounded alternate
+/// refuses, as a rounded part does, rather than print square.
+fn placement_style(
+    layout: &Layout,
+    part: &Part,
+    record: usize,
+) -> Result<ResolvedStyle, ReportError> {
+    let mut style = layout.part_style(part, 1, 1);
+    if record % 2 == 1 {
+        let alternate = |id| layout.alternate_part_property(part, 1, 1, id);
+        if corner_radius(alternate, "A report body's alternate style")? != 0.0 {
+            return Err(ReportError::unsupported(
+                "Rounded report parts are unsupported",
+            ));
+        }
+        if let Some(fill) = layout.alternate_part_fill(part, 1, 1) {
+            style.background = Some(fill);
+        }
+    }
+    Ok(style)
 }
 
 /// A part with no objects that only fills `bounds` with `style`'s fill,

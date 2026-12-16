@@ -387,7 +387,7 @@ impl WorkerHost<'_> {
                         || !key.matches(draft)
                         || !draft.typed.is_empty()
                         || !draft.saved.is_empty()
-                        || draft.inserted_original.is_some()
+                        || !draft.inserted.is_empty()
                         || draft.related_self.is_some()
                         || draft.cells.len() != 1
                         || draft.cells.contains_key(&field.field)
@@ -1731,7 +1731,7 @@ impl WorkerHost<'_> {
                 related.retain(|d| !removed(d));
                 related.push(RelatedDraft {
                     first_totals: Default::default(),
-                    inserted_original: None,
+                    inserted: Default::default(),
                     line_display: Default::default(),
                     assigned_inputs: Default::default(),
                     key: crate::scripting::DraftKey::fresh(),
@@ -2066,6 +2066,7 @@ impl WorkerHost<'_> {
                         }
                         // A replacement supersedes an earlier field save.
                         draft.typed.remove(&cell);
+                        draft.inserted.remove(&cell);
                         draft.saved.remove(&cell);
                         if let Some(baseline) = assigned {
                             draft.assigned_inputs.insert(cell, baseline);
@@ -2075,7 +2076,7 @@ impl WorkerHost<'_> {
                     }
                     None => related.push(RelatedDraft {
                         first_totals: Default::default(),
-                        inserted_original: None,
+                        inserted: Default::default(),
                         line_display: Default::default(),
                         assigned_inputs: assigned.into_iter().map(|v| (cell, v)).collect(),
                         key: crate::scripting::DraftKey::fresh(),
@@ -2134,7 +2135,7 @@ impl WorkerHost<'_> {
                     .related
                     .push(RelatedDraft {
                         first_totals: Default::default(),
-                        inserted_original: None,
+                        inserted: Default::default(),
                         line_display: Default::default(),
                         assigned_inputs: Default::default(),
                         key,
@@ -3551,15 +3552,27 @@ impl WorkerHost<'_> {
         draft.cells.get(&cell).cloned().flatten()
     }
 
-    // Delete Portal Row drops these drafts before Revert can see them.
-    // A provider transaction settles its own acquisitions at commit or revert.
     fn release_removed_containers(&mut self, removed: impl Fn(&RelatedDraft) -> bool) {
+        let references = self.related_container_releases(removed);
+        self.release_related_containers(references);
+    }
+
+    /// Check ownership while the provider still holds its transaction.
+    /// Commit or rollback will settle the provider's own acquisitions.
+    pub(super) fn related_container_releases(
+        &mut self,
+        removed: impl Fn(&RelatedDraft) -> bool,
+    ) -> Vec<(u64, String)> {
         let mut references = self.related_container_drafts(removed);
         if !references.is_empty() {
             self.leave_provider_owned(&mut Vec::new(), &mut references);
-            for (table, reference) in references {
-                let _ = self.p().adjust_related_container(table, &reference, -1);
-            }
+        }
+        references
+    }
+
+    pub(super) fn release_related_containers(&mut self, references: Vec<(u64, String)>) {
+        for (table, reference) in references {
+            let _ = self.p().adjust_related_container(table, &reference, -1);
         }
     }
 
@@ -3572,19 +3585,28 @@ impl WorkerHost<'_> {
             return Vec::new();
         };
         let mut out = Vec::new();
-        for draft in &self.s.file.window.state.uncommitted.related {
+        let open = &self.s.file.window.state.uncommitted;
+        for draft in &open.related {
             if !selected(draft) {
                 continue;
             }
             let Some(table) = schema.table(draft.table) else {
                 continue;
             };
-            for (cell, value) in &draft.cells {
+            let cells = if draft.deleted {
+                let Some(cells) = open.deleted_row_containers.get(&draft.key) else {
+                    continue;
+                };
+                cells
+            } else {
+                &draft.cells
+            };
+            for (cell, value) in cells {
                 let container = table
                     .fields
                     .values()
                     .any(|f| f.id == *cell && f.value_type == om_data::calc::ValueType::Container);
-                if let Some(value) = value.as_ref().filter(|_| container && !draft.deleted) {
+                if let Some(value) = value.as_ref().filter(|_| container) {
                     if om_data::containers::reference(value).is_some() {
                         out.push((draft.table, value.clone()));
                     }
@@ -3982,7 +4004,7 @@ impl WorkerHost<'_> {
             record: None,
             cells: draft.cells.clone(),
             fields: om_data::FieldChanges::new(),
-            typed: draft.typed.clone(),
+            typed: draft.user_typed(),
             skip_validation: false,
             privilege_set: set.clone(),
             record_number: numbers.get(&index).copied(),
@@ -4108,7 +4130,7 @@ impl WorkerHost<'_> {
                 && draft.record == record.and_then(|id| u64::try_from(id).ok())
             {
                 cells.extend(draft.cells.clone());
-                typed.extend(draft.typed.iter().copied());
+                typed.extend(draft.user_typed());
             }
         }
         if !cells.is_empty() {
@@ -4133,7 +4155,7 @@ impl WorkerHost<'_> {
                     None => None,
                 },
                 cells: draft.previewed_cells(),
-                typed: draft.typed.clone(),
+                typed: draft.user_typed(),
             });
         }
         Some(pending)

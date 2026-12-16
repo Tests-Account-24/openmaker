@@ -2650,6 +2650,7 @@ fn conditional_formatting_and_hide_conditions_follow_the_printed_record() {
 
 #[test]
 fn desktop_pdf_continues_a_fixed_body_only_at_a_clear_break_and_checks_overflow() {
+    use om_layout::sliding::{RESIZE_PART, UP};
     let mut layout = document().layout;
     // A single fixed body can continue on the next sheet. Each label
     // must be read only on its own page, with the same record context.
@@ -2693,6 +2694,95 @@ fn desktop_pdf_continues_a_fixed_body_only_at_a_clear_break_and_checks_overflow(
         assert_eq!(hidden.pages[1][0].body_offset, Some(720.0));
         tall.objects.objects[0].flags &= !om_layout::sliding::NON_PRINTING;
     }
+    // A break 1/128 pt above the body's end still has no border: the plan
+    // continues the body on page two.
+    let mut edge = tall.clone();
+    edge.parts[0].height = 720.0078125;
+    edge.objects.root = vec![1];
+    edge.objects.objects.truncate(1);
+    edge.objects.objects[0].bounds = Some(rect(12.0, 20.0, 100.0, 20.0));
+    let mut framed = style(12.0, false, None);
+    rounded(&mut framed, 0.0, 6, 2.0, Color::default());
+    edge.parts[0].style = Some(framed);
+    let plan = om_layout::pagination::paginate(&edge, 1, paper.clone(), &[]).unwrap();
+    let edges: Vec<_> = (0..2)
+        .map(|page| {
+            let mut content =
+                |o: &LayoutObject, _: crate::report::ContentContext| Ok(o.text.clone().unwrap());
+            let pictures = Default::default();
+            let page =
+                crate::report::prepare_page(&edge, &plan, page, &pictures, &mut content).unwrap();
+            let body = (page.parts.iter())
+                .find(|part| part.style.border_width[1] == Some(2.0))
+                .unwrap();
+            (body.style.border_width[0], body.style.border_width[2])
+        })
+        .collect();
+    assert_eq!(edges, [(Some(2.0), Some(0.0)), (Some(0.0), Some(2.0))]);
+
+    // #1385: one record's 3,348 pt sliding body with a footer, on US
+    // Letter landscape at 90%. FileMaker Pro printed one page with part
+    // flag 0x80 and six without it. Page one's text was the same in both
+    // and each later page's text was probably the footer's
+    // (layout-model.md 4.3).
+    let mut sliding = tall.clone();
+    sliding.parts = vec![
+        Part {
+            part_type: 4,
+            flags: 0x80,
+            height: 3348.0,
+            ..Default::default()
+        },
+        Part {
+            part_type: 7,
+            top: 3348.0,
+            height: 18.0,
+            ..Default::default()
+        },
+    ];
+    let mut empty = field(1, 1, rect(12.0, 20.0, 300.0, 3000.0));
+    empty.flags |= UP | RESIZE_PART;
+    let mut last = label(2, "Last", rect(12.0, 3100.0, 100.0, 20.0), 11.0, false);
+    last.flags |= UP | RESIZE_PART;
+    let footer = label(3, "Footer", rect(12.0, 3348.0, 100.0, 18.0), 11.0, false);
+    sliding.objects = ObjectStore {
+        root: vec![1, 2, 3],
+        objects: vec![empty, last, footer],
+        ..Default::default()
+    };
+    let landscape = om_layout::paper::PaperSettings {
+        orientation: om_layout::paper::Orientation::Landscape,
+        scale: 0.9,
+        ..Default::default()
+    }
+    .for_layout(&sliding)
+    .unwrap();
+    let print = |layout: &Layout| {
+        let report = crate::report::render_pdf(layout, 1, landscape.clone(), &[], |o, c| {
+            // The body's objects are read on page one only.
+            assert!(o.id == 3 || c.page == 0);
+            Ok(o.text.clone().unwrap_or_default())
+        })
+        .unwrap();
+        let pages = hayro::hayro_interpret::hayro_syntax::Pdf::new(Arc::new(report.bytes.clone()))
+            .unwrap()
+            .pages()
+            .len();
+        (pages, String::from_utf8_lossy(&report.bytes).into_owned())
+    };
+    let (one, shrunk) = print(&sliding);
+    sliding.parts[0].flags = 0;
+    let (six, kept) = print(&sliding);
+    assert_eq!((one, six), (1, 6));
+    let last = text_origins(&shrunk, 1, "Last");
+    assert_eq!(last.len(), 1);
+    assert_eq!(text_origins(&kept, 6, "Last"), last);
+    let footer = text_origins(&shrunk, 1, "Footer");
+    let [(0, x, y)] = footer[..] else {
+        panic!("one footer")
+    };
+    let every_page: Vec<_> = (0..6).map(|page| (page, x, y)).collect();
+    assert_eq!(text_origins(&kept, 6, "Footer"), every_page);
 
     let long = "A long title that cannot fit inside the deliberately tiny text box";
     layout.objects.objects[0].text = Some(long.into());
@@ -4234,6 +4324,196 @@ fn details_body_flag_prints_the_body_style_on_every_record() {
     for page in 0..2 {
         assert_eq!(body(page), image::Rgba([204, 204, 204, 255]), "page {page}");
     }
+}
+
+/// With property 616 on the body, FileMaker Pro 26.1.1 prints every second
+/// record in the alternate fill, counting across groups and pages
+/// ([#1358](https://github.com/OpenMaker-Dev/openmaker/issues/1358),
+/// layout-model.md 4.3). Its trial: six records grouped one, one, one and
+/// three, a 75 point header, 38 point headings, 22 point rows and a 559
+/// point footer, leaving 100 points between them, print on five pages with
+/// rows 2, 4 and 6 orange; a 29 point footer fits them on one page. Below
+/// the last row the page keeps the normal fill.
+#[test]
+fn alternate_body_fill_counts_records_across_groups_and_pages() {
+    let fill = |color: Color, alternates: bool| {
+        let mut properties = vec![Property {
+            id: 7,
+            color: Some(color),
+            ..Default::default()
+        }];
+        if alternates {
+            properties.push(Property {
+                id: 616,
+                int: Some(1),
+                ..Default::default()
+            });
+        }
+        Some(ObjectStyle {
+            local_styles: Some(StyleSet {
+                components: vec![om_layout::style::ComponentStyle {
+                    component: 1,
+                    state: 1,
+                    properties,
+                    ..Default::default()
+                }],
+                ..Default::default()
+            }),
+            ..Default::default()
+        })
+    };
+    let gray = Color {
+        red: 0.8,
+        green: 0.8,
+        blue: 0.8,
+        alpha: 1.0,
+    };
+    let orange = Color {
+        red: 1.0,
+        green: 0.6,
+        blue: 0.0,
+        alpha: 1.0,
+    };
+    let region = vec![0x06, 0x05, 0x00, 0x01, 0x05, 0x01, 10];
+    let mut paper = om_layout::pagination::PageSize::default();
+    paper.margins.top = 18.0;
+    paper.margins.bottom = 40.0;
+    let groups = [om_layout::pagination::BreakGroups {
+        field: om_layout::BreakField {
+            occurrence: 5,
+            field: 10,
+        },
+        depth: 0,
+        groups: vec![0, 1, 2, 3, 3, 3],
+    }];
+    // Rows as (page, top, alternate), and where the fill below the last
+    // part starts on each page. The parts start 93 points down.
+    let five_pages = (
+        559.0,
+        vec![
+            (0, 131.0, false),
+            (1, 131.0, true),
+            (2, 131.0, false),
+            (3, 131.0, true),
+            (3, 153.0, false),
+            (4, 93.0, true),
+        ],
+        vec![153.0, 153.0, 153.0, 175.0, 115.0],
+    );
+    let one_page = (
+        29.0,
+        vec![
+            (0, 131.0, false),
+            (0, 191.0, true),
+            (0, 251.0, false),
+            (0, 311.0, true),
+            (0, 333.0, false),
+            (0, 355.0, true),
+        ],
+        vec![377.0],
+    );
+    for (footer, rows, below) in [five_pages, one_page] {
+        let mut top = 0.0;
+        let parts = [(1, 75.0), (3, 38.0), (4, 22.0), (7, footer)]
+            .into_iter()
+            .map(|(part_type, height)| {
+                let body = part_type == 4;
+                let part = Part {
+                    part_type,
+                    top,
+                    height,
+                    break_field_key: if part_type == 3 {
+                        region.clone()
+                    } else {
+                        Vec::new()
+                    },
+                    style: if body { fill(gray, true) } else { None },
+                    alt_style: if body { fill(orange, false) } else { None },
+                    ..Default::default()
+                };
+                top += height;
+                part
+            })
+            .collect();
+        let layout = Layout {
+            def: Some(LayoutDef {
+                base_width: 540.0,
+                ..Default::default()
+            }),
+            parts,
+            ..Default::default()
+        };
+        let report =
+            crate::report::render_pdf(&layout, 6, paper.clone(), &groups, |_, _| Ok(String::new()))
+                .unwrap();
+        assert_eq!(report.plan.pages.len(), below.len(), "footer {footer}");
+        let pages: Vec<_> = (0..below.len())
+            .map(|page| raster(&report.bytes, page))
+            .collect();
+        let pixel = |page: usize, y: f64| *pages[page].get_pixel(136, y as u32);
+        let (gray, orange) = (
+            image::Rgba([204, 204, 204, 255]),
+            image::Rgba([255, 153, 0, 255]),
+        );
+        for (record, &(page, top, alternate)) in rows.iter().enumerate() {
+            let expected = if alternate { orange } else { gray };
+            assert_eq!(
+                pixel(page, top + 11.0),
+                expected,
+                "footer {footer}, record {}",
+                record + 1
+            );
+        }
+        for (page, &end) in below.iter().enumerate() {
+            assert_eq!(
+                pixel(page, end + 10.0),
+                gray,
+                "footer {footer}, page {page}"
+            );
+        }
+    }
+    // A rounded alternate refuses (error 3) rather than print square: one
+    // corner alone (property 32), or four in a relative unit.
+    let rounded_alternate = |corners: &[i32], unit: i32| {
+        let mut alt_style = fill(orange, false);
+        let local = alt_style.as_mut().unwrap().local_styles.as_mut().unwrap();
+        local.components[0]
+            .properties
+            .extend(corners.iter().map(|&id| Property {
+                id,
+                length: Some(om_layout::Length {
+                    value: 4.0,
+                    unit,
+                    ..Default::default()
+                }),
+                ..Default::default()
+            }));
+        let layout = Layout {
+            def: Some(LayoutDef {
+                base_width: 540.0,
+                ..Default::default()
+            }),
+            parts: vec![Part {
+                part_type: 4,
+                height: 22.0,
+                style: fill(gray, true),
+                alt_style,
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        crate::report::render_pdf(&layout, 2, paper.clone(), &[], |_, _| Ok(String::new()))
+            .unwrap_err()
+    };
+    let error = rounded_alternate(&[32], 6);
+    assert_eq!(error.code, 3);
+    assert_eq!(
+        error.message,
+        "A report body's alternate style has corners of different radii; only equal corners print"
+    );
+    let error = rounded_alternate(&[32, 33, 34, 35], 1);
+    assert_eq!(error.code, 3);
+    assert!(error.message.contains("relative unit"), "{}", error.message);
 }
 
 /// A page is painted as FileMaker Pro 26's PDFs paint it (#536): the layout

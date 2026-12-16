@@ -84,6 +84,9 @@ summary) is laid out on its own:
   the part at its saved height when the upper row is one of the lowest
   resizing objects. This holds even when every upper cell is empty.
   An unrelated object that would be cut off still stops the report.
+  Without part flag `0x80`, a part saved taller than the space between
+  the header and footer keeps its saved height or is refused
+  ([sliding body continuation](report-sections.md#sliding-body-continuation)).
 - **Sliding left** closes up a line the same way across, from Claris's
   description ("Reduce the width of the selected fields to the minimum
   needed for their data", the selected objects shifting left by "the amount
