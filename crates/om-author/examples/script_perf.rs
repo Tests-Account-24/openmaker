@@ -1,5 +1,7 @@
 //! Synthetic loopback benchmark for issue #1255: `om-author` script commands
-//! (`get_script`, `validate`, `plan`, `inspect`) on a hosted file with 500
+//! (`get_script`, `validate`, `plan`, `inspect`), and for #1256 reading every
+//! script one `get_script` at a time against `get_source` and
+//! `search_source`, on a hosted file with 500
 //! scripts, 40 layouts, 2 themes, and 45 external data sources (30 hosted on
 //! the same server and 15 unhosted/missing).
 //!
@@ -23,7 +25,10 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use om_author::api::{Command, EditParams, InspectParams, Part, ScriptParams};
+use om_author::api::{
+    Command, EditParams, InspectParams, Part, ScriptParams, SearchSourceParams, SourceKind,
+    SourceParams,
+};
 use om_author::{Service, Target};
 use om_hbam::slot::uint_segment;
 use om_hbam::OwnedNode;
@@ -552,6 +557,82 @@ fn main() {
         );
         assert_eq!(res["data_sources"].as_array().unwrap().len(), TOTAL_SOURCES);
     });
+
+    // 7. Every script, one get_script each on one Service (MCP session
+    // shape), against 8. one get_source page holding them all and 9. pages
+    // of get_source's default size (#1256). Each gives the same texts.
+    let mut one_by_one = Vec::new();
+    let mut one_by_one_json = 0;
+    measure("7. 500x get_script on 1 Service (MCP)", &proxy, || {
+        let mut svc = Service::new(target(port, &ca_pem));
+        let listed = ok_result(svc.handle(&Command::Inspect(InspectParams {
+            include: Some(vec![Part::Scripts]),
+        })));
+        for script in listed["scripts"].as_array().unwrap() {
+            let response = svc.handle(&Command::GetScript(ScriptParams {
+                script: Some(script["ref"].as_str().unwrap().into()),
+                script_name: None,
+            }));
+            one_by_one_json += response.to_string().len();
+            let res = ok_result(response);
+            one_by_one.push(res["source"].as_str().unwrap().to_owned());
+        }
+    });
+    let scripts_only = SourceParams {
+        include: Some(vec![SourceKind::Scripts]),
+        ..SourceParams::default()
+    };
+    let mut bulk = Vec::new();
+    let mut bulk_json = 0;
+    measure("8. 1x get_source (all scripts, one page)", &proxy, || {
+        let mut svc = Service::new(target(port, &ca_pem));
+        let response = svc.handle(&Command::GetSource(SourceParams {
+            limit: Some(100_000),
+            max_bytes: Some(50_000_000),
+            ..scripts_only.clone()
+        }));
+        bulk_json = response.to_string().len();
+        let res = ok_result(response);
+        assert_eq!(res["truncated"], Value::Bool(false));
+        for item in res["items"].as_array().unwrap() {
+            bulk.push(item["source"].as_str().unwrap().to_owned());
+        }
+    });
+    assert_eq!(bulk, one_by_one, "get_source and get_script disagree");
+    let mut pages = 0;
+    measure("9. get_source in default pages (1 Service)", &proxy, || {
+        let mut svc = Service::new(target(port, &ca_pem));
+        let mut cursor = None;
+        let mut listed = 0;
+        loop {
+            let res = ok_result(svc.handle(&Command::GetSource(SourceParams {
+                cursor,
+                ..scripts_only.clone()
+            })));
+            pages += 1;
+            listed += res["listed"].as_u64().unwrap();
+            cursor = res["next_cursor"].as_str().map(str::to_owned);
+            if cursor.is_none() {
+                break;
+            }
+        }
+        assert_eq!(listed, TOTAL_SCRIPTS);
+    });
+    measure("10. 1x search_source (all kinds)", &proxy, || {
+        let mut svc = Service::new(target(port, &ca_pem));
+        let res = ok_result(svc.handle(&Command::SearchSource(SearchSourceParams {
+            text: "Related01Tasks::Name".into(),
+            ..SearchSourceParams::default()
+        })));
+        assert_eq!(res["total"], 1, "{res:#}");
+        assert_eq!(res["matches"][0]["step"], 1);
+    });
+    println!(
+        "JSON out: 7. {:.1} KiB in {} responses | 8. {:.1} KiB in 1 | 9. {pages} pages",
+        one_by_one_json as f64 / 1024.0,
+        one_by_one.len(),
+        bulk_json as f64 / 1024.0,
+    );
 
     drop(proxy);
     handle.shutdown(Duration::from_secs(2));

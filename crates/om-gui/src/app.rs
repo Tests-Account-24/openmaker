@@ -1386,7 +1386,7 @@ impl OpenMakerApp {
     /// records have loaded, the data its calculations, portals and their
     /// rows' records read is in (`Calculations::awaiting_data`), no portal
     /// row click waits for its row (`DocumentState::awaiting_portal`), and
-    /// no script runs or is about to (the layout's OnLayoutEnter).
+    /// no script runs or is about to (OnLayoutEnter or a queued Tab).
     pub fn is_settled(&self) -> bool {
         self.w.session.as_ref().is_some_and(|s| {
             // A layout the account may not see loads nothing: its gray
@@ -1397,6 +1397,7 @@ impl OpenMakerApp {
                     && s.pending.is_none()
         }) && !self.script.running
             && self.w.pending_enter.is_none()
+            && !self.navigation_key_pending()
             && !self.w.reconnected
             // A window whose connection is gone reads nothing: it waits
             // for no data.
@@ -1451,7 +1452,7 @@ impl OpenMakerApp {
         if let Err(err) = &result {
             self.fail(err);
         }
-        if layout_change_done(&result) {
+        if layout_needs_refresh(&result) {
             self.reread_file_layouts(ctx);
         }
     }
@@ -2539,7 +2540,8 @@ impl OpenMakerApp {
                                 content::LayoutPanels {
                                     inspector: self.w.inspector,
                                     objects: self.w.objects,
-                                    closing: self.script.closing_peer == Some(self.w.file_id),
+                                    closing: self.script.closing_peer == Some(self.w.file_id)
+                                        || self.script.closing_windows.contains(&self.w.id),
                                 },
                                 (
                                     &placeable,
@@ -2697,21 +2699,54 @@ impl OpenMakerApp {
         self.w.document.renumber_clicked_row(&mut self.w.portal);
 
         // Field focus and edits, for object triggers.
-        if self.w.session.is_some() {
-            let existing = self.scroll_context().mode == om_data::runtime::Mode::Browse
+        let existing = self.w.session.is_some().then(|| {
+            self.scroll_context().mode == om_data::runtime::Mode::Browse
                 && !self
                     .w
                     .uncommitted
                     .as_ref()
-                    .is_some_and(|(_, _, open)| open.new);
+                    .is_some_and(|(_, _, open)| open.new)
+        });
+        if let Some(existing) = existing {
             self.prepare_record_edits(&ctx, existing);
         }
         let (mut left, mut entered, mut modified) = self.w.document.end_frame();
+        // The field the focus left takes its exit default before anything
+        // holds or runs that exit. A value the default put in is an edit
+        // like typing: prepared and held for here, then retained, before
+        // the field's triggers or a Commit read it (#1475).
+        let background_click = self.w.document.take_background_click();
+        // The default changed what the field was left with: an edit for
+        // the exit's validate and save triggers even when it put back the
+        // stored value, as a clear and Tab in one frame has. It stays with
+        // the exit while a preparation holds it.
+        let mut defaulted = false;
+        if let Some((field, _)) = &left {
+            if self.apply_auto_entry_on_field_exit(&ctx, field) {
+                defaulted = true;
+                // A click on the background commits what the record now
+                // has, as for a change made before the click.
+                if background_click && !actions.contains(&Action::CommitRecord) {
+                    actions.push(Action::CommitRecord);
+                }
+                if let Some(existing) = existing {
+                    self.prepare_record_edits(&ctx, existing);
+                }
+            }
+        }
+        let visit = self
+            .w
+            .session
+            .as_ref()
+            .filter(|_| self.w.mode == Mode::Browse)
+            .and_then(|session| Some((session.layout?, session.current_record()?.1.id)));
+        self.w.document.track_visit(visit);
         self.sync_portal_selection();
         self.w.document.hold_candidate_actions(
             &mut left,
             &mut entered,
             &mut modified,
+            &mut defaulted,
             &mut actions,
         );
         // Related records the user edited belong to the record before any
@@ -2722,7 +2757,8 @@ impl OpenMakerApp {
         self.retain_drafts(&ctx);
         if left.is_some() || entered.is_some() {
             let was_modified = left.as_ref().is_some_and(|(f, _)| {
-                modified.iter().any(|(m, _)| m == f)
+                defaulted
+                    || modified.iter().any(|(m, _)| m == f)
                     || match self.w.document.left_related {
                         // Edited, and not saved since (#1040).
                         Some(related) => {
@@ -2732,9 +2768,6 @@ impl OpenMakerApp {
                         None => self.w.document.edited(f),
                     }
             });
-            if let Some((field, _)) = &left {
-                self.apply_auto_entry_on_field_exit(&ctx, field);
-            }
             // The click that left the field: a menu command's, a button's,
             // else the layout background's, which commits the record
             // (#1066).
@@ -3622,9 +3655,17 @@ impl OpenMakerApp {
         self.open_local_with(ctx, file, false);
     }
 
+    /// Whether a launch command (Home's and the File menu's file commands)
+    /// can start, as the File menu's rows for them show. Create New's
+    /// sheet and chooser and File > Open's chooser are modal, as FileMaker
+    /// Pro's sheet and Open dialog are (not measured in detail): no launch
+    /// starts over them, the other one included, so two are never up
+    /// together ([#837](https://github.com/OpenMaker-Dev/openmaker/issues/837)).
     fn can_launch(&self) -> bool {
         self.status == ConnectStatus::Idle
             && self.file_panel.is_none()
+            && self.create_new.is_none()
+            && self.open_file.is_none()
             && self.local_login.is_none()
             && self.change_password.is_none()
             && self.closing.is_none()
@@ -3852,7 +3893,6 @@ impl OpenMakerApp {
         let license = self.use_saved_license;
         match launch {
             Launch::CreateNew => {
-                self.open_file = None;
                 self.create_new = Some(crate::create_new::CreateNewDialog::new());
             }
             Launch::OpenFile { asking } => {
@@ -4324,7 +4364,9 @@ impl OpenMakerApp {
                 if input.consume_shortcut(&KeyboardShortcut::new(Modifiers::COMMAND, Key::D)) {
                     actions.push(Action::DuplicateRecord);
                 }
-                if input.consume_shortcut(&KeyboardShortcut::new(Modifiers::COMMAND, Key::E)) {
+                if input.consume_shortcut(&KeyboardShortcut::new(Modifiers::COMMAND, Key::E))
+                    && self.browse_commands().allows(steps::DELETE_RECORD)
+                {
                     actions.push(Action::DeleteRecord);
                 }
                 if input.consume_shortcut(&KeyboardShortcut::new(Modifiers::COMMAND, Key::Enter)) {
@@ -4823,6 +4865,7 @@ impl OpenMakerApp {
             paused: self.script_paused(),
             create: self.w.record_capabilities.create && !self.w.document.pending,
             delete: self.delete_enabled(),
+            current_record: self.current_layout_record().is_some(),
         }
     }
 
@@ -6926,33 +6969,21 @@ impl OpenMakerApp {
         }
     }
 
-    /// The host's answer to Save Layout's moved objects. Saved: they are
-    /// dropped from the canvas, the deletions and a new field or button made
-    /// meanwhile are sent next on the layout as now stored, and every window
-    /// of the file reads the layout again. The layout changed since it was
-    /// shown (306): nothing was written; the moves and the deletions made on
-    /// the same layout are dropped and the layout read again. Another
-    /// refusal keeps them, to be changed.
+    /// Only a successful reply consumes the moves and sends the next
+    /// change. A refusal keeps even the deletions not yet sent.
     fn objects_framed(
         &mut self,
         ctx: &egui::Context,
         result: Result<om_data::layout_objects::FramedObjects, DataError>,
     ) {
         self.w.layout_workspace.saving = false;
-        // The revision the moves were sent at, before they are dropped.
         let sent = self.w.layout_workspace.moved().revision;
-        let done = layout_change_done(&result);
-        if done {
-            self.w.layout_workspace.drop_moves();
-            if result.is_err() {
-                self.w.layout_workspace.drop_deletions();
-            }
+        let refresh = layout_needs_refresh(&result);
+        match &result {
+            Ok(_) => self.w.layout_workspace.drop_moves(),
+            Err(err) => self.object_edit_refused(err, sent),
         }
-        if let Err(err) = &result {
-            self.fail(err);
-            self.note_kept_drafts(err);
-        }
-        if done {
+        if refresh {
             self.reread_file_layouts(ctx);
         }
         if let Ok(framed) = result {
@@ -6971,14 +7002,14 @@ impl OpenMakerApp {
     ) {
         self.w.layout_workspace.saving = false;
         let sent = self.w.layout_workspace.new_width().and_then(|w| w.revision);
-        let done = layout_change_done(&result);
-        if done {
+        let refresh = layout_needs_refresh(&result);
+        if refresh {
             self.w.layout_workspace.drop_width();
         }
         if let Err(err) = &result {
             self.fail(err);
         }
-        if done {
+        if refresh {
             self.reread_file_layouts(ctx);
         }
         if let Ok(set) = result {
@@ -7001,7 +7032,7 @@ impl OpenMakerApp {
         let controls = self.w.layout_workspace.controls();
         let sent = controls.revision;
         let object = controls.objects.keys().next().copied();
-        let done = layout_change_done(&result);
+        let refresh = layout_needs_refresh(&result);
         if let (Ok(_), Some(object)) = (&result, object) {
             self.w.layout_workspace.control_sent(object);
         }
@@ -7009,7 +7040,7 @@ impl OpenMakerApp {
             self.fail(err);
             self.note_kept_drafts(err);
         }
-        if done {
+        if refresh {
             self.reread_file_layouts(ctx);
         }
         if let Ok(set) = result {
@@ -7031,7 +7062,7 @@ impl OpenMakerApp {
         let words = self.w.layout_workspace.words();
         let sent = words.revision;
         let object = words.objects.keys().next().copied();
-        let done = layout_change_done(&result);
+        let refresh = layout_needs_refresh(&result);
         if let (Ok(_), Some(object)) = (&result, object) {
             self.w.layout_workspace.words_sent(object);
         }
@@ -7039,7 +7070,7 @@ impl OpenMakerApp {
             self.fail(err);
             self.note_kept_drafts(err);
         }
-        if done {
+        if refresh {
             self.reread_file_layouts(ctx);
         }
         if let Ok(set) = result {
@@ -7047,10 +7078,7 @@ impl OpenMakerApp {
         }
     }
 
-    /// The host's answer to Save Layout's deleted objects, as
-    /// [`Self::objects_framed`]: saved, a new field is sent next; refused
-    /// because the layout changed (306), the deletions are dropped; either
-    /// way every window of the file reads the layout again.
+    /// Deletions stay on the canvas until acknowledged, like moves.
     fn objects_deleted(
         &mut self,
         ctx: &egui::Context,
@@ -7058,15 +7086,12 @@ impl OpenMakerApp {
     ) {
         self.w.layout_workspace.saving = false;
         let sent = self.w.layout_workspace.deleted().revision;
-        let done = layout_change_done(&result);
-        if done {
-            self.w.layout_workspace.drop_deletions();
+        let refresh = layout_needs_refresh(&result);
+        match &result {
+            Ok(_) => self.w.layout_workspace.drop_deletions(),
+            Err(err) => self.object_edit_refused(err, sent),
         }
-        if let Err(err) = &result {
-            self.fail(err);
-            self.note_kept_drafts(err);
-        }
-        if done {
+        if refresh {
             self.reread_file_layouts(ctx);
         }
         if let Ok(deleted) = result {
@@ -7355,25 +7380,37 @@ impl OpenMakerApp {
         }
     }
 
-    /// Show an error and stop waiting on whatever the Hosts dialog was doing.
-    /// A lost connection shows as the banner instead.
-    /// After Save Layout's refusal: text and control changes are never what
-    /// a refused save drops. They stay unsaved (closing waits for Save or
-    /// Revert Layout), and the alert says so.
+    fn object_edit_refused(
+        &mut self,
+        err: &DataError,
+        sent: Option<om_data::layout_placement::Revision>,
+    ) {
+        self.fail(err);
+        if !err.lost && err.code == Some(om_data::layout_placement::CONFLICT) {
+            self.w.layout_workspace.object_conflict = sent;
+            self.error = Some(
+                "The layout changed since it was shown. Your unsaved layout changes are kept. \
+                 If the objects are unchanged, choose Save Layout again. Revert Layout discards \
+                 unsaved changes."
+                    .into(),
+            );
+        } else {
+            self.note_kept_drafts(err);
+        }
+    }
+
     fn note_kept_drafts(&mut self, err: &DataError) {
-        let workspace = &self.w.layout_workspace;
-        let kept =
-            !workspace.words().objects.is_empty() || !workspace.controls().objects.is_empty();
-        if kept && !err.lost {
+        if !err.lost && self.w.layout_workspace.has_changes() {
             if let Some(error) = self.error.as_mut() {
                 error.push_str(
-                    " Your unsaved text and control changes are kept; Revert Layout discards \
-                     them.",
+                    " Your unsaved layout changes are kept. Revert Layout discards them.",
                 );
             }
         }
     }
 
+    /// Show an error and stop waiting on whatever the Hosts dialog was doing.
+    /// A lost connection shows as the banner instead.
     fn fail(&mut self, err: &DataError) {
         if err.lost && self.w.session.is_some() {
             self.lose_connection(err);
@@ -7421,6 +7458,7 @@ impl OpenMakerApp {
                 Err(PollError::Stopped) => {
                     if !self.worker_stopped {
                         self.worker_stopped = true;
+                        self.script.closing_windows.clear();
                         self.script.closing_peer = None;
                         // No answer will come for what waits on one.
                         self.part_setup = None;
@@ -7917,6 +7955,12 @@ impl OpenMakerApp {
                 let Some(session) = self.w.session.as_mut() else {
                     return;
                 };
+                if session.layout == Some(layout_id) {
+                    self.w.layout_workspace.objects_read(
+                        &session.geometry,
+                        result.as_ref().ok().and_then(Option::as_ref),
+                    );
+                }
                 let read = session.accept_geometry(layout_id, result);
                 let shows = session.layout;
                 // The read a parts change's answer asked for has come.
@@ -8519,11 +8563,6 @@ impl eframe::App for OpenMakerApp {
     }
 }
 
-/// Whether Save Layout's answer `result` ends a change: saved, not written
-/// because the layout changed since it was shown (306), or sent without an
-/// answer (no code): the change is dropped and the layout read again,
-/// showing what the host stores. Another refusal keeps the change, to be
-/// changed.
 /// Whether the layout may have changed with a layout change's answer:
 /// saved, or refused because it changed meanwhile (306). Any other refusal
 /// wrote nothing (the host saves a change whole or not at all), so the
@@ -8535,7 +8574,9 @@ fn layout_may_have_changed<T>(result: &Result<T, DataError>) -> bool {
     }
 }
 
-fn layout_change_done<T>(result: &Result<T, DataError>) -> bool {
+/// Refresh on success, conflict or a missing status. Only an acknowledgement
+/// confirms that a move or deletion was saved.
+fn layout_needs_refresh<T>(result: &Result<T, DataError>) -> bool {
     match result {
         Ok(_) => true,
         Err(err) => {
@@ -9440,6 +9481,32 @@ mod tests {
     }
 
     #[test]
+    fn delete_record_needs_the_record_the_confirmation_will_name() {
+        let mut app = two_record_windows();
+        app.w.record_capabilities.delete = true;
+        // A script appended a second record. The old page still gives a
+        // positive found count while the new record is on its way.
+        let session = app.w.session.as_mut().unwrap();
+        session.current = 1;
+        let key = session.refresh().unwrap();
+        assert_eq!(session.total(), Some(1));
+        assert!(!app.browse_commands().allows(steps::DELETE_RECORD));
+        assert!(app.browse_commands().allows(steps::DELETE_ALL));
+
+        let session = app.w.session.as_mut().unwrap();
+        let mut page = session.page.as_ref().unwrap().data.clone();
+        page.records.push(om_data::Record {
+            id: 17,
+            values: vec![Some("New".into())],
+        });
+        page.total = 2;
+        session.accept_page(key, Ok(page)).unwrap();
+        assert!(app.browse_commands().allows(steps::DELETE_RECORD));
+        app.apply(&egui::Context::default(), Action::DeleteRecord);
+        assert_eq!(app.w.delete_record, Some((1, 17)));
+    }
+
+    #[test]
     fn preparing_field_entry_preserves_the_script_edit_on_another_record() {
         let ctx = egui::Context::default();
         for in_flight in [true, false] {
@@ -9496,9 +9563,6 @@ mod tests {
         }
     }
 
-    /// Home's and the File menu's file commands close the front file first,
-    /// and nothing while another file is open or a layout has unsaved
-    /// changes.
     /// File > Open's and Create New's system panels: a chosen file opens,
     /// or is made and opens, as from OpenMaker's own choosers; with no
     /// panel after all (no portal on the session bus) those choosers ask;
@@ -9587,6 +9651,10 @@ mod tests {
         assert_eq!(std::fs::read(&made).unwrap(), bytes);
     }
 
+    /// Home's and the File menu's file commands close the front file first,
+    /// and nothing while another file is open or a layout has unsaved
+    /// changes. With no file open, none starts over Create New's sheet or
+    /// File > Open's chooser, whose rows the File menu shows disabled.
     #[test]
     fn a_launch_command_closes_the_front_file_only_when_nothing_else_is_lost() {
         let ctx = egui::Context::default();
@@ -9656,6 +9724,47 @@ mod tests {
         assert!(app.w.session.is_none(), "{:?}", app.error);
         assert!(app.windows.is_empty());
         assert!(app.home.on_hosts());
+
+        // File > Create New... and Open... as the File menu shows them.
+        let launch_rows = |app: &OpenMakerApp| {
+            use crate::menu_record::{Recorder, Row};
+            let mut enabled = Vec::new();
+            app.with_menu_context(&ctx, true, true, None, |context| {
+                menubar::menus(context, &mut Vec::new(), &mut |title, rows| {
+                    if title != "File" {
+                        return;
+                    }
+                    let mut chosen = None;
+                    let mut file = Recorder::new(title.into(), &mut chosen, true, false);
+                    rows(&mut file);
+                    enabled.extend(file.rows.into_iter().filter_map(|row| match row {
+                        Row::Item { label, enabled, .. }
+                            if label == om_data::new_file::CREATE_FILE_LABEL
+                                || label == "Open..." =>
+                        {
+                            Some(enabled)
+                        }
+                        _ => None,
+                    }));
+                });
+            });
+            enabled
+        };
+        assert_eq!(launch_rows(&app), [true, true]);
+        // Over Create New's sheet, neither Open nor another launch starts a
+        // second dialog, and the other way round.
+        app.apply(&ctx, Action::ShowCreateNew);
+        assert!(app.create_new.is_some());
+        assert_eq!(launch_rows(&app), [false, false]);
+        app.apply(&ctx, Action::ShowOpenFile);
+        app.apply(&ctx, Action::OpenNetworkFile(String::new()));
+        assert!(app.open_file.is_none() && app.network.is_none());
+        app.create_new = None;
+        app.apply(&ctx, Action::ShowOpenFile);
+        assert!(app.open_file.is_some());
+        assert_eq!(launch_rows(&app), [false, false]);
+        app.apply(&ctx, Action::ShowCreateNew);
+        assert!(app.create_new.is_none() && app.open_file.is_some());
     }
 
     /// File > Close closes the windows its file had when it began, one at
@@ -9814,9 +9923,7 @@ mod tests {
         }
     }
 
-    #[test]
-    fn layout_close_protects_drafts_in_affected_windows() {
-        let ctx = egui::Context::default();
+    fn layout_draft_behind() -> OpenMakerApp {
         let mut app = two_record_windows();
         app.w.file_id = 1;
         let draft = &mut app.windows[0];
@@ -9836,6 +9943,91 @@ mod tests {
                 revision: None,
             },
         );
+        app
+    }
+
+    #[test]
+    fn scripted_close_window_gets_its_answer_behind_a_disconnected_file() {
+        use crate::scripting::{Answer, ScriptEvent};
+        let ctx = egui::Context::default();
+        let mut app = two_record_windows();
+        let (worker, jobs) = worker::Worker::capture_jobs();
+        app.worker = worker;
+        app.w.file_id = 9;
+        app.w.connection_lost = Some("offline".into());
+        let epoch = app.epoch;
+        let response = |event| worker::Response {
+            epoch,
+            window: 2,
+            reply: Reply::Script(event),
+        };
+        app.on_response(
+            &ctx,
+            response(ScriptEvent::CheckCloseWindow {
+                id: 7,
+                windows: vec![2],
+            }),
+        );
+        assert_eq!(app.script.closing_windows, [2]);
+        let job = jobs.try_recv().expect("answer to Close Window");
+        assert_eq!(job.window, 2);
+        assert!(matches!(
+            job.request,
+            Request::Answer {
+                prompt: 7,
+                answer: Answer::CloseWindow(Ok(())),
+            }
+        ));
+        app.on_response(&ctx, response(ScriptEvent::WindowCloseDone));
+        assert!(app.script.closing_windows.is_empty());
+    }
+
+    #[test]
+    fn scripted_close_window_keeps_layout_drafts_and_pending_saves() {
+        use om_data::formula::{polish, Expr, Text};
+        use std::time::{Duration, Instant};
+        let ctx = egui::Context::default();
+        for saving in [false, true] {
+            let mut app = if saving {
+                two_record_windows()
+            } else {
+                layout_draft_behind()
+            };
+            let target = &mut app.windows[0];
+            target.title = Some("Design".into());
+            target.mode = Mode::Layout;
+            let mut step = om_data::ScriptStep::new(121);
+            step.value = 1;
+            step.flags |= om_data::scripts::flag::MENU_SELECTION;
+            let literal = polish::encode(&Expr::Text(Text::plain("Design")));
+            step.set_calculation(0, Some(&om_data::Calculation::new(None, literal)));
+            app.run_command(&ctx, step);
+            // The second case starts saving after the worker took its
+            // window snapshots but before the desktop answers the check.
+            app.windows[0].layout_workspace.saving = saving;
+            let deadline = Instant::now() + Duration::from_secs(15);
+            while app.script.running && app.script.prompt.is_none() {
+                app.poll_worker(&ctx);
+                assert!(Instant::now() < deadline, "waiting for Close Window");
+                std::thread::sleep(Duration::from_millis(2));
+            }
+            assert_eq!(app.window_ids(), [1, 2]);
+            assert!(app.windows[0].layout_unsaved());
+            assert_eq!(app.windows[0].layout_workspace.saving, saving);
+            assert!(
+                app.error()
+                    .is_some_and(|text| text.contains(LAYOUT_UNSAVED)),
+                "{:?}",
+                app.error()
+            );
+            assert!(app.script.closing_windows.is_empty());
+        }
+    }
+
+    #[test]
+    fn layout_close_protects_drafts_in_affected_windows() {
+        let ctx = egui::Context::default();
+        let mut app = layout_draft_behind();
         app.apply(&ctx, Action::CloseFile);
         assert_eq!(app.error.as_deref(), Some(LAYOUT_UNSAVED));
         assert_eq!(app.window_ids(), [1, 2]);

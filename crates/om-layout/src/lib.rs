@@ -698,10 +698,74 @@ fn split_merge_text(text: &str, fields: &[String]) -> Vec<TextRun> {
     out
 }
 
+/// How a layout calculation starts in layout text: Insert > Layout
+/// Calculation writes `<<ƒ:formula>>` into a text object (issue #1247).
+pub const LAYOUT_CALCULATION: &str = "<<ƒ:";
+
+/// The longest layout calculation formula read, in bytes. OpenMaker's
+/// bound [I]: FileMaker Pro's is unmeasured.
+const MAX_LAYOUT_CALCULATION: usize = 64 << 10;
+
+/// The layout calculation `text` starts with: its formula and the byte
+/// length of the whole `<<ƒ:formula>>`. The formula ends at the first `>>`
+/// that closes every `<<` opened in it, outside quoted text (where `\`
+/// escapes the next character) and `/* */` comments. A `//` comment is
+/// not skipped: on one line it cannot be told from the `>>` that ends it.
+/// `None` when `text` starts with none, or with one that is unclosed or
+/// longer than [`MAX_LAYOUT_CALCULATION`]; it is then text.
+pub fn layout_calculation(text: &str) -> Option<(&str, usize)> {
+    let rest = text.strip_prefix(LAYOUT_CALCULATION)?;
+    // Every delimiter is ASCII, which never occurs inside a multibyte
+    // character, so bytes are read and each cut is on a character boundary.
+    let bytes = &rest.as_bytes()[..rest.len().min(MAX_LAYOUT_CALCULATION + 2)];
+    let (mut at, mut depth) = (0, 0usize);
+    while at < bytes.len() {
+        match &bytes[at..] {
+            [b'"', ..] => {
+                at += 1;
+                while *bytes.get(at)? != b'"' {
+                    at += if bytes[at] == b'\\' { 2 } else { 1 };
+                }
+            }
+            [b'/', b'*', ..] => {
+                at += bytes[at + 2..].windows(2).position(|w| w == b"*/")? + 3;
+            }
+            [b'<', b'<', ..] => {
+                depth += 1;
+                at += 1;
+            }
+            [b'>', b'>', ..] if depth == 0 => {
+                return Some((&rest[..at], LAYOUT_CALCULATION.len() + at + 2));
+            }
+            [b'>', b'>', ..] => {
+                depth -= 1;
+                at += 1;
+            }
+            _ => {}
+        }
+        at += 1;
+    }
+    None
+}
+
+/// Byte ranges of the merge-field control tokens in stored layout text. A
+/// layout calculation is passed whole: a token inside it is the formula's.
+/// After an unclosed one no other is looked for, as Browse reads the rest
+/// as text (`om_data::host::layout::merge_text`), so the text is scanned
+/// for calculations once, whatever it holds.
 fn merge_field_ranges(text: &str) -> impl Iterator<Item = std::ops::Range<usize>> + '_ {
-    let mut at = 0;
+    let (mut at, mut calculations) = (0, true);
     std::iter::from_fn(move || loop {
         let start = text[at..].find("<<")? + at;
+        if calculations && text[start..].starts_with(LAYOUT_CALCULATION) {
+            match layout_calculation(&text[start..]) {
+                Some((_, length)) => {
+                    at = start + length;
+                    continue;
+                }
+                None => calculations = false,
+            }
+        }
         let end = text[start + 2..].find(">>")? + start + 2;
         at = end + 2;
         if object::merge_field_spec(&text[start + 2..end]).is_some() {
@@ -871,6 +935,53 @@ mod tests {
                 TextRun::Literal("<<plain>> <<\u{1}\u{3}\u{e}0003D000020101>> ".into()),
                 TextRun::MergeField("Related::Value".into()),
                 TextRun::Literal("!".into())
+            ]
+        );
+    }
+    #[test]
+    fn layout_calculations_end_at_the_brackets_that_close_them() {
+        let token = "<<\u{1}\u{1}\u{e}0003D000020101>>";
+        let long = "1".repeat(MAX_LAYOUT_CALCULATION);
+        for (text, formula) in [
+            (
+                r#"<<ƒ:Get ( RecordNumber ) & "/" & Get ( FoundCount )>> left"#,
+                Some(r#"Get ( RecordNumber ) & "/" & Get ( FoundCount )"#),
+            ),
+            // `>>` and `<<` in quoted text, past an escaped quote, and in
+            // a comment, and a nested `<<...>>`, are the formula's.
+            (
+                r#"<<ƒ:"é>>\"<<" & /* >> " */ x>> & "y">>"#,
+                Some(r#""é>>\"<<" & /* >> " */ x"#),
+            ),
+            (
+                format!("<<ƒ:{token} & 1>> <<ƒ:2>>").as_str(),
+                Some(format!("{token} & 1").as_str()),
+            ),
+            (format!("<<ƒ:{long}>>").as_str(), Some(long.as_str())),
+            // Unclosed, or too long: text.
+            (format!("<<ƒ:{long}1>>").as_str(), None),
+            (r#"<<ƒ:"a>>"#, None),
+            (r#"<<ƒ:"a\">>"#, None),
+            ("<<ƒ:a /* >>", None),
+            ("<<ƒ:<<a>>", None),
+            ("<<ƒ:a >", None),
+            ("<<f:a>>", None),
+        ] {
+            let found = layout_calculation(text);
+            assert_eq!(found.map(|(formula, _)| formula), formula, "{text}");
+            if let Some((formula, length)) = found {
+                assert_eq!(&text[LAYOUT_CALCULATION.len()..length - 2], formula);
+                assert_eq!(&text[length - 2..length], ">>");
+            }
+        }
+        // A merge field's token inside a calculation, even past a quoted
+        // `>>`, is the formula's, and the name goes to the next one.
+        let text = format!(r#"<<ƒ:"a>>" & {token}>> {token}"#);
+        assert_eq!(
+            split_merge_text(&text, &["Name".into()]),
+            [
+                TextRun::Literal(format!(r#"<<ƒ:"a>>" & {token}>> "#)),
+                TextRun::MergeField("Name".into()),
             ]
         );
     }

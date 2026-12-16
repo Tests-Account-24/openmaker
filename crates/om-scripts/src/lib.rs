@@ -53,15 +53,18 @@ pub struct BrowseCommands {
     pub paused: bool,
     pub create: bool,
     pub delete: bool,
+    /// A record is loaded for the single-record delete confirmation.
+    /// The found count can still be positive while its page is in flight.
+    pub current_record: bool,
 }
 
 impl BrowseCommands {
-    /// Check the pause and write capabilities. The menu still checks
-    /// privileges, layout access and whether a record is selected.
+    /// The menu also checks privileges, layout access and found count.
     pub fn allows(self, step: u16) -> bool {
         match step {
             7 | 8 => self.create && !self.paused,
-            9 | 10 => self.delete && !self.paused,
+            9 => self.delete && !self.paused && self.current_record,
+            10 => self.delete && !self.paused,
             // Unsort, Show All, Omit, Omit Multiple, Show Omitted, Sort.
             21 | 23 | 25..=27 | 39 => !self.paused,
             // Import Records, Export Records, Save a Copy As, and Save

@@ -798,6 +798,7 @@ impl NativeProvider {
                 skip_data_entry_validation: transaction.skips_validation(),
                 skip_auto_enter: transaction.skips_auto_enter(),
                 mapped_cells: None,
+                relookup: None,
             },
             None => records::script_entry(false, create),
         };
@@ -824,21 +825,18 @@ impl NativeProvider {
                             let replaced = changed && !previewed;
                             let context = match replaced {
                                 // As in hold(), the edit supplies the current
-                                // context but cannot change the creating frame.
-                                // The file variables it read at creation
-                                // stay, as in hold() (#1105).
+                                // context, but what the record read at
+                                // creation stays (#1105, #1466). Its clock
+                                // samples do not: their log is shared with
+                                // the held record, and a pending read that
+                                // drew a new one would change what it saves
+                                // (#2032).
                                 true => {
                                     let fresh = window(self)?;
-                                    let file_variables = context
-                                        .file_variables
-                                        .or_else(|| fresh.file_variables.clone());
+                                    let clock = fresh.creation_utc_clock.clone();
                                     WriteContext {
-                                        creation_defaults: context.creation_defaults,
-                                        file_variables,
-                                        record_number: operation
-                                            .record_number
-                                            .or(context.record_number),
-                                        ..fresh
+                                        creation_utc_clock: clock,
+                                        ..crate::transaction::kept_from_creation(&context, fresh)
                                     }
                                 }
                                 false => context,
@@ -975,6 +973,7 @@ impl NativeProvider {
                 skip_data_entry_validation: transaction.skips_validation(),
                 skip_auto_enter: transaction.skips_auto_enter(),
                 mapped_cells: None,
+                relookup: None,
             },
             None => records::script_entry(write.skip_validation, true),
         };

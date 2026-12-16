@@ -425,6 +425,9 @@ impl Runtime {
             Some(field) if step.id() == 77 && insert.select_all => {
                 Exec::from_host(host.insert_calculated(field, value))
             }
+            Some(field) if step.id() == 61 && insert.select_all => {
+                Exec::from_host(host.insert_text(field, value))
+            }
             _ => Exec::from_host(host.insert(insert, value)),
         }
     }
@@ -632,7 +635,10 @@ impl Runtime {
             }
             QueueMode::Exit => {
                 let button = self.stack.pop().expect("button frame");
-                self.exit_frame(host, true);
+                // The script's frame is resolved and goes on top next.
+                if let Some(uncovered) = self.exit_for_new_script(host) {
+                    self.queued.insert(uncovered);
+                }
                 if self.stack.is_empty() {
                     self.reset_for_new_script();
                 }
@@ -1714,6 +1720,7 @@ impl Runtime {
                     with_dialog: dialog,
                     encode_url: !step.has_flag(flag::OPTION),
                     variables,
+                    locale: host.locale().clone(),
                     target: match step.field_spec() {
                         Some(spec) if spec.is_variable() => None,
                         _ => Some(insert),

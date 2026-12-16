@@ -35,8 +35,12 @@ own chrome uses are in [design.md](design.md). Related notes:
   its window is in front, since the system menu says nothing before it
   opens; after a read that failed it asks again when the window next comes
   to the front. Elsewhere, and in the GUI tests, which run without a native
-  window, the menu bar is drawn inside each window. The window title is the
-  platform's own.
+  window, the menu bar is drawn inside each window. There a Scripts menu
+  with more scripts than the window has room for keeps Script Workspace
+  below the menu bar and scrolls its scripts, as File > Favorites and
+  Window > Show Window scroll theirs. FileMaker Pro's menus are the
+  platform's, which show scroll arrows; how FileMaker Pro 26 lays out a
+  long Scripts menu is unmeasured. The window title is the platform's own.
 - Show/Hide Toolbars changes the status toolbar and layout bar together.
   Lock disables View > Status Toolbar and its shortcut in the current
   window until a script changes the lock. `Get ( StatusAreaState )` returns
@@ -118,9 +122,11 @@ as Open is chosen, in Home or the File menu, asks for an account
 ([local-files](re/local-files.md) 3.1); so do those keys held as the
 panel's own Open is clicked, which OpenMaker reads as the panel answers
 (on Linux from the X server, so not on a Wayland session). While a panel is up, Open, Create and the other commands
-that start from no file do nothing, Home takes no keys and, without
-Home, Open Network File steps aside, as for OpenMaker's own choosers; an answer that comes
-once a file is opening anyway is dropped. Both panels start in the user's
+that start from no file are unavailable, the File menu showing them
+disabled, Home takes no keys and, without Home, Open Network File steps
+aside, as for the Create an App sheet and OpenMaker's own choosers, so no
+two of these are up together; an answer that comes once a file is opening
+anyway is dropped. Both panels start in the user's
 Documents folder (or home without one), as OpenMaker's own chooser does,
 so macOS's open panel does not return to the folder last used. GTK's
 chooser also offers "Open files read-only", which an unsandboxed app is
@@ -495,12 +501,20 @@ alert is not shown, and a field cannot be entered
 Pro's own scripts get 6 from Set Field, New Record and Delete Record there,
 and 0 from the Commit Records after them (a relay capture of 2026-11-26,
 [#918](https://github.com/OpenMaker-Dev/openmaker/issues/918)). This
-client's scripts get 6 from New Record and Delete Record, but its Set
-Field locks the record and answers 0, and its Commit Records then answers
-6 ([#921](https://github.com/OpenMaker-Dev/openmaker/issues/921)). The
-host's word counts at Open only: a file that becomes read only later is
-refused by its host change by change ([server-storage.md](server-storage.md)
-5).
+client's scripts get the same: `record.prepare_edit` refuses Set Field
+with 6 before a record session opens or the record is locked, so Commit
+Records has nothing to commit
+([#921](https://github.com/OpenMaker-Dev/openmaker/issues/921)). A Set
+Field that sets a field to the value it holds, which opens no edit, and
+one into a related record's field, which a related draft keeps until the
+commit, ask the provider whether the file can be written
+(`DataProvider::refuse_read_only`) and answer 6 too. FileMaker Pro's
+answers to these two are inferred from the measured one, not measured
+([#2033](https://github.com/OpenMaker-Dev/openmaker/issues/2033)). On a
+local file that cannot be written FileMaker Pro's answers are inferred to
+be the same, not measured. The host's word counts at Open only: a file
+that becomes read only later is refused by its host change by change
+([server-storage.md](server-storage.md) 5).
 
 ### Messages from the host
 
@@ -692,6 +706,23 @@ Browse shows no authoring part tabs or object kind captions.
   symbols.
   In OpenMaker an object-level uppercase style continues to apply to the
   whole object. Its precedence in FileMaker is unmeasured.
+- A text object's layout calculation (`<<ƒ:formula>>`, calc-values.md
+  "Layout calculations") shows its result in Browse, Preview and printed
+  output, in the run's style, and Layout mode shows the marker. Find mode
+  shows the text as written, marker and formula included, as it shows a
+  merge variable or symbol [I: FileMaker's Find mode is unmeasured]. On a
+  layout whose records the account's set gives no access each shows
+  `<No Access>` in Browse, as a merge field there does [I]. OpenMaker
+  compiles the formula from its text in the window's occurrence, as
+  `Evaluate` does, on the object's record or portal row: the compiled form
+  FileMaker stores beside it is not decoded, so a renamed field or
+  occurrence breaks it. The formula ends at the first `>>` outside quoted
+  text and `/* */` comments that closes each `<<` in it
+  (`om_layout::layout_calculation`); an unclosed one, or one over 64 KiB,
+  shows as written with the rest of its text, as an unclosed merge
+  variable does. One that does not compile shows `?` in Browse [I], and
+  nothing shows while its value waits for data. A date or time result
+  takes the object's date or time format, as a date symbol does [I].
 - Date fields, merge fields and date symbols in Browse can show the
   fixed named month and weekday presets in month-first English (see
   data-format.md). OpenMaker takes names from the file's locale for
@@ -723,6 +754,15 @@ Browse shows no authoring part tabs or object kind captions.
 - For a Text equality between two Text fields, one nonempty line
   on each side must match. CR, LF, U+2028 and U+2029 separate lines.
   Each related record appears once even if several lines match.
+  Two lines match when the calculation's collation and the form the
+  target field's value index keys text in both find them equal
+  (query-program.md 7.2): a target indexed in Unicode raw (2) keeps
+  case, and one in System (1) or Unicode standard (3) keeps accents
+  ([#2044](https://github.com/OpenMaker-Dev/openmaker/issues/2044)).
+  A target in a tailored language, whose keys OpenMaker does not build,
+  compares in the collation alone, so in a Swedish file `Vall` relates
+  `Wall`. That FileMaker relates through the target's index in its form
+  is inferred; raw and Unicode standard targets are unmeasured.
   The same test applies to scans and index candidates. The
   [FileMaker Pro trials](re/auto-entry.md#calculations-over-related-fields)
   used local unsorted relationships. Applying the rule to repetitions,
@@ -739,9 +779,16 @@ Browse shows no authoring part tabs or object kind captions.
   second pair are a non-global calculation with a decoded formula
   (`0x80000000`) and an unvalidated global data field that auto-enters
   a constant (`0x00010004`). Other relationships keep all predicates.
+  OpenMaker Server's scripts read such a relationship the same way,
+  Go to Related Record included
+  ([#1445](https://github.com/OpenMaker-Dev/openmaker/issues/1445)).
+  They still scan the related table for it, as for both equalities:
+  keys that share only their first 219 index bytes do not relate, and
+  a target indexed in a language the server cannot key is still read.
   FileMaker Pro returned the first matching Number in local files.
   Applying this to the full set, other returned fields, edits to the
-  global, hosted reads and OpenMaker Go is inferred.
+  global, hosted reads, server scripts and OpenMaker Go is inferred;
+  FileMaker Server is unmeasured.
 - Related sets (related fields, portal rows, calculations over related
   records) of a hosted file are resolved hop by hop over each hop's
   applied predicates. Each hop uses the host's value index when it can:
@@ -783,7 +830,9 @@ Browse shows no authoring part tabs or object kind captions.
   are read so; dates, an index the host does not have yet and a refused
   join leave each record to its own read. A text key is looked up by its
   own index key (query-program.md 7.2), on its own and in a join, not read
-  as find text: characters a find reads as operators (`#`, `.`, `=`,
+  as find text, in the form of the field's index language (in a Unicode
+  raw index `B` finds `B`, not `b`): characters a find reads as
+  operators (`#`, `.`, `=`,
   quotes, as in a paper's `50#` weight or a decimal width) are its own
   (#1068). A source key with several lines, edge spaces or other control
   characters still scans. A multiline target can be found by any of
@@ -1712,14 +1761,25 @@ Inferred, unmeasured in Pro:
   script finishes and the editor has its row back. Three quick moves
   back through a new invoice line reach the description field
   ([#1677](https://github.com/OpenMaker-Dev/openmaker/issues/1677)).
-  In Browse, if a portal Tab stop has an enter trigger, OpenMaker
-  queues every Tab from a focused stop, including portal checkboxes,
+  In Browse, if a portal Tab stop has an OnObjectEnter, OnObjectValidate,
+  OnObjectSave or OnObjectExit script, OpenMaker queues every Tab
+  from a focused stop, including portal checkboxes,
   radio button sets and pop-up menus. Space, composed text and paste
   events wait behind it. The macOS Edit menu targets a particular
   editor, so its field commands are unavailable during the move.
 
-  Between editors in the same portal, OnObjectEnter waits until the
-  previous field's exit triggers approve the move. In the
+  A [queued Tab or Shift-Tab](https://github.com/OpenMaker-Dev/openmaker/issues/1960)
+  from a portal editor waits for outstanding reads of the portal's
+  table. Otherwise Shift-Tab from the creation row can skip saved
+  rows while their editors reload and send a paste outside the portal.
+  This wait is OpenMaker's choice. FileMaker Pro's behavior with
+  delayed replies is unmeasured.
+
+  When Tab moves between portal editors, OnObjectEnter waits for
+  the previous field's exit triggers to approve the move. If the exit
+  refreshes the window, queued typing still reaches the destination,
+  even in [another portal](https://github.com/OpenMaker-Dev/openmaker/issues/1733).
+  In the
   [invoice comparison](https://github.com/OpenMaker-Dev/openmaker/issues/1680),
   pressing Tab in cost and typing 4 appended it to the price in both
   Pro and OpenMaker, even when both triggers refreshed the window.
@@ -1733,21 +1793,21 @@ Inferred, unmeasured in Pro:
   This was measured on a local Number field. Other field types and
   partial selections are inferred.
 
-  If the destination has an OnObjectEnter script, an exit script
-  that requests the original field keeps it active without running
-  the destination's triggers. A request for the destination puts
-  focus there, but only an approved exit runs its enter trigger.
-  Without [an enter script](https://github.com/OpenMaker-Dev/openmaker/issues/1739),
-  an approved move back to the original field can still run the
-  destination's exit. These requests identify the row by position.
+  OpenMaker also waits for the exit decision when the destination
+  [has no enter script](https://github.com/OpenMaker-Dev/openmaker/issues/1739).
+  In the invoice trial without OnObjectEnter, both applications
+  put the 4 in cost and left price at 33. OpenMaker also skips the
+  destination's exit on refusal, including across portals.
+  An exit script that requests the original field keeps it active
+  without running the destination's triggers. A request for the destination
+  puts focus there, but only an approved exit runs its enter trigger.
+  These requests identify the row by position.
   A refresh that reorders rows can change which request matches.
   Input held for an editor that lost focus is dropped. Without a
   hold, input can follow the new focus. If the script
   [redirects Tab to a third field](https://github.com/OpenMaker-Dev/openmaker/issues/1736),
   the intermediate field may run its exit without its enter whether
   the script approves or refuses the move.
-  An exit can interrupt the hold on a move to
-  [another portal](https://github.com/OpenMaker-Dev/openmaker/issues/1733).
   Redirects, moves between rows or portals, refusal during validation
   or save and OnObjectModify are unverified in Pro.
 - **Not handled:** a field whose "Go to next object using" has Tab turned
@@ -2076,6 +2136,19 @@ runs in its own row in either case. Set Field into the blank creation
 row creates a related record. Delete Portal Row there deletes nothing
 (script-runtime.md 13.24).
 
+In Browse, a portal set to [Always](https://github.com/OpenMaker-Dev/openmaker/issues/1927)
+reserves the right edge for its vertical scroll bar even when every
+record fits. Clicking the empty track neither selects a row nor
+commits the record. Objects anchored to the right keep their positions
+relative to the portal frame.
+With "When scrolling", a floating bar overlays the rows on hover when
+there are more records to show. A portal with scrolling off uses the
+full row width. The 17-point width is inferred from a
+[Browse comparison](re/layout-model.md#532-portal-options-portalflags).
+The arrows move one row per click on portals tall enough to show them.
+Clicks on the empty track, the arrow step, hover timing and scrolling
+at other zoom levels are unmeasured in FileMaker Pro.
+
 A portal saved with FileMaker Pro 26.1's "Place row for new record at top"
 (portal option `0x400`, layout-model.md 5.3.2) draws the creation row,
 and the rows begun in it, above its records, when it does not scroll
@@ -2176,13 +2249,20 @@ the record itself; FileMaker Pro locks a record as editing begins
 (write-path.md 4.1), and whether it also locks the parent when a portal row
 is edited is unmeasured.
 
-Revert reloads the host's values. Delete Record asks "Permanently delete
-this ENTIRE record?" with Cancel and Delete, local or hosted, as FileMaker
-Pro does on a local file (client-ui.md, "Delete confirmations"; its button
-order and default are unmeasured, and OpenMaker keeps Cancel left and
-Delete right), then locks, deletes and verifies the record (write-path.md
-7). A server-side
-success is never reported for a local-only change. Save conflicts and lost
+Revert reloads the host's values. The toolbar, Records menu and keyboard
+shortcut for [Delete Record](https://github.com/OpenMaker-Dev/openmaker/issues/2005)
+wait for the current record to load before becoming available. A script
+can leave a record number on screen before its page arrives. This check
+does not affect Delete All Records or Delete Found Records. FileMaker
+Pro's behavior during that wait is unmeasured.
+
+Delete Record asks "Permanently delete this ENTIRE record?" with Cancel
+and Delete, local or hosted, as FileMaker Pro does on a local file
+(client-ui.md, "Delete confirmations"). OpenMaker puts Cancel on the
+left and Delete on the right. FileMaker's button order and default are
+unmeasured. After confirmation, OpenMaker locks, deletes and verifies
+the record (write-path.md 7). A server-side success is never reported
+for a local-only change. Save conflicts and lost
 connections are handled as in [recovery.md](recovery.md). The ignored
 `live_edit` test creates, edits, navigates and deletes a record through the
 GUI on an in-process `om-server`, checking the host's records after each
@@ -2764,12 +2844,11 @@ stored tab order.
   moves, deletions and edits. Completing a drawing or choosing a binding
   never writes the file.
 
-Save Layout remains a sequence of checked operations, not an atomic
-whole-layout transaction. After a partially successful Save, acknowledged
-objects are stored and unfinished work remains staged; Revert discards only
-that remaining work. An unknown outcome keeps the draft for the existing
-idempotent/revision checks rather than assuming it was saved. The checked
-revision/table identity is rebased only after a known successful reply.
+Save Layout sends a sequence of checked operations. After a partially
+successful Save, acknowledged objects are stored. Revert discards only
+the remaining work. A new field keeps its original table identity. If
+the host's answer is lost, the draft stays for the next Save to check.
+Its revision advances only after a confirmed change by this window.
 
 **Undo and Redo.** Edit > Undo and Redo (Ctrl/Cmd-Z and Shift-Ctrl/Cmd-Z)
 step through this window's unsaved changes. Each drag or arrow-key nudge
@@ -2960,19 +3039,32 @@ which sends every change in one request with the operation `om-author`'s
 `om_data::layout_objects`; [authoring](authoring.md), "Moving objects"),
 at the revision of the layout the window showed when the first object was
 changed. The host refuses a frame outside the part that lists the object
-or the layout's width, or over a container, and a layout changed since
-(306, the changes dropped and the layout read again); another refusal keeps
-the changes. A new field drawn meanwhile is placed after them, on the
-layout they made. Revert Layout drops them. While a layout has unsaved
-changes (moved or deleted objects or a new field), another layout, another mode and
-New Layout/Report are refused with an alert asking for Save Layout or
+or the layout's width, or over a container. A refusal keeps the moves,
+resizes and pending deletions, including any that have yet to be sent.
+Revert Layout discards them. A new field is placed after them on the layout
+they made.
+
+If another client changed the layout (306), OpenMaker reads it again.
+When the stored objects, their attributes and indexes are unchanged (for
+example, the other client added a Footer), a second Save Layout can apply
+the moves and deletions made on the refused revision. The host checks the
+new revision and the frames again. A change to even one unrelated object
+keeps the old revision check in place. An uncertain reply also keeps the
+original check, so retry can recognize an edit the host already applied.
+This is OpenMaker's choice. FileMaker Pro locks the layout during editing
+([#1158](https://github.com/OpenMaker-Dev/openmaker/issues/1158)).
+
+While a layout has unsaved changes, switching layouts, changing modes or
+choosing New Layout/Report brings up an alert asking for Save Layout or
 Revert Layout. The desktop close controls check the affected drafts. A
 document window's close button checks that window, File > Close checks the
 file's windows, and Quit checks every open file. A layout save awaiting
 the host also keeps the affected windows open. After a connection drops,
 Revert Layout can still discard the local draft so the window can close.
-A script's Close Window step targeting another window can still discard
-its draft ([#978](https://github.com/OpenMaker-Dev/openmaker/issues/978)).
+The [Close Window script step](https://github.com/OpenMaker-Dev/openmaker/issues/978)
+checks the target and all its cards before closing any of them. A layout
+draft or a save in progress keeps them all open and returns error 3.
+This refusal is OpenMaker's choice, unmeasured in FileMaker Pro.
 Explicit saving, the handle sizes and the outline are OpenMaker's choices.
 FileMaker Pro saves layout changes when the user leaves or confirms them.
 
@@ -3015,9 +3107,8 @@ any moves, on the layout the moves made, with the operation `om-author`'s
 "Deleting objects"), and a new field after them. Revert Layout brings the
 objects back. A selected object that cannot be deleted yet (a group,
 portal, tab or slide control, popover or button bar, or an object inside
-one) answers with an alert saying which objects can. A layout changed since
-it was shown is refused (306): the deletions are dropped and the layout
-read again.
+one) answers with an alert saying which objects can. A conflict keeps the
+deletions pending under the same retry rules as a move.
 
 **A field's control style.** With a field object selected, the
 Inspector's Data tab offers Control style, FileMaker Pro's seven items in
@@ -3771,7 +3862,8 @@ Limits:
   there. Cut puts the selection on the clipboard before it is refused.
 - **Records without access through a layout** the set shows (#707):
   the account opens, and on that layout every record-bound field object,
-  related field, portal cell and merge field shows `<No Access>`, with no
+  related field, portal cell and merge field shows `<No Access>` (a text
+  object's layout calculation too [I]), with no
   editor and no Tab stop, while the layout's labels and shapes draw and
   the found set's count shows, as FileMaker Pro 26.0.3 draws it. No hide
   condition, conditional format, calculated label or tooltip is evaluated

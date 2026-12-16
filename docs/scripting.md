@@ -464,8 +464,13 @@ and OnWindowTransaction, as FileMaker Server's engine answered them
   In a [found-set portal](https://github.com/OpenMaker-Dev/openmaker/issues/1873)
   on a saved record in Browse, Go to Portal Row makes the requested
   record current. With Select on, the script selects the whole row.
-  With Select off, the script reports an active field, but during a pause
-  the desktop can leave it [without an editor](https://github.com/OpenMaker-Dev/openmaker/issues/1879).
+  With Select off, the script activates a field. During a pause, the
+  desktop gives [keyboard focus](https://github.com/OpenMaker-Dev/openmaker/issues/1879)
+  to an editable text box on the current row when its record ID and
+  position match the current record. This covers the first repetition
+  of a field on the layout's own occurrence. Continue passes the typed
+  text to the script for Commit or Revert. FileMaker Pro activated a
+  field in the local comparison. Typing during a pause is unmeasured.
   Next and Previous count from the current record. Selecting it leaves an
   edit open. A number outside the found set returns 101 and keeps the
   selection. Moving to another record commits pending edits. In the
@@ -590,6 +595,16 @@ and OnWindowTransaction, as FileMaker Server's engine answered them
   brings the editor's tab panel forward when it enters a portal field
   or a [field of the layout's own table](https://github.com/OpenMaker-Dev/openmaker/issues/1687),
   with or without Select/perform (inferred without it for a portal).
+  If [an exit trigger changes layouts](https://github.com/OpenMaker-Dev/openmaker/issues/1688)
+  before Go to Field enters a portal, OpenMaker looks for the field
+  on the new layout. An empty layout gives error 102. A duplicate
+  layout brings the portal's panel forward and enters its first row.
+  These cases matched FileMaker Pro. Matching by occurrence and field
+  when object IDs are reused is inferred. If the step already chose
+  a related record or draft, changing layouts still gives 101.
+  OpenMaker stops the script with error 3 if the move has only an
+  object ID from the old layout or if the new layout shows the field
+  outside a matching portal. These refusals are unmeasured in FileMaker Pro.
   In Browse, Go to Field selects a [calendar date](https://github.com/OpenMaker-Dev/openmaker/issues/1702)
   of the layout's own table when it enters the field. The script sees
   the selection before the editor is drawn. The trials used calendars
@@ -679,16 +694,24 @@ and OnWindowTransaction, as FileMaker Server's engine answered them
   refused discard keeps the edit. This is an OpenMaker safeguard,
   unmeasured in FileMaker Pro
   ([#1907](https://github.com/OpenMaker-Dev/openmaker/issues/1907)).
-- The Close Window script step returns error 3 if the desktop left a
-  hidden edit out of the script's copy of the target window or any of
-  its cards. The step checks all of them before switching windows,
-  committing or closing anything. This applies to the current window,
-  a named window and the last window of a file. At the start of a new
-  script run, the worker also checks windows in other files. If either
-  copy of a window marks an edit as hidden, the worker takes the
-  desktop's copy before a script in that file can update or close the
-  window ([#1916](https://github.com/OpenMaker-Dev/openmaker/issues/1916)).
-  A change during the run can still leave the check out of date.
+- Before the Close Window script step switches windows, commits a
+  record or closes a card, it checks the target window and all its
+  cards. A [layout draft or a layout save in progress](https://github.com/OpenMaker-Dev/openmaker/issues/978)
+  in any of them gives error 3. The desktop checks at the time of the
+  step, so this includes changes made while a script was paused.
+  The script receives the result even when another file's window
+  is in front and has lost its connection.
+
+  The step also returns 3 if the desktop left a hidden record edit out
+  of the script's copy of any of those windows. Both checks apply to
+  the current window, a named window and the last window of a file.
+  At the start of a new run, the worker also checks windows in other
+  files. If either copy of a window marks an edit as hidden, the
+  worker takes the desktop's copy before a script in that file can
+  update or close the window
+  ([#1916](https://github.com/OpenMaker-Dev/openmaker/issues/1916)).
+  A change during the run can still leave the hidden edit check out
+  of date.
   This is an OpenMaker safeguard, unmeasured in FileMaker Pro
   ([#1912](https://github.com/OpenMaker-Dev/openmaker/issues/1912)).
 - A script that starts without the hidden edit can still read and
@@ -861,6 +884,15 @@ window keeps explicit choices by layout when navigating away and
 back. Changing the selection expires cached session results. These
 client rules are inferred. Server calculations still check the saved
 current panel first.
+
+`GetLayoutObjectAttribute`, `Get ( ActiveLayoutObjectName )`, and
+`FieldNames` and `FieldIDs` with an empty layout name read the layout
+the window shows by its id, so a layout that shares its name with
+another answers for itself. A host without a window id reads the first
+listed layout of that name. Another open file has no window layout
+there, so `FieldNames ( other file ; "" )` lists nothing. How FileMaker
+treats layouts with the same name, and an empty layout name for another
+file, is unmeasured.
 
 All 140 Get selectors were measured on the server across 19 script
 states and in file context, where every Design function but
@@ -1266,6 +1298,10 @@ Open items:
   does. The write commits with the current record. Partial insertion,
   implicit creation of a related record, and clipboard, index and last
   visited steps with explicit related record targets fail with error 3.
+  For a field in another table, only Insert Calculated Result and
+  Insert Text with Select can enter a portal row's Number (see
+  [portal focus](#portal-focus-between-desktop-scripts)). Other inserts
+  fail with error 3.
   Shared globals still address the session's value. The related insertion
   limits are OpenMaker's. FileMaker Pro 26.1.1 has not been compared for
   these cases ([#531](https://github.com/OpenMaker-Dev/openmaker/issues/531)).
@@ -1384,7 +1420,11 @@ Open items:
   verifies certificates even when a script turns that off (deliberate),
   refuses with 3 cURL options that could split the request (a method
   or header with CR or LF, framing headers that disagree with the body),
-  which cURL would send, and a cancelled transfer keeps its connection
+  which cURL would send, sends a variable named in its data (`-d @$var`)
+  as its text in the file's formats, as `GetAsText` gives it (the text
+  FileMaker sends for a number, date or time is unmeasured), refuses with
+  3 one holding a container (what FileMaker sends is unmeasured), and
+  a cancelled transfer keeps its connection
   until the server answers or the transfer's time limit passes (the step
   itself ends at once).
 - Script Workspace does not save to FileMaker Server. It saves step edits
@@ -1536,9 +1576,11 @@ uses it yet.
 - While it is open, `Runtime::run` returns `RunState::Debugger` before a
   step at which it stops:
   - the first step of a script started while no script runs (scripts
-    queued to run after the current ones do not count as running, and a
-    trigger on top of a script waiting for its first step is no new
-    script);
+    queued to run after the current ones do not count as running until
+    those have ended; a script started with Exit on top, in place of the
+    current one, keeps them queued after it, but one queued at the bottom
+    or one that cannot start lets them run; a trigger on top of a script
+    waiting for its first step is no new script);
   - a step with a breakpoint (flag `0x100000`);
   - the next step after a finished Step Over, Step Into or Step Out;
   - with `set_pause_on_error`, the next step after a step whose error is
@@ -1547,7 +1589,8 @@ uses it yet.
 - `Runtime::debug` continues with Run, Step Over, Step Into or Step Out,
   from a stop or from a Pause/Resume Script pause in a script it shows.
   It does not stop again at the step it continued from, so Run from a
-  breakpoint passes it.
+  breakpoint passes it, also when a trigger runs on top of the script
+  first and stops and continues there itself.
 - A stop belongs to its script and step. A trigger that runs on top of it
   follows the same rules, and its own stops and commands leave the lower
   stop, which holds again when its script is back on top there. A stop
@@ -1555,7 +1598,8 @@ uses it yet.
   forgotten, so no other script takes it over.
 - A failed step's error belongs to the script whose step it was, also
   when a trigger let the step run, or the debugger opened while it was
-  waiting. It stops that script, not one that runs on top first.
+  waiting. It stops that script, not one that runs on top first, and the
+  error of a step of that one does not replace it.
 - `Runtime::set_next_step` moves the current script's pointer while
   stopped. It is refused while a script transaction is open, since a jump
   could pass its Commit Transaction or reach another one. `Runtime::halt`
@@ -1574,6 +1618,9 @@ Choices not compared with FileMaker (script-runtime.md U17):
   or off, and at the end after a failed last step;
 - that a trigger script fired by a step counts as a sub-script for Step
   Over and Step Out;
+- that a script queued after the current ones is a caller of a trigger
+  once it runs, and not of a script started with Exit in place of the
+  current one;
 - that the Call Stack lists an Executable Only script's name;
 - what Set Next Step does across a block's boundaries (If, Loop), where
   OpenMaker follows the cached jump indexes as for any step; and that it
@@ -2334,9 +2381,23 @@ line leaves the count at 1. Changing another line brings it to 2.
 Changing one line and deleting another brings it to 3. The desktop
 uses the current window's edits for both scripts and layout calculations.
 Counts during typing, across windows and through multiple relationships
-are inferred. In two further trials, OpenMaker stopped at
+are inferred.
+
 [Insert Text with Select](https://github.com/OpenMaker-Dev/openmaker/issues/1809)
-on a saved or blank row before it could report a count.
+on a selected saved row enters the related Number as Insert Calculated
+Result does, under the same conditions (see
+[a saved related row](#aggregates-on-a-saved-related-row)). As in the
+local comparison, inserts on saved rows 2 then 1 each return 0 and
+give state and count 2/2 then 2/3. Revert returns them to 0/0 and
+leaves the stored records unchanged. On the blank creation row the
+step still stops with error 3. FileMaker read 2/1 there while the
+price stayed entered, but OpenMaker would count the new line at once,
+and a second insert into that line is not supported
+([#2017](https://github.com/OpenMaker-Dev/openmaker/issues/2017)).
+Insert Text into a line begun by Set Field follows Insert Calculated
+Result's rule for that case, which is inferred for Insert Text. Empty
+text on a portal row is refused (3). Commit after these inserts and
+the OnRecordRevert timing are unmeasured.
 
 [Deleting the only draft](https://github.com/OpenMaker-Dev/openmaker/issues/1803)
 leaves the parent open with state 2 and count 1. Commit Records or

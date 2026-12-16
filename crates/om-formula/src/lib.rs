@@ -42,7 +42,7 @@ pub use names::{Function, NameTable, Names, NoNames};
 pub use number::{Decimal, Number, FORMAT_FLOAT, FORMAT_SCIENTIFIC};
 pub use operand::{Field, Key, PluginFunctionId, Style, Symbol, Text};
 pub use parse::{compile, compile_tokens, Compiled, Context, MAX_NESTING};
-pub use print::{print, FIELD_MISSING, FUNCTION_MISSING, TABLE_MISSING};
+pub use print::{print, print_into, FIELD_MISSING, FUNCTION_MISSING, TABLE_MISSING};
 
 /// Whether a field or table occurrence name must be written `${name}` in a
 /// formula to read back as one name (`DBCalcScan::QuoteName`): it is

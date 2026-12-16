@@ -136,6 +136,38 @@ pub enum Hold<'h, 'a> {
     Transaction(&'h mut Transaction<'a>),
 }
 
+/// Why a write of the transaction was not made ([`Transaction::replace`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum WriteError {
+    /// What the file cannot hold there, or a write the operation may not
+    /// make: the reason, for a log line or a reply.
+    Refused(String),
+    /// A read the write needed failed (the store engine's; the file
+    /// engine's never fail): the transaction met a failed read and is never
+    /// stored (docs/server-storage.md 5, "A read that fails").
+    Unread(ReadError),
+}
+
+/// A refusal's reason; for a failed read, that a read failed and no more:
+/// the error names the path read in full (a record's key, an index's key,
+/// which is the text indexed) and the storage's own reason, and an
+/// operation's answer and the log print a write's error as it is (a
+/// commit's refusal, `Transaction::refuse`).
+impl std::fmt::Display for WriteError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            WriteError::Refused(reason) => f.write_str(reason),
+            WriteError::Unread(_) => f.write_str("a read the write needed failed"),
+        }
+    }
+}
+
+impl From<WriteError> for String {
+    fn from(error: WriteError) -> String {
+        error.to_string()
+    }
+}
+
 /// A transaction on a file's tree, over the file engine's store: what an
 /// operation reads and the changes it makes, kept so that the engine can
 /// store them or take them back (docs/server-storage.md 5, "The
@@ -217,6 +249,9 @@ pub struct Transaction<'a> {
     /// The check of its writes, in tests (`super::checking`).
     #[cfg(debug_assertions)]
     pub(super) check: Option<Box<super::checking::Check>>,
+    /// The first read of the transaction that failed: through it, by its
+    /// loan or by a write's own read ([`Self::failed_read`]).
+    unread: std::sync::OnceLock<ReadError>,
 }
 
 /// `write` run over a transaction of `store`, its writes checked as the
@@ -292,7 +327,47 @@ impl<'a> Transaction<'a> {
             beside_before_savepoint: false,
             #[cfg(debug_assertions)]
             check: None,
+            unread: std::sync::OnceLock::new(),
         }
+    }
+
+    /// `written`, a write's answer, its failed read noted
+    /// ([`Self::failed_read`]).
+    fn noted<T>(&self, written: Result<T, WriteError>) -> Result<T, WriteError> {
+        if let Err(WriteError::Unread(error)) = &written {
+            self.note(error);
+        }
+        written
+    }
+
+    /// Note `error`, a read of the transaction that failed: the first is
+    /// kept ([`Self::failed_read`]). A read refused for its limit
+    /// (`ReadError::TooLarge`) is no failed read.
+    fn note(&self, error: &ReadError) {
+        if matches!(error, ReadError::Unreadable { .. }) {
+            let _ = self.unread.set(error.clone());
+        }
+    }
+
+    /// `read`, a read's answer, its failure noted ([`Self::failed_read`]).
+    fn read<T>(&self, read: Result<T, ReadError>) -> Result<T, ReadError> {
+        if let Err(error) = &read {
+            self.note(error);
+        }
+        read
+    }
+
+    /// The first read of the transaction that failed, if one did: a read
+    /// through it ([`View`]), its loan's, a write's own, or one the store
+    /// engine's backing made for itself or that broke its draft (its
+    /// `failed`). A transaction that met one is never stored
+    /// (docs/server-storage.md 5, "A read that fails"); the file engine's
+    /// reads never fail, so on it only a test's failed read is met.
+    pub fn failed_read(&self) -> Option<ReadError> {
+        self.unread
+            .get()
+            .cloned()
+            .or_else(|| self.backing.read_failure())
     }
 
     /// Check the operation's reads and writes (`super::checking`).
@@ -311,7 +386,7 @@ impl<'a> Transaction<'a> {
     /// (`om_hbam::writer::put_refusals`) is refused, for a log line, and
     /// changes nothing; within a commit's upkeep ([`Self::upkeep`]) it is
     /// not asked.
-    pub fn replace(&mut self, path: Vec<Vec<u8>>, node: OwnedNode) -> Result<(), String> {
+    pub fn replace(&mut self, path: Vec<Vec<u8>>, node: OwnedNode) -> Result<(), WriteError> {
         self.put_node(path, node, false)
     }
 
@@ -326,7 +401,7 @@ impl<'a> Transaction<'a> {
         &mut self,
         path: Vec<Vec<u8>>,
         node: OwnedNode,
-    ) -> Result<(), String> {
+    ) -> Result<(), WriteError> {
         self.put_node(path, node, true)
     }
 
@@ -345,7 +420,7 @@ impl<'a> Transaction<'a> {
         &mut self,
         path: Vec<Vec<u8>>,
         node: OwnedNode,
-    ) -> Result<(), String> {
+    ) -> Result<(), WriteError> {
         let how = Writing {
             upkeep: self.upkeep,
             counted: false,
@@ -359,7 +434,7 @@ impl<'a> Transaction<'a> {
         path: Vec<Vec<u8>>,
         node: OwnedNode,
         counted: bool,
-    ) -> Result<(), String> {
+    ) -> Result<(), WriteError> {
         let how = Writing {
             upkeep: self.upkeep,
             counted,
@@ -373,11 +448,12 @@ impl<'a> Transaction<'a> {
         path: Vec<Vec<u8>>,
         node: OwnedNode,
         how: Writing,
-    ) -> Result<(), String> {
+    ) -> Result<(), WriteError> {
         self.assert_not_lent(&path, true);
         #[cfg(debug_assertions)]
         let recorded = self.check.as_ref().map(|_| node.clone());
-        let Some(written) = self.backing.write(&path, Some(node), how)? else {
+        let written = self.backing.write(&path, Some(node), how);
+        let Some(written) = self.noted(written)? else {
             return Ok(());
         };
         #[cfg(debug_assertions)]
@@ -390,7 +466,7 @@ impl<'a> Transaction<'a> {
     }
 
     /// Put `node`, without children, at `path` ([`Self::replace`]).
-    pub fn put(&mut self, path: Vec<Vec<u8>>, node: OwnedNode) -> Result<(), String> {
+    pub fn put(&mut self, path: Vec<Vec<u8>>, node: OwnedNode) -> Result<(), WriteError> {
         let node = OwnedNode {
             children: Vec::new(),
             ..node
@@ -400,14 +476,15 @@ impl<'a> Transaction<'a> {
 
     /// Remove the node at `path` and everything under it
     /// (`om_store::tree::Edit::Delete`).
-    pub fn remove(&mut self, path: Vec<Vec<u8>>) -> Result<(), String> {
+    pub fn remove(&mut self, path: Vec<Vec<u8>>) -> Result<(), WriteError> {
         self.assert_not_lent(&path, true);
         let how = Writing {
             upkeep: self.upkeep,
             counted: false,
             unchecked: false,
         };
-        let Some(written) = self.backing.write(&path, None, how)? else {
+        let written = self.backing.write(&path, None, how);
+        let Some(written) = self.noted(written)? else {
             return Ok(());
         };
         #[cfg(debug_assertions)]
@@ -508,7 +585,8 @@ impl<'a> Transaction<'a> {
         let segments: Vec<&[u8]> = path.iter().map(Vec::as_slice).collect();
         // A read that fails as the store engine looks for the node fails
         // the loan before `work` runs.
-        let taken = self.backing.lend(&segments)?;
+        let taken = self.backing.lend(&segments);
+        let taken = self.read(taken)?;
         #[cfg(debug_assertions)]
         if let Some(check) = &mut self.check {
             check.lend(path);
@@ -527,7 +605,10 @@ impl<'a> Transaction<'a> {
         }
         let done = done.unwrap_or_else(|panic| std::panic::resume_unwind(panic));
         match failed {
-            Some(error) => Err(error),
+            Some(error) => {
+                self.note(&error);
+                Err(error)
+            }
             None => done,
         }
     }
@@ -755,20 +836,11 @@ impl<'a> Transaction<'a> {
         self.backing.is_read_only()
     }
 
-    /// Whether a write's error is a read that failed beneath the backing
-    /// (the store engine's: a write reads the node it replaces), not a
-    /// refusal of what the write asks: the operation then ends as on any
-    /// read that failed (docs/server-storage.md 5, "A read that fails").
-    /// Never on the file engine, whose reads do not fail.
-    pub(super) fn read_failed(&self) -> bool {
-        self.backing.read_failed()
-    }
-
     /// A write the operation needed was refused ([`Self::replace`]): the
     /// engine takes back the rest of its commit and fails its save, as
     /// content the file cannot hold.
-    pub fn refuse(&mut self, reason: String) {
-        self.backing.refuse(reason);
+    pub fn refuse(&mut self, reason: impl Into<String>) {
+        self.backing.refuse(reason.into());
     }
 
     /// GenerateMemberKey's issued keys are being written (op86).
@@ -915,11 +987,13 @@ enum Loan {
     /// The file engine's: the node moved out of its tree.
     File(Arc<OwnedNode>),
     /// The store engine's: a frozen version of the tree as written, read
-    /// at the lent path, and the first read of it that failed.
+    /// at the lent path, the values held in pieces at or beneath it (read
+    /// whole), and the first read of it that failed.
     #[cfg(any(test, debug_assertions))]
     Store {
         frozen: Frozen<Beneath>,
         path: Vec<Vec<u8>>,
+        split: Vec<Vec<Vec<u8>>>,
         failed: Arc<Mutex<Option<ReadError>>>,
     },
 }
@@ -930,12 +1004,19 @@ impl Lent {
         Lent(Loan::File(Arc::new(node)))
     }
 
-    /// The store engine's loan of the subtree at `path` of `frozen`.
+    /// The store engine's loan of the subtree at `path` of `frozen`, the
+    /// values the store holds in pieces at or beneath it (`split`) read
+    /// whole, as the file engine's tree holds them.
     #[cfg(any(test, debug_assertions))]
-    pub(crate) fn store(frozen: Frozen<Beneath>, path: Vec<Vec<u8>>) -> Lent {
+    pub(crate) fn store(
+        frozen: Frozen<Beneath>,
+        path: Vec<Vec<u8>>,
+        split: Vec<Vec<Vec<u8>>>,
+    ) -> Lent {
         Lent(Loan::Store {
             frozen,
             path,
+            split,
             failed: Arc::default(),
         })
     }
@@ -961,13 +1042,26 @@ impl Lent {
             Loan::Store {
                 frozen,
                 path: lent,
+                split,
                 failed,
             } => {
                 let mut full: Vec<&[u8]> = lent.iter().map(Vec::as_slice).collect();
                 full.extend_from_slice(path);
+                // Beneath a value held in pieces: nothing there.
+                let pieces = |at: &Vec<Vec<u8>>| {
+                    at.len() < full.len() && at.iter().zip(&full).all(|(a, f)| a.as_slice() == *f)
+                };
+                if split.iter().any(pieces) {
+                    return None;
+                }
                 let read = PagedView::open(frozen.reader(), frozen.root()).and_then(|view| {
-                    view.subtree(&full, super::NO_LIMIT)
-                        .map(|node| node.map(Cow::into_owned))
+                    match view.subtree(&full, super::NO_LIMIT)? {
+                        Some(node) => {
+                            super::backing::store::made_whole(&full, node.into_owned(), split)
+                                .map(Some)
+                        }
+                        None => Ok(None),
+                    }
                 });
                 match read {
                     Ok(node) => node.map(Cow::Owned),
@@ -1007,8 +1101,8 @@ impl View for Transaction<'_> {
     fn node(&self, path: &[&[u8]]) -> Result<Option<Head<'_>>, ReadError> {
         self.assert_not_lent(path, false);
         #[cfg(test)]
-        self.read_fault(path)?;
-        let ours = self.backing.head(path)?;
+        self.read(self.read_fault(path))?;
+        let ours = self.read(self.backing.head(path))?;
         #[cfg(debug_assertions)]
         if let Some(check) = &self.check {
             let owned = ours.clone().map(Head::into_owned);
@@ -1026,8 +1120,8 @@ impl View for Transaction<'_> {
     ) -> Result<Option<Cow<'_, OwnedNode>>, ReadError> {
         self.assert_not_lent(path, true);
         #[cfg(test)]
-        self.read_fault(path)?;
-        let ours = self.backing.subtree(path, limit);
+        self.read(self.read_fault(path))?;
+        let ours = self.read(self.backing.subtree(path, limit));
         #[cfg(debug_assertions)]
         if let Some(check) = &self.check {
             let owned = ours.clone().map(|node| node.map(Cow::into_owned));
@@ -1049,11 +1143,9 @@ impl View for Transaction<'_> {
     ) -> Result<bool, ReadError> {
         self.assert_not_lent(path, true);
         #[cfg(test)]
-        self.read_fault(path)?;
+        self.read(self.read_fault(path))?;
         let given = out.len();
-        let more = self
-            .backing
-            .children_page(path, from, direction, max, out)?;
+        let more = self.read(self.backing.children_page(path, from, direction, max, out))?;
         #[cfg(debug_assertions)]
         if let Some(check) = &self.check {
             let owned = (owned_children(&out[given..]), more);
@@ -1081,11 +1173,12 @@ impl View for Transaction<'_> {
     ) -> Result<bool, ReadError> {
         self.assert_not_lent(path, true);
         #[cfg(test)]
-        self.read_fault(path)?;
+        self.read(self.read_fault(path))?;
         let given = out.len();
-        let more = self
-            .backing
-            .subtrees_page(path, from, direction, max, limit, out);
+        let more = self.read(
+            self.backing
+                .subtrees_page(path, from, direction, max, limit, out),
+        );
         #[cfg(debug_assertions)]
         if let Some(check) = &self.check {
             let owned = more.clone().map(|more| {
@@ -1115,9 +1208,9 @@ impl View for Transaction<'_> {
     ) -> Result<Option<Vec<Vec<u8>>>, ReadError> {
         self.assert_not_lent(path, true);
         #[cfg(test)]
-        self.read_fault(path)?;
+        self.read(self.read_fault(path))?;
         let given = out.len();
-        let resume = self.backing.walk_page(path, after, max, out)?;
+        let resume = self.read(self.backing.walk_page(path, after, max, out))?;
         #[cfg(debug_assertions)]
         if let Some(check) = &self.check {
             let owned = (owned_steps(&out[given..]), resume.clone());
@@ -1137,14 +1230,14 @@ impl View for Transaction<'_> {
     /// besides what changed between versions.
     fn changed_since(&self, path: &[&[u8]], since: Version) -> Result<bool, ReadError> {
         let owned: Vec<Vec<u8>> = path.iter().map(|segment| segment.to_vec()).collect();
-        Ok(self.written.touches(&owned) || self.backing.changed_since(path, since)?)
+        Ok(self.written.touches(&owned) || self.read(self.backing.changed_since(path, since))?)
     }
 
     fn count_children(&self, path: &[&[u8]]) -> Result<usize, ReadError> {
         self.assert_not_lent(path, true);
         #[cfg(test)]
-        self.read_fault(path)?;
-        let ours = self.backing.count_children(path)?;
+        self.read(self.read_fault(path))?;
+        let ours = self.read(self.backing.count_children(path))?;
         #[cfg(debug_assertions)]
         if let Some(check) = &self.check {
             check.read("count", path, &ours, |view| {

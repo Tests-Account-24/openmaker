@@ -3,14 +3,18 @@
 //! aggregates, `GetNthRecord`) and Go to Related Record shows, through the
 //! file's relationship graph as `om_data::host` reads it, on the records
 //! as the session sees them (its open record and transaction included).
+//! Each hop applies the predicates the client's reads apply: for one
+//! two-key relationship whose second target is a constant global, the
+//! first equality alone (file-metadata.md 4.3).
 //!
 //! A hop whose predicates are all `=` (and `×`) is answered from the right
 //! field's value index, built on demand and then stored as for a client's
-//! join (query-program.md 7.1); other operators, and tables the session's
-//! transaction changed, are matched by scanning the right table. A match
-//! field on the side travelled from may be an unstored calculation, which is
-//! evaluated on each record ([`super::calculated`]); on the other side it
-//! never matches, as in FileMaker, where such a relationship is invalid.
+//! join (query-program.md 7.1); other operators, tables the session's
+//! transaction changed, and a hop whose read dropped predicates are
+//! matched by scanning the right table. A match field on the side
+//! travelled from may be an unstored calculation, which is evaluated on
+//! each record ([`super::calculated`]); on the other side it never
+//! matches, as in FileMaker, where such a relationship is invalid.
 //! The related set is in creation order unless the relationship sorts the
 //! direction travelled (file-metadata.md 4.3 step 3): then in its sort
 //! order, the order of a path being its last relationship's.
@@ -19,32 +23,44 @@ use std::borrow::Cow;
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
-use om_calc::ops::{self, CompareOp};
 use om_calc::{CalcError, Ctx, Value, ValueType};
 use om_data::host::{
-    relationship_missing, CalcSchema, CalcSource, FieldClass, Hop, JoinOp, RecordValues, TableDef,
+    join_compare_op, join_matches_in, relationship_missing, CalcSchema, CalcSource, FieldClass,
+    Hop, JoinOp, RecordValues, TableDef, VALUE_SEPARATORS,
 };
 use om_hbam::slot::{be_uint, uint_segment};
 use om_hbam::{FieldKind, RidList};
+use om_query::keys::TextKeys;
 use om_scripts::runtime::{ErrorCode, HostError, HostResult, LayoutTarget, RelatedRecords};
 
 use super::{values, FindSource, ServerHost, Window, INDEXES, VALUE_INDEX};
 use crate::engine::NO_LIMIT;
 use crate::modcount;
 
-/// A stored time or timestamp as its plain value, for a relationship's keys
-/// and comparisons. A time stored as `13:30` matches a text or number field
-/// by its formatted value (`13:30:00`, `133000`), as it did before values
-/// kept their stored text, so an existing file's relationships still select
-/// the same related records. Against a time or timestamp field the time
-/// itself is compared either way. What FileMaker matches across these types
-/// is unmeasured.
+/// A stored time or timestamp as its plain value, for a relationship's index
+/// keys ([`ServerHost::index_lookup`]); the scan compares it the same way
+/// ([`join_matches_in`]). A time stored as `13:30` matches a text or number
+/// field by its formatted value (`13:30:00`, `133000`), as it did before
+/// values kept their stored text, so an existing file's relationships still
+/// select the same related records. Against a time or timestamp field the
+/// time itself is compared either way. What FileMaker matches across these
+/// types is unmeasured.
 fn plain_temporal(value: &Value) -> Cow<'_, Value> {
     match value {
         Value::TimeText(time, _) => Cow::Owned(Value::Time(*time)),
         Value::TimestampText(stamp, _) => Cow::Owned(Value::Timestamp(*stamp)),
         other => Cow::Borrowed(other),
     }
+}
+
+/// Whether `value` is text with no nonempty line, only separators (CR, LF,
+/// U+2028, U+2029). Such a value shares no line with any key
+/// ([`join_matches_in`]), but a Text field's index keys it as the empty
+/// text, the key of the records whose field is empty
+/// (`om_query::keys::value_keys`).
+fn no_line(value: &Value) -> bool {
+    matches!(value, Value::Text(text) | Value::InvalidDate(text)
+        if text.as_str().split(VALUE_SEPARATORS).all(str::is_empty))
 }
 
 /// The session's records as calculation data (`om_data::host`).
@@ -123,7 +139,8 @@ impl SessionSource<'_> {
             // Each predicate's match values first: a predicate with none
             // relates nothing, whatever any index holds, so no index is
             // read (an empty match value never matches, file-metadata.md
-            // 4.3).
+            // 4.3). Into a Text field, neither does text of separators
+            // alone ([`no_line`]), as the scan finds.
             let mut lookups = Vec::new();
             for predicate in &hop.predicates {
                 if predicate.op == JoinOp::Cartesian {
@@ -132,7 +149,10 @@ impl SessionSource<'_> {
                 let Some(right) = to.fields.get(&predicate.right) else {
                     continue 'records;
                 };
-                let values = self.match_values(from, hop.from, record, predicate.left)?;
+                let mut values = self.match_values(from, hop.from, record, predicate.left)?;
+                if right.value_type == ValueType::Text {
+                    values.retain(|value| !no_line(value));
+                }
                 if values.is_empty() {
                     continue 'records;
                 }
@@ -152,7 +172,15 @@ impl SessionSource<'_> {
     /// comparing every record of its table as the session sees it: any
     /// operator, with the field types' comparison (file-metadata.md 4.3,
     /// `om_data::host::related_by_scan` for one hop). The right side reads
-    /// stored values only.
+    /// stored values only. Each pair of repetitions is compared as the
+    /// client's scan compares it ([`join_matches_in`]): Text equality holds
+    /// when the two share a nonempty line, the lines the value index of a
+    /// Text field keys ([`Self::by_index`]). Lines are equal in the
+    /// calculation's collation and in the form the right field's index keys
+    /// text in ([`ServerHost::read_text_keys`]), so a Unicode raw index's
+    /// code units count. The index can relate more: lines whose keys
+    /// collide there, by their flattened weights or their first 219 bytes,
+    /// are not equal here.
     fn by_scan(
         &self,
         schema: &CalcSchema,
@@ -163,6 +191,18 @@ impl SessionSource<'_> {
         let (Some(from), Some(to)) = (schema.table_of(hop.from), schema.table_of(hop.to)) else {
             return Err(relationship_missing());
         };
+        // The form a Text target's index keys text in, for its equality.
+        let forms: Vec<Option<TextKeys>> = hop
+            .predicates
+            .iter()
+            .map(|p| {
+                let text = to
+                    .fields
+                    .get(&p.right)
+                    .is_some_and(|f| f.value_type == ValueType::Text);
+                (p.op == JoinOp::Equal && text).then(|| self.host.read_text_keys(to.id, p.right))
+            })
+            .collect();
         let keys = sources
             .iter()
             .map(|&record| {
@@ -184,20 +224,13 @@ impl SessionSource<'_> {
                 .collect::<Result<Vec<_>, _>>()?;
             let matches = keys.iter().any(|ours| {
                 hop.predicates.iter().enumerate().all(|(i, p)| {
-                    let op = match p.op {
-                        JoinOp::Cartesian => return true,
-                        JoinOp::Equal => CompareOp::Eq,
-                        JoinOp::NotEqual => CompareOp::Ne,
-                        JoinOp::Less => CompareOp::Lt,
-                        JoinOp::LessEqual => CompareOp::Le,
-                        JoinOp::Greater => CompareOp::Gt,
-                        JoinOp::GreaterEqual => CompareOp::Ge,
+                    let Some(op) = join_compare_op(p.op) else {
+                        return true;
                     };
                     ours[i].iter().any(|a| {
-                        let a = plain_temporal(a);
                         theirs[i]
                             .iter()
-                            .any(|b| ops::compare_op(&a, op, &plain_temporal(b), cx).is_true(cx))
+                            .any(|b| join_matches_in(a, op, b, forms[i], cx))
                     })
                 })
             });
@@ -236,10 +269,24 @@ impl CalcSource for SessionSource<'_> {
         to: u64,
         cx: &Ctx,
     ) -> Result<Arc<[u64]>, CalcError> {
-        let path = schema.path(from, to).ok_or_else(relationship_missing)?;
+        // The client's read predicates, not the stored path's. A hop whose
+        // predicates the read dropped is still scanned, as its stored
+        // predicates were (their global target has no index): the index
+        // would relate keys that collide only there, which the client
+        // checks again and `by_index` does not (#2045), and it fails with
+        // 3 in a language this server cannot key.
+        let path = schema
+            .related_read_path(from, to)
+            .ok_or_else(relationship_missing)?;
+        let stored = schema.path(from, to).unwrap_or_default();
         let mut records = vec![record];
-        for hop in &path {
-            records = match self.by_index(schema, hop, &records, cx)? {
+        for (n, hop) in path.iter().enumerate() {
+            let found = if stored.get(n) == Some(hop) {
+                self.by_index(schema, hop, &records, cx)?
+            } else {
+                None
+            };
+            records = match found {
                 Some(found) => found,
                 None => self.by_scan(schema, hop, &records, cx)?,
             };
@@ -256,6 +303,24 @@ impl CalcSource for SessionSource<'_> {
 }
 
 impl ServerHost {
+    /// How the value index of text field `field` of `table` keys text: the
+    /// form its lookups read it in (`Derived::read_text_keys`), from the
+    /// same catalog and file language, English when the field's options do
+    /// not decode.
+    fn read_text_keys(&self, table: u64, field: u64) -> TextKeys {
+        self.schema
+            .catalog
+            .table(table)
+            .and_then(|t| t.field(field))
+            .and_then(|f| f.decoded_options())
+            .map_or(TextKeys::Collated, |options| {
+                om_data::rules::read_text_keys(
+                    options.index_language(),
+                    u32::from(self.locale.language.id()),
+                )
+            })
+    }
+
     /// The file's calculation schema (occurrences, relationships, custom
     /// functions), when its catalogs could be read.
     pub(super) fn calc_schema(&self) -> Option<&CalcSchema> {

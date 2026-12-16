@@ -1247,6 +1247,15 @@ impl Calculations {
         report
     }
 
+    /// At the end of paint, after `take_wanted`, the reads still in
+    /// flight for this table. Failed reads and delayed retries do not
+    /// hold up keyboard navigation.
+    pub fn awaiting_table(&self, table: u64) -> bool {
+        self.requested
+            .iter()
+            .any(|need| self.need_table(need) == Some(table))
+    }
+
     /// The table whose records a reply to `need` brings, if any: a
     /// library member's data changes no record.
     fn need_table(&self, need: &CalcNeed) -> Option<u64> {
@@ -1784,7 +1793,7 @@ pub(crate) fn session_info(
         },
         layout_table_name,
         found_count: session.total(),
-        page_number: session.preview_position().map(|p| p.0 + 1),
+        page_number: session.planned_preview_position().map(|p| p.0 + 1),
         active_record_number: session
             .total()
             .filter(|t| *t > 0)
@@ -4011,17 +4020,23 @@ impl<'a> Evaluator<'a> {
         Some(value)
     }
 
-    /// Layout text with its merge variables and symbols, optionally with
-    /// byte ranges for remapping static styles. `None` while fetching data.
+    /// Layout text with its merge variables, symbols and layout
+    /// calculations, optionally with byte ranges for remapping static
+    /// styles. Each layout calculation shows `calculations` unevaluated
+    /// when that is given. `None` while fetching data.
     pub fn merge_text_in_portal(
         &self,
         text: &str,
         record: Option<u64>,
         portal: Option<PortalRow>,
         format: Option<&om_layout::DataFormat>,
+        calculations: Option<&str>,
         track_substitutions: bool,
     ) -> Option<(String, Vec<layout::TextSubstitution>)> {
-        if !text.contains("<<$") && !text.contains("{{") {
+        if !text.contains("<<$")
+            && !text.contains("{{")
+            && !text.contains(om_layout::LAYOUT_CALCULATION)
+        {
             return Some((text.to_owned(), Vec::new()));
         }
         let context = match record {
@@ -4037,6 +4052,7 @@ impl<'a> Evaluator<'a> {
                 host,
                 text,
                 &context,
+                calculations,
                 |kind, shown| match (kind, format) {
                     (ValueType::Date | ValueType::Time, Some(format)) => {
                         crate::document::data_format::display(
@@ -4295,6 +4311,7 @@ mod tests {
                 None,
                 None,
                 Some(&format),
+                None,
                 true,
             )
             .unwrap();
@@ -5996,7 +6013,14 @@ mod tests {
             assert_eq!(state.label.as_deref(), Some(expected), "{portal:?}");
             assert_eq!(
                 evaluator
-                    .merge_text_in_portal("Row {{RecordNumber}}", Some(1), portal, None, false)
+                    .merge_text_in_portal(
+                        "Row {{RecordNumber}}",
+                        Some(1),
+                        portal,
+                        None,
+                        None,
+                        false
+                    )
                     .unwrap()
                     .0,
                 format!("Row {expected}")

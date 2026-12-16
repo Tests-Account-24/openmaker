@@ -316,7 +316,7 @@ pub(super) fn focus_ring(ui: &Ui, rect: Rect, radius: u8) {
     ui.painter().rect_stroke(
         rect.expand(0.5),
         CornerRadius::same(radius.saturating_add(2)),
-        Stroke::new(3.0, theme::FOCUS),
+        Stroke::new(3.0, theme::FOCUS_RING),
         StrokeKind::Outside,
     );
 }

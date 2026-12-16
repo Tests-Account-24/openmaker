@@ -635,6 +635,12 @@ impl Journal {
         self.refused.is_some()
     }
 
+    /// Why a write of the change was refused, as its save would say.
+    #[cfg(test)]
+    pub(crate) fn refusal(&self) -> Option<&str> {
+        self.refused.as_deref()
+    }
+
     /// Whether the change kept anything beside the tree to put back: the
     /// derived state, the bases, or that it counts as changed (a test's
     /// count, `engine::transaction::READ_FAULT_BESIDE`).
@@ -1437,6 +1443,14 @@ impl Store {
     /// file starts from.
     fn page_zero_from(&self, scn: u64) -> Vec<u8> {
         om_hbam::writer::with_change_number(self.derived.page_zero(), scn)
+    }
+
+    /// The change number the last save started from, which it wrote the
+    /// file from: what a version written byte for byte as that save wrote
+    /// it starts from.
+    #[cfg(all(test, debug_assertions))]
+    pub(crate) fn saved_from(&self) -> Option<u64> {
+        self.saved_from
     }
 
     /// How an export writes the version the store holds now

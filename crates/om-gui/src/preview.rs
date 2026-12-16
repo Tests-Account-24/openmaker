@@ -72,95 +72,79 @@ pub(crate) fn show(
     let plan = match session.report_plan() {
         Ok(Some(plan)) => plan,
         Ok(None) => {
-            ui.label("Loading report…");
+            notice(ui, "Loading report…");
             return;
         }
         Err(message) => {
-            ui.label(format!("Preview unavailable: {message}"));
+            notice(ui, format!("Preview unavailable: {message}"));
             return;
         }
     };
-    let page = session.preview_position().unwrap().0 as usize;
+    let page = session
+        .planned_preview_position()
+        .map_or(0, |p| p.0 as usize);
     let RenderState::Loaded(document) = &session.render else {
         return;
     };
-    let mut missing = false;
-    for placement in &plan.pages[page] {
-        if let Some(error) = session.preview_record_error(placement.record as u64) {
-            ui.label(format!(
-                "Preview unavailable: report records could not be loaded: {error}"
-            ));
-            return;
-        }
-        match session.record_at(placement.record as u64) {
-            None => {
-                actions.push(Action::LoadRecordRange(placement.record as u64));
-                missing = true;
-            }
-            // Groups were read for this found set's records, in order.
-            Some((_, record))
-                if session
-                    .report_group_record(placement.record as u64)
-                    .is_some_and(|id| i64::try_from(id).ok() != Some(record.id)) =>
-            {
-                ui.label("Preview unavailable: the found set changed while grouping the report");
-                return;
-            }
-            Some(_) => {}
-        }
-    }
-    if missing {
-        ui.label("Loading report records…");
-        return;
-    }
-    let pictures = session.report_pictures();
     // A picture drawn apart asks for the repaint that draws its page.
-    pictures.on_drawn(|| {
+    session.report_pictures().on_drawn(|| {
         let ctx = ui.ctx().clone();
         std::sync::Arc::new(move || ctx.request_repaint())
     });
-    let scene = report::prepare_page(
-        &document.layout,
-        &plan,
-        page,
-        pictures,
-        &mut Content {
-            session,
-            calc,
-            panels: (panels.iter())
-                .filter(|((layout, _), _)| *layout == document.layout.id)
-                .map(|((_, control), panel)| (*control, *panel))
-                .collect(),
-        },
-    );
-    let scene = match scene {
-        Ok(scene) => scene,
-        Err(error) => {
-            // Pending: a picture being drawn apart, whose drawing asks for
-            // the repaint (`on_drawn`), or data on its way.
-            ui.label(if error.code == -1 {
-                error.message
-            } else {
-                format!("Preview unavailable: {}", error.message)
-            });
+    // PDF and Print embed any decoded picture; a display texture is bounded.
+    let max_side = ui.ctx().input(|i| i.max_texture_side);
+    let mut content = Content {
+        session,
+        calc,
+        panels: (panels.iter())
+            .filter(|((layout, _), _)| *layout == document.layout.id)
+            .map(|((_, control), panel)| (*control, *panel))
+            .collect(),
+    };
+    let layout = &document.layout;
+    // What was found drawing this plan with other panels in front says
+    // nothing of these.
+    if session.preview_panels(&plan, &content.panels) {
+        ui.ctx().request_repaint();
+    }
+    let scene = match page_scene(&mut content, layout, &plan, page, max_side, actions) {
+        Ok(scene) => {
+            if session.note_preview_page(&plan, page, true) {
+                ui.ctx().request_repaint();
+            }
+            scene
+        }
+        // Pending: a picture being drawn apart, whose drawing asks for the
+        // repaint (`on_drawn`), or data on its way.
+        Err(Unshown::Loading(message)) => {
+            notice(ui, message);
+            return;
+        }
+        Err(Unshown::Refused(reason)) => {
+            // Whether any other page draws (#1368). A layout whose printed
+            // objects are refused draws none. Otherwise only the pages shown
+            // are known: trying the others would prepare them, and read
+            // their values, on this frame. Once every page failed, the
+            // report is unavailable and the navigator offers no pages.
+            let mut changed = session.note_preview_page(&plan, page, false);
+            if report::objects_refusal(layout, &plan.paper, &mut content).is_some() {
+                changed |= session.note_preview_refused(&plan);
+            }
+            // The toolbar was drawn before this page was tried.
+            if changed {
+                ui.ctx().request_repaint();
+            }
+            notice(
+                ui,
+                if session.preview_unavailable() {
+                    format!("Preview unavailable: {reason}")
+                } else {
+                    format!("Preview unavailable for page {}: {reason}", page + 1)
+                },
+            );
             return;
         }
     };
-    // PDF and Print embed any decoded picture; a display texture is bounded.
-    let max_side = ui.ctx().input(|i| i.max_texture_side);
-    if scene
-        .parts
-        .iter()
-        .flat_map(|part| &part.objects)
-        .filter_map(|object| object.picture.as_ref())
-        .any(|picture| picture.width.max(picture.height) as usize > max_side)
-    {
-        ui.label(format!(
-            "Preview unavailable: a report picture is larger than this display's \
-             {max_side}-pixel texture limit"
-        ));
-        return;
-    }
     // A new physical page starts at its top. Wheel/scrollbar motion stays on
     // that page, and zoom scales the paper without scaling application chrome.
     scroll_state.begin_paint(session);
@@ -188,6 +172,82 @@ pub(crate) fn show(
         frame.hold(ui);
     });
     scroll_state.finish(frame, &output);
+}
+
+/// Why Preview shows no page.
+enum Unshown {
+    /// Records, values or pictures are on their way.
+    Loading(String),
+    /// The page cannot be drawn, and why.
+    Refused(String),
+}
+
+/// Page `page` of `plan`, ready to paint. Missing records are asked for
+/// through `actions`.
+fn page_scene(
+    content: &mut Content<'_, '_, '_>,
+    layout: &om_layout::Layout,
+    plan: &om_layout::pagination::ReportPlan,
+    page: usize,
+    max_side: usize,
+    actions: &mut Vec<Action>,
+) -> Result<report::ReportPage, Unshown> {
+    let session = content.session;
+    let mut missing = false;
+    for placement in &plan.pages[page] {
+        let index = placement.record as u64;
+        if let Some(error) = session.preview_record_error(index) {
+            return Err(Unshown::Refused(format!(
+                "Report records could not be loaded: {error}"
+            )));
+        }
+        match session.record_at(index) {
+            None => {
+                actions.push(Action::LoadRecordRange(index));
+                missing = true;
+            }
+            // Groups were read for this found set's records, in order.
+            Some((_, record))
+                if session
+                    .report_group_record(index)
+                    .is_some_and(|id| i64::try_from(id).ok() != Some(record.id)) =>
+            {
+                return Err(Unshown::Refused(
+                    "The found set changed while grouping the report".into(),
+                ));
+            }
+            Some(_) => {}
+        }
+    }
+    if missing {
+        return Err(Unshown::Loading("Loading report records…".into()));
+    }
+    let scene = report::prepare_page(layout, plan, page, session.report_pictures(), content)
+        .map_err(|error| match error.code {
+            -1 => Unshown::Loading(error.message),
+            _ => Unshown::Refused(error.message),
+        })?;
+    if scene
+        .parts
+        .iter()
+        .flat_map(|part| &part.objects)
+        .filter_map(|object| object.picture.as_ref())
+        .any(|picture| picture.width.max(picture.height) as usize > max_side)
+    {
+        return Err(Unshown::Refused(format!(
+            "A report picture is larger than this display's {max_side}-pixel texture limit"
+        )));
+    }
+    Ok(scene)
+}
+
+/// A loading or unavailable state in place of the page, inset as Browse's
+/// are. `TEXT` keeps 5.5:1 on `PRINT_WORKSPACE`, where `CAPTION` and
+/// `WEAK_TEXT` stay under 3:1.
+fn notice(ui: &mut Ui, text: impl Into<String>) {
+    crate::content::padded(ui, |ui| {
+        ui.label(egui::RichText::new(text.into()).color(theme::TEXT));
+    });
 }
 
 /// The dashed printable-area guide Preview draws on the page. It sits on
@@ -596,6 +656,13 @@ pub(crate) fn paint(
                     }
                     let turn = object.turn;
                     let center = r.center();
+                    // What of a rect shows in the object's portal row.
+                    let visible = |r: Rect| {
+                        object
+                            .row_clip
+                            .as_ref()
+                            .map_or(r, |clip| r.intersect(rect(clip)))
+                    };
                     for line in &object.text {
                         // Overflowing field text is cut at its box.
                         let painter = match &line.clip {
@@ -650,14 +717,38 @@ pub(crate) fn paint(
                         }
                         // One accessible label per physical line, without any
                         // field editor or interaction in the read-only scene.
-                        let label: String = line.glyphs.iter().map(|g| g.2).collect();
-                        let visible = object
-                            .row_clip
-                            .as_ref()
-                            .map_or(r, |clip| r.intersect(rect(clip)));
-                        let response = ui.allocate_rect(visible, Sense::hover());
+                        // A checkbox set's lines are its items' labels, which
+                        // name the items below.
+                        if object.checks.is_empty() {
+                            let label: String = line.glyphs.iter().map(|g| g.2).collect();
+                            let response = ui.allocate_rect(visible(r), Sense::hover());
+                            response.widget_info(|| {
+                                egui::WidgetInfo::labeled(egui::Role::Label, true, &label)
+                            });
+                        }
+                    }
+                    // Each item of a checkbox set is a checkbox where it is
+                    // drawn, in its own portal row, named by its value even
+                    // when the field is too narrow for its label. As Browse
+                    // exposes a set the user may not change, it is checked or
+                    // not and disabled. Only the part of an item that the
+                    // field, its row and the part let show is exposed; an
+                    // item cut away entirely, as in the next row or past the
+                    // printable width, is not.
+                    for check in &object.checks {
+                        let shown =
+                            visible(rect(&check.item).intersect(r).intersect(rect(&part.bounds)));
+                        if !shown.is_positive() {
+                            continue;
+                        }
+                        let response = ui.allocate_rect(shown, Sense::hover());
                         response.widget_info(|| {
-                            egui::WidgetInfo::labeled(egui::Role::Label, true, &label)
+                            egui::WidgetInfo::selected(
+                                egui::Role::CheckBox,
+                                false,
+                                check.checked(),
+                                &check.value,
+                            )
                         });
                     }
                 }

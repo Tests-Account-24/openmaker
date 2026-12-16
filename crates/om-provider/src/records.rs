@@ -2,7 +2,8 @@
 //! Record, editing and Delete Record. The server's commit reply carries no
 //! status, so every write is checked by reading the record back.
 
-pub(super) mod history;
+pub(super) mod formatting;
+mod history;
 
 use super::*;
 use om_data::rules::{
@@ -1905,12 +1906,14 @@ impl NativeProvider {
         // As the host served it just now: a record its view formula is not
         // true on arrived without its values (#670).
         self.require_viewable(table.id, &text_values(&stored))?;
+        let (stored_formatting, styles) = formatting::read(&node);
+        let formatted = formatting::environment(environment, stored_formatting);
         let mut prepared = self.prepare_record(
             plan,
             (WriteMode::Update, entry, Written::Stored(record)),
             &text_values(&stored),
             changes,
-            environment,
+            formatted.as_ref().unwrap_or(environment),
         )?;
         self.refuse_related_lists(table, plan, entry, entered(&prepared.values))?;
         let locked = self
@@ -1955,9 +1958,11 @@ impl NativeProvider {
                 crate::related_lists::Holding::none(),
             ),
         )?;
-        let expected = (!checks_cells(entry) && prepared.history_styles.is_empty())
-            .then(|| expected_values(table, &prepared.values))
-            .transpose()?;
+        let expected = (!checks_cells(entry)
+            && prepared.history_styles.is_empty()
+            && prepared.formatting.is_empty())
+        .then(|| expected_values(table, &prepared.values))
+        .transpose()?;
         let written = prepared.values.clone();
         let next = locked.checked_add(1).ok_or_else(|| {
             DataError::new("The record's modification count is exhausted. No values were changed.")
@@ -1971,7 +1976,7 @@ impl NativeProvider {
         );
         // The whole record with its new values and modification count; the
         // commit names the fields that changed (write-path.md 3.3, 3.4).
-        let styled = history::apply(&mut node, &mut prepared)?;
+        let styled = formatting::apply(&mut node, &mut prepared, &styles)?;
         node.set_child(OwnedNode::leaf(key_bytes(MOD_COUNT), mod_count_value(next)));
         let changed = changed_fields(table, &prepared.changed_fields)
             .into_iter()
@@ -2100,6 +2105,88 @@ impl NativeProvider {
         let context = self.origin_context(&plan, origin)?;
         let cells = (cells, typed);
         self.script_table_record(&table, &plan, write, cells, skip_validation, context)
+    }
+
+    /// `DataProvider::relookup` through the stored calculation `key` of
+    /// `table` (`RecordPlan::relookup_through`), on layout `layout`'s
+    /// records `ids`. Each is written with no value and a script's rules,
+    /// [`Entry::relookup`] naming `key`, so that the lookups through it copy
+    /// again; the key itself is not written. A record whose copies stay as
+    /// they are is not written at all. Records already gone when the step
+    /// begins are skipped. One whose stored key is missing or not `1`
+    /// (`RecordPlan::relookup_key_stored`) refuses the step (3) before any
+    /// record is written; one refused later ends the step there, the
+    /// records before it written. A transaction holds a write as its cells,
+    /// which would drop the relookup: inside one the step is refused (3)
+    /// before any record is written. With no `ids` it checks that alone.
+    pub(crate) fn relookup_calculation(
+        &mut self,
+        layout: u32,
+        (table, key): (u64, u64),
+        ids: &[i64],
+        privilege_set: Option<String>,
+    ) -> Result<(), DataError> {
+        if self.in_transaction() {
+            return Err(DataError::with_code(
+                3,
+                "Relookup Field Contents through a calculation inside a transaction is not \
+                 supported.",
+            ));
+        }
+        // Each record's stored key first, so that a refusal writes none.
+        let (_, plan) = self.table_plan(table)?;
+        let mut present = Vec::with_capacity(ids.len());
+        for &id in ids {
+            let Ok(record) = u64::try_from(id) else {
+                continue;
+            };
+            let Some(node) = self.read_record(table, record)? else {
+                continue;
+            };
+            plan.relookup_key_stored(key, &text_values(&stored_record(record, &node)))
+                .map_err(|e| {
+                    DataError::with_code(
+                        3,
+                        format!("Record {id}: {} No record was relooked up.", e.message),
+                    )
+                })?;
+            present.push(record);
+        }
+        let entry = Entry {
+            relookup: Some(key),
+            ..script_entry(false, false)
+        };
+        for record in present {
+            let (table, plan) = self.table_plan(table)?;
+            let origin = Origin {
+                layout: Some(layout),
+                set: CurrentSet::Step(privilege_set.clone()),
+                record_number: None,
+                prepared: None,
+                creation: RecordCreation::Other,
+                single_field_step: false,
+                commit_locals: None,
+                assignments: None,
+                assigned_history: None,
+            };
+            let context = self.origin_context(&plan, origin)?;
+            let environment = self.rule_environment(table.id, &plan, context)?;
+            let (no_cells, typed) = (BTreeMap::new(), BTreeSet::new());
+            let txn = self.new_transaction();
+            let written = self.edit_with(
+                &table,
+                &plan,
+                record,
+                &no_cells,
+                &environment,
+                txn,
+                (entry, &typed),
+            );
+            self.end_transaction(txn);
+            written?;
+            self.calc.page.invalidate_record(table.id, record);
+        }
+        Ok(())
     }
 
     /// Script entry rules over the same freshly planned owning context.
@@ -2293,7 +2380,7 @@ impl NativeProvider {
             if let Some(expected) = styled.iter().find(|n| n.segment == key_bytes(*cell)) {
                 if node.child(&expected.segment) != Some(expected) {
                     return Err(DataError::new(
-                        "The stored history differs from the submitted styled value. Refresh before editing again.",
+                        "The stored formatted value differs from the submitted one. Refresh before editing again.",
                     ));
                 }
                 continue;

@@ -2261,7 +2261,12 @@ shows whether it was stored.
     kept as typed).
   - 4-digit year: the value as Set Field gives it: `1/2/26` and `abc`
     500, `1/2/2026` and `1/2/0026` accepted; on a timestamp `1/2/26 10:00`
-    500.
+    500. An accepted value read back with `GetRepetition` before Commit
+    in the file's padded format: `1/2/2026` and `1/2/26` as `01/02/2026`,
+    `1/2/26 10:00` as `01/02/2026 10:00 AM`. The stored cells were not
+    read. Unmeasured: whether a maximum-characters rule reads such a
+    date as given or as read back (`1/2/26` under a six-character
+    limit), at Set Field or at Commit.
   - Time of day: `25:00`, `-1:00`, `abc` 501; `10:30` accepted.
   - In range 1...10 (a number field): `11` and `abc` 503, `5` accepted.
   - Value lists: Title (`Mr.`, `Mrs.`, `Ms.`, `-`, `Prof.`, `-`): `Dr.`
@@ -2612,6 +2617,19 @@ creating Attachments; its option word is 257.
   refusal again kept the caret at 4. When the exit was allowed and
   the destination requested Select/perform, the step returned 0 and
   selected both digits in row 1. [U] Partial selections and hosted files.
+- [O] FileMaker Pro 26.1.1 on macOS, local file. Go to Field with
+  Select/perform targeted a payment amount on a back tab. The source
+  field's [OnObjectExit changed layouts](https://github.com/OpenMaker-Dev/openmaker/issues/1688)
+  and returned true. Both destinations used the original table occurrence.
+  On an empty layout the step returned 102 with row 0 and no active
+  field. On a duplicate of the original layout it returned 0 with
+  row 1 active, an active field name of length 14 and the payments
+  panel in front.
+  [I] Look up the field on the destination layout by occurrence and
+  field ID. Reusing the original object IDs for a different field
+  should not bring its panel forward. [U] Different object IDs for
+  the same field, a row already active, Go to Object, Go to Portal Row
+  and hosted files.
 
   [O] In two further local copies on macOS, FileMaker Pro 26.1.1 ran
   [constructed Insert Text steps](https://github.com/OpenMaker-Dev/openmaker/issues/1712)
@@ -3906,6 +3924,13 @@ the selected cost with 4. The caret was at 2 with no selection. In
 both trials only the exit ran, price stayed 33 and the record state
 was 2. In all three trials Revert returned 0 and the earlier records
 were unchanged.
+
+[O] FileMaker Pro 26.1.1 on macOS, another local copy with the price
+field's OnObjectEnter removed
+([#1739](https://github.com/OpenMaker-Dev/openmaker/issues/1739)).
+With the same refusing OnObjectExit on cost, pressing Tab then 4
+replaced the selected 23 with 4. Price still showed 33. Revert
+restored 23. The interval between the keys was not measured.
 
 [U] Whether the later keys arrived during a trigger in FileMaker,
 other key intervals and selection ranges, refusal during validation
@@ -6054,8 +6079,9 @@ Steps
   records before it written; a record deleted after the check is 101.
   Records > Relookup Field Contents runs the step with its dialog on the
   field entered.
-  OpenMaker Server's host does the same in its own session, with the same
-  checks and a match value whose text does not decode refused too (3).
+  For such a match field, OpenMaker Server's host does the same in its own
+  session, with the same checks and a match value whose text does not
+  decode refused too (3).
   Each record of the found set is opened once, by id, with the match
   field marked set and its stored value unchanged, and the rules run on
   it. Outside a transaction, the server writes the record if the rules
@@ -6072,13 +6098,29 @@ Steps
   FileMaker copies the lookup at the step. Under "Skip auto-enter
   options" nothing is copied and nothing staged. A record refused is left
   as it was.
+  In a local desktop file, and only there, the target may also be the
+  stored Number calculation a Text-to-Date lookup matches through, as
+  FileMaker Pro ran it (auto-entry.md, "Text-to-Date lookup over stored
+  Number calculations"). Nothing is written to the key. Before any record
+  is written, each one must store the key's value `1`; a key missing or
+  holding anything else refuses the step (3, OpenMaker's choice). Each
+  record's rules then
+  run with the lookups through the key fired. A record whose copies stay
+  as they are (an empty source, a miss) is not written: its modification
+  values and count stay too. FileMaker Pro kept the copies for an empty
+  source; whether it touched the record otherwise is unmeasured. A record
+  whose copies change also takes its modification values, as with an
+  ordinary relookup; FileMaker's were not measured there. Inside a
+  transaction OpenMaker refuses this target (3). Hosted files, routed
+  tables and OpenMaker Server still refuse it.
   Unmeasured, and OpenMaker's choices:
   - the dialog's text;
   - committing the window's record before the writes, which Claris's help
     says neither the command nor the step does
     ([#624](https://github.com/OpenMaker-Dev/openmaker/issues/624));
   - the codes: 102 for no such field, 201 for one a script cannot set (a
-    calculation or a global), 3 for one no lookup matches through, for one
+    calculation other than the local key above, or a global), 3 for one
+    no lookup matches through, for one
     with auto-entry, for a styled value, for a record the transaction
     holds, for a field reached through a relationship (a self-join's too,
     as for Replace Field Contents), for a layout of another file's table,
@@ -6273,7 +6315,13 @@ Steps
   unmeasured): a method (`-X`) that is not an HTTP token (a space, CR or
   LF), a header (`-H`, `-A`, `-e`) with a byte other than visible ASCII,
   space or tab, a `Content-Length` other than the body's length or given
-  twice, a `Transfer-Encoding` other than one `chunked`, or both. The
+  twice, a `Transfer-Encoding` other than one `chunked`, or both. A
+  variable a data option names (`-d @$var`, `--data-urlencode
+  name@$var`) is sent as its `GetAsText` text in the file's formats
+  (`42`, `12/16/2026`; Claris documents it as the variable's contents,
+  and FileMaker's text for a number, date or time is unmeasured); one
+  holding a container fails with 3 before anything is sent
+  (OpenMaker's choice, FileMaker unmeasured). The
   step ends with 1629 at `-m` (else an hour), also during a DNS lookup,
   and its connect timeout is cut to that limit; in a server script
   neither outlasts the script's time limit, whatever `-m` asks (the

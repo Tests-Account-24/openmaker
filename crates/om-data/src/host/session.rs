@@ -366,8 +366,9 @@ pub struct OpenFile {
 const NO_PANEL: &str = "0\r";
 
 impl SessionInfo {
-    /// A panel query needs the same layout that owns the window's selection.
-    pub(super) fn panel_layout<'a>(
+    /// The window's layout: by the client window's id, since two layouts
+    /// can share a name; a host without one, by name (the first listed).
+    pub(super) fn window_layout<'a>(
         &self,
         schema: &'a CalcSchema,
     ) -> Option<&'a super::LayoutEntry> {
@@ -710,9 +711,8 @@ impl SessionInfo {
             LAYOUT_VIEW_STATE => optional(
                 self.layout_view_state
                     .or_else(|| {
-                        let flags = file
-                            .schema
-                            .layout_named(&self.layout_name)?
+                        let flags = self
+                            .window_layout(file.schema)?
                             .layout
                             .as_ref()?
                             .def
@@ -771,14 +771,17 @@ impl SessionInfo {
                 text(self.active_layout_object.as_deref().unwrap_or_default())
             }
             ACTIVE_LAYOUT_OBJECT_NAME => text(
-                &super::layout_objects::focused_object(
-                    file.schema,
-                    &self.layout_name,
-                    &self.active_field_table_name,
-                    &self.active_field_name,
-                )
-                .and_then(|o| o.name.clone())
-                .unwrap_or_default(),
+                self.window_layout(file.schema)
+                    .and_then(|entry| {
+                        super::layout_objects::focused_object(
+                            file.schema,
+                            entry,
+                            &self.active_field_table_name,
+                            &self.active_field_name,
+                        )
+                    })
+                    .and_then(|o| o.name.as_deref())
+                    .unwrap_or_default(),
             ),
             ACTIVE_MODIFIER_KEYS if desktop => number(self.modifier_keys),
             ACTIVE_RECORD_NUMBER => optional(self.active_record_number),

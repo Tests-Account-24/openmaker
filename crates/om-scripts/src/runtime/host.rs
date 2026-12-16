@@ -31,7 +31,7 @@
 use std::sync::Arc;
 
 use om_calc::eval::{CalcHost, Context, FieldId, FieldInfo, Storage, Variables};
-use om_calc::{CalcError, Value, ValueType};
+use om_calc::{CalcError, Locale, Value, ValueType};
 use om_hbam::OwnedNode;
 
 use super::error::ErrorCode;
@@ -570,6 +570,9 @@ pub struct UrlRequest {
     /// The values of the `$` and `$$` variables the cURL options name
     /// (`-d @$data`, `--cookie $jar`), read before the request.
     pub variables: Vec<(String, Value)>,
+    /// The file's formats: a variable holding a number, date, time or
+    /// timestamp is sent as its text in them, as `GetAsText` gives it.
+    pub locale: Locale,
     /// The field the response goes into (the active one when its field is
     /// `None`), or `None` for a variable: a container field takes
     /// container data, other fields text.
@@ -1170,6 +1173,18 @@ pub trait Fields {
     /// Insert Calculated Result (77) with a named field and Select on.
     /// A desktop portal can enter its creation row for this step.
     fn insert_calculated(&mut self, field: FieldRef, value: Value) -> HostResult {
+        self.insert(
+            InsertTarget {
+                field: Some(field),
+                select_all: true,
+            },
+            value,
+        )
+    }
+    /// Insert Text (61) with a named field and Select on. A desktop
+    /// portal can enter a selected row's field for this step, as for
+    /// Insert Calculated Result, but not its creation row.
+    fn insert_text(&mut self, field: FieldRef, value: Value) -> HostResult {
         self.insert(
             InsertTarget {
                 field: Some(field),

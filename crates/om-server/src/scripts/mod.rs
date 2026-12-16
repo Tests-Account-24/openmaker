@@ -1870,6 +1870,7 @@ pub(crate) mod tests {
             with_dialog: false,
             encode_url: false,
             variables: Vec::new(),
+            locale: om_calc::Locale::en_us(),
             target: None,
         };
         let mail = Mail {

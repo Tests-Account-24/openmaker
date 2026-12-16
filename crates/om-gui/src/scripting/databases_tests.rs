@@ -19,6 +19,9 @@ use std::sync::{mpsc, Mutex};
 struct Server {
     refresh_render: Option<RenderLayout>,
     pdf_rows: Vec<i64>,
+    /// Root's second and third layouts, [`unprintable_document`] and
+    /// [`pdf_tests::tabbed_document`].
+    preview_layouts: bool,
     /// The page setup the file stores (`[2, 87]`).
     page_format: Option<Vec<u8>>,
     report_grands: bool,
@@ -262,6 +265,10 @@ impl Provider {
             "Entry",
             Some(if pending_peer { 90 } else { 5 }),
         );
+        if self.server.lock().unwrap().preview_layouts {
+            schema.add_layout(2, "Unprintable", Some(5));
+            schema.add_layout(3, "Tabbed", Some(5));
+        }
         if pending_peer {
             schema.add_external_occurrence(om_data::host::ExternalOccurrence {
                 id: 90,
@@ -320,10 +327,19 @@ impl DataProvider for Provider {
         Ok(vec![])
     }
     fn layouts(&mut self) -> Result<Vec<LayoutInfo>, DataError> {
-        Ok(vec![LayoutInfo {
+        let mut layouts = vec![LayoutInfo {
             id: self.layout(),
             name: "Entry".into(),
-        }])
+        }];
+        if self.server.lock().unwrap().preview_layouts {
+            layouts.extend(
+                [(2, "Unprintable"), (3, "Tabbed")].map(|(id, name)| LayoutInfo {
+                    id,
+                    name: name.into(),
+                }),
+            );
+        }
+        Ok(layouts)
     }
     fn scripts(&mut self) -> Result<ScriptCatalog, DataError> {
         Ok(ScriptCatalog {
@@ -549,11 +565,18 @@ impl DataProvider for Provider {
         data.deferred = deferred;
         Ok(data)
     }
-    fn render_layout(&mut self, _: u32) -> Result<Option<RenderLayout>, DataError> {
+    fn render_layout(&mut self, layout: u32) -> Result<Option<RenderLayout>, DataError> {
         let pending_peer =
             self.file == "Peer.fmp12" && self.server.lock().unwrap().peer_pending_table;
         if pending_peer {
             self.server.lock().unwrap().peer_table_loaded = true;
+        }
+        if self.server.lock().unwrap().preview_layouts {
+            match layout {
+                2 => return Ok(Some(unprintable_document())),
+                3 => return Ok(Some(pdf_tests::tabbed_document())),
+                _ => {}
+            }
         }
         if let Some(render) = &self.server.lock().unwrap().refresh_render {
             return Ok(Some(render.clone()));
@@ -1046,6 +1069,50 @@ impl Client {
                 .to_owned()
             })
             .unwrap_or_default()
+    }
+    /// Act as the desktop for one Close Window. An omitted edit should
+    /// stop the step before it asks about layouts. Listen even then so
+    /// an unexpected question fails the test instead of hanging it.
+    fn answer_window_close(
+        &mut self,
+        expected: Option<Vec<u32>>,
+        result: Result<(), String>,
+    ) -> std::thread::JoinHandle<Vec<ScriptEvent>> {
+        let events = std::mem::replace(&mut self.events, mpsc::channel().1);
+        let jobs = std::mem::replace(&mut self._keep_jobs, mpsc::channel().0);
+        std::thread::spawn(move || {
+            let mut seen = Vec::new();
+            let mut answer = expected.map(|windows| (windows, result));
+            loop {
+                let response = events
+                    .recv_timeout(std::time::Duration::from_secs(30))
+                    .unwrap();
+                let worker::Reply::Script(event) = response.reply else {
+                    continue;
+                };
+                match event {
+                    ScriptEvent::CheckCloseWindow { id, windows } => {
+                        let (expected, result) = answer.take().expect("unexpected close check");
+                        assert_eq!(windows, expected);
+                        jobs.send(Job {
+                            epoch: response.epoch,
+                            window: response.window,
+                            ctx: Default::default(),
+                            request: Request::Answer {
+                                prompt: id,
+                                answer: crate::scripting::Answer::CloseWindow(result),
+                            },
+                        })
+                        .unwrap();
+                    }
+                    ScriptEvent::Finished { .. } => {
+                        assert!(answer.is_none());
+                        return seen;
+                    }
+                    other => seen.push(other),
+                }
+            }
+        })
     }
     fn events(&mut self) -> Vec<ScriptEvent> {
         self.events
@@ -1590,29 +1657,54 @@ fn perform_script_in_a_file_on_another_host_asks_for_an_account_first() {
     }
 }
 
-fn run_closing_peer(c: &mut Client) {
+fn run_closing_peer(c: &mut Client, interrupt: bool) -> u64 {
     let events = std::mem::replace(&mut c.events, mpsc::channel().1);
     let jobs = std::mem::replace(&mut c._keep_jobs, mpsc::channel().0);
     let preflight = std::thread::spawn(move || loop {
         let response = events
             .recv_timeout(std::time::Duration::from_secs(30))
             .unwrap();
-        if let worker::Reply::Script(ScriptEvent::CheckCloseFile { id, .. }) = response.reply {
-            jobs.send(Job {
-                epoch: response.epoch,
-                window: response.window,
-                ctx: Default::default(),
-                request: Request::Answer {
-                    prompt: id,
-                    answer: crate::scripting::Answer::CloseFile(Ok(())),
-                },
-            })
-            .unwrap();
-            break;
+        if let worker::Reply::Script(ScriptEvent::CheckCloseFile { id, file, .. }) = response.reply
+        {
+            let send = |request| {
+                jobs.send(Job {
+                    epoch: response.epoch,
+                    window: response.window,
+                    ctx: Default::default(),
+                    request,
+                })
+                .unwrap();
+            };
+            if interrupt {
+                // A close of the caller reaches the worker before the approval.
+                send(Request::Close);
+            }
+            send(Request::Answer {
+                prompt: id,
+                answer: crate::scripting::Answer::CloseFile(Ok(())),
+            });
+            break (file, events);
         }
     });
     c.run();
-    preflight.join().unwrap();
+    let (file, events) = preflight.join().unwrap();
+    c.events = events;
+    file
+}
+
+#[test]
+fn interrupted_close_releases_the_peer_layout_before_the_script_finishes() {
+    let mut c = Client::new(vec![open("Peer", false), close("Peer")], vec![]);
+    let peer = run_closing_peer(&mut c, true);
+    assert_eq!(c.session.s.file.id, peer);
+    let events = c.events();
+    let end = events
+        .iter()
+        .position(|event| matches!(event, ScriptEvent::Finished { .. }))
+        .expect("interrupted script finished");
+    assert!(events[..end]
+        .iter()
+        .any(|event| matches!(event, ScriptEvent::FileCloseRefused(id) if *id == peer)));
 }
 
 #[test]
@@ -1650,7 +1742,7 @@ fn closing_a_peer_does_not_write_a_settled_save_again() {
         assert!(c.provider.unsettled_save().is_none());
         // A script in Root receives no fresh snapshot of Peer.
         assert!(c.files.select(0, &mut c.provider, &mut c.session.s));
-        run_closing_peer(&mut c);
+        run_closing_peer(&mut c, false);
         assert_eq!(c.result(), "0");
         let server = c.server.lock().unwrap();
         assert_eq!(server.rows["Peer.fmp12"], expected, "{settle:?}");
@@ -1678,7 +1770,7 @@ fn desktop_open_file_close_peer_leaves_caller_and_reopen_has_fresh_variables() {
         ],
         vec![var("$$mark", "\"old\""), exit("$$mark")],
     );
-    run_closing_peer(&mut c);
+    run_closing_peer(&mut c, false);
     assert_eq!(c.result(), "Root|0");
     assert_eq!(c.files.peers.len(), 1);
     let id = *c.files.peers.keys().next().unwrap();
@@ -2575,9 +2667,10 @@ fn an_external_close_window_respects_new_and_resolved_hidden_edits() {
             ..entry_window()
         };
         let peers = HashMap::from([((peer.id, target), desktop)]);
+        let check = c.answer_window_close((!pending).then_some(vec![target]), Ok(()));
         c.start_with_peers(entry_window(), Vec::new(), Start::Script { id: 1 }, peers);
         assert_eq!(c.result(), if pending { "3" } else { "0" });
-        let events = c.events();
+        let events = check.join().unwrap();
         if pending {
             // Entering the peer publishes its window before Close Window.
             // This update must leave the desktop's original edit alone.
@@ -2611,19 +2704,19 @@ fn an_external_close_window_respects_new_and_resolved_hidden_edits() {
 }
 
 /// Close Window must check both the named parent and its card before it
-/// commits or closes either. The desktop alone still has record 17's edit.
+/// commits or closes either. The desktop holds a layout draft or an omitted edit.
 #[test]
-fn close_window_keeps_the_parent_and_card_when_either_has_an_omitted_edit() {
+fn close_window_checks_the_parent_and_card_before_closing_either() {
     let mut close = ScriptStep::new(121);
     close.value = 1;
     close.flags |= flag::MENU_SELECTION;
     close.set_calculation(0, Some(&calc("\"Parent\"")));
-    for held in [1, 2] {
+    for held in [Some(1), Some(2), None] {
         let mut client = Client::new(vec![close.clone(), exit("Get ( LastError )")], vec![]);
         let parent = WindowState {
             id: 2,
             title: Some("Parent".into()),
-            omitted_edit: (held == 2).then_some((1, 17, 0)),
+            omitted_edit: (held == Some(2)).then_some((1, 17, 0)),
             ..entry_window()
         };
         let card = WindowState {
@@ -2636,15 +2729,19 @@ fn close_window_keeps_the_parent_and_card_when_either_has_an_omitted_edit() {
                 width: None,
                 height: None,
             }),
-            omitted_edit: (held == 1).then_some((1, 17, 0)),
+            omitted_edit: (held == Some(1)).then_some((1, 17, 0)),
             ..entry_window()
         };
+        let check = client.answer_window_close(
+            held.is_none().then_some(vec![2, 1]),
+            Err("unsaved layout".into()),
+        );
         client.start_with(card, vec![parent], Start::Script { id: 1 });
-        assert_eq!(client.result(), "3", "edit in window {held}");
+        assert_eq!(client.result(), "3", "omitted edit in {held:?}");
         assert_eq!(client.session.s.file.window.id(), 1);
         assert_eq!(client.session.s.file.others[0].id(), 2);
-        assert!(!client
-            .events()
+        let events = check.join().unwrap();
+        assert!(!events
             .iter()
             .any(|event| matches!(event, ScriptEvent::CloseWindow(_) | ScriptEvent::CloseFile)));
     }
@@ -3651,8 +3748,24 @@ fn refresh_window_retains_cleared_draft_originals_after_reload_failure() {
     );
 }
 
+/// The ordinary report's rows, with a second layout no page of which can
+/// be drawn ([`unprintable_document`]) and a third whose tab panels decide
+/// which can ([`pdf_tests::tabbed_document`]).
 pub(super) fn preview_fixture() -> (Box<dyn DataProvider>, impl Fn() -> Vec<String>) {
-    report_fixture(false, None)
+    let (provider, events, server) = report_server(false, None);
+    server.lock().unwrap().preview_layouts = true;
+    (provider, events)
+}
+
+/// The ordinary report as layout 2, its Text field showing two repetitions
+/// of the field's one: Preview refuses the second on every record (#1368).
+fn unprintable_document() -> RenderLayout {
+    let mut render = pdf_tests::document();
+    render.layout.id = 2;
+    render.layout.name = "Unprintable".into();
+    let text = render.layout.objects.objects.iter_mut().find(|o| o.id == 3);
+    text.and_then(|o| o.field_obj.as_mut()).unwrap().num_of_reps = 2;
+    render
 }
 
 pub(super) fn title_grand_fixture() -> (Box<dyn DataProvider>, impl Fn() -> Vec<String>) {

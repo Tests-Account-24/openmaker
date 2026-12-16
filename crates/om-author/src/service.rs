@@ -90,7 +90,7 @@ pub struct Service {
 }
 
 /// Control flow for [`Service::with_reader`].
-enum ReadRetry {
+pub(crate) enum ReadRetry {
     /// The host delivered a change notification or dropped a connection on a
     /// reused reader: reopen fresh and run once more.
     Stale,
@@ -961,6 +961,8 @@ impl Service {
             Command::BrokenReferences(params) => self.broken_references(params),
             Command::UnusedObjects(params) => self.unused_objects(params),
             Command::ScriptCalls(params) => self.script_calls(params),
+            Command::GetSource(params) => self.get_source(params),
+            Command::SearchSource(params) => self.search_source(params),
         }
     }
 
@@ -995,7 +997,7 @@ impl Service {
     /// Run a read-only command on the service's reusable reading connection.
     /// If the reused connection saw host change notifications or a connection
     /// error, drop it and run once more on a fresh connection.
-    fn with_reader<T>(
+    pub(crate) fn with_reader<T>(
         &mut self,
         mut f: impl FnMut(&Self, &mut Opened, bool) -> Result<T, ReadRetry>,
     ) -> Result<T, AuthorError> {
@@ -1223,7 +1225,7 @@ impl Service {
 
     /// Render `steps` as text, lazily opening only the external occurrences
     /// whose names or fields the steps actually reference.
-    fn render_script_steps(
+    pub(crate) fn render_script_steps(
         opened: &mut Opened,
         names: &mut Arc<CalcSchema>,
         steps: &[om_scripts::ScriptStep],
@@ -1234,7 +1236,7 @@ impl Service {
     /// Run `render` with the file's `names`, opening the external
     /// occurrences whose names or fields it asked for and running it again,
     /// until it asks for none it has not had.
-    fn render_with_names<T>(
+    pub(crate) fn render_with_names<T>(
         opened: &mut Opened,
         names: &mut Arc<CalcSchema>,
         render: impl Fn(&dyn StepNames) -> T,
@@ -1361,7 +1363,9 @@ impl Service {
     }
 
     /// The folders each catalog member is in, by id.
-    fn folders(definitions: &ScriptDefinitions) -> std::collections::BTreeMap<u64, Vec<String>> {
+    pub(crate) fn folders(
+        definitions: &ScriptDefinitions,
+    ) -> std::collections::BTreeMap<u64, Vec<String>> {
         let mut path: Vec<String> = Vec::new();
         let mut out = std::collections::BTreeMap::new();
         for script in &definitions.catalog.scripts {
@@ -1380,7 +1384,7 @@ impl Service {
         out
     }
 
-    fn script_json_entry(
+    pub(crate) fn script_json_entry(
         &self,
         script: &Script,
         folder: &[String],

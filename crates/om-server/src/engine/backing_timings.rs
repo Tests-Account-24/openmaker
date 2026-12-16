@@ -40,10 +40,12 @@
 //!
 //! Reported for each: the time; the peak resident memory above the
 //! resident memory before (the peak reset by `/proc/self/clear_refs`); for
-//! the store backend, the batches applied to its draft, those a read made,
-//! the time in them, the time its writes took finding their edits (the
-//! reads of the nodes they replace), the rest, and the net edits' time,
-//! number and bytes.
+//! the store backend, the batches applied to its draft during the run,
+//! those a read made, the time in them, the time its writes took finding
+//! their edits (the reads of the nodes they replace), the rest of the run,
+//! and the net edits' time, number and bytes, with the batch of the writes
+//! still waiting at the run's end, which the net edits apply first and
+//! which is counted with them alone.
 
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -116,10 +118,29 @@ impl Environment for Seeded {
 
 /// What a run on the store backend did.
 struct OnStore {
+    /// The backing's batches and writes during the run, up to its end.
     stats: super::backing::store::Stats,
+    /// The net edits, timed apart, and the batch they applied first: the
+    /// writes still waiting when the run ended.
     net: Duration,
+    last: super::backing::store::Stats,
     edits: usize,
     bytes: usize,
+}
+
+/// What a backing did between its counts `start` and `end`.
+fn since(
+    start: super::backing::store::Stats,
+    end: super::backing::store::Stats,
+) -> super::backing::store::Stats {
+    super::backing::store::Stats {
+        batches: end.batches - start.batches,
+        batch_edits: end.batch_edits - start.batch_edits,
+        batch_time: end.batch_time - start.batch_time,
+        forced_by_reads: end.forced_by_reads - start.forced_by_reads,
+        write_time: end.write_time - start.write_time,
+        limited_reads: end.limited_reads - start.limited_reads,
+    }
 }
 
 /// What one run cost.
@@ -140,7 +161,8 @@ impl Cost {
             let rest = self.time.saturating_sub(batches + writes);
             line.push_str(&format!(
                 "; {} batches ({} by reads, {} edits) {:.2} ms, writes' edits {:.2} ms, rest \
-                 {:.2} ms; net edits {:.2} ms ({} edits, {} bytes)",
+                 {:.2} ms; net edits {:.2} ms, a last batch of {} edits {:.2} ms among them \
+                 ({} edits, {} bytes)",
                 s.stats.batches,
                 s.stats.forced_by_reads,
                 s.stats.batch_edits,
@@ -148,6 +170,8 @@ impl Cost {
                 ms(writes),
                 ms(rest),
                 ms(s.net),
+                s.last.batch_edits,
+                ms(s.last.batch_time),
                 s.edits,
                 s.bytes
             ));
@@ -235,6 +259,10 @@ fn on_store(
     let start = backing.stats();
     let (mut cost, backing) = ran(Transaction::over(Backing::store(backing)), locks, operation);
     let mut backing = *backing.into_store().unwrap();
+    // The run ended here: what came before is the run's, the net edits'
+    // own batch of the writes still waiting is theirs
+    // ([#1849](https://github.com/OpenMaker-Dev/openmaker/issues/1849)).
+    let ended = backing.stats();
     let started = Instant::now();
     let unbounded = Bounds {
         edits: usize::MAX,
@@ -242,15 +270,11 @@ fn on_store(
         pages: None,
     };
     let net = backing.net(&unbounded).unwrap();
-    let mut stats = backing.stats();
-    stats.batches -= start.batches;
-    stats.batch_edits -= start.batch_edits;
-    stats.forced_by_reads -= start.forced_by_reads;
-    stats.batch_time -= start.batch_time;
-    stats.write_time -= start.write_time;
+    let net_time = started.elapsed();
     cost.store = Some(OnStore {
-        stats,
-        net: started.elapsed(),
+        stats: since(start, ended),
+        net: net_time,
+        last: since(ended, backing.stats()),
         edits: net.edits.len(),
         bytes: net.bytes,
     });

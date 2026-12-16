@@ -1789,6 +1789,19 @@ templates).
   - Unmeasured: when FileMaker chooses to store numbers instead of names
     and whether it recognizes the other inferred numeric forms in Browse
     and Preview.
+  - Insert > Layout Calculation... ([client-ui.md](client-ui.md), Insert
+    menu) puts `<<ƒ:formula>>` (U+0192) into a text object. Browse and
+    Preview show the formula's result and Layout mode the marker [I: the
+    menu item and the `KLayoutCalcs` / `GetLayoutCalculationResult` row of
+    [layout-model.md](layout-model.md); not run here].
+  - [O] On a hosted file, `om-author get-layout` reported such a text as
+    `<<ƒ:Case ( T::a ; T::a - $$v ; U::b - $$v )>>`: the formula's source,
+    with fields named `Occurrence::Field` and global variables by name
+    ([#1247](https://github.com/OpenMaker-Dev/openmaker/issues/1247)).
+  - Unknown: how FileMaker stores the compiled formula beside the text
+    (`KLayoutCalcs` 0x90, calc-encoding.md 8, no corpus file holds one);
+    how it ends a formula whose quoted text or comment holds `>>`; what
+    it shows for a formula that no longer compiles, and in Find mode.
 - **Unstored calculations with every reference empty [O-run].** "Do not
   evaluate if all referenced fields are empty" (option `0x20` clear, the
   default) applies to unstored calculations too: on FileMaker Server's

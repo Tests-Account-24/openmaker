@@ -126,6 +126,7 @@ impl DataProvider for DocumentProvider {
                         size: Some(13),
                         color: Some(0xdd0000),
                         flags: 256,
+                        opaque: None,
                     },
                 )),
             );
@@ -307,6 +308,7 @@ impl DataProvider for DocumentProvider {
                         kind_name: format!("{:?}", part.kind()),
                     })
                     .collect(),
+                objects_revision: None,
                 revision: Some([1; 32]),
             }
         }))

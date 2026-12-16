@@ -246,9 +246,17 @@ impl MenuRows for Drawn<'_> {
     fn scrolled(&mut self, rows: &mut dyn FnMut(&mut dyn MenuRows)) {
         // The list keeps clear of the screen's edges and of a few rows
         // above it, so the whole menu fits and egui keeps it on screen.
-        let room = self.0.ctx().content_rect().height() - 6.0 * theme::MENU_ROW_HEIGHT;
+        let room = (self.0.ctx().content_rect().height() - 6.0 * theme::MENU_ROW_HEIGHT)
+            .max(3.0 * theme::MENU_ROW_HEIGHT);
         egui::ScrollArea::vertical()
-            .max_height(room.max(3.0 * theme::MENU_ROW_HEIGHT))
+            .max_height(room)
+            // A list shorter than the room still shrinks to its rows. The
+            // room is also the least height a longer one takes: a popup
+            // lays out its rows in the size it had the frame before, so a
+            // list that grew while its menu was open (the Scripts menu's
+            // catalog in place of "Loading Scripts…") would otherwise keep
+            // the short height of what it replaced.
+            .min_scrolled_height(room)
             .show(self.0, |ui| rows(&mut Drawn(ui)));
     }
 
@@ -425,7 +433,12 @@ fn app_menu(rows: &mut dyn MenuRows, context: &MenuContext<'_>, actions: &mut Ve
 }
 
 fn file_menu(rows: &mut dyn MenuRows, context: &MenuContext<'_>, actions: &mut Vec<Action>) {
-    if rows.item(om_data::new_file::CREATE_FILE_LABEL, None, false, true) {
+    if rows.item(
+        om_data::new_file::CREATE_FILE_LABEL,
+        None,
+        false,
+        context.launch_available,
+    ) {
         actions.push(Action::ShowCreateNew);
     }
     rows.separator();
@@ -496,7 +509,12 @@ fn file_menu(rows: &mut dyn MenuRows, context: &MenuContext<'_>, actions: &mut V
             actions.push(Action::OpenNetworkFile(String::new()));
         }
     });
-    if rows.item("Open...", Some(shortcuts::OPEN), false, true) {
+    if rows.item(
+        "Open...",
+        Some(shortcuts::OPEN),
+        false,
+        context.launch_available,
+    ) {
         actions.push(Action::ShowOpenFile);
     }
     pending(rows, "Open Quickly...", command(CMD, Key::K));
@@ -1359,21 +1377,27 @@ fn scripts_menu(rows: &mut dyn MenuRows, context: &MenuContext<'_>, actions: &mu
         return;
     }
     rows.separator();
-    for script in listed {
-        match script.kind {
-            om_data::ScriptKind::Script => {
-                let key = format!("script {}", script.id);
-                if rows.keyed_item(&key, &script.name, None, false, context.open()) {
-                    actions.push(Action::RunScript(script.id));
+    // A file can list more scripts than the window has room for: the list
+    // scrolls, as File > Favorites' does, so Script Workspace stays below
+    // the menu bar and the last script stays in reach
+    // ([#2038](https://github.com/OpenMaker-Dev/openmaker/issues/2038)).
+    rows.scrolled(&mut |rows| {
+        for script in &listed {
+            match script.kind {
+                om_data::ScriptKind::Script => {
+                    let key = format!("script {}", script.id);
+                    if rows.keyed_item(&key, &script.name, None, false, context.open()) {
+                        actions.push(Action::RunScript(script.id));
+                    }
                 }
+                om_data::ScriptKind::Folder => {
+                    rows.note(&script.name);
+                }
+                om_data::ScriptKind::Separator => rows.separator(),
+                om_data::ScriptKind::FolderEnd => {}
             }
-            om_data::ScriptKind::Folder => {
-                rows.note(&script.name);
-            }
-            om_data::ScriptKind::Separator => rows.separator(),
-            om_data::ScriptKind::FolderEnd => {}
         }
-    }
+    });
 }
 
 /// TODO(authoring): developer tools (capture 23, 43).

@@ -616,8 +616,12 @@ at four pixels per point. A dash means the case was not tried.
 Through 734 the whole string was extractable, even where the ink was
 cut. The omitted labels had no text draw in the PDF. [I] A small
 overhang leaves the text at its saved position with the body as a clip.
-[U] The exact omission rule, other part heights, adjacent rows and
-sliding parts. See [#1348](https://github.com/OpenMaker-Dev/openmaker/issues/1348).
+[I] Every omitted frame ends below page y 752 and every printed one at or
+above it. With the 40 pt bottom inset of the fixed-body exports above,
+752 is where the printable area ends, so a label extending below it is
+left out. This copy's bottom inset was not recorded.
+[U] The exact omission rule, other part heights, adjacent rows, a part
+ending at the bottom of the printable area and sliding parts. See [#1348](https://github.com/OpenMaker-Dev/openmaker/issues/1348).
 
 **Part borders.** [O] The starter lists' header and sub-summary parts
 store 0.25-point borders on all four sides, with a solid style (5) on the top
@@ -648,7 +652,9 @@ at four pixels per point.
 
 The clipped labels retained their full text for extraction. Lowering the
 label did not add a page. [I] The summary clips its contents at the part
-edge. [U] The omission threshold when the summary meets the footer,
+edge. The omitted label ended at page y 128, well inside the printable
+area, so the printable-area limit of the body labels above does not
+explain it [I]. [U] The omission threshold when the summary meets the footer,
 other fonts, sizes, label heights and alignments, borders and fills
 at the edge, other part types and sliding.
 [Comparison](https://github.com/OpenMaker-Dev/openmaker/issues/1348)
@@ -917,6 +923,18 @@ named by its tag in `Base.lproj/IDD_PORTAL_SETUP.nib`:
 | `0x100` | `kInlineScroll` | "Show scroll bar": "When scrolling" (item 2 of the pop-up; "Always" clears it) | 68 corpus portals, every template portal |
 | `0x200` | `kMasterDetail` | none | [U]; not seen |
 | `0x400` | (26.1.1; no DWARF yet) | "Place row for new record at top" | FileMaker Pro 26.1.1 (x86_64): `CPortalSetupDlog::GetItems` (0x1005e10e4) sets it from the new checkbox, `PortalLayoutObjectView::HasNewRecordRowTop` (0x101d2f3b6) tests it; FMEngine `DataEntryModel::IsVisibleTopNewPortalRow` (0x5d2076) takes the top row only with `0x400` set and `0x1` clear. Claris: the option is offered when the relationship allows creating related records. Not seen in 26.0 files |
+
+**Scroll bar at rest.** [O] In a macOS Browse comparison
+([#1927](https://github.com/OpenMaker-Dev/openmaker/issues/1927), Pro
+version unknown), two portals with flags `0x11` and `0x15` had fewer
+records than slots. Both showed a vertical track at the right edge with
+an arrow at each end. In the supplied image the left portal was about
+318 pixels wide for 279 layout points. Its bar occupied about 20 pixels.
+[I] That suggests 17 to 18 layout points with scrolling enabled and
+`0x100` clear, even when the records fit. [U] The macOS "Show scroll
+bars" setting was not recorded. The image did not compare a portal
+with `0x100` set. Width at other zoom levels, arrow increments and
+visibility timing remain unmeasured.
 
 **Sorting on an unrelated occurrence.** [O] Ten Save Records as PDF
 exports in FileMaker Pro 26.1.1 on macOS used disposable copies of one
