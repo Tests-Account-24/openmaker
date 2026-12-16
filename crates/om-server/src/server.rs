@@ -601,9 +601,8 @@ impl Server {
 
     /// Restart the store copy of every file this server reads twice
     /// through the test view of [`Self::checking_reads`] to replay its log,
-    /// not one copy on the servers of one test in eight
-    /// (`engine::copies`): for a test that counts those comparisons. Only
-    /// in debug builds.
+    /// not one copy of one test in eight (`engine::copies`): for a test that
+    /// counts those comparisons. Only in debug builds.
     #[cfg(debug_assertions)]
     #[doc(hidden)]
     pub fn replaying_store_copies(self) -> Self {

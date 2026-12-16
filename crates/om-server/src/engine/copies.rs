@@ -371,8 +371,8 @@ impl super::FileEngine {
     }
 
     /// Restart every store copy to replay its log before its second read
-    /// compared (`Server::replaying_store_copies`), not one copy on the
-    /// servers of one test in [`REPLAY_ONE_IN`].
+    /// compared (`Server::replaying_store_copies`), not one copy of one test
+    /// in [`REPLAY_ONE_IN`].
     pub(crate) fn replay_store_copies(&self) {
         self.switch().replay_always.store(true, Ordering::Relaxed);
     }
@@ -413,21 +413,26 @@ pub(crate) struct Switch {
     test: Option<String>,
     /// The reads compared on a store copy, and those that were not, by why.
     counts: Mutex<Compared>,
-    /// Whether a copy's restart that replays its log is still to be made
-    /// on this server: one, for the first copy read twice ([`Held::next`]),
-    /// on the servers of one test in [`REPLAY_ONE_IN`] (by its name).
-    replay: AtomicBool,
+    /// Whether the test that switched the server is one of those whose
+    /// first store copy read twice replays its log ([`REPLAY_ONE_IN`]).
+    replays: bool,
     /// Every copy's store replays its log at a restart
     /// (`Server::replaying_store_copies`).
     replay_always: AtomicBool,
 }
 
 /// One test in this many, by its name, has the first store copy its
-/// server reads twice restarted to replay its log ([`Held::next`]): such
+/// servers read twice restarted to replay its log ([`Held::next`]): such
 /// a restart costs about the import again.
 const REPLAY_ONE_IN: u64 = 8;
 
-/// Whether the test named `test` has its servers' store copies replay
+/// The tests of this process whose store copies made their restart that
+/// replays ([`REPLAY_ONE_IN`]): one each, however many servers or engines
+/// a test makes.
+static REPLAYED: Mutex<std::collections::BTreeSet<String>> =
+    Mutex::new(std::collections::BTreeSet::new());
+
+/// Whether the test named `test` has a store copy replay
 /// ([`REPLAY_ONE_IN`]): by an FNV-1a hash of its name, so that the same
 /// tests do at every run.
 fn replays(test: Option<&str>) -> bool {
@@ -469,7 +474,7 @@ impl Default for Switch {
             derived: Default::default(),
             stores: Default::default(),
             prepared: Default::default(),
-            replay: AtomicBool::new(replays(test.as_deref())),
+            replays: replays(test.as_deref()),
             replay_always: AtomicBool::new(false),
             test,
             counts: Default::default(),
@@ -486,8 +491,9 @@ type Copied = Option<Arc<StoreCopy>>;
 /// of its log's entries, `StoreFolder::hold`), read through the store's
 /// view, and the state derived from that view as the store engine derives
 /// it. Its compared reads stop the store and open it again in the middle of
-/// a test, after a clean stop's checkpoint and, for one copy a server,
-/// first without one, its open replaying its log ([`Held::next`]).
+/// a test, after a clean stop's checkpoint and, for one copy of one test in
+/// [`REPLAY_ONE_IN`], first without one, its open replaying its log
+/// ([`Held::next`]).
 pub(crate) struct StoreCopy {
     held: RwLock<Held>,
     derived: Derived,
@@ -571,8 +577,9 @@ impl Held {
     /// compaction a clean stop takes and opened again, which must replay
     /// nothing (review of #1872, P2-2: with the clean stop's checkpoint left
     /// out, it replays the import's entries); every later read is answered
-    /// by the store as that stop and open left it. For the first copy a
-    /// server reads twice (`replay`, asked then), the store is first stopped
+    /// by the store as that stop and open left it. For the first copy read
+    /// twice in one test in [`REPLAY_ONE_IN`], or every copy on a server
+    /// that asks for it (`replay`, asked then), the store is first stopped
     /// without a checkpoint before that read, so that its open replays what
     /// its log holds after its last checkpoint (the import's entries: an
     /// open that discarded no group takes none), and stopped cleanly before
@@ -745,10 +752,7 @@ impl Switch {
                 .held
                 .write()
                 .unwrap_or_else(PoisonError::into_inner)
-                .next(|| {
-                    self.replay_always.load(Ordering::Relaxed)
-                        || self.replay.swap(false, Ordering::Relaxed)
-                });
+                .next(|| self.replay_now());
             if let Some(what) = restarted {
                 match what {
                     "replayed" => self.count(|c| &mut c.replayed, what),
@@ -775,6 +779,22 @@ impl Switch {
             self.count(|c| &mut c.compared, "compared");
         }
         answer
+    }
+
+    /// Whether the copy read twice now restarts to replay its log: every
+    /// copy on a server that asked for it, and otherwise the first of a
+    /// test chosen by [`replays`], once in the process.
+    fn replay_now(&self) -> bool {
+        if self.replay_always.load(Ordering::Relaxed) {
+            return true;
+        }
+        let Some(test) = self.test.as_ref().filter(|_| self.replays) else {
+            return false;
+        };
+        REPLAYED
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(test.clone())
     }
 
     /// The reads compared on a store copy so far, and those that were not.

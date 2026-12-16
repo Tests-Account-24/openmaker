@@ -733,12 +733,12 @@ reads the copy's store is stopped and opened again: before its second
 compared read after the compaction a clean stop takes, after which the
 open must replay nothing (a stop that took no checkpoint fails it), and
 every later read is answered by the store as that stop and open left it.
-On the servers of one test in eight (by an FNV-1a hash of the test's
-name, so the same tests at every run) and on a server that asks for it
-(`Server::replaying_store_copies`, which `tests/store_engine.rs` does),
-the first copy read twice is first stopped without a checkpoint before
-its second read, so that its open replays the import's entries, and
-stopped cleanly before its third. The file is then held again by its name
+In one test in eight (by an FNV-1a hash of the test's name, so the same
+tests at every run) the first copy read twice, and on a server that asks
+for it (`Server::replaying_store_copies`, which `tests/store_engine.rs`
+does) every copy, is first stopped without a checkpoint before its second
+read, so that its open replays the import's entries, and stopped cleanly
+before its third. The file is then held again by its name
 and never imported anew (`ServerHandle::store_comparisons` counts the
 reads after each, `replayed` for an open that replayed entries and
 `checkpointed`): a restart, a clean stop's checkpoint and a replay change

@@ -57,7 +57,7 @@ fn a_file_hosted_from_the_store_reads_as_from_the_file_engine() {
     let (mut client, _) = server::logged_in(port, "store");
     let stored = records_of(&mut client, TABLE);
     // Its store copy restarts to replay its log, as the first copy read
-    // twice does on the servers of one test in eight.
+    // twice does in one test in eight.
     #[cfg(debug_assertions)]
     let (port, handle) = start_hosting(&[(FILE, &file)], |s| s.replaying_store_copies());
     #[cfg(not(debug_assertions))]
