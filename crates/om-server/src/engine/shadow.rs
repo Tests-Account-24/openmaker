@@ -68,8 +68,13 @@
 //! ([`unlisted_parent`]); a file whose tree the store holds otherwise.
 //! **Counted differences**: a value over 65,535 bytes, which the store
 //! holds in the writer's pieces (`super::backing::store`'s "Bounds") and
-//! the file engine whole until it loads its save again, and a write past
-//! what the store holds, which no operation is known to make; the twin is
+//! the file engine whole until it loads its save again, a list carrying an
+//! empty value, and a write past what the store holds, which no operation
+//! is known to make: counted only when the file engine kept the change,
+//! as known once its save ended; a change it did not keep (refused on
+//! content, or taken back) is compared as any other, so a refusal is
+//! compared with the refusal before logging (review of #1838, round 3).
+//! The run's answers are not compared then. The twin is
 //! then made again only once the file engine's tree holds nothing past what
 //! the store holds, so not until the file is hosted again, each operation
 //! of that load counted as not run until then; net edits past one entry's
@@ -1005,7 +1010,7 @@ impl Shadowed {
                     twin: Some(twin),
                     backing: None,
                     differences,
-                    stated: None,
+                    exempt: None,
                     written: theirs.written.clone(),
                 };
             }
@@ -1060,7 +1065,7 @@ impl Shadowed {
                     twin: None,
                     backing: None,
                     differences,
-                    stated: None,
+                    exempt: None,
                     written: theirs.written.clone(),
                 };
             }
@@ -1070,7 +1075,12 @@ impl Shadowed {
         let Some(mut backing) = backing.into_store() else {
             unreachable!("the twin's transaction is over the store backing");
         };
-        let stated = if backing.beyond().is_some() {
+        // A counted difference the run met: what the run answered is not
+        // compared, and whether it is counted is decided once the file
+        // engine's save ended ([`TwinRun::finish`]): a change refused on
+        // content is compared with the refusal before logging as any other
+        // (review of #1838, round 3).
+        let exempt = if backing.beyond().is_some() {
             Some(BEYOND)
         } else if backing.holds_split() {
             Some(SPLIT)
@@ -1079,20 +1089,19 @@ impl Shadowed {
         } else {
             None
         };
-        if let Some(stated) = stated {
-            // A counted difference: the twin is made again.
+        backing.follow_accounts();
+        if exempt.is_some() {
             return TwinRun {
                 shadow,
                 key,
                 kind,
-                twin: None,
-                backing: None,
+                twin: Some(twin),
+                backing: Some(backing),
                 differences,
-                stated: Some(stated),
+                exempt,
                 written: theirs.written.clone(),
             };
         }
-        backing.follow_accounts();
         if let Some(difference) = faulted {
             differences.push(difference);
         }
@@ -1122,7 +1131,7 @@ impl Shadowed {
             twin: Some(twin),
             backing: Some(backing),
             differences,
-            stated: None,
+            exempt: None,
             written: theirs.written.clone(),
         }
     }
@@ -1138,8 +1147,11 @@ pub(crate) struct TwinRun {
     twin: Option<Twin>,
     backing: Option<Box<StoreBacking>>,
     differences: Vec<String>,
-    /// A counted difference, after which the twin is made again.
-    stated: Option<&'static str>,
+    /// A counted difference the run met (a write past what the store
+    /// holds, a value held in pieces, a list carrying an empty value):
+    /// counted when the file engine kept the change, after which the twin
+    /// is made again; a change it did not keep is compared as any other.
+    exempt: Option<&'static str>,
     /// The paths the file engine's writes changed.
     written: Vec<Vec<Vec<u8>>>,
 }
@@ -1157,10 +1169,10 @@ impl TwinRun {
             twin,
             backing,
             mut differences,
-            stated,
+            exempt,
             mut written,
         } = self;
-        if let Some(what) = stated {
+        if let Some(what) = exempt.filter(|_| end.kept()) {
             shadow.count(
                 |c| *c.stated.entry((kind.clone(), what)).or_default() += 1,
                 &kind,

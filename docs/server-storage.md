@@ -2244,8 +2244,18 @@ answers every call as the file engine's does:
   at most 496 bytes (`om_hbam::RidList`). One is not: Set Next Serial
   Value stores a field's next serial value whole
   (`writes::set_next_serial`), and a server script can give it any text.
-  Only in memory do the engines then differ, until the file engine loads
-  the file again: a download of that node gives an empty stream there
+  Within the change that writes it, the backing reads such a value as the
+  file engine's tree holds it, a leaf of the whole value with nothing
+  beneath it (`engine::backing::store::AsFileEngine`): the change's reads,
+  a checked put's look for a value on its path, the catalog and accounts
+  it reads again and a loan, so that a value in pieces whose piece is
+  itself over 65,535 bytes is a value to both (review of #1838, round 3).
+  A write in the upkeep beneath such a value, which the file engine makes
+  a list holding it and its save refuses, is not made in the store: what
+  is read there differs until the change is refused on both. After the
+  change, the engines differ only in memory, until the file engine loads
+  the file again: a later change reads the pieces on the store engine,
+  and a download of that node gives an empty stream on the file engine
   (`to_wire` cannot write the value) and the pieces on the store engine,
   which is what the file engine sends once it has loaded its save. The
   shadow counts it as a stated difference
@@ -2297,8 +2307,15 @@ It checks, over the change's net edits (`StoreBacking::net`):
    65,535 bytes of path), checked as each write is made, since the draft
    cannot hold more; the writer's bounds are tighter (16 segments of at
    most 219 bytes), so check 1 refuses such a path at the latest;
-5. the export index's bound for every new path (`index_entry_cost` at most
-   `MAX_INDEX_ENTRY`, 1,019 bytes), as the import checks it.
+5. the export index's bound for every new path, counted as the writer
+   writes the node (`om_hbam::writer::written_entry_cost` at most
+   `MAX_INDEX_ENTRY`, 1,019 bytes): a value over 1,000 bytes is written as
+   a list of its pieces, whose fences and piece keys under the node's path
+   can begin a page, so it costs its path's keys and 7 bytes more, where a
+   shorter value costs them and 4. That is what the import checks of every
+   node of the file the writer writes, so the store refuses a change
+   exactly where its own import would refuse the export of it (review of
+   #1838, round 3).
 
 What the change holds otherwise than the file engine (a value held in
 pieces; what lies past the store's bounds, with the writer's verdict on
@@ -2335,7 +2352,10 @@ writes it: a list with an empty value as a bare list
 of 1,001 to 65,535 bytes in pieces. The one stated difference is check
 5: the file engine fails its save only when its whole index passes 16
 levels, which no check of one path can know, so a path past the bound is
-refused where the file engine may store it. No request FileMaker Pro
+refused where the file engine may store it. It does store the measured
+cases: a value of 1,001 to 131,073 bytes under keys that cost 1,013 to
+1,015 bytes, which the store engine refuses, is saved by the file engine
+(`the_index_bound_is_where_the_store_engines_import_refuses_the_export`). No request FileMaker Pro
 sends reaches it: FileMaker's 66 templates reach 155 bytes against
 1,019, and a catalog's keys are short ids; only an op13 upload of many
 keys of up to 219 bytes each does. The shapes oracle
@@ -2448,7 +2468,11 @@ value over 65,535 bytes, which the store holds in the writer's pieces and
 the file engine whole until it loads its save again (above); a list
 carrying an empty value, stored, which the file engine's next load reads
 as a bare list (above); and a write past what the store holds, which no
-operation is known to make.
+operation is known to make. Each is counted only when the file engine
+kept the change, which is known once its save ended: a change it refused
+on content is compared with the refusal before logging as any other (a
+list carrying an empty value and a key repeated, refused alike; review
+of #1838, round 3).
 Counted too: net edits past one entry's bounds, which this store does
 not log yet; and an operation whose failed save took an index the file
 cannot hold out of the file engine's tree, whose outcome is compared and
@@ -2942,9 +2966,13 @@ first, each with the test view's runs of its tests:
    compared after the failure with itself before and, run again, with a
    twin that saw no failure).
 
-   Every other operation that saves follows one rule, OpenMaker's own, on
-   both engines: a transaction that met a read of the file that failed is
-   never stored (`engine::file::unread_rule`). The transaction notes the
+   Every other operation that runs over a transaction follows one rule,
+   OpenMaker's own, on both engines: a transaction that met a read of the
+   file that failed is never stored, and nothing of it is kept in memory
+   (`engine::file::unread_rule`), whether the operation saves at once or
+   leaves its change for a later save, as a server script's op71 leaves its
+   reservation for its commit: otherwise a counter or a lock put after the
+   failed read would be saved by that later save. The transaction notes the
    first such read (`Transaction::failed_read`): one of its reads, its
    loan's, a write's own (`WriteError::Unread`, so that a write's error
    tells a read that failed from a refusal of what the file cannot hold,
@@ -2959,8 +2987,8 @@ first, each with the test view's runs of its tests:
    changed), where its run may have answered the read's own error, whose
    text names what it read
    ([#1864](https://github.com/OpenMaker-Dev/openmaker/issues/1864));
-   the others as a save that failed (op71 and op72 with status 800 and no
-   id or value, op13 and op86's schema instructions with the storage
+   the others as a save that failed (op71, a server script's too, and op72
+   with status 800 and no id or value, op13 and op86's schema instructions with the storage
    error, a find's indexes not stored, op88 with status 800, op87 with its
    failure count, op240's Save as failed, a found set as not kept). The
    rule goes by the operation's kind, so it also answers a request that

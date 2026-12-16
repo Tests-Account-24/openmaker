@@ -517,7 +517,7 @@ impl<'a> Backing<'a> {
             #[cfg(any(test, debug_assertions))]
             Backing::Store(store) => Ok(store
                 .lend(path)?
-                .map(|(frozen, path)| Lent::store(frozen, path))),
+                .map(|(frozen, path, split)| Lent::store(frozen, path, split))),
         }
     }
 
