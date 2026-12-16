@@ -175,6 +175,10 @@ impl om_formula::Names for RecordingNames<'_> {
         self.schema.names().find_custom_function(name)
     }
 
+    fn custom_function_shared(&self, name: &str) -> bool {
+        self.schema.names().custom_function_shared(name)
+    }
+
     fn plugin_function(
         &self,
         id: om_formula::PluginFunctionId,

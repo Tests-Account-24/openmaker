@@ -2989,14 +2989,15 @@ impl SchemaDraft {
         set_pure(definition, calc_triggers::pure(&inputs.triggers, &is_pure));
     }
 
-    /// Compile `calculation`'s formula for a field of `table`, as
-    /// Specify Calculation's OK does. Its context must be an occurrence of
-    /// the field's own table, the only ones FileMaker Pro offers.
-    fn compile_calculation(
+    /// Check `calculation` for a field of `table` as Specify Calculation's
+    /// OK does, whether its formula is compiled or kept: its context must
+    /// be an occurrence of the field's own table, the only ones FileMaker
+    /// Pro offers, since its dependencies are that table's fields.
+    fn check_calculation(
         &self,
         table: &[u8],
         calculation: &CalculationField,
-    ) -> Result<CompiledFormula, DataError> {
+    ) -> Result<(), DataError> {
         calculation.check().map_err(refuse)?;
         let context = self.occurrence(&key_of(calculation.context))?;
         if Self::occurrence_table(context).as_deref() != Some(table) {
@@ -3004,6 +3005,17 @@ impl SchemaDraft {
                 "A calculation field is evaluated from an occurrence of its own table.",
             ));
         }
+        Ok(())
+    }
+
+    /// Compile `calculation`'s formula for a field of `table`, as
+    /// Specify Calculation's OK does ([`Self::check_calculation`]).
+    fn compile_calculation(
+        &self,
+        table: &[u8],
+        calculation: &CalculationField,
+    ) -> Result<CompiledFormula, DataError> {
+        self.check_calculation(table, calculation)?;
         self.compile_formula(&calculation.formula, calculation.context)
     }
 
@@ -3149,8 +3161,8 @@ impl SchemaDraft {
         }
         let name = member_name(member).unwrap_or_default();
         let old_formula = member.child(&[FORMULA]).cloned();
+        self.check_calculation(table, calculation)?;
         // A formula left as shown keeps its stored member as it is.
-        calculation.check().map_err(refuse)?;
         let kept = match &old_formula {
             Some(stored) => self
                 .unchanged_formula(stored, calculation)?
@@ -3160,7 +3172,7 @@ impl SchemaDraft {
         let (compiled, formula) = match kept {
             Some(kept) => kept,
             None => {
-                let compiled = self.compile_calculation(table, calculation)?;
+                let compiled = self.compile_formula(&calculation.formula, calculation.context)?;
                 let formula = Self::formula_node(calculation.context, &compiled);
                 (compiled, formula)
             }

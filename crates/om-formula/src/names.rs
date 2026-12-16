@@ -38,6 +38,12 @@ pub trait Names {
     fn find_custom_function(&self, _name: &str) -> Option<u64> {
         None
     }
+    /// Whether two custom functions share `name`, which then finds neither
+    /// ([`NameTable`]): a formula naming it is refused, not read as a field
+    /// or another function of that name.
+    fn custom_function_shared(&self, _name: &str) -> bool {
+        false
+    }
     /// An installed plug-in's function. FileMaker's built-in Design and
     /// mobile functions come from the catalog and need no entry here.
     fn plugin_function(&self, _id: PluginFunctionId) -> Option<Function<'_>> {
@@ -77,10 +83,11 @@ fn fold(name: &str) -> String {
 /// An in-memory [`Names`] filled from a file's catalogs. A name that two
 /// occurrences, two fields of one table or two custom functions share
 /// finds neither, so a formula naming it is refused as naming something
-/// missing rather than given one of them: printed with the names, a stored
-/// formula would otherwise compile back to another reference than it
-/// holds. FileMaker keeps these names unique in a file; only a damaged or
-/// crafted file has such a pair. Of two plug-in functions with one name
+/// missing rather than given one of them (or, for two custom functions,
+/// the field or other function of that name): printed with the names, a
+/// stored formula would otherwise compile back to another reference than
+/// it holds. FileMaker keeps these names unique in a file; only a damaged
+/// or crafted file has such a pair. Of two plug-in functions with one name
 /// the first wins.
 #[derive(Clone, Debug, Default)]
 pub struct NameTable {
@@ -222,6 +229,9 @@ impl Names for NameTable {
             .get(&fold(name))
             .copied()
             .flatten()
+    }
+    fn custom_function_shared(&self, name: &str) -> bool {
+        self.custom_function_names.get(&fold(name)) == Some(&None)
     }
     fn plugin_function(&self, id: PluginFunctionId) -> Option<Function<'_>> {
         self.plugins.get(&id).map(|(name, min, max)| Function {

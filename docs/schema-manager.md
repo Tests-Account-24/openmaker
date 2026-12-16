@@ -686,7 +686,9 @@ wrote under the primary weights alone does not stay behind.
   - every occurrence's name is listed, and a name two occurrences share
     (or two fields of a table, or two custom functions), which only a
     damaged or crafted file has, finds neither, so the text naming it
-    does not compile;
+    does not compile; a custom function's shared name fails with 1208
+    rather than reading a field of that name (`Tasks::Name` still names
+    the field);
   - a name holding `}`, which `${…}` cannot write (it ends at the first
     `}`), shows as `<Table Missing>`, `<Field Missing>` or
     `<Function Missing>` (OpenMaker's choice; how FileMaker Pro shows one
@@ -696,8 +698,9 @@ wrote under the primary weights alone does not stay behind.
   validation formula whose text did not change, and a calculation field's
   formula with the same context and text, keep their stored member byte
   for byte when another option changes. A calculation field's kept
-  formula must have a Polish stream OpenMaker reads, else the change is
-  refused.
+  formula must have a Polish stream OpenMaker reads and a context that is
+  an occurrence of the field's own table, as a compiled one must, else
+  the change is refused.
 
 ## Limits
 
