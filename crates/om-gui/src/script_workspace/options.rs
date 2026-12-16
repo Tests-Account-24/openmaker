@@ -2494,7 +2494,13 @@ fn rows(step: &ScriptStep, names: &Option<Arc<CalcSchema>>) -> Vec<Row> {
                     was: value,
                     other_file,
                 };
-                if !matches!(id, 1 | 164) {
+                if id == 210 && (step.list_value(1) == Some(1) || step.calculation(1).is_some()) {
+                    // Perform Script on Server with Callback by name, as its
+                    // step text reads it: the row has no From list choice,
+                    // and a picked script would be stored beside the name
+                    // the runtime follows. Kept as stored.
+                    rows.push(row("Script", Edit::Kept));
+                } else if !matches!(id, 1 | 164) {
                     rows.push(row("Script", script));
                 } else {
                     // Perform Script: from the list or by a name calculation.

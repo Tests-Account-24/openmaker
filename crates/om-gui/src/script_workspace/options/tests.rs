@@ -529,9 +529,11 @@ fn fields_targets_layouts_and_scripts_are_set_by_their_pickers() {
 /// ([#1938](https://github.com/OpenMaker-Dev/openmaker/issues/1938)): this
 /// file's script with the same id is neither named nor preselected, other
 /// edits keep the script and its file, and picking this file's script with
-/// that id makes the step perform it.
+/// that id makes the step perform it. Perform Script on Server with
+/// Callback keeps its callback; by name, its Script row is kept as stored.
 #[test]
 fn another_files_script_is_not_this_files_script_with_its_id() {
+    use om_data::scripts::ScriptTarget;
     let mut schema = CalcSchema::new("Contacts", om_data::calc::Locale::en_us());
     schema.set_scripts(vec![om_data::meta::ScriptEntry {
         id: 3,
@@ -541,7 +543,9 @@ fn another_files_script_is_not_this_files_script_with_its_id() {
     schema.add_data_source(1, "Invoices");
     let schema = Arc::new(schema);
     let mut step = stored(ScriptStep::new(1), 60);
-    step.set_script_key(StoredKey::from_serial_id(3));
+    // Script 3 with stale filler, and stale bytes after it.
+    step.set_script_key(Some(StoredKey([2, 1, 3, 0, 0x6f, 0])));
+    step.reserved[6..].copy_from_slice(&[0x6f; 8]);
     step.set_data_leaf(
         StepData::FILE_REFERENCES,
         Some(OwnedNode::leaf([StepData::FILE_REFERENCES], [1, 1])),
@@ -564,14 +568,15 @@ fn another_files_script_is_not_this_files_script_with_its_id() {
         *text = "\"q\"".into();
     }
     let answer = ok(&options);
-    assert_eq!(answer.script_id(), Some(3));
-    assert!(answer.has_flag(flag::FILE_REFERENCE));
+    assert_eq!(answer.calculation(0), Some(calc("\"q\"")));
+    assert_eq!(answer.reserved, step.reserved);
+    assert_eq!(answer.flags, step.flags);
     assert_eq!(
         answer.data_leaf(StepData::FILE_REFERENCES),
         step.data_leaf(StepData::FILE_REFERENCES)
     );
 
-    let mut options = StepOptions::new(step, Some(schema));
+    let mut options = StepOptions::new(step.clone(), Some(schema.clone()));
     if let Edit::Script { value, .. } = edit(&mut options, "Script") {
         *value = Some(3);
     }
@@ -580,6 +585,43 @@ fn another_files_script_is_not_this_files_script_with_its_id() {
     assert_eq!(answer.script_id(), Some(3));
     assert!(!answer.has_flag(flag::FILE_REFERENCE));
     assert_eq!(answer.data_leaf(StepData::FILE_REFERENCES), None);
+
+    // With Callback, From list: the callback (script 8 of data source 1,
+    // slots 3 and 5) stays as the pick repoints the script.
+    let mut callback = stored(ScriptStep::new(210), 61);
+    callback.reserved = step.reserved;
+    callback.flags |= step.flags & (flag::SCRIPT_KEY | flag::FILE_REFERENCE);
+    callback.set_data_leaf(
+        StepData::FILE_REFERENCES,
+        step.data_leaf(StepData::FILE_REFERENCES).cloned(),
+    );
+    callback.set_calculation(3, Some(&calc("\"08\"")));
+    callback.set_calculation(5, Some(&calc("\"01\"")));
+    callback.set_flag(flag::OPTION | flag::OPTION3, true);
+    let mut options = StepOptions::new(callback.clone(), Some(schema.clone()));
+    if let Edit::Script { value, .. } = edit(&mut options, "Script") {
+        *value = Some(3);
+    }
+    let answer = ok(&options);
+    assert_eq!(
+        answer.script_target(false),
+        ScriptTarget::Key {
+            id: Some(3),
+            file: None
+        }
+    );
+    for slot in [3, 5] {
+        assert_eq!(answer.calculation(slot), callback.calculation(slot));
+    }
+    assert!(answer.has_flag(flag::OPTION | flag::OPTION3));
+
+    // By name: the name is what runs, so no script is picked beside it.
+    callback.set_list_value(1, Some(1));
+    callback.set_calculation(2, Some(&calc("\"Invoices::Remote\"")));
+    callback.set_flag(BY_NAME_FLAGS, true);
+    let mut options = StepOptions::new(callback.clone(), Some(schema));
+    assert!(matches!(edit(&mut options, "Script"), Edit::Kept));
+    assert_eq!(ok(&options), callback);
 }
 
 #[test]

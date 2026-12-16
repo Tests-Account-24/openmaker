@@ -2863,9 +2863,12 @@ parameters), enumerations without labels (the corpus's list choices, New
 Window and Go to Related Record style words other than the three above),
 menu sets,
 privilege sets, data source references (Import Records' and Convert
-File's sources, Open File, Perform Script in another file, and a file path
-list beside a data source), Convert File's import order, Save Records as
-Excel's export order, page setup and print settings.
+File's sources, Open File, Perform Script in another file unless a script
+of this file is picked, which removes the reference (the Script row above),
+and a file path list beside a data source), Perform Script on Server with
+Callback's script by name (the row has no From list choice), Convert File's
+import order, Save Records as Excel's export order, page setup and print
+settings.
 
 **Specify Output File and Specify File.** FileMaker's dialog (Claris,
 "Specify Output File" and "Creating file paths") holds the path list and,
@@ -2887,6 +2890,13 @@ compiled from its text at OK (no context occurrence, as steps store them);
 one that does not compile shows FileMaker's message for its error in an
 alert and the dialog stays open. A calculation answered by Specify
 Calculation is stored as answered while its text is not edited again.
+A step whose data key another step of the script also names shares that
+step's stored subtree, which the definition holds once per key (the
+decoder shares it,
+[#149](https://github.com/OpenMaker-Dev/openmaker/issues/149)): an OK
+that changes its data is refused and the step is kept, since saving it
+would give the other step the change or drop it [OpenMaker's choice;
+whether FileMaker writes such files is not known].
 
 **Sort order** (Sort Records' Specify…, 11.1). FileMaker's Sort Records
 dialog: the table pop-up and its fields (creation order) at the left, the
