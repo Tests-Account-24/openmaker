@@ -749,10 +749,19 @@ Browse shows no authoring part tabs or object kind captions.
   variable does. One that does not compile shows `?` in Browse [I], and
   nothing shows while its value waits for data. A date or time result
   takes the object's date or time format, as a date symbol does [I].
-- Date fields, merge fields and date symbols in Browse can show the
-  fixed named month and weekday presets in month-first English (see
-  data-format.md). OpenMaker takes names from the file's locale for
-  those presets. Short System Date is still displayed as entered.
+- Date fields and merge fields in Browse, Preview and saved PDFs, and
+  date symbols in Browse, can show the fixed named month and weekday
+  presets, Short System Date and Long System Date in month-first English
+  (see data-format.md; a report refuses a date symbol in a formatted
+  object, [portable PDF](portable-pdf.md), while `{{PageNumber}}` still
+  prints). OpenMaker takes names from the file's
+  locale for the fixed presets. The two system presets follow the system
+  locale (`LC_ALL`, else `LC_TIME`, else `LANG`; none, `C` or `POSIX`
+  counts as English (United States)): there Short System Date shows
+  `12/25/24` and Long System Date `December 25, 2024`. Under any other
+  system locale both show the date as entered, since FileMaker's output
+  there is unmeasured. That Short System Date leaves a single-digit month
+  or day unpadded (`1/5/24`) is inferred [I].
 - A `{{CurrentTime}}` symbol left As entered shows `Get ( CurrentTime )`
   in the file's time-of-day format. In a 12-hour English file Browse
   shows its seconds and AM/PM marker (`4:31:08 AM`), and the `hhmm`
