@@ -1220,6 +1220,9 @@ struct RuleSource<'a> {
     /// computed since (#1035): following one fails, and it is `followed`.
     blocked: BTreeSet<u64>,
     followed: std::cell::RefCell<BTreeSet<u64>>,
+    /// Whether the evaluation read a field `mark_formatting` made
+    /// unavailable: a stored cell whose text the host could not read.
+    read_unknown: std::cell::Cell<bool>,
 }
 
 impl RuleSource<'_> {
@@ -1240,6 +1243,10 @@ impl CalcSource for RuleSource<'_> {
         record: u64,
     ) -> Result<Option<Arc<RecordValues>>, om_calc::CalcError> {
         self.inner.record(table, record)
+    }
+
+    fn unavailable_read(&self, _table: u64, _record: u64, _field: u64) {
+        self.read_unknown.set(true);
     }
 
     fn records(&self, table: u64) -> Result<Arc<[u64]>, om_calc::CalcError> {
@@ -4090,6 +4097,29 @@ impl RecordPlan {
         })
     }
 
+    /// The fields whose lookup a write that fires it never performs,
+    /// though the plan holds it: a match key computed from a `Random`
+    /// draw, its own or one of a field it is computed from. A host reads
+    /// the related records again for the key a computation leaves and
+    /// computes the record again ([`RelatedNeeds`]), which draws again,
+    /// so the read never has the final key and the write is refused with 3
+    /// ([#1435](https://github.com/OpenMaker-Dev/openmaker/issues/1435)).
+    /// Manage Database refuses such a lookup where it relies on these rules
+    /// alone (schema_draft.rs).
+    pub fn lookups_keyed_by_random(&self) -> BTreeSet<u64> {
+        let drawn = self.computed_from(self.volatile_fields((true, true)));
+        self.fields
+            .iter()
+            .filter(|(_, field)| {
+                field
+                    .lookup
+                    .as_ref()
+                    .is_some_and(|lookup| lookup.matches.iter().any(|m| drawn.contains(m)))
+            })
+            .map(|(id, _)| *id)
+            .collect()
+    }
+
     /// The tables (of this file's schema) the write's lookups and related
     /// reads read records of: those whose held records a write in a
     /// transaction must see ([`RecordEnvironment::held`]).
@@ -6757,6 +6787,15 @@ impl RecordPlan {
         let mut history_styles = BTreeMap::new();
         let mut previous: Option<u64> = None;
         let mut passed_over = BTreeSet::new();
+        // The refusal for a lookup not read for its final match key, when
+        // the host reads it and computes the record again
+        // ([`RelatedNeeds`]). The fields after it are computed on, what
+        // depends on it left out, so that the other lookups ask for their
+        // reads in the same round: lookups whose keys do not depend on one
+        // another then take one computation more together, not one each
+        // (https://github.com/OpenMaker-Dev/openmaker/issues/1435). The
+        // write is refused once the fields are computed.
+        let mut unread: Option<DataError> = None;
         for id in &self.evaluation_order {
             if let Some(previous) = previous.replace(*id) {
                 if !deferred.contains(&previous) && !passed_over.contains(&previous) {
@@ -6778,15 +6817,28 @@ impl RecordPlan {
                 continue;
             }
             if let Some(lookup) = &field.lookup {
+                let unsettled = lookup
+                    .matches
+                    .iter()
+                    .any(|m| deferred.contains(m) || passed_over.contains(m));
+                // After an unread lookup a match key computed from it is
+                // deferred, not yet dirty, so `fires` cannot tell whether
+                // it changes: its lookup waits for the key, rather than
+                // count as settled for the formulas after it.
+                if validate
+                    && unread.is_some()
+                    && unsettled
+                    && self.lookup_allowed(*id, lookup, mode, changes, entry)
+                {
+                    deferred.insert(*id);
+                    continue;
+                }
                 if !self.fires(*id, lookup, mode, &dirty, changes, entry) {
                     continue;
                 }
-                if lookup
-                    .matches
-                    .iter()
-                    .any(|m| deferred.contains(m) || passed_over.contains(m))
-                {
-                    if !validate {
+                if unsettled {
+                    // A write defers a field only after an unread lookup.
+                    if !validate || unread.is_some() {
                         deferred.insert(*id);
                         continue;
                     }
@@ -6810,17 +6862,20 @@ impl RecordPlan {
                         };
                         if let Some(value) = value {
                             // The copied value's formatting is not read.
-                            if validate
-                                && stored_formatting.is_some_and(|stored| {
-                                    stored.has(*id)
-                                        && (stored.unknown(*id)
-                                            || *value
-                                                != existing.get(id).map_or("", String::as_str))
-                                })
-                            {
+                            let refused =
+                                stored_formatting.filter(|_| validate).and_then(|stored| {
+                                    if stored.unknown(*id) {
+                                        Some(formatting::Unwritable::CopiedOverUnknown)
+                                    } else {
+                                        let before = existing.get(id).map_or("", String::as_str);
+                                        (stored.has(*id) && *value != before)
+                                            .then_some(formatting::Unwritable::Copied)
+                                    }
+                                });
+                            if let Some(refused) = refused {
                                 return Err(DataError::with_code(
                                     error::UNAVAILABLE,
-                                    formatting::Unwritable::Copied.message(&field.name),
+                                    refused.message(&field.name),
                                 ));
                             }
                             assign(&mut row, &mut dirty, *id, value.clone());
@@ -6834,8 +6889,13 @@ impl RecordPlan {
                             deferred.insert(*id);
                             continue;
                         }
-                        return Err(DataError::with_code(error::UNAVAILABLE,
-                            format!("Field {}: its looked-up value was not read for its final match key. No values were changed.", field.name)));
+                        let refusal = DataError::with_code(error::UNAVAILABLE,
+                            format!("Field {}: its looked-up value was not read for its final match key. No values were changed.", field.name));
+                        if environment.related_needs.is_none() {
+                            return Err(refusal);
+                        }
+                        unread.get_or_insert(refusal);
+                        deferred.insert(*id);
                     }
                 }
                 continue;
@@ -6867,8 +6927,10 @@ impl RecordPlan {
                 // The assignment still fires the history calculation once.
                 let mut remaining = session.calculation_budget();
                 // The measured helper reads its previous text plain. The
-                // host shifts the stored runs itself (`HistoryStyle`).
-                let marks = session.marks.take();
+                // host shifts the stored runs itself (`HistoryStyle`). An
+                // input it cannot read still refuses the write (#2012).
+                let plain = session.marks.as_ref().map(formatting::Marks::plain);
+                let marks = std::mem::replace(&mut session.marks, plain);
                 let result = self.evaluate_repetition_value(
                     *id,
                     1,
@@ -7102,7 +7164,7 @@ impl RecordPlan {
                 }
             }
             // Before "all referenced fields are empty" reads it as empty.
-            self.refuse_unknown_text(*id, expression, &session)
+            self.refuse_unknown_text(*id, 1, expression, &session)
                 .map_err(RunError::into_error)?;
             let globals = self.session_globals(*id, expression, &session)?;
             let mut remaining = session.calculation_budget();
@@ -7203,6 +7265,9 @@ impl RecordPlan {
                 Err(error) => return Err(error.into_error()),
             };
             assign(&mut row, &mut dirty, *id, value);
+        }
+        if let Some(refusal) = unread {
+            return Err(refusal);
         }
         if let Some(previous) = previous {
             if !deferred.contains(&previous) && !passed_over.contains(&previous) {
@@ -7621,49 +7686,83 @@ impl RecordPlan {
         values
     }
 
-    /// Error 3 when the formula of `field` reads or replaces a formatted
-    /// cell whose text the host could not read: the write would read it as
-    /// empty (#1429).
+    /// Error 3 when the formula of `field`, evaluated in `repetition`,
+    /// reads or replaces a stored cell whose text the host could not read,
+    /// formatted or not: the write would read it as empty (#1429, #2012).
+    /// Else the fields with such a cell the formula may still read, which
+    /// [`Self::mark_formatting`] makes unavailable. The measured repeating
+    /// calculation reads its source's matching repetition alone
+    /// (`repeating_container_filename`); any other formula may read any
+    /// repetition of a field.
     fn refuse_unknown_text(
         &self,
         field: u64,
+        repetition: u32,
         expression: &Expression,
         session: &Evaluation,
-    ) -> Result<(), RunError> {
+    ) -> Result<BTreeSet<u64>, RunError> {
         let Some(marks) = &session.marks else {
-            return Ok(());
+            return Ok(BTreeSet::new());
         };
-        let unknown = marks.unknown();
-        if unknown.contains(&field) || !unknown.is_disjoint(&expression.dependencies) {
-            let name = self.fields.get(&field).map_or("", |f| f.name.as_str());
-            return Err(RunError::Unread(DataError::with_code(
-                error::UNAVAILABLE,
-                formatting::Unwritable::Unknown.message(name),
-            )));
+        if marks.unknown().is_empty() {
+            return Ok(BTreeSet::new());
         }
-        Ok(())
+        let matching = self.fields.get(&field).is_some_and(|f| {
+            f.options.max_repetitions > 1
+                && f.expression
+                    .as_ref()
+                    .is_some_and(|own| std::ptr::eq(own, expression))
+        });
+        let own = cell_of(field, repetition);
+        let defs = self.schema.table(self.table).map(|t| &t.fields);
+        let mut fields = BTreeSet::new();
+        for cell in marks.unknown() {
+            if own == Some(*cell) {
+                return Err(RunError::Unread(self.unknown_text(field)));
+            }
+            let (read, at) = table_cell(defs, *cell);
+            if !matching || at == repetition {
+                fields.insert(read);
+            }
+        }
+        if !fields.is_disjoint(&expression.dependencies) {
+            return Err(RunError::Unread(self.unknown_text(field)));
+        }
+        Ok(fields)
+    }
+
+    /// The refusal of a write whose rule for `field` reads or replaces a
+    /// stored cell whose text the host could not read.
+    fn unknown_text(&self, field: u64) -> DataError {
+        let name = self.fields.get(&field).map_or("", |f| f.name.as_str());
+        DataError::with_code(
+            error::UNAVAILABLE,
+            formatting::Unwritable::Unknown.message(name),
+        )
     }
 
     /// Read the Text cells that still hold their stored text with their
-    /// formatting's opaque styles ([`formatting::Marks`]). A formatted cell
-    /// whose text the host could not read is unavailable: a read of it the
-    /// formula's own fields do not show fails (error 3).
+    /// formatting's opaque styles ([`formatting::Marks`]). The fields
+    /// `unknown`, with a stored cell whose text the host could not read,
+    /// are unavailable: a read of one the formula's own fields do not show
+    /// fails (error 3).
     fn mark_formatting(
         &self,
         values: &mut RecordValues,
         row: &BTreeMap<u64, String>,
         session: &Evaluation,
+        unknown: BTreeSet<u64>,
     ) {
         let Some(marks) = &session.marks else {
             return;
         };
-        if !marks.unknown().is_empty() {
+        if !unknown.is_empty() {
             let mut unavailable = values
                 .unavailable_fields
                 .as_deref()
                 .cloned()
                 .unwrap_or_default();
-            unavailable.extend(marks.unknown());
+            unavailable.extend(unknown);
             values.unavailable_fields = Some(Arc::new(unavailable));
         }
         let Some(defs) = self.schema.table(self.table).map(|t| &t.fields) else {
@@ -7768,12 +7867,15 @@ impl RecordPlan {
                 ),
             )));
         }
-        self.refuse_unknown_text(field, expression, session)?;
+        let at = match repetition {
+            InRepetition::Validation(n) | InRepetition::Calculation(n) => n,
+        };
+        let unknown = self.refuse_unknown_text(field, at, expression, session)?;
         let today = session.today();
         let cx = Ctx::new(&self.schema.locale, today);
         let containers = session.containers.as_deref();
         let mut values = self.row_values(row, &cx, containers);
-        self.mark_formatting(&mut values, row, session);
+        self.mark_formatting(&mut values, row, session, unknown);
         let mut inner = MemorySource::new();
         inner.put_record(self.table, 0, values);
         // The first related record of each occurrence the formula reads
@@ -7928,6 +8030,7 @@ impl RecordPlan {
             containers,
             blocked,
             followed: std::cell::RefCell::default(),
+            read_unknown: std::cell::Cell::default(),
         };
         let (mut locals, mut globals) = (Variables::new(), Variables::new());
         if let Some(history) = self.fields.get(&field).and_then(|f| {
@@ -8102,6 +8205,14 @@ impl RecordPlan {
                 ),
             )));
         }
+        // A read of a field `mark_formatting` made unavailable (by name, as
+        // the history helper reads its inputs) failed with 3, which
+        // `IsValid` or `EvaluationError` may have caught: the result is not
+        // the one the stored text gives. Any other failure keeps its code,
+        // a validation's 507 included.
+        if source.read_unknown.get() {
+            return Err(RunError::Unread(self.unknown_text(field)));
+        }
         if let Some(failure) = result.error {
             let name = self.fields.get(&field).map_or("", |f| f.name.as_str());
             // Not a failure of the value: OpenMaker could not evaluate
@@ -8162,6 +8273,8 @@ impl RecordPlan {
                 )));
             }
             if proposed != session.stored.get(&input).map_or("", String::as_str) {
+                // A cleared source clears this repetition unevaluated.
+                self.refuse_unknown_text(target, repetition, expression, session)?;
                 let value = if proposed.is_empty() {
                     String::new()
                 } else {
@@ -8328,6 +8441,19 @@ impl RecordPlan {
     }
 }
 
+/// The field and repetition of row cell `cell` among fields `defs`:
+/// `F ++ [n]` is repetition n of field F (calc.rs, `cell_key`). An id
+/// the table does not define is its own field.
+fn table_cell(defs: Option<&BTreeMap<u64, FieldDef>>, cell: u64) -> (u64, u32) {
+    match defs.and_then(|d| d.get(&cell)) {
+        Some(_) => (cell, 1),
+        None if cell > 0xff && defs.is_some_and(|d| d.contains_key(&(cell >> 8))) => {
+            (cell >> 8, (cell & 0xff) as u32)
+        }
+        None => (cell, 1),
+    }
+}
+
 /// A row of stored text as typed values for `table`'s fields; ids the
 /// table does not define read as text.
 fn row_values(
@@ -8339,14 +8465,7 @@ fn row_values(
     let mut values = RecordValues::default();
     let defs = schema.table(table).map(|t| &t.fields);
     for (cell, text) in row {
-        let (field, rep) = match defs.and_then(|d| d.get(cell)) {
-            Some(_) => (*cell, 1),
-            // `F ++ [n]`: repetition n of field F (calc.rs, `cell_key`).
-            None if *cell > 0xff && defs.is_some_and(|d| d.contains_key(&(cell >> 8))) => {
-                (cell >> 8, (cell & 0xff) as u32)
-            }
-            None => (*cell, 1),
-        };
+        let (field, rep) = table_cell(defs, *cell);
         let ty = defs
             .and_then(|d| d.get(&field))
             .map_or(ValueType::Text, |d| d.value_type);
@@ -11048,6 +11167,33 @@ mod tests {
                 prepare(WriteMode::Update, &attached, &title).changed_fields,
                 [1]
             );
+            // A filename the host could not read (#2012) is neither
+            // replaced nor cleared. Another repetition's does not matter.
+            for (unread, change, refused) in [
+                (last_filename, Some("blue.png"), true),
+                (last_filename, None, true),
+                (4, Some("blue.png"), false),
+            ] {
+                let mut env = env.clone();
+                let unknown = BTreeMap::from([(unread, StoredCell::Unknown)]);
+                env.context.stored_formatting = Some(StoredFormatting::new(unknown, 1));
+                let mut row = attached.clone();
+                row.remove(&unread);
+                let changes = BTreeMap::from([(last_attachment, change.map(str::to_owned))]);
+                let result = plan.prepare(WriteMode::Update, &row, &changes, &env);
+                if refused {
+                    let failure = result.err().unwrap();
+                    assert_eq!(failure.code, Some(error::UNAVAILABLE), "{change:?}");
+                    assert!(failure.message.contains("cannot read"), "{failure:?}");
+                } else {
+                    let replaced = result.unwrap();
+                    assert_eq!(replaced.changed_fields, [last_attachment, last_filename]);
+                    assert_eq!(
+                        decoded(&replaced, last_filename).as_deref(),
+                        Some("blue.png")
+                    );
+                }
+            }
             if repetitions == 4 {
                 let mut mismatched = table;
                 mismatched.fields[2].options[24..26].copy_from_slice(&25u16.to_be_bytes());
@@ -12189,6 +12335,20 @@ mod tests {
             .unwrap_err();
         assert_eq!(failure.code, Some(error::UNAVAILABLE));
         assert!(failure.message.contains("ordered local"));
+
+        // A stored Date the host could not read (#2012) is not read as
+        // empty: the edit that raises 9 and 10 stops at 11, writing none.
+        let stored = [6, 9, 10].map(|id| (id, "3/1/2031".to_owned())).into();
+        let changes = BTreeMap::from([(6, Some("3/8/2031".to_owned()))]);
+        env.context.assignments = Some(Arc::new(changes.clone().into_iter().collect()));
+        let unknown = BTreeMap::from([(11, StoredCell::Unknown)]);
+        env.context.stored_formatting = Some(StoredFormatting::new(unknown, 1));
+        let failure = plan
+            .compute(WriteMode::Update, &stored, &changes, &env, edit)
+            .unwrap_err();
+        assert_eq!(failure.code, Some(error::UNAVAILABLE));
+        assert!(failure.message.contains("Field11"), "{failure:?}");
+        assert!(failure.message.contains("cannot read"), "{failure:?}");
     }
 
     #[test]
@@ -12648,6 +12808,44 @@ mod tests {
             "{refused}"
         );
         assert_eq!(refused.code, Some(error::UNAVAILABLE));
+    }
+
+    /// A validation that fails on its own keeps 507 on a record with a
+    /// stored cell whose text the host could not read (#2012), which it
+    /// does not read; one that reads that cell is refused with 3.
+    #[test]
+    fn a_failing_validation_beside_unreadable_text_keeps_its_code() {
+        let mut table = table();
+        table.fields.retain(|f| f.id <= 2);
+        let always = VALIDATE_BY_CALCULATION | VALIDATE_CALCULATION_ALWAYS | VALIDATE_ALWAYS;
+        table
+            .fields
+            .push(field(17, FieldKind::Normal, DataType::Text, 0, 0, always));
+        // `GetLiveText` fails with 3 without text recognition.
+        let live = "GetLiveText ( Self ; \"en-US\" )";
+        let reads = "Length ( Field1 ) > 5";
+        for (formula, unread, code, refused) in [
+            (live, None, error::VALIDATION_CALCULATION, false),
+            (live, Some(2), error::VALIDATION_CALCULATION, false),
+            (reads, Some(1), error::UNAVAILABLE, true),
+        ] {
+            let plan = plan_of(&table, &[(17, FIELD_VALIDATION, formula)], &[]).unwrap();
+            let mut env = environment();
+            let mut row = BTreeMap::from([(1, "a".to_owned()), (2, "b".to_owned())]);
+            if let Some(unread) = unread {
+                let unknown = BTreeMap::from([(unread, StoredCell::Unknown)]);
+                env.context.stored_formatting = Some(StoredFormatting::new(unknown, 1));
+                row.remove(&unread);
+            }
+            let changes = BTreeMap::from([(17, Some("a".to_owned()))]);
+            let failure = plan
+                .prepare(WriteMode::Update, &row, &changes, &env)
+                .err()
+                .unwrap();
+            let case = format!("{formula} over {unread:?}: {failure:?}");
+            assert_eq!(failure.code, Some(code), "{case}");
+            assert_eq!(failure.message.contains("cannot read"), refused, "{case}");
+        }
     }
 
     #[test]
@@ -14563,6 +14761,22 @@ mod tests {
         assert_eq!(set.get(&2), Some(&Some("555".to_string())));
         let same = write(WriteMode::Update, &[(1, K1), (2, "typed")], &[(1, K1)]);
         assert_eq!(same.get(&2), Some(&Some("555".to_string())));
+        // Not over stored text the host could not read (#2012), which is
+        // refused as such, not as formatted text.
+        let existing = BTreeMap::from([(1, K0.to_owned())]);
+        let changes = BTreeMap::from([(1, Some(K1.to_owned()))]);
+        let entry = Entry::script(false, false);
+        let mut unread = environment();
+        unread.lookups = plan
+            .read_lookups(WriteMode::Update, &existing, &changes, entry, &b)
+            .unwrap();
+        let unknown = BTreeMap::from([(2, StoredCell::Unknown)]);
+        unread.context.stored_formatting = Some(StoredFormatting::new(unknown, 1));
+        let failure = plan
+            .compute(WriteMode::Update, &existing, &changes, &unread, entry)
+            .unwrap_err();
+        assert_eq!(failure.code, Some(error::UNAVAILABLE));
+        assert!(failure.message.contains("cannot read"), "{failure:?}");
         // A new record given the key of another, as a duplicate is: the
         // replacing auto-entry gives it a new UUID, so the lookup copies
         // nothing; an import keeps the key it writes, and copies.

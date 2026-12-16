@@ -99,7 +99,13 @@ pub(crate) struct Mark {
     fill: Option<Color>,
     width: f64,
     border: Color,
+    /// Only a checked item's mark is inked.
     ink: Option<Color>,
+    /// The item's marker and label place, clipped to the field, and its
+    /// value: Preview exposes the item there, named by the value even when
+    /// its label is not drawn.
+    pub item: Rect,
+    pub value: String,
 }
 
 pub(super) fn prepare(
@@ -160,6 +166,13 @@ pub(super) fn prepare(
         egui::pos2(bounds.left as f32, bounds.top as f32),
         egui::pos2(bounds.right as f32, bounds.bottom as f32),
     );
+    let points = |r: egui::Rect| Rect {
+        left: r.left().into(),
+        top: r.top().into(),
+        right: r.right().into(),
+        bottom: r.bottom().into(),
+        ..Default::default()
+    };
     let mut text = Vec::new();
     let places = styles.place(rect, &sizes, Some(size as f32));
     for ((item, lines), place) in items.into_iter().zip(labels).zip(places) {
@@ -180,17 +193,13 @@ pub(super) fn prepare(
             paint(color)?;
         }
         checks.push(Mark {
-            bounds: Rect {
-                left: place.mark.left().into(),
-                top: place.mark.top().into(),
-                right: place.mark.right().into(),
-                bottom: place.mark.bottom().into(),
-                ..Default::default()
-            },
+            bounds: points(place.mark),
             fill: style.background,
             width,
             border,
             ink: checked.then_some(ink),
+            item: points(place.bounds),
+            value: item.to_owned(),
         });
         if visible && place.label_fits {
             for mut line in lines {
@@ -208,6 +217,10 @@ pub(super) fn prepare(
 }
 
 impl Mark {
+    pub(crate) fn checked(&self) -> bool {
+        self.ink.is_some()
+    }
+
     pub(crate) fn draw(&self, painter: &egui::Painter, rect: egui::Rect, scale: f32) {
         use crate::document::color;
         options::draw_checkbox(

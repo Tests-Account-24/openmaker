@@ -320,13 +320,17 @@ fn portal_store(flags: u64) -> Vec<u8> {
 /// [`portal_store`], the portal's Notes::Body shown as `body_display`
 /// ([`shown_field_object`]).
 fn portal_store_shown(flags: u64, body_display: u64) -> Vec<u8> {
+    portal_store_columns(flags, body_display, EXTRA)
+}
+
+fn portal_store_columns(flags: u64, body_display: u64, second: u64) -> Vec<u8> {
     portal_store_with(
         flags,
         body_display,
         field_object(
             PORTAL_EXTRA,
             NOTES_OCCURRENCE,
-            EXTRA,
+            second,
             rect(0.0, 310.0, 20.0, 390.0),
         ),
         field_object(
@@ -3339,6 +3343,9 @@ fn refreshing_a_portal_never_redirects_a_write_to_the_first_item() {
 }
 
 /// Wait until the window's record has nothing unsaved and no save runs.
+/// This cannot tell a save not yet started from one that ended, so the
+/// edit must already count as unsaved when the save is asked for (as
+/// [`retype`] waits for).
 fn wait_saved(app: &mut common::App) {
     common::wait_until(app, "the record saved", |app| {
         !common::unsaved(app) && !common::saving(app) && !app.state().script_running()
@@ -4982,25 +4989,27 @@ fn separate_portals(root: &mut OwnedNode) {
     );
 }
 
-/// An exit can read the portal again before the next editor's enter
-/// script starts. The key sent with Tab belongs to that next editor.
+/// A key sent with Tab follows the exit decision, even when the next
+/// editor has no enter script or the exit reads the portal again.
 #[test]
 fn typing_through_a_portal_exit_reaches_the_next_editor() {
-    for (separate, approve) in [(false, true), (true, true), (true, false)] {
+    for (separate, approve, enter) in [
+        (false, true, true),
+        (true, true, true),
+        (true, false, true),
+        (true, false, false),
+    ] {
         let hosted = host_with("tab-columns", |root| {
             if separate {
                 separate_portals(root);
             }
             let exit = if approve { BODY_ENTER } else { COMMIT_VETO };
             add_object_triggers(root, PORTAL_BODY, &[(TriggerEvent::ObjectExit, exit)]);
-            add_object_triggers(
-                root,
-                PORTAL_EXTRA,
-                &[
-                    (TriggerEvent::ObjectEnter, BODY_ENTER),
-                    (TriggerEvent::ObjectExit, BODY_ENTER),
-                ],
-            );
+            let mut triggers = vec![(TriggerEvent::ObjectExit, BODY_ENTER)];
+            if enter {
+                triggers.push((TriggerEvent::ObjectEnter, BODY_ENTER));
+            }
+            add_object_triggers(root, PORTAL_EXTRA, &triggers);
             tab_places(root, &[(PORTAL_BODY, 1), (PORTAL_EXTRA, 2)]);
         });
         let mut app = open(&hosted);
@@ -5022,8 +5031,17 @@ fn typing_through_a_portal_exit_reaches_the_next_editor() {
             },
             egui::Event::Text("X".into()),
         ]);
-        let target = if approve { extra } else { body_editor() };
+        let target = if approve {
+            extra.clone()
+        } else {
+            body_editor()
+        };
         common::wait_until(&mut app, "typing after Tab", |app| {
+            if !approve {
+                if let Some(node) = app.query_all(extra.clone()).next() {
+                    assert_eq!(node.value().as_deref(), Some(""));
+                }
+            }
             app.state().is_settled()
                 && app
                     .query_all(target.clone())
@@ -5031,7 +5049,7 @@ fn typing_through_a_portal_exit_reaches_the_next_editor() {
                     .is_some_and(|node| node.is_focused() && node.value().as_deref() == Some("X"))
         });
         if !approve {
-            // Extra never took focus. Neither of its triggers should run.
+            // Extra never took focus. None of its triggers should run.
             assert_eq!(
                 &app.state().scripts_started()[started..],
                 [format!("ObjectExit {COMMIT_VETO}")]
@@ -5483,6 +5501,75 @@ fn tab_the_portal(root: &mut OwnedNode) {
             &[&[4], &[5], &layout, &[5], &serial::encode(object), &[16]],
             text_node(&[], name),
         );
+    }
+}
+
+/// An exit can switch layouts before Go to Field gets to the portal.
+/// The new layout can even reuse both object IDs on a back tab.
+#[test]
+fn a_portal_move_looks_up_the_field_again_after_a_layout_switch() {
+    for (target, expected) in [
+        (None, "after 102/Tasks/0/"),
+        (Some(TASK), "after 102/Tasks/0/"),
+        (Some(BODY), "after 0/Tasks/1/Body"),
+    ] {
+        let hosted = host_with("portal-layout", |root| {
+            if target.is_some() {
+                tab_the_portal(root);
+                let copy = root
+                    .at(&[&[4], &[5], &uint_segment(PORTALS)])
+                    .unwrap()
+                    .clone();
+                root.put(&[&[4], &[5], &[1]], copy);
+                root.put(&[&[4], &[5], &[1], &[16]], text_node(&[], "Tasks"));
+            }
+            // Only on the source layout, show Task in place of Extra.
+            if target == Some(TASK) {
+                let store = portal_store_columns(PORTAL_FLAGS, 0, TASK);
+                root.put(
+                    &[&[4], &[5], &uint_segment(PORTALS), &[7]],
+                    OwnedNode::leaf(Vec::new(), store),
+                );
+            }
+            let mut enter = go_to_field(NOTES_OCCURRENCE, target.unwrap_or(BODY));
+            enter.set_flag(flag::SELECT_ALL, true);
+            add_object_exit_trigger(root, TASK_NAME, 90);
+            add_script(
+                root,
+                &hidden(fixture::script(
+                    90,
+                    "Change layout",
+                    vec![fixture::go_to_layout(1), fixture::exit_with("1")],
+                )),
+            );
+            add_script(
+                root,
+                &fixture::script(
+                    91,
+                    "Enter another layout",
+                    vec![
+                        fixture::on(86, true),
+                        fixture::go_to_layout(PORTALS),
+                        go_to_field(OCCURRENCE, NAME),
+                        enter,
+                        show(
+                            r#""after " & Get ( LastError ) & "/" & Get ( LayoutName ) & "/" & Get ( ActivePortalRowNumber ) & "/" & Get ( ActiveFieldName )"#,
+                        ),
+                    ],
+                ),
+            );
+        });
+        let mut app = open(&hosted);
+        expect(&mut app, "Enter another layout", expected);
+        if target.is_some() {
+            common::wait_until(&mut app, "the destination layout", |app| {
+                app.state().is_settled()
+            });
+            assert_eq!(
+                app.query_all(body_editor()).count(),
+                if target == Some(BODY) { 3 } else { 0 }
+            );
+        }
     }
 }
 
@@ -7859,13 +7946,23 @@ fn next_behind_the_front_window_commits_and_moves_that_window() {
     expect(&mut app, "Where", "where 2/2/Ship 1/1/Ship events commit;");
 }
 
-/// Replace the text of the field labelled `label` by typing.
+/// Replace the text of the field labelled `label` by typing, and wait
+/// until the window has taken the edit.
+///
+/// On a hosted file a record's first change waits for the host to lock
+/// the record (`record.prepare_edit`). Until the answer comes the typing
+/// is not yet the record's: the record counts nothing unsaved, and a save
+/// or move asked for meanwhile is held until the lock is granted. A
+/// [`wait_saved`] right after such a save then returned before the save
+/// started, and the test read the old value on a loaded machine
+/// ([#562](https://github.com/OpenMaker-Dev/openmaker/issues/562)).
 fn retype(app: &mut common::App, label: &str, text: &str) {
     common::text_field(app, label).focus();
     app.step();
     app.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
     common::text_field(app, label).type_text(text);
     app.run_steps(2);
+    common::wait_until(app, "the edit taken", common::unsaved);
 }
 
 /// The Portals layout on task 1 with the given layout triggers (each
@@ -8488,7 +8585,6 @@ fn mixed_edit(tag: &str) -> (hosted::Hosted, common::App) {
         app.state().is_settled() && common::text_field(app, "Code").value().is_some()
     });
     retype(&mut app, "Code", "b");
-    common::wait_until(&mut app, "the edit taken", common::unsaved);
     assert_eq!(
         common::text_field(&app, "Code").value().as_deref(),
         Some("b")

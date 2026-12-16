@@ -124,7 +124,7 @@ pub(crate) struct DocumentState {
     /// painted, as `first_candidates` (place, paint order, target): the
     /// stops Tab and Shift-Tab move through (#848).
     tab_stops: Vec<TabStop>,
-    /// Tab can start an enter trigger in a portal this frame.
+    /// Tab can run a trigger on leaving or entering a portal field.
     portal_tab_trigger: bool,
     /// `tab_stops` as the last frame painted them.
     painted_stops: Vec<TabStop>,
@@ -1345,10 +1345,14 @@ impl DocumentState {
         // (`tab_goal`).
         if enters {
             if row.is_some() && !self.portal_tab_trigger {
+                use om_data::runtime::TriggerEvent::{self, *};
                 self.portal_tab_trigger = object.triggers.iter().any(|trigger| {
-                    trigger.event == om_data::runtime::TriggerEvent::ObjectEnter.id()
-                        && trigger.script.is_some()
+                    trigger.script.is_some()
                         && trigger.modes & 1 != 0
+                        && matches!(
+                            TriggerEvent::from_id(trigger.event),
+                            Some(ObjectEnter | ObjectValidate | ObjectSave | ObjectExit)
+                        )
                 });
             }
             let order = self.tab_stops.len();
@@ -9982,6 +9986,10 @@ fn object_text_with_substitutions(
     let record = session
         .record_at(record_index)
         .and_then(|(_, r)| u64::try_from(r.id).ok());
+    // A layout whose records the set gives no access shows `<No Access>`
+    // for a merge field (#707's reading), and for a layout calculation as
+    // for the merge field it may read [I: unmeasured in FileMaker].
+    let masked = calc.is_some_and(Evaluator::layout_masked);
     let merged = |text: &str, track_substitutions| {
         calc.and_then(|calc| {
             calc.merge_text_in_portal(
@@ -9989,10 +9997,18 @@ fn object_text_with_substitutions(
                 record,
                 portal,
                 object.data_format.as_ref(),
+                masked.then_some(NO_ACCESS),
                 track_substitutions,
             )
         })
-        .unwrap_or_else(|| (text.to_owned(), Vec::new()))
+        .unwrap_or_else(|| match values {
+            // Find mode has no evaluator and shows the text as written.
+            false => (text.to_owned(), Vec::new()),
+            true => (
+                om_data::host::layout::without_calculations(text),
+                Vec::new(),
+            ),
+        })
     };
     if object.text_runs.is_empty() {
         return merged(
@@ -10003,9 +10019,7 @@ fn object_text_with_substitutions(
     let field_value = |name: &str| {
         if !values {
             String::new()
-        } else if calc.is_some_and(Evaluator::layout_masked) {
-            // A layout whose records the set gives no access shows
-            // `<No Access>` for a merge field (#707's reading).
+        } else if masked {
             NO_ACCESS.to_owned()
         } else {
             if let (Some(calc), Some(record)) = (calc, record) {

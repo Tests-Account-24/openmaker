@@ -2617,6 +2617,19 @@ creating Attachments; its option word is 257.
   refusal again kept the caret at 4. When the exit was allowed and
   the destination requested Select/perform, the step returned 0 and
   selected both digits in row 1. [U] Partial selections and hosted files.
+- [O] FileMaker Pro 26.1.1 on macOS, local file. Go to Field with
+  Select/perform targeted a payment amount on a back tab. The source
+  field's [OnObjectExit changed layouts](https://github.com/OpenMaker-Dev/openmaker/issues/1688)
+  and returned true. Both destinations used the original table occurrence.
+  On an empty layout the step returned 102 with row 0 and no active
+  field. On a duplicate of the original layout it returned 0 with
+  row 1 active, an active field name of length 14 and the payments
+  panel in front.
+  [I] Look up the field on the destination layout by occurrence and
+  field ID. Reusing the original object IDs for a different field
+  should not bring its panel forward. [U] Different object IDs for
+  the same field, a row already active, Go to Object, Go to Portal Row
+  and hosted files.
 
   [O] In two further local copies on macOS, FileMaker Pro 26.1.1 ran
   [constructed Insert Text steps](https://github.com/OpenMaker-Dev/openmaker/issues/1712)
@@ -3911,6 +3924,13 @@ the selected cost with 4. The caret was at 2 with no selection. In
 both trials only the exit ran, price stayed 33 and the record state
 was 2. In all three trials Revert returned 0 and the earlier records
 were unchanged.
+
+[O] FileMaker Pro 26.1.1 on macOS, another local copy with the price
+field's OnObjectEnter removed
+([#1739](https://github.com/OpenMaker-Dev/openmaker/issues/1739)).
+With the same refusing OnObjectExit on cost, pressing Tab then 4
+replaced the selected 23 with 4. Price still showed 33. Revert
+restored 23. The interval between the keys was not measured.
 
 [U] Whether the later keys arrived during a trigger in FileMaker,
 other key intervals and selection ranges, refusal during validation
@@ -6295,7 +6315,13 @@ Steps
   unmeasured): a method (`-X`) that is not an HTTP token (a space, CR or
   LF), a header (`-H`, `-A`, `-e`) with a byte other than visible ASCII,
   space or tab, a `Content-Length` other than the body's length or given
-  twice, a `Transfer-Encoding` other than one `chunked`, or both. The
+  twice, a `Transfer-Encoding` other than one `chunked`, or both. A
+  variable a data option names (`-d @$var`, `--data-urlencode
+  name@$var`) is sent as its `GetAsText` text in the file's formats
+  (`42`, `12/16/2026`; Claris documents it as the variable's contents,
+  and FileMaker's text for a number, date or time is unmeasured); one
+  holding a container fails with 3 before anything is sent
+  (OpenMaker's choice, FileMaker unmeasured). The
   step ends with 1629 at `-m` (else an hour), also during a DNS lookup,
   and its connect timeout is cut to that limit; in a server script
   neither outlasts the script's time limit, whatever `-m` asks (the

@@ -600,6 +600,75 @@ fn a_record_the_transaction_deleted_is_not_related() {
     provider.revert_transaction().unwrap();
 }
 
+/// A Text key relates the records whose match field shares a line with
+/// it as that field's value index keys lines (#2044): the scan a key of
+/// two lines is read with and the index's lookup of each line agree. Task
+/// `A¶B` relates notes `b`, `A¶B` and `C¶a` in English (21); in Unicode raw
+/// (2), whose keys are code units, `A¶B` alone.
+#[test]
+fn a_text_key_relates_the_lines_the_targets_index_language_keys_alike() {
+    for (language, related) in [(21, &[2, 3, 4][..]), (2, &[3][..])] {
+        let mut root = fixture::tree(&[], true);
+        fixture::set_field_options(&mut root, NOTES, BODY, 0x8000_0000);
+        fixture::set_field_language(&mut root, NOTES, BODY, language);
+        put(&mut root, TABLE, 1, NAME, "A\rB");
+        for (note, body) in [(2, "b"), (3, "A\rB"), (4, "C\ra")] {
+            put(&mut root, NOTES, note, BODY, body);
+        }
+        let notes: om_hbam::RidList = (1..=4).collect();
+        root.put(&[&uint_segment(NOTES), &[0x0d]], notes.to_node(Vec::new()));
+        fixture::add_relationship(
+            &mut root,
+            9,
+            (OCCURRENCE, NAME),
+            0,
+            (NOTES_OCCURRENCE, BODY),
+        );
+        let host = Host::new(&format!("s4-language-{language}"), vec![(FILE, root)]);
+        let mut provider = host.open(FILE);
+        let lookup = |text: &str| CalcNeed::Lookup {
+            table: NOTES,
+            field: BODY,
+            text: text.into(),
+        };
+        // The host builds a value index the first time a find needs it.
+        provider.calc_data(&[lookup("Z")]).unwrap();
+        let answer = provider
+            .calc_data(&[need(1, NOTES_OCCURRENCE), lookup("A"), lookup("B")])
+            .unwrap();
+        assert_eq!(ids(&answer, 1, NOTES_OCCURRENCE), related, "{language}");
+        let indexed: std::collections::BTreeSet<u64> = ["A", "B"]
+            .into_iter()
+            .flat_map(|text| {
+                answer.lookups[&(NOTES, BODY, text.into())]
+                    .as_deref()
+                    .expect("the index answers")
+                    .to_vec()
+            })
+            .collect();
+        assert_eq!(Vec::from_iter(indexed), related, "{language}");
+    }
+}
+
+/// A Text key of separators only has no line, so it relates nothing and
+/// the target is not read for it, also when OpenMaker does not build the
+/// target index's form (Swedish, 41; #2044): a read without scans answers
+/// the set, empty, rather than deferring it as a scan.
+#[test]
+fn a_key_of_separators_only_relates_nothing_without_reading_the_target() {
+    let mut root = matching(NAME);
+    fixture::set_field_language(&mut root, NOTES, BODY, 41);
+    put(&mut root, TABLE, 1, NAME, "\r\n");
+    let host = Host::new("s4-separators-only", vec![(FILE, root)]);
+    let mut provider = host.open(FILE);
+    let answer = provider
+        .calc_data_without_scans(&[need(1, NOTES_OCCURRENCE)], &CalcCancel::default())
+        .unwrap();
+    assert!(answer.deferred.is_empty(), "{:?}", answer.deferred);
+    assert!(answer.failures.is_empty(), "{:?}", answer.failures);
+    assert_eq!(ids(&answer, 1, NOTES_OCCURRENCE), NO_IDS);
+}
+
 #[test]
 fn globals_and_related_table_commit_create_delete_rebuild_membership() {
     let host = Host::new("s4-global-writes", vec![(FILE, matching(SETTING))]);

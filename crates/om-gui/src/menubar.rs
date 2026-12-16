@@ -433,7 +433,12 @@ fn app_menu(rows: &mut dyn MenuRows, context: &MenuContext<'_>, actions: &mut Ve
 }
 
 fn file_menu(rows: &mut dyn MenuRows, context: &MenuContext<'_>, actions: &mut Vec<Action>) {
-    if rows.item(om_data::new_file::CREATE_FILE_LABEL, None, false, true) {
+    if rows.item(
+        om_data::new_file::CREATE_FILE_LABEL,
+        None,
+        false,
+        context.launch_available,
+    ) {
         actions.push(Action::ShowCreateNew);
     }
     rows.separator();
@@ -504,7 +509,12 @@ fn file_menu(rows: &mut dyn MenuRows, context: &MenuContext<'_>, actions: &mut V
             actions.push(Action::OpenNetworkFile(String::new()));
         }
     });
-    if rows.item("Open...", Some(shortcuts::OPEN), false, true) {
+    if rows.item(
+        "Open...",
+        Some(shortcuts::OPEN),
+        false,
+        context.launch_available,
+    ) {
         actions.push(Action::ShowOpenFile);
     }
     pending(rows, "Open Quickly...", command(CMD, Key::K));

@@ -82,7 +82,13 @@ pub(crate) const SELECTED: Color32 = ACCENT;
 pub(crate) const HIGHLIGHT: Color32 = ACCENT;
 /// The default button's fill.
 pub(crate) const DEFAULT_BUTTON: Color32 = ACCENT;
-/// The keyboard focus ring: the accent at three quarters over white, the
+/// The keyboard focus ring around a focused control. A ring sits on the
+/// surface around the control, and the accent keeps 3:1 on every light
+/// surface (4.0:1 on `DIALOG_BG`, 3.3:1 on `HOVER_FILL`); `FOCUS` keeps
+/// it only on white (2.7:1 on `DIALOG_BG`).
+pub(crate) const FOCUS_RING: Color32 = ACCENT;
+/// A focused text field's outline, against the field's own white, and
+/// egui's selection color: the accent at three quarters over white, the
 /// palest that keeps 3:1 against a white field.
 pub(crate) const FOCUS: Color32 = Color32::from_rgb(0x56, 0x92, 0xF7);
 /// The current row of a list: the accent at a tenth over white.

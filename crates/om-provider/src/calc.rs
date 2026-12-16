@@ -1225,9 +1225,11 @@ impl CalcSource for NativeSource<'_> {
     /// A SimpleFind for the whole value on the field's value index, on the
     /// connection holding the table and in its file's date order. A text's
     /// finder is made from its index key, not read as find text, so `#`,
-    /// `.` or quotes in it are its own characters (#1068); a text of
-    /// several lines is several index keys and is not looked up, nor is a
-    /// text in an index whose form OpenMaker does not build
+    /// `.` or quotes in it are its own characters (#1068), and in the form
+    /// that index keys text in (`om_data::host::join_text_keys`, #2044):
+    /// a Unicode raw index holds `B`, not `b`. A text of several lines is
+    /// several index keys and is not looked up, nor is a text in an index
+    /// whose form OpenMaker does not build
     /// ([#2100](https://github.com/OpenMaker-Dev/openmaker/issues/2100)).
     /// A find the host refuses (an error) or cannot answer from an existing
     /// value index ([`crate::found::indexed_find`]) leaves the query to scan.
@@ -1258,14 +1260,16 @@ impl CalcSource for NativeSource<'_> {
                     // it is refused before it asks
                     // (`RecordPlan::unbuilt_index`,
                     // [#2100](https://github.com/OpenMaker-Dev/openmaker/issues/2100)).
-                    let file_language = match self.schema.table_context(table) {
-                        Some(file) => file.file_language(),
-                        None => self.schema.file_language(),
-                    };
-                    if om_data::rules::value_text_keys(def.language, file_language).is_none() {
+                    let Some(form) = om_data::host::join_text_keys(self.schema, table, def) else {
                         return Ok(None);
-                    }
-                    let text = text.trim();
+                    };
+                    // English is looked up trimmed, as before. Another
+                    // form is keyed as the index keys a line, edge spaces
+                    // and all: a raw key holds their code units.
+                    let text = match form {
+                        om_query::keys::TextKeys::Collated => text.trim(),
+                        _ => text,
+                    };
                     if text.is_empty()
                         || text
                             .chars()
@@ -1273,7 +1277,10 @@ impl CalcSource for NativeSource<'_> {
                     {
                         return Ok(None);
                     }
-                    By::Key(om_collate::text_key(text))
+                    let Some(key) = form.whole_key(text) else {
+                        return Ok(None);
+                    };
+                    By::Key(key)
                 }
                 ValueType::Date => By::Criterion(om_hbam::DataType::Date, format!("=={text}")),
                 ValueType::Number => {
