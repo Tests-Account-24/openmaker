@@ -43,7 +43,7 @@ use om_calc::{CalcError, Ctx, Value};
 use om_formula::Expr;
 
 pub use crate::catalog::Client;
-pub use calc::selector;
+pub use calc::{selector, ScriptState};
 pub use debug::{DebugCommand, DebugFrame, DebugStop};
 pub use error::{confirm_alert, map_error, never_suppressed, ErrorCode};
 pub use host::{
@@ -65,7 +65,7 @@ pub use trigger::{Fired, Suppressed, Trigger, TriggerAction, TriggerEvent, Trigg
 
 use crate::catalog::{is_supported, OBSOLETE_STEP_IDS};
 use crate::{Calculation, Script, ScriptStep};
-use calc::{ScriptCalc, ScriptState};
+use calc::ScriptCalc;
 
 /// Step ids the runtime uses by name.
 pub(crate) mod id {
@@ -989,7 +989,8 @@ impl Runtime {
         let Some(scope) = scope.filter(|_| action.proceed) else {
             return host.trigger_action(action);
         };
-        if let Some(variables) = self.held_step_variables(scope) {
+        let here = host.current_file();
+        if let Some(variables) = self.held_step_variables(scope, here) {
             return host.trigger_action_with(action, variables);
         }
         // Drop the held action when its caller has gone away.
@@ -1007,17 +1008,24 @@ impl Runtime {
             .map_or_else(|| host.current_file(), |f| f.file)
     }
 
-    /// The running script's variables, as its steps' calculations read
-    /// them ([`Self::calc`]): its `$` variables (level 0's without a
-    /// script) and the `$$` variables of `file`, its file
-    /// ([`Self::script_file`]), for the host to lend to what
-    /// it evaluates in a step it performs ([`ScriptHost::other_step_with`],
+    /// The running script's variables and `Get` answers, as its steps'
+    /// calculations read them ([`Self::calc`]): its `$` variables (level
+    /// 0's without a script), the `$$` variables of `file`, its file
+    /// ([`Self::script_file`]), and its state in the host's current file
+    /// `here`, for the host to lend to what it evaluates in a step it
+    /// performs ([`ScriptHost::other_step_with`],
     /// [`ScriptHost::trigger_action_with`]).
-    pub(crate) fn step_variables(&mut self, file: FileId) -> StepVariables<'_> {
-        self.variables_at(self.script_frame_index(), file)
+    pub(crate) fn step_variables(&mut self, file: FileId, here: FileId) -> StepVariables<'_> {
+        self.variables_at(self.script_frame_index(), file, here)
     }
 
-    fn held_step_variables(&mut self, scope: StepVariableScope) -> Option<StepVariables<'_>> {
+    /// The variables of the step a trigger held, when its script is still
+    /// running, and the `Get` answers of that script as they are now.
+    fn held_step_variables(
+        &mut self,
+        scope: StepVariableScope,
+        here: FileId,
+    ) -> Option<StepVariables<'_>> {
         if !self.stack.iter().any(|frame| frame.id == scope.owner) {
             return None;
         }
@@ -1025,16 +1033,26 @@ impl Runtime {
             Some(id) => Some(self.stack.iter().position(|frame| frame.id == id)?),
             None => None,
         };
-        Some(self.variables_at(local_index, scope.file))
+        Some(self.variables_at(local_index, scope.file, here))
     }
 
-    fn variables_at(&mut self, index: Option<usize>, file: FileId) -> StepVariables<'_> {
+    fn variables_at(
+        &mut self,
+        index: Option<usize>,
+        file: FileId,
+        here: FileId,
+    ) -> StepVariables<'_> {
+        let script = self.script_state_at(index, here);
         let locals = match index.map(|i| &mut self.stack[i].kind) {
             Some(FrameKind::Script { vars, .. }) => vars,
             _ => &mut self.level0,
         };
         let globals = self.globals.entry(file).or_default();
-        StepVariables { locals, globals }
+        StepVariables {
+            locals,
+            globals,
+            script,
+        }
     }
 
     /// Finish a step that returned [`HostError::Pending`] with its outcome
@@ -1924,9 +1942,11 @@ impl Runtime {
             .rposition(|f| matches!(f.kind, FrameKind::Script { .. }))
     }
 
-    /// The script state `Get` reads.
-    fn script_state(&self) -> ScriptState {
-        let frame = self.script_frame_index().map(|i| &self.stack[i]);
+    /// The script state `Get` reads in a calculation in the host's
+    /// current file `here`, for the script frame at `index` (none outside
+    /// a script).
+    fn script_state_at(&self, index: Option<usize>, here: FileId) -> ScriptState {
+        let frame = index.map(|i| &self.stack[i]);
         let (name, parameter) = match frame.map(|f| &f.kind) {
             Some(FrameKind::Script {
                 script, parameter, ..
@@ -1949,10 +1969,7 @@ impl Runtime {
             allow_abort: self.allow_abort,
             revert_on_error: self.revert_on_error,
             animation: self.animation,
-            transaction_open: self
-                .transaction
-                .as_ref()
-                .is_some_and(|t| t.file == self.current_file()),
+            transaction_open: self.transaction.as_ref().is_some_and(|t| t.file == here),
             last_message_choice: self.last_message_choice,
             session_identifier: self.session_identifier.clone(),
             trigger,
@@ -1969,11 +1986,7 @@ impl Runtime {
         host: &'a mut dyn ScriptHost,
         file: Option<FileId>,
     ) -> ScriptCalc<'a> {
-        let mut state = self.script_state();
-        state.transaction_open = self
-            .transaction
-            .as_ref()
-            .is_some_and(|t| t.file == host.current_file());
+        let state = self.script_state_at(self.script_frame_index(), host.current_file());
         let file = file.unwrap_or_else(|| {
             self.stack
                 .last()

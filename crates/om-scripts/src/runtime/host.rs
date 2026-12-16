@@ -34,6 +34,7 @@ use om_calc::eval::{CalcHost, Context, FieldId, FieldInfo, HostFunction, Storage
 use om_calc::{CalcError, Locale, Value, ValueType};
 use om_hbam::OwnedNode;
 
+use super::calc::ScriptState;
 use super::error::ErrorCode;
 use super::trigger::{Trigger, TriggerAction};
 use crate::{Script, ScriptStep};
@@ -982,12 +983,17 @@ pub trait ScriptHost:
 }
 
 /// The running script's variables, lent to the host for one step
-/// ([`ScriptHost::other_step_with`]).
+/// ([`ScriptHost::other_step_with`]), and its `Get` answers.
 pub struct StepVariables<'a> {
     /// The `$` variables of the running script.
     pub locals: &'a mut Variables,
     /// The `$$` variables of the running script's file.
     pub globals: &'a mut Variables,
+    /// What the step's own calculations read from the runtime when it
+    /// runs: `Get ( ScriptName )`, `Get ( ScriptParameter )`,
+    /// `Get ( LastError )` and the other selectors in
+    /// [`selector`](super::selector) ([`ScriptState::get`]).
+    pub script: ScriptState,
 }
 
 /// Install OnTimer Script's timer.

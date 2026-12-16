@@ -38,28 +38,31 @@ pub mod selector {
     pub const REVERT_TRANSACTION_ON_ERROR_STATE: u8 = 136;
 }
 
-/// The script state `Get` reads, captured for one evaluation.
+/// The script state `Get` reads, captured for one evaluation. A host
+/// that evaluates calculations of its own in a step (the report a step
+/// prints) receives the step's copy ([`StepVariables::script`]). The
+/// default is the state outside any script with no error.
 #[derive(Clone, Debug, Default)]
-pub(crate) struct ScriptState {
-    pub script_name: Option<Arc<str>>,
-    pub parameter: Option<Arc<Value>>,
-    pub result: Option<Arc<Value>>,
-    pub last_error: i32,
-    pub last_error_detail: String,
-    pub last_error_location: String,
-    pub capture: bool,
-    pub allow_abort: bool,
-    pub revert_on_error: bool,
-    pub animation: bool,
-    pub transaction_open: bool,
-    pub last_message_choice: Option<i64>,
-    pub session_identifier: Option<Value>,
-    pub trigger: Option<Arc<TriggerInfo>>,
+pub struct ScriptState {
+    pub(crate) script_name: Option<Arc<str>>,
+    pub(crate) parameter: Option<Arc<Value>>,
+    pub(crate) result: Option<Arc<Value>>,
+    pub(crate) last_error: i32,
+    pub(crate) last_error_detail: String,
+    pub(crate) last_error_location: String,
+    pub(crate) capture: bool,
+    pub(crate) allow_abort: bool,
+    pub(crate) revert_on_error: bool,
+    pub(crate) animation: bool,
+    pub(crate) transaction_open: bool,
+    pub(crate) last_message_choice: Option<i64>,
+    pub(crate) session_identifier: Option<Value>,
+    pub(crate) trigger: Option<Arc<TriggerInfo>>,
 }
 
 impl ScriptState {
     /// The runtime's answer to `Get ( selector )`, or `None` for the host.
-    fn get(&self, selector: u8) -> Option<Value> {
+    pub fn get(&self, selector: u8) -> Option<Value> {
         use selector::*;
         let flag = |b: bool| Some(Value::boolean(b));
         let text = |t: Option<&str>| Some(Value::text(t.unwrap_or_default()));
@@ -400,6 +403,7 @@ impl CalcHost for ScriptCalc<'_> {
                 StepVariables {
                     locals: self.locals,
                     globals: self.globals,
+                    script: self.state.clone(),
                 },
             ),
         }

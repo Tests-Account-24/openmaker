@@ -885,6 +885,11 @@ pub struct FileHost<'a> {
     /// The UUID of the layout object whose calculation this is
     /// (`LayoutObjectUUID`), in FileMaker's form.
     pub layout_object: Option<String>,
+    /// The `Get` answers of the script whose step evaluates here (the
+    /// report it prints), as the step's own calculations read them:
+    /// `Get ( ScriptName )`, `Get ( ScriptParameter )` and the others the
+    /// runtime answers. `None` outside a step.
+    pub script: Option<&'a om_scripts::runtime::ScriptState>,
     /// What the evaluations on this host read besides data.
     pub reads: HostReads,
     /// Dependencies of the object's Self, acquired only when it is read.
@@ -942,6 +947,7 @@ impl<'a> FileHost<'a> {
             sql_depth: 0,
             window_match_keys: false,
             layout_object: None,
+            script: None,
             reads: HostReads::default(),
             self_reads: HostReads::default(),
             interrupted: None,
@@ -1187,13 +1193,16 @@ impl CalcHost for FileHost<'_> {
                 _ => {}
             }
         }
+        if let Some(value) = self.script.and_then(|script| script.get(selector)) {
+            return Ok(value);
+        }
         self.reads.unknown |= self.session.unknown_answer(selector);
         self.session
             .get(selector, context, &self.file)
             .unwrap_or_else(|| {
-                // A report's FileHost has no script frame for selectors
-                // such as ScriptName. Its empty fallback must never decide
-                // that a conditionally hidden object can print.
+                // A selector neither the session nor a lent script answers,
+                // such as ScriptName in Preview. Its empty fallback must
+                // never decide that a conditionally hidden object can print.
                 self.reads.unknown |= self.session.report_page_number.is_some();
                 Ok(Value::empty_text())
             })

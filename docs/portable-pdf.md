@@ -132,7 +132,10 @@ read.
   as PDF or Print (unstored calculation fields, hide conditions, conditional
   formats and ExecuteSQL's own reads in them), read the running script's `$` variables and
   its file's `$$` variables as the script set them before the step
-  ([#596](https://github.com/OpenMaker-Dev/openmaker/issues/596)). A Print a
+  ([#596](https://github.com/OpenMaker-Dev/openmaker/issues/596)). The
+  report's own formulas, but not the unstored calculation fields they
+  read, also take the script's `Get` answers, such as `Get ( ScriptName )`
+  ([Hide object when](#hide-object-when)). A Print a
   trigger held reads the initiating script's live variables when the
   trigger lets it print. If that scope has ended, the held Print is
   canceled ([#616](https://github.com/OpenMaker-Dev/openmaker/issues/616)). The
@@ -1117,9 +1120,29 @@ Each hide condition reads a snapshot of the report's variables.
 Assignments within that evaluation stay local to it. This lets a
 calculation that waits for data run again without applying side effects
 twice. FileMaker's handling of these assignments is unmeasured.
-An unanswered `Get` selector, such as `Get ( ScriptName )` without the
-script frame, leaves visibility unknown. As in Browse, nested ExecuteSQL
-evaluations do not report their own unknown answers.
+
+When a script step saves or prints the report, the conditions (with a
+shrinking field's conditional formats and the report's other
+calculations) read the script's `Get` answers as that step's own
+calculations read them. They are taken when the step runs, or for a
+Print an OnRecordCommit trigger held, when the trigger lets it print:
+`Get ( ScriptName )`, `Get ( ScriptParameter )`, `Get ( ScriptResult )`,
+`Get ( LastError )`, `Get ( LastMessageChoice )` and the other selectors
+the script runtime answers. Save Records as PDF or Print chosen from a
+menu while no script runs is a step outside any script:
+`Get ( ScriptName )` and `Get ( ScriptParameter )` are empty, as in
+Browse, and the other selectors give the runtime's answers outside a
+script (`Get ( LastError )` is 0, where Browse's own layout calculations
+answer empty). This rule is inferred: FileMaker's answers and when it
+takes them are unmeasured
+([#1366](https://github.com/OpenMaker-Dev/openmaker/issues/1366)).
+
+A `Get` selector that neither the script nor the report answers leaves
+visibility unknown. Examples are `Get ( TriggerKeystroke )` outside a
+trigger, any script selector in Preview mode or during a script's page
+movement there, and a script selector read by a calculation the
+condition nests, such as an unstored calculation field. As in Browse,
+nested ExecuteSQL evaluations do not report their own unknown answers.
 
 Preview waits for pending reads. A failed read, an unknown answer
 reported by the calculation host or an unreadable condition refuses

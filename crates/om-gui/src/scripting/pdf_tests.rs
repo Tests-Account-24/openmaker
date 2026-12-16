@@ -1463,7 +1463,7 @@ fn report_cells_keep_the_starting_repetition_and_blank_slots() {
     // Even a fixed row must not silently use a fallback format.
     let row = &mut report.layout.objects.objects[2];
     row.flags &= !(om_layout::sliding::UP | om_layout::sliding::RESIZE_PART);
-    row.calcs.conditions[0].formula = Some(conditional_formula("Get ( ScriptName )"));
+    row.calcs.conditions[0].formula = Some(conditional_formula("Get ( TriggerKeystroke )"));
     c.server.lock().unwrap().refresh_render = Some(report);
     c.session.s.file.rendered.clear();
     c.run();
@@ -1715,7 +1715,7 @@ fn sliding_address_blocks_close_up_and_resize_parts_in_pdf_print_and_preview_pag
         .iter_mut()
         .find(|o| o.id == 55)
         .unwrap();
-    notes.calcs.conditions[0].formula = Some(conditional_formula("Get ( ScriptName )"));
+    notes.calcs.conditions[0].formula = Some(conditional_formula("Get ( TriggerKeystroke )"));
     c.server.lock().unwrap().refresh_render = Some(unknown);
     c.session.s.file.rendered.clear();
     c.run_in(state.clone());
@@ -2635,17 +2635,82 @@ fn conditional_formatting_and_hide_conditions_follow_the_printed_record() {
     field.calcs.undecodable.push(om_layout::calcs::HIDE);
     assert!(refuse(&invalid.layout).contains("calculations OpenMaker cannot read"));
 
-    // The report has no script frame. Treating ScriptName as empty would
-    // turn this condition false and print the previously hidden field.
-    let mut invalid = conditional_document();
-    invalid.layout.objects.objects[2].calcs.hide =
-        Some(conditional_formula("Get ( ScriptName ) = \"Private\""));
-    c.server.lock().unwrap().refresh_render = Some(invalid);
-    c.session.s.file.rendered.clear();
-    c.run();
-    assert_eq!(c.result(), "3|3");
-    assert_eq!(std::fs::read(path).unwrap(), saved);
-    assert_eq!(fake.jobs.lock().unwrap().len(), 1);
+    // A hide condition reads the Get answers of the script that saves the
+    // report, as the step's own calculations do (#1366): "Run" performs
+    // "Report" with the parameter "Private". A selector neither the script
+    // nor the report answers still refuses, keeping the last PDF.
+    let rows = |path: &std::path::Path| {
+        let pdf = String::from_utf8_lossy(&std::fs::read(path).unwrap()).into_owned();
+        (1..=9)
+            .map(|n| text_origins(&pdf, 3, &format!("Row {n:02} - café")).len())
+            .sum::<usize>()
+    };
+    let window = || WindowState {
+        layout: Some(1),
+        record: Some(9),
+        index: 2,
+        ..Default::default()
+    };
+    let scripted = output.join("scripted.pdf");
+    for (source, error, printed) in [
+        (
+            r#"Get ( ScriptName ) = "Report" and Get ( ScriptParameter ) = "Private""#,
+            "0",
+            0,
+        ),
+        (
+            r#"Get ( ScriptName ) = "Run" or Get ( ScriptParameter ) = "Public""#,
+            "0",
+            9,
+        ),
+        (r#"Get ( TriggerKeystroke ) = "Private""#, "3", 9),
+    ] {
+        let mut report = conditional_document();
+        report.layout.objects.objects[2].calcs.hide = Some(conditional_formula(source));
+        let mut perform = ScriptStep::new(1);
+        perform.set_script_key(StoredKey::from_id(2));
+        perform.set_calculation(0, Some(&calc("\"Private\"")));
+        let mut c = client(vec![perform, exit("Get ( ScriptResult )")]);
+        let mut called = script(vec![
+            self::pdf(&crate::scripting::files::file_line(&scripted), false),
+            exit("Get ( LastError )"),
+        ]);
+        (called.id, called.name) = (2, "Report".into());
+        let kept = std::fs::read(&scripted).ok();
+        {
+            let mut server = c.server.lock().unwrap();
+            server.scripts.get_mut("Root.fmp12").unwrap().push(called);
+            server.refresh_render = Some(report);
+        }
+        c.run_in(window());
+        let failure = crate::scripting::host::last_failure();
+        assert_eq!(c.result(), error, "{source}: {failure:?}");
+        assert_eq!(rows(&scripted), printed, "{source}");
+        if error != "0" {
+            assert_eq!(std::fs::read(&scripted).ok(), kept);
+        }
+    }
+    // Saving from the menu runs the step outside a script, where both
+    // answers are empty, as in Browse: the field hides.
+    let menu = output.join("menu.pdf");
+    let mut report = conditional_document();
+    report.layout.objects.objects[2].calcs.hide = Some(conditional_formula(
+        "IsEmpty ( Get ( ScriptName ) & Get ( ScriptParameter ) )",
+    ));
+    let mut c = client(Vec::new());
+    c.server.lock().unwrap().refresh_render = Some(report);
+    c.start_in(
+        window(),
+        Start::Button {
+            step: Box::new(self::pdf(&crate::scripting::files::file_line(&menu), false)),
+            formula: None,
+            literal: String::new(),
+            portal: None,
+        },
+    );
+    let failure = crate::scripting::host::last_failure();
+    assert!(menu.exists(), "{failure:?}");
+    assert_eq!(rows(&menu), 0);
 }
 
 #[test]
@@ -6282,6 +6347,7 @@ fn report_calculations_read_the_running_scripts_variables() {
         let variables = om_data::runtime::StepVariables {
             locals: &mut locals,
             globals: &mut globals,
+            script: Default::default(),
         };
         host.lend(variables, |host| {
             host.report_record = Some((9, 0, 0));

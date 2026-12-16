@@ -1509,8 +1509,8 @@ impl Runtime {
                 if id == 35 {
                     host.import_records(&call)
                 } else {
-                    let file = self.script_file(host);
-                    host.export_records_with(&call, self.step_variables(file))
+                    let (file, here) = (self.script_file(host), host.current_file());
+                    host.export_records_with(&call, self.step_variables(file, here))
                 }
             }
             // Windows
@@ -2026,8 +2026,8 @@ impl Runtime {
             .params
             .iter()
             .any(|p| p.kind == crate::ParamKind::Target);
-        let file = self.script_file(host);
-        match host.other_step_with(&call, self.step_variables(file)) {
+        let (file, here) = (self.script_file(host), host.current_file());
+        match host.other_step_with(&call, self.step_variables(file, here)) {
             Ok(Some(value)) if has_target => self.write_target(host, step, value, insert, variable),
             Ok(_) => Exec::ok(),
             Err(e) => Exec::from_host(Err(e)),

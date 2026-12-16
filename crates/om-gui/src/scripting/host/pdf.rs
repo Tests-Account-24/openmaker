@@ -723,6 +723,10 @@ impl HostContent<'_, '_, '_> {
                 });
                 let mut host =
                     om_data::host::FileHost::new(*file, session, &mut locals, &mut globals);
+                // The printing step's script answers its Get selectors.
+                // Page movement in Preview lends none, so there they stay
+                // unanswered.
+                host.script = self.host.lent_script.as_ref();
                 let result = evaluate(&mut host);
                 if source.has_missing() || host.read_provenance().unknown {
                     return Err(unresolved());
