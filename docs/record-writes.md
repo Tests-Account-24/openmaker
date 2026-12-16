@@ -1831,7 +1831,12 @@ never reads it as empty:
   set, so a formula reading it refuses the import's write. A write routed
   into another file's table answers no layout number there, and reads
   that file's own account set and clock: the calling script's full access
-  is its own file's.
+  is its own file's. For a [new record held through later edits](https://github.com/OpenMaker-Dev/openmaker/issues/1982),
+  the values shown after each edit and the first commit use the same
+  layout number, privilege set and host timestamp. OpenMaker takes them
+  from the latest write to that record, or from its preview if it had
+  one. A non-replacing auto-entry still keeps the value it entered at
+  creation as described above. FileMaker's timing here is unmeasured.
 - OpenMaker Server's scripts: their session's own answers (its window's
   layout, [Full Access] in a step running with full access, the server's
   clock).
