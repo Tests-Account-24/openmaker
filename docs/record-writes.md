@@ -2642,18 +2642,29 @@ the starting occurrence, must be as FileMaker Pro writes them. It holds:
   with a replacing auto-entered `Get ( UUID )` match key refuses with 3;
 - a stored Text or Number field of one repetition with no other
   auto-entry, copying a single-repetition stored Text, Number or Date
-  value (a data field or a stored calculation), or a stored Date copying
-  a stored Date under the same conditions. They retain the stored text,
-  as FileMaker Server did in battery s43 (auto-entry.md, Lookups). A
-  related date field holding text that is no date refuses the write with
-  error 3 (the desktop reads it as an invalid date, OpenMaker Server's
-  scripts as `?`; FileMaker copies the text). Both hosts also read times
-  and timestamps with their stored text (calc-values.md, "Stored time and
-  timestamp text"), but what a lookup copies from them is unmeasured:
-  lookups of times and timestamps keep the table read-only
-  ([#1975](https://github.com/OpenMaker-Dev/openmaker/issues/1975)), as
-  do lookups of numbers into a date field. Text into Date also keeps it
-  read-only outside the local cases below
+  value (a data field or a stored calculation); under the same
+  conditions, a stored Date copying a stored Date, a Time a Time, a
+  Timestamp a Timestamp, and a Text field a Time or a Timestamp. They
+  retain the stored text, as FileMaker Server did in battery s43
+  (auto-entry.md, Lookups), which copied a Time `13:45:30` and a creation
+  timestamp into their own types. Inferred from that run, which also
+  kept `12.50` and `7 units` in a Number field and a date's stored text
+  in a Text field: a time or timestamp stored in another form (`13:30`,
+  `01:02:03.500`, `1/2/2026 13:30`, as Browse entry stores them,
+  write-path.md 1.4) keeps that text, and so does a time or timestamp
+  copied into a Text field
+  ([#1965](https://github.com/OpenMaker-Dev/openmaker/issues/1965)).
+  A related date, time or timestamp field holding text that is not of
+  its type refuses the write with error 3 (the desktop reads it as an
+  invalid date or as text, OpenMaker Server's scripts as `?`; FileMaker
+  copies a date field's text). What FileMaker copies between other
+  types where one is a time or timestamp (Text, Number or Date into a
+  Time or Timestamp, a Time into a Timestamp and back, a Time or
+  Timestamp into a Number or Date) is unmeasured. Such a lookup keeps
+  its table writable: a miss and an empty related value behave as for
+  any lookup, and a write that would copy a value refuses with 3.
+  Lookups of numbers into a date field keep the table read-only, and so
+  does Text into Date outside the local cases below
   ([#1944](https://github.com/OpenMaker-Dev/openmaker/issues/1944));
 - on the local desktop, a Text lookup (`0x00000400`) through one
   unsorted equality from a Number with a non-replacing auto-enter

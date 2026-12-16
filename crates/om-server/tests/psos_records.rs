@@ -69,6 +69,14 @@ const MATCHED: u64 = 7;
 const AMOUNT: u64 = 8;
 const BY_GLOBAL: u64 = 0xd0_0048;
 const BY_INDEXED: u64 = 0xd0_0049;
+/// Notes::When (time) and Made (timestamp), and Tasks' lookups of them:
+/// NoteAt (time), NoteAtText (text) and NoteMade (timestamp), of
+/// `set_match_fields_look_up_times`.
+const WHEN: u64 = 9;
+const MADE: u64 = 10;
+const NOTE_AT: u64 = 50;
+const NOTE_AT_TEXT: u64 = 51;
+const NOTE_MADE: u64 = 52;
 
 fn names() -> NameTable {
     let mut names = fixture::names();
@@ -88,6 +96,11 @@ fn names() -> NameTable {
     names.add_field(NOTES, GATE, "Gate");
     names.add_field(NOTES, MATCHED, "Matched");
     names.add_field(NOTES, AMOUNT, "Amount");
+    names.add_field(NOTES, WHEN, "When");
+    names.add_field(NOTES, MADE, "Made");
+    names.add_field(TABLE, NOTE_AT, "NoteAt");
+    names.add_field(TABLE, NOTE_AT_TEXT, "NoteAtText");
+    names.add_field(TABLE, NOTE_MADE, "NoteMade");
     for (occurrence, name) in [
         (BY_TEXT, "ByText"),
         (BY_NUMBER, "ByNumber"),
@@ -1712,6 +1725,73 @@ fn set_match_fields_perform_lookups() {
             "calculated={calculated}"
         );
     }
+}
+
+/// Lookups of a time and a timestamp on OpenMaker Server, through the
+/// record rules the desktop uses
+/// ([#1975](https://github.com/OpenMaker-Dev/openmaker/issues/1975)): setting task 1's Name to its own
+/// value copies note w's When, `13:45:30`, into a Time field (60 seconds
+/// on, `13:46:30`) and a Text field, and its Made into a Timestamp field,
+/// each as its stored text (auto-entry.md, Lookups, battery s43; the copy
+/// into a Text field is inferred).
+#[test]
+fn set_match_fields_look_up_times() {
+    use om_data::field_options::{Lookup, NoMatch};
+    let mut root = lookup_tree();
+    fixture::add_field(&mut root, NOTES, WHEN, "When", 1, 4, 0, 0, 0);
+    fixture::add_field(&mut root, NOTES, MADE, "Made", 1, 5, 0, 0, 0);
+    let (tasks, notes) = (uint_segment(TABLE), uint_segment(NOTES));
+    for (field, name, data_type, copied) in [
+        (NOTE_AT, "NoteAt", 4, WHEN),
+        (NOTE_AT_TEXT, "NoteAtText", 1, WHEN),
+        (NOTE_MADE, "NoteMade", 5, MADE),
+    ] {
+        fixture::add_field(&mut root, TABLE, field, name, 1, data_type, 0, 0x400, 0);
+        let lookup = Lookup {
+            from: OCCURRENCE,
+            to: NOTES_OCCURRENCE,
+            copied,
+            copy_empty: false,
+            no_match: NoMatch::DoNotCopy,
+        };
+        root.put(
+            &[&tasks, &[3], &[5], &uint_segment(field), &[8]],
+            OwnedNode::leaf(Vec::new(), lookup.encode().unwrap()),
+        );
+    }
+    for (field, text) in [(WHEN, "13:45:30"), (MADE, "11/14/2026 14:45:53")] {
+        root.put(
+            &[&notes, &[5], &serial::encode(4), &uint_segment(field)],
+            text_node(&[], text),
+        );
+    }
+    root.put(
+        &[&[17], &[5], &uint_segment(14)],
+        script(
+            14,
+            "Times",
+            vec![
+                fixture::go_to_record(1),
+                set_field(NAME, 1, "Tasks::Name"),
+                ScriptStep::new(75),
+                exit_with(
+                    "Get ( LastError ) & \"/\" & Tasks::NoteAt & \"/\" & ( Tasks::NoteAt + 60 ) \
+                     & \"/\" & Tasks::NoteAtText & \"/\" & Tasks::NoteMade",
+                ),
+            ],
+        )
+        .encode(),
+    );
+    let file = TempFile::from_tree("psos-time-lookups", &root);
+    let port = server::start(&file);
+    let (mut client, _) = server::logged_in(port, "client");
+    assert_eq!(
+        run(&mut client, 14),
+        (
+            0,
+            "0/13:45:30/13:46:30/13:45:30/11/14/2026 14:45:53".to_string()
+        )
+    );
 }
 
 /// Relookup Field Contents [Tasks::Name] copies each found task's lookup

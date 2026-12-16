@@ -543,6 +543,72 @@ fn a_change_of_a_field_with_furigana_is_refused_rather_than_left_without_its_rea
     provider.close();
 }
 
+/// Lookups of a time and a timestamp in a file on this computer
+/// ([#1975](https://github.com/OpenMaker-Dev/openmaker/issues/1975)): the
+/// table stays writable, and naming task 2 for note 1 copies its time,
+/// `13:45:30`, into a Time and a Text field and its timestamp into a
+/// Timestamp field, each as its stored text (auto-entry.md, Lookups,
+/// battery s43; the copy into a Text field is inferred).
+#[test]
+fn time_and_timestamp_lookups_copy_their_stored_text_in_a_local_file() {
+    use fixture::{BODY, NAME, NOTES, NOTES_OCCURRENCE, OCCURRENCE};
+    use om_data::field_options::{Lookup, NoMatch};
+    const WHEN: u64 = 3;
+    const MADE: u64 = 4;
+    let folder = Folder::new("time-lookups");
+    let path = folder.file(FILE, PASSWORD, |root| {
+        fixture::add_field(root, NOTES, WHEN, "When", 1, 4, 0, 0, 0);
+        fixture::add_field(root, NOTES, MADE, "Made", 1, 5, 0, 0, 0);
+        let note = [
+            &om_hbam::slot::uint_segment(NOTES)[..],
+            &[5],
+            &om_hbam::serial::encode(1),
+        ];
+        for (field, text) in [(WHEN, "13:45:30"), (MADE, "11/14/2026 14:45:53")] {
+            let field = om_hbam::slot::uint_segment(field);
+            root.put(
+                &[note[0], note[1], note[2], &field],
+                om_scripts::text_node(&[], text),
+            );
+        }
+        fixture::add_relationship(root, 9, (OCCURRENCE, NAME), 0, (NOTES_OCCURRENCE, BODY));
+        for (id, name, data_type, copied) in [
+            (30, "NoteAt", 4, WHEN),
+            (31, "NoteAtText", 1, WHEN),
+            (32, "NoteMade", 5, MADE),
+        ] {
+            fixture::add_field(root, TABLE, id, name, 1, data_type, 0, 0x400, 0);
+            let lookup = Lookup {
+                from: OCCURRENCE,
+                to: NOTES_OCCURRENCE,
+                copied,
+                copy_empty: false,
+                no_match: NoMatch::DoNotCopy,
+            };
+            let table = om_hbam::slot::uint_segment(TABLE);
+            let field = om_hbam::slot::uint_segment(id);
+            root.put(
+                &[&table, &[3], &[5], &field, &[8]],
+                om_hbam::OwnedNode::leaf(Vec::new(), lookup.encode().unwrap()),
+            );
+        }
+    });
+    let mut provider = opened(&path);
+    let tasks = layout(&mut provider, "Tasks");
+    assert!(provider.record_capabilities(tasks).unwrap().update);
+    provider.update_record(tasks, 2, name("Hi")).unwrap();
+    let page = provider.records(tasks, 0, 10).unwrap();
+    assert_eq!(
+        ["NoteAt", "NoteAtText", "NoteMade"].map(|field| text(&page, 2, field)),
+        [
+            Some("13:45:30"),
+            Some("13:45:30"),
+            Some("11/14/2026 14:45:53")
+        ]
+    );
+    provider.close();
+}
+
 /// Options for Field sets furigana as FileMaker Pro 26.0.3 saved it
 /// (#1301): Tasks::Name with Code (field 7) and Full-Width Katakana writes
 /// bit `0x40` and member `07`'s second part. A translation Pro was not seen
