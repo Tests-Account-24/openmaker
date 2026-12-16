@@ -2277,10 +2277,12 @@ from a Date field, such as `01/02/2026` copied with `GetField`, keeps its
 stored spelling, and a date a calculation returns is written in the
 file's format.
 OpenMaker Server's scripts respell more than the desktop, which
-respells only a date given as text: a date, time or timestamp given as
-text, and a number, set into a field of one of those types is stored in
-the file's format, and a Date field's stored spelling is kept
-(`scripts::values::to_stored`). Their Set Field checks the given text,
+decides whether to keep the given spelling only for text set into a
+Date field (a bare time set into a Timestamp field is completed on the
+desktop too, as described above, without that check): a date, time or
+timestamp given as text, and a number, set into a field of one of those
+types is stored in the file's format, and a Date field's stored
+spelling is kept (`scripts::values::to_stored`). Their Set Field checks the given text,
 then the new spelling, and when the entry rules refuse only the new one
 it applies the desktop's check (`rules::same_typed_value`), in the
 file's locale on the day its calculations use: `01/02/2026` checked
