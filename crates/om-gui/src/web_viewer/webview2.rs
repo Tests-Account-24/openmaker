@@ -84,10 +84,87 @@ struct Page {
     web: WebView,
     child: HWND,
     generation: Rc<Cell<u64>>,
-    active: Rc<Cell<u64>>,
+    loads: Rc<Loads>,
     issued: Instant,
     document: Rc<Cell<u64>>,
-    loading: Rc<Cell<bool>>,
+}
+
+// Wry omits WebView2's navigation IDs. A cancelled request or the old
+// document's last subresource can finish while a newer request is still
+// waiting for its start or its response. Only report the page ready once
+// both sets are empty, regardless of the order of the completions.
+#[derive(Default)]
+struct Loads {
+    pending: Cell<usize>,
+    running: Cell<usize>,
+    before_content: Cell<bool>,
+}
+
+impl Loads {
+    fn issue(&self) {
+        self.pending.set(self.pending.get() + 1);
+    }
+
+    fn start(&self) {
+        let pending = self.pending.get();
+        self.pending.set(pending.saturating_sub(1));
+        // Redirects repeat NavigationStarting before ContentLoading
+        // without adding another completion.
+        if pending != 0 || !self.before_content.get() {
+            self.running.set(self.running.get() + 1);
+        }
+        self.before_content.set(true);
+    }
+
+    fn commit(&self) {
+        self.before_content.set(false);
+    }
+
+    fn finish(&self) {
+        self.running.set(self.running.get().saturating_sub(1));
+        if self.running.get() == 0 {
+            self.before_content.set(false);
+        }
+    }
+
+    fn settle(&self) {
+        self.pending.set(0);
+    }
+
+    fn idle(&self) -> bool {
+        self.pending.get() == 0 && self.running.get() == 0
+    }
+}
+
+#[test]
+fn an_earlier_completion_cannot_make_the_next_page_callable() {
+    // WebView2 traces from the Windows loopback probe. Each row is busy
+    // until the final event, even past the same-document settle interval.
+    let (issue, start, commit) = (Loads::issue, Loads::start, Loads::commit);
+    let (finish, settle) = (Loads::finish, Loads::settle);
+    let traces: &[&[fn(&Loads)]] = &[
+        // Two requests before either start. The first is cancelled.
+        &[issue, issue, start, finish, start, settle, commit, finish],
+        // An image on the old page finishes before the new response.
+        &[
+            issue, start, commit, issue, start, finish, settle, commit, finish,
+        ],
+        // The new response is a 204. The old page's image finishes last.
+        &[issue, start, commit, issue, start, finish, finish],
+        // A redirect has a second start but only one completion.
+        &[issue, start, start, commit, finish],
+    ];
+    for (case, trace) in traces.iter().enumerate() {
+        let loads = Loads::default();
+        for (n, event) in trace.iter().enumerate() {
+            event(&loads);
+            assert_eq!(
+                loads.idle(),
+                n + 1 == trace.len(),
+                "trace {case}, event {n}"
+            );
+        }
+    }
 }
 
 // As on macOS, allow a navigation that raises no load events to settle.
@@ -193,15 +270,12 @@ impl WindowsBackend {
     ) -> Result<Page, String> {
         let owner = window(parent).ok_or("the viewport has closed")?;
         let generation = Rc::new(Cell::new(0));
-        let active = Rc::new(Cell::new(0));
+        let loads = Rc::new(Loads::default());
         let document = Rc::new(Cell::new(0_u64));
-        let loading = Rc::new(Cell::new(true));
         let requested = generation.clone();
-        let started = active.clone();
-        let target = generation.clone();
-        let navigating = active.clone();
+        let navigating = loads.clone();
         let committed = document.clone();
-        let busy = loading.clone();
+        let loading = loads.clone();
         let events = self.events.clone();
         let mut builder = WebViewBuilder::new_with_web_context(&mut self.context)
             .with_incognito(true)
@@ -215,32 +289,28 @@ impl WindowsBackend {
                     return false;
                 }
                 // Downloads and HTTP 204 finish without ContentLoading.
-                // Adopt the request here, but keep the document's identity
-                // until WebView2 actually starts replacing its contents.
-                navigating.set(target.get());
+                navigating.start();
                 true
             })
             .with_new_window_req_handler(|_, _| wry::NewWindowResponse::Deny)
             .with_download_started_handler(|_, _| false)
             .with_permission_handler(|_| wry::PermissionResponse::Deny)
-            .with_on_page_load_handler(move |event, _| {
-                match event {
-                    PageLoadEvent::Started => {
-                        let generation = requested.get();
-                        started.set(generation);
-                        committed.set(committed.get().wrapping_add(1));
-                        busy.set(true);
-                        events.send(Event::LoadStarted { view, generation });
-                    }
-                    PageLoadEvent::Finished => {
-                        // A previous navigation can finish after a new
-                        // address was requested but before it commits.
-                        let generation = started.get();
-                        if generation != requested.get() {
-                            return;
-                        }
-                        busy.set(false);
-                        events.send(Event::Loaded { view, generation });
+            .with_on_page_load_handler(move |event, _| match event {
+                PageLoadEvent::Started => {
+                    loading.commit();
+                    committed.set(committed.get().wrapping_add(1));
+                    events.send(Event::LoadStarted {
+                        view,
+                        generation: requested.get(),
+                    });
+                }
+                PageLoadEvent::Finished => {
+                    loading.finish();
+                    if loading.idle() {
+                        events.send(Event::Loaded {
+                            view,
+                            generation: requested.get(),
+                        });
                     }
                 }
             });
@@ -287,12 +357,12 @@ impl WindowsBackend {
             web,
             child,
             generation,
-            active,
+            loads,
             issued: Instant::now(),
             document,
-            loading,
         };
         page.place(spec.geometry, spec.visible)?;
+        page.loads.issue();
         load(&page.web, &spec.url).map_err(|e| e.to_string())?;
         Ok(page)
     }
@@ -361,21 +431,18 @@ impl Backend for WindowsBackend {
             }
             return false;
         };
-        let previous = page.generation.replace(generation);
+        page.generation.set(generation);
         let web = &page.web;
         if (matches!(navigation, Navigation::Back) && matches!(web.can_go_back(), Ok(false)))
             || (matches!(navigation, Navigation::Forward)
                 && matches!(web.can_go_forward(), Ok(false)))
         {
-            if page.active.get() == previous {
-                page.active.set(generation);
-            }
-            if !page.loading.get() {
+            if page.loads.idle() {
                 self.events.send(Event::Loaded { view, generation });
             }
             return true;
         }
-        page.loading.set(true);
+        page.loads.issue();
         page.issued = Instant::now();
         self.events.ctx.request_repaint_after(SETTLE);
         let result = match navigation {
@@ -401,12 +468,13 @@ impl Backend for WindowsBackend {
             return false;
         };
         let events = self.events.clone();
-        if page
-            .web
-            .evaluate_script_with_callback(&script, move |result| {
-                events.send(Event::Evaluated { view, call, result });
-            })
-            .is_err()
+        if !page.loads.idle()
+            || page
+                .web
+                .evaluate_script_with_callback(&script, move |result| {
+                    events.send(Event::Evaluated { view, call, result });
+                })
+                .is_err()
         {
             self.events.send(Event::Evaluated {
                 view,
@@ -433,14 +501,15 @@ impl Backend for WindowsBackend {
     fn poll(&mut self) -> Vec<Event> {
         for (&view, page) in &self.pages {
             let generation = page.generation.get();
-            if page.active.get() != generation {
+            if page.loads.pending.get() != 0 {
                 // A fragment change or a same-document history move can
                 // skip both NavigationStarting and NavigationCompleted.
                 let left = SETTLE.saturating_sub(page.issued.elapsed());
                 if left.is_zero() {
-                    page.active.set(generation);
-                    page.loading.set(false);
-                    self.events.send(Event::Loaded { view, generation });
+                    page.loads.settle();
+                    if page.loads.idle() {
+                        self.events.send(Event::Loaded { view, generation });
+                    }
                 } else {
                     self.events.ctx.request_repaint_after(left);
                 }

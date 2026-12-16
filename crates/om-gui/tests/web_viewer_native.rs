@@ -534,10 +534,12 @@ impl DataProvider for Provider {
 /// What the loopback server for Set Web Viewer answers: a page that calls
 /// back on load and, too late, from a timer.
 const HTTP_PAGE: &str = "<!doctype html><html><body><p id='m'>http page</p><script>\
-    function report(label) { FileMaker.PerformScript('Record', label + ':' + location.hash); }\
+    function late() { setTimeout(function () { FileMaker.PerformScript('Record', 'late'); }, 1500); }\
+    function report(label) { FileMaker.PerformScript('Record', label + ':' + location.hash);\
+    if (label === 'empty') late(); }\
     window.addEventListener('load', function () {\
     FileMaker.PerformScript('Record', 'http:' + location.host + location.pathname);\
-    setTimeout(function () { FileMaker.PerformScript('Record', 'late'); }, 2500);\
+    if (!(window.chrome && window.chrome.webview)) late();\
     });</script></body></html>";
 
 /// What the second loopback server answers, as a frame of another origin
@@ -549,8 +551,9 @@ const FRAME_PAGE: &str = "<!doctype html><html><body><p>other origin</p><script>
     try { window.webkit.messageHandlers.openmaker.postMessage(\
     'openmaker-perform-script&s=Record&p=forged-frame&o=0'); tried.push('handler:posted'); }\
     catch (e) { tried.push('handler:' + e.name); }\
-    if (window.chrome && window.chrome.webview) { window.chrome.webview.postMessage(\
-    'openmaker-perform-script&s=Record&p=forged-frame&o=0'); tried.push('webview:sent'); }\
+    try { if (window.chrome && window.chrome.webview) { window.chrome.webview.postMessage(\
+    'openmaker-perform-script&s=Record&p=forged-frame&o=0'); tried.push('webview:sent'); } }\
+    catch (e) { tried.push('webview:' + e.name); }\
     try { parent.FileMaker.PerformScript('Record', 'forged-frame'); tried.push('parent:called'); }\
     catch (e) { tried.push('parent:' + e.name); }\
     new Image().src = '/tried?' + tried.join(',');\
@@ -1141,7 +1144,11 @@ impl Driver {
                 if let Some(tried) = requests.iter().find(|r| r.starts_with("GET /tried")) {
                     println!("the other origin's frame: {tried}");
                     #[cfg(windows)]
-                    assert!(tried.contains("webview:sent"), "{tried}");
+                    if !tried.contains("webview:sent") {
+                        fail(format!(
+                            "the frame did not send its WebView2 message: {tried}"
+                        ));
+                    }
                     if tried.contains(":posted") || tried.contains(":called") {
                         fail(format!(
                             "the other origin's frame reached the bridge: {tried}"

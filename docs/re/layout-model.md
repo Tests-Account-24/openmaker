@@ -3131,11 +3131,13 @@ OpenMaker's runtime (`om-gui` `web_viewer`, the `web-viewer` feature):
   (its address is `about:blank`). Encoded URLs still navigate as URLs.
   A navigation can finish without replacing the page, as with HTTP 204
   or a refused download. Fragment and same-page history changes can
-  raise no navigation events. If no start arrives within 250 ms,
-  OpenMaker treats the current page as loaded. That delay is OpenMaker's
-  choice. It does not limit a request once WebView2 reports its start.
-  With script integration enabled
-  the main document gets the FileMaker functions. Its WebMessageReceived
+  raise no navigation events. OpenMaker waits up to 250 ms for a start.
+  This is OpenMaker's choice. Once a load starts it has no such timeout.
+  Wry omits the navigation IDs, so when loads overlap OpenMaker waits
+  for all of them to finish before allowing a script to call the page.
+  Otherwise a cancelled load could make the old page answer for the new one.
+  With script integration enabled the main document gets the FileMaker
+  functions. Its WebMessageReceived
   handler passes messages to the app, which drops messages from replaced
   documents and closed views. The Windows native tests invoke a page's
   button through UI Automation and sample the visible List row colors.
