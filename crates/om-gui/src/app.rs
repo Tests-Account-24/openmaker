@@ -2397,6 +2397,7 @@ impl OpenMakerApp {
                             },
                             mode: self.w.mode,
                             session,
+                            document: &self.w.document,
                             find: &self.w.find,
                             tool: self.w.tool,
                             inspector: self.w.inspector,

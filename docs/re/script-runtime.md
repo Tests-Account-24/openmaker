@@ -1062,16 +1062,21 @@ In fresh local copies with two records, a user typed one character in
 an empty Text field. Ctrl+Down from record 1 and Ctrl+Up from record 2
 each ran OnObjectValidate, OnObjectSave, OnObjectExit and OnRecordCommit,
 in that order. The same field was active on the other record with
-`Get ( RecordOpenState )` 0. Next and Previous from the menu gave the
-same results. With OnObjectSave returning False, both Ctrl+Down and
-Next stopped after Validate and Save. Record 1 stayed current, the
-field retained focus and the character, and the open state was 2.
+`Get ( RecordOpenState )` 0. Next and Previous from the menu and clicks
+on the [status toolbar arrows](https://github.com/OpenMaker-Dev/openmaker/issues/2028)
+gave the same results. With OnObjectSave returning False, Ctrl+Down,
+Next from the menu and the toolbar's right arrow each stopped after
+Validate and Save. Record 1 stayed current with open state 2 and the
+field retained focus and the character. With OnRecordCommit returning
+False instead, the toolbar's right arrow ran all four triggers. Record
+1 again stayed current with open state 2, but no field was active.
 The triggers appended markers to a global variable. A separate script
 read the markers, record number, active field name and open state after
 each command.
 
-[U] Exit auto-entry, selection range, duplicate objects for the same
-field, portal rows, hosted files and other platforms in these moves.
+[U] The record number box and slider, exit auto-entry, selection range,
+duplicate objects for the same field, portal rows, hosted files and
+other platforms in these moves.
 
 ### 7.2 Storage
 

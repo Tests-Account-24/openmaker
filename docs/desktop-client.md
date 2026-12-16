@@ -1823,15 +1823,19 @@ Inferred, unmeasured in Pro:
 - **Not handled:** a field whose "Go to next object using" has Tab turned
   off; that is unmeasured in Pro too.
 
-**Moving between records.** In Browse, Ctrl+Up and Ctrl+Down follow
-Records > Go to Record > Previous and Next. A move out of a changed
-Text field waits for OnObjectValidate, OnObjectSave and OnObjectExit
-before committing the record. A field trigger that refuses the move
-keeps the field active on the original record. After a successful move,
+**Moving between records.** In Browse, the status toolbar's Previous
+and Next arrows work like Ctrl+Up and Ctrl+Down and the corresponding
+Records menu commands. Leaving a changed Text field runs OnObjectValidate,
+OnObjectSave and OnObjectExit before committing the record. If OnObjectSave
+refuses, the field stays active. If OnRecordCommit refuses, focus has
+already left the field. Both refusals leave the edit unsaved on the
+original record. After a successful move,
 OpenMaker requests the same field by name on the destination record
 ([FileMaker comparison](re/script-runtime.md#71-event-ids)). This does
 not select a particular copy of a repeated object or restore a portal
-row. Applying the focus rule to First and Last is inferred.
+row. Applying the focus rule to First and Last and to a slider move
+with a field active is inferred. The record number box takes focus
+itself when entered.
 
 **The Insert menu.** With a text field of the record entered in Browse,
 Insert > Current Date (⌘-), Current Time (⌘;), Current User Name (⇧⌘N),
