@@ -4770,9 +4770,13 @@ Server engine (11.3, 11.5)
   `EvaluationError` does not catch), the step goes on with that value,
   and the script stops before its next step with the abort's 1. A
   related read that its check stops ends the calculation the same way,
-  also inside a Design function such as `ValueListItems`, or inside an
+  also inside a Design function such as `ValueListItems`, inside an
   unstored calculation that a find, sort, summary or export reads or
-  that a relationship matches on:
+  that a relationship matches on, and where it finds the record of the
+  field with the focus for `Get ( ActiveFieldContents )` and `Get (
+  ActiveSelectionStart )` or of a field object for
+  `GetLayoutObjectAttribute`'s `content` (before, these answered as an
+  empty field):
   not as that read's error, which `EvaluationError` and `IsValid` would
   catch, nor as no related record, for which `Lookup` would give its
   fail value. Go to Portal Row stopped in its related read fails with 1,

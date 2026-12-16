@@ -80,7 +80,7 @@ fn no_record() -> Abort {
 /// error, which `EvaluationError` and `IsValid` would catch, or as no
 /// related record, for which `Lookup` would evaluate its fail expression.
 /// Other errors are the caller's.
-fn unless_stopped<T>(read: Result<T, CalcError>) -> Flow<Result<T, CalcError>> {
+pub(super) fn unless_stopped<T>(read: Result<T, CalcError>) -> Flow<Result<T, CalcError>> {
     match read {
         Err(e) if e == CalcError::CANCELED => Err(Abort::error(e)),
         read => Ok(read),
