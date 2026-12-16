@@ -3524,7 +3524,8 @@ fn find_field(
                 &name,
             )
         } else {
-            let styles = options::styles(&state.layout_cache, layout, object, &[], false);
+            let focused = ui.memory(|memory| memory.has_focus(id));
+            let styles = options::styles(&state.layout_cache, layout, object, &[], focused);
             let single_items = single.then(|| options::single_item(choices));
             options::show(
                 ui,
@@ -4952,10 +4953,6 @@ fn paint_new_row(
             }
         }
     }
-    let style = state
-        .layout_cache
-        .formatted_style(layout, object, &[], 1, 1);
-    paint_box(ui, rect, &style, object.kind());
     let field = RelatedField {
         layout: layout.id,
         parent,
@@ -4963,6 +4960,16 @@ fn paint_new_row(
         row,
         field: target.cell,
     };
+    // In Focus while its control has the keyboard (`field_shows_focus`).
+    let editor = ui.scope_id().with(("related", field, object.id));
+    let style_state = match ui.memory(|memory| memory.has_focus(editor)) {
+        true => focus_state(ui, rect),
+        false => 1,
+    };
+    let style = state
+        .layout_cache
+        .formatted_style(layout, object, &[], 1, style_state);
+    paint_box(ui, rect, &style, object.kind());
     // A begun record a step created holds what the step set: the editor
     // starts from it.
     let mut target = target;
@@ -5103,10 +5110,8 @@ fn button_click(
 /// Whether the current record's named editor for `object` has the
 /// keyboard focus on the record at `record_index`, in Browse: its control,
 /// whether an edit box, pop-up menu, drop-down list, calendar or option
-/// set, has the id of the field's editor. Such a field draws in its theme's
-/// In Focus state (layout-model.md 6.4). A related field's control has
-/// another id (`related_field`), and a container its own selection: both
-/// keep the Normal state.
+/// set, has the id of the field's editor. A related field's control has
+/// another id (`related_field`): `field_shows_focus` finds it.
 fn field_has_focus(
     ui: &Ui,
     session: &Session,
@@ -5121,6 +5126,90 @@ fn field_has_focus(
             let id = ui.scope_id().with((layout.id, object.id, record.id));
             ui.memory(|memory| memory.has_focus(id))
         })
+}
+
+/// Whether field object `object`, on the record at `record_index` and in
+/// portal row `portal`, has the keyboard focus; it then draws in its
+/// theme's In Focus state (layout-model.md 6.4). Through, whatever the
+/// control (edit box, pop-up menu, drop-down list, calendar, checkbox or
+/// radio set):
+/// - the layout's own field's editor (`own`: `field_has_focus`);
+/// - a Find request's criterion (`find_field`);
+/// - a related field's control, on the layout or in a portal row, or that
+///   of a later repetition of the layout's own field (`related_field`,
+///   `paint_related_option_set`). It is drawn after the field's frame,
+///   under an id made from the record it shows, so the last frame's Tab
+///   stop for this object, cell and record names it (`note_related_stop`),
+///   as `focused_portal_row` finds the portal's row;
+/// - a selected container's selection (`select_container`,
+///   `select_related_container`).
+fn field_shows_focus(
+    ui: &Ui,
+    session: &Session,
+    state: &DocumentState,
+    (layout, object): (&Layout, &LayoutObject),
+    (record_index, portal, own): (u64, Option<PortalRow>, bool),
+    finding: bool,
+) -> bool {
+    if object.kind() != ObjectKind::Field {
+        return false;
+    }
+    let Some((_, record)) = session.record_at(record_index) else {
+        return false;
+    };
+    if let Some(selection) = state.container.as_ref().filter(|selection| {
+        !finding
+            && (selection.layout, selection.record, selection.object)
+                == (layout.id, record.id, object.id)
+    }) {
+        return match (selection.row, portal) {
+            (None, None) => true,
+            (Some(selected), Some(row)) => {
+                (selected.record, selected.number) == (row.record, row.number)
+            }
+            _ => false,
+        };
+    }
+    if own {
+        return true;
+    }
+    let Some(focused) = ui.memory(|memory| memory.focused()) else {
+        return false;
+    };
+    if finding {
+        return focused == ui.scope_id().with(("find", layout.id, object.id));
+    }
+    let cell = object.field_spec().and_then(|spec| {
+        om_data::rules::cell_of(
+            spec.field_id()?,
+            u32::try_from(spec.repetition.max(1)).ok()?,
+        )
+    });
+    state
+        .painted_stops
+        .iter()
+        .find(|stop| stop.widget == focused)
+        .and_then(|stop| stop.key)
+        .is_some_and(|(field, of)| {
+            of == object.id
+                && (field.layout, field.parent, Some(field.field)) == (layout.id, record.id, cell)
+                && portal.is_none_or(|row| field.row == RelatedRow::Record(row.record))
+        })
+}
+
+/// A focused field's state: In Focus (4), or focus+hover (9) while the
+/// pointer rests on its frame `rect`, in its layer and clip; an object over
+/// it in the same layer is not checked. Not the field's response
+/// (`Context::read_response`): reading a focused widget's response before
+/// it is drawn surrenders its focus to a click elsewhere, such as on its
+/// own drop-down list's item. A property focus+hover does not save falls
+/// back to In Focus, then Hover, then Normal (layout-model.md 6.7).
+fn focus_state(ui: &Ui, rect: Rect) -> i32 {
+    if ui.rect_contains_pointer(rect) {
+        9
+    } else {
+        4
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -5388,11 +5477,19 @@ fn paint_object_repetition(
     });
     let field_focused = (portal.is_none() || current_row.is_some())
         && field_has_focus(ui, session, layout, object, record_index, finding);
+    let shows_focus = field_shows_focus(
+        ui,
+        session,
+        state,
+        (layout, object),
+        (record_index, portal, field_focused),
+        finding,
+    );
     let style_state =
         if active || matches!(object.kind(), ObjectKind::TabPanel | ObjectKind::SlidePanel) {
             7
-        } else if field_focused {
-            4
+        } else if shows_focus {
+            focus_state(ui, rect)
         } else {
             1
         };
@@ -7213,8 +7310,10 @@ fn paint_related_option_set(
             label,
         )
     } else {
-        // A related field's set keeps its normal state (#753's first slice).
-        let styles = options::styles(&state.layout_cache, layout, object, set.conditions, false);
+        // With the keyboard focus, its items and markers take its theme's
+        // In Focus state, as its frame does (`field_shows_focus`).
+        let focused = ui.memory(|memory| memory.has_focus(id));
+        let styles = options::styles(&state.layout_cache, layout, object, set.conditions, focused);
         let single_items = single.then(|| options::single_item(&choices));
         options::show(
             ui,
@@ -10000,11 +10099,16 @@ fn select_container(
     } else if selected && clicked_elsewhere_on_layout(ui, &response) {
         state.container = None;
     }
-    let selected = state.container.as_ref() == Some(&selection);
-    if selected {
+    let now = state.container.as_ref() == Some(&selection);
+    if now {
         paint_container_selection(ui, rect);
     }
-    selected
+    // Its frame, painted before, shows the change the next frame
+    // (`field_shows_focus`).
+    if now != selected {
+        ui.ctx().request_repaint();
+    }
+    now
 }
 
 /// A selected container field's focus ring.
@@ -10047,7 +10151,11 @@ fn select_related_container(
     } else if selected && clicked_elsewhere_on_layout(ui, &response) {
         state.container = None;
     }
-    if state.container.as_ref() == Some(&selection) {
+    let now = state.container.as_ref() == Some(&selection);
+    if now != selected {
+        ui.ctx().request_repaint();
+    }
+    if now {
         ui.painter().rect_stroke(
             rect.shrink(1.0),
             CornerRadius::same(2),
