@@ -2381,9 +2381,10 @@ unmeasured.
 
 [I] A turned button turns as a whole, as the Text caption does: its
 label, icon and frame about the frame's center, in the same direction,
-the saved frame being what it covers and where it takes clicks.
-FileMaker Pro's direction, icon position, frame sides, clipping and
-click area for buttons are unmeasured
+the saved frame being what it covers and where it takes clicks. It is
+taken to print the same way in Preview, PDF and Print. FileMaker Pro's
+direction, icon position, frame sides, clipping and click area for
+buttons are unmeasured, on screen and in print
 ([#2138](https://github.com/OpenMaker-Dev/openmaker/issues/2138)).
 
 **Font stretch (66).** [O] In four disposable local copies, FileMaker Pro

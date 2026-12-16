@@ -231,7 +231,7 @@ the tab controls [Tab controls](#tab-controls) lists,
 the portals [Portals](#portals) lists, dynamic pictures, the button icons
 [Buttons and groups](#buttons-and-groups) lists, radio button sets, checkbox sets outside the limits in
 [Checkbox sets](#checkbox-sets), rotations outside the scope of
-[Vertical labels](#vertical-labels) and [Container fields](#container-fields), the rounded frames
+[Turned labels and buttons](#turned-labels-and-buttons) and [Container fields](#container-fields), the rounded frames
 [Rounded frames](#rounded-frames) lists,
 label calculations, the hide conditions outside the scope of
 [Hide object when](#hide-object-when), the conditional formatting
@@ -402,19 +402,34 @@ and Meeting List were compared, each with one record
 multi-page reports, native paper/printer acceptance and advanced typography
 remain unmeasured.
 
-## Vertical labels
+## Turned labels and buttons
 
-A fixed Text object outside a portal can store a quarter turn in its
-local style (property 613, layout-model.md 6.5). Browse, Preview, PDF
-and Print lay out the label with the width and height exchanged, then
-turn the text and its clip about the center. The frame stays in place.
-FileMaker Pro 26.1.1 showed 900 counterclockwise in Browse and
-Preview. The clockwise turn at 2700 and keeping the fill and borders
-in their original orientation are inferred. Only Text and the
-[container pictures](#container-fields) below support turns in reports.
-Reports refuse turns on sliding labels and portal children, other angles
-and a separate nonzero object rotation. Browse leaves unsupported turns
-upright.
+A fixed Text object or button outside a portal can store a quarter or
+half turn in its local style (property 613, layout-model.md 6.5): 900,
+1800 or 2700. Preview, PDF and Print turn it as Browse draws it
+([desktop client](desktop-client.md)). The object is laid out upright,
+with its frame's width and height exchanged for a quarter turn (a half
+turn keeps them), then turned about the frame's center: 900
+counterclockwise and 2700 clockwise. The text turns with its clip. A
+button's icon is placed in the upright frame as
+[Buttons and groups](#buttons-and-groups) describes and turns in its
+square. When that upright frame is too narrow for the icon and its
+usual 6 pt inset, the inset shrinks so the icon stays inside the frame,
+as in Browse. A button's frame sides turn with it: turned
+counterclockwise, its right border shows on top. A Text object's fill
+and borders stay in place.
+
+FileMaker Pro 26.1.1 showed a Text caption at 900 counterclockwise in
+Browse and Preview. The clockwise turn at 2700, the half turn and
+keeping a Text object's frame are inferred. For buttons everything is
+inferred from that caption: the direction, the icon's position and
+turn, the frame sides and the clipping were not compared with FileMaker
+Pro ([#2138](https://github.com/OpenMaker-Dev/openmaker/issues/2138)).
+The [container pictures](#container-fields) below also turn in reports.
+Reports refuse turns on sliding objects and portal children, other
+angles, a turned group and a separate nonzero object rotation. Popover
+buttons and button bars do not print at all. Browse leaves unsupported
+turns upright.
 
 ## Page background
 
@@ -951,10 +966,11 @@ Still refused (error 3, before any output file or print job):
 - a group, or a group's member, set to slide up, and a member whose top is
   in another part than its group's: how FileMaker slides grouped objects is
   unmeasured;
-- hide conditions on buttons and groups, rotation, label calculations, unknown
-  flags, the rounded frames [Rounded frames](#rounded-frames) lists and the
-  conditional formatting [Conditional formatting](#conditional-formatting)
-  lists.
+- hide conditions on buttons and groups, turns outside
+  [Turned labels and buttons](#turned-labels-and-buttons), label
+  calculations, unknown flags, the rounded frames
+  [Rounded frames](#rounded-frames) lists and the conditional formatting
+  [Conditional formatting](#conditional-formatting) lists.
 
 That FileMaker Pro prints buttons and groups this way is inferred from the
 model and the Browse rendering, not compared with FileMaker's output.
