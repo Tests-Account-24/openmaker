@@ -643,6 +643,19 @@ fn psos_callback_reads_and_writes_the_slots_filemaker_stores() {
     );
     assert_eq!(canonical(&pasted(&text)), canonical(&step), "{text}");
 
+    // A stored literal can name a different script in the destination.
+    // Only the visible callback name identifies which one was meant.
+    let mut foreign = step.clone();
+    foreign.set_calculation(3, Some(&calc(&names, "\"07\"")));
+    foreign.set_calculation(5, Some(&calc(&names, "\"\"")));
+    let text = step_text(&foreign, &names);
+    assert!(text.contains("Stored slot 3"), "{text}");
+    let edited = text.replace("<unknown>", "“Go to Entry Field”");
+    assert_eq!(pasted(&edited).positioned_id(3), Some(2));
+    assert!(parse_record(&text, &other_file(true), Origin::Unknown).is_err());
+    let back = parse_record(&text, &names, Origin::ThisFile).unwrap();
+    assert_eq!(canonical(&back), canonical(&foreign));
+
     // A callback of another file (`0x400`, its data source in slot 5) is
     // not this file's script 2.
     let mut other = step.clone();
@@ -655,6 +668,18 @@ fn psos_callback_reads_and_writes_the_slots_filemaker_stores() {
     );
     let back = parse_record(&text, &names, Origin::ThisFile).unwrap();
     assert_eq!(canonical(&back), canonical(&other), "{text}");
+    assert!(parse_record(&text, &names, Origin::Unknown).is_err());
+    let edited = text.replace("<unknown> from file: “Invoices”", "“Go to Entry Field”");
+    assert!(parse_record(&edited, &names, Origin::Unknown).is_err());
+    let named = text.replace("<unknown>", "“Send Invoice”");
+    assert_eq!(pasted(&named).positioned_id(3), Some(5));
+    let mut local = other.clone();
+    local.flags &= !flag::OPTION3;
+    let wrong_source = step_text(&local, &names);
+    assert!(parse_record(&wrong_source, &names, Origin::Unknown).is_err());
+    let moved = wrong_source.replace("“Go to Entry Field”", "“Run” from file: “Payroll”");
+    let reason = parse_record(&moved, &names, Origin::Unknown).unwrap_err();
+    assert!(reason.contains("callback data source"), "{reason}");
     // Its script 5 that file names, read back by name (#1937).
     other.set_calculation(3, Some(&calc(&names, "\"05\"")));
     let text = step_text(&other, &names);
