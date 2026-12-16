@@ -4902,12 +4902,16 @@ impl OpenMakerApp {
         )
     }
 
+    fn delete_target(&self) -> Option<(u32, i64)> {
+        self.w.session.as_ref()?.delete_target()
+    }
+
     fn browse_commands(&self) -> om_data::scripts::BrowseCommands {
         om_data::scripts::BrowseCommands {
             paused: self.script_paused(),
             create: self.w.record_capabilities.create && !self.w.document.pending,
             delete: self.delete_enabled(),
-            current_record: self.current_layout_record().is_some(),
+            current_record: self.delete_target().is_some(),
         }
     }
 
@@ -5403,11 +5407,19 @@ impl OpenMakerApp {
                 let key = self.w.session.as_mut().and_then(Session::refresh);
                 self.request_page(ctx, key);
             }
-            Action::DeleteRecord if self.selected_portal_row().is_some() => {
+            Action::DeleteRecord => {
+                let Some(target) = self.delete_target() else {
+                    return;
+                };
+                if !self.delete_enabled() {
+                    return;
+                }
                 // With a portal row selected, Delete Record deletes its
                 // record, when the portal allows it (layout-model.md 5.3.2).
-                if self.delete_enabled() {
-                    self.w.delete_portal_row = self.selected_portal_row();
+                if let Some(row) = self.selected_portal_row() {
+                    self.w.delete_portal_row = Some(row);
+                } else {
+                    self.w.delete_record = Some(target);
                 }
             }
             Action::CancelDeletePortalRow => self.w.delete_portal_row = None,
@@ -5416,29 +5428,15 @@ impl OpenMakerApp {
                     self.delete_portal_row(row);
                 }
             }
-            Action::DeleteRecord => {
-                if !self.w.document.pending && self.w.record_capabilities.delete {
-                    // The alert asks about this record: Delete deletes it or
-                    // nothing (`ConfirmDeleteRecord`).
-                    self.w.delete_record = self.w.session.as_ref().and_then(|session| {
-                        let (_, record) = session.current_record()?;
-                        Some((session.layout.unwrap_or_default(), record.id))
-                    });
-                }
-            }
             Action::CancelDeleteRecord => self.w.delete_record = None,
             Action::ConfirmDeleteRecord => {
                 let asked = self.w.delete_record.take();
                 if self.w.document.pending || !self.w.record_capabilities.delete {
                     return;
                 }
-                let Some(session) = &self.w.session else {
+                let Some((layout_id, record_id)) = self.delete_target() else {
                     return;
                 };
-                let Some((_, record)) = session.current_record() else {
-                    return;
-                };
-                let (layout_id, record_id) = (session.layout.unwrap_or_default(), record.id);
                 // Another record (or layout) than the alert asked about is
                 // current now (a command that ran meanwhile): delete nothing.
                 if asked != Some((layout_id, record_id)) {
@@ -9514,6 +9512,7 @@ mod tests {
 
     #[test]
     fn delete_record_needs_the_record_the_confirmation_will_name() {
+        let ctx = egui::Context::default();
         let mut app = two_record_windows();
         app.w.record_capabilities.delete = true;
         // A script appended a second record. The old page still gives a
@@ -9534,8 +9533,31 @@ mod tests {
         page.total = 2;
         session.accept_page(key, Ok(page)).unwrap();
         assert!(app.browse_commands().allows(steps::DELETE_RECORD));
-        app.apply(&egui::Context::default(), Action::DeleteRecord);
+        app.apply(&ctx, Action::DeleteRecord);
         assert_eq!(app.w.delete_record, Some((1, 17)));
+
+        // A script changes the order while the question is open. The
+        // previous page still draws record 17 in the second position.
+        let (worker, jobs) = worker::Worker::capture_jobs();
+        app.worker = worker;
+        let session = app.w.session.as_mut().unwrap();
+        let key = session.refresh().unwrap();
+        let mut reordered = session.page.as_ref().unwrap().data.clone();
+        reordered.records.swap(0, 1);
+        assert_eq!(session.current_record().unwrap().1.id, 17);
+        app.apply(&ctx, Action::ConfirmDeleteRecord);
+        assert!(app.w.delete_record.is_none());
+        assert!(jobs.try_recv().is_err());
+        assert!(!app.browse_commands().allows(steps::DELETE_RECORD));
+        assert!(app.browse_commands().allows(steps::DELETE_ALL));
+        app.apply(&ctx, Action::DeleteRecord);
+        assert!(app.w.delete_record.is_none());
+
+        let session = app.w.session.as_mut().unwrap();
+        session.accept_page(key, Ok(reordered)).unwrap();
+        assert!(app.browse_commands().allows(steps::DELETE_RECORD));
+        app.apply(&ctx, Action::DeleteRecord);
+        assert_eq!(app.w.delete_record, Some((1, 1)));
     }
 
     #[test]
