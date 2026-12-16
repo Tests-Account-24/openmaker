@@ -1804,6 +1804,7 @@ impl<'a> WorkerHost<'a> {
                 self.focus_field_object(field, object, range);
             }
             Act::NewRecord | Act::Duplicate => {
+                self.check_record_edit()?;
                 self.commit_window()?;
                 if matches!(act, Act::Duplicate) {
                     self.create_duplicate()?;
@@ -1866,6 +1867,10 @@ impl<'a> WorkerHost<'a> {
         state.views.insert(id, view);
     }
 
+    fn check_record_edit(&self) -> HostResult {
+        self.s.file.window.check_record_edit().map_err(data_error)
+    }
+
     /// Commit the current record and its related records (no triggers;
     /// the caller passed them), as a script's writes.
     fn commit_window(&mut self) -> HostResult {
@@ -1876,6 +1881,15 @@ impl<'a> WorkerHost<'a> {
     /// validation". The records written go to OnWindowTransaction, at
     /// Commit Transaction when a transaction is open.
     fn commit_window_with(&mut self, skip_validation: bool) -> HostResult {
+        // Moving off an unedited row is fine. The provider's open session
+        // belongs to the omitted edit, so even an empty commit must not
+        // claim it. Refuse any pending input on the visible row.
+        if self.s.file.window.state.omitted_edit.is_some() {
+            if self.s.file.window.is_modified() {
+                self.check_record_edit()?;
+            }
+            return Ok(());
+        }
         let locals = self
             .commit_scope
             .as_ref()
@@ -2247,6 +2261,7 @@ impl<'a> WorkerHost<'a> {
     /// made is deleted. The references its container values took, its
     /// related records' included, go with them (containers.md 5.1).
     fn discard_record(&mut self) -> Result<(), DataError> {
+        self.s.file.window.check_record_edit()?;
         let mut taken = self.container_drafts();
         let mut related = self.related_container_drafts(|_| true);
         self.leave_provider_owned(&mut taken, &mut related);
@@ -2554,6 +2569,7 @@ impl<'a> WorkerHost<'a> {
     /// its reference, anything else its text. A reference the same edit set
     /// before is released.
     fn set_container(&mut self, name: &str, value: Value) -> HostResult {
+        self.check_record_edit()?;
         let layout = self.s.file.window.state.layout.unwrap_or_default();
         let mut taken = None;
         let text = match &value {
@@ -5742,6 +5758,7 @@ impl Records for WorkerHost<'_> {
             self.s.file.window.touch();
             return Ok(());
         }
+        self.check_record_edit()?;
         if with_dialog {
             // FileMaker Pro's alert has no title of its own.
             self.confirm("", crate::app::DELETE_RECORD_MESSAGE.into(), "Delete")?;
@@ -5762,6 +5779,7 @@ impl Records for WorkerHost<'_> {
     }
 
     fn delete_all_records(&mut self, with_dialog: bool) -> HostResult {
+        self.check_record_edit()?;
         let ids = {
             let (window, provider) = self.wp();
             window.found_ids(provider).map_err(data_error)?
@@ -6492,6 +6510,7 @@ impl Fields for WorkerHost<'_> {
     /// words and Find mode's 3 are OpenMaker's, unmeasured
     /// (script-runtime.md, the desktop notes).
     fn relookup(&mut self, field: Option<FieldRef>, with_dialog: bool) -> HostResult {
+        self.check_record_edit()?;
         if field.is_some_and(|f| self.is_related(f.occurrence)) {
             return Err(HostError::Unsupported);
         }
@@ -6541,6 +6560,7 @@ impl Fields for WorkerHost<'_> {
         with: &mut Replacement<'_>,
         with_dialog: bool,
     ) -> HostResult {
+        self.check_record_edit()?;
         // A field reached through a relationship, a self-join's too, is
         // the related records' (as Set Field writes it): not replaced in
         // the found set's own records.
@@ -7214,6 +7234,7 @@ impl WorkerHost<'_> {
 
 impl Files for WorkerHost<'_> {
     fn import_records(&mut self, call: &om_data::runtime::TransferCall<'_>) -> HostResult {
+        self.check_record_edit()?;
         self.import_step(call)
     }
 
