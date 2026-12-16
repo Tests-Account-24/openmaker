@@ -1645,7 +1645,7 @@ impl OpenMakerApp {
         Some(Start::WindowTransaction { script, parameter })
     }
 
-    fn unsaved_record_message(
+    pub(super) fn unsaved_record_message(
         &self,
         doc: &super::windows::Doc,
         layout: u64,
@@ -1668,7 +1668,7 @@ impl OpenMakerApp {
         };
         format!(
             "Window “{window}” has unsaved changes on {layout} (record ID {record}). \
-             {show}Save or revert the changes on that record before closing."
+             {show}Save or revert the changes on that record before continuing."
         )
     }
 
