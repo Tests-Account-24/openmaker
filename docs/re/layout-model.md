@@ -1186,6 +1186,18 @@ Serialize` 0x4790b0 writes it as field 1, `textFlags` at + 0x18c as field
 | `0x2` | the label is a calculation (`KLabelCalc`, 5.5) rather than stored text |
 | `0x4` | "Calculated icon" (26.1.1): the icon is the SVG text a calculation returns, `KButtonIconSvgCalc` (`0x91`, decimal 145) in the object's attribute record `[4, 5, L, 5, O]`; without it the icon is the library image `libraryKey` |
 
+[O, FileMaker Pro 26.1.1 on macOS, Browse, 2026-12-16,
+[#2258](https://github.com/OpenMaker-Dev/openmaker/issues/2258)]
+On a local layout, six text segments and three segments with icons
+each had `buttonObj.flags` 2, a lone LF as the text at attribute 1
+and a string literal at `2/6`. All nine displayed the literal. A second
+layout showed the same captions with attribute 1 absent. Across the
+file, 79 segments on 14 layouts had both the LF and a literal.
+
+[I] Bit `0x2` selects the label calculation even when the object still
+stores text. Precedence with nonblank text and on popover buttons
+has not been checked in Pro [U].
+
 `SetButtonIconSvgCalcText` (0x45858c) stores the formula with
 `DBCalcFormula::Set` under the object key and `0x91`, with no context
 occurrence (`KUnknown`), as the other object calculations of 5.5. The
