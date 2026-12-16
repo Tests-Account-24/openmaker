@@ -1053,10 +1053,7 @@ impl OpenMakerApp {
     /// (script-runtime.md 13.24), and Revert Record brings it back; the
     /// user's edits of it go with it.
     pub(super) fn delete_portal_row(&mut self, row: SelectedRow) {
-        let Some(session) = &self.w.session else {
-            return;
-        };
-        let Some(layout) = session.layout else {
+        let Some((layout, _)) = self.delete_target() else {
             return;
         };
         // A refresh can move the selected record while the confirmation

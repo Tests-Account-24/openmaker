@@ -2177,11 +2177,15 @@ the record itself; FileMaker Pro locks a record as editing begins
 is edited is unmeasured.
 
 Revert reloads the host's values. The toolbar, Records menu and keyboard
-shortcut for [Delete Record](https://github.com/OpenMaker-Dev/openmaker/issues/2005)
-wait for the current record to load before becoming available. A script
-can leave a record number on screen before its page arrives. This check
-does not affect Delete All Records or Delete Found Records. FileMaker
-Pro's behavior during that wait is unmeasured.
+shortcut enable Delete Record only after the
+[current record loads](https://github.com/OpenMaker-Dev/openmaker/issues/2005).
+During a refresh the [previous page](https://github.com/OpenMaker-Dev/openmaker/issues/2075)
+can still show a different record at the same position. OpenMaker checks
+the page again on confirmation. If the page is out of date or the
+record or layout has changed, it cancels the deletion. This also protects
+a selected portal row when its parent record is loading. Delete All
+Records and Delete Found Records keep their own availability rules.
+FileMaker Pro's behavior during that wait is unmeasured.
 
 Delete Record asks "Permanently delete this ENTIRE record?" with Cancel
 and Delete, local or hosted, as FileMaker Pro does on a local file
