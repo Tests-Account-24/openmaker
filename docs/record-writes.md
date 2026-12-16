@@ -56,9 +56,13 @@ FileMaker Pro's order:
   Delete Record of the record being edited deletes it under
   that lock, its edits going with the session, as FileMaker Pro deletes the
   record being edited; a refusal before anything is sent (privileges, a
-  file opened read-only) keeps the edits. A session that also holds a
-  related record's write or container data is reverted first, which lets
-  the lock go before the delete takes it again. A related record, a record
+  file opened read-only) keeps the edits. If the session holds related
+  edits or [container data](https://github.com/OpenMaker-Dev/openmaker/issues/2245),
+  OpenMaker sends only the deletion under the existing lock. It discards
+  the drafts and releases their attachments once it has read back that
+  the record is gone. A refused deletion leaves the session open for
+  Save, Revert or another Delete Record. This attachment case is
+  unmeasured in FileMaker Pro. A related record, a record
   of another file's table, and edits inside a script's own transaction are
   still locked only to commit them.
 - op65 ends every transaction, also after a failure, releasing what it

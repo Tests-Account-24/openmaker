@@ -3600,6 +3600,71 @@ fn a_refused_container_group_keeps_each_owners_bytes_and_references_on_reconnect
     assert_eq!(member(ROOT, &replacement), replacement_bytes);
 }
 
+/// Read the stored member independently of the provider's library cache.
+fn stored_attachment(host: &Host, reference: &str) -> Option<OwnedNode> {
+    let path = host
+        .handle
+        .files()
+        .into_iter()
+        .find(|f| f.name == ROOT)
+        .unwrap()
+        .path;
+    let file = om_hbam::HbamFile::open(&path).unwrap();
+    let tree = file.key_tree().unwrap();
+    let key = om_data::containers::reference(reference).unwrap();
+    tree.node(&[&uint_segment(TABLE), &[0x1f], &[5], &key])
+        .map(|n| n.to_owned_node())
+}
+
+/// The server accepts the upload but refuses Delete Record. The draft
+/// still owns the member until the user retries the delete.
+#[test]
+fn a_refused_delete_keeps_the_open_records_attachment() {
+    let mut tree = fixture::tree(&[], true);
+    fixture::add_field(&mut tree, TABLE, 90, "Attachment", 1, 6, 0, 0, 0);
+    let host = Host::new("delete-attachment", vec![(ROOT, tree)]);
+    let mut provider = host.open(ROOT);
+    let layout = fixture::LAYOUT as u32;
+    let page = provider.record_by_id(layout, 1).unwrap();
+    assert!(provider
+        .prepare_container_edit(layout, 1, page.versions.get(&1).copied(), "Attachment")
+        .unwrap());
+    let reference = provider
+        .container_reference(
+            layout,
+            "Attachment",
+            &om_data::calc::Container::file("draft.bin", b"unsaved".to_vec()),
+        )
+        .unwrap()
+        .unwrap();
+    let uploaded = || stored_attachment(&host, &reference);
+    let original = uploaded().unwrap();
+    let barrier = host.block_commit_saves(0);
+    provider.delete_record_in_script(layout, 1).unwrap_err();
+    drop(barrier);
+    assert_eq!(
+        host.captures
+            .with_opcode(om_protocol::Opcode::HostCommit)
+            .len(),
+        1
+    );
+    assert_eq!(uploaded(), Some(original));
+    assert!(provider.record_session_open());
+    assert_eq!(
+        provider
+            .owned_container_drafts()
+            .get(&(TABLE, reference.clone())),
+        Some(&1)
+    );
+    provider.delete_record_in_script(layout, 1).unwrap();
+    assert!(!provider.record_session_open());
+    assert!(uploaded().is_none());
+    let page = provider.records(layout, 0, 10).unwrap();
+    assert_eq!(page.records.len(), 1);
+    assert_eq!(page.records[0].id, 2);
+    provider.close();
+}
+
 /// Existing-record attachment entry retains its accepted baseline and same RID.
 #[test]
 fn an_existing_root_keeps_its_uploaded_attachment_without_rebasing_on_reconnect() {
@@ -3620,21 +3685,7 @@ fn an_existing_root_keeps_its_uploaded_attachment_without_rebasing_on_reconnect(
         ]
         .map(|op| host.captures.with_opcode(op).len())
     };
-    // Read fresh persisted trees independently of the provider's library cache.
-    let member = |reference: &str| {
-        let path = host
-            .handle
-            .files()
-            .into_iter()
-            .find(|f| f.name == ROOT)
-            .unwrap()
-            .path;
-        let file = om_hbam::HbamFile::open(&path).unwrap();
-        let tree = file.key_tree().unwrap();
-        let key = om_data::containers::reference(reference).unwrap();
-        tree.node(&[&uint_segment(TABLE), &[0x1f], &[5], &key])
-            .map(|n| n.to_owned_node())
-    };
+    let member = |reference: &str| stored_attachment(&host, reference);
     let reference_count = |node: &OwnedNode| {
         u32::from_be_bytes(
             node.child(&[0x12])
