@@ -1250,8 +1250,11 @@ still does; so does a chain of unstored calculations more than 32 deep,
 past which the calculation host reads them as `?`, or one whose read
 would evaluate unstored calculations more than 65,536 times (the host
 evaluates one on every read, so a chain that reads each step twice
-doubles at each). A loop or an aggregate over repetitions reads one
-again, which planning does not count. Each rule shares an allowance of
+doubles at each). A script step that writes a table refused for such
+an unstored calculation gets error 3, OpenMaker's code for an
+unsupported operation, on the desktop as on OpenMaker Server. A loop or
+an aggregate over repetitions reads one again, which planning does not
+count. Each rule shares an allowance of
 up to 65,536 unstored evaluations across its empty-input probes and
 formula body. Exhaustion during auto-entry or validation refuses the
 write with error 7. FileMaker continues evaluating past that limit. A
@@ -1452,8 +1455,11 @@ does not cover related writes,
 explicit script transactions, hosted or routed writes, or OpenMaker Go.
 In FileMaker Pro a timestamp can trigger a helper both at New Record
 and at Commit after an edit ([native timing](re/auto-entry.md#a-modification-timestamp-and-a-recursive-getfield-helper)).
-Other unsupported custom functions in an auto-enter formula still stop
-planning with error 3.
+Other unsupported custom functions stop planning with error 3, whether
+an auto-enter formula, a validation calculation or a stored calculation
+calls them, or an unstored calculation such a formula reads. Native
+results for these formulas are unmeasured; error 3 is OpenMaker's code
+for the unsupported operation.
 
 **A field validated against a related-values list** (one field's values,
 "Include only related values starting from", file-metadata.md 6.4) is
@@ -2458,15 +2464,14 @@ the starting occurrence, must be as FileMaker Pro writes them. It holds:
   a stored Date under the same conditions. They retain the stored text,
   as FileMaker Server did in battery s43 (auto-entry.md, Lookups). These
   are the types both hosts read with their stored text. A related date
-  field holding text that is no date refuses the write with error 3 (the
-  desktop reads it as text, OpenMaker Server's scripts as `?`; FileMaker
-  copies the text). Times and timestamps lose their stored text when read
-  (`01:02:03.500` reads as `1:02:03.5`), and a date field holding other
-  text reads as text in calculations where FileMaker reads an invalid
-  date (`+ 1` gives 1/1/0001). Lookups of times and timestamps and of
-  numbers into a date field keep the table read-only. Text into Date
-  also keeps it read-only outside the local cases below ([#235](https://github.com/OpenMaker-Dev/openmaker/issues/235),
-  [#236](https://github.com/OpenMaker-Dev/openmaker/issues/236));
+  field holding text that is no date refuses the write with error 3
+  (the desktop reads it as an invalid date, OpenMaker Server's scripts
+  as `?`; FileMaker copies the text). Times and timestamps lose their
+  stored text when read (`01:02:03.500` reads as `1:02:03.5`). Lookups
+  of times and timestamps and of numbers into a date field keep the
+  table read-only. Text into Date also keeps it read-only outside the
+  local cases below ([#236](https://github.com/OpenMaker-Dev/openmaker/issues/236),
+  [#1944](https://github.com/OpenMaker-Dev/openmaker/issues/1944));
 - on the local desktop, a Text lookup (`0x00000400`) through one
   unsorted equality from a Number with a non-replacing auto-enter
   calculation (`0x00000008`) to an indexed stored Text calculation

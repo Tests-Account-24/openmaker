@@ -1,6 +1,6 @@
 //! A file's names for script step text (`om_scripts::display`): fields and
-//! table occurrences, layouts, scripts, base tables and value lists from its
-//! calculation schema.
+//! table occurrences, layouts, scripts, base tables, value lists and data
+//! sources from its calculation schema.
 
 use crate::host::CalcSchema;
 use om_formula::Names;
@@ -39,6 +39,10 @@ impl StepNames for CalcSchema {
 
     fn table_name(&self, id: u64) -> Option<&str> {
         self.table(id).map(|t| t.name.as_str())
+    }
+
+    fn data_source_name(&self, id: u64) -> Option<&str> {
+        self.data_sources().get(&id).map(String::as_str)
     }
 
     // Layouts and scripts may share a name in FileMaker; the lookups count

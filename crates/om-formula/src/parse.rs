@@ -2443,6 +2443,7 @@ mod tests {
             "87 0001",
             "4b",
             "40",
+            "50 00",
         ] {
             let mut deep = hex(header).repeat(n);
             deep.extend([Opcode::GET.0 as u8, 2]);

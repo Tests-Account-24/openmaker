@@ -10,9 +10,10 @@ use crate::operand::{Key, PluginFunctionId};
 
 /// `GetNextOp` rejects counts above 1000 (3.1).
 const MAX_COUNT: u16 = 1000;
-/// OpenMaker bounds a compacted run separately from stored count operands.
+/// OpenMaker bounds a run of joins separately from stored count operands.
 const MAX_JOINS: u16 = 1000;
-/// Nesting limit of the decoded tree, including any compacted joins.
+/// Nesting limit of the decoded tree, including any run of joins kept as one
+/// call.
 pub const MAX_DEPTH: usize = 150;
 
 /// Bounds a caller puts on a decode. They are checked while reading, so a
@@ -47,7 +48,7 @@ pub fn decode_with(bytes: &[u8], limits: Limits) -> std::result::Result<Expr, De
     let mut r = Reader::new(bytes);
     r.max_depth = limits.depth.min(MAX_DEPTH);
     r.nodes_left = limits.nodes;
-    let expr = read(&mut r, 0)?;
+    let (expr, _) = read(&mut r, 0)?;
     if !r.at_end() {
         return Err(r.error(DecodeErrorKind::TrailingBytes));
     }
@@ -79,6 +80,8 @@ enum Head {
     Leaf(Expr),
     List(u16),
     Call(Opcode, u16),
+    /// A run of this many `&` operators, one more operand than joins.
+    Joins(u16),
     CustomCall {
         tail: bool,
         function: Key,
@@ -117,6 +120,7 @@ impl Head {
             | Head::CustomCall { args, .. }
             | Head::PluginCall { args, .. }
             | Head::Evaluate { args, .. } => n(args),
+            Head::Joins(joins) => n(joins) + 1,
             Head::Case(pairs) => 2 * n(pairs),
             Head::Choose(results) => 1 + n(results),
             Head::Let(bindings) => n(bindings) + 1,
@@ -128,17 +132,44 @@ impl Head {
     }
 }
 
-fn read(r: &mut Reader<'_>, depth: usize) -> Result<Expr> {
+/// Decode the node at `depth` and its height, the nodes on its longest path
+/// (a leaf is 1).
+fn read(r: &mut Reader<'_>, depth: usize) -> Result<(Expr, usize)> {
     // Operands are read here only, one at a time, into storage that grows
     // as they are: a count in a header reserves nothing, and decoding
     // temporaries stay out of this recursive frame.
     let mut head = read_head(r, depth)?;
     let mut operands = Vec::new();
+    // The tallest operand, and for a run of joins its binary form's height.
+    let (mut tallest, mut binary) = (0, 0);
     while operands.len() < head.operands() {
-        operands.push(read(r, depth + 1)?);
+        let (operand, height) = read(r, depth + 1)?;
+        operands.push(operand);
+        tallest = tallest.max(height);
+        if let Head::Joins(joins) = head {
+            binary = binary.max(binary_height(joins, operands.len(), height));
+        }
         read_logic_count(r, &mut head, operands.len())?;
     }
-    Ok(assemble(head, operands))
+    // A run's operands were read one level below it, so as one call it
+    // always fits. It keeps its binary shape wherever that fits too, so a
+    // formula whose binary tree fits decodes to that tree.
+    let height = match head {
+        Head::Joins(joins) if depth + binary > r.max_depth + 1 => {
+            head = Head::Call(Opcode::CONCAT, joins + 1);
+            tallest + 1
+        }
+        Head::Joins(_) => binary,
+        _ => tallest + 1,
+    };
+    Ok((assemble(head, operands), height))
+}
+
+/// The height of a run of `joins` binary joins as far as its operand `k`
+/// (from 1, in source order), of `height`: the first two operands sit below
+/// every join, each later one below one join fewer.
+fn binary_height(joins: u16, k: usize, height: usize) -> usize {
+    usize::from(joins) + 2 - k.max(2) + height
 }
 
 /// Count a node at `depth` against the limits.
@@ -189,12 +220,11 @@ fn read_head(r: &mut Reader<'_>, depth: usize) -> Result<Head> {
         Opcode::VARIABLE => Expr::Variable(r.text(false)?.value),
         Opcode::GET => Expr::Get(r.u8()?),
         Opcode::LIST => return Ok(Head::List(count(r)?)),
-        // In prefix order a run of & is the left spine of a single join
-        // (calc-encoding.md 3.2). Keep the binary shape of all shorter
-        // runs and respect callers asking for a stricter depth limit.
-        Opcode::CONCAT
-            if r.max_depth == MAX_DEPTH && r.remaining().starts_with(&[0x50; MAX_DEPTH]) =>
-        {
+        // In prefix order a run of & is the left spine of one join chain
+        // (calc-encoding.md 3.2), read whole wherever it sits; `read`
+        // chooses its shape. Callers asking for a stricter depth limit get
+        // binary joins alone.
+        Opcode::CONCAT if r.max_depth == MAX_DEPTH => {
             let mut joins = 1;
             while r.remaining().first() == Some(&0x50) {
                 if joins == MAX_JOINS {
@@ -204,7 +234,7 @@ fn read_head(r: &mut Reader<'_>, depth: usize) -> Result<Head> {
                 r.take(1)?;
                 joins += 1;
             }
-            return Ok(Head::Call(op, joins + 1));
+            return Ok(Head::Joins(joins));
         }
         Opcode::CALL | Opcode::TAIL_CALL => {
             let args = count(r)?;
@@ -274,6 +304,15 @@ fn assemble(head: Head, mut operands: Vec<Expr>) -> Expr {
                 operands.reverse();
             }
             Expr::Call { op, args: operands }
+        }
+        // Binary joins, the first two operands deepest. `read` makes a run
+        // whose binary shape does not fit a `Call`.
+        Head::Joins(_) => {
+            let mut operands = operands.into_iter();
+            let first = operands.next().expect("declared operand");
+            operands.fold(first, |left, right| {
+                Expr::call(Opcode::CONCAT, vec![left, right])
+            })
         }
         Head::CustomCall { tail, function, .. } => {
             operands.reverse();
@@ -534,6 +573,66 @@ mod tests {
             decode(&chain).unwrap_err().kind,
             DecodeErrorKind::Malformed("concatenation length")
         );
+    }
+
+    #[test]
+    fn runs_of_joins_decode_wherever_they_sit() {
+        // calc-encoding.md 3.2. Each row is the bytes above a run of `&`,
+        // the run's joins, the `not` prefixes on its first operand, and the
+        // operands of the widest join decoded: 2 while the binary shape
+        // fits, the run's operands where it is one call, `None` when even
+        // that nests too deep.
+        let text = encode(&Expr::Text(crate::operand::Text::plain("1")));
+        let not = |n| vec![0x1e; n];
+        let mut join_right = vec![0x50];
+        join_right.extend(&text);
+        for (above, joins, first, widest) in [
+            (not(0), 150, 0, Some(2)),
+            (not(0), 151, 0, Some(152)),
+            (not(1), 149, 0, Some(2)),
+            (not(1), 150, 0, Some(151)),
+            (not(1), 151, 0, Some(152)),
+            (not(1), 500, 0, Some(501)),
+            (not(148), 2, 0, Some(2)),
+            (not(149), 2, 0, Some(3)),
+            (not(149), 1, 0, Some(2)),
+            (not(150), 1, 0, None),
+            (not(0), 100, 50, Some(2)),
+            (not(0), 100, 51, Some(101)),
+            (not(0), 2, 149, Some(3)),
+            (not(0), 2, 150, None),
+            (join_right.clone(), 149, 0, Some(2)),
+            (join_right, 150, 0, Some(151)),
+        ] {
+            let row = format!("{} above, {joins} joins, {first} inside", above.len());
+            let mut bytes = above;
+            bytes.extend(vec![0x50; joins]);
+            bytes.extend(not(first));
+            bytes.extend(text.repeat(joins + 1));
+            let expr = match (decode(&bytes), widest) {
+                (Ok(expr), Some(_)) => expr,
+                (Err(e), None) => {
+                    assert_eq!(e.kind, DecodeErrorKind::Malformed("nesting depth"), "{row}");
+                    continue;
+                }
+                (result, _) => panic!("{row}: {result:?}"),
+            };
+            let mut wide = 0;
+            let mut stack = vec![&expr];
+            while let Some(e) = stack.pop() {
+                if let Expr::Call {
+                    op: Opcode::CONCAT,
+                    args,
+                } = e
+                {
+                    wide = wide.max(args.len());
+                }
+                e.for_each_child(|c| stack.push(c));
+            }
+            assert_eq!(Some(wide), widest, "{row}");
+            assert!(expr.depth() <= MAX_DEPTH + 1, "{row}");
+            assert_eq!(encode(&expr), bytes, "{row}");
+        }
     }
 
     #[test]

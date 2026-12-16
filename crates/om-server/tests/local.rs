@@ -634,11 +634,24 @@ fn deferred_work_recovered_on_opening_waits_for_an_admitted_login() {
     assert_eq!(folder.files(), [FILE]);
 }
 
+/// Whether `err` is the copy destination's refusal of a folder, from `/` to
+/// the copy's, on a filesystem it does not support. Test machines whose
+/// root is btrfs, XFS or an overlay get it even when their temporary
+/// directory is tmpfs.
+#[cfg(target_os = "linux")]
+fn refused_filesystem(err: &std::io::Error) -> bool {
+    err.kind() == std::io::ErrorKind::Unsupported
+        && err
+            .to_string()
+            .starts_with("copy destinations require ext2")
+}
+
 /// A compacted copy saved before any login is the file as its disk holds
 /// it, its deferred work list included, so the copy finishes the work when
 /// an account first logs in to it. When the first login's save of the work
 /// fails, the work is taken back, and the desktop is told from then on that
-/// the file is read-only, and why (docs/server-storage.md 5).
+/// the file is read-only, and why (docs/server-storage.md 5). Where the copy
+/// is refused for its filesystem, only the copy's part is left out.
 #[cfg(target_os = "linux")]
 #[test]
 fn deferred_work_that_cannot_be_saved_leaves_the_file_read_only_and_says_why() {
@@ -663,8 +676,17 @@ fn deferred_work_that_cannot_be_saved_leaves_the_file_read_only_and_says_why() {
     let host = open_host(&path, &client.cert).unwrap();
     assert_eq!(host.read_only(), None);
     let copy = folder.0.join("Compacted.fmp12");
-    host.save_copy(&copy, CopyKind::Compacted).unwrap();
-    assert!(pending(&copy), "the copy holds the work list");
+    let copy = match host.save_copy(&copy, CopyKind::Compacted) {
+        Ok(()) => {
+            assert!(pending(&copy), "the copy holds the work list");
+            Some(copy)
+        }
+        Err(err) if refused_filesystem(&err) => {
+            assert!(!copy.exists());
+            None
+        }
+        Err(err) => panic!("save a compacted copy: {err}"),
+    };
 
     // The save of the work fails: a folder stands where it makes its copy.
     let blocked = folder.0.join(format!("{FILE}.omsave"));
@@ -677,10 +699,12 @@ fn deferred_work_that_cannot_be_saved_leaves_the_file_read_only_and_says_why() {
     assert_eq!(std::fs::read(&path).unwrap(), before);
 
     // The copy finishes the work.
-    let host = open_host(&copy, &client.cert).unwrap();
-    assert_eq!(login(&host, &client, ACCOUNT, PASSWORD), 0);
-    assert!(host.close());
-    assert!(!pending(&copy));
+    if let Some(copy) = copy {
+        let host = open_host(&copy, &client.cert).unwrap();
+        assert_eq!(login(&host, &client, ACCOUNT, PASSWORD), 0);
+        assert!(host.close());
+        assert!(!pending(&copy));
+    }
 }
 
 /// A save whose outcome is unknown, here the first login's save of the
@@ -763,12 +787,7 @@ fn saved_copies_are_new_files_that_open_and_replace_nothing() {
     let copy = folder.0.join("Copy.fmp12");
     match host.prepare_copy(&copy, CopyKind::Copy) {
         Ok(publish) => publish().unwrap(),
-        Err(err)
-            if err.kind() == std::io::ErrorKind::Unsupported
-                && err
-                    .to_string()
-                    .starts_with("copy destinations require ext2") =>
-        {
+        Err(err) if refused_filesystem(&err) => {
             // Overlay-root test runners exercise refusal, even when their
             // temporary directory is on a supported mount.
             assert!(!copy.exists());

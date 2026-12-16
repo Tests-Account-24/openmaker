@@ -506,9 +506,28 @@ Inspector included the back-panel rectangle in the selection's bounds
 front-panel rectangle (right 590 pt, bottom 310 pt).
 [Claris Help](https://help.claris.com/en/pro-help/content/protecting-objects-from-change.html)
 documents that a lock protects an object from edits, moves and deletion.
+With the unlocked rectangle selected, Select Same in the same run chose
+the same four rectangles as the Rectangle tool's Select All.
+
+From Claris's help (doc), read 2026-12-15: the selection help describes
+selecting all objects of the same type, "including objects on tab panels
+or slide panels that are not in front", in two ways. One is to click the
+tool for that type and choose Edit > Select All. The other is to click an
+object with the arrow pointer, press Shift (Windows) or Option (macOS),
+and choose "Edit menu > Select All (Windows) or Select Same (macOS)".
+"Objects on popovers are not selected." It gives clicking one field and
+then the same command as the way to select all fields. Claris's keyboard shortcut lists for
+[macOS](https://help.claris.com/en/pro-help/content/shortcuts-os-x.html)
+and [Windows](https://help.claris.com/en/pro-help/content/shortcuts-windows.html)
+give "Select all objects in Layout mode" as Command-A and Ctrl+A, and
+"Select objects of the same type when an object is selected" as
+Command-Option-A and Ctrl+Shift+A.
 
 **Unknowns:** The all-object selection rules for portal and slide-control
 contents, the Option-held menu label, and how mixed locked selections edit.
+Also Select All with tools other than Selection and Rectangle, and Select
+Same with several kinds selected, with a group member or a panel selected,
+or with a tool other than Selection active.
 
 ### Marquee
 

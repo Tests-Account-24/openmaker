@@ -224,7 +224,8 @@ impl Page {
         }
     }
 
-    /// Follow the document's zoom.
+    /// Set the page's zoom: the document's, and on X11 also the window's
+    /// pixels per point over GDK's scale (`gtk::place`).
     pub fn zoom(&mut self, zoom: f64) {
         if (zoom - self.zoom).abs() > f64::EPSILON {
             let _ = self.webview.zoom(zoom);

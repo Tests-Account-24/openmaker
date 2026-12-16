@@ -144,7 +144,7 @@ and every response is one JSON object:
 |---------|--------|--------|
 | `commands` | none | every command: `id`, `title`, `description`, `writes`, its `effect` (`reads`, `authors`, `runs`, `edits` or `creates`), `needs` (`nothing`, `file`, `grant`, with the `grant`: `script_steps`, `fields`, `layouts`, `new_layouts`, `layout_objects`, `object_deletion` or `texts`, `layout_copies` or `layout_deletion`, or `window`), the `operation` in `capabilities` that says whether it is available, `cli` and `mcp_tool` names, and `params` as JSON Schema. Needs no connection |
 | `capabilities` | none | host product, the account, each operation with `available` and, when not, `kind` (`unsupported`, `permission_denied`) and `reason`; size limits |
-| `inspect` | `include` (optional: `scripts`, `tables`, `occurrences`, `layouts`, `value_lists`, `data_sources`) | the file's metadata, each object with a file-qualified `ref`, and with `layouts` the `layouts_revision` `create_layout` names. Never reads records |
+| `inspect` | `include` (optional: `scripts`, `tables`, `occurrences`, `layouts`, `value_lists`, `data_sources`) | the file's own metadata, each object with a file-qualified `ref` and the id the file stores, and with `layouts` the `layouts_revision` `create_layout` names. A related file's value lists are that file's: inspect it. Never reads records |
 | `get_script` | `script` or `script_name` | the script's summary and `revision`, its `source` text, each step (line, depth, step id and name, `fidelity`), what is carried opaquely, whether `apply` is available |
 | `validate` | `script`/`script_name`, `source`, optional `expected_revision` | `valid`, step counts (kept, new, deleted) or `diagnostics` with line, step and text |
 | `plan` | as `validate` | `base_revision`, `after_revision`, `changed`, `already_applied`, a unified `diff` of the canonical text, `after_source`, step counts. `native_save_unconfirmed` is true if the member already matches but the earlier native save cannot be verified. Writes nothing |
@@ -373,6 +373,17 @@ copied from another file never binds to whatever has the same ids here.
 Steps must nest (If/End If, Loop/End Loop, transactions). Problems come
 back as `diagnostics` with the line each is on. Step XML is not read in
 this version. Limits: 8 MiB of text and 20,000 steps, as for a paste.
+
+A step that performs a script of another file shows the data source by
+this file's name for it and the script as `<unknown>`: `Perform Script [
+Specified: From list ; <unknown> from file: “Invoices” ; … ]`. The step
+stores the other file's script id, and `get_script` does not open that
+file to name it. Its `Stored …` options keep both ids, so the line
+unchanged keeps the step. An edited Perform Script line, which may only
+name objects, is refused. A Perform Script on Server callback is not
+checked yet: changing only its data source's name keeps the stored
+callback as it was
+([#1937](https://github.com/OpenMaker-Dev/openmaker/issues/1937)).
 
 ### New fields
 
@@ -1826,6 +1837,7 @@ echo '{"version":"openmaker.authoring/v1","command":"capabilities"}' | om-author
 om-author run-script --script-name Greeting --parameter agent   # run it on the host, wait for the result
 om-author complete-calculation --text 'Left ( Tasks::Ti' # names completing the one typed at the end
 om-author find-uses --field-name Title --table-name Tasks   # every decoded use, with coverage
+om-author find-uses --script script:5@Tasks.fmp12           # the same for a script, by its reference
 om-author broken-references                 # references whose target was not found among the objects read
 om-author unused-objects --kinds script,layout
 om-author script-calls --script-name Greeting --direction callers
@@ -1836,10 +1848,15 @@ om-author compare-designs --source Dev.fmp12 --target Tasks.fmp12   # two local 
 `--host`, `--port`, `--file`, `--account` and `--password-file` override
 the corresponding environment variables and config settings. See
 [Manual configuration](#manual-configuration) for precedence. `commands`
-needs no connection settings. The exit status is 0 for a
-successful response (a valid `validate`, a `run_script` whose last error
-is 0), 1 for an error response or another `run_script` last error, and
-2 for a usage error.
+needs no connection settings. `find-uses` names its object with
+`--object REF` (a reference of any kind), with the option the other
+commands take for that kind's reference (`--script`, `--table`,
+`--field`, `--occurrence`, `--layout` or `--value-list`, refused when the
+reference is of another kind), or by name; it refuses two objects rather
+than dropping one. `--table` with `--field-name` is the field's table.
+The exit status is 0 for a successful response (a valid `validate`, a
+`run_script` whose last error is 0), 1 for an error response or another
+`run_script` last error, and 2 for a usage error.
 
 `cargo run -p om-author --example edit_script`, `--example create_field`
 and `--example place_field` run the whole flows against an OpenMaker

@@ -5,9 +5,15 @@
 //! directly or through a relay that logs every message, holds replies back
 //! and can fail the connection or play a misbehaving host. The intervals
 //! are cut from FileMaker's 60 s to fractions of a second. Timings are
-//! asserted as bounds with room for a loaded machine; the alternative each
-//! one rules out takes many times longer (a 30 s read timeout) or never
-//! happens.
+//! asserted as bounds with room for a loaded machine, each measured from an
+//! instant taken before what it bounds; the alternative each one rules out
+//! takes many times longer (a 30 s read timeout) or never happens.
+//!
+//! How the server counts a client's silence (each Tickle starts its
+//! allowance again; the time spent answering a request is not silence) is
+//! tested on a clock of the test's own, in the server's `connection::idle`:
+//! end to end it depends on every Tickle going out on time, which a busy
+//! machine does not promise.
 
 #[path = "fixtures/tasks.rs"]
 mod fixture;
@@ -65,21 +71,6 @@ fn tickles(relay: &Relay) -> Vec<Vec<TickleSession>> {
             parse_tickle_parms(tickle.parms).unwrap()
         })
         .collect()
-}
-
-#[test]
-fn an_idle_session_outlives_the_servers_idle_timeout() {
-    let file = TempFile::new("keepalive-idle", &[], true);
-    let (port, handle) = server::start_with_idle_timeout(&file, Duration::from_millis(600));
-    let (mut session, _) = server::logged_in(port, "idle");
-    session.set_keepalive(Some(Duration::from_millis(150)));
-
-    // Silent for more than three of the server's timeouts but for Tickles.
-    std::thread::sleep(Duration::from_secs(2));
-    assert_eq!(session.connection_lost(), None);
-    read_status(&mut session).unwrap();
-    assert_eq!(handle.clients().len(), 1);
-    session.disconnect().unwrap();
 }
 
 #[test]
@@ -209,9 +200,9 @@ fn tickles_report_the_seconds_since_the_last_request() {
     let file = TempFile::new("keepalive-seconds", &[], true);
     let port = server::start(&file);
     let relay = Relay::start(port, Duration::ZERO);
+    // The session's last request ends after this.
+    let logging_in = Instant::now();
     let (mut session, _) = server::logged_in(relay.port, "seconds");
-    // The session's last request ended before this.
-    let logged_in = Instant::now();
     session.set_keepalive(Some(Duration::from_millis(300)));
     let idle = || -> Vec<u32> {
         tickles(&relay)
@@ -225,7 +216,7 @@ fn tickles_report_the_seconds_since_the_last_request() {
     let idle_then = idle();
     // Counting up, and never more than the time that passed.
     assert!(idle_then.windows(2).all(|w| w[0] <= w[1]), "{idle_then:?}");
-    let bound = logged_in.elapsed().as_secs();
+    let bound = logging_in.elapsed().as_secs();
     assert!(
         idle_then.iter().all(|s| u64::from(*s) <= bound),
         "{idle_then:?} > {bound}"
@@ -233,8 +224,8 @@ fn tickles_report_the_seconds_since_the_last_request() {
 
     // A request of the session's own starts the count again: the next
     // Tickle reports no more than the time since that request.
-    read_status(&mut session).unwrap();
     let requested = Instant::now();
+    read_status(&mut session).unwrap();
     let before = tickles(&relay).len();
     wait_until("the next Tickle", || tickles(&relay).len() > before);
     let since = requested.elapsed().as_secs();
@@ -306,26 +297,6 @@ fn a_closeconnection_alone_loses_the_connection() {
 }
 
 #[test]
-fn a_long_request_does_not_use_up_the_idle_allowance() {
-    let file = TempFile::new("keepalive-long", &[fixture::slow(1.5)], true);
-    let (port, handle) = server::start_with_idle_timeout(&file, Duration::from_millis(700));
-    let (mut session, _) = server::logged_in(port, "long");
-    session.set_keepalive(Some(Duration::from_millis(300)));
-    // Twice the server's idle timeout answering one request, during which
-    // the client may not tickle (one exchange at a time).
-    let reply = session.perform_script_on_server(3, "", true).unwrap();
-    assert_eq!(reply.result, "slow done", "{reply:?}");
-    // The allowance counts from the reply: the Tickle 300 ms after it is in
-    // time. Counted from the request, the server would close the
-    // connection at its next look, 100 ms after replying.
-    std::thread::sleep(Duration::from_millis(1500));
-    assert_eq!(session.connection_lost(), None);
-    read_status(&mut session).unwrap();
-    assert_eq!(handle.clients().len(), 1);
-    session.disconnect().unwrap();
-}
-
-#[test]
 fn an_unanswered_tickle_loses_the_connection_however_chatty_the_host() {
     let file = TempFile::new("keepalive-chatty", &[], true);
     let port = server::start(&file);
@@ -337,9 +308,11 @@ fn an_unanswered_tickle_loses_the_connection_however_chatty_the_host() {
     // each read finds a message long before any read timeout.
     relay.swallow(b"Tickle");
     relay.chatter(Duration::from_millis(50));
+    // The Tickle and its wait start after this, once the keepalive has
+    // its new interval: seeing the Tickle at the relay can come long after.
+    let sent = Instant::now();
     session.set_keepalive(Some(Duration::from_millis(100)));
     wait_until("a Tickle went out", || relay.count(b"Tickle") == 1);
-    let sent = Instant::now();
 
     // Asking whether the connection is lost does not wait for the Tickle.
     let asked = Instant::now();
