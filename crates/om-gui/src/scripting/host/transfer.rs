@@ -319,6 +319,7 @@ impl WorkerHost<'_> {
             .window
             .last_sort
             .iter()
+            .flatten()
             .filter_map(|s| {
                 let (occurrence, name) = match s.field.split_once("::") {
                     Some((to, name)) => (schema.occurrence_named(to)?.id, name),

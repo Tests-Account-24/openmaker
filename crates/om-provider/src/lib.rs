@@ -6694,6 +6694,28 @@ fn download_node(session: &mut Session, path: Vec<Vec<u8>>) -> Result<Option<Dow
     node_from_reply(path, reply)
 }
 
+/// [`download_node`] of a node whose download may take at most `limit`
+/// bytes in all ([`Session::download_at_most`]); a larger one fails,
+/// saying that `what` was not read.
+pub(crate) fn download_node_at_most(
+    session: &mut Session,
+    path: Vec<Vec<u8>>,
+    limit: usize,
+    what: &str,
+) -> Result<Option<Download>, DataError> {
+    let refs: Vec<&[u8]> = path.iter().map(Vec::as_slice).collect();
+    let reply = session
+        .download_at_most(&refs, limit)
+        .map_err(|e| match e {
+            om_session::SessionError::TooLarge(_) => DataError::new(format!(
+                "{what} is larger than {} MiB, so it was not read.",
+                limit >> 20
+            )),
+            e => failure(&format!("download server path {path:02x?}"), e),
+        })?;
+    node_from_reply(path, reply)
+}
+
 /// Download several nodes (op90), pipelined on OpenMaker hosts and serially on
 /// other hosts, returning `None` for any path the server reports as missing.
 fn download_nodes(

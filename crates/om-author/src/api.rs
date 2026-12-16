@@ -384,10 +384,15 @@ pub enum SourceKind {
     FieldFormulas,
     /// Each custom function's body.
     CustomFunctions,
+    /// Each layout's script trigger parameters, and each layout object's
+    /// formulas (label, tooltip, placeholder, portal filter, conditional
+    /// formats, hide condition, ...), trigger parameters and button action.
+    Layouts,
 }
 
 /// Which source `get_source` lists, and one page of it. Objects come
-/// scripts first, then fields, then custom functions, each kind by id.
+/// scripts first, then fields, then custom functions, then layouts, each
+/// kind by id, each layout followed by its objects.
 #[derive(Clone, Debug, Default, Deserialize, JsonSchema, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct SourceParams {

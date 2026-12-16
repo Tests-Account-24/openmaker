@@ -225,9 +225,11 @@ pub struct CalcData {
     pub tables: HashMap<u64, Arc<[u64]>>,
     /// Found sets by occurrence.
     pub found: HashMap<u64, Arc<[u64]>>,
-    /// The found sets' sort fields in priority order. An empty list marks
-    /// a known unsorted set; absence means no sort context was recorded.
-    pub sorts: HashMap<u64, Arc<[u64]>>,
+    /// The found sets' sort fields in priority order
+    /// ([`CalcSource::found_sort`]): `None` marks a known unsorted set, an
+    /// empty list a set sorted by no field; absence means no sort context
+    /// was recorded.
+    pub sorts: HashMap<u64, Option<Arc<[u64]>>>,
     /// Eager related answers, including all result records.
     pub related: HashMap<(u64, u64, u64), Arc<[u64]>>,
     /// Ordered IDs, without a promise that result bodies are present.
@@ -566,9 +568,11 @@ pub trait CalcSource {
     }
 
     /// The fields the found set of `occurrence` is sorted by (field ids of
-    /// its table), in priority order. An empty list explicitly marks an
-    /// unsorted set; `None` is also treated as unsorted when the source
-    /// does not provide that context. Summaries break into groups by these
+    /// its table), in priority order; `None` when it is unsorted, or when
+    /// the source does not provide that context. An empty list is a set
+    /// sorted by no field, every entry of its sort left out
+    /// ([`super::unreachable_sort_field`], #2120): still sorted, with no
+    /// break field. Summaries break into groups by these
     /// (file-metadata.md 5.3). A key of another table (a related field)
     /// is [`UNRESOLVED_SORT_FIELD`] in its place.
     fn found_sort(&self, _occurrence: u64) -> Option<Arc<[u64]>> {
@@ -1540,7 +1544,7 @@ impl<S: CalcSource + ?Sized> CalcSource for Recorder<'_, S> {
 
     fn found_set(&self, occurrence: u64, table: u64) -> Result<Arc<[u64]>, CalcError> {
         let r = self.note(self.inner.found_set(occurrence, table))?;
-        let sort = self.inner.found_sort(occurrence).unwrap_or_default();
+        let sort = self.inner.found_sort(occurrence);
         let mut data = self.data.borrow_mut();
         data.found.insert(occurrence, Arc::clone(&r));
         data.sorts.insert(occurrence, sort);
@@ -1552,7 +1556,7 @@ impl<S: CalcSource + ?Sized> CalcSource for Recorder<'_, S> {
         self.data
             .borrow_mut()
             .sorts
-            .insert(occurrence, sort.clone().unwrap_or_default());
+            .insert(occurrence, sort.clone());
         sort
     }
 
@@ -1727,7 +1731,7 @@ pub struct CachedSource<'a> {
     scans: Option<&'a RefCell<ScannedSets>>,
     /// The found set a window shows, by occurrence, and its sort fields.
     found: HashMap<u64, Arc<[u64]>>,
-    sorts: HashMap<u64, Arc<[u64]>>,
+    sorts: HashMap<u64, Option<Arc<[u64]>>>,
     missing: RefCell<BTreeSet<CalcNeed>>,
     library_reads: RefCell<BTreeSet<MemberKey>>,
     /// What the provider could not supply, when the caller fetches the
@@ -1796,8 +1800,9 @@ impl<'a> CachedSource<'a> {
         self
     }
 
-    /// The fields the found set of `occurrence` is sorted by.
-    pub fn with_found_sort(mut self, occurrence: u64, fields: Arc<[u64]>) -> Self {
+    /// The fields the found set of `occurrence` is sorted by, as
+    /// [`CalcSource::found_sort`] gives them: `None` unsorted.
+    pub fn with_found_sort(mut self, occurrence: u64, fields: Option<Arc<[u64]>>) -> Self {
         self.sorts.insert(occurrence, fields);
         self
     }
@@ -2132,10 +2137,10 @@ impl CalcSource for CachedSource<'_> {
     }
 
     fn found_sort(&self, occurrence: u64) -> Option<Arc<[u64]>> {
-        self.sorts
-            .get(&occurrence)
-            .cloned()
-            .or_else(|| self.cache.borrow().sorts.get(&occurrence).cloned())
+        match self.sorts.get(&occurrence) {
+            Some(sort) => sort.clone(),
+            None => self.cache.borrow().sorts.get(&occurrence).cloned()?,
+        }
     }
 
     /// Fetch the records the cache lacks with one request; what is still

@@ -890,7 +890,7 @@ fn recorded_found_sets_keep_sort_context_for_deferred_summaries() {
         )
         .unwrap();
     let mut data = recorder.take();
-    assert_eq!(data.sorts[&OCCURRENCE].as_ref(), &[2]);
+    assert_eq!(data.sorts[&OCCURRENCE].as_deref(), Some(&[2][..]));
     for record in [1, 2, 3] {
         recorder.record(TABLE, record).unwrap();
     }
@@ -930,28 +930,31 @@ fn recorded_unsort_replaces_older_sort_and_manual_overrides_take_priority() {
     let recorder = Recorder::new(&source);
     recorder.found_set(OCCURRENCE, TABLE).unwrap();
     let unsorted = recorder.take();
-    assert!(unsorted.sorts[&OCCURRENCE].is_empty());
+    assert_eq!(unsorted.sorts.get(&OCCURRENCE), Some(&None));
     data.merge(unsorted);
     assert!(recorder.found_sort(OCCURRENCE).is_none());
-    assert!(recorder.take().sorts[&OCCURRENCE].is_empty());
+    assert_eq!(recorder.take().sorts.get(&OCCURRENCE), Some(&None));
     let cache = RefCell::new(data);
-    assert!(CachedSource::new(&cache)
-        .found_sort(OCCURRENCE)
-        .unwrap()
-        .is_empty());
-    let cached = CachedSource::new(&cache).with_found_sort(OCCURRENCE, Arc::from([1]));
+    assert!(CachedSource::new(&cache).found_sort(OCCURRENCE).is_none());
+    let cached = CachedSource::new(&cache).with_found_sort(OCCURRENCE, Some(Arc::from([1])));
     assert_eq!(cached.found_sort(OCCURRENCE).unwrap().as_ref(), &[1]);
 
-    cache.borrow_mut().sorts.insert(OCCURRENCE, Arc::from([2]));
-    let unsorted_override = CachedSource::new(&cache).with_found_sort(OCCURRENCE, Arc::from([]));
-    assert!(unsorted_override.found_sort(OCCURRENCE).unwrap().is_empty());
+    cache
+        .borrow_mut()
+        .sorts
+        .insert(OCCURRENCE, Some(Arc::from([2])));
+    let unsorted_override = CachedSource::new(&cache).with_found_sort(OCCURRENCE, None);
+    assert!(unsorted_override.found_sort(OCCURRENCE).is_none());
     // A replacement found set without sort metadata is unknown, so an
     // earlier set's sort cannot survive it.
     let mut unknown = CalcData::default();
     unknown.found.insert(OCCURRENCE, Arc::from([3]));
     cache.borrow_mut().merge(unknown);
     assert!(CachedSource::new(&cache).found_sort(OCCURRENCE).is_none());
-    cache.borrow_mut().sorts.insert(OCCURRENCE, Arc::from([2]));
+    cache
+        .borrow_mut()
+        .sorts
+        .insert(OCCURRENCE, Some(Arc::from([2])));
     cache.borrow_mut().invalidate_record(TABLE, 3);
     assert!(cache.borrow().sorts.is_empty());
 }

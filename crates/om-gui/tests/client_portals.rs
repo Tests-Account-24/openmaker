@@ -3836,14 +3836,24 @@ fn body_editor() -> By<'static> {
 // While the related records load, the creation row alone can supply an
 // editor. Check which row is first before giving it focus or counting rows.
 fn wait_for_first_body(app: &mut common::App, expected: &str) {
+    wait_for_body(app, 0, expected);
+}
+
+/// Wait until the window has settled with the Notes::Body editor of
+/// portal row `index` (from 0) showing `expected`. After the dialog of the
+/// script that went to the layout closes, a loaded machine can still be
+/// reading the portal's records: for some frames the portal shows no
+/// rows, or its rows without their fields
+/// ([#2051](https://github.com/OpenMaker-Dev/openmaker/issues/2051)).
+fn wait_for_body(app: &mut common::App, index: usize, expected: &str) {
     common::wait_until(
         app,
-        &format!("first portal editor showing {expected:?}"),
+        &format!("portal editor {index} showing {expected:?}"),
         |app| {
             app.state().is_settled()
                 && app
                     .query_all(body_editor())
-                    .next()
+                    .nth(index)
                     .and_then(|node| node.value())
                     .as_deref()
                     == Some(expected)
@@ -4077,10 +4087,8 @@ fn a_script_reads_the_selection_in_the_active_portal_row() {
     });
     let mut app = open(&hosted);
     expect(&mut app, "Show portals", "on Portals");
-    let body = By::new()
-        .role(egui::accesskit::Role::TextInput)
-        .label("Notes::Body");
-    app.query_all(body).nth(1).unwrap().focus();
+    wait_for_body(&mut app, 1, "second");
+    app.query_all(body_editor()).nth(1).unwrap().focus();
     app.run_steps(2);
     app.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
     app.run_steps(2);
@@ -4142,6 +4150,94 @@ fn a_portal_fields_object_triggers_run_for_the_users_edit() {
         "Object triggers",
         "objects [Body:1:first][Body:2:second][Body:3:]|2|[Body:1:ab:ab][Body:3:cd:cd]",
     );
+}
+
+#[test]
+fn close_popover_saves_only_the_portal_cell_the_user_edited() {
+    let hosted = host_with("close-portal", |root| {
+        let mut store = Vec::new();
+        // Popover button 8 opens popover 9, which contains the Notes portal.
+        for (id, kind, top, bottom, member, key, target) in
+            [(8, 14, 5., 30., 17, 3, 9), (9, 15, 35., 175., 18, 4, 8)]
+        {
+            let mut detail = Vec::new();
+            uint(key, target, &mut detail);
+            let mut obj = Vec::new();
+            uint(1, kind, &mut obj);
+            uint(2, id, &mut obj);
+            bytes(4, &rect(top, 10., bottom, 450.), &mut obj);
+            if id == 9 {
+                uint(6, PORTAL, &mut obj);
+            }
+            bytes(member, &detail, &mut obj);
+            uint(1, id, &mut store);
+            bytes(2, &obj, &mut store);
+        }
+        let portal = portal_with_children(
+            PORTAL,
+            NOTES_OCCURRENCE,
+            PORTAL_FLAGS,
+            (3, 1),
+            rect(10., 10., 80., 410.),
+            &[PORTAL_BODY],
+        );
+        bytes(2, &portal, &mut store);
+        bytes(
+            2,
+            &field_object(PORTAL_BODY, NOTES_OCCURRENCE, BODY, rect(0., 0., 20., 300.)),
+            &mut store,
+        );
+        root.put(
+            &[&[4], &[5], &uint_segment(PORTALS), &[7]],
+            OwnedNode::leaf(Vec::new(), store),
+        );
+        add_object_triggers(
+            root,
+            PORTAL_BODY,
+            &[
+                (TriggerEvent::ObjectValidate, 91),
+                (TriggerEvent::ObjectSave, 92),
+                (TriggerEvent::ObjectExit, 93),
+                (TriggerEvent::ObjectModify, 95),
+            ],
+        );
+        // Validate, save and field exit append their initials in firing order.
+        for (id, mark) in [(91, "V"), (92, "S"), (93, "F")] {
+            let log = note("$$trace", &format!(r#"$$trace & "{mark}""#));
+            add_script(
+                root,
+                &fixture::script(id, mark, vec![log, fixture::exit_with("1")]),
+            );
+        }
+        let change_first = vec![
+            set_field(NOTES_OCCURRENCE, BODY, 0, r#""changed""#),
+            go_to_field(NOTES_OCCURRENCE, BODY),
+            go_to_portal_row_number("2"),
+        ];
+        for (id, name, mut steps) in [
+            (94, "Close clean row", change_first),
+            (95, "Close typed row", vec![]),
+        ] {
+            steps.extend([
+                note("$$trace", r#""""#),
+                note("$row", "Get ( ActivePortalRowNumber )"),
+                ScriptStep::new(169),
+                show(r#""closed " & $row & "/" & $$trace & "/" & Get ( LastError ) & "/" & Notes::Body"#),
+            ]);
+            add_script(root, &fixture::script(id, name, steps));
+        }
+    });
+    let mut app = open(&hosted);
+    run_script(&mut app, "Show portals");
+    common::click(&mut app, "OK");
+    common::wait_until(&mut app, "script end", |app| !app.state().script_running());
+    common::click(&mut app, "Popover button 8");
+    wait_for_first_body(&mut app, "first");
+    expect(&mut app, "Close clean row", "closed 2/F/0/changed");
+    common::click(&mut app, "Popover button 8");
+    // Close from OnObjectModify, while the typed value still needs saving.
+    retype_first_row(&mut app, "changed", "typed");
+    expect_shown(&mut app, "closed 1/VSF/0/typed");
 }
 
 /// In a portal that sorts its rows (Browse shows "second" first), the row
@@ -6326,6 +6422,10 @@ fn insert_file_fills_a_portal_rows_container() {
             OwnedNode::leaf(Vec::new(), definition),
         );
         root.put(&[&t, &[3], &[5], &f, &[16]], text_node(&[], "Picture"));
+        root.put(
+            &[&[4], &[5], &uint_segment(PORTALS), &[7]],
+            OwnedNode::leaf(Vec::new(), portal_store(PORTAL_FLAGS | 0x4)),
+        );
         let mut insert = ScriptStep::new(131);
         insert.set_field_spec(0, Some(field_spec(NOTES_OCCURRENCE, PICTURE, 0)));
         insert.flags |= flag::NO_INTERACT;
@@ -6341,12 +6441,16 @@ fn insert_file_fills_a_portal_rows_container() {
                 // Reusing the member acquires another reference. Deleting
                 // this row and reverting must leave just the stored one.
                 go_to_object("\"Note body\""),
-                transfer::with_paths(insert, &["$p"]),
+                transfer::with_paths(insert.clone(), &["$p"]),
                 note("$again", "Get ( LastError )"),
                 without_dialog(104),
                 note("$delete", "Get ( LastError )"),
                 without_dialog(51),
-                show("\"inserted \" & $insert & \":\" & $commit & \":\" & $again & \":\" & $delete & \":\" & Get ( LastError )"),
+                note("$revert", "Get ( LastError )"),
+                // Leave another acquisition open for Records > Delete Record.
+                go_to_object("\"Note body\""),
+                transfer::with_paths(insert, &["$p"]),
+                show("\"inserted \" & $insert & \":\" & $commit & \":\" & $again & \":\" & $delete & \":\" & $revert & \":\" & Get ( LastError )"),
             ],
         );
         add_script(root, &script);
@@ -6355,7 +6459,25 @@ fn insert_file_fills_a_portal_rows_container() {
     expect(&mut app, "Show portals", "on Portals");
     // Row 1, Notes record 2 ("first").
     click_row_button(&mut app, 1);
-    expect_shown(&mut app, "inserted 0:0:0:0:0");
+    expect_shown(&mut app, "inserted 0:0:0:0:0:0");
+    common::wait_until(&mut app, "the edited row", |app| {
+        app.state().is_settled()
+            && common::unsaved(app)
+            && app.query_all(body_editor()).count() == 3
+    });
+    app.get_by_label("Portal Row 1").click_accesskit();
+    app.run_steps(2);
+    common::open_menu(&mut app, "Records");
+    common::click(&mut app, "Delete Record...");
+    common::wait_for_label(&mut app, "Delete this related record?");
+    common::click(&mut app, "Delete");
+    common::wait_until(&mut app, "the pending deletion", |app| {
+        app.state().is_settled() && app.query_all(body_editor()).count() == 2
+    });
+    common::revert_record(&mut app);
+    common::wait_until(&mut app, "the restored row", |app| {
+        app.state().is_settled() && app.query_all(body_editor()).count() == 3
+    });
     let mut other = hosted.opened();
     let data = other
         .calc_data(&[CalcNeed::Record {
@@ -6834,6 +6956,72 @@ fn add_row_reader(root: &mut OwnedNode) {
     );
 }
 
+/// An exit sees the field the user left. Only after approval may a
+/// script use the clicked row, even if the exit committed the record.
+#[test]
+fn a_portal_background_click_waits_for_the_fields_exit() {
+    for (object, expected) in [
+        (TASK_CODE, "read 0first/0first/0first/2second"),
+        (PORTAL_BODY, "read 1first/2second"),
+    ] {
+        let hosted = host_with("row-after-exit", |root| {
+            let events = [
+                (TriggerEvent::ObjectValidate, 90),
+                (TriggerEvent::ObjectSave, 90),
+                (TriggerEvent::ObjectExit, 90),
+            ];
+            add_object_triggers(root, object, &events);
+            let mut steps = vec![note(
+                "$$seen",
+                r#"$$seen & Get ( ActivePortalRowNumber ) & Notes::Body & "/""#,
+            )];
+            if object == PORTAL_BODY {
+                steps.push(without_dialog(75));
+            }
+            steps.push(fixture::exit_with("1"));
+            add_script(root, &hidden(fixture::script(90, "Leaving", steps)));
+            add_script(
+                root,
+                &fixture::script(
+                    91,
+                    "After exit",
+                    vec![
+                        note(
+                            "$seen",
+                            r#"$$seen & Get ( ActivePortalRowNumber ) & Notes::Body"#,
+                        ),
+                        set_field(NOTES_OCCURRENCE, BODY, 0, r#"Notes::Body & "!""#),
+                        without_dialog(75),
+                        show(r#""read " & $seen"#),
+                    ],
+                ),
+            );
+        });
+        let mut app = open(&hosted);
+        expect(&mut app, "Show portals", "on Portals");
+        common::wait_until(&mut app, "saved rows", |app| {
+            app.state().is_settled() && app.query_by_label("Portal Row 2").is_some()
+        });
+        if object == TASK_CODE {
+            hosted::replace(&mut app, "Code", "ok");
+            common::wait_until(&mut app, "edited parent", |app| {
+                common::unsaved(app) && app.state().is_settled()
+            });
+        } else {
+            select_first_body(&mut app, "first");
+        }
+        let started = app.state().scripts_started().len();
+        app.get_by_label("Portal Row 2").click_accesskit();
+        common::wait_until(&mut app, "approved exit", |app| {
+            app.state().scripts_started().len() > started && app.state().is_settled()
+        });
+        expect(&mut app, "After exit", expected);
+        let rows = stored(&hosted, NOTES, &[(BODY, 1)]);
+        assert_eq!(rows[1].1, ["first"]);
+        assert_eq!(rows[2].1, ["second!"]);
+    }
+}
+
 /// Selecting the background before starting a script must target the
 /// clicked record, even when the portal displays a different order
 /// and the previous row's editor runs an exit script.
@@ -6919,6 +7107,7 @@ fn a_paused_script_uses_the_selected_portal_record() {
     });
     let mut app = open(&hosted);
     expect(&mut app, "Show portals", "on Portals");
+    wait_for_body(&mut app, 1, "second");
     app.query_all(By::new().label("Notes::Extra"))
         .nth(1)
         .unwrap()
@@ -6959,6 +7148,41 @@ fn a_selection_after_a_pause_replaces_the_resumed_row() {
     expect(&mut app, "Read selected row", "reading 1/first");
 }
 
+/// Leaving a View Only box for the layout background commits nothing,
+/// but a later Set Field must no longer target the highlighted row.
+#[test]
+fn a_click_outside_the_portal_ends_a_protected_row() {
+    let hosted = host_with("leave-protected-row", |root| {
+        protect_extra_in_browse(root);
+        add_script(
+            root,
+            &fixture::script(
+                90,
+                "Write after click",
+                vec![
+                    note("$row", "Get ( ActivePortalRowNumber )"),
+                    set_field(NOTES_OCCURRENCE, BODY, 0, r#"Notes::Body & "!""#),
+                    without_dialog(75),
+                    show(r#""wrote " & $row"#),
+                ],
+            ),
+        );
+    });
+    let mut app = open(&hosted);
+    expect(&mut app, "Show portals", "on Portals");
+    wait_for_first_body(&mut app, "first");
+    app.query_all(By::new().label("Notes::Extra"))
+        .nth(1)
+        .unwrap()
+        .click();
+    app.run_steps(3);
+    common::click_portal_background(&mut app);
+    expect(&mut app, "Write after click", "wrote 0");
+    let rows = stored(&hosted, NOTES, &[(BODY, 1)]);
+    assert_eq!(rows[1].1, ["first!"]);
+    assert_eq!(rows[2].1, ["second"]);
+}
+
 /// A protected field click keeps its record when a peer removes the
 /// preceding row. Next must start from the record's new position.
 #[test]
@@ -6993,6 +7217,7 @@ fn a_protected_click_follows_the_record_before_next() {
     });
     let mut app = open(&hosted);
     expect(&mut app, "Show portals", "on Portals");
+    wait_for_body(&mut app, 1, "second");
     app.query_all(By::new().label("Notes::Extra"))
         .nth(1)
         .unwrap()

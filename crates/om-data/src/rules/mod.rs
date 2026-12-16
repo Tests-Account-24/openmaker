@@ -4454,16 +4454,34 @@ impl RecordPlan {
     /// wrong first record would then overwrite the stored value
     /// ([#2100](https://github.com/OpenMaker-Dev/openmaker/issues/2100)).
     /// `None` when every Text field compared is in a form OpenMaker
-    /// builds, or when an equality's value is empty, which relates nothing
-    /// in any language (file-metadata.md 4.3).
+    /// builds, or when an equality's value has no line: it is empty, or,
+    /// between two Text fields, holds only line separators. Either relates
+    /// nothing in any language (file-metadata.md 4.3), and the write's
+    /// scan, which splits such a key into lines as the index does
+    /// ([`crate::host::join_matches_in`]), relates nothing either
+    /// ([#2204](https://github.com/OpenMaker-Dev/openmaker/issues/2204)).
+    /// Other field types compare a separator-only value whole
+    /// ([#1441](https://github.com/OpenMaker-Dev/openmaker/issues/1441)),
+    /// so it can find a record, and the refusal stays.
     fn unbuilt_index(&self, (from, to): (u64, u64), keys: &[String]) -> Option<String> {
         use crate::meta::JoinOp;
         let path = self.write_path(from, to)?;
+        let text = |occurrence: u64, field: u64| {
+            self.schema
+                .table_of(occurrence)
+                .and_then(|table| table.fields.get(&field))
+                .is_some_and(|field| field.value_type == ValueType::Text)
+        };
         if path.first().is_some_and(|hop| {
-            hop.predicates
-                .iter()
-                .zip(keys)
-                .any(|(predicate, key)| predicate.op == JoinOp::Equal && key.is_empty())
+            hop.predicates.iter().zip(keys).any(|(predicate, key)| {
+                predicate.op == JoinOp::Equal
+                    && (key.is_empty()
+                        || (key
+                            .split(om_query::keys::VALUE_SEPARATORS)
+                            .all(str::is_empty)
+                            && text(hop.from, predicate.left)
+                            && text(hop.to, predicate.right)))
+            })
         }) {
             return None;
         }

@@ -577,6 +577,16 @@ and OnWindowTransaction, as FileMaker Server's engine answered them
   Insert Text without Select inserts at the caret or replaces the
   selected text. This was measured on a local Number field in
   FileMaker Pro 26.1.1. Other field types are inferred.
+- [Close Popover](https://github.com/OpenMaker-Dev/openmaker/issues/1807)
+  runs OnObjectExit on an unchanged portal field even when another
+  row has an edit. Only unsaved input in the focused cell adds
+  OnObjectValidate and OnObjectSave before exit. The same rule applies
+  to later repetitions. FileMaker Pro was checked on a
+  [local Number field](re/layout-model.md#53-object-type-catalog-wire-layoutobjecttype)
+  using Insert Text. OpenMaker still reports a missing field for
+  [Insert Text without a target in a portal](https://github.com/OpenMaker-Dev/openmaker/issues/2150).
+  The trigger order with keyboard input, other field types, later
+  repetitions and hosted files is inferred.
 - Insert Text reads its [literal from slot 0](https://github.com/OpenMaker-Dev/openmaker/issues/1712).
   With only slot 1 present, the insert uses empty text. This can
   clear a field or variable with Select on. The script workspace
@@ -1321,9 +1331,16 @@ Open items:
   transactions. These limits are OpenMaker's. The combination of related
   record selection and container storage is inferred from
   [separate script probes](re/containers.md) and remains unverified in
-  FileMaker Pro. Deleting the edited portal row from the Records menu
-  before reverting can leave an unused library member
-  ([#1308](https://github.com/OpenMaker-Dev/openmaker/issues/1308)).
+  FileMaker Pro.
+- If a script [deletes the parent record](https://github.com/OpenMaker-Dev/openmaker/issues/1309)
+  before saving an attachment on a related row, OpenMaker releases
+  the reference held by the discarded edit. A saved copy on a surviving
+  row keeps its reference. If a lock blocks the deletion, the edit
+  can still be saved. If you [delete the edited portal row](https://github.com/OpenMaker-Dev/openmaker/issues/1308)
+  with Records > Delete Record and then revert, the row returns with
+  its saved contents. OpenMaker releases the pending attachment's
+  reference and keeps any saved copies. These cases are unmeasured in
+  FileMaker Pro.
 - On the desktop Replace Field Contents and Replace Field Contents by Name
   refuse with error 3 a field reached through a relationship from the
   layout's occurrence, a self-join's too, whose related records Set Field
@@ -1365,19 +1382,25 @@ Open items:
   report with 3 ([Portals](portable-pdf.md#portals)). The step gives 0,
   OpenMaker's reading of "ignored"; FileMaker's error then is unmeasured.
   The entry is judged once, when the sort runs, against the occurrence
-  it sorts. OpenMaker Server's window keeps the order without the
-  entries left out, and summaries' break fields, a grouped export and
-  the layouts the found set is carried to use it: an entry left out stays
-  out on a layout whose occurrence reaches its field, so that the found
-  set is never grouped by a key that did not order it [I]. An entry the
-  sort used is not left out later on a layout whose occurrence cannot
-  reach it; reading it there fails with 103
+  it sorts. The window keeps the order without the entries left out, on
+  both hosts (on the desktop its found set and last sort order,
+  `om_data::host::kept_sort_order`), and summaries' break fields, a
+  grouped export and the layouts the found set is carried to use it: an
+  entry left out stays out on a layout whose occurrence reaches its
+  field, so that the found set is never grouped by a key that did not
+  order it [I]
+  ([#2120](https://github.com/OpenMaker-Dev/openmaker/issues/2120)). On
+  the desktop, Sort Records without a stored order sorts by that kept
+  order again, and the Sort Records dialog shows the stored order as it
+  was accepted, the entry left out included [I]. On OpenMaker Server, an
+  entry the sort used is not left out later on a layout whose occurrence
+  cannot reach it; reading it there fails with 103
   ([#2149](https://github.com/OpenMaker-Dev/openmaker/issues/2149)). With
   every entry left out the records keep their order and the window counts
-  as sorted, by no field [I]. On the desktop the window's sort still
-  names the entry, so summaries and a grouped export do not follow the
-  sort yet
-  ([#2120](https://github.com/OpenMaker-Dev/openmaker/issues/2120)). An
+  as sorted, by no field, on both hosts: summaries have no break field
+  but read the found set as sorted (a fraction of total is 0 on an empty
+  first record), and on the desktop Sort Records without a stored order
+  repeats that sort [I]. An
   entry that is reachable but fails (a path the sort cannot read, a value
   that cannot be read) still fails the sort, as do relationships that did
   not all decode, where a missing path does not show the tables unrelated
@@ -1392,12 +1415,10 @@ Open items:
   steps other than Save Records as PDF
   ([#96](https://github.com/OpenMaker-Dev/openmaker/issues/96)). Set
   Web Viewer and Perform JavaScript in Web Viewer need a native web viewer
-  (the `web-viewer` feature on Linux, under X11 or, on a Wayland session,
-  XWayland, and on macOS; Browse in Form or List view, or in Table view
-  in a part its Table View Properties include; layout-model.md 9.6);
-  elsewhere
-  they fail with 116 (no live web
-  viewer) rather than succeed. On macOS, a `data:text/html,` address that
+  (the `web-viewer` feature on Linux, macOS or Windows, in Browse in Form
+  or List view, or in Table view in a part its Table View Properties
+  include, layout-model.md 9.6). Without a live viewer the steps fail
+  with 116. On macOS and Windows, a `data:text/html,` address that
   starts with literal markup after the comma keeps its hashes in the HTML
   when the viewer loads it (layout-model.md 9.6). The error codes for a
   page still loading (5), a missing or throwing function (5) and a viewer

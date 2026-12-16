@@ -2713,7 +2713,7 @@ impl OpenMakerApp {
         // follow what Browse painted, hidden where something covers them.
         self.reconcile_web_viewers(&ctx, parent);
 
-        self.w.document.renumber_clicked_row(&mut self.w.portal);
+        self.w.document.sync_clicked_row(&mut self.w.portal);
 
         // Field focus and edits, for object triggers.
         let existing = self.w.session.is_some().then(|| {
@@ -2758,7 +2758,7 @@ impl OpenMakerApp {
             .filter(|_| self.w.mode == Mode::Browse)
             .and_then(|session| Some((session.layout?, session.current_record()?.1.id)));
         self.w.document.track_visit(visit);
-        self.sync_portal_selection();
+        self.sync_portal_selection(left.is_some());
         self.w.document.hold_candidate_actions(
             &mut left,
             &mut entered,
@@ -4902,12 +4902,16 @@ impl OpenMakerApp {
         )
     }
 
+    fn delete_target(&self) -> Option<(u32, i64)> {
+        self.w.session.as_ref()?.delete_target()
+    }
+
     fn browse_commands(&self) -> om_data::scripts::BrowseCommands {
         om_data::scripts::BrowseCommands {
             paused: self.script_paused(),
             create: self.w.record_capabilities.create && !self.w.document.pending,
             delete: self.delete_enabled(),
-            current_record: self.current_layout_record().is_some(),
+            current_record: self.delete_target().is_some(),
         }
     }
 
@@ -5403,11 +5407,19 @@ impl OpenMakerApp {
                 let key = self.w.session.as_mut().and_then(Session::refresh);
                 self.request_page(ctx, key);
             }
-            Action::DeleteRecord if self.selected_portal_row().is_some() => {
+            Action::DeleteRecord => {
+                let Some(target) = self.delete_target() else {
+                    return;
+                };
+                if !self.delete_enabled() {
+                    return;
+                }
                 // With a portal row selected, Delete Record deletes its
                 // record, when the portal allows it (layout-model.md 5.3.2).
-                if self.delete_enabled() {
-                    self.w.delete_portal_row = self.selected_portal_row();
+                if let Some(row) = self.selected_portal_row() {
+                    self.w.delete_portal_row = Some(row);
+                } else {
+                    self.w.delete_record = Some(target);
                 }
             }
             Action::CancelDeletePortalRow => self.w.delete_portal_row = None,
@@ -5416,29 +5428,15 @@ impl OpenMakerApp {
                     self.delete_portal_row(row);
                 }
             }
-            Action::DeleteRecord => {
-                if !self.w.document.pending && self.w.record_capabilities.delete {
-                    // The alert asks about this record: Delete deletes it or
-                    // nothing (`ConfirmDeleteRecord`).
-                    self.w.delete_record = self.w.session.as_ref().and_then(|session| {
-                        let (_, record) = session.current_record()?;
-                        Some((session.layout.unwrap_or_default(), record.id))
-                    });
-                }
-            }
             Action::CancelDeleteRecord => self.w.delete_record = None,
             Action::ConfirmDeleteRecord => {
                 let asked = self.w.delete_record.take();
                 if self.w.document.pending || !self.w.record_capabilities.delete {
                     return;
                 }
-                let Some(session) = &self.w.session else {
+                let Some((layout_id, record_id)) = self.delete_target() else {
                     return;
                 };
-                let Some((_, record)) = session.current_record() else {
-                    return;
-                };
-                let (layout_id, record_id) = (session.layout.unwrap_or_default(), record.id);
                 // Another record (or layout) than the alert asked about is
                 // current now (a command that ran meanwhile): delete nothing.
                 if asked != Some((layout_id, record_id)) {
@@ -6973,45 +6971,33 @@ impl OpenMakerApp {
         );
     }
 
-    /// The host's answer to Save Layout. Placed: the new field is dropped
-    /// from the canvas and every window of the file reads the layout again,
-    /// as the host now stores it. The layout changed since it was shown
-    /// (306): nothing was written; the field is dropped and the layout read
-    /// again, for the user to place it on what is there now. Refused for
-    /// another reason: it stays for the user to change. Not sent, or sent
-    /// without an answer: it is dropped, and the layout read again shows
-    /// whether the host placed it.
-    /// A new button's answer is read the same way.
+    /// A button, text, portal or web viewer stays on the canvas until
+    /// the host confirms placement. A conflict means nothing was written.
+    /// An uncertain answer must keep the original revision for the host
+    /// to recognize a placement it may already have made.
     fn layout_object_placed(&mut self, ctx: &egui::Context, result: Result<(), DataError>) {
         self.w.layout_workspace.saving = false;
-        let reread = match &result {
-            Ok(_) => true,
+        match &result {
+            Ok(()) => self.w.layout_workspace.drop_new_object(),
             Err(err) => {
-                !err.lost
-                    && err
-                        .code
-                        .is_none_or(|code| code == om_data::layout_placement::CONFLICT)
-            }
-        };
-        if reread {
-            self.w.layout_workspace.drop_new_object();
-        }
-        if let Err(err) = &result {
-            self.fail(err);
-        }
-        if reread {
-            let file = self.w.file_id;
-            for id in self.window_ids() {
-                self.with_window(id, |app| {
-                    if app.w.file_id != file {
-                        return;
+                self.fail(err);
+                if !err.lost && err.code == Some(om_data::layout_placement::CONFLICT) {
+                    if let Some(layout) = self.w.session.as_ref().and_then(|s| s.layout) {
+                        self.w.layout_workspace.placement_refused(layout);
                     }
-                    app.w.document.clear_layout_cache();
-                    app.w.calcs.data_changed();
-                    let key = app.w.session.as_mut().and_then(Session::refresh);
-                    app.request_layout(ctx, key);
-                });
+                    self.error = Some(
+                        "The layout changed. Your new object and its settings are kept. \
+                         Review its position, then choose Save Layout to place it or Revert Layout \
+                         to discard unsaved changes."
+                            .into(),
+                    );
+                } else {
+                    self.note_kept_drafts(err);
+                }
             }
+        }
+        if layout_needs_refresh(&result) {
+            self.reread_file_layouts(ctx);
         }
     }
 
@@ -8000,6 +7986,7 @@ impl OpenMakerApp {
                 };
                 if session.layout == Some(layout_id) {
                     self.w.layout_workspace.objects_read(
+                        layout_id,
                         &session.geometry,
                         result.as_ref().ok().and_then(Option::as_ref),
                     );
@@ -9525,6 +9512,7 @@ mod tests {
 
     #[test]
     fn delete_record_needs_the_record_the_confirmation_will_name() {
+        let ctx = egui::Context::default();
         let mut app = two_record_windows();
         app.w.record_capabilities.delete = true;
         // A script appended a second record. The old page still gives a
@@ -9545,8 +9533,31 @@ mod tests {
         page.total = 2;
         session.accept_page(key, Ok(page)).unwrap();
         assert!(app.browse_commands().allows(steps::DELETE_RECORD));
-        app.apply(&egui::Context::default(), Action::DeleteRecord);
+        app.apply(&ctx, Action::DeleteRecord);
         assert_eq!(app.w.delete_record, Some((1, 17)));
+
+        // A script changes the order while the question is open. The
+        // previous page still draws record 17 in the second position.
+        let (worker, jobs) = worker::Worker::capture_jobs();
+        app.worker = worker;
+        let session = app.w.session.as_mut().unwrap();
+        let key = session.refresh().unwrap();
+        let mut reordered = session.page.as_ref().unwrap().data.clone();
+        reordered.records.swap(0, 1);
+        assert_eq!(session.current_record().unwrap().1.id, 17);
+        app.apply(&ctx, Action::ConfirmDeleteRecord);
+        assert!(app.w.delete_record.is_none());
+        assert!(jobs.try_recv().is_err());
+        assert!(!app.browse_commands().allows(steps::DELETE_RECORD));
+        assert!(app.browse_commands().allows(steps::DELETE_ALL));
+        app.apply(&ctx, Action::DeleteRecord);
+        assert!(app.w.delete_record.is_none());
+
+        let session = app.w.session.as_mut().unwrap();
+        session.accept_page(key, Ok(reordered)).unwrap();
+        assert!(app.browse_commands().allows(steps::DELETE_RECORD));
+        app.apply(&ctx, Action::DeleteRecord);
+        assert_eq!(app.w.delete_record, Some((1, 1)));
     }
 
     #[test]
@@ -10792,7 +10803,14 @@ mod tests {
         app.resume_held(
             &ctx,
             2,
-            scripts::Held::Exit(("Name".into(), None), false, 1, None, owner, None),
+            scripts::Held::Exit(
+                ("Name".into(), None),
+                false,
+                1,
+                None,
+                owner,
+                Default::default(),
+            ),
             false,
             None,
         );

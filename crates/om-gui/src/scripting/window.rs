@@ -304,6 +304,11 @@ pub(crate) struct Uncommitted {
     pub refreshed_totals: BTreeMap<u64, BTreeMap<u64, Vec<NumericAggregate>>>,
     /// Related records changed, created or deleted through the record.
     pub related: Vec<RelatedDraft>,
+    /// References displaced by a Records menu deletion, keyed by its
+    /// deletion marker. Keep them out of the cells a save would write.
+    /// A save settles unused acquisitions in the record session. Revert
+    /// still needs the field ids to check which references to release.
+    pub deleted_row_containers: HashMap<DraftKey, Cells>,
     /// Delete Portal Row removed a draft. The parent stays open for
     /// record triggers even when there is nothing left to write (13.24).
     pub discarded_related_draft: bool,
@@ -576,7 +581,7 @@ const ONE: u32 = 1;
 
 /// A table's last sort order in a window: by names, and the stored order it
 /// came from (`Window::last_sort_spec`).
-type TableSort = (Vec<SortField>, Option<LastSortSpec>);
+type TableSort = (Option<Vec<SortField>>, Option<LastSortSpec>);
 
 /// A stored sort order as last accepted ([`Window::last_sort_spec`]).
 #[derive(Clone)]
@@ -627,11 +632,16 @@ pub(crate) struct Window {
     /// ([`Self::start_on_saved_record`]).
     first_visit: bool,
     pub last_find: Vec<FindRequest>,
-    pub last_sort: Vec<SortField>,
-    /// `last_sort` as the stored order it came from (a Sort Records order
-    /// or dialog) and the base table it sorted, which the Sort Records
-    /// dialog shows again on that table; `None` after a sort from names
-    /// (Sort Records by Field).
+    /// The last sort order, as the records were sorted by it: without the
+    /// entries the sort left out (`WorkerHost::keep_sorted_order`), which
+    /// summaries' break fields and grouped exports read. `None` before the
+    /// table's first sort in the window; empty after a sort that left out
+    /// every entry, which Sort Records without a stored order repeats.
+    pub last_sort: Option<Vec<SortField>>,
+    /// The stored order `last_sort` came from (a Sort Records order or
+    /// dialog), as accepted, and the base table it sorted, which the Sort
+    /// Records dialog shows again on that table; `None` after a sort from
+    /// names (Sort Records by Field).
     pub last_sort_spec: Option<LastSortSpec>,
     /// `last_sort` and `last_sort_spec` of the other tables the window
     /// showed: FileMaker Pro keeps the last sort order per table in a
@@ -2268,7 +2278,7 @@ impl Window {
             return result;
         }
         if let Some(sort) = sort {
-            self.last_sort = sort;
+            self.last_sort = Some(sort);
             self.last_sort_spec = None;
         }
         self.leave_record();
@@ -2451,20 +2461,24 @@ mod scroll_tests {
             om_data::found::SortOrder::Descending,
         )];
         window.set_layout(1, Some(10));
-        window.last_sort = tasks.clone();
+        window.last_sort = Some(tasks.clone());
         window.set_layout(2, Some(10));
-        assert_eq!(window.last_sort, tasks, "another layout of the same table");
+        assert_eq!(
+            window.last_sort.as_ref(),
+            Some(&tasks),
+            "another layout of the same table"
+        );
         window.set_layout(3, Some(20));
-        assert!(window.last_sort.is_empty(), "a table not sorted yet");
+        assert!(window.last_sort.is_none(), "a table not sorted yet");
         let assignees = vec![SortField::new(
             "First Name",
             om_data::found::SortOrder::Descending,
         )];
-        window.last_sort = assignees.clone();
+        window.last_sort = Some(assignees.clone());
         window.set_layout(1, Some(10));
-        assert_eq!(window.last_sort, tasks);
+        assert_eq!(window.last_sort, Some(tasks));
         window.set_layout(3, Some(20));
-        assert_eq!(window.last_sort, assignees);
+        assert_eq!(window.last_sort, Some(assignees));
     }
 
     #[test]
