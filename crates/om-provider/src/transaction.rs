@@ -10,9 +10,12 @@
 //!   under the transaction (refused: 301; changed by another client since
 //!   it was read: 306), and the lock is held until the transaction ends.
 //! - The values set are held here, not uploaded; record pages show them,
-//!   new records join the table and deleted ones leave it. Finds run on the
-//!   host and see its committed records only; calculations other than the
-//!   window's current record read committed values too.
+//!   new records join the table and deleted ones leave it. Calculations
+//!   read a held record's values as the page shows them (calc.rs,
+//!   `overlay_held_new` and `overlay_held_edits`). Finds run on the host
+//!   and see its committed records only, and so do the related sets of an
+//!   edited record; its stored calculations keep their stored values until
+//!   Commit Transaction computes them.
 //!
 //! Commit Transaction applies the record rules (`om_data::rules`) to every
 //! held record with the transaction's options: auto-enter (unless "Skip
@@ -1192,6 +1195,18 @@ impl NativeProvider {
             Change::New(cells) => Some(cells),
             _ => None,
         }
+    }
+
+    /// The cells the shown transactions hold over existing records, by
+    /// table and record, in the order a page applies them over the stored
+    /// records ([`Self::overlay_page`]).
+    pub(crate) fn held_edits(&self) -> impl Iterator<Item = ((u64, u64), &Cells)> {
+        self.shown_transactions()
+            .flat_map(|transaction| &transaction.held)
+            .filter_map(|(key, held)| match &held.change {
+                Change::Edit { values, .. } => Some((*key, values)),
+                _ => None,
+            })
     }
 
     /// Whether the open transaction holds a record written from preview

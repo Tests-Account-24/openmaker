@@ -2032,6 +2032,7 @@ impl NativeProvider {
             }
         }
         self.overlay_held_new(&schema, needs, &mut data, today);
+        self.overlay_held_edits(&schema, &mut data, today);
         self.overlay_unsettled_related(&schema, &mut data, today)?;
         match failure {
             // A deferred need is answered as deferred, never failed with
@@ -2157,6 +2158,45 @@ impl NativeProvider {
             values.held_new = true;
             data.records
                 .insert((*table, *record), Some(Arc::new(values)));
+        }
+    }
+
+    /// The records of the answer the open transaction holds edited: their
+    /// held cells over the host's values, as record pages show them
+    /// (`overlay_page`). A field reference after Commit Records, or after
+    /// leaving and coming back to a record inside a script's transaction,
+    /// reads what Commit Transaction will store, as FileMaker Pro does
+    /// (script-runtime.md 13.10,
+    /// [#1889](https://github.com/OpenMaker-Dev/openmaker/issues/1889));
+    /// the window's own drafts still come over them. Related sets and finds stay the host's. Only the answer
+    /// has them, not the working set of the host's records.
+    fn overlay_held_edits(&self, schema: &CalcSchema, data: &mut CalcData, today: Date) {
+        for ((table, record), cells) in self.held_edits() {
+            let Some(Some(row)) = data.records.get_mut(&(table, record)) else {
+                continue;
+            };
+            let Some(def) = schema.table(table) else {
+                continue;
+            };
+            // In the table's file's formats, a related file's its own.
+            let file = schema.table_context(table);
+            let cx = Ctx::new(file.map_or(&schema.locale, |file| &file.locale), today);
+            let values = Arc::make_mut(row);
+            for field in def.fields.values() {
+                if field.global
+                    || field.class == FieldClass::Summary
+                    || field.is_unstored_calculation()
+                {
+                    continue;
+                }
+                for rep in 1..=field.repetitions {
+                    let Some(held) = cell_key(field.id, rep).and_then(|key| cells.get(&key)) else {
+                        continue;
+                    };
+                    let text = held.as_deref().unwrap_or_default();
+                    values.set(field.id, rep, stored_value(text, field.value_type, &cx));
+                }
+            }
         }
     }
 
