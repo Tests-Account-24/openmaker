@@ -131,20 +131,17 @@ pub(crate) fn paper_controls(ui: &mut egui::Ui, paper: &mut PaperSettings) {
             }
         });
     ui.horizontal(|ui| {
+        fn sheet(side: &mut f64) -> egui::DragValue<'_> {
+            egui::DragValue::new(side).speed(1.0).range(72.0..=14400.0)
+        }
         let width_label = ui.label("Width (pt)");
-        ui.add(
-            egui::DragValue::new(&mut paper.width)
-                .speed(1.0)
-                .range(72.0..=14400.0),
-        )
-        .labelled_by(width_label.id);
+        if let Some(width) = edited(ui, width_label.id, paper.width, sheet) {
+            paper.width = width;
+        }
         let height_label = ui.label("Height (pt)");
-        ui.add(
-            egui::DragValue::new(&mut paper.height)
-                .speed(1.0)
-                .range(72.0..=14400.0),
-        )
-        .labelled_by(height_label.id);
+        if let Some(height) = edited(ui, height_label.id, paper.height, sheet) {
+            paper.height = height;
+        }
     });
     ui.label("Custom dimensions: 72 points = 1 inch; enter unrotated sheet dimensions.");
     ui.horizontal(|ui| {
@@ -153,30 +150,42 @@ pub(crate) fn paper_controls(ui: &mut egui::Ui, paper: &mut PaperSettings) {
         ui.selectable_value(&mut paper.orientation, Orientation::Landscape, "Landscape");
     });
     ui.horizontal(|ui| {
-        // Edited as a percentage; only an edit writes it back, so a stored
-        // f32 scale (0.6 reads 0.6000000238) is kept as it is. Leaving the
-        // field reparses what it shows, two decimals ("60", "59.38" for
-        // 59.375), which is no edit.
+        // Edited as a percentage.
         let label = ui.label("Scale");
-        let stored = paper.scale * 100.0;
-        let shown = format!("{stored:.2}").parse().unwrap_or(stored);
-        let mut percent = stored;
-        let edit = ui
-            .add(
-                egui::DragValue::new(&mut percent)
-                    .speed(1.0)
-                    .range(
-                        *om_layout::paper::SCALES.start() * 100.0
-                            ..=*om_layout::paper::SCALES.end() * 100.0,
-                    )
-                    .max_decimals(2)
-                    .suffix(" %"),
-            )
-            .labelled_by(label.id);
-        if edit.changed() && percent != shown && percent != stored {
+        let percent = edited(ui, label.id, paper.scale * 100.0, |percent| {
+            egui::DragValue::new(percent)
+                .speed(1.0)
+                .range(
+                    *om_layout::paper::SCALES.start() * 100.0
+                        ..=*om_layout::paper::SCALES.end() * 100.0,
+                )
+                .suffix(" %")
+        });
+        if let Some(percent) = percent {
             paper.scale = percent / 100.0;
         }
     });
+}
+
+/// `drag` on a copy of `stored`, labelled by `label`: the value an edit
+/// gives, if any. Only an edit writes a value back, so a stored one is kept
+/// as it is: an ISO A4 an earlier OpenMaker saved (595.2756 x 841.8898),
+/// or an f32 scale (0.6 reads 0.6000000238). The field shows at most two
+/// decimals ("595.28", "60"), and leaving it reparses what it shows, which
+/// is no edit.
+fn edited(
+    ui: &mut egui::Ui,
+    label: egui::Id,
+    stored: f64,
+    drag: impl FnOnce(&mut f64) -> egui::DragValue<'_>,
+) -> Option<f64> {
+    let text = |value: f64| egui::emath::format_with_decimals_in_range(value, 0..=2);
+    let shown = text(stored).parse().unwrap_or(stored);
+    let mut value = stored;
+    let edit = ui
+        .add(drag(&mut value).custom_formatter(move |value, _| text(value)))
+        .labelled_by(label);
+    (edit.changed() && value != shown && value != stored).then_some(value)
 }
 
 pub(crate) fn dialog(

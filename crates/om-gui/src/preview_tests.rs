@@ -988,7 +988,17 @@ fn preview_page_identity_is_per_window_and_reload_failure_cannot_show_old_page()
 
 #[test]
 fn page_setup_menu_toolbar_round_trip_changes_preview_without_record_writes() {
-    let (provider, events) = crate::scripting::session::preview_fixture();
+    // The file stores the exact ISO A4 an earlier OpenMaker saved, inside
+    // US Letter's margins, 40 points at the bottom.
+    let mut iso_a4 = om_layout::paper::PaperSettings {
+        width: 595.2756,
+        height: 841.8898,
+        ..Default::default()
+    }
+    .common_format();
+    iso_a4[33..].copy_from_slice(&((841.8898 - 58.0) as f32).to_be_bytes());
+    let (provider, events) =
+        crate::scripting::session::preview_fixture_storing(Some(iso_a4.to_vec()));
     let mut app = Harness::builder()
         .renderer(crate::test_renderer::renderer())
         .with_size(vec2(1060.0, 1000.0))
@@ -1055,6 +1065,17 @@ fn page_setup_menu_toolbar_round_trip_changes_preview_without_record_writes() {
     // Discard only this synthetic draft explicitly before Preview's own commit.
     app.state_mut().apply(&ctx, Action::RevertRecord);
     wait(&mut app, OpenMakerApp::is_settled);
+    // Leaving Width, Height and Scale without typing in them is no edit:
+    // they show 595.28, 841.89 and 100, and the OK keeps the file's sheet.
+    click(&mut app, "File");
+    click(&mut app, "Page Setup...");
+    wait(&mut app, |a| a.script.prompt.is_some());
+    for field in ["Width (pt)", "Height (pt)", "Scale"] {
+        click(&mut app, field);
+    }
+    click(&mut app, "OK");
+    wait(&mut app, |a| !a.script_running());
+    assert!(saved().is_empty());
     let key = app
         .state()
         .w
@@ -1100,8 +1121,9 @@ fn page_setup_menu_toolbar_round_trip_changes_preview_without_record_writes() {
         app.state().w.session.as_ref().unwrap().paper,
         Some(session_paper())
     );
-    // A4 landscape's OK saved it in the file, as one `Comm` chunk; the
-    // OK without changes saved nothing more, the file storing it already.
+    // A4 landscape's OK saved it in the file, as one `Comm` chunk, Pro's
+    // A4 in place of the ISO one; the OK without changes saved nothing
+    // more, the file storing it already.
     assert_eq!(saved(), [hex(session_paper())]);
 
     // At 50% a page holds twice as much of the layout each way, on the
