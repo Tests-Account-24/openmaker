@@ -1406,9 +1406,10 @@ fn a_join_too_large_for_one_request_is_sent_in_parts() {
 /// A window's read stops when the window no longer needs it (#987): a
 /// token cancelled before the read sends nothing; one cancelled while the
 /// read goes on (once the host has seen 200 requests) stops it at the next
-/// request boundary, and the answer is superseded as a whole. Nothing is marked missing or failed by it: the next read gives
-/// every set. Dates relate Tasks to Notes, which each record reads on its
-/// own (a find and a download each), 3,000 of them.
+/// request boundary, and the answer is superseded as a whole. Nothing is
+/// marked missing or failed by it: the next read gives every set. Dates
+/// relate Tasks to Notes, which each record reads on its own, one op86
+/// query that waits for its reply, 3,000 of them.
 #[test]
 fn a_cancelled_read_stops_between_requests_and_fails_nothing() {
     use om_data::host::CalcCancel;
