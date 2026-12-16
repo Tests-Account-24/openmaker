@@ -231,20 +231,18 @@ impl Line<'_> {
     }
 
     /// The script of `mReserved`, with the file it is in when it is in
-    /// another file (a file reference under `20`).
+    /// another file: a file reference under `20` with `kFileReference`, as
+    /// the runtime reads it.
     fn script(&self) -> String {
-        let name = self
-            .step
+        if self.has(flag::FILE_REFERENCE)
+            && self.step.data_leaf(StepData::FILE_REFERENCES).is_some()
+        {
+            return other_files_script(self.data_source());
+        }
+        self.step
             .script_id()
             .and_then(|id| self.names.script_name(id))
-            .map(quoted);
-        let file = self.data_source();
-        match (name, file) {
-            (Some(name), Some(file)) => format!("{name} from file: {file}"),
-            (None, Some(file)) => format!("{UNKNOWN} from file: {file}"),
-            (Some(name), None) => name,
-            (None, None) => UNKNOWN.into(),
-        }
+            .map_or_else(|| UNKNOWN.into(), quoted)
     }
 
     /// The external data source under `20` (`[u8 len][serial]`).
@@ -1011,6 +1009,16 @@ fn perform_script(l: &mut Line<'_>) {
     l.labeled_always("Parameter", "Parameter", 0);
 }
 
+/// A script of another file, `<unknown> from file: “File”` (`file` is the
+/// data source's text; `<unknown>` when the reference does not read). The
+/// step stores that file's script id, which names nothing in this file, so
+/// a script here with the same id is not it; the name is in the other
+/// file's script catalog, which step text does not read.
+fn other_files_script(file: Option<String>) -> String {
+    let file = file.unwrap_or_else(|| UNKNOWN.into());
+    format!("{UNKNOWN} from file: {file}")
+}
+
 /// Perform Script on Server (with Callback): as Perform Script, then
 /// `Wait for completion: On|Off`, or the callback script and its state.
 fn server_script(l: &mut Line<'_>) {
@@ -1060,20 +1068,18 @@ fn server_script(l: &mut Line<'_>) {
             // the file does not have.
             let id = l.step.positioned_id(3).filter(|_| l.has(flag::OPTION));
             if let Some(id) = id {
-                let name = l
-                    .names
-                    .script_name(id)
-                    .map_or_else(|| UNKNOWN.into(), quoted);
                 let name = if l.has(flag::OPTION3) {
                     // Its data source is in slot 5 (`"01"`), not under `20`.
-                    let file = l
-                        .step
-                        .positioned_id(5)
-                        .and_then(|id| l.names.data_source_name(id))
-                        .map_or_else(|| UNKNOWN.into(), quoted);
-                    format!("{name} from file: {file}")
+                    let file = l.step.positioned_id(5).map(|id| {
+                        l.names
+                            .data_source_name(id)
+                            .map_or_else(|| UNKNOWN.into(), quoted)
+                    });
+                    other_files_script(file)
                 } else {
-                    name
+                    l.names
+                        .script_name(id)
+                        .map_or_else(|| UNKNOWN.into(), quoted)
                 };
                 l.push("Callback script", name);
             }

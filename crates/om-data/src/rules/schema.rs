@@ -271,6 +271,19 @@ pub fn calc_schema(tree: &KeyTree<'_>, catalog: &Catalog, file_name: &str) -> Ca
             });
         }
     }
+    // Steps name a data source by its key's serial decode (`80 00` is
+    // source 128), as `inspect` numbers them; the occurrences above use
+    // the key's bytes.
+    if let Some(sources) = tree.at(&[DATA_SOURCES, 5]) {
+        for source in &sources.children {
+            let Some(id) = om_hbam::serial::decode(source.segment.0).filter(|id| *id != 0) else {
+                continue;
+            };
+            if let Some(name) = source.get(0x10).and_then(Node::text).and_then(Result::ok) {
+                schema.add_data_source(id, name);
+            }
+        }
+    }
     for relationship in meta::relationship_entries(tree) {
         match relationship {
             Some(r) => schema.add_relationship(RelationshipDef::from(&r)),
@@ -844,5 +857,12 @@ mod tests {
                 (0x83, "Second rows", "Second")
             ]
         );
+        // Steps name them by serial id: `80 00` is source 128.
+        let names: Vec<_> = schema
+            .data_sources()
+            .iter()
+            .map(|(id, name)| (*id, name.as_str()))
+            .collect();
+        assert_eq!(names, [(1, "First"), (128, "Second")]);
     }
 }
