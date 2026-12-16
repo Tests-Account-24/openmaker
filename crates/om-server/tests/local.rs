@@ -625,6 +625,11 @@ fn deferred_work_recovered_on_opening_waits_for_an_admitted_login() {
     assert_eq!(std::fs::read(&path).unwrap(), before);
     let host = open_host(&path, &client.cert).unwrap();
     assert_eq!(login(&host, &client, ACCOUNT, PASSWORD), 0);
+    // The login saved a replacement. The open host must now hold that file.
+    assert!(matches!(
+        open_host(&path, &client.cert),
+        Err(LocalHostError::InUse(_))
+    ));
     assert!(host.close());
     let after = om_hbam::HbamFile::open(&path).unwrap();
     assert!(after
@@ -741,11 +746,58 @@ fn only_the_opening_clients_certificate_is_accepted() {
     assert_eq!(login(&host, &owner, ACCOUNT, PASSWORD), 0);
 }
 
+#[cfg(any(unix, windows))]
+#[test]
+fn a_local_save_refuses_a_new_name_or_a_replacement_after_open() {
+    use om_server::hosting::PasswordChangeError;
+    let folder = Folder::new("changed-name");
+    let path = folder.tasks(FILE);
+    let client = client();
+    let original = std::fs::read(&path).unwrap();
+    let host = open_host(&path, &client.cert).unwrap();
+    assert_eq!(host.read_only(), None);
+    let refused = || {
+        assert!(matches!(
+            host.change_password(NEWCOMER, NEWCOMER_PASSWORD, "changed"),
+            Err(PasswordChangeError::Unwritten(_))
+        ));
+    };
+    // A new name added after the lock would keep the old contents.
+    let alias = folder.0.join("alias.fmp12");
+    std::fs::hard_link(&path, &alias).unwrap();
+    refused();
+    // The locked file has one name again, but a different file now
+    // occupies the path the host would save over.
+    std::fs::remove_file(&path).unwrap();
+    std::fs::write(&path, b"replacement").unwrap();
+    refused();
+    assert!(host.close());
+    assert_eq!(std::fs::read(&alias).unwrap(), original);
+    assert_eq!(std::fs::read(&path).unwrap(), b"replacement");
+}
+
 #[test]
 fn a_file_opens_once_through_any_of_its_paths_until_it_is_closed() {
     let folder = Folder::new("once");
     let path = folder.tasks(FILE);
     let client = client();
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        // Like FileMaker Pro, allow other readers but deny a second writer.
+        const FILE_SHARE_READ: u32 = 1;
+        let other = std::fs::File::options()
+            .read(true)
+            .write(true)
+            .share_mode(FILE_SHARE_READ)
+            .open(&path)
+            .unwrap();
+        assert!(matches!(
+            open_host(&path, &client.cert),
+            Err(LocalHostError::InUse(_))
+        ));
+        drop(other);
+    }
     let host = open_host(&path, &client.cert).unwrap();
     let port = host.port();
     let again = open_host(&path, &client.cert).unwrap_err();
