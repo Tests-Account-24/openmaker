@@ -42,7 +42,7 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 
 use om_hbam::slot::be_uint;
 use om_hbam::{serial, OwnedNode};
-pub use om_layout::library::{library_keys, style_library_keys};
+pub use om_layout::library::library_keys;
 use om_layout::object::AutosizingAnchors;
 use om_layout::{LayoutDef, LayoutObject, ObjectKind, ObjectStore, Rect};
 
@@ -462,11 +462,12 @@ pub fn uses_library(object: &LayoutObject) -> bool {
 }
 
 /// Whether `styles` holds an image from the file's library: a property's
-/// `imageVal` 12 or `backgroundImageVal` 18 with a nonzero `libraryKey`
-/// ([`style_library_keys`], which Browse loads). An image that does not
-/// read counts as one.
+/// `imageVal` 12 or `backgroundImageVal` 18 that stores a nonzero
+/// `libraryKey` ([`om_layout::StyleSet::names_library`], the same reader
+/// Browse loads with). Every image counts, drawn or not; one that does not
+/// read counts too.
 pub fn style_image(styles: &om_layout::StyleSet) -> bool {
-    style_library_keys(styles).next().is_some()
+    styles.names_library()
 }
 
 /// [`movable`], `verb` naming the edit in a refusal ("moves", "deletes").
@@ -1757,6 +1758,11 @@ mod tests {
         assert!(uses_library(&styled(vec![0x08, 0x02, 0x18, 0x05])));
         assert!(!uses_library(&styled(vec![0x08, 0x00])));
         assert!(uses_library(&styled(vec![0x18])));
+        // Any nonzero key counts, though a later 0 or a type of none (0)
+        // hides it from Browse; only zero keys do not.
+        assert!(uses_library(&styled(vec![0x18, 0x05, 0x18, 0x00])));
+        assert!(uses_library(&styled(vec![0x08, 0x00, 0x18, 0x05])));
+        assert!(!uses_library(&styled(vec![0x18, 0x00, 0x18, 0x00])));
     }
 
     #[test]

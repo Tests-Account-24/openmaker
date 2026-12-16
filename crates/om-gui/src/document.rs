@@ -10808,6 +10808,22 @@ fn paint_styled_box(
     paint_box_with(ui, rect, style, kind, Some((cache, layout)));
 }
 
+/// The image layers of `style` that [`paint_styled_box`] draws on a `kind`
+/// frame, the first on top: those whose library item `layout` loaded. An
+/// oval draws none, as egui has no textured ellipse.
+fn background_images<'a>(
+    layout: &'a Layout,
+    style: &'a ResolvedStyle,
+    kind: ObjectKind,
+) -> impl DoubleEndedIterator<Item = u64> + 'a {
+    style
+        .background_images
+        .iter()
+        .flatten()
+        .copied()
+        .filter(move |key| kind != ObjectKind::Oval && layout.library_images.contains_key(key))
+}
+
 fn paint_box_with(
     ui: &Ui,
     rect: Rect,
@@ -10835,11 +10851,12 @@ fn paint_box_with(
     // Each layer is stretched over the frame, as a graphic's library image
     // is: OpenMaker's choice, as background-size, -position and -repeat
     // (properties 2 to 4) are not decoded. The last layer is painted first
-    // so that the first lies on top. Rounded corners clip the layers; an
-    // oval's are not painted, as egui has no textured ellipse.
-    if let (Some((cache, layout)), Some(keys)) = (library, &style.background_images) {
-        if kind != ObjectKind::Oval && rect.is_positive() {
-            for &key in keys.iter().rev() {
+    // so that the first lies on top. Rounded corners clip the layers. An
+    // offscreen frame loads no texture: `paint_at` requests it before
+    // clipping.
+    if let Some((cache, layout)) = library {
+        if rect.is_positive() && ui.is_rect_visible(rect) {
+            for key in background_images(layout, style, kind).rev() {
                 if let Some(image) = cache.library_image(layout, key, None) {
                     egui::Image::new(image)
                         .show_loading_spinner(false)

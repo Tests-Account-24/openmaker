@@ -55,7 +55,11 @@ formats, its parts', its own (`LayoutDef` background, box, table grid and
 layout-level styles) and its theme's. [I] A style's key names the same
 library as a button's; no file whose styles show a library image has been
 read ([#1924](https://github.com/OpenMaker-Dev/openmaker/issues/1924)). An
-image that does not decode, or names no member, loads nothing.
+image that does not decode, or names no member, loads nothing. Only a
+property's first 16 images load, the layers Browse can draw, and of those
+none whose `type` is stored as 0 (none) or whose last stored key is 0, as
+protobuf reads a repeated scalar [I]. The layout edit refusals still count
+every image that stores a nonzero key or does not decode.
 Each `LibraryImage` retains the original encoded bytes and a format with MIME
 type/extension helpers. SVG originals take precedence over a raster preview.
 PNG/JPEG/GIF/BMP/TIFF/WebP fallback recognition uses image signatures rather

@@ -1073,6 +1073,8 @@ Browse shows no authoring part tabs or object kind captions.
   draw each image layer between the fill and the border, stretched over
   the frame and clipped to its rounded corners, as a graphic's image is
   drawn ([#1924](https://github.com/OpenMaker-Dev/openmaker/issues/1924)).
+  Only a property's first 16 layers are loaded and drawn, and a layer
+  whose type is none draws nothing.
   That drawing is OpenMaker's choice: FileMaker Pro's is unmeasured, and
   background-size, -position and -repeat (properties 2 to 4) are not
   decoded, so a tiled, cropped or original-size image is stretched too

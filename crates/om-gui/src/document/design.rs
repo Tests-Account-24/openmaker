@@ -338,6 +338,9 @@ impl<'a> Surface<'a> {
         if kind == ObjectKind::Popover
             && style.background.is_none()
             && (0..4).all(|side| super::border_width(&style, side).is_none())
+            && super::background_images(self.layout, &style, kind)
+                .next()
+                .is_none()
         {
             return false;
         }

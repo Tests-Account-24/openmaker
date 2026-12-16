@@ -62,20 +62,10 @@ pub fn library_keys(object: &LayoutObject) -> impl Iterator<Item = u64> {
     .filter(|key| *key != 0)
 }
 
-/// The library items `styles` show as images ([`StyleSet::images`]): each
-/// image's nonzero `libraryKey`, and `None` for an image that does not
-/// read, which may name one too.
-pub fn style_library_keys(styles: &StyleSet) -> impl Iterator<Item = Option<u64>> + '_ {
-    styles.images().filter_map(|image| match image {
-        Ok(image) => (image.library_key != 0).then_some(Some(image.library_key)),
-        Err(_) => Some(None),
-    })
-}
-
 /// The library items `layout` shows or its style cascade can draw: its
-/// objects' [`library_keys`], and the images ([`style_library_keys`]) in
-/// its objects' styles and conditional formats, its parts' styles, its
-/// own styles and its theme's.
+/// objects' [`library_keys`], and the images ([`StyleSet::library_images`],
+/// at most 16 a property) in its objects' styles and conditional formats,
+/// its parts' styles, its own styles and its theme's.
 fn shown_keys(layout: &Layout) -> BTreeSet<u64> {
     fn local(style: &Option<ObjectStyle>) -> Option<&StyleSet> {
         style.as_ref()?.local_styles.as_ref()
@@ -104,11 +94,7 @@ fn shown_keys(layout: &Layout) -> BTreeSet<u64> {
         .objects
         .iter()
         .flat_map(library_keys)
-        .chain(
-            styles
-                .into_iter()
-                .flat_map(|s| style_library_keys(s).flatten()),
-        )
+        .chain(styles.into_iter().flat_map(StyleSet::library_images))
         .collect()
 }
 
@@ -116,10 +102,18 @@ pub(crate) fn decode_images(tree: &KeyTree<'_>, layout: &Layout) -> BTreeMap<u64
     let Some(library) = tree.at(&[31, 5]) else {
         return BTreeMap::new();
     };
-    shown_keys(layout)
-        .into_iter()
-        .filter_map(|key| {
-            let member = library.child(&serial::encode(key))?;
+    let mut keys = shown_keys(layout);
+    // One pass over the members, not a search for each key: a layout's
+    // styles can name many.
+    library
+        .children
+        .iter()
+        .filter_map(|member| {
+            let key = serial::decode(member.segment.0)?;
+            // The first member with the key, as a search would find.
+            if !keys.remove(&key) {
+                return None;
+            }
             // DBLibraryMember stores each binary stream directly under its member
             // using the four-byte QuadChar as the key. Chunked HBAM values are
             // assembled here before passing their exact image bytes to the view.
@@ -227,6 +221,8 @@ mod tests {
                             node(&[2], None, vec![node(b"SVG ", Some(b"<svg/>"), vec![])]),
                             node(&[3], None, vec![node(b"SVG ", Some(b"<svg/>"), vec![])]),
                             node(&[4], None, vec![node(b"SVG ", Some(b"<svg/>"), vec![])]),
+                            node(&[5], None, vec![node(b"SVG ", Some(b"<svg/>"), vec![])]),
+                            node(&[6], None, vec![node(b"SVG ", Some(b"<svg/>"), vec![])]),
                             node(
                                 &[0x80, 0x48],
                                 None,
@@ -239,8 +235,10 @@ mod tests {
         };
         // A style's image alone: an object's background image
         // (`backgroundImageVal`, field 18) and the theme's border image
-        // (`imageVal`, 12). An image that does not read and one without a
-        // member show none; member 2 is not referenced.
+        // (`imageVal`, 12). An image that does not read, one without a
+        // member, one whose type is none (0) and one whose last key is 0
+        // show none; member 2 is not referenced. Member 6 is only the 17th
+        // layer of a second object, past the cap.
         let styles = |field, images: &[&[u8]]| StyleSet {
             components: vec![ComponentStyle {
                 component: 1,
@@ -275,8 +273,23 @@ mod tests {
             style: Some(ObjectStyle {
                 local_styles: Some(styles(
                     18,
-                    &[&[0x08, 0x02, 0x18, 0x03], &[0x18], &[0x18, 9]],
+                    &[
+                        &[0x08, 0x02, 0x18, 0x03],
+                        &[0x18],
+                        &[0x08, 0x00, 0x18, 0x05],
+                        &[0x18, 0x05, 0x18, 0x00],
+                        &[0x18, 9],
+                    ],
                 )),
+                ..Default::default()
+            }),
+            ..Default::default()
+        });
+        let mut layers: Vec<&[u8]> = vec![&[0x18, 0x03]; 16];
+        layers.push(&[0x18, 0x06]);
+        layout.objects.objects.push(LayoutObject {
+            style: Some(ObjectStyle {
+                local_styles: Some(styles(18, &layers)),
                 ..Default::default()
             }),
             ..Default::default()
@@ -294,11 +307,9 @@ mod tests {
         assert_eq!(images[&1].data, svg);
         // The cascade gives Browse the object's layers that read, in
         // order; a key without a member draws nothing.
-        let object = &layout.objects.objects[2];
-        assert_eq!(
-            layout.object_style(object, 1, 1).background_images,
-            Some(vec![3, 9])
-        );
+        let drawn = |index| layout.object_style(&layout.objects.objects[index], 1, 1);
+        assert_eq!(drawn(2).background_images, Some(vec![3, 9]));
+        assert_eq!(drawn(3).background_images, Some(vec![3; 16]));
     }
 
     #[test]

@@ -12,6 +12,7 @@ const MAX_BOX_SHADOWS: usize = 16;
 /// `background-image` (layout-model.md 6.5): a list of image layers.
 const BACKGROUND_IMAGE: i32 = 1;
 /// Layers past these lie under the first ones; a file need not make more.
+/// Neither drawing nor loading reads them, so a long list costs nothing.
 const MAX_BACKGROUND_IMAGES: usize = 16;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -126,11 +127,17 @@ impl BoxShadow {
 /// The property keeps the stored bytes in `other`; this reads them.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Image {
-    /// 0 is none; the values of a gradient and of an image are unmeasured.
-    pub kind: i32,
+    /// Field 1, `None` when not stored. 0 is none; the values of a
+    /// gradient and of an image are unmeasured.
+    pub kind: Option<i32>,
     /// The file library item `[31, 5, key]` the image shows
-    /// (library-images.md), 0 for none.
+    /// (library-images.md), 0 for none: the last `libraryKey` (field 3)
+    /// stored, as protobuf reads a repeated scalar.
     pub library_key: u64,
+    /// Whether any stored `libraryKey` is nonzero. A later 0 hides the
+    /// image, but an edit that copies or drops it still counts it as a use
+    /// ([`StyleSet::names_library`]).
+    pub names_library: bool,
 }
 impl Image {
     pub fn decode(buf: &[u8]) -> Result<Self> {
@@ -138,8 +145,11 @@ impl Image {
         for f in Fields::new(buf, "Image") {
             let f = f?;
             match (f.number, f.value) {
-                (1, Value::Varint(v)) => out.kind = v as i32,
-                (3, Value::Varint(v)) => out.library_key = v,
+                (1, Value::Varint(v)) => out.kind = Some(v as i32),
+                (3, Value::Varint(v)) => {
+                    out.library_key = v;
+                    out.names_library |= v != 0;
+                }
                 // A key that does not read may still name a library item.
                 (3, _) => {
                     return Err(Error {
@@ -152,6 +162,12 @@ impl Image {
             }
         }
         Ok(out)
+    }
+
+    /// The library item the image draws: its key, unless its type is
+    /// stored as none (0). A message with a key and no type draws it.
+    pub fn shown_key(&self) -> Option<u64> {
+        (self.kind != Some(0) && self.library_key != 0).then_some(self.library_key)
     }
 }
 
@@ -254,14 +270,15 @@ impl Property {
             })
     }
 
-    /// The library items of the image layers (`background-image`), the
-    /// first on top. Gradients, none and layers that do not read show
-    /// none.
-    fn library_images(&self) -> Vec<u64> {
+    /// The library items its first 16 images draw ([`Image::shown_key`]),
+    /// the first on top: the `background-image` layers Browse paints and the
+    /// images the layout loads (`library::decode_images`), so a layer past
+    /// the cap costs nothing. Gradients, none and images that do not read
+    /// draw none.
+    pub(crate) fn library_images(&self) -> impl Iterator<Item = u64> + '_ {
         self.images()
-            .filter_map(|image| Some(image.ok()?.library_key).filter(|key| *key != 0))
             .take(MAX_BACKGROUND_IMAGES)
-            .collect()
+            .filter_map(|image| image.ok()?.shown_key())
     }
 
     /// Style.proto field 19. Keep the source bytes for unchanged writes.
@@ -364,6 +381,24 @@ impl StyleSet {
             .iter()
             .flat_map(|component| &component.properties)
             .flat_map(Property::images)
+    }
+
+    /// Whether a property of these styles may show an item of the file's
+    /// library: an image that names one ([`Image::names_library`]), drawn
+    /// or not, or one that does not read. Unlike drawing, this checks every
+    /// image, as the layout edit refusals rely on it.
+    pub fn names_library(&self) -> bool {
+        self.images()
+            .any(|image| image.map_or(true, |image| image.names_library))
+    }
+
+    /// The library items each property's images draw
+    /// ([`Property::library_images`]).
+    pub(crate) fn library_images(&self) -> impl Iterator<Item = u64> + '_ {
+        self.components
+            .iter()
+            .flat_map(|component| &component.properties)
+            .flat_map(Property::library_images)
     }
 
     fn property(&self, component: i32, state: i32, id: i32) -> Option<&Property> {
@@ -491,9 +526,9 @@ impl ThemeStyles {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ResolvedStyle {
     pub background: Option<Color>,
-    /// Property 1 (`background-image`): the file library items its image
-    /// layers show, the first on top, at most 16 ([`Property::images`]).
-    /// Empty when it sets none, gradients only or layers that do not read.
+    /// Property 1 (`background-image`): the file library items its first
+    /// 16 image layers show ([`Image::shown_key`]), the first on top. Empty
+    /// when they set none, gradients only or layers that do not read.
     pub background_images: Option<Vec<u64>>,
     pub color: Option<Color>,
     pub icon_color: Option<Color>,
@@ -712,7 +747,7 @@ pub fn resolve_style(
     };
     ResolvedStyle {
         background: p(7).and_then(|p| p.color),
-        background_images: p(BACKGROUND_IMAGE).map(Property::library_images),
+        background_images: p(BACKGROUND_IMAGE).map(|p| p.library_images().collect()),
         color: p(70).and_then(|p| p.color),
         icon_color: p(514).and_then(|p| p.color),
         font_family: p(64).and_then(|p| p.string.clone()),
