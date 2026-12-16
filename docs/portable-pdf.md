@@ -415,7 +415,9 @@ button's icon is placed in the upright frame as
 [Buttons and groups](#buttons-and-groups) describes and turns in its
 square. When that upright frame is too narrow for the icon and its
 usual 6 pt inset, the inset shrinks so the icon stays inside the frame,
-as in Browse. A button's frame sides turn with it: turned
+as in Browse; if such a button also stores a label, the report is still
+refused (3), since its label is laid out past the frame, where Browse
+shows none. A button's frame sides turn with it: turned
 counterclockwise, its right border shows on top. A Text object's fill
 and borders stay in place.
 
