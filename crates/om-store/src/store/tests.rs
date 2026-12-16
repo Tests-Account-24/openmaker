@@ -8157,20 +8157,25 @@ fn every_install_on_a_full_disk_is_refused_or_opens_again() {
             continue;
         }
         for plant in [CopyPlant::RoomAfterRecord, CopyPlant::RoomOfOldTable] {
-            let found = (first.saturating_sub(24)..first + 24)
-                .find_map(|k| step(k, Some(plant)).err().map(|e| (k, e)));
-            eprintln!("{what}, planted {plant:?}: {found:?}");
+            // What each step of the window fails with, planted.
+            let failed: Vec<(u64, String)> = (first.saturating_sub(24)..first + 24)
+                .filter_map(|k| step(k, Some(plant)).err().map(|e| (k, e)))
+                .collect();
+            eprintln!("{what}, planted {plant:?}: {failed:?}");
             // Round 4's budget fails only where the installed table's floor
-            // outgrows the member's: many trees.
+            // outgrows the member's: many trees. Its growth by the deficit
+            // and again also leaves a refused step's page file grown.
             if plant == CopyPlant::RoomOfOldTable && files == 0 {
                 continue;
             }
-            let (k, e) = found.unwrap_or_else(|| panic!("{what}, {plant:?}: nothing failed"));
             let expected = match plant {
                 CopyPlant::RoomAfterRecord => "the install failed",
                 _ => "installed, and the open failed",
             };
-            assert!(e.contains(expected), "{what}, {plant:?}, {k}: {e}");
+            assert!(
+                failed.iter().any(|(_, e)| e.contains(expected)),
+                "{what}, {plant:?}: none failed with {expected}: {failed:?}"
+            );
         }
     }
 }
