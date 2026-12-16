@@ -882,9 +882,10 @@ OnObjectValidate and OnObjectSave as an edit does; both are inferred.
 The default is an edit like typing: the record is locked for it
 before those triggers read it or a Commit saves it, and a click on
 the layout's background commits it. Only typing in the visit that
-ends counts. Ctrl+Up and Ctrl+Down keep the field active on another
-record and run no field exit, so a typed clear they leave stays
-blank and its record has nothing to save.
+ends counts. [Ctrl+Up and Ctrl+Down](https://github.com/OpenMaker-Dev/openmaker/issues/2016)
+run the same field exit. A typed clear takes its default on the record
+being left, before OnObjectSave. Applying the default on these moves
+is inferred from the Tab result.
 The field-exit rule excludes related editors and tables in other files.
 The field must have one repetition, no validation, and option word
 `0x00000088` (None), `0x80000088` (Minimal) or `0xa0000088` (All).

@@ -3500,6 +3500,51 @@ fn a_menu_command_waits_for_the_fields_validation_trigger() {
     assert_eq!(stored(&hosted, TABLE, &[(NAME, 1)]), before);
 }
 
+/// A record shortcut waits for OnObjectSave. A refusal keeps the edit on
+/// the original record. An approved move enters the same field again.
+#[test]
+fn record_shortcuts_wait_for_the_field_save() {
+    let hosted = host_with("record-shortcut", |root| {
+        add_object_triggers(
+            root,
+            TASK_NAME,
+            &[(TriggerEvent::ObjectSave, SAVE_REFUSED_ONCE)],
+        );
+    });
+    let mut expected = stored(&hosted, TABLE, &[(NAME, 1)]);
+    let mut app = open(&hosted);
+    expect(&mut app, "Show portals", "on Portals");
+    common::text_field(&app, "Name").focus();
+    app.step();
+    app.key_press(egui::Key::End);
+    common::text_field(&app, "Name").type_text(" changed");
+    common::wait_until(&mut app, "edit ready", |app| {
+        app.state().is_settled() && common::unsaved(app)
+    });
+    let started = app.state().scripts_started().len();
+    app.key_press_modifiers(egui::Modifiers::CTRL, egui::Key::ArrowDown);
+    common::wait_until(&mut app, "first move answered", |app| {
+        app.state().is_settled() && app.state().scripts_started().len() > started
+    });
+    assert_eq!(&app.state().scripts_started()[started..], ["ObjectSave 81"]);
+    assert_eq!(common::record_number(&app), "1");
+    assert!(common::text_field(&app, "Name").is_focused());
+    assert!(common::unsaved(&app));
+    assert_eq!(stored(&hosted, TABLE, &[(NAME, 1)]), expected);
+
+    for (key, number) in [(egui::Key::ArrowDown, "2"), (egui::Key::ArrowUp, "1")] {
+        app.key_press_modifiers(egui::Modifiers::CTRL, key);
+        common::wait_until(&mut app, "same field on the destination record", |app| {
+            app.state().is_settled()
+                && common::record_number(app) == number
+                && common::text_field(app, "Name").is_focused()
+        });
+        assert!(!common::unsaved(&app));
+    }
+    expected[0].1[0].push_str(" changed");
+    assert_eq!(stored(&hosted, TABLE, &[(NAME, 1)]), expected);
+}
+
 /// The range belongs to the focused editor, even when the same field
 /// appears in every row. A script moving to another row leaves it behind.
 #[test]

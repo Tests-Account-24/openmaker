@@ -2559,10 +2559,12 @@ fn clearing_typed_text_back_to_blank_takes_the_self_default_on_exit() {
         "an untouched field opened the record"
     );
 
-    // A visit that ended with a move to another record takes nothing to
-    // a later one that types nothing.
-    type_and_delete_in_memo(&mut app);
+    // Moving through the blank field without typing also leaves it blank.
+    common::text_field(&app, "Memo").focus();
+    app.run_steps(2);
     move_to_record(&mut app, egui::Key::ArrowDown, "2");
+    assert!(common::text_field(&app, "Memo").is_focused());
+    assert_eq!(memo(&app), "");
     move_to_record(&mut app, egui::Key::ArrowUp, "1");
     assert_eq!(memo(&app), "");
     assert!(!common::editing(&app));
@@ -2641,6 +2643,20 @@ fn committing_a_typed_clear_saves_its_self_default() {
     common::wait_for_label(&mut app, "saved [Draft] 2");
     app.get_by_label("OK").click();
     wait_for_saved_default(&mut app, "the default's commit");
+
+    // Moving off record 2 must also prepare the default for OnObjectSave.
+    // The untouched field on record 1 must not run the trigger again.
+    move_to_record(&mut app, egui::Key::ArrowDown, "2");
+    type_and_delete_in_memo(&mut app);
+    app.key_press_modifiers(egui::Modifiers::CTRL, egui::Key::ArrowUp);
+    common::wait_for_label(&mut app, "saved [Draft] 2");
+    app.get_by_label("OK").click();
+    common::wait_until(&mut app, "record 1 after the save", |app| {
+        app.state().is_settled() && common::record_number(app) == "1"
+    });
+    move_to_record(&mut app, egui::Key::ArrowDown, "2");
+    assert_eq!(memo(&app), "Draft");
+    assert!(!common::editing(&app));
 }
 
 /// Set Field through a global match key creates the first child, whose
