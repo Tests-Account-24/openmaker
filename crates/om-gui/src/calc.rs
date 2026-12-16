@@ -98,6 +98,37 @@ pub(crate) fn field_cell(schema: &CalcSchema, spec: &FieldSpec) -> Option<FieldC
     })
 }
 
+/// Whether field object `spec` shows `<No Access>` by the account's set
+/// (#695): outside portals (`portal` `None`), or in a row of a portal of
+/// occurrence `portal` (its creation row's included) where it shows a
+/// field of that occurrence, its field is one the set gives no access, by
+/// its file's set for a related file's table. The schema's part of
+/// [`Evaluator::related_no_access`] and
+/// [`Evaluator::creation_field_denied`]; the scorecard reads it too.
+pub(crate) fn field_denied(schema: &CalcSchema, spec: &FieldSpec, portal: Option<u64>) -> bool {
+    let Some((occurrence, field)) = om_layout::occurrence_id(spec.table_key).zip(spec.field_id())
+    else {
+        return false;
+    };
+    if portal.is_some_and(|portal| portal != occurrence) {
+        return false;
+    }
+    let Some(table) = schema.table_of(occurrence).map(|table| table.id) else {
+        return false;
+    };
+    let (access, ids) = match schema.table_context(table) {
+        None => (
+            schema.authenticated_account.set_access.as_ref(),
+            (table, field),
+        ),
+        Some(file) => (
+            file.account_info.set_access.as_ref(),
+            (file.file_id(table), file.file_id(field)),
+        ),
+    };
+    access.is_some_and(|access| access.hides_field_id(ids.0, ids.1))
+}
+
 type ObjectKey = (u64, u64, u64, Option<PortalRow>);
 
 /// A field's list as a hosted file's host lists it: asked for when a control
@@ -3512,51 +3543,19 @@ impl<'a> Evaluator<'a> {
     /// the layout's own table is the window's to judge
     /// (`DataProvider::no_access`).
     pub fn related_no_access(&self, spec: &FieldSpec, portal: Option<PortalRow>) -> bool {
-        let Some(occurrence) = om_layout::occurrence_id(spec.table_key) else {
-            return false;
-        };
-        let row = match portal {
-            Some(row) if row.occurrence == occurrence => Some(row),
-            Some(_) => return false,
-            None if occurrence == self.occurrence => {
-                return self
-                    .table_of(occurrence)
-                    .is_some_and(|table| self.field_denied(table, spec));
-            }
-            None => None,
-        };
-        let Some(table) = self.table_of(occurrence) else {
-            return false;
-        };
-        let withheld = row.is_some_and(|row| {
-            self.calcs
-                .cache
-                .borrow()
-                .records
-                .get(&(table, row.record))
-                .and_then(|values| values.as_deref())
-                .is_some_and(|values| values.no_access)
+        let withheld = portal.is_some_and(|row| {
+            om_layout::occurrence_id(spec.table_key) == Some(row.occurrence)
+                && self.table_of(row.occurrence).is_some_and(|table| {
+                    self.calcs
+                        .cache
+                        .borrow()
+                        .records
+                        .get(&(table, row.record))
+                        .and_then(|values| values.as_deref())
+                        .is_some_and(|values| values.no_access)
+                })
         });
-        withheld || self.field_denied(table, spec)
-    }
-
-    /// Whether the account's set gives field `spec` of base table `table`
-    /// no access, by its file's set for a related file's table.
-    fn field_denied(&self, table: u64, spec: &FieldSpec) -> bool {
-        let Some(field) = spec.field_id() else {
-            return false;
-        };
-        let (access, ids) = match self.schema.table_context(table) {
-            None => (
-                self.schema.authenticated_account.set_access.as_ref(),
-                (table, field),
-            ),
-            Some(file) => (
-                file.account_info.set_access.as_ref(),
-                (file.file_id(table), file.file_id(field)),
-            ),
-        };
-        access.is_some_and(|access| access.hides_field_id(ids.0, ids.1))
+        withheld || field_denied(self.schema, spec, portal.map(|row| row.occurrence))
     }
 
     /// Whether the account's custom set gives the records through this
@@ -3580,10 +3579,7 @@ impl<'a> Evaluator<'a> {
     /// `occurrence` is one the account's set gives no access: it shows
     /// `<No Access>` there too, and takes no typing (#695's reading).
     pub fn creation_field_denied(&self, spec: &FieldSpec, occurrence: u64) -> bool {
-        om_layout::occurrence_id(spec.table_key) == Some(occurrence)
-            && self
-                .table_of(occurrence)
-                .is_some_and(|table| self.field_denied(table, spec))
+        field_denied(self.schema, spec, Some(occurrence))
     }
 
     /// Whether `occurrence` shows a table of another file that is not open

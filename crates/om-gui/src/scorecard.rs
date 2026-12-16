@@ -43,11 +43,13 @@
 //!
 //! What it leaves out: nothing is compared with FileMaker ("FileMaker lets
 //! the user change it" is read from the object's Browse entry option, the
-//! field's class and auto-entry). Browse's gate is checked on the first
-//! record page. A step that reaches a capability the desktop host has may
-//! still refuse particular options, modes or targets with error 3; those
-//! refusals are not measured. Reports are measured without values: text
-//! overflow, sub-summary groups and value-dependent refusals are not.
+//! field's class and auto-entry, and whether the account's set gives the
+//! field access, as Browse reads it for `<No Access>`, #695's reading).
+//! Browse's gate is checked on the first record page. A step that reaches
+//! a capability the desktop host has may still refuse particular options,
+//! modes or targets with error 3; those refusals are not measured. Reports
+//! are measured without values: text overflow, sub-summary groups and
+//! value-dependent refusals are not.
 //! Functions are checked on the desktop's Browse host, not on FileMaker
 //! Pro's own platform support (a mobile-only function counts as missing).
 //!
@@ -690,6 +692,12 @@ fn field_card(
     // The cell Browse's related editors take: a repetition the field
     // defines (`Evaluator::related_record`, `new_related_field`).
     let cell = crate::calc::field_cell(schema, spec);
+    // Browse's `<No Access>` (#695), which takes no input anywhere: the
+    // account's set gives the field no access (`related_no_access`,
+    // `creation_field_denied`). A portal row of a record the set may not
+    // view needs a live row, which there is not here.
+    let no_access = (!portal || portal_occurrence.is_some())
+        && crate::calc::field_denied(schema, spec, portal_occurrence);
     // `paint_object`'s `related` target (#538, #571) through
     // `related_record`: a field of a related occurrence, in a portal row
     // only of the portal's own occurrence, no container, any repetition
@@ -698,22 +706,24 @@ fn field_card(
     let related_target = cell.map(|c| (c.occurrence, c.field)).filter(|&(o, _)| {
         !container && Some(o) != layout_occurrence && (!portal || portal_occurrence == Some(o))
     });
+    // Browse keeps the target only where the related table's rules let the
+    // user change its field.
+    let related_kept = related_target.is_some_and(|(o, f)| capabilities.can_edit_related(o, f));
     let enters = field_obj.field_entry(false) == FieldEntry::Edit;
-    let related_edits =
-        enters && related_target.is_some_and(|(o, f)| capabilities.can_edit_related(o, f));
-    // Whether the user may choose here: `related_refusal` for a related
-    // record's field, `option_set_refusal` otherwise. An option set takes
-    // input only so; a drop-down calendar's field takes typing either way,
-    // but its calendar opens only so (#562, #571). The list's items are
-    // not read (there are no records here): a list that is empty or cannot
-    // be read, which both refusals also refuse, is not caught, in saved
-    // rows or the creation row.
+    let related_edits = enters && related_kept;
+    // Whether the user may choose here: `related_refusal` where Browse
+    // keeps a related target, `option_set_refusal` otherwise (through
+    // `paint_option_set`). An option set takes input only so; a drop-down
+    // calendar's field takes typing either way, but its calendar opens
+    // only so (#562, #571). The list's items are not read (there are no
+    // records here): a list that is empty or cannot be read, which both
+    // refusals also refuse, is not caught, in saved rows or the creation
+    // row.
     let choice = || {
-        match related_target {
-            Some((o, f)) => {
-                om_data::choice::related_availability(object, capabilities.can_edit_related(o, f))
-            }
-            None => om_data::choice::availability(object, alias, portal, may_change),
+        if related_kept {
+            om_data::choice::related_availability(object, true)
+        } else {
+            om_data::choice::availability(object, alias, portal, may_change)
         }
         .map_err(|e| e.message())
     };
@@ -729,7 +739,9 @@ fn field_card(
         && occurrence
             .zip(spec.field_id())
             .is_some_and(|(o, f)| capabilities.can_edit_related(o, f));
-    let gate = if option_set {
+    let gate = if no_access {
+        Err(String::new())
+    } else if option_set {
         choice()
     } else if row_container && enters {
         Ok(())
@@ -770,6 +782,7 @@ fn field_card(
         let new_field = cell.filter(|c| Some(c.occurrence) == portal_occurrence);
         let editable = allowed
             && enters
+            && !no_access
             && new_field.is_some_and(|c| capabilities.can_edit_related(c.occurrence, c.field))
             && (!container || spec.repetition <= 1)
             && (!option_set || choice().is_ok());
@@ -778,6 +791,8 @@ fn field_card(
                 "field of another occurrence than the portal's"
             } else if !enters {
                 "field entry off in Browse"
+            } else if no_access {
+                "no access"
             } else if spec.repetition > 1 && (new_field.is_none() || container || option_set) {
                 // `related_availability` refuses a later repetition's
                 // value-list control.
@@ -803,6 +818,9 @@ fn field_card(
     // What FileMaker itself does not let the user change.
     let filemaker = if !enters {
         Some("field entry off in Browse")
+    } else if no_access {
+        // FileMaker Pro 26.0.3 shows it `<No Access>` too (#695's reading).
+        Some("no access")
     } else {
         match def.map(|d| d.class) {
             Some(FieldClass::Calculation) => Some("calculation"),
@@ -833,13 +851,19 @@ fn field_card(
             "container"
         } else if def.global {
             "global"
-        } else if related_target.is_none()
-            && (def.repetitions > 1
-                || spec.repetition > 1
-                || field_obj.shows_multiple_repetitions())
+        } else if related_target.is_some() {
+            // Browse's related editor takes the cell, in any repetition
+            // `cell` takes and of any type: what refuses it is the related
+            // table's rules.
+            if portal {
+                "portal field"
+            } else {
+                "related field"
+            }
+        } else if def.repetitions > 1
+            || spec.repetition > 1
+            || field_obj.shows_multiple_repetitions()
         {
-            // Browse's related editor takes any repetition `cell` takes:
-            // what refuses `related_target` is the related table's rules.
             "repetition"
         } else if matches!(
             def.value_type,
@@ -880,13 +904,19 @@ fn field_card(
 /// related editor outside portals, in a portal row of its occurrence and
 /// in that portal's creation row, as `Notes::Extra[2]` does in
 /// `browse_repetitions_keep_their_cell_and_share_one_record_commit`
-/// (client_portals.rs). A repetition the field does not define, and the
-/// related table's rules (`can_edit_related`), still refuse it.
+/// (client_portals.rs). A repetition the field does not define, the
+/// related table's rules (`can_edit_related`), and a field the account's
+/// set gives no access (`<No Access>`, #695), still refuse it.
 #[test]
 fn later_repetitions_score_as_browse_edits_them() {
+    use om_data::host::privilege_set::{
+        AccessLevel, Actions, Allow, CustomRules, ItemAccess, MenuCommands, TableRules,
+    };
     const TASKS: u64 = 0x8001;
     const NOTES: u64 = 0x8002;
     const EXTRA: u64 = 2;
+    const DUE: u64 = 3;
+    const SECRET: u64 = 4;
     // The occurrences as a layout stores them.
     const TASKS_ALIAS: u64 = 1065089;
     const NOTES_ALIAS: u64 = 1065090;
@@ -898,17 +928,47 @@ fn later_repetitions_score_as_browse_edits_them() {
     schema.add_table(NOTES, "Notes");
     schema.add_occurrence(tasks, "Tasks", TASKS);
     schema.add_occurrence(notes, "Notes", NOTES);
-    let mut extra = om_data::host::FieldDef::data(EXTRA, "Extra", ValueType::Text);
-    extra.repetitions = 3;
-    schema.add_field(NOTES, extra);
+    for (id, name, value_type) in [
+        (EXTRA, "Extra", ValueType::Text),
+        (DUE, "Due", ValueType::Date),
+        (SECRET, "Secret", ValueType::Text),
+    ] {
+        let mut field = om_data::host::FieldDef::data(id, name, value_type);
+        field.repetitions = 3;
+        schema.add_field(NOTES, field);
+    }
+    // The account's set gives Secret no access, and every other field and
+    // record of every table full access.
+    schema.authenticated_account.set_access = Some(om_data::host::security::SetAccess::Custom(
+        Box::new(CustomRules {
+            default: TableRules {
+                actions: Actions {
+                    create: Allow::Yes,
+                    view: Allow::Yes,
+                    edit: Allow::Yes,
+                    delete: Allow::Yes,
+                },
+                fields: AccessLevel::Modifiable,
+                field_levels: [(om_hbam::slot::uint_segment(SECRET), AccessLevel::No)].into(),
+            },
+            tables: Default::default(),
+            layouts: ItemAccess::default(),
+            scripts: ItemAccess::default(),
+            value_lists: ItemAccess::default(),
+            prints: true,
+            exports: true,
+            menus: MenuCommands::All,
+        }),
+    ));
     // Records of Notes may be created from Tasks: the portal shows a
     // creation row.
     schema.add_relationship(om_data::host::RelationshipDef {
         options: 0x10,
         ..om_data::host::RelationshipDef::new(1, tasks, notes, Vec::new())
     });
-    // `Notes::Extra[repetition]` on a Tasks layout, in a Notes portal or not.
-    let card = |in_portal: bool, repetition: i32, capabilities: &RecordCapabilities| {
+    // `Notes::<field>[repetition]` on a Tasks layout, in a Notes portal or
+    // not.
+    let card = |field: u64, in_portal: bool, repetition: i32, capabilities: &RecordCapabilities| {
         let field = LayoutObject {
             id: 11,
             object_type: 1,
@@ -917,7 +977,7 @@ fn later_repetitions_score_as_browse_edits_them() {
                 num_of_reps: 1,
                 field_spec: Some(om_layout::FieldSpec {
                     table_key: NOTES_ALIAS,
-                    field_key: EXTRA,
+                    field_key: field,
                     repetition,
                     ..Default::default()
                 }),
@@ -963,31 +1023,49 @@ fn later_repetitions_score_as_browse_edits_them() {
         let row = card.creation_row.map(|row| (row.editable, row.why));
         (card.editable, card.class, row)
     };
-    // The related table's rules let the user change Extra.
+    // The related table's rules let the user change Extra, and Secret,
+    // which the set hides.
     let writable = RecordCapabilities {
-        related: [(notes, [EXTRA].into())].into(),
+        related: [(notes, [EXTRA, SECRET].into())].into(),
         ..Default::default()
     };
-    assert_eq!(card(false, 2, &writable), (true, None, None));
-    assert_eq!(card(true, 2, &writable), (true, None, Some((true, None))));
-    // A repetition Extra does not define.
-    assert_eq!(card(false, 4, &writable), (false, Some("repetition"), None));
+    assert_eq!(card(EXTRA, false, 2, &writable), (true, None, None));
     assert_eq!(
-        card(true, 4, &writable),
+        card(EXTRA, true, 2, &writable),
+        (true, None, Some((true, None)))
+    );
+    // A repetition Extra does not define.
+    assert_eq!(
+        card(EXTRA, false, 4, &writable),
+        (false, Some("repetition"), None)
+    );
+    assert_eq!(
+        card(EXTRA, true, 4, &writable),
         (false, Some("repetition"), Some((false, Some("repetition"))))
     );
-    // The rules refuse Extra: Browse offers no editor, and the repetition
-    // is not why.
+    // Secret shows `<No Access>` outside portals, in a saved row and in
+    // the creation row: no editor in any (`related_no_access`,
+    // `creation_field_denied`).
+    assert_eq!(
+        card(SECRET, false, 2, &writable),
+        (false, Some("no access"), None)
+    );
+    assert_eq!(
+        card(SECRET, true, 2, &writable),
+        (false, Some("no access"), Some((false, Some("no access"))))
+    );
+    // The rules refuse the Date field Due: Browse offers no editor, and
+    // neither the repetition nor the type is why.
     let refused = RecordCapabilities {
         related: [(notes, BTreeSet::new())].into(),
         ..Default::default()
     };
     assert_eq!(
-        card(false, 2, &refused),
+        card(DUE, false, 2, &refused),
         (false, Some("related field"), None)
     );
     assert_eq!(
-        card(true, 2, &refused),
+        card(DUE, true, 2, &refused),
         (false, Some("portal field"), Some((false, Some("other"))))
     );
 }
