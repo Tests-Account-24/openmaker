@@ -5,7 +5,7 @@ use std::collections::BTreeSet;
 use om_calc::eval::{evaluate_formula, Context, MemoryHost};
 use om_calc::{Date, Value, ValueType};
 use om_formula::{Expr, Formula, Opcode};
-use om_hbam::FieldOptions;
+use om_hbam::{FieldOptions, Table};
 
 use crate::host::{for_each_child, CalcSchema, FieldClass, FieldDef};
 use crate::DataError;
@@ -134,25 +134,25 @@ const MAX_FUNCTIONS: usize = 1024;
 /// Whether `formula`, its reads of global `field` of `table` by name
 /// already made `Self` ([`read_name_as_self`]), may still read the field:
 /// through a name resolved when it runs (`GetField`, `Evaluate`,
-/// `ExecuteSQL`), or through a custom function it calls, directly or by
-/// way of others, whose body may name the field, uses `Self` or resolves a
-/// name when it runs. A function the file does not define, or whose body
-/// did not decode, may read it too. FileMaker's behavior for these is
-/// unmeasured (#2053). The measured global Evaluate rule kept an assigned
-/// value (auto-entry.md, "A global calculation discarding an Evaluate
-/// result") and is not counted.
+/// `ExecuteSQL`, `ExecuteSQLe`), or through a custom function it calls,
+/// directly or by way of others, whose body may name the field, uses
+/// `Self` or resolves a name when it runs. A function the file does not
+/// define, or whose body did not decode, may read it too. FileMaker's
+/// behavior for these is unmeasured (#2053).
 fn reads_indirectly(schema: &CalcSchema, table: u64, field: u64, formula: &Formula) -> bool {
-    if let Some(context) = &formula.context {
-        if global_evaluate::shape(&context.0, &formula.polish).is_some() {
-            return false;
-        }
-    }
-    // Whether `expr` reads the field itself; it queues the functions it calls.
-    let scan = |expr: &Expr, body: bool, calls: &mut Vec<u64>| {
+    // Whether `expr` reads the field itself. Each function it calls is
+    // queued the first time it is found, and the first past the limit
+    // reads the field, so duplicate calls and cycles add no work.
+    let scan = |expr: &Expr, body: bool, seen: &mut BTreeSet<u64>, calls: &mut Vec<u64>| {
         let mut reads = false;
         walk(expr, &mut |node| {
-            reads |= match node {
+            if reads {
+                return;
+            }
+            reads = match node {
                 Expr::CustomCall { function, .. } => match function.id() {
+                    Some(id) if !seen.insert(id) => false,
+                    Some(_) if seen.len() > MAX_FUNCTIONS => true,
                     Some(id) => {
                         calls.push(id);
                         false
@@ -173,24 +173,18 @@ fn reads_indirectly(schema: &CalcSchema, table: u64, field: u64, formula: &Formu
         });
         reads
     };
+    let mut seen = BTreeSet::new();
     let mut calls = Vec::new();
-    if scan(&formula.polish, false, &mut calls) {
+    if scan(&formula.polish, false, &mut seen, &mut calls) {
         return true;
     }
     // A work list, not recursion: a deep chain of calls cannot exhaust
-    // the stack, and each function is read once.
-    let mut seen = BTreeSet::new();
+    // the stack. It never holds more than the limit.
     while let Some(id) = calls.pop() {
-        if !seen.insert(id) {
-            continue;
-        }
-        if seen.len() > MAX_FUNCTIONS {
-            return true;
-        }
         let Some(function) = schema.custom_function(id) else {
             return true;
         };
-        if scan(&function.body, true, &mut calls) {
+        if scan(&function.body, true, &mut seen, &mut calls) {
             return true;
         }
     }
@@ -199,7 +193,7 @@ fn reads_indirectly(schema: &CalcSchema, table: u64, field: u64, formula: &Formu
 
 pub(super) fn classify(
     schema: &CalcSchema,
-    table: u64,
+    table: &Table,
     field: &FieldDef,
     options: Option<&FieldOptions>,
     formula: &Formula,
@@ -210,8 +204,11 @@ pub(super) fn classify(
     walk(expr, &mut |node| uses_self |= self_value(node));
     if !uses_self {
         // An assignment would otherwise keep the raw value of a field the
-        // formula may read (#2053).
-        return if reads_indirectly(schema, table, field.id, formula) {
+        // formula may read (#2053), except the measured global Evaluate
+        // rule's output.
+        let evaluate_output =
+            local && global_evaluate::assigned_output(schema, table, field.id, formula);
+        return if !evaluate_output && reads_indirectly(schema, table.id, field.id, formula) {
             GlobalTextSelf::Unsupported
         } else {
             GlobalTextSelf::Unused
@@ -248,7 +245,7 @@ pub(super) fn unavailable(field: &str) -> DataError {
 /// when replacement is off and the supplied text is nonempty.
 pub fn global_text_assignment(
     schema: &CalcSchema,
-    table: u64,
+    table: &Table,
     field: &FieldDef,
     options: Option<&FieldOptions>,
     local: bool,
@@ -262,7 +259,7 @@ pub fn global_text_assignment(
     }
     // Naming the field must not bypass the rule its Self form has (#1461).
     let mut formula = Formula::clone(formula);
-    if !read_name_as_self(schema, table, field.id, &mut formula.polish) {
+    if !read_name_as_self(schema, table.id, field.id, &mut formula.polish) {
         return Err(unavailable(&field.name));
     }
     match classify(schema, table, field, options, &formula, local) {
@@ -288,5 +285,52 @@ pub fn global_text_assignment(
                 field.name
             ),
         )),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use om_calc::eval::CustomFunction;
+    use om_calc::Locale;
+    use om_formula::Key;
+
+    use super::*;
+
+    /// A cycle of pure functions, each calling the next twice, is read
+    /// once per function, and refused only past the limit.
+    #[test]
+    fn reads_indirectly_refuses_only_past_the_function_limit() {
+        let call = |id| Expr::CustomCall {
+            tail: false,
+            function: Key::from_id(id),
+            args: Vec::new(),
+        };
+        for (count, reads) in [
+            (MAX_FUNCTIONS as u64, false),
+            (MAX_FUNCTIONS as u64 + 1, true),
+        ] {
+            let mut schema = CalcSchema::new("Example", Locale::en_us());
+            for id in 1..=count {
+                let next = id % count + 1;
+                let body = Expr::Call {
+                    op: Opcode::CONCAT,
+                    args: vec![call(next), call(next)],
+                };
+                schema.add_custom_function(
+                    id,
+                    CustomFunction {
+                        name: format!("F{id}"),
+                        parameters: Vec::new(),
+                        body,
+                    },
+                );
+            }
+            let formula = Formula {
+                context: None,
+                formatted: None,
+                polish: call(1),
+            };
+            assert_eq!(reads_indirectly(&schema, 1, 1, &formula), reads, "{count}");
+        }
     }
 }

@@ -1111,16 +1111,25 @@ other formula that reads the global's own value, by name or with
 value. This includes a global Date default without the `?` test
 ([#1461](https://github.com/OpenMaker-Dev/openmaker/issues/1461)).
 It also stops when the formula may read the global some other way:
-through any `GetField`, `Evaluate` or `ExecuteSQL`, or through a custom
-function, called directly or by way of others, whose body names the
-field, uses `Self` or makes one of those dynamic reads. A function the
-file does not define or that does not decode, or a formula reaching
-more than 1,024 functions, counts as such a read. A function that reads
+through any `GetField`, `Evaluate`, `ExecuteSQL` or `ExecuteSQLe`, or
+through a custom function, called directly or by way of others, whose
+body names the field, uses `Self` or makes one of those dynamic reads.
+A function the file does not define or that does not decode, or a
+formula reaching more than 1,024 distinct functions, counts as such a
+read. The check reads the whole formula, so a branch that would not run
+counts too. New Record refuses these rules too. A function that reads
 only other fields is treated like the formula reading them itself
 ([#2053](https://github.com/OpenMaker-Dev/openmaker/issues/2053)).
-The global Evaluate rule above is the exception: assigning its output
-keeps the assigned text, as FileMaker Pro did. New Record refuses these
-rules too.
+
+The global Evaluate rule above is the one exception. Assigning its
+output keeps the assigned text, as FileMaker Pro did, when the rule is
+the measured one: a local single-repetition Text output with no
+validation, whose input is a plain Text field of the same table, local
+or global, with no auto-entry or validation, read through an occurrence
+of that table. New Record accepts the same rule and applies it as the
+paragraphs above describe: it refuses with 3 only when it would evaluate
+nonempty input. An `Evaluate` of any other input, such as a calculation,
+refuses with 3 in both.
 
 A local desktop global Date can use the replacing rule
 `If ( D = "?" or IsEmpty ( D ) ; Get ( CurrentDate ) ; D )`.

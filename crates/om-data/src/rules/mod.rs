@@ -3288,7 +3288,7 @@ impl RecordPlan {
                     .map(|formula| {
                         global_text_self::classify(
                             &schema,
-                            table.id,
+                            table,
                             &def,
                             Some(&options),
                             &formula.formula,

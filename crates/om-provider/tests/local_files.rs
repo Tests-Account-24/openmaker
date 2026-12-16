@@ -5243,11 +5243,12 @@ fn global_text_auto_entry_reads_current_or_assigned_self() {
     }
 
     // A formula may read its global without naming it: through a custom
-    // function, nested or one the file lacks, or GetField. FileMaker is
-    // unmeasured there, so Set Field refuses instead of keeping the
-    // assigned text. A function reading only other fields does not
-    // refuse (#2053).
-    const INDIRECT: [(u64, &str, &str, bool); 5] = [
+    // function, nested or one the file lacks, GetField, or Evaluate of a
+    // calculation reading it. FileMaker is unmeasured there, so Set Field
+    // refuses instead of keeping the assigned text. A function reading
+    // only other fields does not refuse, nor does the measured Evaluate
+    // rule with a plain input (#2053).
+    const INDIRECT: [(u64, &str, &str, bool); 7] = [
         (40, "Direct", r#"Reads ( "Initial" )"#, true),
         (41, "Nested", r#"Outer ( "Initial" )"#, true),
         (42, "Lost", r#"Missing ( "Initial" )"#, true),
@@ -5258,12 +5259,30 @@ fn global_text_auto_entry_reads_current_or_assigned_self() {
             true,
         ),
         (44, "Unread", r#"Reads ( "Initial" )"#, false),
+        (
+            45,
+            "Evaluated",
+            r#"Let ( result = Evaluate ( Computed ) ; "" )"#,
+            true,
+        ),
+        (
+            46,
+            "Measured",
+            r#"Let ( result = Evaluate ( Source ) ; "" )"#,
+            false,
+        ),
     ];
+    // Computed, an unstored calculation, reads Evaluated. Source is a
+    // plain local Text input.
+    const COMPUTED: u64 = 47;
+    const SOURCE: u64 = 48;
     let path = folder.file("Indirect.fmp12", PASSWORD, |root| {
         let mut names = fixture::names();
         for (field, name, ..) in INDIRECT {
             names.add_field(TABLE, field, name);
         }
+        names.add_field(TABLE, COMPUTED, "Computed");
+        names.add_field(TABLE, SOURCE, "Source");
         // Missing (3) is named but not in the file's catalog.
         for (id, name) in [(1, "Reads"), (2, "Outer"), (3, "Missing")] {
             names.add_custom_function(id, name, 1);
@@ -5295,6 +5314,16 @@ fn global_text_auto_entry_reads_current_or_assigned_self() {
             fixture::add_field(root, TABLE, field, name, 1, 1, 0, 0x1_0088, 0);
             fixture::add_formula(root, &names, (TABLE, OCCURRENCE), field, 5, formula);
         }
+        fixture::add_field(root, TABLE, COMPUTED, "Computed", 2, 1, 0, 0x2_0000, 0);
+        fixture::add_formula(
+            root,
+            &names,
+            (TABLE, OCCURRENCE),
+            COMPUTED,
+            5,
+            r#"If ( IsEmpty ( Evaluated ) ; "G" ; Evaluated )"#,
+        );
+        fixture::add_field(root, TABLE, SOURCE, "Source", 1, 1, 0, 0, 0);
     });
     let mut provider = opened(&path);
     for (field, name, _, refused) in INDIRECT {
