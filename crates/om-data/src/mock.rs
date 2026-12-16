@@ -429,6 +429,7 @@ fn contact_details() -> LayoutGeometry {
     }
     objects.push(object(Text, 258.0, 20.0, 278.0, 200.0));
     LayoutGeometry {
+        objects_revision: None,
         revision: None,
         width: 560.0,
         height: 288.0,

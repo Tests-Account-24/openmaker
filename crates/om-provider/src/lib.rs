@@ -6321,11 +6321,30 @@ impl DataProvider for NativeProvider {
         }
         // The revision of the member this geometry was decoded from (the
         // layouts read when the file opened, or since a placement).
-        let revision = download_tree(&self.layout_downloads)?
+        let (revision, objects_revision) = download_tree(&self.layout_downloads)?
             .at(&[4, 5, u64::from(layout_id)])
-            .map(|member| om_protocol::authoring::layout_revision(&member.to_owned_node()));
+            .map(|member| {
+                let mut member = member.to_owned_node();
+                let revision = om_protocol::authoring::layout_revision(&member);
+                // Geometry alone misses another client's change to the text,
+                // script or other attributes of an object about to be deleted.
+                // Compare the store, attributes and indexes, including bytes
+                // the renderer does not interpret (layout-model.md 5).
+                member.children.retain(|node| {
+                    matches!(
+                        node.segment.as_slice(),
+                        [1] | [5] | [7] | [8] | [0x0a] | [0x0d] | [0x15]
+                    )
+                });
+                (
+                    Some(revision),
+                    Some(om_protocol::authoring::catalog_revision(&member)),
+                )
+            })
+            .unwrap_or_default();
         Ok(Some(LayoutGeometry {
             revision,
+            objects_revision,
             width: layout.width(),
             height: layout.height(),
             objects,

@@ -308,6 +308,7 @@ impl DataProvider for DocumentProvider {
                         kind_name: format!("{:?}", part.kind()),
                     })
                     .collect(),
+                objects_revision: None,
                 revision: Some([1; 32]),
             }
         }))

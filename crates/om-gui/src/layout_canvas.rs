@@ -885,6 +885,20 @@ impl CanvasState {
         self.retyping.as_ref().is_some_and(|r| r.text != r.stored)
     }
 
+    /// Move only the frames and deletions to a new revision. After a
+    /// conflict on unchanged objects, all other drafts keep their checks.
+    pub(crate) fn rebase_object_edits(
+        &mut self,
+        from: om_data::layout_placement::Revision,
+        to: om_data::layout_placement::Revision,
+    ) {
+        for revision in [&mut self.moved.revision, &mut self.deleted.revision] {
+            if *revision == Some(from) {
+                *revision = Some(to);
+            }
+        }
+    }
+
     /// The host applied a change of the layout at revision `from` and left
     /// it at `to`: the moves, deletions and new field or button made on
     /// `from` are now on `to`. Those made on another revision keep theirs, for the
@@ -900,8 +914,7 @@ impl CanvasState {
                 *revision = Some(to);
             }
         };
-        rebase(&mut self.moved.revision);
-        rebase(&mut self.deleted.revision);
+        self.rebase_object_edits(from, to);
         rebase(&mut self.controls.revision);
         rebase(&mut self.words.revision);
         if let Some(retyping) = self.retyping.as_mut() {
@@ -3313,6 +3326,7 @@ fn fallback_geometry(session: &Session) -> LayoutGeometry {
         })
         .collect();
     LayoutGeometry {
+        objects_revision: None,
         revision: None,
         width: 560.0,
         height,
