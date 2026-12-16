@@ -421,6 +421,7 @@ fn logins_and_thumbnails() {
 
 /// The text `export_measurement`'s generated file holds in field `field`
 /// of record `record`.
+#[cfg(target_os = "linux")]
 fn generated_text(record: u64, field: u64) -> String {
     format!("{record:012}-{field:02}-")
         .chars()
@@ -430,6 +431,7 @@ fn generated_text(record: u64, field: u64) -> String {
 }
 
 /// The field `name` of process `pid`'s status, in MB.
+#[cfg(target_os = "linux")]
 fn process_mb(pid: u32, name: &str) -> f64 {
     let status = std::fs::read_to_string(format!("/proc/{pid}/status")).unwrap();
     status
@@ -766,13 +768,16 @@ fn engines() {
 /// What Creator (field 6) holds in nine records of ten of a file `engines`
 /// generates (the others hold their own text): one value whose index entry
 /// lists most of the table's records.
+#[cfg(target_os = "linux")]
 const COMMON_CREATOR: &str = "Admin";
 
 /// How many keys `engines`' ExistsInIndex looks up.
+#[cfg(target_os = "linux")]
 const BULK_KEYS: u32 = 10_000;
 
 /// ExistsInIndex (op 18, query-program.md 8.4) of `keys` in the value index
 /// of `field` of Tasks, its answer at `[3, 1]`.
+#[cfg(target_os = "linux")]
 fn exists_program(file_id: u32, field: u64, keys: &[Vec<u8>]) -> Vec<u8> {
     use om_query::program::{leaf, opcode};
     let mut leaves = vec![

@@ -450,7 +450,9 @@ fn retention_keeps_the_newest_and_the_preserved_and_nothing_else() {
     for minute in 1..=3 {
         move_to(&handle, &clock, at(9, minute));
     }
-    let mut expected = vec![
+    let expected = vec![
+        #[cfg(unix)]
+        "Every_2026-10-28_0900",
         "Every_2026-10-28_0901",
         "Every_2026-10-28_0902_InProgress",
         "Every_2026-10-28_0904_InProgress",
@@ -461,8 +463,6 @@ fn retention_keeps_the_newest_and_the_preserved_and_nothing_else() {
         "Every_2026-10-29_0903",
         "Other_2026-10-28_0900",
     ];
-    #[cfg(unix)]
-    expected.insert(0, "Every_2026-10-28_0900");
     assert_eq!(names(&backups), expected);
     assert!(outside.join("backup.config").exists());
     let config =
@@ -680,6 +680,7 @@ fn backups_taken_while_a_client_writes_are_each_a_saved_version() {
 
 /// A server for `file` with `schedules`, not serving: to see what it
 /// refuses.
+#[cfg(unix)]
 fn server_for(file: &Path) -> om_server::Server {
     let config = om_server::ServerConfig {
         identity: om_server::ServerIdentity {
@@ -706,6 +707,7 @@ fn server_for(file: &Path) -> om_server::Server {
 
 /// A finished backup of schedule `name` at `minute` on 2026-10-28, as
 /// this server writes one, in `backups`.
+#[cfg(unix)]
 fn plant_backup(backups: &Path, name: &str, minute: &str) -> PathBuf {
     let folder = backups.join(format!("{name}_2026-10-28_{minute}"));
     std::fs::create_dir_all(folder.join("Databases")).unwrap();

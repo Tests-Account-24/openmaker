@@ -34,6 +34,10 @@ pub(crate) use unix::{is_stopped, Staged};
 
 /// How a published file's folder flush went.
 #[derive(Debug)]
+#[cfg_attr(
+    not(unix),
+    expect(dead_code, reason = "only Unix can publish a staged file")
+)]
 pub(crate) enum Named {
     Flushed,
     /// The file is complete under its name; flushing the folder failed.
