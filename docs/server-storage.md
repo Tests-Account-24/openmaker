@@ -6399,16 +6399,16 @@ On `main` before this, 32 runs of the 240 ended with a member behind, 3
 minority phases were passed only because a barrier excused them. Now
 none: every member behind recovers, and all 210 minority phases commit.
 
-Over 3,000 seeds not run before (10000000 to 10002999) the counts were:
-- 6,565 offers, 1,332 copies, 6,309 pages given and 675 installs, 31 of
+Over 3,000 seeds not run before (11000000 to 11002999) the counts were:
+- 6,541 offers, 1,334 copies, 6,373 pages given and 672 installs, 23 of
   them leaving repair;
-- 37 pages damaged in flight, 362 power losses part way (93 of them
-  inside an install, in 88 seeds), 68 requests held past a pin's bound
-  and 206 pins ended early;
-- 303 deposed leaders left behind with a tail of their own, and copies
-  over the member's own log in 80 seeds; the longest install took 216
+- 28 pages damaged in flight, 390 power losses part way (114 of them
+  inside an install, in 103 seeds), 63 requests held past a pin's bound
+  and 208 pins ended early;
+- 288 deposed leaders left behind with a tail of their own, and copies
+  over the member's own log in 98 seeds; the longest install took 213
   disk calls;
-- no run ended with a member behind, and all 2,600 minority phases
+- no run ended with a member behind, and all 2,622 minority phases
   committed.
 
 A fixed schedule plays the copies by hand (`copy_behind`), and fails with
@@ -6986,9 +6986,8 @@ fenced core never leads, and which a core-level test holds; the fence
 taken away whole (the member's open records the possible loss as a single
 server does and goes on, as before part 2), run with the fence's own
 checks off so that the checks of consensus must find what it costs, which
-needs a double fault followed by the right election and is found by 6
-seeds of 240, the first 75, five by the completeness check and one by a
-refusal of its store (its guard is the
+needs a double fault followed by the right election and is found by 5
+seeds of 240, the first 75, by the completeness check (its guard is the
 fixed schedule below); and a leader that counts a fenced
 member's answer as hearing from it, which costs nothing on a network
 split in two sides, the only kind the simulator draws, and which the
