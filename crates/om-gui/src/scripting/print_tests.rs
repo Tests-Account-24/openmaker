@@ -414,6 +414,7 @@ fn desktop_print_commit_veto_and_external_trigger_resume_owning_window() {
                     },
                     window,
                     others: Vec::new(),
+                    peer_windows: Default::default(),
                     context: SessionContext {
                         host: "host.invalid".into(),
                         file: "Root.fmp12".into(),

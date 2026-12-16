@@ -1,6 +1,7 @@
 //! A stored date retains its entered text and styling through field reads.
 //! Native Pro preserves those for GetAsText and text-result calculations;
 //! GetAsDate and arithmetic instead produce a normalized, unstyled date.
+//! Stored times and timestamps keep their text the same way.
 //! All fields and values in these regressions are synthetic.
 
 use om_data::calc::eval::{evaluate_text, Context, Variables};
@@ -40,7 +41,11 @@ fn schema() -> CalcSchema {
     schema.add_table(TABLE, "Records");
     schema.add_occurrence(OCCURRENCE, "Records", TABLE);
     schema.add_field(TABLE, FieldDef::data(1, "Due", ValueType::Date));
+    schema.add_field(TABLE, FieldDef::data(4, "At", ValueType::Time));
+    schema.add_field(TABLE, FieldDef::data(5, "Stamp", ValueType::Timestamp));
     for (id, name, ty, text) in [
+        (6, "Time copy", ValueType::Time, "At"),
+        (7, "Stamp copy", ValueType::Timestamp, "Stamp"),
         (2, "Date copy", ValueType::Date, "Due"),
         (
             3,
@@ -99,6 +104,57 @@ fn field_and_nested_calculation_reads_keep_entered_text_and_color() {
         let text = result.value.to_text(&cx);
         assert_eq!(text.as_str(), "01/02/2026");
         assert!(text.styled_runs().is_empty());
+    }
+}
+
+#[test]
+fn stored_times_and_timestamps_keep_their_text() {
+    let schema = schema();
+    let cx = Ctx::new(&schema.locale, today());
+    let mut source = MemorySource::new();
+    for (record, at, stamp) in [
+        (1, "01:02:03.500", "11/14/2026 14:45:53"),
+        (2, "13:30", "9:41:43 AM"),
+    ] {
+        let mut row = RecordValues::default();
+        row.set(4, 1, stored_value(at, ValueType::Time, &cx));
+        row.set(5, 1, stored_value(stamp, ValueType::Timestamp, &cx));
+        source.put_record(TABLE, record, row);
+    }
+    let info = SessionInfo::default();
+    let (mut locals, mut globals) = (Variables::new(), Variables::new());
+    let mut host = FileHost::new(
+        FileCalc::new(&schema, &source, today()),
+        &info,
+        &mut locals,
+        &mut globals,
+    );
+    // Text reads and a calculation of the field's own type keep the stored
+    // text; casts and arithmetic give ordinary values. A time alone in a
+    // Timestamp gets its date when declared a timestamp (auto-entry.md,
+    // "Get ( CurrentTimeUTCMilliseconds )").
+    for (record, expression, expected) in [
+        (1, "At & \"\"", "01:02:03.500"),
+        (1, "GetAsText ( At )", "01:02:03.500"),
+        (1, "Time copy", "01:02:03.500"),
+        (1, "At + 60", "1:03:03.5"),
+        (1, "GetAsTime ( At )", "1:02:03.5"),
+        (1, "Stamp & \"\"", "11/14/2026 14:45:53"),
+        (1, "Stamp copy", "11/14/2026 14:45:53"),
+        (1, "Stamp + 1", "11/14/2026 2:45:54 PM"),
+        (1, "GetAsTimestamp ( Stamp )", "11/14/2026 2:45:53 PM"),
+        (
+            1,
+            "Hour ( Stamp ) & \" \" & ( At = Time ( 1 ; 2 ; 3.5 ) )",
+            "14 1",
+        ),
+        (2, "At & \" \" & Hour ( At )", "13:30 13"),
+        (2, "Stamp & \"\"", "9:41:43 AM"),
+        (2, "Stamp copy", "01/01/0001 9:41:43 AM"),
+    ] {
+        let result = evaluate_text(expression, &mut host, &Context::record(OCCURRENCE, record));
+        assert_eq!(result.code(), 0, "{expression}");
+        assert_eq!(result.value.to_text(&cx).as_str(), expected, "{expression}");
     }
 }
 

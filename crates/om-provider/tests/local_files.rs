@@ -327,7 +327,7 @@ fn grouped_self_join_reads_other_records_after_setting_the_group() {
         let values = read(&mut provider, record);
         let elapsed = match values.get(ELAPSED, 1) {
             None => None,
-            Some(Value::Time(time)) => Some(time.micros() / 1_000_000),
+            Some(Value::Time(time) | Value::TimeText(time, _)) => Some(time.micros() / 1_000_000),
             value => panic!("unexpected elapsed value {value:?}"),
         };
         assert_eq!(elapsed, seconds);
@@ -4102,6 +4102,45 @@ fn local_new_record_auto_enters_a_file_variable_at_creation() {
             .unwrap();
         expected.push((record.id as u64, text));
     }
+
+    // The window's New Record holds the row without a preview (#1105): a
+    // later edit and Commit keep the value it showed at creation.
+    let fields = provider.records(LAYOUT as u32, 0, 0).unwrap().fields;
+    let marker = fields.iter().position(|f| f.name == "Marker").unwrap();
+    variables.set("$$Marker", 1, Value::text("alpha"));
+    provider.set_file_variables(&variables);
+    provider.begin_record_commit().unwrap();
+    let created = provider.write_record(&new_record).unwrap();
+    assert_eq!(created.values[marker].as_deref(), Some("alpha"));
+    variables.set("$$Marker", 1, Value::text("beta"));
+    provider.set_file_variables(&variables);
+    let edited = provider
+        .write_record(&ScriptWrite {
+            record: Some(created.id),
+            cells: [(NAME, Some("Held".into()))].into(),
+            ..new_record.clone()
+        })
+        .unwrap();
+    assert_eq!(edited.values[marker].as_deref(), Some("alpha"));
+    // Before Commit, the held record's pending values read it too.
+    let pending = provider
+        .compute_pending(
+            &ScriptWrite {
+                record: Some(created.id),
+                cells: [(NAME, Some("Pending".into()))].into(),
+                ..new_record.clone()
+            },
+            &[],
+        )
+        .unwrap()
+        .unwrap();
+    assert!(!pending.unknown.contains(&MARKER));
+    assert_eq!(
+        pending.values.get(&MARKER).and_then(Option::as_deref),
+        Some("alpha")
+    );
+    provider.commit_record_session(false).unwrap();
+    expected.push((created.id as u64, Some("alpha")));
     provider.close();
 
     let file = om_hbam::HbamFile::open(&path).unwrap();

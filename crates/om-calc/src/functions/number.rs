@@ -60,6 +60,8 @@ pub(super) fn unary(
 fn abs(args: &[Value], cx: &Ctx) -> Result<Value, CalcError> {
     Ok(match &args[0] {
         Value::Timestamp(_) => args[0].clone(),
+        // A function's result is an ordinary timestamp, as arithmetic's is.
+        Value::TimestampText(t, _) => Value::Timestamp(*t),
         x => ops::abs(x, cx),
     })
 }

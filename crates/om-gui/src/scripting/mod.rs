@@ -364,6 +364,9 @@ pub(crate) struct ScriptJob {
     /// one in front last.
     pub window: WindowState,
     pub others: Vec<WindowState>,
+    /// Other files' windows by file and window ID. Only used when
+    /// either side has an edit omitted from the visible record.
+    pub peer_windows: std::collections::HashMap<(u64, u32), WindowState>,
     pub context: SessionContext,
 }
 
@@ -416,6 +419,12 @@ pub(crate) enum Start {
     /// The user reverted that record: the worker drops what scripts left
     /// on it and deletes a record New Record made.
     Revert,
+    /// Explicitly discard just the edit omitted from this window's snapshot.
+    DiscardHidden {
+        key: (u32, i64, u64),
+        open: Box<Uncommitted>,
+        drafts: FieldChanges,
+    },
     /// A page in a web viewer of window `window` called
     /// `FileMaker.PerformScript`: a script of that window's file, by name.
     WebViewer {
@@ -760,6 +769,8 @@ pub(crate) enum ScriptEvent {
     },
     FileOpened(Box<OpenedFile>),
     FileClosed(u64),
+    /// Only a confirmed revert releases this edit in the UI.
+    HiddenEditDiscarded((u32, i64, u64)),
     /// Check the desktop's drafts before committing any window of another file.
     CheckCloseFile {
         id: u64,

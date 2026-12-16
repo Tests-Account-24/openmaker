@@ -850,6 +850,9 @@ impl SqlSource for FileSql<'_> {
         let _ = self.file.source.prefetch(base, &records);
         let cx = Ctx::new(self.file_locale(), self.file.today);
         let mut values: Vec<(String, Val)> = Vec::new();
+        // A date, time or timestamp is one value whatever text a record
+        // stored for it (`13:30` and `13:30:00`); the first record's shows.
+        let mut seen = std::collections::HashSet::new();
         for (i, &record) in records.iter().enumerate() {
             let cursor = Cursor {
                 found_count: records.len(),
@@ -860,7 +863,13 @@ impl SqlSource for FileSql<'_> {
                 continue;
             };
             let text = value.to_text(&cx).into_string();
-            if !text.is_empty() && !values.iter().any(|(t, _)| *t == text) {
+            let same = match def.ty {
+                FieldType::Date | FieldType::Time | FieldType::Timestamp => {
+                    crate::found::reader_text(&value, cx.locale.date_order, &cx)
+                }
+                _ => text.clone(),
+            };
+            if !text.is_empty() && seen.insert(same) {
                 values.push((text, Val::from_calc(value)));
             }
         }
