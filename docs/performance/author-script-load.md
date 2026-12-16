@@ -92,14 +92,16 @@ order.
 
 | Scenario | 20 ms RTT ms | 0 ms ms | recv KiB | JSON out |
 |---|---:|---:|---:|---:|
-| `7. 500x get_script on 1 Service (MCP)` | 43,398.60 | 386.27 | 18,436.9 | 3,471.2 KiB in 500 responses |
-| `8. 1x get_source (all scripts, one page)` | 1,029.10 | 152.13 | 2,343.6 | 1,382.2 KiB |
-| `9. get_source in default pages (1 Service)` | 7,545.55 | 588.33 | 34,954.8 | 15 pages |
-| `10. 1x search_source (all kinds)` | 1,210.25 | 108.52 | 2,377.2 | |
+| `7. 500x get_script on 1 Service (MCP)` | 43,228.19 | 556.18 | 18,436.9 | 3,471.2 KiB in 500 responses |
+| `8. 1x get_source (all scripts, one page)` | 1,137.92 | 153.44 | 2,343.6 | 1,382.2 KiB |
+| `9. get_source in default pages (1 Service)` | 7,606.44 | 522.76 | 34,954.8 | 15 pages |
+| `10. 1x search_source (all kinds)` | 1,209.38 | 144.10 | 2,377.1 | |
 
 Release build, single run per setting, on a shared 24-core Linux machine
-under other builds' load. Each `get_source` page downloads the whole
-script catalog again, which is most of scenario 9's time and bytes.
+under other builds' load. Texts are written into the page's byte budget,
+and the search folds case a character at a time. Each `get_source` page
+downloads the whole script catalog again, which is most of scenario 9's
+time and bytes.
 
 ## Limits
 

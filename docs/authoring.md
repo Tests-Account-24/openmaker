@@ -1513,7 +1513,7 @@ on every page. Texts that do not read or are too long to search are
 counted in `not_searched`, with up to the first 20 named, as room allows.
 
 On a synthetic file of 500 scripts, with 20 ms of round trip, one
-`get_source` page holding every script took 1.0 s against 43.4 s for a
+`get_source` page holding every script took 1.1 s against 43.2 s for a
 `get_script` per script ([measurements](performance/author-script-load.md#bulk-source-1256)).
 
 ### Design analysis
