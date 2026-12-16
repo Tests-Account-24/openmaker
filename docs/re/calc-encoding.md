@@ -854,8 +854,10 @@ Status after the engine runs of 10.1 (settled items keep their number):
    `HBPosition`. A reference to a deleted field displays as
    `Table::<Field Missing>` (`UnTokenize` on the Japanese server sample)
    [O-run]. Also open: what it displays for a field read through an
-   occurrence of another file's table when that file cannot be opened;
-   the field's name is only in that file.
+   occurrence of another file's table when that file cannot be opened
+   (the field's name is only in that file), and for a field or occurrence
+   whose name holds `}`: a `${...}` name is taken to end at the first `}`
+   (6.1) [I], so no text could name it.
 8. Settled: every function, operator, constant and Get selector absent from
    the corpus compiles to the bytes its arity class predicts (10.1), with
    two rule corrections (`Lookup`/`LookupNext` field references, 5.3;

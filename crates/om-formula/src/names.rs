@@ -3,6 +3,7 @@
 //! names (calc-encoding.md 4.2). Callers plug in a file's catalogs.
 
 use std::collections::{HashMap, HashSet};
+use std::hash::Hash;
 
 use crate::operand::PluginFunctionId;
 
@@ -73,20 +74,27 @@ fn fold(name: &str) -> String {
     name.to_lowercase()
 }
 
-/// An in-memory [`Names`] filled from a file's catalogs. The first of two
-/// entries with the same name wins a lookup by name.
+/// An in-memory [`Names`] filled from a file's catalogs. A name that two
+/// occurrences, two fields of one table or two custom functions share
+/// finds neither, so a formula naming it is refused as naming something
+/// missing rather than given one of them: printed with the names, a stored
+/// formula would otherwise compile back to another reference than it
+/// holds. FileMaker keeps these names unique in a file; only a damaged or
+/// crafted file has such a pair. Of two plug-in functions with one name
+/// the first wins.
 #[derive(Clone, Debug, Default)]
 pub struct NameTable {
     /// Each occurrence's name and base table; no table for one whose
     /// table is not known here ([`Self::add_occurrence_without_table`]).
     occurrences: HashMap<u64, (String, Option<u64>)>,
-    occurrence_names: HashMap<String, u64>,
+    /// By folded name: the one entry with it, `None` when shared.
+    occurrence_names: HashMap<String, Option<u64>>,
     fields: HashMap<(u64, u64), String>,
     /// Field kinds where known: true for summary fields.
     summary: HashMap<(u64, u64), bool>,
-    field_names: HashMap<(u64, String), u64>,
+    field_names: HashMap<(u64, String), Option<u64>>,
     custom_functions: HashMap<u64, (String, u16)>,
-    custom_function_names: HashMap<String, u64>,
+    custom_function_names: HashMap<String, Option<u64>>,
     plugins: HashMap<PluginFunctionId, (String, u16, Option<u16>)>,
     plugin_names: HashMap<String, PluginFunctionId>,
     /// Built-in functions the engine these names are for lacks
@@ -94,11 +102,23 @@ pub struct NameTable {
     withheld: HashSet<PluginFunctionId>,
 }
 
+/// List `id` under `name`; a name another id has is shared by both.
+fn list<K: Eq + Hash>(names: &mut HashMap<K, Option<u64>>, name: K, id: u64) {
+    names
+        .entry(name)
+        .and_modify(|listed| {
+            if *listed != Some(id) {
+                *listed = None;
+            }
+        })
+        .or_insert(Some(id));
+}
+
 impl NameTable {
     /// A table occurrence showing base table `table`.
     pub fn add_occurrence(&mut self, id: u64, name: &str, table: u64) {
         self.occurrences.insert(id, (name.to_owned(), Some(table)));
-        self.occurrence_names.entry(fold(name)).or_insert(id);
+        list(&mut self.occurrence_names, fold(name), id);
     }
 
     /// An occurrence whose base table is not known here, such as one of
@@ -106,7 +126,7 @@ impl NameTable {
     /// its name and its name finds it, but no field resolves in it.
     pub fn add_occurrence_without_table(&mut self, id: u64, name: &str) {
         self.occurrences.insert(id, (name.to_owned(), None));
-        self.occurrence_names.entry(fold(name)).or_insert(id);
+        list(&mut self.occurrence_names, fold(name), id);
     }
 
     /// Another file's occurrence `name` of base table `table`: fields
@@ -118,7 +138,7 @@ impl NameTable {
     /// A field of base table `table`.
     pub fn add_field(&mut self, table: u64, id: u64, name: &str) {
         self.fields.insert((table, id), name.to_owned());
-        self.field_names.entry((table, fold(name))).or_insert(id);
+        list(&mut self.field_names, (table, fold(name)), id);
     }
 
     /// Record whether a field of base table `table` is a summary field.
@@ -129,7 +149,7 @@ impl NameTable {
     pub fn add_custom_function(&mut self, id: u64, name: &str, parameters: u16) {
         self.custom_functions
             .insert(id, (name.to_owned(), parameters));
-        self.custom_function_names.entry(fold(name)).or_insert(id);
+        list(&mut self.custom_function_names, fold(name), id);
     }
 
     pub fn add_plugin_function(
@@ -173,7 +193,7 @@ impl Names for NameTable {
         self.occurrences.get(&occurrence).map(|(n, _)| n.as_str())
     }
     fn find_occurrence(&self, name: &str) -> Option<u64> {
-        self.occurrence_names.get(&fold(name)).copied()
+        self.occurrence_names.get(&fold(name)).copied().flatten()
     }
     fn field_name(&self, occurrence: u64, field: u64) -> Option<&str> {
         let table = self.table(occurrence)?;
@@ -181,7 +201,10 @@ impl Names for NameTable {
     }
     fn find_field(&self, occurrence: u64, name: &str) -> Option<u64> {
         let table = self.table(occurrence)?;
-        self.field_names.get(&(table, fold(name))).copied()
+        self.field_names
+            .get(&(table, fold(name)))
+            .copied()
+            .flatten()
     }
     fn is_summary_field(&self, occurrence: u64, field: u64) -> Option<bool> {
         let table = self.table(occurrence)?;
@@ -195,7 +218,10 @@ impl Names for NameTable {
         })
     }
     fn find_custom_function(&self, name: &str) -> Option<u64> {
-        self.custom_function_names.get(&fold(name)).copied()
+        self.custom_function_names
+            .get(&fold(name))
+            .copied()
+            .flatten()
     }
     fn plugin_function(&self, id: PluginFunctionId) -> Option<Function<'_>> {
         self.plugins.get(&id).map(|(name, min, max)| Function {

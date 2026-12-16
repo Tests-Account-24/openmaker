@@ -249,6 +249,7 @@ impl RelatedTables {
     /// occurrence whose table's fields are not read yet is left out.
     pub fn from_calc_schema(schema: &crate::host::CalcSchema) -> Self {
         let mut related = RelatedTables::default();
+        let mut copied = BTreeSet::new();
         for occurrence in schema.occurrences() {
             // This file's occurrences of another file's table only, not
             // the imported files' own occurrences.
@@ -263,8 +264,10 @@ impl RelatedTables {
             };
             related.occurrences.insert(occurrence.id, table.id);
             // A data source that found this file itself shows one of its
-            // own tables, whose fields its schema names.
-            if schema.table_context(table.id).is_none() {
+            // own tables, whose fields its schema names. Another file's
+            // table's fields are copied once, however many occurrences
+            // show it.
+            if schema.table_context(table.id).is_none() || !copied.insert(table.id) {
                 continue;
             }
             for field in table.fields.values() {
@@ -310,10 +313,7 @@ impl FormulaSettings {
     }
 
     /// These functions with `schema`'s occurrences and fields, for
-    /// showing its formulas. An occurrence of another file's table shows
-    /// that table's fields when [`Self::related`] has them; otherwise it
-    /// shows its own name and no field (`Items::<Field Missing>`), which
-    /// does not compile back.
+    /// showing its formulas ([`Self::add_occurrences`]).
     pub fn names(&self, schema: &crate::DatabaseSchema) -> NameTable {
         let mut names = self.functions.clone();
         let own: BTreeSet<u64> = schema.tables.iter().map(|t| t.id).collect();
@@ -327,6 +327,35 @@ impl FormulaSettings {
                 );
             }
         }
+        self.add_occurrences(
+            &mut names,
+            &own,
+            schema
+                .occurrences
+                .iter()
+                .map(|o| (o.id, o.name.as_str(), o.table_id)),
+        );
+        names
+    }
+
+    /// Add a file's `occurrences` to `names`, each as (id, name, base
+    /// table when it shows a table of this file), with the fields of the
+    /// other files' tables they show. `own` are this file's tables, whose
+    /// fields the caller added. An occurrence of another file's table
+    /// shows that table's fields when [`Self::related`] has them;
+    /// otherwise it shows its own name and no field
+    /// (`Items::<Field Missing>`), which does not compile back.
+    ///
+    /// Manage Database's schema and its draft both name formulas this
+    /// way, so a text shown compiles against the names it was printed
+    /// with, and every occurrence's name is listed: a name two occurrences
+    /// share finds neither ([`NameTable`]).
+    pub fn add_occurrences<'a>(
+        &self,
+        names: &mut NameTable,
+        own: &BTreeSet<u64>,
+        occurrences: impl IntoIterator<Item = (u64, &'a str, Option<u64>)>,
+    ) {
         // This file's fields are the schema's as read or edited.
         for ((table, id), (name, summary)) in &self.related.fields {
             if !own.contains(table) {
@@ -334,16 +363,15 @@ impl FormulaSettings {
                 names.set_summary_field(*table, *id, *summary);
             }
         }
-        for occurrence in &schema.occurrences {
-            let table = occurrence
-                .table_id
-                .or_else(|| self.related.occurrences.get(&occurrence.id).copied());
+        for (id, name, table) in occurrences {
+            let table = table
+                .filter(|table| own.contains(table))
+                .or_else(|| self.related.occurrences.get(&id).copied());
             match table {
-                Some(table) => names.add_occurrence(occurrence.id, &occurrence.name, table),
-                None => names.add_occurrence_without_table(occurrence.id, &occurrence.name),
+                Some(table) => names.add_occurrence(id, name, table),
+                None => names.add_occurrence_without_table(id, name),
             }
         }
-        names
     }
 }
 
