@@ -1324,7 +1324,9 @@ container. The step builders could join `tools/fms-script-harness`.
   written); the summary reorder was not executed; whether the host's
   SortList accepts `02 01 00` empty keys as well as `00` (not sent yet);
   the error Sort Records reports when it ignores an entry it cannot
-  evaluate (11.1.4), and the order when it ignores every entry.
+  evaluate (11.1.4), the order when it ignores every entry, and whether
+  summaries, a grouped export and a later layout whose occurrence can
+  evaluate the entry treat the found set as sorted by it.
 - Find: the exact instruction sequence FileMaker Pro sends for several
   requests (11.2.5); the unpacked criterion key for a `KUnknown` table never
   observed.

@@ -1343,15 +1343,32 @@ Open items:
   from the record itself, as do relationship sorts, on both hosts (#610).
   A sort entry whose field is in another table's occurrence that no
   relationship reaches from the layout's is left out, and the rest of the
-  order applies, on both hosts and in relationship, portal and report
+  order applies, on both hosts and in relationship and Browse portal
   sorts (`om_data::host::unreachable_sort_field`), as Claris documents
-  (script-steps.md 11.1.4). The step gives 0, OpenMaker's reading of
-  "ignored"; FileMaker's error then is unmeasured. With every entry left
-  out the records keep their order, and the window keeps the order as its
-  sort [I]. An entry that is reachable but fails (a path the sort cannot
-  read, a value that cannot be read) still fails the sort, as do
-  relationships that did not all decode, where a missing path does not
-  show the tables unrelated
+  (script-steps.md 11.1.4). A Browse portal's remaining keys then order
+  its related records before its filter, initial row and row count
+  apply, so they can change which rows it shows [I]. A report
+  portal takes a single key and keeps the relationship order only for a
+  disconnected stored Date or Number; other disconnected keys refuse the
+  report with 3 ([Portals](portable-pdf.md#portals)). The step gives 0,
+  OpenMaker's reading of "ignored"; FileMaker's error then is unmeasured.
+  The entry is judged once, when the sort runs, against the occurrence
+  it sorts. OpenMaker Server's window keeps the order without the
+  entries left out, and summaries' break fields, a grouped export and
+  the layouts the found set is carried to use it: an entry left out stays
+  out on a layout whose occurrence reaches its field, so that the found
+  set is never grouped by a key that did not order it [I]. An entry the
+  sort used is not left out later on a layout whose occurrence cannot
+  reach it; reading it there fails with 103
+  ([#2149](https://github.com/OpenMaker-Dev/openmaker/issues/2149)). With
+  every entry left out the records keep their order and the window counts
+  as sorted, by no field [I]. On the desktop the window's sort still
+  names the entry, so summaries and a grouped export do not follow the
+  sort yet
+  ([#2120](https://github.com/OpenMaker-Dev/openmaker/issues/2120)). An
+  entry that is reachable but fails (a path the sort cannot read, a value
+  that cannot be read) still fails the sort, as do relationships that did
+  not all decode, where a missing path does not show the tables unrelated
   ([#628](https://github.com/OpenMaker-Dev/openmaker/issues/628)). Sorts
   nested more than 16 deep inside one another, through related sort
   fields whose relationships sort by related fields, a finite chain as

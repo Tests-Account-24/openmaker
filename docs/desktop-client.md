@@ -1298,9 +1298,10 @@ relationship reaches from the layout's is left out and the rest of the
 order applies, as Claris documents (script-steps.md 11.1.4); a script's
 step then gives 0, FileMaker's error being unmeasured
 ([#628](https://github.com/OpenMaker-Dev/openmaker/issues/628)).
-Summaries do not group by the sort fields after such an entry yet
-([#2120](https://github.com/OpenMaker-Dev/openmaker/issues/2120)). Fail
-with 3:
+The window's sort still names the entry, so summaries do not group by
+the sort fields after it yet, and an export grouped by them fails with
+1224 ([#2120](https://github.com/OpenMaker-Dev/openmaker/issues/2120)).
+Fail with 3:
 - a related field of an imported table, or of another occurrence of the
   layout's table that no relationship reaches;
 - a related summary or container field, or a later repetition;
