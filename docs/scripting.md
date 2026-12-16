@@ -1037,12 +1037,18 @@ dBase, and for imports Excel 97-2004 `.xls` too.
   that copy during the export. Assignments to it do not change the
   script's variables. FileMaker Pro's behavior here is unmeasured.
   Server scripts have a [separate limitation](https://github.com/OpenMaker-Dev/openmaker/issues/1999).
-- Without group-by fields each row holds its record's summaries, read in
-  one pass over the found set (`om_data::summary::Summary::values`).
+- Without grouping, ordinary summary columns show each record's values,
+  read in one pass over the found set (`om_data::summary::Summary::values`).
   The total or count repeats on every row. A running summary shows the
   result so far and can restart at each sorted break. A fraction uses
   the found set's total, or the group's total when subtotaled by a
   sorted break field.
+- An ungrouped export can also include a [summary by a break field](https://github.com/OpenMaker-Dev/openmaker/issues/195).
+  For example, a total by Company stays blank when the records are
+  unsorted or Company is in the sort order. Sorted by Name alone, it
+  shows the grand total on every row. This matches FileMaker Server
+  26.0.3's x05 tab exports. Other formats follow the same rule by
+  inference. FileMaker Pro's behavior here is unmeasured.
 - In a grouped export a summary without a break field shows the grand
   summary on the first row only. Running totals and counts cover every
   group. A fraction of a nonzero total is 1, even when the subtotal

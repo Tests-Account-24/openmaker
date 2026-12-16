@@ -16,14 +16,16 @@
 //! only on the row that starts its group, a summary field with a break
 //! field shows the summary of the break field's group on the row starting
 //! it, and a summary field without one shows the grand summary on the first
-//! row only. Without groups a summary field shows its value on the row's
-//! record ([`ExportSource::record_summaries`]): a total or count the found
-//! set's on every row, a running total so far and a fraction of total the
-//! record's own (measured on FileMaker Pro 26.0.3 without restart or
-//! subtotal); one with a break field is empty. A summary by a requested
-//! group field missing from the sort is omitted. With no sort at all,
-//! such an export still has one row per record but shows grand summaries
-//! on the first row only (x05 gu, gk).
+//! row only. A summary by a requested group field missing from the sort
+//! is omitted. With no sort at all, such an export still has one row per
+//! record but shows grand summaries on the first row only (x05 gu, gk).
+//!
+//! Without grouping, ordinary summary columns show each record's value
+//! ([`ExportSource::record_summaries`]). FileMaker Pro 26.0.3 wrote the
+//! found set's total or count, the running total so far and the record's
+//! fraction of total (without restart or subtotal). A column with an
+//! explicit break field shows the grand summary on every row when sorted
+//! by other fields only. Otherwise it is empty (x05 kb, ub, sb).
 
 mod dbf;
 mod delimited;
@@ -193,7 +195,7 @@ impl ExportRequest {
     }
 }
 
-/// What a column shows on group rows.
+/// What a column shows on export rows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Role {
     Plain,
@@ -201,8 +203,11 @@ enum Role {
     Level(usize),
     /// A summary field broken by the group level.
     SummaryBy(usize),
-    /// A summary field broken by a field that is not a level.
-    SummaryOff,
+    /// The break field is not a level. The column is empty unless the
+    /// ungrouped export calls for the grand summary on every record.
+    UnmatchedBreak {
+        grand: bool,
+    },
     /// A summary field without a break field.
     Summary,
 }
@@ -414,10 +419,12 @@ pub(crate) fn build(source: &mut dyn ExportSource, request: &ExportRequest) -> R
         let role = if info.kind == FieldKind::Summary {
             match by_ids {
                 Some(b) if group_by.contains(&b) && !levels.contains(&b) => continue,
-                Some(b) => levels
-                    .iter()
-                    .position(|l| *l == b)
-                    .map_or(Role::SummaryOff, Role::SummaryBy),
+                Some(b) => match levels.iter().position(|l| *l == b) {
+                    Some(l) => Role::SummaryBy(l),
+                    None => Role::UnmatchedBreak {
+                        grand: group_by.is_empty() && !sort.is_empty() && !sort.contains(&b),
+                    },
+                },
                 None => Role::Summary,
             }
         } else {
@@ -459,6 +466,9 @@ pub(crate) fn build(source: &mut dyn ExportSource, request: &ExportRequest) -> R
                     ));
                 }
                 summaries[i] = values;
+            } else if matches!(c.role, Role::UnmatchedBreak { grand: true }) && !ids.is_empty() {
+                // Read the whole found set once for this column (x05 kb).
+                summaries[i].push(source.summary(c.occurrence, c.field, &ids, None)?);
             }
         }
         for (row, record) in records.iter().enumerate() {
@@ -469,7 +479,8 @@ pub(crate) fn build(source: &mut dyn ExportSource, request: &ExportRequest) -> R
             for (i, c) in columns.iter().enumerate() {
                 cells.push(match c.role {
                     Role::Summary => Cell::Values(vec![summaries[i][row].clone()]),
-                    Role::SummaryBy(_) | Role::SummaryOff => Cell::empty(),
+                    Role::UnmatchedBreak { .. } => Cell::Values(summaries[i].clone()),
+                    Role::SummaryBy(_) => Cell::empty(),
                     _ => field_cell(source, record.id, c, formatting)?,
                 });
             }
@@ -541,7 +552,7 @@ pub(crate) fn build(source: &mut dyn ExportSource, request: &ExportRequest) -> R
                             Some(levels[l]),
                         )?])
                     }
-                    Role::SummaryBy(_) | Role::SummaryOff => Cell::empty(),
+                    Role::SummaryBy(_) | Role::UnmatchedBreak { .. } => Cell::empty(),
                     Role::Summary if g == 0 => {
                         Cell::Values(vec![source.summary(c.occurrence, c.field, &all, None)?])
                     }
