@@ -2930,11 +2930,23 @@ application creation plan.
   either path, in a tailored language too
   ([#2204](https://github.com/OpenMaker-Dev/openmaker/issues/2204)).
   That is OpenMaker's reading of file-metadata.md 4.3; a FileMaker
-  lookup with such a key has not been measured. The scan does not
-  reproduce the index's collisions, so the index can still relate more: in English
-  `ß¶B` finds `ss`, whose flattened weights are the same, and lines
-  that share their first 219 key bytes (109 ASCII characters) match.
-  A hosted FileMaker Server script has not been measured.
+  lookup with such a key has not been measured. When the value index
+  answers a server script's read, each Text candidate it returns is
+  compared again as the scan compares, so keys equal in the index alone
+  relate on neither path: in English `ß¶B` does not find `ss`, whose
+  flattened weights are the same, lines that differ after their first
+  219 key bytes (109 ASCII characters) do not match, and a line of
+  characters with no primary weight, such as U+0000, does not find the
+  records whose key is empty
+  ([#2045](https://github.com/OpenMaker-Dev/openmaker/issues/2045)).
+  The check reads that field of every candidate, so a large related set
+  read through the index costs a read of each of its records, which the
+  index alone answered before. This is OpenMaker's choice, for one
+  answer on every path. What
+  FileMaker relates for such keys is unmeasured, on FileMaker Pro and
+  in a hosted FileMaker Server script. That FileMaker lists a record
+  whose key it cut under `ff 80` as well (query-program.md 7.1)
+  suggests that it checks such records again.
 - **A second equality to a global on the related side.** On the local
   desktop, a single, unvalidated Number field with auto-entry
   `0x00000008` can directly read another table's stored Number data

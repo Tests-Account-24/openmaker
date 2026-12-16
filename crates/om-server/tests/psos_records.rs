@@ -817,10 +817,26 @@ fn a_stored_time_matches_text_and_numbers_by_its_value() {
 ///   are not `B` and `A`.
 /// - A key of a CR alone has no line: it relates nothing, not the records
 ///   whose key is empty (Hi) or also a CR (b-note).
+///
+/// The last three rows hold keys that are equal in the value index alone,
+/// whose candidates the read checks again as the scan compares (#2045):
+///
+/// - English `ß` and `ss` have the same flattened weights: task 1
+///   (`ß¶B`) relates a-note (`ß`) and w (`B`), task 2 (`ss`) b-note alone.
+/// - 109 `X`s and `a`, and 109 `X`s and `b`, share the first 219 bytes
+///   of their keys, all the index keeps (query-program.md 7.1): each task
+///   relates the notes of its own key.
+/// - A line of U+0000, which has no primary weight, keys as the empty
+///   text: it relates nothing, not the records whose key is empty (Hi).
+///
+/// What FileMaker relates in these three rows is unmeasured.
 #[test]
 fn multiline_text_keys_relate_the_same_records_during_an_edit() {
-    type Row = (u32, [&'static str; 2], [&'static str; 3], &'static str);
-    let rows: [Row; 3] = [
+    type Row<'a> = (u32, [&'a str; 2], [&'a str; 3], &'a str);
+    let long = |last: char| format!("{}{last}", "X".repeat(109));
+    let (long_a, long_b) = (long('a'), long('b'));
+    let long_listed = format!("C\r{long_a}");
+    let rows: [Row; 6] = [
         (
             21,
             ["A\rB", "B"],
@@ -834,6 +850,24 @@ fn multiline_text_keys_relate_the_same_records_during_an_edit() {
             "a-note|a-note/a-note|a-note",
         ),
         (21, ["\r", "B"], ["\r", "A\rB", "C\rA"], "|a-note/|a-note"),
+        (
+            21,
+            ["ß\rB", "ss"],
+            ["ss", "ß", "B"],
+            "a-note,w|b-note/a-note,w|b-note",
+        ),
+        (
+            21,
+            [&long_a, &long_b],
+            [&long_b, &long_a, &long_listed],
+            "a-note,w|b-note/a-note,w|b-note",
+        ),
+        (
+            21,
+            ["\u{0}", "\u{0}\rB"],
+            ["B", "A\rB", "C\rA"],
+            "|b-note,a-note/|b-note,a-note",
+        ),
     ];
     for (n, (language, tasks_keys, notes_keys, expected)) in rows.into_iter().enumerate() {
         let mut root = tree();
@@ -912,8 +946,8 @@ fn multiline_text_keys_relate_the_same_records_during_an_edit() {
 /// both predicates. Each row changes one thing:
 ///
 /// - Long keys: task Ship and a-note keyed by 109 `X`s and `a`, b-note by
-///   109 `X`s and `b`. Only a-note relates, though the value index, which
-///   keeps a key's first 219 bytes, would relate b-note too (#2045).
+///   109 `X`s and `b`. Only a-note relates, though b-note's key shares
+///   the first 219 bytes a value index keeps (#2045).
 /// - Notes::Task indexed in German, which this server cannot key, with no
 ///   stored index: both notes still relate, where a read through that
 ///   index gives 3 (`server_scripts_follow_relationships`).
