@@ -2342,8 +2342,21 @@ color. A Text object with only its top edge enabled retained red and
 (solid, 5), and only the top drew. Removing that last style left all
 edges invisible and the Inspector showed None, with the width and color
 still present. A control with all four styles set to solid drew all four
-edges. Other object kinds and modes were not checked.
+edges. That trial covered only Text objects in Browse.
 [Native comparison](https://github.com/OpenMaker-Dev/openmaker/issues/1091#issuecomment-7191245927)
+
+[O, FileMaker Pro on macOS, version unknown] In a Browse screenshot
+of two scrolling portals, the normal rows (component 12) had a 1 pt
+width and grey color on every edge in the file. One row style had
+no line styles. The other had only a solid right edge. Neither portal
+used alternate rows. Neither showed horizontal rules through the
+unused slots. A vertical sample through the first portal, clear of
+the fields, was white across the saved line, the creation row and
+the empty area below them. The second portal's unused area was
+uniform grey. [I] A portal row, like a Text object, omits the line
+when the edge has no resolved style. [U] Active and alternate rows
+with their own overrides were not measured.
+[Portal row comparison](https://github.com/OpenMaker-Dev/openmaker/issues/1926)
 
 [O] Where a field's text sits when its style stores no vertical align (611).
 None of the 156 field objects of the six English starters resolves 611 from

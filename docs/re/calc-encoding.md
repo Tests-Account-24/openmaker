@@ -319,10 +319,16 @@ and single-digit text operands cycling from 0 to 9. Reading the global gave
 operator runs ([#1540](https://github.com/OpenMaker-Dev/openmaker/issues/1540)).
 
 [I] Consecutive prefix `&` operators form a left-associated chain. Each
-join combines the result so far with the next operand.
+join combines the result so far with the next operand. Prefix order allows
+no other reading wherever the run sits: under `not`, as an argument of a
+function or as the right operand of another join. The run's first operand
+cannot itself start with `50`, since that byte would extend the run.
 
 [U] FileMaker's upper limit, styled text, side effects during a long chain,
-and the result of the original script were not measured.
+and the result of the original script were not measured. Every measured run
+was the whole formula. Runs nested in another expression, and runs whose
+first operand is itself deeply nested, are unmeasured
+([#1542](https://github.com/OpenMaker-Dev/openmaker/issues/1542)).
 
 ## 4. The formatted stream
 

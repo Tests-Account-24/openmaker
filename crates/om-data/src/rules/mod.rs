@@ -3572,6 +3572,10 @@ impl RecordPlan {
                     } else {
                         FormulaUse::Options
                     };
+                    // A helper OpenMaker cannot evaluate for a write is an
+                    // unsupported operation, whichever formula calls it:
+                    // a script step gets 3, as OpenMaker Server reports
+                    // any refused plan.
                     check_custom_functions(
                         &schema,
                         &expression.formula.polish,
@@ -3579,12 +3583,10 @@ impl RecordPlan {
                         &mut BTreeSet::new(),
                     )
                     .map_err(|reason| {
-                        let message = format!("Field {}: {reason}", field.name);
-                        if matches!(usage, FormulaUse::AutoEntry) {
-                            DataError::with_code(error::UNAVAILABLE, message)
-                        } else {
-                            DataError::new(message)
-                        }
+                        DataError::with_code(
+                            error::UNAVAILABLE,
+                            format!("Field {}: {reason}", field.name),
+                        )
                     })?;
                 }
                 if context_selectors(&schema, &expression.formula.polish)
@@ -3621,18 +3623,23 @@ impl RecordPlan {
                     // An unstored calculation an auto-entered or validation
                     // formula reads is evaluated on the write's record, as
                     // FileMaker evaluates it (script oracle s44); a stored
-                    // calculation over one would be unstored itself.
+                    // calculation over one would be unstored itself. One the
+                    // write cannot evaluate, or not within the budget, is an
+                    // unsupported operation (3), as a helper is above.
                     if !calculation && !global && def.is_some_and(|d| d.is_unstored_calculation()) {
-                        let reads =
-                            unstored
-                                .reads(*dependency, &mut Vec::new())
-                                .map_err(|reason| {
-                                    DataError::new(format!(
-                                "Field {}: it reads an unstored calculation a write cannot \
-                                 evaluate: {reason}",
-                                field.name
-                            ))
-                                })?;
+                        let reads = match unstored.reads(*dependency, &mut Vec::new()) {
+                            Ok(reads) => reads,
+                            Err(why) => {
+                                return Err(DataError::with_code(
+                                    error::UNAVAILABLE,
+                                    format!(
+                                        "Field {}: it reads an unstored calculation a write \
+                                         cannot evaluate: {why}",
+                                        field.name
+                                    ),
+                                ));
+                            }
+                        };
                         let times = counts
                             .get_or_insert_with(|| field_read_counts(&expression.formula.polish))
                             .get(dependency)
@@ -3644,10 +3651,13 @@ impl RecordPlan {
                         entry.contexts.extend(reads.contexts);
                         entry.cost = entry.cost.saturating_add(times.saturating_mul(reads.cost));
                         if entry.cost > MAX_UNSTORED_EVALUATIONS {
-                            return Err(DataError::new(format!(
-                                "Field {}: it evaluates unstored calculations too many times.",
-                                field.name
-                            )));
+                            return Err(DataError::with_code(
+                                error::UNAVAILABLE,
+                                format!(
+                                    "Field {}: it evaluates unstored calculations too many times.",
+                                    field.name
+                                ),
+                            ));
                         }
                         continue;
                     }
@@ -10779,6 +10789,67 @@ mod tests {
             .unwrap();
         assert_eq!(refusal.code, Some(error::UNAVAILABLE));
         assert!(refusal.message.contains("GetField"));
+        // So must the helper in a validation, a stored calculation, or an
+        // unstored calculation an auto-entry reads, local or hosted: -1
+        // would hide that the operation is unsupported.
+        let mut names = om_formula::NameTable::default();
+        names.add_occurrence(0xd0_0002, &table.name, table.id);
+        for id in [2, 21] {
+            names.add_field(table.id, id, &format!("Field{id}"));
+        }
+        names.add_custom_function(1, "ReadNamed", 1);
+        let mut context = om_formula::Context::new(&names);
+        context.occurrence = Some(0xd0_0002);
+        let code = |source| {
+            om_formula::polish::encode(&om_formula::compile(source, &context).unwrap().expr)
+        };
+        let (helper, unstored_read) = (code("ReadNamed ( Field2 )"), code("Field21"));
+        let always = VALIDATE_BY_CALCULATION | VALIDATE_ALWAYS;
+        let validated = field(21, FieldKind::Normal, DataType::Text, 0, 0, always);
+        for (fields, formulas) in [
+            (vec![validated], vec![(21, FIELD_VALIDATION, &helper)]),
+            (
+                vec![field(21, FieldKind::Calculation, DataType::Text, 0, 0, 0)],
+                vec![(21, FIELD_FORMULA, &helper)],
+            ),
+            (
+                vec![
+                    field(21, FieldKind::Calculation, DataType::Text, 0, UNSTORED, 0),
+                    field(22, FieldKind::Normal, DataType::Text, 0, 0x8, 0),
+                ],
+                vec![
+                    (21, FIELD_FORMULA, &helper),
+                    (22, FIELD_FORMULA, &unstored_read),
+                ],
+            ),
+        ] {
+            let mut planned = table.clone();
+            planned.fields.truncate(2);
+            planned.fields.extend(fields);
+            let mut entries: Vec<_> = formulas
+                .into_iter()
+                .flat_map(|(field, key, code)| {
+                    [(4, CONTEXT), (6, code.as_slice())].map(|(part, bytes)| {
+                        let path = [planned.id, 3, 5, field, key, part];
+                        (path.map(om_hbam::slot::uint_segment), bytes)
+                    })
+                })
+                .collect();
+            entries.sort();
+            let mut tree = KeyTree::default();
+            for (path, bytes) in &entries {
+                let segments = path.each_ref().map(|part| KeySegment(part));
+                tree.insert(&segments, om_hbam::slot::ChunkKind::Leaf, Some(bytes))
+                    .unwrap();
+            }
+            for local in [true, false] {
+                let refusal = RecordPlan::from_desktop_file_schema(&planned, &tree, &schema, local)
+                    .err()
+                    .unwrap();
+                assert_eq!(refusal.code, Some(error::UNAVAILABLE), "{refusal:?}");
+                assert!(refusal.message.contains("GetField"), "{refusal:?}");
+            }
+        }
         let entry = Entry::script(false, false);
         let mut row = [
             (1, "one".into()),
@@ -12142,6 +12213,7 @@ mod tests {
                 .contains("reads an unstored calculation a write cannot evaluate"),
             "{refused}"
         );
+        assert_eq!(refused.code, Some(error::UNAVAILABLE));
     }
 
     #[test]
