@@ -205,6 +205,20 @@ a table the same way, `layout_name` a layout and `field_name` a field of
 the layout's table. Occurrences of another file's tables have no `table`
 and name their `data_source`.
 
+**Related-file warnings.** With `occurrences` or `data_sources` (and so by
+default), `inspect` gives `related_file_warnings` when the file's own data
+source definitions leave tables unavailable: a data source one of its
+occurrences uses that is not among the file's data sources, has no paths,
+or has paths OpenMaker cannot read, or whose paths name no file OpenMaker
+opens (it opens a plain file name on the file's host, or an `fmnet` path
+to a host and port, not folders, volumes or other forms). There is no
+field when there are none. The same file gives the same warnings on a new
+connection and on a reused one, whatever earlier commands read. `inspect`
+opens no related file, so it does not say whether the file a data source
+names is hosted, reachable, or admits the account: only opening the file
+tells that, and a related file opens when a command first reads one of its
+occurrences. No command reports whether that open succeeded.
+
 **Revisions** come in two kinds, both defined once in
 `om_hbam::design_paths` ([server-storage.md](server-storage.md) sections 4
 and 9). An **edit token**, `sha256:` and 64 hex digits, guards an edit:

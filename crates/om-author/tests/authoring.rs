@@ -961,9 +961,12 @@ fn reused_reader_sees_concurrent_script_and_field_changes() {
 }
 
 /// External data sources open on demand in `om-author` (#1255): a local script
-/// opens no related file (and reports no warning for an unhosted data source),
-/// while a script or edit referencing an external occurrence opens only that
-/// occurrence's file and resolves its field names.
+/// opens no related file, while a script or edit referencing an external
+/// occurrence opens only that occurrence's file and resolves its field names.
+/// `inspect`'s `related_file_warnings` say what the file's own data sources
+/// say, the same on a cold and on a reused connection, whatever the reads
+/// before it opened or failed to open
+/// ([#1813](https://github.com/OpenMaker-Dev/openmaker/issues/1813)).
 #[test]
 fn scripts_resolve_only_referenced_external_occurrences_on_demand() {
     use om_author::Target;
@@ -988,8 +991,20 @@ fn scripts_resolve_only_referenced_external_occurrences_on_demand() {
     }
 
     fn add_ds(root: &mut OwnedNode, source: u64, name: &str, occ: u64, occ_name: &str) {
+        add_ds_at(root, source, name, ["file", "", name], occ, occ_name);
+    }
+
+    // A data source whose one path is `path` (scheme, location, name).
+    fn add_ds_at(
+        root: &mut OwnedNode,
+        source: u64,
+        name: &str,
+        path: [&str; 3],
+        occ: u64,
+        occ_name: &str,
+    ) {
         let mut paths = 1u32.to_be_bytes().to_vec();
-        for part in ["file", "", name] {
+        for part in path {
             paths.extend(encode_ascii_counted(part));
         }
         let sk = uint_segment(source);
@@ -1014,6 +1029,7 @@ fn scripts_resolve_only_referenced_external_occurrences_on_demand() {
     const OCC1: u64 = 0xd1_0001;
     const OCC2: u64 = 0xd1_0002;
     const OCC_MISSING: u64 = 0xd1_0003;
+    const OCC_ARCHIVE: u64 = 0xd1_0004;
 
     let mut names = fixture::names();
     names.add_occurrence(OCC1, "RelOneTasks", fixture::TABLE);
@@ -1051,6 +1067,15 @@ fn scripts_resolve_only_referenced_external_occurrences_on_demand() {
         fixture::script(12, "CallsMissingThree", vec![calls_step]),
     ];
     let mut root = fixture::tree(&root_scripts, true);
+    // A path on a Windows volume: a form OpenMaker does not follow.
+    add_ds_at(
+        &mut root,
+        4,
+        "Archive",
+        ["filewin", "/C:/Data/", "Archive"],
+        OCC_ARCHIVE,
+        "ArchiveTasks",
+    );
     add_ds(&mut root, 1, "RelOne", OCC1, "RelOneTasks");
     add_ds(&mut root, 2, "RelTwo", OCC2, "RelTwoTasks");
     add_ds(
@@ -1119,6 +1144,19 @@ fn scripts_resolve_only_referenced_external_occurrences_on_demand() {
         tls,
     ));
 
+    // A cold inspect gives the warning Archive's definition gives. That the
+    // host does not have MissingThree only an Open would tell, which
+    // inspect does not send.
+    let cold = ok(svc.handle(&Command::Inspect(InspectParams::default())));
+    let warnings = cold["related_file_warnings"]
+        .as_array()
+        .unwrap_or_else(|| panic!("no related_file_warnings: {cold:#}"));
+    assert_eq!(warnings.len(), 1, "{cold:#}");
+    assert!(
+        text(&warnings[0]).starts_with("Data source “Archive” of “RootExt” names no file"),
+        "{cold:#}"
+    );
+
     // Local script resolves cleanly without opening MissingThree.
     let local = ok(svc.handle(&Command::GetScript(ScriptParams {
         script: None,
@@ -1177,12 +1215,27 @@ fn scripts_resolve_only_referenced_external_occurrences_on_demand() {
     })));
     assert_eq!(valid["steps"]["kept"], 1, "{valid:#}");
 
-    // Inspect reports no warnings because MissingThree was never opened:
-    // showing a step that names it does not open it.
+    // A field of MissingThreeTasks makes this connection try MissingThree,
+    // which the host does not have. Validate answers either way, so the
+    // connection is kept for the next read.
+    let three = format!(
+        "{}Set Variable [ $three ; Value: MissingThreeTasks::Name ]\n",
+        text(&local["source"])
+    );
+    ok(svc.handle(&Command::Validate(EditParams {
+        script: None,
+        script_name: Some("LocalOnly".into()),
+        source: three,
+        expected_revision: None,
+    })));
+
+    // On that connection, inspect still gives what the file's data sources
+    // say, not what the reads before it met opening related files.
     let inspected = ok(svc.handle(&Command::Inspect(InspectParams::default())));
-    assert!(
-        inspected.get("related_file_warnings").is_none(),
-        "unreferenced missing data source should not have been opened: {inspected:#}"
+    assert_eq!(
+        inspected.get("related_file_warnings"),
+        cold.get("related_file_warnings"),
+        "{inspected:#}"
     );
 
     handle.shutdown(std::time::Duration::from_secs(2));
