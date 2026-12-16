@@ -6494,8 +6494,13 @@ The store's own tests cover eight more things:
 - **Places the pin does not hold.** The leader answers no place its
   pinned state does not have.
 
-A core-level test holds the rule for taking an offer, its bound by the
-committed position the leader has sent included. Another holds the
+A core-level test holds the rule for taking an offer: its bound by the
+committed position the offering leader has sent in its own term (not
+another leader's), a new copy of the same state going on with what was
+taken while one of another state begins again, and a copy dropped at
+the member's first publish past the version it began on. A store test
+holds a copy's declared pages at their edge: exactly the pages the copy
+asks for complete it, one fewer drops it. Another core test holds the
 messages' bounds.
 
 What is committed is the simulator's own record, taken from the disks

@@ -9533,6 +9533,35 @@ fn a_member_takes_an_offer_only_from_its_leader_of_its_term_and_start() {
     let takes = |actions: &[Action]| actions.iter().any(|a| matches!(a, Action::TakeState(_)));
     assert!(!takes(&c.receive(give(8))));
     assert!(takes(&c.receive(give(7))));
+    // A new copy of the same state from the same leader and start goes on
+    // with what was taken, under the new number; one of another state,
+    // at the same entry or another, begins again.
+    let copy_of = |copy: u64, index: u64, hash: u8| Message {
+        from: id(1),
+        to: id(2),
+        term: 2,
+        start: 1,
+        body: Body::StateOffer {
+            start: 3,
+            copy,
+            at: Pos { index, term: 1 },
+            hash: [hash; 32],
+            format,
+            trees: 2,
+            pages: 40,
+        },
+    };
+    let went_on = c.receive(copy_of(8, 9, 4));
+    assert!(!begins(&went_on));
+    assert!(went_on
+        .iter()
+        .any(|a| matches!(a, Action::WantState { copy: 8, .. })));
+    assert_eq!(c.receiving().unwrap().copy, 8);
+    assert!(
+        begins(&c.receive(copy_of(9, 9, 5))),
+        "another state at the same entry"
+    );
+    assert!(begins(&c.receive(copy_of(10, 11, 5))), "another state");
     // A higher term drops the copy.
     let higher = c.receive(Message {
         from: id(3),
@@ -9573,6 +9602,27 @@ fn a_member_takes_an_offer_only_from_its_leader_of_its_term_and_start() {
     assert!(planted.published_to(8).is_empty());
     assert!(planted.receiving().is_some());
     assert_eq!(planted.published_to(9), vec![Action::DropCopy]);
+    // The bound is what the offering leader has shown in its own term: a
+    // later term's leader that has shown committed 7 offers nothing past
+    // it, though the earlier leader showed 12.
+    let mut c = core(None);
+    c.receive(Message {
+        from: id(3),
+        to: id(2),
+        term: 3,
+        start: 1,
+        body: Body::Append {
+            prev: Pos { index: 5, term: 1 },
+            entries: Vec::new(),
+            committed: 7,
+        },
+    });
+    assert_eq!(c.leader(), Some(id(3)));
+    assert!(
+        !begins(&c.receive(offer(3, 3, 3, format, 9))),
+        "past what this leader has shown"
+    );
+    assert!(begins(&c.receive(offer(3, 3, 3, format, 7))));
 }
 
 /// A copy over a member's own log past the state (section 7.5, "State, as

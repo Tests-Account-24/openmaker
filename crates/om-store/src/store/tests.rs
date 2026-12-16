@@ -6784,14 +6784,16 @@ fn abandoned_copies_give_back_every_page_they_took() {
 /// cannot fit is refused before anything is asked (section 7.5, "State, as
 /// built"). A leader that declares only a page per tree has the copy
 /// dropped as soon as the member would ask for more, every page it took
-/// given back; one that declares more pages than the member's disk can
-/// hold gets no copy, the page file as it was. Planted
-/// (`consensus::Plant::CopyUncapped`), the copy asks past the declared
-/// count and installs.
+/// given back; at the edge, a count of exactly the pages the copy asks
+/// for completes, and one fewer is dropped; one that declares more pages
+/// than the member's disk can hold gets no copy, the page file as it was.
+/// Planted (`consensus::Plant::CopyUncapped`), the copy asks past the
+/// declared count and completes.
 #[test]
 fn a_copy_asks_for_no_more_pages_than_its_offer_declares() {
     let payloads = copy_payloads(40);
-    let run = |plant: Option<CopyPlant>| {
+    // `declared` picks the count from the offer's trees and pages.
+    let run = |plant: Option<CopyPlant>, declared: &dyn Fn(u64, u64) -> u64| {
         let (_, _, mut leader) = copy_member(95, &payloads);
         let (_, _, mut member) = copy_member(96, &payloads[..5]);
         if let Some(plant) = plant {
@@ -6801,31 +6803,41 @@ fn a_copy_asks_for_no_more_pages_than_its_offer_declares() {
         let to = member.server();
         let offered = leader.offer_state(to, 1, 1).unwrap().unwrap();
         assert!(offered.pages > u64::from(offered.trees));
-        let short = u64::from(offered.trees);
+        let declared = declared(u64::from(offered.trees), offered.pages);
         assert!(member
-            .begin_state_copy(offered.at, offered.trees, short)
+            .begin_state_copy(offered.at, offered.trees, declared)
             .unwrap());
         for _ in 0..10_000 {
             let Some(want) = member.state_want() else {
-                return (false, member.space(), before);
+                return (false, member.space(), before, 0);
             };
             let give = leader.give_state(to, 1, &want, 16 << 10).unwrap();
             match member.take_state(&give).unwrap() {
-                None => return (false, member.space(), before),
-                Some((_, true)) => return (true, member.space(), before),
+                None => return (false, member.space(), before, 0),
+                Some((_, true)) => {
+                    let received = member.copying.as_ref().unwrap().counts().0;
+                    return (true, member.space(), before, received);
+                }
                 Some(_) => {}
             }
         }
         panic!("the copy neither completed nor was dropped");
     };
-    let (complete, after, before) = run(None);
+    // The edge: the pages a whole copy asks for.
+    let (complete, _, _, asked) = run(None, &|_, pages| pages);
+    assert!(complete && asked > 1);
+    assert!(run(None, &|_, _| asked).0, "exactly the pages asked for");
+    let (complete, after, before, _) = run(None, &|_, _| asked - 1);
+    assert!(!complete, "one fewer");
+    assert_eq!((after.held, after.promised), (0, before.promised));
+    let (complete, after, before, _) = run(None, &|trees, _| trees);
     assert!(!complete);
     assert_eq!(
         (after.held, after.promised),
         (0, before.promised),
         "{after:?}"
     );
-    let (complete, _, _) = run(Some(CopyPlant::Uncapped));
+    let (complete, _, _, _) = run(Some(CopyPlant::Uncapped), &|trees, _| trees);
     assert!(complete, "planted: the copy did not complete");
     // More than the member's disk holds: refused, nothing taken or grown.
     let (_, _, mut leader) = copy_member(95, &payloads);
