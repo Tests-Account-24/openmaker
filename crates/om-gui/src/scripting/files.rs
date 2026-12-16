@@ -436,11 +436,17 @@ pub(crate) fn chosen_file(path: &Path) -> Result<PathBuf, ErrorCode> {
             )
         });
     // An absolute path's FileMaker text starts with `/`: no Documents
-    // folder is read. The text is checked with the path's redundant `.`
-    // parts and separators dropped, as its components read: the
-    // resolver must see `/Volumes/./Missing` as the volume `Missing`
-    // (review of #2127). The path saved to stays as chosen.
-    let checked: PathBuf = path.components().collect();
+    // folder is read. On macOS the text is checked with the path's
+    // redundant `.` parts and separators dropped, as its components read:
+    // the resolver must see `/Volumes/./Missing` as the volume `Missing`.
+    // Only there: on Windows, collecting components again reads a name
+    // such as `x:` as a drive (review of #2127). The path saved to stays
+    // as chosen.
+    let checked: PathBuf = if THIS == Platform::Mac {
+        path.components().collect()
+    } else {
+        path.to_owned()
+    };
     let line = format!("file:{}", filemaker_path(&checked, false));
     match resolve(&line, Path::new("")) {
         Ok(Some(_)) if exact => Ok(path.to_owned()),
@@ -896,6 +902,10 @@ mod tests {
         if THIS == Platform::Windows {
             let stream = std::env::temp_dir().join("report.pdf:hidden");
             assert_eq!(chosen_file(&stream), Err(ErrorCode(code::INVALID_PATH)));
+            // A last part `x:` is a name with a `:`, refused, not a drive:
+            // the check reads the path as chosen (review of #2127).
+            let named = Path::new(r"C:\tmp\x:");
+            assert_eq!(chosen_file(named), Err(ErrorCode(code::INVALID_PATH)));
         }
         if THIS == Platform::Mac {
             for unmounted in [
@@ -908,7 +918,8 @@ mod tests {
             // A mounted volume behind repeated separators is still that
             // volume, and the path saved to is the one chosen.
             let mounted = PathBuf::from(format!("/Volumes///{}/report.pdf", boot_volume()));
-            assert_eq!(chosen_file(&mounted), Ok(mounted.clone()));
+            let saved = chosen_file(&mounted).map(PathBuf::into_os_string);
+            assert_eq!(saved, Ok(mounted.into_os_string()));
         }
     }
 
