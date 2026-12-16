@@ -4122,6 +4122,23 @@ fn local_new_record_auto_enters_a_file_variable_at_creation() {
         })
         .unwrap();
     assert_eq!(edited.values[marker].as_deref(), Some("alpha"));
+    // Before Commit, the held record's pending values read it too.
+    let pending = provider
+        .compute_pending(
+            &ScriptWrite {
+                record: Some(created.id),
+                cells: [(NAME, Some("Pending".into()))].into(),
+                ..new_record.clone()
+            },
+            &[],
+        )
+        .unwrap()
+        .unwrap();
+    assert!(!pending.unknown.contains(&MARKER));
+    assert_eq!(
+        pending.values.get(&MARKER).and_then(Option::as_deref),
+        Some("alpha")
+    );
     provider.commit_record_session(false).unwrap();
     expected.push((created.id as u64, Some("alpha")));
     provider.close();
