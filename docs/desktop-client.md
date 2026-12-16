@@ -689,10 +689,8 @@ Browse shows no authoring part tabs or object kind captions.
   style (900, 1800 or 2700). A button, popover button or button bar
   segment is laid out upright, with its frame's width and height
   exchanged for a quarter turn (a half turn keeps them); its label, icon
-  and frame sides then turn together about the frame's center. When that
-  upright layout is too narrow for the icon and its usual 6 pt inset,
-  the inset shrinks so the icon stays inside the frame; an upright button
-  keeps the inset, and its icon can cross the frame
+  and frame sides then turn together about the frame's center. A narrow
+  upright layout shrinks the icon's inset as a narrow upright button does
   ([#2372](https://github.com/OpenMaker-Dev/openmaker/issues/2372)). It
   takes clicks and shows its Hover style in its saved frame. A Text
   object's frame keeps its sides. FileMaker Pro's direction is measured
@@ -1073,7 +1071,13 @@ Browse shows no authoring part tabs or object kind captions.
   control over the edge of the button without changing the clickable area
   ([#1921](https://github.com/OpenMaker-Dev/openmaker/issues/1921)).
   OpenMaker uses absolute lengths and falls back to a 6 pt inset for a
-  left or right icon when that edge has no padding value. The 4 pt gap
+  left or right icon when that edge has no padding value. In a frame
+  narrower than the icon and that inset (after padding), the inset
+  shrinks to the width the icon leaves, so the icon stays inside the frame
+  and no label shows beside it; Preview and PDF cap a type 4 icon's 6 pt
+  inset the same way ([#2372](https://github.com/OpenMaker-Dev/openmaker/issues/2372)). That
+  is OpenMaker's choice: whether FileMaker Pro shrinks the inset or the
+  icon, clips the icon, or lets it cross the frame is unmeasured. The 4 pt gap
   beside the icon is an approximation. Applying the padding to label-only
   buttons, segments, popover buttons and other icon placements is inferred
   from buttons with an icon on the right (layout-model.md 5.6.1).

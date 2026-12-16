@@ -9580,20 +9580,11 @@ fn paint_label_icon(
         Some(source)
     };
     // Without a stored inset, leave the usual six points at the icon
-    // edge. An explicit zero allows the icon to reach that edge.
+    // edge, less in a frame too narrow for both (`button_icon_inset`). An
+    // explicit zero allows the icon to reach that edge.
     let edge = if direction == 5 { 1 } else { 3 };
     let icon_inset = if padding[edge].is_none() { 6.0 } else { 0.0 };
     let size = (size.max(1) as f32).min(rect.width()).min(rect.height());
-    // A turned button's upright width after padding (its saved height for
-    // a quarter turn, its width for a half turn) bounds the inset: keep it
-    // from pushing the icon past that, where the turn would take the icon
-    // outside the saved frame. An upright button keeps its placement
-    // ([#2372](https://github.com/OpenMaker-Dev/openmaker/issues/2372)).
-    let icon_inset = if turn == LabelTurn::Upright {
-        icon_inset
-    } else {
-        f32::min(icon_inset, rect.width() - size)
-    };
     let (at, label) = button_icon_and_label(rect, size, direction, has_label, icon_inset, || {
         let [top, right, bottom, left] = text_style.padding.map(|p| p.unwrap_or(0.0) as f32);
         ui.fonts_mut(|fonts| {
@@ -9632,8 +9623,22 @@ fn turned_image(image: egui::Image<'_>, turn: LabelTurn) -> egui::Image<'_> {
     }
 }
 
+/// The space between a button's icon and the frame edge it sits against
+/// when the icon is at the left or right of the label: `inset`, but no
+/// more than the frame's `width` leaves beside the icon's `side`, so the
+/// icon stays inside a frame too narrow for both. Browse and the Layout
+/// canvas, for upright and turned buttons (in their upright layout), and
+/// reports place the icon by this rule. OpenMaker's choice: how FileMaker
+/// Pro places the icon in such a frame is unmeasured
+/// ([#2372](https://github.com/OpenMaker-Dev/openmaker/issues/2372)).
+pub(crate) fn button_icon_inset(inset: f64, width: f64, side: f64) -> f64 {
+    inset.min(width - side).max(0.0)
+}
+
 /// The icon and label's bounds. For vertical choices the
-/// label uses the whole width and the pair is centered together.
+/// label uses the whole width and the pair is centered together. Beside
+/// the label, the icon sits `icon_inset` in from its edge, at most what
+/// [`button_icon_inset`] allows.
 fn button_icon_and_label(
     rect: Rect,
     size: f32,
@@ -9642,6 +9647,13 @@ fn button_icon_and_label(
     icon_inset: f32,
     label_height: impl FnOnce() -> f32,
 ) -> (Rect, Rect) {
+    // An inset that fits (6, or 0 for stored padding) comes back exactly,
+    // so a frame wide enough for icon and inset places them as before.
+    let icon_inset = button_icon_inset(
+        f64::from(icon_inset),
+        f64::from(rect.width()),
+        f64::from(size),
+    ) as f32;
     let mut label = rect;
     let center = if !has_label {
         rect.center()
@@ -11254,20 +11266,34 @@ mod tests {
             let turned = LabelTurn::frame(&object, &upright);
             assert_eq!(turned.border_width[border], Some(2.0), "{turn}");
         }
-        // Too narrow for a label beside its 16 point icon, inset and gap,
-        // the button shows none, as it does upright. Turning the inverted
-        // label would place it beside the frame.
-        for (turn, size) in [
-            (900, vec2(40.0, 22.0)),
-            (2700, vec2(40.0, 22.0)),
-            (1800, vec2(22.0, 40.0)),
+        // Too narrow for a label beside its icon, inset and gap, the button
+        // shows none, as it does upright. Turning the inverted label would
+        // place it beside the frame. The inset shrinks so that the icon
+        // stays inside the frame, upright too: a 20 by 40 button's 20 point
+        // icon fills its width
+        // ([#2372](https://github.com/OpenMaker-Dev/openmaker/issues/2372)).
+        for (turn, size, icon) in [
+            (900, vec2(40.0, 22.0), 16),
+            (2700, vec2(40.0, 22.0), 16),
+            (1800, vec2(22.0, 40.0), 16),
+            (0, vec2(20.0, 40.0), 20),
         ] {
             let frame = Rect::from_min_size(pos2(100.0, 100.0), size);
             assert_eq!(
-                layout_button_icon(frame, button(16), true, Some(turned(turn))),
+                layout_button_icon(frame, button(icon), true, Some(turned(turn))),
                 (None, true),
                 "{turn}"
             );
+            let object = LayoutObject {
+                object_type: 10,
+                style: Some(turned(turn)),
+                ..Default::default()
+            };
+            let upright = LabelTurn::read(&object)
+                .unwrap()
+                .rect(frame.center(), frame);
+            let (at, _) = button_icon_and_label(upright, icon as f32, 4, true, 6.0, || 0.0);
+            assert!(upright.contains_rect(at), "{turn}: {at:?}");
         }
     }
 
