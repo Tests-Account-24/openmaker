@@ -1438,6 +1438,7 @@ impl<'a> WorkerHost<'a> {
         if let Some(draft) = draft {
             let value = draft.cells.get(&saving.cell).cloned().flatten();
             draft.saved.insert(saving.cell, value);
+            draft.field_saved();
         }
     }
 
@@ -3546,19 +3547,15 @@ impl<'a> WorkerHost<'a> {
 
     /// Insert Calculated Result or Insert Text with Select into a named
     /// field: a related Number on the selected portal row is entered as
-    /// the step's editor (script-runtime.md 13.24). Only Insert
-    /// Calculated Result may begin a line on the creation row. FileMaker
-    /// left the line Insert Text began there out of RecordOpenCount while
-    /// the field stayed entered, but a draft here counts once it exists
+    /// the step's editor (script-runtime.md 13.24). On the creation row
+    /// the step begins a line, which a later insert into the field enters
+    /// again; the line counts as open once its field is left
     /// ([#2017](https://github.com/OpenMaker-Dev/openmaker/issues/2017)).
-    fn insert_selecting(&mut self, field: FieldRef, value: Value, creates: bool) -> HostResult {
+    fn insert_selecting(&mut self, field: FieldRef, value: Value) -> HostResult {
         // A related field in another table has no name on the layout's
         // own record. Resolve its editor before asking for that name.
         if !matches!(value, Value::Container(_)) {
             if let Some(editor) = self.insert_editor(field) {
-                if !creates && matches!(editor.target, portals::Target::Create) {
-                    return Err(HostError::Unsupported);
-                }
                 // Refuse before leaving another editor or starting a draft.
                 // An unreadable calculation displays as "?", which is also
                 // valid literal input. Check the value before converting it.
@@ -3633,8 +3630,7 @@ impl<'a> WorkerHost<'a> {
     /// Insert Text or Insert Calculated Result has no target or names
     /// that field. `None` leaves the step to [`Fields::insert`]: a row
     /// being created, or the creation row, keeps the named path there
-    /// ([#2017](https://github.com/OpenMaker-Dev/openmaker/issues/2017),
-    /// [#2182](https://github.com/OpenMaker-Dev/openmaker/issues/2182)).
+    /// ([#2182](https://github.com/OpenMaker-Dev/openmaker/issues/2182)).
     fn entered_insert_target(&mut self, target: InsertTarget) -> Option<(FieldRef, u64)> {
         let field = self.entered_portal_field().filter(|entered| {
             target.field.is_none_or(|field| {
@@ -6582,11 +6578,11 @@ impl Fields for WorkerHost<'_> {
     }
 
     fn insert_calculated(&mut self, field: FieldRef, value: Value) -> HostResult {
-        self.insert_selecting(field, value, true)
+        self.insert_selecting(field, value)
     }
 
     fn insert_text(&mut self, field: FieldRef, value: Value) -> HostResult {
-        self.insert_selecting(field, value, false)
+        self.insert_selecting(field, value)
     }
 
     /// The field entered on a portal row has no name on the layout's

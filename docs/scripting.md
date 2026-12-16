@@ -2047,8 +2047,10 @@ returns 201. If the script ends in the field, the editor keeps the amount
 for the user's save. The step does not fire OnObjectEnter or
 OnObjectModify. These choices and validation as typed input are inferred.
 Select off remains unsupported in another table (3). Inserting
-from an entered field requires a line already begun and an
-[assigned input](https://github.com/OpenMaker-Dev/openmaker/issues/1622).
+from an entered field requires a line already begun, with an
+[assigned input](https://github.com/OpenMaker-Dev/openmaker/issues/1622)
+or by an [earlier insert](https://github.com/OpenMaker-Dev/openmaker/issues/2017)
+into the same field.
 
 With no portal row selected, a [direct reference](https://github.com/OpenMaker-Dev/openmaker/issues/1530)
 to the Number also sees the first match created by Set Field before
@@ -2597,14 +2599,29 @@ Result does, under the same conditions (see
 local comparison, inserts on saved rows 2 then 1 each return 0 and
 give state and count 2/2 then 2/3. Revert returns them to 0/0 and
 leaves the stored records unchanged. On the blank creation row the
-step still stops with error 3. FileMaker read 2/1 there while the
-price stayed entered, but OpenMaker would count the new line at once,
-and a second insert into that line is not supported
-([#2017](https://github.com/OpenMaker-Dev/openmaker/issues/2017)).
+step [begins a line](https://github.com/OpenMaker-Dev/openmaker/issues/2017)
+as Insert Calculated Result does. As in the local comparison, the
+first insert there gives 2/1. Selecting the new line again leaves
+the price, and a second insert into it gives 2/2. Count and Sum
+keep the saved prices, and Revert returns to 0/0 with the stored
+records unchanged. OpenMaker counts such a line once its field is left, when
+a step or the user saves its value, and keeps counting it until it is
+committed or discarded, even after a later Set Field replaces the
+saved value. FileMaker was read only before and after that point, and
+not for Set Field on such a line, so this rule is inferred. Insert
+Calculated Result begins lines through the same draft and follows the
+same rule, but its count was not compared with FileMaker. A later
+insert into the line must name the field the line began with, or a
+field a later Set Field assigned on the line once the window shows it,
+which follows the rule for an
+[assigned input](https://github.com/OpenMaker-Dev/openmaker/issues/1622)
+on a line the user began. Into another field of the line, even one the
+user typed into, it returns 3 and keeps what was typed.
 Insert Text into a line begun by Set Field follows Insert Calculated
 Result's rule for that case, which is inferred for Insert Text. Empty
-text on a portal row is refused (3). Commit after these inserts and
-the OnRecordRevert timing are unmeasured.
+text on a portal row is refused (3). Commit after these inserts, the
+OnRecordRevert timing and aggregates on a line entered again are
+unmeasured.
 
 [Deleting the only draft](https://github.com/OpenMaker-Dev/openmaker/issues/1803)
 leaves the parent open with state 2 and count 1. Commit Records or

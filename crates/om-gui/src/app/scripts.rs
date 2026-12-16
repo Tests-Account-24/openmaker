@@ -924,6 +924,7 @@ impl OpenMakerApp {
                         begun: Some(*id),
                         matched: false,
                         initial_number: None,
+                        inserted_line: None,
                         creation_parent: None,
                         first_related_key: None,
                         related_self: None,
@@ -997,6 +998,7 @@ impl OpenMakerApp {
                     begun: None,
                     matched: false,
                     initial_number: None,
+                    inserted_line: None,
                     creation_parent: None,
                     first_related_key: None,
                     related_self: None,
@@ -1203,6 +1205,7 @@ impl OpenMakerApp {
             begun: None,
             matched: false,
             initial_number: None,
+            inserted_line: None,
             creation_parent: None,
             first_related_key: None,
             related_self: None,
@@ -2565,6 +2568,7 @@ impl OpenMakerApp {
             if draft.typed.contains(&cell) {
                 let value = draft.cells.get(&cell).cloned().flatten();
                 draft.saved.insert(cell, value);
+                draft.field_saved();
             }
         }
     }
