@@ -20,8 +20,8 @@ use om_data::{
 use om_layout::{
     style::{ComponentStyle, TypeStyle},
     Color, ExternalObject, FieldObject, GraphicObject, Layout, LayoutDef, LayoutObject,
-    LibraryImage, LibraryImageFormat, ObjectStore, Part, Property, Rect, StyleSet, TabObject,
-    TabPanelObject, TextRun, ThemeStyles,
+    LibraryImage, LibraryImageFormat, ObjectStore, Part, PopoverButtonObject, PopoverObject,
+    Property, Rect, StyleSet, TabObject, TabPanelObject, TextRun, ThemeStyles,
 };
 
 struct DocumentProvider {
@@ -47,8 +47,10 @@ struct DocumentProvider {
     web_viewer: bool,
     /// The card is [`table_parts_card`] with these layout flags.
     table_parts: Option<u64>,
-    /// The card is [`navigation_card`].
+    /// The card is [`navigation_card`], with [`navigation_popovers`] if
+    /// `navigation_popovers`.
     navigation: bool,
+    navigation_popovers: bool,
     update_entered: Option<mpsc::Sender<()>>,
     update_gate: Option<mpsc::Receiver<()>>,
     /// Holds the page read that follows a save, like a slow server.
@@ -80,6 +82,7 @@ impl DocumentProvider {
             web_viewer: false,
             table_parts: None,
             navigation: false,
+            navigation_popovers: false,
             update_entered: None,
             update_gate: None,
             reload_gate: None,
@@ -500,6 +503,9 @@ impl DataProvider for DocumentProvider {
         }
         if self.navigation {
             navigation_card(&mut document.layout);
+        }
+        if self.navigation_popovers {
+            navigation_popovers(&mut document.layout);
         }
         if self.duplicate_field {
             let index = document
@@ -1001,6 +1007,42 @@ fn navigation_card(layout: &mut Layout) {
     layout.objects.root = vec![70, 5, 1, 3, 60, 71];
 }
 
+/// Popovers on [`navigation_card`]: two popover buttons at one place in
+/// the top navigation part, the front one stored first but attached last,
+/// whose popover lies in the body, and a popover button in the body whose
+/// popover's own close button lies where the bottom navigation part is.
+fn navigation_popovers(layout: &mut Layout) {
+    let button = |id, text: &str, popover_key, x, y| LayoutObject {
+        text: Some(text.into()),
+        popover_button: Some(PopoverButtonObject {
+            popover_key,
+            ..Default::default()
+        }),
+        ..object(id, 14, None, x, y, 110.0, 24.0)
+    };
+    let popover = |id, button_key, children, x, y, height| LayoutObject {
+        children,
+        popover: Some(PopoverObject {
+            button_key,
+            ..Default::default()
+        }),
+        ..object(id, 15, None, x, y, 320.0, height)
+    };
+    let mut close = button(97, "Close details", 96, 10.0, 144.0);
+    close.parent = Some(96);
+    layout.objects.objects.extend([
+        button(90, "Front", 92, 520.0, 10.0),
+        button(91, "Back", 93, 520.0, 10.0),
+        popover(92, 90, vec![94], 520.0, 90.0, 60.0),
+        label(94, Some(92), "Inside the navigation popover", 10.0, 10.0),
+        button(95, "Details", 96, 520.0, 129.0),
+        popover(96, 95, vec![98, 97], 460.0, 200.0, 174.0),
+        label(98, Some(96), "Inside the details popover", 10.0, 10.0),
+        close,
+    ]);
+    layout.objects.root.extend([91, 90, 92, 95, 96]);
+}
+
 /// Render the window to `name`.png in the `OM_SCREENSHOTS` folder and add
 /// `name: line` to the folder's `readback.txt`.
 fn shot(app: &mut common::App, name: &str, line: &str) {
@@ -1066,8 +1108,12 @@ fn browse_does_not_show_objects_in_the_layout_workspace() {
 }
 
 fn open_provider(provider: DocumentProvider) -> common::App {
+    open_provider_sized(provider, egui::vec2(1060.0, 760.0))
+}
+
+fn open_provider_sized(provider: DocumentProvider, size: egui::Vec2) -> common::App {
     let total = provider.rows.len().to_string();
-    let mut app = common::harness(Box::new(provider));
+    let mut app = common::harness_sized(Box::new(provider), size);
     common::fill(&mut app, "Path", "fmnet:/cards.example.invalid/Cards.fmp12");
     common::click(&mut app, "Open");
     common::wait_for_label(&mut app, "CLIENT CARD");
@@ -2648,6 +2694,10 @@ fn zoomed_form_keeps_chrome_size_and_edits_the_clicked_field() {
         app.run_steps(3);
         assert!(common::text_field(&app, field).is_focused(), "{field}");
     }
+    // The zoomed rest between the parts takes the pointer too.
+    let given = common::text_field(&app, "Given").rect();
+    click_at(&mut app, given.center());
+    assert!(common::text_field(&app, "Given").is_focused());
     common::click(&mut app, "Table View");
     common::wait_until(&mut app, "the table", |app| {
         app.query_by_role_and_label(Role::Label, "Given").is_some()
@@ -2655,6 +2705,62 @@ fn zoomed_form_keeps_chrome_size_and_edits_the_clicked_field() {
     let [table_top, table_bottom, table_title] = parts(&app);
     assert_eq!((table_top, table_bottom), (top, bottom));
     assert!((table_title.width() - title.width() * 1.5).abs() < 0.1);
+    let emery = app
+        .get_all_by_role_and_label(Role::TextInput, "Given")
+        .nth(1)
+        .expect("second record's Given cell")
+        .rect();
+    click_at(&mut app, emery.center());
+    common::wait_until(&mut app, "the clicked row's record", |app| {
+        common::record_number(app) == "2"
+    });
+}
+
+/// Popovers on a layout with navigation parts (#981). A popover of the
+/// zoomed rest shows over them, so its controls stay within reach; of two
+/// navigation buttons at one place the one attached last takes the click,
+/// as in Form view's rest; and a popover a navigation button opens stays at
+/// 100% with it, though it lies in the body.
+#[test]
+fn popovers_show_over_navigation_parts_and_follow_their_buttons() {
+    let mut provider = DocumentProvider::new(false);
+    provider.navigation = true;
+    provider.navigation_popovers = true;
+    // Short enough that the bottom navigation part covers where the
+    // details popover's close button lies.
+    let mut app = open_provider_sized(provider, egui::vec2(1060.0, 481.0));
+    let toggled = |app: &common::App, label: &str| {
+        app.get_by_role_and_label(Role::Button, label)
+            .accesskit_node()
+            .toggled()
+            == Some(egui::accesskit::Toggled::True)
+    };
+    app.get_by_role_and_label(Role::Button, "Details").click();
+    common::wait_for_label(&mut app, "Inside the details popover");
+    let close = app
+        .get_by_role_and_label(Role::Button, "Close details")
+        .rect();
+    let strip = app.get_by_label("BOTTOM NAVIGATION").rect();
+    assert!(
+        close.bottom() > strip.top(),
+        "probe setup: the close button {close:?} must reach the bottom navigation part {strip:?}"
+    );
+    click_at(&mut app, close.center());
+    assert!(app.query_by_label("Inside the details popover").is_none());
+    assert!(!toggled(&app, "Details"));
+
+    let front = app.get_by_role_and_label(Role::Button, "Front").rect();
+    click_at(&mut app, front.center());
+    assert!(toggled(&app, "Front"));
+    assert!(!toggled(&app, "Back"));
+    let inside = app.get_by_label("Inside the navigation popover").rect();
+    common::open_menu(&mut app, "View");
+    common::click(&mut app, "Zoom In");
+    app.run_steps(2);
+    assert_eq!(
+        app.get_by_label("Inside the navigation popover").rect(),
+        inside
+    );
 }
 
 /// A manual capture of the web viewer's own note (#391): one window, at

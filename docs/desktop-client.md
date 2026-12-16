@@ -1505,8 +1505,17 @@ was measured doing so in Table view only
 ([layout-model.md](re/layout-model.md) 4.2); Form and List view follow the
 documentation [I]. The parts paint in a layer of their own over the zoomed
 one (`zoom::show_unzoomed`), so a popover one of them opens shows over the
-rest of the layout. Their fields come after the rest's in paint order,
-which decides Tab's order on a layout with no tab order of its own.
+rest of the layout; only the parts and that popover take the pointer
+there. A popover Form view's rest opens paints over the parts in turn, at
+the zoom and clipped to the document's area rather than to the space
+between the parts, so its controls stay within reach
+(`zoom::show_raised`); the wheel over it scrolls its own portals but not
+the layout. A popover goes with its button: one in the body that a
+navigation part's button opens stays at 100% with the part, and the
+other way round (OpenMaker's choice). A navigation part's objects stack
+in the layout's attach order, as Form view's do. Their fields come after
+the rest's in paint order, which decides Tab's order on a layout with no
+tab order of its own.
 
 Table view draws its grid, header and scroll areas in the zoomed layer too,
 whatever the layout (the grid is the found set's), so column widths, rows

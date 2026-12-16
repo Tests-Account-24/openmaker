@@ -104,6 +104,10 @@ pub(crate) struct DocumentState {
     /// this document's next paint, in its own viewport.
     popover_button_focus: Option<(u64, u64)>,
     popover_paint: PopoverPaint,
+    /// Navigation parts show over Form view's layout (`navigation_parts`):
+    /// its open popover paints over them, as `lifted_popover`.
+    lift_popover: bool,
+    lifted_popover: Option<LiftedPopover>,
     /// The open popover's surface, as of the last frame.
     popover_surface: Option<egui::Id>,
     pub capabilities: RecordCapabilities,
@@ -930,6 +934,15 @@ struct RaisedPopover {
     growth: egui::Vec2,
     record_index: u64,
     portal: Option<PortalRow>,
+}
+
+/// Form view's open popover, which `navigation_parts` paints over the
+/// navigation parts: where the traversal reached it, the zoom layer's
+/// transform, and the wheel held from the layout under it.
+struct LiftedPopover {
+    raised: RaisedPopover,
+    to_global: egui::emath::TSTransform,
+    wheel: Option<egui::Vec2>,
 }
 
 impl DocumentState {
@@ -3972,7 +3985,7 @@ fn show_form(
                 // An open popover floats above the layout's other objects.
                 // It paints last, and only where the traversal reaches it
                 // through visible containers. The wheel over it is its own.
-                let wheel = hold_popover_wheel(ui, state.popover_surface.take());
+                let mut wheel = hold_popover_wheel(ui, state.popover_surface.take());
                 state.popover_paint = PopoverPaint::Defer(None);
                 // The navigation parts' objects are theirs.
                 let mut visited: BTreeSet<u64> = layout
@@ -3980,11 +3993,8 @@ fn show_form(
                     .objects
                     .iter()
                     .filter(|object| {
-                        object.parent.is_none()
-                            && layout
-                                .parts
-                                .iter()
-                                .any(|part| is_navigation(part) && in_part(object, part))
+                        let placed = placed_by(&state.layout_cache, layout, object);
+                        object.parent.is_none() && in_navigation(layout, placed)
                     })
                     .map(|object| object.id)
                     .collect();
@@ -4022,9 +4032,23 @@ fn show_form(
                         );
                     }
                 }
+                let mut raised = std::mem::take(&mut state.popover_paint);
+                if let (PopoverPaint::Defer(Some(lifted)), true) = (&raised, state.lift_popover) {
+                    // Under navigation parts it paints after them
+                    // (`navigation_parts`): they would hide its controls
+                    // past the viewport's edges.
+                    state.lifted_popover = Some(LiftedPopover {
+                        raised: *lifted,
+                        to_global: ui
+                            .ctx()
+                            .layer_transform_to_global(ui.layer_id())
+                            .unwrap_or_default(),
+                        wheel: wheel.take(),
+                    });
+                    raised = PopoverPaint::InPlace;
+                }
                 release_popover_wheel(ui, wheel);
-                if let PopoverPaint::Defer(Some(raised)) = std::mem::take(&mut state.popover_paint)
-                {
+                if let PopoverPaint::Defer(Some(raised)) = raised {
                     visited.remove(&raised.id);
                     paint_object(
                         ui,
@@ -4561,6 +4585,44 @@ fn in_part(object: &LayoutObject, part: &om_layout::Part) -> bool {
         .is_some_and(|bounds| bounds.top >= part.top && bounds.top < part.bottom())
 }
 
+fn in_navigation(layout: &om_layout::Layout, object: &LayoutObject) -> bool {
+    layout
+        .parts
+        .iter()
+        .any(|part| is_navigation(part) && in_part(object, part))
+}
+
+/// The object whose top edge places `object`, one with no parent, in a
+/// part (`in_part`): itself, but a popover whose button is on the other
+/// side of a navigation part's edge goes with the button's top-level
+/// object, so that it zooms and scrolls as its button does (#981).
+fn placed_by<'a>(
+    cache: &layout_cache::LayoutCache,
+    layout: &'a om_layout::Layout,
+    object: &'a LayoutObject,
+) -> &'a LayoutObject {
+    let Some(button) = object.popover.as_ref().map(|popover| popover.button_key) else {
+        return object;
+    };
+    let mut opener = cache.object(layout, button);
+    // Bounded: a malformed file's parents can form a cycle.
+    for _ in 0..layout.objects.objects.len() {
+        match opener.and_then(|opener| opener.parent) {
+            Some(parent) => opener = cache.object(layout, parent),
+            None => break,
+        }
+    }
+    match opener {
+        Some(opener)
+            if opener.parent.is_none()
+                && in_navigation(layout, opener) != in_navigation(layout, object) =>
+        {
+            opener
+        }
+        _ => object,
+    }
+}
+
 /// Browse's top and bottom navigation parts at the window's top and bottom,
 /// at 100%, while `rest` draws the rest of the layout between them, zoomed
 /// and scrolled. Claris's "Layout part types" says navigation parts cannot
@@ -4626,6 +4688,7 @@ pub(crate) fn navigation_parts(
     // The rest takes what the navigation parts leave, however little.
     let rest_top = area.top() + height(&top);
     let rest_bottom = (area.bottom() - height(&bottom)).max(rest_top);
+    state.lift_popover = true;
     ui.scope_builder(
         UiBuilder::new().max_rect(Rect::from_x_y_ranges(
             area.x_range(),
@@ -4633,6 +4696,7 @@ pub(crate) fn navigation_parts(
         )),
         |ui| rest(ui, state, actions),
     );
+    state.lift_popover = false;
     release_popover_wheel(ui, wheel);
     // In the layer's coordinates, whose origin is the area's.
     let width = finite_size(layout.width()).max(area.width());
@@ -4667,11 +4731,14 @@ pub(crate) fn navigation_parts(
             .filter(|_| view == ViewMode::Form && session.empty_field_alert().is_some())
             .and_then(egui::Response::interact_pointer_pos);
         // An open popover paints over the parts' other objects, as Form
-        // view's does over the layout's.
+        // view's does over the layout's. Each part and the popover paint
+        // in a child placed where it is: a Ui's own hover area spans what
+        // it holds from its top-left corner, and the layer's must not reach
+        // over the rest (`zoom::show_unzoomed`).
         state.popover_paint = PopoverPaint::Defer(None);
         for (part, rect) in placed {
             paint_part(
-                ui,
+                &mut ui.new_child(UiBuilder::new().max_rect(rect)),
                 session,
                 document,
                 state,
@@ -4683,23 +4750,49 @@ pub(crate) fn navigation_parts(
             );
         }
         if let PopoverPaint::Defer(Some(raised)) = std::mem::take(&mut state.popover_paint) {
-            paint_object(
-                ui,
-                session,
-                document,
-                state,
-                calc,
-                raised.origin,
-                raised.growth,
-                raised.id,
-                raised.record_index,
-                raised.portal,
-                actions,
-                &mut BTreeSet::new(),
-            );
+            if let Some(rect) = raised_bounds(layout, state, &raised) {
+                paint_object(
+                    &mut ui.new_child(UiBuilder::new().max_rect(rect)),
+                    session,
+                    document,
+                    state,
+                    calc,
+                    raised.origin,
+                    raised.growth,
+                    raised.id,
+                    raised.record_index,
+                    raised.portal,
+                    actions,
+                    &mut BTreeSet::new(),
+                );
+            }
         }
         state.empty_field_click = None;
     });
+    // Form view's open popover, over the parts and clipped to the
+    // document's area, with the zoom layer's transform.
+    if let Some(lifted) = state.lifted_popover.take() {
+        release_popover_wheel(ui, lifted.wheel);
+        let raised = lifted.raised;
+        if let Some(rect) = raised_bounds(layout, state, &raised) {
+            zoom::show_raised(&mut strips, lifted.to_global, area, rect, |ui| {
+                paint_object(
+                    ui,
+                    session,
+                    document,
+                    state,
+                    calc,
+                    raised.origin,
+                    raised.growth,
+                    raised.id,
+                    raised.record_index,
+                    raised.portal,
+                    actions,
+                    &mut BTreeSet::new(),
+                );
+            });
+        }
+    }
     if let Some(focus_first) = focus_first {
         for stop in &mut state.tab_stops[stops..] {
             stop.departure_only = true;
@@ -4707,6 +4800,19 @@ pub(crate) fn navigation_parts(
         state.focus_first = focus_first;
     }
     clicked
+}
+
+/// Where an open popover the traversal noted paints, in its layer.
+fn raised_bounds(
+    layout: &om_layout::Layout,
+    state: &DocumentState,
+    raised: &RaisedPopover,
+) -> Option<Rect> {
+    state
+        .layout_cache
+        .bounds(layout, raised.id, raised.growth)
+        .map(|rect| rect.translate(raised.origin.to_vec2()))
+        .filter(|rect| rect.is_finite())
 }
 
 /// Why List view shows no sub-summary parts, above its records.
@@ -4823,8 +4929,22 @@ fn paint_part(
     let origin = rect.min - vec2(0.0, part.top as f32);
     let growth = vec2((rect.width() - layout.width() as f32).max(0.0), 0.0);
     let mut seen = BTreeSet::new();
-    for object in &layout.objects.objects {
-        if object.parent.is_some() || !in_part(object, part) {
+    // A navigation part's objects paint as Form view's layout does, the
+    // top-level objects in attach order and then any the file leaves out
+    // of it (layout-model.md 5.1); the parts List and Table view draw, in
+    // stored order.
+    let roots = if is_navigation(part) {
+        &layout.objects.root[..]
+    } else {
+        &[]
+    };
+    let listed: Vec<_> = roots
+        .iter()
+        .filter_map(|&id| state.layout_cache.object(layout, id))
+        .collect();
+    for object in listed.into_iter().chain(&layout.objects.objects) {
+        if object.parent.is_some() || !in_part(placed_by(&state.layout_cache, layout, object), part)
+        {
             continue;
         }
         paint_object(
