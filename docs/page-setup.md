@@ -68,18 +68,30 @@ margins are divided by the scale too, so they stay the same on paper. US
 Letter landscape at 50% gives a 1584 x 1224 page whose printable area
 starts 36 points from its left and top edges, as in FileMaker Pro's PDFs
 ([#954](https://github.com/OpenMaker-Dev/openmaker/issues/954),
-[file format](re/file-format.md) 3.8). Pro's printable area ends 80 points
-from the right and 36 from the bottom, OpenMaker's 36 and 80: its
-landscape margins do not turn
-([#2226](https://github.com/OpenMaker-Dev/openmaker/issues/2226)). Pictures,
-SVGs and button icons are sampled for the size they print at on the
-sheet, so a PDF printed to fit its sheet has as many pixels an inch as at
-100%; how FileMaker samples them is unmeasured.
+[file format](re/file-format.md) 3.8). A separate Pro export of US Letter
+landscape at 90% gave an 880 x 680 page whose clip starts 20 points from
+the left (18 divided by 0.9; the
+[#1409](https://github.com/OpenMaker-Dev/openmaker/issues/1409) runs in
+[layout model](re/layout-model.md)). Other papers and scales are inferred
+to follow the same rule. Pro's printable area ends 80 points from the
+right and 36 from the bottom, OpenMaker's 36 and 80: its landscape
+margins do not turn
+([#2226](https://github.com/OpenMaker-Dev/openmaker/issues/2226)).
+Pictures, SVGs and button icons are sampled for the size they print at on
+the sheet: container pictures up to 300 pixels an inch, SVGs and icons up
+to 288, each capped at 8,192 pixels a side; a picture with fewer pixels
+keeps the ones it has. How FileMaker samples them is unmeasured. At very
+small scales the page passes 14,400 points a side (US Letter portrait
+below about 5.5%), the page-size limit some PDF readers document, Acrobat
+among them, so such a PDF may show cut off there; how FileMaker Pro
+writes pages that large is unmeasured.
 
 Print keeps each page on the sheet: it sends a PDF whose media box is the
 sheet, with the layout scaled onto it, and asks the printer for no further
-scaling ([printing](printing.md)). At 100% it is the same PDF as Save
-Records as PDF's, byte for byte. How FileMaker Pro prints at a scale is
+scaling ([printing](printing.md)). At 100%, for the same records, it is
+the same PDF as Save Records as PDF's with its default Page Only initial
+view, byte for byte (a saved PDF with another initial view also names that
+view). How FileMaker Pro prints at a scale is
 unmeasured. Inferred, unverified parity
 ([#871](https://github.com/OpenMaker-Dev/openmaker/issues/871)): the 1%–1000%
 bounds are OpenMaker's (FileMaker Pro's are unmeasured; Claris documents scale
