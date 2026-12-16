@@ -110,6 +110,9 @@ pub(crate) struct MenuContext<'a> {
     pub layout_history: (bool, bool),
     /// The active Layout mode tool can take Edit > Select All.
     pub layout_select_all: bool,
+    /// ...and choosing it now runs Select Same: its modifier is held and
+    /// the selection has a kind to match.
+    pub layout_select_same: bool,
     /// Layout mode has an object selected that can be deleted (Edit >
     /// Clear).
     pub layout_delete: bool,
@@ -680,7 +683,11 @@ fn edit_menu(rows: &mut dyn MenuRows, context: &MenuContext<'_>, actions: &mut V
             false,
             context.layout_select_all,
         ) {
-            actions.push(Action::SelectAllLayoutObjects);
+            actions.push(if context.layout_select_same {
+                Action::SelectSameLayoutObjects
+            } else {
+                Action::SelectAllLayoutObjects
+            });
         }
     } else if rows.item("Select All", Some(shortcuts::SELECT_ALL), false, own) {
         actions.push(Action::EditField(EditCommand::SelectAll));

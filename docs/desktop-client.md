@@ -2653,9 +2653,24 @@ stored tab order.
   Objects. Blank canvas clicks clear selection. With the Selection tool,
   Edit > Select All (Cmd/Ctrl+A) selects standalone objects, locked objects,
   each group as one, both tab panels and their contents, and field drafts.
-  The front panel stays active. OpenMaker maps its Shape Tools button to
-  the Rectangle tool for Select All. This selects ungrouped rectangles,
-  including those on inactive panels, and returns to the Selection tool.
+  The front panel stays active. With another tool, Select All selects the
+  objects of that tool's kind, including those on inactive panels, and
+  returns to the Selection tool: Text Tools selects text objects, Field
+  Tools fields and field drafts, Button Tools buttons, and Portal portals.
+  OpenMaker maps its Shape Tools button to the Rectangle tool, since it has
+  no sub-tools. Only the Selection and Rectangle tools were compared with
+  FileMaker; the others follow Claris's description. Panel Tools, Chart and
+  Web Viewer have no Select All
+  ([#1968](https://github.com/OpenMaker-Dev/openmaker/issues/1968)).
+  Select Same (Cmd+Option+A on macOS, Ctrl+Shift+A elsewhere, or Edit >
+  Select All chosen with Shift held, Option on macOS) works with the
+  Selection tool. It selects the objects of each selected object's kind,
+  in the same way a tool's Select All does, and leaves the tool alone.
+  With a rectangle selected it matched FileMaker. Matching every selected
+  kind when several are selected is OpenMaker's choice. Panels, and
+  objects inside groups, portals and popovers, have no kind to match. The
+  macOS menu bar keeps the label Select All while Option is held
+  ([#1969](https://github.com/OpenMaker-Dev/openmaker/issues/1969)).
   Selected shapes on inactive panels get outlines.
   The combined handles span the visible selection. Locked objects can be
   selected and refuse frame edits and deletion. A box starting on blank
@@ -2667,8 +2682,10 @@ stored tab order.
   control and label outlines use the saved tab geometry. The modified marquee uses
   the documented containment rule. That variant has not been tested in
   FileMaker. Select All treats slide panels like tab panels and a portal
-  as one object, both unverified against FileMaker. Other tool-specific
-  Select All actions, Select Same and popover-scoped boxes remain unavailable.
+  as one object, both unverified against FileMaker. Unlike a marquee, Select
+  All draws no tab-label outlines
+  ([#1970](https://github.com/OpenMaker-Dev/openmaker/issues/1970)).
+  Popover-scoped boxes remain unavailable.
   Draft text, buttons and portals keep their existing editors. Dragging any
   selected movable member moves the whole selection, including a mix of saved
   objects and unsaved field drafts. Origins snap to whole points, keeping

@@ -1,4 +1,4 @@
-//! Select All and marquee rules for the layout hierarchy.
+//! Select All, Select Same and marquee rules for the layout hierarchy.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -8,6 +8,12 @@ use crate::{GeomRect, ObjectGeom};
 
 pub const ID: &str = "select-all-layout-objects";
 pub const LABEL: &str = "Select All";
+/// Selecting the objects of the selected objects' kinds. FileMaker runs it
+/// as Edit > Select All with Option held on macOS (labeled Select Same) or
+/// Shift held on Windows, and as Command-Option-A or Ctrl+Shift+A
+/// (client-ui.md, "Select All").
+pub const SAME_ID: &str = "select-same-layout-objects";
+pub const SAME_LABEL: &str = "Select Same";
 
 /// The kind of selection requested by the active tool.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -37,6 +43,40 @@ impl SelectAll {
             (Self::Kind(requested), Target::Object(kind)) => kind == requested,
             (Self::Kind(_), _) => false,
         }
+    }
+}
+
+/// The object kinds Select Same selects: those of the selected objects
+/// that Select All can select by kind. Panels, and objects inside groups,
+/// portals, button bars and popovers, add none, so a selection of only
+/// those has nothing to match. Taking every selected kind, rather than
+/// one, is OpenMaker's choice: FileMaker documents one selected object.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SameKinds(Vec<ObjectKind>);
+
+impl SameKinds {
+    pub fn of(selected: impl IntoIterator<Item = Target>) -> Self {
+        let mut kinds = Vec::new();
+        for target in selected {
+            if let Target::Object(kind) = target {
+                if !kinds.contains(&kind) {
+                    kinds.push(kind);
+                }
+            }
+        }
+        Self(kinds)
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    /// Whether to include a present, finite frame, as the active tool's
+    /// Select All of one of these kinds would.
+    pub fn includes(&self, target: Target) -> bool {
+        self.0
+            .iter()
+            .any(|&kind| SelectAll::Kind(kind).includes(target))
     }
 }
 
