@@ -118,6 +118,17 @@ pub(crate) fn options() -> Options {
     }
 }
 
+/// What identifies a portal move after exit triggers (13.24). Object
+/// IDs belong to one layout. An unbound Go to Field still has the
+/// original field reference to look up on a different layout.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum PortalTarget {
+    Bound((u32, i64)),
+    Field(u32, FieldRef),
+    Object(u32),
+    Leave,
+}
+
 /// An action a step started that waits for pre-event triggers.
 #[derive(Clone, Debug)]
 pub(crate) enum Act {
@@ -161,9 +172,7 @@ pub(crate) enum Act {
     /// Row's Select; the record stays open (Go to Field [ ] commits; this
     /// does not).
     Portal {
-        /// Layout and parent of a related record or draft that the move
-        /// must keep across exit triggers.
-        row_owner: Option<(u32, i64)>,
+        target: PortalTarget,
         row: Option<PortalRow>,
         select: bool,
     },
@@ -1691,12 +1700,21 @@ impl<'a> WorkerHost<'a> {
             Act::Portal {
                 row,
                 select,
-                row_owner,
+                target,
             } => {
                 let state = &self.s.file.window.state;
-                if row_owner.is_some() && row_owner != state.layout.zip(state.record) {
-                    return Err(ErrorCode::RECORD_MISSING.into());
-                }
+                let row = match target {
+                    PortalTarget::Bound(owner) if Some(owner) != state.layout.zip(state.record) => {
+                        return Err(ErrorCode::RECORD_MISSING.into());
+                    }
+                    PortalTarget::Object(layout) if Some(layout) != state.layout => {
+                        return Err(HostError::Unsupported);
+                    }
+                    PortalTarget::Field(layout, field) if Some(layout) != state.layout => {
+                        Some(self.portal_field_after_switch(field)?)
+                    }
+                    _ => row,
+                };
                 let row = match row {
                     Some(mut row) => {
                         let portal = self.portal_by_id(row.object);
@@ -1713,7 +1731,7 @@ impl<'a> WorkerHost<'a> {
                                 // next write cannot use the first related record.
                                 let window = &mut self.s.file.window;
                                 if number.is_err()
-                                    && row_owner.is_some()
+                                    && matches!(target, PortalTarget::Bound(_))
                                     && window.state.portal.is_none()
                                     && window.state.focus.is_none()
                                 {

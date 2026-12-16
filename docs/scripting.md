@@ -593,6 +593,16 @@ and OnWindowTransaction, as FileMaker Server's engine answered them
   brings the editor's tab panel forward when it enters a portal field
   or a [field of the layout's own table](https://github.com/OpenMaker-Dev/openmaker/issues/1687),
   with or without Select/perform (inferred without it for a portal).
+  If [an exit trigger changes layouts](https://github.com/OpenMaker-Dev/openmaker/issues/1688)
+  before Go to Field enters a portal, OpenMaker looks for the field
+  on the new layout. An empty layout gives error 102. A duplicate
+  layout brings the portal's panel forward and enters its first row.
+  These cases matched FileMaker Pro. Matching by occurrence and field
+  when object IDs are reused is inferred. If the step already chose
+  a related record or draft, changing layouts still gives 101.
+  OpenMaker stops the script with error 3 if the move has only an
+  object ID from the old layout or if the new layout shows the field
+  outside a matching portal. These refusals are unmeasured in FileMaker Pro.
   In Browse, Go to Field selects a [calendar date](https://github.com/OpenMaker-Dev/openmaker/issues/1702)
   of the layout's own table when it enters the field. The script sees
   the selection before the editor is drawn. The trials used calendars

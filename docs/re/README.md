@@ -268,6 +268,7 @@ before a capture session (`defaults export com.filemaker.client.pro12
 | F166 | A refusing OnRecordCommit blocked Go to Record outside a transaction. Inside one, Go to Record and Commit Records succeeded without calling the trigger. | observation (FileMaker Pro 26.1.1, [#1883](https://github.com/OpenMaker-Dev/openmaker/issues/1883)) | [script-runtime.md 13.10](script-runtime.md#1310-transactions-u9-s05-s07) |
 | F167 | Four button labels started 25 pt inside the frame, clear of separate minus buttons. The left padding was on the inner border component. | observation (FileMaker Pro on macOS, [#1921](https://github.com/OpenMaker-Dev/openmaker/issues/1921)) | [layout-model.md 5.6.1](layout-model.md#561-button-label-type-displaytype) |
 | F168 | Popover buttons displayed library icons that no ordinary button or graphic on the layout used. Their keys led to SVG streams under the same catalog root. | observation (FileMaker Pro on macOS, [#1061](https://github.com/OpenMaker-Dev/openmaker/issues/1061)) | [library-images.md](library-images.md) |
+| F169 | When OnObjectExit changed layouts during Go to Field into a portal, an empty layout gave 102 and no active row. A duplicate layout brought the portal panel forward and entered row 1. | observation (FileMaker Pro 26.1.1, [#1688](https://github.com/OpenMaker-Dev/openmaker/issues/1688)) | [script-runtime.md 13.24](script-runtime.md#1324-portal-rows-s35-portals) |
 
 ## Tooling notes
 

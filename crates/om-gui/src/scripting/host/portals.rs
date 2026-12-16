@@ -63,7 +63,7 @@ use om_layout::ObjectKind;
 use super::super::window::{Cells, PreparedDraft, RelatedDraft, RelatedSelfPreview};
 use super::super::PortalRow;
 use super::writes::{cell_of, Assignment};
-use super::{data_error, note_failure, Act, WorkerHost, BEGUN_RECORD};
+use super::{data_error, note_failure, Act, PortalTarget, WorkerHost, BEGUN_RECORD};
 use crate::scripting::PortalIdentity as Row;
 use crate::worker::{LineParent, LinePreview};
 
@@ -262,7 +262,7 @@ impl super::Held {
     fn held_row(&mut self, window: u32, owner: Option<(u32, i64)>) -> Option<&mut PortalRow> {
         match &mut self.act {
             Act::Portal {
-                row_owner: Some(parent),
+                target: PortalTarget::Bound(parent),
                 row: Some(row),
                 ..
             } if self.window == window && Some(*parent) == owner => Some(row),
@@ -1055,14 +1055,14 @@ impl WorkerHost<'_> {
         };
         // Choose from the same rows we numbered. A trigger may remove
         // this record or draft before the step can enter it.
+        let layout = self
+            .s
+            .file
+            .window
+            .state
+            .layout
+            .ok_or(ErrorCode::RECORD_MISSING)?;
         let identity = if found {
-            let layout = self
-                .s
-                .file
-                .window
-                .state
-                .layout
-                .ok_or(ErrorCode::RECORD_MISSING)?;
             let (id, _) = self
                 .found_row(layout, row)?
                 .ok_or(ErrorCode::RECORD_MISSING)?;
@@ -1104,10 +1104,12 @@ impl WorkerHost<'_> {
             repetition,
         };
         if found {
-            let state = &self.s.file.window.state;
-            let (layout, from) = state
-                .layout
-                .zip(state.record)
+            let from = self
+                .s
+                .file
+                .window
+                .state
+                .record
                 .ok_or(ErrorCode::RECORD_MISSING)?;
             self.run_act(
                 Act::FoundRow {
@@ -1125,7 +1127,7 @@ impl WorkerHost<'_> {
             // row if the trigger starts a draft there.
             self.run_act(
                 Act::Portal {
-                    row_owner: None,
+                    target: PortalTarget::Object(layout),
                     row: Some(target),
                     select,
                 },
@@ -1295,7 +1297,7 @@ impl WorkerHost<'_> {
             }
             return self.run_act(
                 Act::Portal {
-                    row_owner: None,
+                    target: PortalTarget::Object(layout),
                     row: Some(PortalRow {
                         object: portal.object,
                         occurrence: portal.occurrence,
@@ -1311,7 +1313,12 @@ impl WorkerHost<'_> {
             );
         }
         if let Some(portal) = self.portal_of(id) {
-            return self.enter_portal_field(portal, id, (repetition.max(1), false));
+            return self.enter_portal_field(
+                portal,
+                id,
+                (repetition.max(1), false),
+                PortalTarget::Object(layout),
+            );
         }
         let result = match field {
             Some(field) => self.run_act(
@@ -1372,7 +1379,7 @@ impl WorkerHost<'_> {
     pub(super) fn leave_objects(&mut self) -> HostResult {
         self.run_act(
             Act::Portal {
-                row_owner: None,
+                target: PortalTarget::Leave,
                 row: None,
                 select: false,
             },
@@ -1403,7 +1410,7 @@ impl WorkerHost<'_> {
             .ok_or(ErrorCode::RECORD_MISSING)?;
         self.run_act(
             Act::Portal {
-                row_owner: Some(owner),
+                target: PortalTarget::Bound(owner),
                 row: Some(row),
                 select,
             },
@@ -1419,11 +1426,39 @@ impl WorkerHost<'_> {
         portal: Portal,
         object: u64,
         (repetition, select): (u32, bool),
+        target: PortalTarget,
     ) -> HostResult {
+        let row = self.portal_entry_row(portal, object, repetition)?;
+        if row.identity.is_some() {
+            return self.enter_bound_row(row, select);
+        }
+        self.run_act(
+            Act::Portal {
+                target,
+                row: Some(row),
+                select: select && row.field.is_some(),
+            },
+            0,
+        )?;
+        if row.field.is_none() {
+            return Err(ErrorCode::RECORD_MISSING.into());
+        }
+        Ok(())
+    }
+
+    fn portal_entry_row(
+        &mut self,
+        portal: Portal,
+        object: u64,
+        repetition: u32,
+    ) -> HostResult<PortalRow> {
         if let Some(mut row) = self.active_related_row(&portal) {
+            // A trigger can select a row on the new layout. Never fall
+            // back to its position if that row has already disappeared.
+            row.identity.ok_or(ErrorCode::RECORD_MISSING)?;
             row.field = Some(object);
             row.repetition = repetition;
-            return self.enter_bound_row(row, select);
+            return Ok(row);
         }
         // Its first drawn row: the initial row.
         let (offset, rows) = self.numbered_rows(&portal)?;
@@ -1440,27 +1475,15 @@ impl WorkerHost<'_> {
             .filter(|r| r.object == portal.object && r.row > 0)
             .map_or(first, |r| r.row);
         let some = rows >= first;
-        self.run_act(
-            Act::Portal {
-                row_owner: None,
-                row: Some(PortalRow {
-                    object: portal.object,
-                    occurrence: portal.occurrence,
-                    row: if some { row.clamp(first, rows) } else { 0 },
-                    identity: None,
-                    binding: crate::scripting::PortalBinding::Position,
-                    field: some.then_some(object),
-                    repetition: if some { repetition } else { 1 },
-                }),
-                // Go to Field [Select/perform] selects the field's text.
-                select: select && some,
-            },
-            0,
-        )?;
-        if !some {
-            return Err(ErrorCode::RECORD_MISSING.into());
-        }
-        Ok(())
+        Ok(PortalRow {
+            object: portal.object,
+            occurrence: portal.occurrence,
+            row: if some { row.clamp(first, rows) } else { 0 },
+            identity: None,
+            binding: crate::scripting::PortalBinding::Position,
+            field: some.then_some(object),
+            repetition: if some { repetition } else { 1 },
+        })
     }
 
     /// The name of the active portal object, or of the field in its row
@@ -1529,6 +1552,44 @@ impl WorkerHost<'_> {
         Some((field, table))
     }
 
+    fn related_field_object(&mut self, field: FieldRef) -> Option<(u32, u64)> {
+        let layout = self.s.file.window.state.layout?;
+        let render = self.render(layout)?;
+        let object = render
+            .layout
+            .objects
+            .objects
+            .iter()
+            .find(|o| {
+                o.field_spec().is_some_and(|s| {
+                    om_layout::occurrence_id(s.table_key) == Some(field.occurrence)
+                        && s.field_id() == Some(field.field)
+                })
+            })
+            .map(|o| o.id)?;
+        let repetitions = self
+            .schema()
+            .and_then(|s| s.field(field.occurrence, field.field))
+            .map_or(1, |f| f.repetitions.max(1));
+        (field.repetition.max(1) <= repetitions).then_some((layout, object))
+    }
+
+    /// The exit already ran. Resolve the destination without firing another exit.
+    pub(super) fn portal_field_after_switch(&mut self, field: FieldRef) -> HostResult<PortalRow> {
+        let (_, object) = self
+            .related_field_object(field)
+            .ok_or(ErrorCode::FIELD_MISSING)?;
+        let portal = self.portal_of(object).ok_or(HostError::Unsupported)?;
+        if portal.occurrence != field.occurrence {
+            return Err(HostError::Unsupported);
+        }
+        let row = self.portal_entry_row(portal, object, field.repetition.max(1))?;
+        if row.field.is_none() {
+            return Err(ErrorCode::RECORD_MISSING.into());
+        }
+        Ok(row)
+    }
+
     /// Go to Field into a field of a related occurrence (s35 A3): the
     /// field of a portal of that occurrence, entered in the active row,
     /// else the first row (a portal without rows: 101); a related field
@@ -1536,34 +1597,19 @@ impl WorkerHost<'_> {
     /// repetition it does not have, is 102. A missing active row stays
     /// the target so a later write also fails.
     pub(super) fn go_to_portal_field(&mut self, field: FieldRef, select: bool) -> HostResult {
-        let object = self.s.file.window.state.layout.and_then(|layout| {
-            let render = self.render(layout)?;
-            render
-                .layout
-                .objects
-                .objects
-                .iter()
-                .find(|o| {
-                    o.field_spec().is_some_and(|s| {
-                        om_layout::occurrence_id(s.table_key) == Some(field.occurrence)
-                            && s.field_id() == Some(field.field)
-                    })
-                })
-                .map(|o| o.id)
-        });
-        let repetitions = self
-            .schema()
-            .and_then(|s| s.field(field.occurrence, field.field))
-            .map_or(1, |f| f.repetitions.max(1));
-        let Some(object) = object.filter(|_| field.repetition.max(1) <= repetitions) else {
+        let Some((layout, object)) = self.related_field_object(field) else {
             self.leave_objects()?;
             return Err(ErrorCode::FIELD_MISSING.into());
         };
         // Act::Portal applies Select/perform only after the exit triggers agree.
         match self.portal_of(object) {
             Some(portal) => {
-                let entered =
-                    self.enter_portal_field(portal, object, (field.repetition.max(1), select));
+                let entered = self.enter_portal_field(
+                    portal,
+                    object,
+                    (field.repetition.max(1), select),
+                    PortalTarget::Field(layout, field),
+                );
                 // Clearing a missing active target would send the next
                 // Set Field to the first related record.
                 if entered.is_err() && self.active_related_row(&portal).is_none() {
