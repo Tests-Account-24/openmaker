@@ -555,6 +555,14 @@ pub(crate) const UNHELD: &str = "a node past the store's bounds that the file wr
 /// 2, ... (the module doc's "Bounds"); each path split, with the value's
 /// length, onto `split`. A value past 4 GiB, which the writer refuses, is
 /// left whole.
+///
+/// Under a key a list repeats the store holds the node given last: the
+/// puts are made in the order given ([`diff`]), and a put replaces the node
+/// there with everything beneath it. So a value at or beneath a node given
+/// earlier under such a key is put in pieces, as every put of it must be,
+/// but is not on `split`: the store holds no pieces of it once the change
+/// is made, and a path noted there would be read as a value to join where
+/// the store holds the later node (review of #1838, round 4).
 fn split_long(
     path: &mut Vec<Vec<u8>>,
     node: &mut OwnedNode,
@@ -584,9 +592,32 @@ fn split_long(
         split.push((path.clone(), value.len()));
         return;
     }
-    for child in &mut node.children {
+    // The children a later one replaces: only a list out of key order can
+    // repeat a key, and none in order pays for the search.
+    let in_order = node
+        .children
+        .windows(2)
+        .all(|pair| pair[0].segment < pair[1].segment);
+    let replaced: Vec<bool> = match in_order {
+        true => Vec::new(),
+        false => {
+            let mut later = BTreeSet::new();
+            let mut replaced: Vec<bool> = node
+                .children
+                .iter()
+                .rev()
+                .map(|child| !later.insert(child.segment.as_slice()))
+                .collect();
+            replaced.reverse();
+            replaced
+        }
+    };
+    for (i, child) in node.children.iter_mut().enumerate() {
         path.push(child.segment.clone());
-        split_long(path, child, split);
+        match replaced.get(i) {
+            Some(true) => split_long(path, child, &mut Vec::new()),
+            _ => split_long(path, child, split),
+        }
         path.pop();
     }
 }
@@ -1640,33 +1671,47 @@ impl StoreBacking {
             }
         }
         let mut index = false;
+        // The values held in pieces that the net edits change: each is the
+        // value, checked once, by its length, whether the net edits put its
+        // node or only pieces of it. Where a list stood before the change
+        // the node is the same list after it, and no net edit puts it
+        // (review of #1838, round 4).
+        let mut changed = BTreeSet::new();
         for edit in &net.edits {
             let Edit::Put { path, node } = edit else {
                 continue;
             };
             // Where a list was given out of order the writer walked the
-            // file engine's nodes, and a value's pieces are the value.
-            let piece = |at: &Vec<Vec<u8>>| path.len() > at.len() && path.starts_with(at);
-            if walked.iter().any(|at| path.starts_with(at)) || held.split.keys().any(piece) {
+            // file engine's nodes.
+            if walked.iter().any(|at| path.starts_with(at)) {
                 continue;
             }
-            let refused = match held.split.get(path) {
-                Some(length) => unwritable_key_len(path, false, *length),
-                None => unwritable_key(path, node.is_list(), node.value()),
-            };
-            if let Some(refused) = refused {
+            if let Some(value) = held.split.keys().find(|at| path.starts_with(at)) {
+                changed.insert(value);
+                continue;
+            }
+            if let Some(refused) = unwritable_key(path, node.is_list(), node.value()) {
                 meet(
                     &refused.path,
                     om_hbam::Error::Write(refused.reason).to_string(),
                 );
             }
             // As the writer writes it: a value over 1,000 bytes as a list
-            // of its pieces, a value held in pieces by its length.
-            let cost = match held.split.get(path) {
-                Some(length) => written_entry_cost(path, false, *length),
-                None => written_entry_cost(path, node.is_list(), node.value().len()),
-            };
+            // of its pieces.
+            let cost = written_entry_cost(path, node.is_list(), node.value().len());
             index |= cost > MAX_INDEX_ENTRY;
+        }
+        for path in changed {
+            let length = held.split.get(path).copied().unwrap_or_default();
+            if let Some(refused) = unwritable_key_len(path, false, length) {
+                meet(
+                    &refused.path,
+                    om_hbam::Error::Write(refused.reason).to_string(),
+                );
+            }
+            // As the writer writes it, by its length: a page can begin at
+            // the last piece's key.
+            index |= written_entry_cost(path, false, length) > MAX_INDEX_ENTRY;
         }
         if let Some((_, why)) = first {
             return Ok(Some(Unstorable::content(why)));

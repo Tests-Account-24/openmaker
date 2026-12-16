@@ -44,9 +44,10 @@ pub use script::{Script, ScriptCatalog, ScriptKind, StepSource};
 pub use step::{flag, Calculation, ScriptStep, Slot, StepData, VARIABLE_NAME_SLOT};
 pub use value::{bytes_node, encoded_text_node, node_bytes, node_text, text_node};
 
-/// Availability of the user's Browse record commands (script-runtime.md 6.2).
-/// The command id is the corresponding script step id. Scripts themselves
-/// can still run these steps, including in a script started during a pause.
+/// Availability of the user's Browse record commands, and of the File
+/// menu commands a pause turns off (script-runtime.md 6.2). The command id
+/// is the corresponding script step id. Scripts themselves can still run
+/// these steps, including in a script started during a pause.
 #[derive(Clone, Copy, Debug)]
 pub struct BrowseCommands {
     pub paused: bool,
@@ -63,6 +64,10 @@ impl BrowseCommands {
             9 | 10 => self.delete && !self.paused,
             // Unsort, Show All, Omit, Omit Multiple, Show Omitted, Sort.
             21 | 23 | 25..=27 | 39 => !self.paused,
+            // Import Records, Export Records, Save a Copy As, and Save
+            // Records as Excel and as Snapshot Link. Print (43) and Save
+            // Records as PDF (144) stay.
+            35..=37 | 143 | 152 => !self.paused,
             _ => true,
         }
     }

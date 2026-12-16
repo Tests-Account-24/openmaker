@@ -1011,6 +1011,14 @@ fn scripts_resolve_only_referenced_external_occurrences_on_demand() {
         );
     }
 
+    // A custom value list `[21, 5, id]` with no values.
+    fn add_value_list(tree: &mut OwnedNode, id: u64, name: &str) {
+        tree.put(
+            &[&[0x21], &[5], &uint_segment(id), &[0x10]],
+            om_scripts::text_node(&[], name),
+        );
+    }
+
     const OCC1: u64 = 0xd1_0001;
     const OCC2: u64 = 0xd1_0002;
     const OCC_MISSING: u64 = 0xd1_0003;
@@ -1032,6 +1040,15 @@ fn scripts_resolve_only_referenced_external_occurrences_on_demand() {
         )),
     );
 
+    // Script 10 of MissingThree, whose file is not hosted: this file's
+    // script 10 is LocalOnly.
+    let mut calls_step = ScriptStep::new(1);
+    calls_step.set_script_key(om_scripts::StoredKey::from_serial_id(10));
+    calls_step.set_data_leaf(
+        om_scripts::StepData::FILE_REFERENCES,
+        Some(OwnedNode::leaf(vec![0x20], vec![1, 3])),
+    );
+
     let root_scripts = vec![
         fixture::script(
             10,
@@ -1039,6 +1056,7 @@ fn scripts_resolve_only_referenced_external_occurrences_on_demand() {
             vec![fixture::set_variable("$x", "Tasks::Name")],
         ),
         fixture::script(11, "ReadsRelOne", vec![ext_step]),
+        fixture::script(12, "CallsMissingThree", vec![calls_step]),
     ];
     let mut root = fixture::tree(&root_scripts, true);
     add_ds(&mut root, 1, "RelOne", OCC1, "RelOneTasks");
@@ -1050,11 +1068,13 @@ fn scripts_resolve_only_referenced_external_occurrences_on_demand() {
         OCC_MISSING,
         "MissingThreeTasks",
     );
+    add_value_list(&mut root, 1, "Priorities");
     fixture::index_layouts(&mut root);
     fixture::index_layout_definitions(&mut root);
     fixture::index_scripts(&mut root);
 
-    let rel_tree = fixture::tree(&[], true);
+    let mut rel_tree = fixture::tree(&[], true);
+    add_value_list(&mut rel_tree, 1, "Statuses");
     let root_file = TempFile::from_tree("author-ext-root", &root);
     let rel1_file = TempFile::from_tree("author-ext-rel1", &rel_tree);
     let rel2_file = TempFile::from_tree("author-ext-rel2", &rel_tree);
@@ -1145,11 +1165,56 @@ fn scripts_resolve_only_referenced_external_occurrences_on_demand() {
         "expected RelTwoTasks::Name in plan: {plan:#}"
     );
 
-    // Inspect reports no warnings because MissingThree was never referenced.
+    // Another file's script shows its data source by this file's name for
+    // it, without opening the file, and not this file's script 10; the
+    // unchanged text keeps the step as stored.
+    let calls = ok(svc.handle(&Command::GetScript(ScriptParams {
+        script: None,
+        script_name: Some("CallsMissingThree".into()),
+    })));
+    let source = text(&calls["source"]);
+    assert!(
+        source.starts_with(
+            "Perform Script [ Specified: From list ; <unknown> from file: “MissingThree” ;"
+        ),
+        "{source}"
+    );
+    let valid = ok(svc.handle(&Command::Validate(EditParams {
+        script: None,
+        script_name: Some("CallsMissingThree".into()),
+        source: source.to_owned(),
+        expected_revision: Some(text(&calls["revision"]).to_owned()),
+    })));
+    assert_eq!(valid["steps"]["kept"], 1, "{valid:#}");
+
+    // Inspect reports no warnings because MissingThree was never opened:
+    // showing a step that names it does not open it.
     let inspected = ok(svc.handle(&Command::Inspect(InspectParams::default())));
     assert!(
         inspected.get("related_file_warnings").is_none(),
         "unreferenced missing data source should not have been opened: {inspected:#}"
+    );
+    // RootExt's occurrences of the files the reads above opened still name
+    // their data sources.
+    let occurrences = inspected["occurrences"].as_array().unwrap();
+    for (name, source) in [
+        ("RelOneTasks", "RelOne"),
+        ("RelTwoTasks", "RelTwo"),
+        ("MissingThreeTasks", "MissingThree"),
+    ] {
+        let occurrence = occurrences.iter().find(|o| o["name"] == name).unwrap();
+        assert_eq!(occurrence["data_source"], source, "{occurrence:#}");
+    }
+    // Its value lists are RootExt's own, under the id RootExt stores: not
+    // the lists of RelOne and RelTwo, which the reads above brought into
+    // the calculation schema under client-only ids.
+    assert_eq!(
+        inspected["value_lists"],
+        serde_json::json!([{
+            "ref": "value_list:1@RootExt.fmp12",
+            "id": 1,
+            "name": "Priorities",
+        }])
     );
 
     handle.shutdown(std::time::Duration::from_secs(2));

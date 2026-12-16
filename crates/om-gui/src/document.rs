@@ -770,6 +770,9 @@ enum CandidatePreparation {
 
 struct FieldBuffer {
     original: String,
+    /// Without a named draft, Commit would write a script cell that
+    /// differs from the stored original, even if the user restored it.
+    pending_override: bool,
     value: String,
     /// Real UI input changed this buffer; worker-supplied drafts do not
     /// acquire a UI edit baseline until the user changes them.
@@ -783,12 +786,17 @@ impl FieldBuffer {
     fn new(value: &str) -> Self {
         Self {
             original: value.into(),
+            pending_override: false,
             value: value.into(),
             ui_edited: false,
             refreshed: false,
             retained_page: None,
             accepted_version: None,
         }
+    }
+
+    fn changed(&self) -> bool {
+        self.pending_override || self.value != self.original
     }
 
     /// Its editor was left after `completion`: a value still exactly the
@@ -809,6 +817,9 @@ impl FieldBuffer {
         }
     }
     fn refresh(&mut self, server: &str) {
+        if self.pending_override {
+            return;
+        }
         self.refreshed = false;
         self.retained_page = None;
         if self.value == self.original || self.value == server {
@@ -828,7 +839,7 @@ impl FieldBuffer {
                 return;
             }
         }
-        let clean = self.value == self.original;
+        let clean = !self.changed();
         self.refresh(server);
         if clean {
             self.retained_page = page;
@@ -837,7 +848,7 @@ impl FieldBuffer {
     fn refresh_targeted(&mut self, server: &str, page: Option<PageKey>) {
         // An evaluation overlays real drafts; that overlay must never become
         // their stored original merely because its value matches the draft.
-        if self.value == self.original {
+        if !self.changed() {
             self.refresh(server);
             self.refreshed = true;
             self.retained_page = page;
@@ -894,7 +905,7 @@ impl DocumentState {
     ) -> Vec<(u64, om_data::RecordEditRequest)> {
         let mut requests = Vec::new();
         for ((layout, record, name), buffer) in &self.buffers {
-            if !buffer.ui_edited || buffer.value == buffer.original {
+            if !buffer.ui_edited || !buffer.changed() {
                 continue;
             }
             let key = (*layout, *record, name.clone());
@@ -981,7 +992,7 @@ impl DocumentState {
         self.buffers
             .iter()
             .filter_map(|((layout, record, _), buffer)| {
-                if !buffer.ui_edited || buffer.value == buffer.original {
+                if !buffer.ui_edited || !buffer.changed() {
                     return None;
                 }
                 Some((u32::try_from(*layout).ok()?, *record))
@@ -1087,7 +1098,7 @@ impl DocumentState {
         let waiting = self.edit_preparations.iter().any(|(key, state)| {
             *state == CandidatePreparation::Failed
                 || (*state != CandidatePreparation::Accepted
-                    && self.buffers.get(key).is_some_and(|b| b.value != b.original))
+                    && self.buffers.get(key).is_some_and(FieldBuffer::changed))
         });
         if waiting {
             let mut retained = Vec::new();
@@ -1960,9 +1971,10 @@ impl DocumentState {
         }
     }
 
-    /// The worker already ran the field's exit triggers and selected a
-    /// whole row. Release the old editor in its own viewport before it
-    /// can take the row back, without firing that exit a second time.
+    /// The worker already ran the field's exit triggers, and selected a
+    /// whole row or left the portal (`portal_field_exit_pending`). Release
+    /// the old editor in its own viewport before it can take the row back,
+    /// without firing that exit a second time.
     pub(crate) fn leave_portal_editor(&mut self, ctx: &egui::Context) {
         if self.portal_field_exit_pending {
             if let Some(id) = self.related_editor.take() {
@@ -2209,7 +2221,7 @@ impl DocumentState {
     pub fn edited(&self, field: &str) -> bool {
         self.buffers
             .iter()
-            .any(|((_, _, name), b)| name == field && b.value != b.original)
+            .any(|((_, _, name), b)| name == field && b.changed())
     }
 
     /// Apply an auto-entry to a typed draft, keeping its record version.
@@ -2254,7 +2266,7 @@ impl DocumentState {
             })
     }
 
-    /// A draft a script left: `value` over the stored `original`.
+    #[cfg(test)]
     pub fn put_draft(
         &mut self,
         layout: u32,
@@ -2263,11 +2275,25 @@ impl DocumentState {
         original: String,
         value: String,
     ) {
+        self.put_worker_draft(layout, record, field, original, value, None);
+    }
+
+    /// A worker update can carry user input as well as a script's own cell.
+    pub fn put_worker_draft(
+        &mut self,
+        layout: u32,
+        record: i64,
+        field: &str,
+        original: String,
+        value: String,
+        scripted: Option<&str>,
+    ) {
         self.edit_preparations
             .remove(&(u64::from(layout), record, field.to_owned()));
         self.buffers.insert(
             (u64::from(layout), record, field.to_owned()),
             FieldBuffer {
+                pending_override: scripted.is_some_and(|text| text != original),
                 original,
                 value,
                 ui_edited: false,
@@ -2574,9 +2600,7 @@ impl DocumentState {
                 if *id != layout || *row != record.id {
                     return None;
                 }
-                if buffer.original == buffer.value
-                    || !self.accepted_buffer(&(*id, *row, name.clone()), buffer)
-                {
+                if !buffer.changed() || !self.accepted_buffer(&(*id, *row, name.clone()), buffer) {
                     return None;
                 }
                 let value = &buffer.value;
@@ -2599,7 +2623,7 @@ impl DocumentState {
     pub fn unsaved(&self) -> usize {
         self.buffers
             .values()
-            .filter(|buffer| buffer.value != buffer.original)
+            .filter(|buffer| buffer.changed())
             .count()
     }
 
@@ -2607,9 +2631,7 @@ impl DocumentState {
     pub fn drafted_records(&self) -> std::collections::BTreeSet<(u32, i64)> {
         self.buffers
             .iter()
-            .filter(|(key, buffer)| {
-                buffer.value != buffer.original && self.accepted_buffer(key, buffer)
-            })
+            .filter(|(key, buffer)| buffer.changed() && self.accepted_buffer(key, buffer))
             .filter_map(|((layout, record, _), _)| Some((u32::try_from(*layout).ok()?, *record)))
             .collect()
     }
@@ -2619,9 +2641,7 @@ impl DocumentState {
         self.buffers
             .iter()
             .filter(|(key, buffer)| {
-                buffer.ui_edited
-                    && buffer.value != buffer.original
-                    && self.accepted_buffer(key, buffer)
+                buffer.ui_edited && buffer.changed() && self.accepted_buffer(key, buffer)
             })
             .filter_map(|((layout, record, _), _)| Some((u32::try_from(*layout).ok()?, *record)))
             .collect()
@@ -2634,7 +2654,7 @@ impl DocumentState {
             let Ok(layout) = u32::try_from(*layout) else {
                 continue;
             };
-            if buffer.value != buffer.original
+            if buffer.changed()
                 && self.accepted_buffer(&(u64::from(layout), *record, name.clone()), buffer)
             {
                 drafts
@@ -2658,7 +2678,7 @@ impl DocumentState {
             .filter(|((id, row, _name), buffer)| {
                 *id == u64::from(layout)
                     && *row == record
-                    && buffer.value != buffer.original
+                    && buffer.changed()
                     && self.accepted_buffer(&(*id, *row, _name.clone()), buffer)
             })
             .map(|((_, _, name), _)| name.clone())
@@ -2790,17 +2810,35 @@ impl DocumentState {
         edit.buffer.ui_edited = true;
     }
 
+    pub(crate) fn edited_related_fields(&self) -> impl Iterator<Item = (&RelatedField, &str)> {
+        self.related.iter().filter_map(|(key, edit)| {
+            let edited = match key.row {
+                RelatedRow::Record(_) => edit.changed(),
+                RelatedRow::New { .. } => edit.buffer.ui_edited,
+            };
+            edited.then_some((key, edit.buffer.value.as_str()))
+        })
+    }
+
     /// Whether a record of `layout` has unsaved edits of related records
     /// made through it.
     pub fn related_edited_on(&self, layout: u32) -> bool {
-        let layout = u64::from(layout);
-        self.related.iter().any(|(key, edit)| {
-            key.layout == layout
-                && match key.row {
-                    RelatedRow::Record(_) => edit.changed(),
-                    RelatedRow::New { .. } => edit.buffer.ui_edited,
-                }
-        })
+        self.edited_related_fields()
+            .any(|(key, _)| key.layout == u64::from(layout))
+    }
+
+    /// A record with editor input that another file's script may not
+    /// have received. Include candidates still waiting for preparation.
+    pub(crate) fn unsaved_input_record(&self, pending: Option<(u32, i64)>) -> Option<(u32, i64)> {
+        self.buffers
+            .iter()
+            .find_map(|((layout, record, _), buffer)| {
+                let key = (u32::try_from(*layout).ok()?, *record);
+                // Typing back to the stored text can still override
+                // a value a script has waiting on this record.
+                (buffer.ui_edited && (buffer.value != buffer.original || Some(key) == pending))
+                    .then_some(key)
+            })
     }
 
     /// Whether the current record has unsaved edits of related records.
@@ -5197,7 +5235,7 @@ fn paint_object_repetition(
         .layout_cache
         .formatted_style(layout, object, conditions, 1, style_state);
     if !finding && object.kind() == ObjectKind::Text {
-        omit_unstyled_text_borders(&mut style);
+        omit_unstyled_borders(&mut style);
     }
     if object.kind() == ObjectKind::Line {
         line::paint(ui.painter(), rect, object.flags, &style);
@@ -9016,7 +9054,7 @@ fn paint_label_icon(
     ui: &Ui,
     cache: &layout_cache::LayoutCache,
     (layout, object): (&Layout, &LayoutObject),
-    rect: Rect,
+    mut rect: Rect,
     (text, text_style, rich): (&str, &ResolvedStyle, Option<&om_layout::StyledText>),
     mode: ButtonIconMode<'_>,
     (state, border): (i32, Option<Color>),
@@ -9042,6 +9080,21 @@ fn paint_label_icon(
     // Browse supplies its visible label. Layout keeps an authored
     // image-only button image-only even when its library key is missing.
     let label_shows = !matches!(mode, ButtonIconMode::Layout) || direction != 1;
+    let has_label = label_shows && !text.is_empty();
+    // The inner border reserves space inside the button, even when the
+    // icon is missing. Keep the frame used for painting and clicks intact
+    // (layout-model.md 5.6.1).
+    let padding = if has_label {
+        cache.formatted_style(layout, object, &[], 2, state).padding
+    } else {
+        [None; 4]
+    };
+    let [top, right, bottom, left] = padding.map(|p| p.unwrap_or(0.0).max(0.0) as f32);
+    rect.min += vec2(left, top);
+    rect.max -= vec2(right, bottom);
+    if !rect.is_positive() {
+        return (None, false);
+    }
     let full_label = label_shows.then_some(rect);
     let svg = match mode {
         ButtonIconMode::Browse(svg) => svg,
@@ -9061,26 +9114,24 @@ fn paint_label_icon(
         };
         Some(source)
     };
+    // Without a stored inset, leave the usual six points at the icon
+    // edge. An explicit zero allows the icon to reach that edge.
+    let edge = if direction == 5 { 1 } else { 3 };
+    let icon_inset = if padding[edge].is_none() { 6.0 } else { 0.0 };
     let size = (size.max(1) as f32).min(rect.width()).min(rect.height());
-    let (at, label) = button_icon_and_label(
-        rect,
-        size,
-        direction,
-        label_shows && !text.is_empty(),
-        || {
-            let [top, right, bottom, left] = text_style.padding.map(|p| p.unwrap_or(0.0) as f32);
-            ui.fonts_mut(|fonts| {
-                let job = rich_text::layout_job(
-                    fonts,
-                    text,
-                    text_style,
-                    rich,
-                    (rect.width() - left - right).max(0.0),
-                );
-                fonts.layout_job(job).size().y + top + bottom
-            })
-        },
-    );
+    let (at, label) = button_icon_and_label(rect, size, direction, has_label, icon_inset, || {
+        let [top, right, bottom, left] = text_style.padding.map(|p| p.unwrap_or(0.0) as f32);
+        ui.fonts_mut(|fonts| {
+            let job = rich_text::layout_job(
+                fonts,
+                text,
+                text_style,
+                rich,
+                (rect.width() - left - right).max(0.0),
+            );
+            fonts.layout_job(job).size().y + top + bottom
+        })
+    });
     if let Some(svg) = svg {
         paint_calculated_icon(ui, svg, at, tint);
     } else if let Some(image) = library {
@@ -9098,6 +9149,7 @@ fn button_icon_and_label(
     size: f32,
     display_type: i32,
     has_label: bool,
+    icon_inset: f32,
     label_height: impl FnOnce() -> f32,
 ) -> (Rect, Rect) {
     let mut label = rect;
@@ -9126,12 +9178,12 @@ fn button_icon_and_label(
                 pos2(rect.center().x, icon_top + size / 2.0)
             }
             5 => {
-                label.max.x -= size + 10.0;
-                pos2(rect.right() - size / 2.0 - 6.0, rect.center().y)
+                label.max.x -= icon_inset + size + 4.0;
+                pos2(rect.right() - icon_inset - size / 2.0, rect.center().y)
             }
             _ => {
-                label.min.x += size + 10.0;
-                pos2(rect.left() + size / 2.0 + 6.0, rect.center().y)
+                label.min.x += icon_inset + size + 4.0;
+                pos2(rect.left() + icon_inset + size / 2.0, rect.center().y)
             }
         }
     };
@@ -9527,9 +9579,10 @@ fn field_content(
         }
         Some(value) => {
             let rich = match &value {
-                Value::Text(text) | Value::NumberText(_, text) | Value::DateText(_, text) => {
-                    Some(rich_text::value_text(text))
-                }
+                Value::Text(text)
+                | Value::NumberText(_, text)
+                | Value::DateText(_, text)
+                | Value::InvalidDate(text) => Some(rich_text::value_text(text)),
                 _ => None,
             };
             if portal.is_some()
@@ -10169,10 +10222,10 @@ fn paint_box(ui: &Ui, rect: Rect, style: &ResolvedStyle, kind: ObjectKind) {
     }
 }
 
-/// Clear the widths a Text object retains on edges without a resolved
-/// line style (layout-model.md 6.5). Apply this after the
-/// cascade so inherited and conditional lines still draw.
-pub(crate) fn omit_unstyled_text_borders(style: &mut ResolvedStyle) {
+/// Text objects and portal rows can retain widths on edges without a
+/// line style (layout-model.md 6.5). Check after the cascade and row
+/// overlays so inherited and explicitly enabled lines still draw.
+pub(crate) fn omit_unstyled_borders(style: &mut ResolvedStyle) {
     for (width, line_style) in style.border_width.iter_mut().zip(style.border_style) {
         if line_style.is_none() {
             *width = None;
@@ -10427,8 +10480,8 @@ mod tests {
     #[test]
     fn button_icon_above_or_below_leaves_the_full_width_for_the_label() {
         let frame = Rect::from_min_size(pos2(20.0, 40.0), vec2(100.0, 90.0));
-        let (above, below_label) = button_icon_and_label(frame, 48.0, 2, true, || 18.0);
-        let (below, above_label) = button_icon_and_label(frame, 48.0, 3, true, || 18.0);
+        let (above, below_label) = button_icon_and_label(frame, 48.0, 2, true, 0.0, || 18.0);
+        let (below, above_label) = button_icon_and_label(frame, 48.0, 3, true, 0.0, || 18.0);
         assert_eq!(below_label.width(), frame.width());
         assert_eq!(above_label.width(), frame.width());
         assert_eq!(above.center().x, frame.center().x);
@@ -10441,6 +10494,7 @@ mod tests {
         frame: Rect,
         button: om_layout::ButtonObject,
         has_library_image: bool,
+        style: Option<om_layout::ObjectStyle>,
     ) -> (Option<Rect>, bool) {
         let mut layout = Layout::default();
         if has_library_image {
@@ -10454,6 +10508,7 @@ mod tests {
         }
         let object = LayoutObject {
             button: Some(button),
+            style,
             ..Default::default()
         };
         let cache = layout_cache::LayoutCache::default();
@@ -10488,7 +10543,7 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(
-            layout_button_icon(frame, button, false),
+            layout_button_icon(frame, button, false, None),
             (Some(frame), false)
         );
     }
@@ -10501,7 +10556,7 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(
-            layout_button_icon(button_frame(), button, false),
+            layout_button_icon(button_frame(), button, false, None),
             (None, false)
         );
     }
@@ -10515,9 +10570,9 @@ mod tests {
             display_type: 1,
             ..Default::default()
         };
-        let (label, has_icon) = layout_button_icon(frame, button, true);
+        let (label, has_icon) = layout_button_icon(frame, button, true, None);
         assert_eq!((label, has_icon), (None, true));
-        let (icon, _) = button_icon_and_label(frame, 48.0, 1, label.is_some(), || {
+        let (icon, _) = button_icon_and_label(frame, 48.0, 1, label.is_some(), 0.0, || {
             panic!("an image-only button does not measure a label")
         });
         assert_eq!(icon.center(), frame.center());
@@ -10534,9 +10589,47 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(
-            layout_button_icon(frame, button, true),
+            layout_button_icon(frame, button, true, None),
             (Some(frame), false)
         );
+    }
+
+    #[test]
+    fn button_label_clears_the_space_reserved_for_another_control() {
+        let button = om_layout::ButtonObject {
+            library_key: 7,
+            icon_size: 8,
+            display_type: 5,
+            ..Default::default()
+        };
+        let style = om_layout::ObjectStyle {
+            object_type_id: 80,
+            local_styles: Some(om_layout::StyleSet {
+                components: vec![om_layout::style::ComponentStyle {
+                    component: 2,
+                    state: 1,
+                    properties: vec![om_layout::Property {
+                        id: 104,
+                        length: Some(om_layout::Length {
+                            value: 25.0,
+                            unit: 6,
+                            ..Default::default()
+                        }),
+                        ..Default::default()
+                    }],
+                    ..Default::default()
+                }],
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let frame = button_frame();
+        let (label, icon) = layout_button_icon(frame, button, true, Some(style));
+        assert!(icon);
+        let label = label.unwrap();
+        assert_eq!(label.left(), frame.left() + 25.0);
+        // No right padding, so reserve the usual inset, icon and gap.
+        assert_eq!(label.right(), frame.right() - 6.0 - 8.0 - 4.0);
     }
 
     #[test]

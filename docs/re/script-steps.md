@@ -2407,6 +2407,15 @@ Rules:
   as `“Name”`, file path lists as `“path¶path”` with their prefix
   (`file:`, `image:`; a path entered without one shows bare). A reference
   the file does not have shows `<unknown>`.
+- A script of another file (a file reference `20` with `kFileReference`,
+  or a callback's `0x400` with slot 5) shows as `“Script” from file:
+  “Data source”`, the data source named by this file's catalog `[32, 5]`.
+  The step stores the other file's script id; OpenMaker does not read
+  that file's script catalog, so it shows `<unknown> from file: “Data
+  source”`, never this file's script with the same id
+  ([#1937](https://github.com/OpenMaker-Dev/openmaker/issues/1937)). What
+  FileMaker Pro shows when the other file cannot be opened is not
+  measured.
 - Disabled steps start with `// `, comments with `# ` (an empty comment
   is a blank line); the enabled steps of If, Loop and Open Transaction
   blocks are indented one level per block (Else and Else If at their If's

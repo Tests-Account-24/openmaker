@@ -7225,7 +7225,9 @@ mod tests {
 
     #[test]
     fn selection_geometry_preserves_groups_locked_objects_and_both_panels() {
-        use om_data::layout_selection::{marquee, Coverage, MarqueeFrame, Scope, SelectAll};
+        use om_data::layout_selection::{
+            marquee, Coverage, MarqueeFrame, SameKinds, Scope, SelectAll,
+        };
         use om_layout::{LayoutObject, ObjectKind, ObjectStore, Rect};
 
         let object =
@@ -7284,6 +7286,18 @@ mod tests {
             selected(SelectAll::Kind(ObjectKind::Rectangle)),
             [1, 2, 8, 10]
         );
+        // Select Same with the unlocked rectangle selected, as measured.
+        let same = SameKinds::of([geometry[0].selection]);
+        let same: Vec<_> = geometry
+            .iter()
+            .filter(|obj| same.includes(obj.selection))
+            .map(|obj| obj.key)
+            .collect();
+        assert_eq!(same, [1, 2, 8, 10]);
+        // Web viewers, charts and plug-in objects share one kind, so a
+        // selected one gives Select Same nothing to match.
+        let external = om_data::layout_selection::Target::Object(om_layout::ObjectKind::External);
+        assert!(SameKinds::of([external]).is_empty());
         let locked = &geometry[1];
         assert!(locked.locked && !locked.movable && !locked.deletable);
         let frames: Vec<_> = geometry

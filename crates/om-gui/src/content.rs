@@ -1373,6 +1373,14 @@ impl LayoutWorkspace {
         self.canvas.select_all(session, filter);
     }
 
+    pub(crate) fn same_kinds(&self, session: &Session) -> om_data::layout_selection::SameKinds {
+        self.canvas.same_kinds(session)
+    }
+
+    pub(crate) fn select_same(&mut self, session: &Session) {
+        self.canvas.select_same(session);
+    }
+
     pub(crate) fn nudge_selection(
         &mut self,
         session: &Session,

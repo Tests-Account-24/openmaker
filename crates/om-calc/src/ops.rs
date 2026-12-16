@@ -31,11 +31,23 @@ pub fn sum_type(left: ValueType, right: ValueType) -> ValueType {
     }
 }
 
+/// The type `+` and `-` read an operand as: a date field's text that is no
+/// date is a date to them (auto-entry.md "Lookups", "Other data types":
+/// `D + 1` = 1/1/0001), and text everywhere else.
+fn operand_type(v: &Value) -> ValueType {
+    match v {
+        Value::InvalidDate(_) => ValueType::Date,
+        v => v.value_type(),
+    }
+}
+
 /// An operand in the unit of a result: days for a date result, seconds for
 /// time and timestamp results; a date beside a time or timestamp counts as
-/// its timestamp seconds.
+/// its timestamp seconds. An invalid date counts as 0 in any unit, which
+/// gives `D + 1` = 1/1/0001; other results with it are unmeasured.
 fn in_unit(v: &Value, result: ValueType, cx: &Ctx) -> Number {
     match (v, result) {
+        (Value::InvalidDate(_), _) => Number::zero(),
         (Value::Date(d) | Value::DateText(d, _), ValueType::Time | ValueType::Timestamp) => {
             d.to_timestamp().to_number()
         }
@@ -82,7 +94,7 @@ fn additive(a: &Value, b: &Value, subtract: bool, cx: &Ctx) -> Result<Value, Cal
     if a.is_empty() && b.is_empty() {
         return Ok(a.clone());
     }
-    let ty = sum_type(a.value_type(), b.value_type());
+    let ty = sum_type(operand_type(a), operand_type(b));
     let x = in_unit(a, ty, cx);
     let y = in_unit(b, ty, cx);
     if subtract && !b.is_empty() && y.is_empty() {
@@ -99,7 +111,21 @@ fn additive(a: &Value, b: &Value, subtract: bool, cx: &Ctx) -> Result<Value, Cal
     } else {
         x.add(&y, cx.precision)
     };
-    typed(n, ty)
+    // A clock reading with a number on its right keeps its clock form
+    // (`Get ( CurrentTime ) + 1` = 1:29:15 PM); `0 + Get ( CurrentTime )`
+    // and a timestamp's time of day plus a number are elapsed
+    // (calc-functions.md 6.1.4). A sum that leaves the day stays elapsed:
+    // FileMaker's text for it is unmeasured, and the clock form would show
+    // 24:00:00 as 12:00 AM, which a Time field reads back as 0.
+    const DAY: i128 = 86_400_000_000;
+    let clock = matches!(a, Value::Time(t) if t.style() == TimeStyle::Clock)
+        && b.value_type() == ValueType::Number;
+    match typed(n, ty)? {
+        Value::Time(t) if clock && (0..DAY).contains(&t.micros()) => {
+            Ok(Value::Time(t.with_style(TimeStyle::Clock)))
+        }
+        v => Ok(v),
+    }
 }
 
 /// `+` (spec 6.1, 4.3): `Date + 1` is the next day, `Date + Time` a
@@ -168,7 +194,10 @@ pub fn concat(a: &Value, b: &Value, cx: &Ctx) -> Value {
 /// so that text is extended in place rather than copied first.
 pub fn concat_within(a: Value, b: Value, cx: &Ctx) -> Result<Value, CalcError> {
     let owned = |v: Value| match v {
-        Value::Text(t) | Value::NumberText(_, t) | Value::DateText(_, t) => t.with_json_state(0),
+        Value::Text(t)
+        | Value::NumberText(_, t)
+        | Value::DateText(_, t)
+        | Value::InvalidDate(t) => t.with_json_state(0),
         other => other.to_text(cx),
     };
     let mut text = owned(a);

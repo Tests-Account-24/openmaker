@@ -175,12 +175,13 @@ impl GtkBackend {
         let (commands, command_rx) = channel();
         let (event_tx, events) = channel();
         let (ready_tx, ready_rx) = channel();
+        let scale = whole_scale(ctx.pixels_per_point());
         let ctx = ctx.clone();
         let budget = MessageBudget::default();
         let taken = budget.clone();
         std::thread::Builder::new()
             .name("openmaker-web-viewers".into())
-            .spawn(move || run(ctx, command_rx, event_tx, taken, ready_tx))
+            .spawn(move || run(ctx, scale, command_rx, event_tx, taken, ready_tx))
             .map_err(|_| Unavailable::Platform)?;
         match ready_rx.recv_timeout(START_TIMEOUT) {
             Ok(true) => Ok(GtkBackend {
@@ -308,8 +309,16 @@ thread_local! {
     static STATE: RefCell<Option<State>> = const { RefCell::new(None) };
 }
 
+/// GTK 3's whole scale for `pixels_per_point`: rounded up, so a page is
+/// drawn with no fewer pixels than the window has.
+fn whole_scale(pixels_per_point: f32) -> i32 {
+    // A NaN gives 0.
+    (pixels_per_point.ceil() as i32).max(1)
+}
+
 fn run(
     ctx: egui::Context,
+    scale: i32,
     commands: Receiver<Command>,
     sender: Sender<Event>,
     budget: MessageBudget,
@@ -328,6 +337,19 @@ fn run(
         let _ = ready.send(false);
         return;
     };
+    // GDK takes its scale from `GDK_SCALE` when it is set, as some desktops
+    // do for every X11 app (Omarchy sets 2); winit does not, so the app's
+    // windows may draw at another
+    // ([#1086](https://github.com/OpenMaker-Dev/openmaker/issues/1086)).
+    // GDK's scale is then the app's,
+    // set before GDK has any window: a later change would move the views'
+    // child windows, which GDK places in its own units. Otherwise GDK's
+    // scale is the desktop's (XSETTINGS), which goes with the font
+    // resolution the desktop gives GTK, and is left alone. Either way
+    // `place` zooms the page for the difference.
+    if std::env::var_os("GDK_SCALE").is_some() {
+        display.set_window_scale(scale);
+    }
     STATE.with(|state| {
         *state.borrow_mut() = Some(State {
             commands,
@@ -592,7 +614,11 @@ fn place(x11: &RustConnection, hosted: &mut Hosted, geometry: Geometry, visible:
         let page = hosted.page.webview.webview();
         page.set_size_request((cw / scale).max(1), (ch / scale).max(1));
         hosted.fixed.move_(&page, cx / scale, cy / scale);
-        hosted.page.zoom(geometry.zoom);
+        // A CSS pixel is a point of the document at its zoom: GDK's pixel
+        // is `scale` of the window's pixels, and a point
+        // `pixels_per_point` of them.
+        let points = f64::from(geometry.pixels_per_point) / f64::from(scale);
+        hosted.page.zoom(geometry.zoom * points);
     }
     if shown != hosted.shown {
         if shown {

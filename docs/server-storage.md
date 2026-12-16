@@ -2315,11 +2315,15 @@ It checks, over the change's net edits (`StoreBacking::net`):
    writes the node (`om_hbam::writer::written_entry_cost` at most
    `MAX_INDEX_ENTRY`, 1,019 bytes): a value over 1,000 bytes is written as
    a list of its pieces, whose fences and piece keys under the node's path
-   can begin a page, so it costs its path's keys and 7 bytes more, where a
-   shorter value costs them and 4. That is what the import checks of every
-   node of the file the writer writes, so the store refuses a change
-   exactly where its own import would refuse the export of it (review of
-   #1838, round 3).
+   can begin a page, so it costs its path's keys and 7 bytes more (8 from
+   16,512 pieces on, whose last key takes three bytes), where a shorter
+   value costs them and 4. A value held in pieces is counted once, by its
+   length, whenever the change puts a piece of it: also where a list stood
+   at its path before the change, which is the same list after it, so that
+   no net edit puts the node itself (round 4). That is what the import
+   checks of every node of the file the writer writes, so the store
+   refuses a change exactly where its own import would refuse the export
+   of it (review of #1838, round 3).
 
 What the change holds otherwise than the file engine (a value held in
 pieces; what lies past the store's bounds, with the writer's verdict on
@@ -2340,7 +2344,11 @@ savepoint level as the file engine's journal keeps it, and a level taken
 back is rolled back there the same way. While that tree is out of order
 the check is the writer's walk of it; once it is in key order the store
 is given it, so that a list given out of order and then put in order, by
-a write or by a take-back, is stored on both.
+a write or by a take-back, is stored on both. Under a key such a list
+repeats the store holds the node given last, each put replacing the one
+before it with everything beneath: a value over 65,535 bytes at or beneath
+an earlier node under that key is not noted as held in pieces, since the
+store holds none of it, and reads beside it join no pieces (round 4).
 A write past the store's bounds makes in the store the ancestors the file
 engine's put makes (lists, a value among them a list holding it), so that
 only the part past the bounds differs, and its verdict is kept where that

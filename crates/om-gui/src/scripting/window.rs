@@ -283,6 +283,9 @@ pub(crate) struct Uncommitted {
     /// The cells scripts set, repetitions too (first repetitions are also
     /// drafts by name, which the UI shows).
     pub cells: Cells,
+    /// Named editors can override a pending first repetition even by
+    /// restoring its stored text. Keep the binding across worker updates.
+    pub named_cells: BTreeMap<String, u64>,
     /// Exactly one script step set a field in an otherwise clean edit.
     pub single_field_step: bool,
     /// Assignment order for local GetField and Date entry rules.
@@ -327,6 +330,20 @@ pub(crate) struct Uncommitted {
 impl Uncommitted {
     pub(super) fn single_script_field(&self, cells: &Cells, typed: &BTreeSet<u64>) -> bool {
         self.single_field_step && typed.is_empty() && cells.len() == 1 && self.related.is_empty()
+    }
+
+    /// Close File must distinguish input the worker can commit (including
+    /// Insert Calculated Result) from later typing on the same row.
+    pub fn related_input(&self) -> HashMap<(DraftKey, u64), String> {
+        let mut input = HashMap::new();
+        for row in self.related.iter().filter(|d| !d.deleted) {
+            for &cell in &row.typed {
+                if let Some(value) = row.cells.get(&cell) {
+                    input.insert((row.key, cell), value.clone().unwrap_or_default());
+                }
+            }
+        }
+        input
     }
 
     /// The place in [`Self::related`] of the draft `key` names, while it
@@ -857,6 +874,9 @@ impl Window {
             open.assigned_history = None;
         }
         open.cells.insert(cell, value);
+        if let Some(name) = name {
+            open.named_cells.insert(name.to_owned(), cell);
+        }
         if let Some(table) = self.table {
             self.forget_typed_cell(table, cell);
         }

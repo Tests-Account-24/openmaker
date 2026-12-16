@@ -17,9 +17,9 @@ use jiff::tz::TimeZone;
 use jiff::Zoned;
 use om_hbam::HbamFile;
 use om_server::{
-    AbortReason, Days, HostedFile, Identity, ManualClock, Repeat, Schedule, ScheduleError,
-    ScheduleStatus, ScheduleTask, ScriptLimits, ScriptTask, Server, ServerConfig, ServerHandle,
-    ServerIdentity, Times,
+    AbortReason, Clock, ClockWaker, Days, HostedFile, Identity, ManualClock, Repeat, Schedule,
+    ScheduleError, ScheduleStatus, ScheduleTask, ScriptLimits, ScriptTask, Server, ServerConfig,
+    ServerHandle, ServerIdentity, Times,
 };
 
 const WAIT: Duration = Duration::from_secs(20);
@@ -32,12 +32,43 @@ fn at(h: i8, m: i8) -> Zoned {
         .unwrap()
 }
 
+/// A [`ManualClock`] that takes a while to start waking a scheduler that
+/// follows it. A scheduler whose thread looks at the clock before it can be
+/// woken would let [`start`] return, and the test move the clock, unheard:
+/// the runs due would wait for the thread's next look a minute later.
+struct SlowToWatch(Arc<ManualClock>);
+
+impl Clock for SlowToWatch {
+    fn now(&self) -> Zoned {
+        self.0.now()
+    }
+
+    fn until(&self, at: &Zoned) -> Option<Duration> {
+        self.0.until(at)
+    }
+
+    fn watch(&self, waker: ClockWaker) {
+        std::thread::sleep(Duration::from_millis(200));
+        self.0.watch(waker);
+    }
+}
+
 /// A server hosting `file` with `schedules` on `clock`, serving; the file's
 /// accounts are the fixture's (Admin, Clerk).
 fn start(
     file: &TempFile,
     schedules: Vec<Schedule>,
     clock: &Arc<ManualClock>,
+    limits: ScriptLimits,
+) -> ServerHandle {
+    start_on(file, schedules, clock.clone(), limits)
+}
+
+/// [`start`] on any clock.
+fn start_on(
+    file: &TempFile,
+    schedules: Vec<Schedule>,
+    clock: Arc<dyn Clock>,
     limits: ScriptLimits,
 ) -> ServerHandle {
     let config = ServerConfig {
@@ -58,7 +89,7 @@ fn start(
     let server = Server::bind("127.0.0.1:0", config, identity)
         .unwrap()
         .with_script_limits(limits)
-        .with_clock(clock.clone())
+        .with_clock(clock)
         .with_schedules(schedules)
         .unwrap();
     // Reads through views are answered through the test view too, and
@@ -426,10 +457,12 @@ fn time_limits_end_the_run_or_only_warn() {
 fn shutdown_aborts_runs_and_starts_no_more() {
     let file = TempFile::new("sched-shutdown", &[fixture::slow(60.0)], true);
     let clock = ManualClock::new(at(8, 59));
-    let handle = start(
+    // Slow to start following the clock, so that a scheduler whose thread
+    // looked at the clock first would not hear the move to 9:00 (#131).
+    let handle = start_on(
         &file,
         vec![schedule("Slow", "Slow")],
-        &clock,
+        Arc::new(SlowToWatch(clock.clone())),
         ScriptLimits::DEFAULT,
     );
     clock.set(at(9, 0));

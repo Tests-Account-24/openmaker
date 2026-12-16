@@ -74,9 +74,9 @@ impl GlobalTextInput {
     }
 
     pub(super) fn result_from_session(self, value: Option<&Value>) -> Result<String, DataError> {
-        match value {
+        match value.map(Value::as_text) {
             None => Ok(self.result("")),
-            Some(Value::Text(text)) if text.is_plain() => Ok(self.result(text.as_str())),
+            Some(Some(text)) if text.is_plain() => Ok(self.result(text.as_str())),
             _ => Err(DataError::with_code(
                 error::UNAVAILABLE,
                 "Global Text auto-entry requires a plain Text input.",
