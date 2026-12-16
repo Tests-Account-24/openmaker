@@ -20,7 +20,7 @@
 //! order, the order of a path being its last relationship's.
 
 use std::borrow::Cow;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use om_calc::{CalcError, Ctx, Value, ValueType};
@@ -91,16 +91,19 @@ impl SessionSource<'_> {
     /// `table` ([`shared_global`]), from the session's global values
     /// ([`ServerHost::session_globals`]): the one a step set, else the
     /// file's stored one, of every populated repetition but `?`. Read once
-    /// for a hop and shared by all its records on that side; `None` for a
-    /// field read on each record ([`Self::match_values`]). 3 when one of
-    /// these globals has a stored value the session cannot read
+    /// for a hop and shared by all its records on that side, and by every
+    /// predicate naming the same field: one copy of a global's values per
+    /// hop, however many predicates the file gives it (AGENTS.md rule 6);
+    /// `None` for a field read on each record ([`Self::match_values`]). 3
+    /// when one of these globals has a stored value the session cannot read
     /// ([`unreadable_global`]), before any record is compared.
     fn hop_globals(
         &self,
         table: &TableDef,
         fields: impl Iterator<Item = Option<u64>>,
-    ) -> Result<Vec<Option<Vec<Value>>>, CalcError> {
+    ) -> Result<Vec<Option<Arc<[Value]>>>, CalcError> {
         let mut session: Option<Arc<RecordValues>> = None;
+        let mut read: BTreeMap<u64, Arc<[Value]>> = BTreeMap::new();
         fields
             .map(|field| {
                 let Some(def) = field.and_then(|f| table.fields.get(&f)) else {
@@ -108,6 +111,9 @@ impl SessionSource<'_> {
                 };
                 if !shared_global(def) {
                     return Ok(None);
+                }
+                if let Some(values) = read.get(&def.id) {
+                    return Ok(Some(Arc::clone(values)));
                 }
                 let globals = session.get_or_insert_with(|| self.host.session_globals(table.id));
                 if globals
@@ -118,15 +124,15 @@ impl SessionSource<'_> {
                     return Err(unreadable_global());
                 }
                 let repetitions = (def.id, 1)..=(def.id, def.repetitions.max(1));
-                Ok(Some(
-                    globals
-                        .values
-                        .range(repetitions)
-                        .map(|(_, value)| value)
-                        .filter(|v| !v.is_empty() && !v.is_invalid())
-                        .cloned()
-                        .collect(),
-                ))
+                let values: Arc<[Value]> = globals
+                    .values
+                    .range(repetitions)
+                    .map(|(_, value)| value)
+                    .filter(|v| !v.is_empty() && !v.is_invalid())
+                    .cloned()
+                    .collect();
+                read.insert(def.id, Arc::clone(&values));
+                Ok(Some(values))
             })
             .collect()
     }
@@ -202,19 +208,30 @@ impl SessionSource<'_> {
             .predicates
             .iter()
             .map(|p| (p.op != JoinOp::Cartesian).then_some(p.left));
-        let mut shared = self.hop_globals(from, compared)?;
+        let shared = self.hop_globals(from, compared)?;
         // Into a Text field, text of separators alone matches nothing
-        // ([`no_line`]), as the scan finds.
+        // ([`no_line`]), as the scan finds. A global's values without those
+        // are made once per field, like the values themselves, and shared
+        // by every such predicate.
         let lines = |field: &u64| {
             to.fields
                 .get(field)
                 .is_some_and(|f| f.value_type == ValueType::Text)
         };
-        for (values, predicate) in shared.iter_mut().zip(&hop.predicates) {
-            if let Some(values) = values.as_mut().filter(|_| lines(&predicate.right)) {
-                values.retain(|value| !no_line(value));
-            }
-        }
+        let mut lined: BTreeMap<u64, Arc<[Value]>> = BTreeMap::new();
+        let shared: Vec<Option<Arc<[Value]>>> = shared
+            .into_iter()
+            .zip(&hop.predicates)
+            .map(|(values, predicate)| {
+                let values = values?;
+                if !lines(&predicate.right) || !values.iter().any(no_line) {
+                    return Some(values);
+                }
+                Some(Arc::clone(lined.entry(predicate.left).or_insert_with(
+                    || values.iter().filter(|v| !no_line(v)).cloned().collect(),
+                )))
+            })
+            .collect();
         let all: RidList = self.records(to.id)?.iter().copied().collect();
         let mut matched = RidList::new();
         'records: for &record in sources {
