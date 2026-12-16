@@ -738,42 +738,94 @@ fn preview_found_set_pages_render_and_controls_preserve_browse_context() {
         app.state().w.session.as_ref().unwrap().preview_position(),
         Some((2, 3))
     );
-    // A layout none of whose pages draws (#1368). While the next pages'
-    // records are not in they might draw, and the navigator goes on to
-    // them; once every page failed it offers none, until a layout that
-    // draws.
+    // A layout none of whose pages draws (#1368). Every record is in, yet a
+    // page that fails leaves the others untried: preparing them stalled the
+    // frame and read their values. The navigator goes on to them; once every
+    // page failed it offers none, until a layout that draws.
     let refused = "Unsupported repetition or field type in a repeating report field";
+    let position = |app: &Harness<'_, OpenMakerApp>| {
+        let session = app.state().w.session.as_ref().unwrap();
+        (
+            session.preview_position(),
+            session.planned_preview_position(),
+        )
+    };
+    app.state_mut().w.session.as_mut().unwrap().page_size = 9;
     app.state_mut().apply(&ctx, Action::SelectLayout(2));
     shows(
         &mut app,
         &format!("Preview unavailable for page 1: {refused}"),
     );
+    wait(&mut app, OpenMakerApp::is_settled);
+    app.get_by_label(&format!("Preview unavailable for page 1: {refused}"));
+    assert_eq!(position(&app).0, Some((0, 3)));
     click(&mut app, "Next");
     shows(
         &mut app,
         &format!("Preview unavailable for page 2: {refused}"),
     );
     shot(&mut app, "preview-page-unavailable");
-    assert_eq!(
-        app.state().w.session.as_ref().unwrap().preview_position(),
-        Some((1, 3))
-    );
+    assert_eq!(position(&app).0, Some((1, 3)));
     click(&mut app, "Next");
     shows(&mut app, &format!("Preview unavailable: {refused}"));
     shot(&mut app, "preview-unavailable");
-    assert_eq!(
-        app.state().w.session.as_ref().unwrap().preview_position(),
-        None
-    );
+    assert_eq!(position(&app), (None, Some((2, 3))));
     assert_eq!(app.get_by_label("Page Number").value().as_deref(), Some(""));
     assert!(app.get_by_label("Previous").accesskit_node().is_disabled());
+    // A script starts on the page shown, and leaves Preview there.
+    let mut page = om_data::ScriptStep::new(141);
+    page.set_text(0, Some("$$page"));
+    let formula = crate::script_workspace::calculation::compile("Get ( PageNumber )", None);
+    page.set_calculation(1, Some(&formula.unwrap()));
+    app.state_mut().start_script(
+        &ctx,
+        Start::Button {
+            step: Box::new(page),
+            formula: None,
+            literal: String::new(),
+            portal: None,
+        },
+    );
+    wait(&mut app, |a| {
+        !a.script_running() && a.w.globals.get("$$page", 1).is_some()
+    });
+    assert_eq!(
+        format!("{:?}", app.state().w.globals.get("$$page", 1)),
+        format!("{:?}", Some(&om_data::calc::Value::number(3)))
+    );
+    assert_eq!(position(&app).1, Some((2, 3)));
+    // What one tab panel refused says nothing of another. On Alpha no page
+    // draws; Beta, chosen in Browse with the plan kept, draws all but the
+    // first, whose header Preview refuses.
+    app.state_mut().apply(&ctx, Action::SelectLayout(3));
+    shows(
+        &mut app,
+        "Preview unavailable: Unsupported report object or calculation: 53 (Text), \
+         object options 0x100000",
+    );
+    assert_eq!(position(&app), (None, Some((0, 3))));
+    click(&mut app, "Exit Preview");
+    app.get_by_role_and_label(egui::accesskit::Role::Tab, "Beta")
+        .click();
+    app.run_steps(2);
+    click(&mut app, "Preview");
+    shows(
+        &mut app,
+        &format!("Preview unavailable for page 1: {refused}"),
+    );
+    assert_eq!(position(&app).0, Some((0, 3)));
+    click(&mut app, "Next");
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while app.query_all_by_label("Beta content").next().is_none() {
+        app.step();
+        std::thread::sleep(Duration::from_millis(5));
+        assert!(Instant::now() < deadline, "page 2 never drew on Beta");
+    }
+    assert_eq!(position(&app).0, Some((1, 3)));
     app.state_mut().apply(&ctx, Action::SelectLayout(1));
     shows(&mut app, "Row 07 - café / record 1");
     shot(&mut app, "preview-recovered");
-    assert_eq!(
-        app.state().w.session.as_ref().unwrap().preview_position(),
-        Some((0, 3))
-    );
+    assert_eq!(position(&app).0, Some((0, 3)));
     assert_eq!(
         app.get_by_label("Page Number").value().as_deref(),
         Some("1")

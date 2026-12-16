@@ -461,9 +461,8 @@ impl OpenMakerApp {
             popovers: self.w.document.popovers().clone(),
             panels: self.w.document.panels.clone(),
             index: session.map_or(0, |s| s.current),
-            preview_page: session
-                .and_then(crate::session::Session::preview_position)
-                .map_or(0, |p| p.0),
+            // The page shown, also while no page of the report draws.
+            preview_page: context.preview_page,
             mode: context.mode,
             view: context.view,
             views: self

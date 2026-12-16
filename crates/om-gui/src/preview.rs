@@ -102,7 +102,12 @@ pub(crate) fn show(
             .collect(),
     };
     let layout = &document.layout;
-    let scene = match page_scene(&mut content, layout, &plan, page, max_side, Some(actions)) {
+    // What was found drawing this plan with other panels in front says
+    // nothing of these.
+    if session.preview_panels(&plan, &content.panels) {
+        ui.ctx().request_repaint();
+    }
+    let scene = match page_scene(&mut content, layout, &plan, page, max_side, actions) {
         Ok(scene) => {
             if session.note_preview_page(&plan, page, true) {
                 ui.ctx().request_repaint();
@@ -116,26 +121,14 @@ pub(crate) fn show(
             return;
         }
         Err(Unshown::Refused(reason)) => {
-            // Whether any other page draws. A layout whose printed objects
-            // are refused draws none; otherwise the pages whose records are
-            // in are tried until one does, and those not in yet might. When
-            // none can, the report is unavailable and the navigator offers
-            // no pages (#1368).
+            // Whether any other page draws (#1368). A layout whose printed
+            // objects are refused draws none. Otherwise only the pages shown
+            // are known: trying the others would prepare them, and read
+            // their values, on this frame. Once every page failed, the
+            // report is unavailable and the navigator offers no pages.
             let mut changed = session.note_preview_page(&plan, page, false);
             if report::objects_refusal(layout, &plan.paper, &mut content).is_some() {
                 changed |= session.note_preview_refused(&plan);
-            }
-            for other in session.untried_preview_pages(&plan) {
-                match page_scene(&mut content, layout, &plan, other, max_side, None) {
-                    Ok(_) => {
-                        changed |= session.note_preview_page(&plan, other, true);
-                        break;
-                    }
-                    Err(Unshown::Refused(_)) => {
-                        changed |= session.note_preview_page(&plan, other, false);
-                    }
-                    Err(Unshown::Loading(_)) => {}
-                }
             }
             // The toolbar was drawn before this page was tried.
             if changed {
@@ -190,15 +183,14 @@ enum Unshown {
 }
 
 /// Page `page` of `plan`, ready to paint. Missing records are asked for
-/// through `actions`; without them the page is only tried, and a page whose
-/// records are not in is loading.
+/// through `actions`.
 fn page_scene(
     content: &mut Content<'_, '_, '_>,
     layout: &om_layout::Layout,
     plan: &om_layout::pagination::ReportPlan,
     page: usize,
     max_side: usize,
-    mut actions: Option<&mut Vec<Action>>,
+    actions: &mut Vec<Action>,
 ) -> Result<report::ReportPage, Unshown> {
     let session = content.session;
     let mut missing = false;
@@ -211,9 +203,7 @@ fn page_scene(
         }
         match session.record_at(index) {
             None => {
-                if let Some(actions) = actions.as_mut() {
-                    actions.push(Action::LoadRecordRange(index));
-                }
+                actions.push(Action::LoadRecordRange(index));
                 missing = true;
             }
             // Groups were read for this found set's records, in order.

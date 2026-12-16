@@ -81,12 +81,15 @@ struct CachedReport {
     tried: Option<TriedPages>,
 }
 
-/// The pages of one report plan Preview tried to draw, and whether each
-/// drew. Kept with the plan they were tried on, so a new plan starts with
-/// none.
+/// The pages of one report plan Preview showed, and whether each drew.
+/// Kept with the plan and the tab panels they were drawn with: a new plan
+/// starts with none, and so does another panel in front, which can make a
+/// page draw that did not.
 #[derive(Debug)]
 struct TriedPages {
     plan: std::sync::Arc<om_layout::pagination::ReportPlan>,
+    /// The panel each tab control of the layout showed, by control.
+    panels: BTreeMap<u64, u64>,
     pages: BTreeMap<usize, bool>,
     /// The layout is refused whichever page is drawn.
     every_page: bool,
@@ -1010,9 +1013,40 @@ impl Session {
         (self.preview_page.min(count.saturating_sub(1)), count)
     }
 
-    /// Preview drew `page` of `plan`, or could not. Whether that changes
-    /// what is known of the report's pages; an answer for a plan no longer
-    /// current is dropped.
+    /// Preview draws `plan`'s pages with `panels` in front, the panel each
+    /// tab control of the layout shows, by control. What it found drawing
+    /// them with other panels goes: a tab chosen in Browse keeps the plan,
+    /// and a page refused with one panel may draw with another. Whether
+    /// anything known of this plan's pages went.
+    pub fn preview_panels(
+        &self,
+        plan: &std::sync::Arc<om_layout::pagination::ReportPlan>,
+        panels: &BTreeMap<u64, u64>,
+    ) -> bool {
+        let mut cache = self.report.borrow_mut();
+        let Some(cached) = cache.as_mut().filter(|cached| {
+            matches!(&cached.plan, Some(Ok(current)) if std::sync::Arc::ptr_eq(current, plan))
+        }) else {
+            return false;
+        };
+        let this_plan = |tried: &TriedPages| std::sync::Arc::ptr_eq(&tried.plan, plan);
+        if (cached.tried.as_ref()).is_some_and(|tried| this_plan(tried) && tried.panels == *panels)
+        {
+            return false;
+        }
+        let known = cached.tried.as_ref().is_some_and(this_plan);
+        cached.tried = Some(TriedPages {
+            plan: plan.clone(),
+            panels: panels.clone(),
+            pages: BTreeMap::new(),
+            every_page: false,
+        });
+        known
+    }
+
+    /// Preview drew `page` of `plan`, or could not, with the panels last
+    /// given to [`Self::preview_panels`]. Whether that changes what is
+    /// known of the report's pages.
     pub fn note_preview_page(
         &self,
         plan: &std::sync::Arc<om_layout::pagination::ReportPlan>,
@@ -1044,38 +1078,9 @@ impl Session {
         note: impl FnOnce(&mut TriedPages) -> bool,
     ) -> bool {
         let mut cache = self.report.borrow_mut();
-        let Some(cached) = cache.as_mut().filter(|cached| {
-            matches!(&cached.plan, Some(Ok(current)) if std::sync::Arc::ptr_eq(current, plan))
-        }) else {
-            return false;
-        };
-        note(match &mut cached.tried {
-            Some(tried) if std::sync::Arc::ptr_eq(&tried.plan, plan) => tried,
-            tried => tried.insert(TriedPages {
-                plan: plan.clone(),
-                pages: BTreeMap::new(),
-                every_page: false,
-            }),
-        })
-    }
-
-    /// The pages of `plan` Preview has not tried, while it knows of none
-    /// that draws: when one page cannot be drawn, these tell whether any
-    /// other can.
-    pub fn untried_preview_pages(
-        &self,
-        plan: &std::sync::Arc<om_layout::pagination::ReportPlan>,
-    ) -> Vec<usize> {
-        let cache = self.report.borrow();
-        let tried = (cache.as_ref())
-            .and_then(|cached| cached.tried.as_ref())
-            .filter(|tried| std::sync::Arc::ptr_eq(&tried.plan, plan));
-        if tried.is_some_and(|tried| tried.every_page || tried.pages.values().any(|drawn| *drawn)) {
-            return Vec::new();
-        }
-        (0..plan.pages.len())
-            .filter(|page| tried.is_none_or(|tried| !tried.pages.contains_key(page)))
-            .collect()
+        (cache.as_mut().and_then(|cached| cached.tried.as_mut()))
+            .filter(|tried| std::sync::Arc::ptr_eq(&tried.plan, plan))
+            .is_some_and(note)
     }
 
     /// Whether the report Preview shows cannot be drawn at all: its layout

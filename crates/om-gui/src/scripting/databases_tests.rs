@@ -19,8 +19,9 @@ use std::sync::{mpsc, Mutex};
 struct Server {
     refresh_render: Option<RenderLayout>,
     pdf_rows: Vec<i64>,
-    /// Root's second layout, [`unprintable_document`].
-    unprintable_layout: bool,
+    /// Root's second and third layouts, [`unprintable_document`] and
+    /// [`pdf_tests::tabbed_document`].
+    preview_layouts: bool,
     /// The page setup the file stores (`[2, 87]`).
     page_format: Option<Vec<u8>>,
     report_grands: bool,
@@ -264,8 +265,9 @@ impl Provider {
             "Entry",
             Some(if pending_peer { 90 } else { 5 }),
         );
-        if self.server.lock().unwrap().unprintable_layout {
+        if self.server.lock().unwrap().preview_layouts {
             schema.add_layout(2, "Unprintable", Some(5));
+            schema.add_layout(3, "Tabbed", Some(5));
         }
         if pending_peer {
             schema.add_external_occurrence(om_data::host::ExternalOccurrence {
@@ -329,11 +331,13 @@ impl DataProvider for Provider {
             id: self.layout(),
             name: "Entry".into(),
         }];
-        if self.server.lock().unwrap().unprintable_layout {
-            layouts.push(LayoutInfo {
-                id: 2,
-                name: "Unprintable".into(),
-            });
+        if self.server.lock().unwrap().preview_layouts {
+            layouts.extend(
+                [(2, "Unprintable"), (3, "Tabbed")].map(|(id, name)| LayoutInfo {
+                    id,
+                    name: name.into(),
+                }),
+            );
         }
         Ok(layouts)
     }
@@ -567,8 +571,12 @@ impl DataProvider for Provider {
         if pending_peer {
             self.server.lock().unwrap().peer_table_loaded = true;
         }
-        if layout == 2 && self.server.lock().unwrap().unprintable_layout {
-            return Ok(Some(unprintable_document()));
+        if self.server.lock().unwrap().preview_layouts {
+            match layout {
+                2 => return Ok(Some(unprintable_document())),
+                3 => return Ok(Some(pdf_tests::tabbed_document())),
+                _ => {}
+            }
         }
         if let Some(render) = &self.server.lock().unwrap().refresh_render {
             return Ok(Some(render.clone()));
@@ -3692,10 +3700,11 @@ fn refresh_window_retains_cleared_draft_originals_after_reload_failure() {
 }
 
 /// The ordinary report's rows, with a second layout no page of which can
-/// be drawn ([`unprintable_document`]).
+/// be drawn ([`unprintable_document`]) and a third whose tab panels decide
+/// which can ([`pdf_tests::tabbed_document`]).
 pub(super) fn preview_fixture() -> (Box<dyn DataProvider>, impl Fn() -> Vec<String>) {
     let (provider, events, server) = report_server(false, None);
-    server.lock().unwrap().unprintable_layout = true;
+    server.lock().unwrap().preview_layouts = true;
     (provider, events)
 }
 

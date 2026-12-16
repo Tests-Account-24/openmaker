@@ -52,19 +52,23 @@ report-body download or PDF/screen capture is used as the Preview model. Incompl
 provider ranges, failed reloads, missing calculation contexts, unsupported layouts,
 and calculation errors display an explicit unavailable state, inset from the
 window's edges as Browse's loading and empty states are. A page that cannot be
-drawn is named, and navigation stays usable while another page might draw:
-Preview tries the other pages whose records are loaded, until one draws. When
-none can (the layout's printed objects are refused, or every page was tried),
-the report is unavailable: the toolbar, Records menu and keyboard offer no
-pages until a page draws again or another layout, found set or data generation
-is shown ([#1368](https://github.com/OpenMaker-Dev/openmaker/issues/1368)).
-Pages whose records are not loaded are not tried, so in a found set larger
-than the loaded records a report that fails on every page for a reason other
-than its printed objects shows each failure page by page. This presentation is
-OpenMaker's own; FileMaker Pro's for an equivalent report is unmeasured.
-Loading never keeps the previous page's scene on screen. Get(PageNumber) in
-calculated report fields uses the physical page context in both Preview and
-PDF, including nested summary calculations. Exporting does not change the user's window mode or
+drawn is named, and navigation stays usable while another page might draw.
+When none can (the layout's printed objects are refused, or every page was
+shown and failed), the report is unavailable: the toolbar, Records menu and
+keyboard offer no pages until a page draws again, or another layout, found set,
+data generation or tab panel is shown
+([#1368](https://github.com/OpenMaker-Dev/openmaker/issues/1368)). Scripts and
+Get(PageNumber) still see the page the window is on. Preview prepares only the
+page shown, never the others to find out whether they draw: that would read
+their records' values and stall the frame. So a report that fails on every page
+for a reason other than its printed objects, such as a field refused per record,
+shows each failure page by page until every page has been visited
+([#2073](https://github.com/OpenMaker-Dev/openmaker/issues/2073)). This
+presentation is OpenMaker's own; FileMaker Pro's for an equivalent report is
+unmeasured. Loading never keeps the previous page's scene on screen.
+Get(PageNumber) in calculated report fields uses the physical page context in
+both Preview and PDF, including nested summary calculations. Exporting does not
+change the user's window mode or
 leave the report page in subsequent script calculations. `{{PageNumber}}` in a
 text object or button prints the page's number, and the other symbols Browse
 shows and merge variables print on each record as Browse shows them (Save
@@ -116,11 +120,14 @@ Focused checks use the existing synthetic PDF fixture: nine shuffled records on
 three pages, repeated parts, per-record calculations, formatted currency and a
 page-number calculation. The headless GUI test shrinks the provider fetch window
 to two rows, renders first/last physical pages, navigates toolbar and Records menu,
-and preserves the Browse record. It then shows a second layout whose field shows
-two repetitions of a one-repetition field: its pages fail one by one with the
-navigator usable, then the report is unavailable and offers no pages, and the
-first layout draws again. Separate checks exercise script movement/loop
-exit and window/file isolation plus stale-range/reload-failure handling. A
+and preserves the Browse record. It then loads every record and shows a second
+layout whose field shows two repetitions of a one-repetition field: its pages
+fail one by one with the navigator usable, then the report is unavailable and
+offers no pages, while a script still reads page 3. A third layout refuses its
+default tab panel on every page; after Browse brings the other panel to the
+front, only the first page fails. The first layout then draws again. Separate
+checks exercise script movement/loop exit and window/file isolation plus
+stale-range/reload-failure handling. A
 grouped check renders the three Region group pages of the grouped PDF fixture,
 including a group crossing pages, and keeps the Browse record. Set
 `OM_PREVIEW_ARTIFACT_DIR` to retain first/last, unavailable (and `grouped-*`)
