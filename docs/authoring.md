@@ -1943,6 +1943,26 @@ name can be:
 | Design functions | by function: value lists, scripts, layouts and their objects, fields, tables and occurrences | calc-functions.md, Design functions |
 | Plug-in functions | anything | not knowable |
 
+Perform Script, Perform Script on Server and Perform Script on Server
+with Callback, in a script or a layout button, name the script the
+runtime performs, picked as the runtime and `get_layout`'s button
+actions pick it (`ScriptStep::script_target`, script-runtime.md 3.6): By
+name's calculation in slot 2; else a name calculation in slot 1 when the
+step stores no script key (an older by-name form), read for its
+references like slot 2's; else the stored key, which a button's step is
+read for whatever its `kScriptKey` flag says, of another file when
+`kFileReference` is set. Only what is picked counts: By name with no
+calculation is a use of its stored key, not a reference by name, and a
+key beside a name calculation is not a use. The pick decides only the
+script use: slot 2's calculation is read for its references whatever is
+picked. When slot 1's name is picked and slot 2 holds a calculation too,
+the runtime does not evaluate slot 2's, so its references are recorded
+at `Specify by name (not evaluated)`, apart from the name performed by.
+A step storing a slot-1 name without a script key, and By name with no
+calculation, come from damaged or unusual files; FileMaker has not been
+measured on either, so for them the analysis agrees with OpenMaker's
+runtime, not verified parity.
+
 A step that names objects in its own parameters is counted, as Execute
 FileMaker Data API is. A request a step sends over the network to any
 server, this file's host included (Insert from URL, Execute URL, Open URL
@@ -1962,7 +1982,9 @@ theme, font or image outside the charge. Formulas are decoded within
 `om_formula`'s limits and walked without recursion; a script is read up to
 20,000 steps; a value that steps naming one data key share, a step's
 unexplained data and its line count are each decoded once per script and
-charged once, and a cache hit does no work. Every coverage entry is
+charged once, and a cache hit does no work. A Perform Script-like step's
+script is picked once per script for each descriptor, within the charge
+for its line count, which reads the same data. Every coverage entry is
 charged to the entry budget, and past the first 20 of their kind they are
 counted, not kept. Lookups among many keys (a script's step data, a
 layout's object attributes) go through one map per list, not a scan per
