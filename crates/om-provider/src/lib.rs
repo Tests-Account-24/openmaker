@@ -6648,6 +6648,9 @@ impl DataProvider for NativeProvider {
         self.scalar_refusal = None;
         self.recreated.clear();
         self.unrecreated.clear();
+        // Every open closes first, so an open that sends no Open (a missing
+        // name, a local file) does not report the last one's refusal.
+        self.refused_open = None;
     }
 }
 
