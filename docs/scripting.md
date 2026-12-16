@@ -656,10 +656,12 @@ and OnWindowTransaction, as FileMaker Server's engine answered them
   When typing requires the provider to prepare an edit, the desktop
   checks for a pending edit on another layout or record before sending
   the request and again when the reply arrives. If the two edits
-  conflict, it keeps the first edit and refuses the new input. Choose
+  conflict, it keeps the pending script edit and refuses the typed input. Choose
   **Discard Input** to clear the refused text, then return to the
   original record to save or revert its changes
   ([#1906](https://github.com/OpenMaker-Dev/openmaker/issues/1906)).
+  This check does not run when the window holds a new record or
+  the provider accepts input without preparation.
   These are OpenMaker behaviors, unmeasured in FileMaker Pro.
 - [Allow Formatting Bar](https://github.com/OpenMaker-Dev/openmaker/issues/93)
   controls whether the current window can show the bar. Off hides it
