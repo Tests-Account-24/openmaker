@@ -2568,6 +2568,22 @@ impl<'a> WorkerHost<'a> {
     /// before is released.
     fn set_container(&mut self, name: &str, value: Value) -> HostResult {
         self.check_record_edit()?;
+        let state = &self.s.file.window.state;
+        let clean = state.uncommitted.is_empty() && state.drafts.is_empty();
+        let result = self.assign_container(name, value);
+        // A refused insert or a copy of the stored value can leave a
+        // newly locked record with nothing to save. Release only the
+        // session this assignment opened, never an earlier edit.
+        let (window, provider) = self.wp();
+        if clean && window.state.uncommitted.session && !window.is_modified() {
+            provider.revert_record_session().map_err(data_error)?;
+            window.state.uncommitted.session = false;
+            window.state.uncommitted.attachment_field = None;
+        }
+        result
+    }
+
+    fn assign_container(&mut self, name: &str, value: Value) -> HostResult {
         let layout = self.s.file.window.state.layout.unwrap_or_default();
         let mut taken = None;
         let text = match &value {
@@ -2584,6 +2600,18 @@ impl<'a> WorkerHost<'a> {
                             .ok_or(ErrorCode::RECORD_MISSING)?
                             .1
                             .id;
+                        // Take the ordinary record lock before extending it
+                        // with attachment recovery. The library may have no
+                        // identity for recovery, and after upload set_named
+                        // can no longer open the record session.
+                        if !window.state.uncommitted.session
+                            && window.state.record_version.is_some()
+                            && !provider.transaction_open()
+                        {
+                            window
+                                .prepare_named_edit(provider, name)
+                                .map_err(data_error)?;
+                        }
                         (record, window.state.record_version)
                     };
                     let field = self.layout_field_ids().get(name).copied();
