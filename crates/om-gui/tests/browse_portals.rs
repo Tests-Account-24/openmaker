@@ -464,11 +464,11 @@ fn document(calcs: Calcs) -> RenderLayout {
     if calcs.hide_empty {
         row_field.calcs.hide = Some(formula(&schema, "IsEmpty ( Lines::Given )"));
     }
-    // The parent's Note (field 2), shown with the row script only.
+    // The parent's View Only Note (field 2), shown with the row script only.
     let mut note = field(3, None, 1065089, 20.0, 65.0);
-    if let Some(spec) = note.field_obj.as_mut().and_then(|f| f.field_spec.as_mut()) {
-        spec.field_key = 2;
-    }
+    let field_obj = note.field_obj.as_mut().unwrap();
+    field_obj.flags = 0x4;
+    field_obj.field_spec.as_mut().unwrap().field_key = 2;
     let title = LayoutObject {
         text: Some("RELATED LINES".into()),
         ..object(1, 2, None, 20.0, 5.0, 300.0, 25.0)
@@ -788,12 +788,15 @@ fn a_row_click_while_its_portal_is_read_again_runs_in_that_row() {
     assert!(app.state().error().is_none(), "{:?}", app.state().error());
 }
 
-/// A click on a row's field while the portal's records are read again is
-/// the user's click on that record's field: after the typing it left is
-/// saved, the field takes the focus in that record's row once the records
-/// are in, rather than the click being dropped (#1099).
+/// A click waits for the record it targeted (#1099), unless a later
+/// click supersedes it without taking keyboard focus.
 #[test]
-fn a_field_click_while_its_portal_is_read_again_focuses_that_records_field() {
+fn a_waiting_portal_editor_gets_focus_unless_the_user_clicks_a_protected_field() {
+    check_waiting_field_click(false);
+    check_waiting_field_click(true);
+}
+
+fn check_waiting_field_click(click_note: bool) {
     let hold = Gate::default();
     hold.open();
     let _release = Release(hold.clone());
@@ -837,7 +840,23 @@ fn a_field_click_while_its_portal_is_read_again_focuses_that_records_field() {
         app.query_all(editors()).all(|node| !node.is_focused()),
         "a row field took the focus before the portal's records were in"
     );
+    if click_note {
+        // A View Only field consumes the click without taking the keyboard.
+        common::text_field(&app, "Note").click();
+        app.run_steps(3);
+    }
     hold.open();
+    if click_note {
+        common::wait_until(&mut app, "the refreshed rows", |app| {
+            app.state().is_settled()
+        });
+        app.event(egui::Event::Text("X".into()));
+        app.run_steps(3);
+        assert!(app.query_all(editors()).all(|node| !node.is_focused()));
+        assert!(app.query_all(editors()).any(|node| value(&node) == "Aster"));
+        assert!(app.state().error().is_none(), "{:?}", app.state().error());
+        return;
+    }
     common::wait_until(&mut app, "the clicked field's focus", |app| {
         app.query_all(editors()).any(|node| node.is_focused())
     });

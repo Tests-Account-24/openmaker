@@ -577,6 +577,16 @@ and OnWindowTransaction, as FileMaker Server's engine answered them
   Insert Text without Select inserts at the caret or replaces the
   selected text. This was measured on a local Number field in
   FileMaker Pro 26.1.1. Other field types are inferred.
+- [Close Popover](https://github.com/OpenMaker-Dev/openmaker/issues/1807)
+  runs OnObjectExit on an unchanged portal field even when another
+  row has an edit. Only unsaved input in the focused cell adds
+  OnObjectValidate and OnObjectSave before exit. The same rule applies
+  to later repetitions. FileMaker Pro was checked on a
+  [local Number field](re/layout-model.md#53-object-type-catalog-wire-layoutobjecttype)
+  using Insert Text. OpenMaker still reports a missing field for
+  [Insert Text without a target in a portal](https://github.com/OpenMaker-Dev/openmaker/issues/2150).
+  The trigger order with keyboard input, other field types, later
+  repetitions and hosted files is inferred.
 - Insert Text reads its [literal from slot 0](https://github.com/OpenMaker-Dev/openmaker/issues/1712).
   With only slot 1 present, the insert uses empty text. This can
   clear a field or variable with Select on. The script workspace
@@ -1365,14 +1375,20 @@ Open items:
   report with 3 ([Portals](portable-pdf.md#portals)). The step gives 0,
   OpenMaker's reading of "ignored"; FileMaker's error then is unmeasured.
   The entry is judged once, when the sort runs, against the occurrence
-  it sorts. OpenMaker Server's window keeps the order without the
-  entries left out, and summaries' break fields, a grouped export and
-  the layouts the found set is carried to use it: an entry left out stays
-  out on a layout whose occurrence reaches its field, so that the found
-  set is never grouped by a key that did not order it [I]. The window
-  also keeps the occurrence it was sorted on, and summaries' break fields
-  and a grouped export's group keys read the order's entries through it,
-  on any layout the found set is carried to: an entry the sort used is not
+  it sorts. The window keeps the order without the entries left out, on
+  both hosts (on the desktop its found set and last sort order,
+  `om_data::host::kept_sort_order`), and summaries' break fields, a
+  grouped export and the layouts the found set is carried to use it: an
+  entry left out stays out on a layout whose occurrence reaches its
+  field, so that the found set is never grouped by a key that did not
+  order it [I]
+  ([#2120](https://github.com/OpenMaker-Dev/openmaker/issues/2120)). On
+  the desktop, Sort Records without a stored order sorts by that kept
+  order again, and the Sort Records dialog shows the stored order as it
+  was accepted, the entry left out included [I]. OpenMaker Server's
+  window also keeps the occurrence it was sorted on, and summaries' break
+  fields and a grouped export's group keys read the order's entries
+  through it, on any layout the found set is carried to: an entry the sort used is not
   left out later on a layout whose occurrence cannot reach it, and a
   related entry is read through the relationships from that occurrence,
   even where the new layout's occurrence reaches that table differently.
@@ -1400,10 +1416,10 @@ Open items:
   earlier layout's occurrence, although summaries do
   ([#2196](https://github.com/OpenMaker-Dev/openmaker/issues/2196)). With
   every entry left out the records keep their order and the window counts
-  as sorted, by no field [I]. On the desktop the window's sort still
-  names the entry, so summaries and a grouped export do not follow the
-  sort yet
-  ([#2120](https://github.com/OpenMaker-Dev/openmaker/issues/2120)). An
+  as sorted, by no field, on both hosts: summaries have no break field
+  but read the found set as sorted (a fraction of total is 0 on an empty
+  first record), and on the desktop Sort Records without a stored order
+  repeats that sort [I]. An
   entry that is reachable but fails (a path the sort cannot read, a value
   that cannot be read) still fails the sort, as do relationships that did
   not all decode, where a missing path does not show the tables unrelated

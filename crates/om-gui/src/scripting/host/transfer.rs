@@ -319,6 +319,7 @@ impl WorkerHost<'_> {
             .window
             .last_sort
             .iter()
+            .flatten()
             .filter_map(|s| {
                 let (occurrence, name) = match s.field.split_once("::") {
                     Some((to, name)) => (schema.occurrence_named(to)?.id, name),
@@ -338,18 +339,7 @@ impl WorkerHost<'_> {
         create_folders: bool,
     ) -> HostResult<PathBuf> {
         let documents = self.s.file.data_files.folders.documents.clone();
-        for path in files::candidates(paths, &documents)? {
-            let Some(parent) = path.parent() else {
-                continue;
-            };
-            if path.is_dir() {
-                continue;
-            }
-            if parent.is_dir() || (create_folders && std::fs::create_dir_all(parent).is_ok()) {
-                return Ok(path);
-            }
-        }
-        Err(ErrorCode(om_transfer::code::CANNOT_CREATE).into())
+        export_target(files::candidates(paths, &documents)?, create_folders)
     }
 
     /// Import Records (module docs).
@@ -1034,6 +1024,26 @@ impl ImportTarget for GuiImport<'_, '_> {
         }
         Ok(())
     }
+}
+
+/// The first of the native `paths` an export can write: no folder, in a
+/// folder that exists, or one made with Create folders (800 otherwise).
+pub(super) fn export_target(
+    paths: impl IntoIterator<Item = PathBuf>,
+    create_folders: bool,
+) -> HostResult<PathBuf> {
+    for path in paths {
+        let Some(parent) = path.parent() else {
+            continue;
+        };
+        if path.is_dir() {
+            continue;
+        }
+        if parent.is_dir() || (create_folders && std::fs::create_dir_all(parent).is_ok()) {
+            return Ok(path);
+        }
+    }
+    Err(ErrorCode(om_transfer::code::CANNOT_CREATE).into())
 }
 
 #[cfg(test)]

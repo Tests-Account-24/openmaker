@@ -1835,7 +1835,11 @@ fn expect_shown(app: &mut common::App, expected: &str) {
     let prefix = format!("{start} ");
     // As `common::wait_until`, saying on a timeout which dialog it was and
     // what the window shows instead: a script still running, or the
-    // alert of one that failed (#1085).
+    // alert of one that failed (#1085). It names the scripts the window
+    // started and what the running one waits on, which tells a slow
+    // script from another one: a Scripts menu click that slipped a row
+    // ran the script below it, which waited in its own dialog
+    // ([#550](https://github.com/OpenMaker-Dev/openmaker/issues/550)).
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
     loop {
         app.step();
@@ -1844,8 +1848,11 @@ fn expect_shown(app: &mut common::App, expected: &str) {
         }
         assert!(
             std::time::Instant::now() < deadline,
-            "timed out waiting for the dialog {expected:?}: a script running {}, the window's error {:?}",
+            "timed out waiting for the dialog {expected:?}: a script running {}, waiting on {:?}, \
+             the scripts started {:?}, the window's error {:?}",
             app.state().script_running(),
+            app.state().script_prompt(),
+            app.state().scripts_started(),
             app.state().error(),
         );
         std::thread::sleep(std::time::Duration::from_millis(5));
@@ -2312,6 +2319,290 @@ fn add_follow_up_notes(root: &mut OwnedNode) {
         &[&[4], &[5], &uint_segment(PORTALS), &[7]],
         OwnedNode::leaf(Vec::new(), portal_only_store(NOTE_TASKS, NAME)),
     );
+}
+
+/// A file whose Portals layout shows, outside portals and without the
+/// portal, Tasks::Name and in Tasks::Code's place field `shown` of
+/// occurrence `occurrence`. Tasks has task 3 ("Task 3") too, and the Codes
+/// `codes`; task 1's notes are `notes` (by Body, which relates the Note
+/// tasks of that Name, [`add_note_tasks`]). `change` is applied last.
+fn host_related_field(
+    tag: &str,
+    notes: &[(u64, &str)],
+    codes: &[(u64, &str)],
+    (occurrence, shown): (u64, u64),
+    change: impl FnOnce(&mut OwnedNode),
+) -> hosted::Hosted {
+    let mut root = fixture::tree(&[], true);
+    fixture::add_calculated(&mut root);
+    fixture::add_tasks(&mut root, 3..=3);
+    append_notes(&mut root, notes);
+    add_note_tasks(&mut root);
+    add_portal_layout(&mut root);
+    for &(task, code) in codes {
+        root.put(
+            &[
+                &uint_segment(TABLE),
+                &[5],
+                &serial::encode(task),
+                &uint_segment(CODE),
+            ],
+            text_node(&[], code),
+        );
+    }
+    let mut store = Vec::new();
+    uint(1, TASK_NAME, &mut store);
+    uint(1, TASK_CODE, &mut store);
+    for (object, occurrence, field, top) in [
+        (TASK_NAME, OCCURRENCE, NAME, 20.0),
+        (TASK_CODE, occurrence, shown, 60.0),
+    ] {
+        let bounds = rect(top, 10.0, top + 20.0, 210.0);
+        bytes(
+            2,
+            &field_object(object, occurrence, field, bounds),
+            &mut store,
+        );
+    }
+    root.put(
+        &[&[4], &[5], &uint_segment(PORTALS), &[7]],
+        OwnedNode::leaf(Vec::new(), store),
+    );
+    change(&mut root);
+    let file = fixture::TempFile::from_tree(&format!("gui-portals-{tag}"), &root);
+    hosted::host_file_with(
+        &format!("portals-{tag}"),
+        Path::new(&file.0),
+        fixture::FILE,
+        (ACCOUNT, PASSWORD),
+        |server| server,
+    )
+}
+
+/// Relationship `id` sorts its right occurrence's records by `field`
+/// (its left-to-right order and option `0x40`, file-metadata.md 4.1).
+fn sort_relationship(root: &mut OwnedNode, id: u8, field: SpecField, descending: bool) {
+    let path: [&[u8]; 5] = [&[3], &[0xfb], &[5], &[id], &[2]];
+    let definition = root.at(&path).and_then(|n| n.value.clone()).unwrap();
+    let unsorted = SortSpec {
+        keep_sorted: false,
+        blanks_last: false,
+        fields: Vec::new(),
+    }
+    .encode();
+    // Both orders are unsorted ([`fixture::add_relationship`]).
+    let (rest, options) = definition.split_at(definition.len() - 4);
+    let keys = &rest[..rest.len() - 2 * unsorted.len()];
+    let options = u32::from_be_bytes(options.try_into().unwrap()) | 0x40;
+    let sorted = SortSpec {
+        keep_sorted: true,
+        blanks_last: false,
+        fields: vec![SortEntry {
+            field,
+            summary: None,
+            value_list: None,
+            descending,
+            locale: 0,
+        }],
+    };
+    let mut changed = keys.to_vec();
+    changed.extend(sorted.encode());
+    changed.extend(unsorted);
+    changed.extend(options.to_be_bytes());
+    root.put(&path, OwnedNode::leaf(Vec::new(), changed));
+}
+
+/// A field two relationships away placed outside portals
+/// ([#2140](https://github.com/OpenMaker-Dev/openmaker/issues/2140)): Tasks
+/// to Notes by relationship 1, then to Note tasks by relationship 5. Task 1
+/// ("Write tests") has one note, "Ship", which relates task 2 ("Ship"). The
+/// field shows task 2's Code, and Browse edits that record: the save writes
+/// it and nothing else, and Revert Record leaves it as saved. Task 2 has no
+/// note, so the middle hop relates nothing there and no editor is offered,
+/// although relationship 5 allows creation.
+#[test]
+fn a_field_two_relationships_away_edits_the_record_it_shows() {
+    const FAR_CODE: &str = "Note tasks::Code";
+    let hosted = host_related_field(
+        "two-hop-field",
+        &[(2, "Ship")],
+        &[(2, "old")],
+        (NOTE_TASKS, CODE),
+        |_| {},
+    );
+    let codes = |hosted: &hosted::Hosted| stored(hosted, TABLE, &[(CODE, 1)]);
+    let saved = |code: &str| {
+        vec![
+            (1, vec![String::new()]),
+            (2, vec![code.to_owned()]),
+            (3, vec![String::new()]),
+        ]
+    };
+    let shows = |app: &common::App, code: &str| {
+        common::find_text_field(app, FAR_CODE).and_then(|f| f.value()) == Some(code.to_owned())
+    };
+    let mut app = open(&hosted);
+    common::select_layout(&mut app, "Portals");
+    common::wait_until(&mut app, "task 2's Code", |app| {
+        app.state().is_settled() && shows(app, "old")
+    });
+    common::replace(&mut app, FAR_CODE, "new");
+    common::save_edited_record(&mut app);
+    assert_eq!(codes(&hosted), saved("new"));
+    common::replace(&mut app, FAR_CODE, "temp");
+    common::wait_until(&mut app, "the edit registered", common::unsaved);
+    common::revert_record(&mut app);
+    wait_saved(&mut app);
+    common::wait_until(&mut app, "the saved Code", |app| shows(app, "new"));
+    assert_eq!(codes(&hosted), saved("new"));
+    common::click(&mut app, "Next");
+    common::wait_until(&mut app, "task 2", |app| {
+        app.state().is_settled()
+            && common::find_text_field(app, "Name").and_then(|f| f.value())
+                == Some("Ship".to_owned())
+    });
+    assert!(common::find_text_field(&app, FAR_CODE).is_none());
+    assert!(app.state().error().is_none(), "{:?}", app.state().error());
+}
+
+/// A related field outside portals keeps its editor on the record it
+/// showed when entered until the user leaves it, while the edit changes
+/// what the field would show: the draft makes the window read the related
+/// set again over it (a sorted last relationship), its key edit relates no
+/// record any more, or it moves another record first. The user types in
+/// two parts, the reads between them; the editor keeps the focus and the
+/// whole text, and the save writes it to that record.
+#[test]
+fn a_related_editor_keeps_its_record_while_the_edit_moves_it() {
+    /// A file ([`host_related_field`]), the field and the relationship
+    /// sort, the two parts typed, and the table's stored values after.
+    struct Case {
+        tag: &'static str,
+        notes: &'static [(u64, &'static str)],
+        codes: &'static [(u64, &'static str)],
+        field: (u64, u64),
+        label: &'static str,
+        sort: Option<(u8, SpecField, bool)>,
+        typed: (&'static str, &'static str),
+        saved: (u64, &'static [(u64, &'static str)]),
+    }
+    let by = |occurrence, field, descending| {
+        let field = SpecField {
+            occurrence: Some(occurrence),
+            field,
+            repetition: 1,
+        };
+        (field, descending)
+    };
+    let sorted = |relationship, (field, descending)| Some((relationship, field, descending));
+    let cases = [
+        // Two relationships; the last sorts by Name: task 2 ("Ship")
+        // first, its Code edited.
+        Case {
+            tag: "far-sorted",
+            notes: &[(2, "Task 3"), (3, "Ship")],
+            codes: &[(2, "old")],
+            field: (NOTE_TASKS, CODE),
+            label: "Note tasks::Code",
+            sort: sorted(5, by(NOTE_TASKS, NAME, false)),
+            typed: ("a", "bc"),
+            saved: (TABLE, &[(1, ""), (2, "abc"), (3, "")]),
+        },
+        // The edit is of the last relationship's match field: once
+        // changed, no record relates.
+        Case {
+            tag: "far-key",
+            notes: &[(2, "Ship")],
+            codes: &[(2, "old")],
+            field: (NOTE_TASKS, NAME),
+            label: "Note tasks::Name",
+            sort: None,
+            typed: ("X", "yz"),
+            saved: (TABLE, &[(1, "Write tests"), (2, "Xyz"), (3, "Task 3")]),
+        },
+        // Sorted by Code descending, "old" before "alt": the edit puts
+        // task 3 first.
+        Case {
+            tag: "far-reordered",
+            notes: &[(2, "Ship"), (3, "Task 3")],
+            codes: &[(2, "old"), (3, "alt")],
+            field: (NOTE_TASKS, CODE),
+            label: "Note tasks::Code",
+            sort: sorted(5, by(NOTE_TASKS, CODE, true)),
+            typed: ("a", "bc"),
+            saved: (TABLE, &[(1, ""), (2, "abc"), (3, "alt")]),
+        },
+        // One relationship, sorted by Body descending: note 3
+        // ("second") first, until the edit.
+        Case {
+            tag: "near-reordered",
+            notes: &[(2, "first"), (3, "second")],
+            codes: &[],
+            field: (NOTES_OCCURRENCE, BODY),
+            label: "Notes::Body",
+            sort: sorted(1, by(NOTES_OCCURRENCE, BODY, true)),
+            typed: ("a", "bc"),
+            saved: (NOTES, &[(1, "Hi"), (2, "first"), (3, "abc")]),
+        },
+        // One relationship, its match field Notes::Task edited.
+        Case {
+            tag: "near-key",
+            notes: &[(2, "first"), (3, "second")],
+            codes: &[],
+            field: (NOTES_OCCURRENCE, TASK),
+            label: "Notes::Task",
+            sort: None,
+            typed: ("X", "yz"),
+            saved: (NOTES, &[(1, ""), (2, "Xyz"), (3, "Write tests")]),
+        },
+    ];
+    for case in cases {
+        let Case { tag, label, .. } = case;
+        let (first, rest) = case.typed;
+        let hosted = host_related_field(tag, case.notes, case.codes, case.field, |root| {
+            if let Some((relationship, by, descending)) = case.sort {
+                sort_relationship(root, relationship, by, descending);
+            }
+        });
+        let mut app = open(&hosted);
+        common::select_layout(&mut app, "Portals");
+        common::wait_until(&mut app, "the related field", |app| {
+            app.state().is_settled() && common::find_text_field(app, label).is_some()
+        });
+        common::replace(&mut app, label, first);
+        // The reads the draft makes the window do.
+        app.run_steps(3);
+        common::wait_until(&mut app, "the reads over the edit", |app| {
+            app.state().is_settled()
+        });
+        let focused = |app: &common::App| {
+            common::find_text_field(app, label).map(|f| (f.is_focused(), f.value()))
+        };
+        assert_eq!(
+            focused(&app),
+            Some((true, Some(first.to_owned()))),
+            "{tag}: the editor after {first:?}"
+        );
+        app.event(egui::Event::Text(rest.into()));
+        app.run_steps(2);
+        assert_eq!(
+            focused(&app),
+            Some((true, Some(format!("{first}{rest}")))),
+            "{tag}: the editor after {rest:?}"
+        );
+        common::save_edited_record(&mut app);
+        let (table, saved) = case.saved;
+        let saved: Vec<(u64, Vec<String>)> = saved
+            .iter()
+            .map(|&(id, text)| (id, vec![text.to_owned()]))
+            .collect();
+        assert_eq!(stored(&hosted, table, &[(case.field.1, 1)]), saved, "{tag}");
+        assert!(
+            app.state().error().is_none(),
+            "{tag}: {:?}",
+            app.state().error()
+        );
+    }
 }
 
 #[test]
@@ -3545,14 +3836,24 @@ fn body_editor() -> By<'static> {
 // While the related records load, the creation row alone can supply an
 // editor. Check which row is first before giving it focus or counting rows.
 fn wait_for_first_body(app: &mut common::App, expected: &str) {
+    wait_for_body(app, 0, expected);
+}
+
+/// Wait until the window has settled with the Notes::Body editor of
+/// portal row `index` (from 0) showing `expected`. After the dialog of the
+/// script that went to the layout closes, a loaded machine can still be
+/// reading the portal's records: for some frames the portal shows no
+/// rows, or its rows without their fields
+/// ([#2051](https://github.com/OpenMaker-Dev/openmaker/issues/2051)).
+fn wait_for_body(app: &mut common::App, index: usize, expected: &str) {
     common::wait_until(
         app,
-        &format!("first portal editor showing {expected:?}"),
+        &format!("portal editor {index} showing {expected:?}"),
         |app| {
             app.state().is_settled()
                 && app
                     .query_all(body_editor())
-                    .next()
+                    .nth(index)
                     .and_then(|node| node.value())
                     .as_deref()
                     == Some(expected)
@@ -3786,10 +4087,8 @@ fn a_script_reads_the_selection_in_the_active_portal_row() {
     });
     let mut app = open(&hosted);
     expect(&mut app, "Show portals", "on Portals");
-    let body = By::new()
-        .role(egui::accesskit::Role::TextInput)
-        .label("Notes::Body");
-    app.query_all(body).nth(1).unwrap().focus();
+    wait_for_body(&mut app, 1, "second");
+    app.query_all(body_editor()).nth(1).unwrap().focus();
     app.run_steps(2);
     app.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
     app.run_steps(2);
@@ -3851,6 +4150,94 @@ fn a_portal_fields_object_triggers_run_for_the_users_edit() {
         "Object triggers",
         "objects [Body:1:first][Body:2:second][Body:3:]|2|[Body:1:ab:ab][Body:3:cd:cd]",
     );
+}
+
+#[test]
+fn close_popover_saves_only_the_portal_cell_the_user_edited() {
+    let hosted = host_with("close-portal", |root| {
+        let mut store = Vec::new();
+        // Popover button 8 opens popover 9, which contains the Notes portal.
+        for (id, kind, top, bottom, member, key, target) in
+            [(8, 14, 5., 30., 17, 3, 9), (9, 15, 35., 175., 18, 4, 8)]
+        {
+            let mut detail = Vec::new();
+            uint(key, target, &mut detail);
+            let mut obj = Vec::new();
+            uint(1, kind, &mut obj);
+            uint(2, id, &mut obj);
+            bytes(4, &rect(top, 10., bottom, 450.), &mut obj);
+            if id == 9 {
+                uint(6, PORTAL, &mut obj);
+            }
+            bytes(member, &detail, &mut obj);
+            uint(1, id, &mut store);
+            bytes(2, &obj, &mut store);
+        }
+        let portal = portal_with_children(
+            PORTAL,
+            NOTES_OCCURRENCE,
+            PORTAL_FLAGS,
+            (3, 1),
+            rect(10., 10., 80., 410.),
+            &[PORTAL_BODY],
+        );
+        bytes(2, &portal, &mut store);
+        bytes(
+            2,
+            &field_object(PORTAL_BODY, NOTES_OCCURRENCE, BODY, rect(0., 0., 20., 300.)),
+            &mut store,
+        );
+        root.put(
+            &[&[4], &[5], &uint_segment(PORTALS), &[7]],
+            OwnedNode::leaf(Vec::new(), store),
+        );
+        add_object_triggers(
+            root,
+            PORTAL_BODY,
+            &[
+                (TriggerEvent::ObjectValidate, 91),
+                (TriggerEvent::ObjectSave, 92),
+                (TriggerEvent::ObjectExit, 93),
+                (TriggerEvent::ObjectModify, 95),
+            ],
+        );
+        // Validate, save and field exit append their initials in firing order.
+        for (id, mark) in [(91, "V"), (92, "S"), (93, "F")] {
+            let log = note("$$trace", &format!(r#"$$trace & "{mark}""#));
+            add_script(
+                root,
+                &fixture::script(id, mark, vec![log, fixture::exit_with("1")]),
+            );
+        }
+        let change_first = vec![
+            set_field(NOTES_OCCURRENCE, BODY, 0, r#""changed""#),
+            go_to_field(NOTES_OCCURRENCE, BODY),
+            go_to_portal_row_number("2"),
+        ];
+        for (id, name, mut steps) in [
+            (94, "Close clean row", change_first),
+            (95, "Close typed row", vec![]),
+        ] {
+            steps.extend([
+                note("$$trace", r#""""#),
+                note("$row", "Get ( ActivePortalRowNumber )"),
+                ScriptStep::new(169),
+                show(r#""closed " & $row & "/" & $$trace & "/" & Get ( LastError ) & "/" & Notes::Body"#),
+            ]);
+            add_script(root, &fixture::script(id, name, steps));
+        }
+    });
+    let mut app = open(&hosted);
+    run_script(&mut app, "Show portals");
+    common::click(&mut app, "OK");
+    common::wait_until(&mut app, "script end", |app| !app.state().script_running());
+    common::click(&mut app, "Popover button 8");
+    wait_for_first_body(&mut app, "first");
+    expect(&mut app, "Close clean row", "closed 2/F/0/changed");
+    common::click(&mut app, "Popover button 8");
+    // Close from OnObjectModify, while the typed value still needs saving.
+    retype_first_row(&mut app, "changed", "typed");
+    expect_shown(&mut app, "closed 1/VSF/0/typed");
 }
 
 /// In a portal that sorts its rows (Browse shows "second" first), the row
@@ -6543,6 +6930,72 @@ fn add_row_reader(root: &mut OwnedNode) {
     );
 }
 
+/// An exit sees the field the user left. Only after approval may a
+/// script use the clicked row, even if the exit committed the record.
+#[test]
+fn a_portal_background_click_waits_for_the_fields_exit() {
+    for (object, expected) in [
+        (TASK_CODE, "read 0first/0first/0first/2second"),
+        (PORTAL_BODY, "read 1first/2second"),
+    ] {
+        let hosted = host_with("row-after-exit", |root| {
+            let events = [
+                (TriggerEvent::ObjectValidate, 90),
+                (TriggerEvent::ObjectSave, 90),
+                (TriggerEvent::ObjectExit, 90),
+            ];
+            add_object_triggers(root, object, &events);
+            let mut steps = vec![note(
+                "$$seen",
+                r#"$$seen & Get ( ActivePortalRowNumber ) & Notes::Body & "/""#,
+            )];
+            if object == PORTAL_BODY {
+                steps.push(without_dialog(75));
+            }
+            steps.push(fixture::exit_with("1"));
+            add_script(root, &hidden(fixture::script(90, "Leaving", steps)));
+            add_script(
+                root,
+                &fixture::script(
+                    91,
+                    "After exit",
+                    vec![
+                        note(
+                            "$seen",
+                            r#"$$seen & Get ( ActivePortalRowNumber ) & Notes::Body"#,
+                        ),
+                        set_field(NOTES_OCCURRENCE, BODY, 0, r#"Notes::Body & "!""#),
+                        without_dialog(75),
+                        show(r#""read " & $seen"#),
+                    ],
+                ),
+            );
+        });
+        let mut app = open(&hosted);
+        expect(&mut app, "Show portals", "on Portals");
+        common::wait_until(&mut app, "saved rows", |app| {
+            app.state().is_settled() && app.query_by_label("Portal Row 2").is_some()
+        });
+        if object == TASK_CODE {
+            hosted::replace(&mut app, "Code", "ok");
+            common::wait_until(&mut app, "edited parent", |app| {
+                common::unsaved(app) && app.state().is_settled()
+            });
+        } else {
+            select_first_body(&mut app, "first");
+        }
+        let started = app.state().scripts_started().len();
+        app.get_by_label("Portal Row 2").click_accesskit();
+        common::wait_until(&mut app, "approved exit", |app| {
+            app.state().scripts_started().len() > started && app.state().is_settled()
+        });
+        expect(&mut app, "After exit", expected);
+        let rows = stored(&hosted, NOTES, &[(BODY, 1)]);
+        assert_eq!(rows[1].1, ["first"]);
+        assert_eq!(rows[2].1, ["second!"]);
+    }
+}
+
 /// Selecting the background before starting a script must target the
 /// clicked record, even when the portal displays a different order
 /// and the previous row's editor runs an exit script.
@@ -6628,6 +7081,7 @@ fn a_paused_script_uses_the_selected_portal_record() {
     });
     let mut app = open(&hosted);
     expect(&mut app, "Show portals", "on Portals");
+    wait_for_body(&mut app, 1, "second");
     app.query_all(By::new().label("Notes::Extra"))
         .nth(1)
         .unwrap()
@@ -6668,6 +7122,41 @@ fn a_selection_after_a_pause_replaces_the_resumed_row() {
     expect(&mut app, "Read selected row", "reading 1/first");
 }
 
+/// Leaving a View Only box for the layout background commits nothing,
+/// but a later Set Field must no longer target the highlighted row.
+#[test]
+fn a_click_outside_the_portal_ends_a_protected_row() {
+    let hosted = host_with("leave-protected-row", |root| {
+        protect_extra_in_browse(root);
+        add_script(
+            root,
+            &fixture::script(
+                90,
+                "Write after click",
+                vec![
+                    note("$row", "Get ( ActivePortalRowNumber )"),
+                    set_field(NOTES_OCCURRENCE, BODY, 0, r#"Notes::Body & "!""#),
+                    without_dialog(75),
+                    show(r#""wrote " & $row"#),
+                ],
+            ),
+        );
+    });
+    let mut app = open(&hosted);
+    expect(&mut app, "Show portals", "on Portals");
+    wait_for_first_body(&mut app, "first");
+    app.query_all(By::new().label("Notes::Extra"))
+        .nth(1)
+        .unwrap()
+        .click();
+    app.run_steps(3);
+    common::click_portal_background(&mut app);
+    expect(&mut app, "Write after click", "wrote 0");
+    let rows = stored(&hosted, NOTES, &[(BODY, 1)]);
+    assert_eq!(rows[1].1, ["first!"]);
+    assert_eq!(rows[2].1, ["second"]);
+}
+
 /// A protected field click keeps its record when a peer removes the
 /// preceding row. Next must start from the record's new position.
 #[test]
@@ -6702,6 +7191,7 @@ fn a_protected_click_follows_the_record_before_next() {
     });
     let mut app = open(&hosted);
     expect(&mut app, "Show portals", "on Portals");
+    wait_for_body(&mut app, 1, "second");
     app.query_all(By::new().label("Notes::Extra"))
         .nth(1)
         .unwrap()

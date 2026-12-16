@@ -2561,8 +2561,16 @@ creating Attachments; its option word is 257.
   Set Field left 77 and 7. Both steps (Set Field and Revert) returned 0
   in all four copies. RecordOpenState was 0 at script start and after
   Revert. [U] A preceding commit or scripted move, a different display
-  order, a click while an edited field is leaving and activation by
-  assistive technology with an editor focused.
+  order and activation by assistive technology with an editor focused.
+- [O] FileMaker Pro 26.1.1 on macOS, two local copies. After Insert Text
+  edited a parent field, a click on the background of saved row 2 ran
+  the [parent's OnObjectExit](https://github.com/OpenMaker-Dev/openmaker/issues/1763).
+  It read active row 0 and related price 33 (the first record). When it
+  returned true, the next script read row 2 and price 7. When it returned
+  false, the next script read row 0 and price 33. Both readings in each
+  copy gave RecordOpenState 2. Revert Record returned 0 and restored
+  state 0. [I] OnObjectValidate and OnObjectSave precede selection too.
+  [U] An exit that changes focus, a paused trigger and hosted files.
 - [O] In [two local copies](https://github.com/OpenMaker-Dev/openmaker/issues/1537)
   in FileMaker Pro 26.1.1 on macOS, four scripts per copy read
   `Last ( Related::Value )` through an unsorted Text equality allowing
@@ -6661,8 +6669,14 @@ Files (the data file steps; Claris script steps reference)
   a volume `private`, which does not exist (826); FileMaker Pro's save
   panels write the volume (`/Macintosh HD/private/tmp/report.pdf`), and
   whether its steps take such a path as one on the startup disk is [U]
-  (#570). OpenMaker's in-app file dialogs convert a native absolute path
-  to this form before the step reads it.
+  (#570). OpenMaker's in-app file dialogs that hand the step text convert
+  a native absolute path to this form before the step reads it. Save
+  Records as PDF's dialog does not: the step saves to the native path
+  chosen, as the system names it, since as text a name that is not UTF-8
+  would become U+FFFD and name another file. That path is not resolved:
+  one that is not absolute or has a `..` part is 826 (`..` folded on
+  the text can leave the folder a symbolic link led to), and it is refused
+  where its text would be under the policy below (`files::chosen_file`).
 - Policy: the steps reach what the user's own OS permissions allow, as in
   FileMaker Pro, and nothing a path does not name plainly. `.` and `..`
   are resolved on the text before the path is used; a relative path whose

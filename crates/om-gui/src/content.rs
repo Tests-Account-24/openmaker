@@ -1476,13 +1476,9 @@ impl LayoutWorkspace {
         self.canvas.new_portal()
     }
 
-    /// Whether a new field, button, text or portal waits for Save Layout.
+    /// Whether a new object waits for Save Layout.
     pub(crate) fn has_new_object(&self) -> bool {
-        self.new_field().is_some()
-            || self.new_button().is_some()
-            || self.new_text().is_some()
-            || self.new_portal().is_some()
-            || self.new_web_viewer().is_some()
+        self.new_field().is_some() || self.canvas.placing_non_field()
     }
 
     /// The web viewer drawn with the Web Viewer tool and not yet saved.
@@ -2001,11 +1997,7 @@ pub(crate) fn layout(
         let table = crate::calc::layout_occurrence(session)
             .and_then(|own| schema?.table_of(own))
             .map(|table| table.name.as_str());
-        let frozen = draft_held
-            || state.new_button().is_some()
-            || state.new_text().is_some()
-            || state.new_portal().is_some()
-            || state.new_web_viewer().is_some();
+        let frozen = draft_held || state.canvas.placing_non_field();
         if let Some(index) = state.objects.show(
             &mut child,
             session,

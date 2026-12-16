@@ -61,6 +61,8 @@ pub(crate) struct ToolbarContext<'a> {
     /// The toolbar can be used: not under Minimum menus (2.3), which leave
     /// none of its commands.
     pub usable: bool,
+    /// Layout management needs design access and a connection.
+    pub design: bool,
     /// Its record commands (New and Delete Record, Find, Sort, Quick Find)
     /// are available: all menu commands; Editing only leaves them out and
     /// keeps record navigation and Show All (FileMaker Pro 26.0.3, #137's
@@ -607,7 +609,7 @@ fn layout(ui: &mut Ui, bar: Rect, context: &ToolbarContext<'_>, actions: &mut Ve
         column(bar, 120.0, 108.0),
         Icon::NewLayout,
         "New Layout / Report",
-        true,
+        context.design,
         false,
     )
     .clicked()
@@ -652,14 +654,15 @@ fn layout(ui: &mut Ui, bar: Rect, context: &ToolbarContext<'_>, actions: &mut Ve
         ),
         Icon::Manage,
         "Manage",
-        true,
+        context.design,
         true,
     );
     egui::Popup::menu(&manage)
         .style(theme::menu_popup_style)
-        // Only Layout mode shows it, and only a design-allowed account
-        // enters Layout mode.
-        .show(|ui| crate::menubar::manage_items(&mut crate::menubar::Drawn(ui), true, actions));
+        // The connection can drop while this menu is open.
+        .show(|ui| {
+            crate::menubar::manage_items(&mut crate::menubar::Drawn(ui), context.design, actions)
+        });
     let inspector = Rect::from_center_size(
         pos2(bar.right() - 35.0, bar.center().y),
         vec2(60.0, bar.height()),

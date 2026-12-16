@@ -3356,6 +3356,21 @@ impl<'a> Evaluator<'a> {
         if occurrence != self.occurrence && own == Some(table) && record == parent {
             return None;
         }
+        self.related_record_at(spec, record)
+    }
+
+    /// Field object `spec`'s field in record `record` of its occurrence's
+    /// table, as last read: what [`Self::related_record`] gives once it
+    /// has chosen the record, without choosing it again. A related
+    /// field's editor keeps the record it was entered on this way
+    /// (`DocumentState::bound_related`). `None` while the record is read,
+    /// and for a record that is gone.
+    pub fn related_record_at(&self, spec: &FieldSpec, record: u64) -> Option<RelatedRecord> {
+        let occurrence = om_layout::occurrence_id(spec.table_key)?;
+        let field = spec.field_id()?;
+        let repetition = u32::try_from(spec.repetition.max(1)).ok()?;
+        let def = self.schema.field(occurrence, field)?;
+        let table = self.schema.table_of(occurrence)?.id;
         // The stored values, not the window's unsaved ones over them.
         let stored = self
             .calcs
