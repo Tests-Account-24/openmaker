@@ -692,7 +692,8 @@ pub struct WriteContext {
     /// The clock samples of a local New Record, retained by its preview.
     pub creation_utc_clock: Option<CreationUtcClock>,
     /// The local file's `$$` variables for directly reading a Text
-    /// auto-enter value. New Record's preview retains this snapshot.
+    /// auto-enter value. New Record's preview, and a held new record
+    /// through its later edits, retain this snapshot.
     pub file_variables: Option<WriteFileVariables>,
     /// The local session's globals when the write started. A held new
     /// record reuses its first snapshot through subsequent edits.

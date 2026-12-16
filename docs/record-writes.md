@@ -1155,9 +1155,10 @@ type conversions and hosted Creation Time into Text remain unsupported.
 An ordinary single-repetition Text field in a local file can
 auto-enter a direct `$$` variable read. A Text value comes from the
 owning file's current script variables, and an unset variable gives an
-empty field. OpenMaker keeps the New Record snapshot through its preview
-and commit. That timing is inferred when the variable changes between
-those two steps. A non-Text value returns error 3 at evaluation.
+empty field. OpenMaker keeps the New Record snapshot through its preview,
+later edits of the open record and commit. That timing is inferred when
+the variable changes between New Record and commit. A non-Text value
+returns error 3 at evaluation.
 The planner checks nested custom functions too. Apart from the
 [local history rule](#local-history-on-an-edit) and the direct script
 locals below, it refuses other script variable reads with error 3,
@@ -1985,8 +1986,13 @@ file's ([#957](https://github.com/OpenMaker-Dev/openmaker/issues/957)):
       asks for (Ctrl+Enter, a click on the layout) does nothing, and an
       action that saves the record first (another record, layout or mode,
       closing the window, a replaced found set) is refused with the bar's
-      reason, before any trigger. Once settled, every window still connected
-      reads its records again. FileMaker has no such report; it is OpenMaker's own.
+      reason, before any trigger. Once the save settles, the desktop and
+      the script worker clear that window's pending edits. A script in
+      another file can then close this one without resubmitting work the
+      user resumed or discarded
+      ([#1919](https://github.com/OpenMaker-Dev/openmaker/issues/1919)).
+      Every connected window reads its records again. The recovery bar
+      is OpenMaker's own. FileMaker Pro has no such report.
     - **Check Again** (`DataProvider::reconcile_save`) reads back each
       file whose outcome is unknown and compares it with the values its
       commit computed and with what was there before (`read_back`). Nothing
