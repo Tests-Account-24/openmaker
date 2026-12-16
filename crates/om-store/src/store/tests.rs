@@ -7747,3 +7747,29 @@ fn an_install_makes_its_log_s_next_segment_before_its_record() {
         assert_eq!(member.published().index, 40);
     }
 }
+
+/// A failure the page file latches while a copy begins stops the store, as
+/// any latched failure does (the fourth review by reading of #1896, a
+/// note): the copy's first promise grows the member's page file, and the
+/// growth's allocation fails to write. `b413de041` dropped the copy and
+/// went on with a page file that refuses every later write.
+#[test]
+fn a_latched_failure_of_the_page_file_during_a_copy_stops_the_store() {
+    let payloads = copy_payloads(40);
+    let (_, _, mut leader) = copy_member(75, &payloads);
+    let (sim, _, mut member) = copy_member(76, &payloads[..2]);
+    let to = member.server();
+    let offered = leader.offer_state(to, 1, 1).unwrap().unwrap();
+    // A declared count past the member's file, so that the promise grows it.
+    let declared = offered.pages + 4 * member.space().end;
+    sim.place(sim.steps() + 1, Fault::FailWrite);
+    let begun = member.begin_state_copy(offered.at, offered.trees, declared);
+    assert_eq!(sim.fired().get(&Fault::FailWrite).copied(), Some(1));
+    assert!(begun.is_err(), "{begun:?}");
+    assert!(member
+        .stopped()
+        .is_some_and(|why| why.contains("page file failed")));
+    assert!(member
+        .begin_state_copy(offered.at, offered.trees, declared)
+        .is_err());
+}

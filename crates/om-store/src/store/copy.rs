@@ -5,9 +5,11 @@
 //!
 //! A copy that cannot go on for its member's own reasons (no room, a page
 //! that fails to write, a root that does not read back) is dropped and the
-//! member goes on: the leader offers again. A failure from the install's
-//! flush on stops the store, which opens on the old state or the installed
-//! one (server-storage-format.md 6.8).
+//! member goes on: the leader offers again. A failure the page file latches
+//! (a growth whose allocation failed to write, say) stops the store, as any
+//! does, and so does a failure from the install's flush on; the store
+//! opens on the old state or the installed one (server-storage-format.md
+//! 6.8).
 
 use std::sync::Arc;
 
@@ -237,6 +239,12 @@ impl Store {
                 self.copying = Some(r);
                 Ok(true)
             }
+            // A failure the page file latched (an allocation that failed
+            // to write, say) stops the store, as any latched failure does;
+            // anything else refuses the copy, and the member goes on.
+            Err(e) if self.pages.failed() => {
+                Err(self.stop(format!("a copy's page file failed: {e}")))
+            }
             Err(_) => Ok(false),
         }
     }
@@ -264,8 +272,11 @@ impl Store {
         };
         match r.take(give) {
             Ok(taken) => Ok(Some((taken, r.complete()))),
-            Err(_) => {
+            Err(e) => {
                 self.copying = None;
+                if self.pages.failed() {
+                    return Err(self.stop(format!("a copy's page file failed: {e}")));
+                }
                 Ok(None)
             }
         }

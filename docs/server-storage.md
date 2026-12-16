@@ -5388,7 +5388,12 @@ is marked as OpenMaker's decision, with its reason.
     needs even if it keeps every page it holds: the declared count less
     the pages in use in its own file, its page file grown for them if
     need be. A state that cannot fit is refused there, the page file as
-    it was, and the leader's next offer is refused the same way.
+    it was, and the leader's next offer is refused the same way. A
+    growth whose allocation fails otherwise than for room, here or as the
+    copy takes more pages, latches the page file's failure, and the store
+    stops, as for any latched failure; it is not taken as a copy that
+    could not go on, which would leave the member answering with a page
+    file that refuses every write.
   - It asks for no more pages than the declared count. An index page
     that would take it past that ends the copy, which gives back
     everything it took.
