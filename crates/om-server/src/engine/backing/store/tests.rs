@@ -1298,6 +1298,75 @@ fn pieced(rng: &mut Rng, at: Vec<Vec<u8>>) -> Hostile {
     Hostile::Savepoint(steps, rng.percent(70))
 }
 
+/// A list that repeats a key, the node given first under it holding a
+/// value over 65,535 bytes, itself or in a child, and the node given after
+/// it another: the store holds the later node alone, and no pieces of the
+/// value (review of #1838, round 4). Then writes beneath the list, most
+/// often at what the store holds otherwise, and now and then the repeated
+/// key removed twice, after which both engines hold the list in key order
+/// and the change is stored or refused alike.
+fn replaced_under_a_repeated_key(rng: &mut Rng) -> Vec<Hostile> {
+    let at = match rng.percent(80) {
+        true => vec![segment(rng)],
+        false => hostile_path(rng),
+    };
+    let key = segment(rng);
+    let long = OwnedNode::leaf(
+        Vec::new(),
+        vec![b'l'; BOUNDARIES[3 + rng.below(2) as usize]],
+    );
+    let mut first = match rng.percent(50) {
+        true => long,
+        false => OwnedNode::list(
+            Vec::new(),
+            vec![OwnedNode {
+                segment: segment(rng),
+                ..long
+            }],
+        ),
+    };
+    first.segment = key.clone();
+    let mut second = hostile_node(rng, 1);
+    second.segment = key.clone();
+    let mut children = vec![first, second];
+    if rng.percent(50) {
+        let mut other = hostile_node(rng, 1);
+        other.segment = segment(rng);
+        children.insert(rng.below(3) as usize, other);
+    }
+    let list = OwnedNode::list(Vec::new(), children);
+    let mut steps = vec![match rng.percent(50) {
+        true => Hostile::Replace(at.clone(), list.clone()),
+        false => Hostile::Upkeep(at.clone(), list.clone()),
+    }];
+    for _ in 0..1 + rng.below(4) {
+        let beneath = match rng.percent(30) {
+            true => {
+                let mut beside = at.clone();
+                beside.push(segment(rng));
+                beside
+            }
+            false => beneath(rng, &at, &list),
+        };
+        steps.push(match rng.below(6) {
+            0 => Hostile::Remove(beneath),
+            1 => Hostile::Upkeep(beneath, hostile_node(rng, 1)),
+            2 => Hostile::Head(beneath),
+            _ => Hostile::Put(beneath, hostile_node(rng, 1)),
+        });
+    }
+    if rng.percent(60) {
+        let mut repeated = at;
+        repeated.push(key);
+        steps.push(Hostile::Remove(repeated.clone()));
+        steps.push(Hostile::Remove(repeated));
+    }
+    match rng.below(4) {
+        0 => vec![Hostile::Savepoint(steps, rng.percent(50))],
+        _ => steps,
+    }
+}
+
 fn hostile_steps(rng: &mut Rng, count: u64, depth: u64) -> Vec<Hostile> {
     steps_after(rng, count, depth, None)
 }
@@ -1539,7 +1608,14 @@ fn compare_refusal(seed: u64) -> Result<Option<&'static str>, String> {
     let mut start = tree(&mut rng);
     writable(&mut start);
     let count = 4 + rng.below(20);
-    let steps = hostile_steps(&mut rng, count, 0);
+    let mut steps = hostile_steps(&mut rng, count, 0);
+    // A seed's last draws, so that its steps before them stay as they were
+    // drawn: now and then a value over 65,535 bytes under a key its list
+    // repeats, which no step above draws (a list there repeats a key with
+    // the same node twice).
+    if rng.percent(10) {
+        steps.extend(replaced_under_a_repeated_key(&mut rng));
+    }
     compare_steps(&format!("seed {seed}"), start, &steps)
 }
 
@@ -1572,6 +1648,14 @@ fn compare_steps(
         .expect("a root");
     let Transaction { backing, .. } = tx;
     let mut store = backing.into_store().expect("the store backing");
+    // No fault is planted here, so no read fails: one that does is the
+    // backing's own, of what it holds otherwise than it noted (review of
+    // #1838, round 4), and would refuse a change the file engine stores.
+    if let Some(error) = store.read_failure() {
+        return Err(format!(
+            "{run}: a read failed where no fault was planted: {error}"
+        ));
+    }
     let refusal = store.refusal().map_err(|e| e.to_string())?;
     // Reads and writes beneath a list given out of key order find its
     // children by a search of the order given on the file engine, and of
@@ -1635,7 +1719,10 @@ fn compare_steps(
 /// it, inside savepoints too, most often at what the store holds
 /// otherwise: a key it repeats, a list out of order, a value in pieces;
 /// now and then a value in pieces above it; a value in pieces whose piece
-/// is itself over 65,535 bytes, then a write beside or at that piece).
+/// is itself over 65,535 bytes, then a write beside or at that piece; a
+/// value over 65,535 bytes under a key its list repeats with another node
+/// after it, then writes beneath that list). No read fails in any run,
+/// none having a fault planted.
 /// Where both store, the two trees write the same bytes: a value over 65,535 bytes held in the writer's
 /// pieces among them. The stated difference, a path whose entry in an
 /// export's index could pass 1,019 bytes, is met and is the only one.
@@ -1710,7 +1797,11 @@ fn a_write_that_changes_nothing_in_the_store_settles_what_it_held_there() {
 /// the writer's walk of it is met before a verdict that sees it as a list
 /// alone (round 2: 237619). A value in pieces put above such a list leaves
 /// nothing of it on the file engine, and the store's pieces stay (round 2:
-/// 3944).
+/// 3944). A value over 65,535 bytes at or beneath a key the list repeats is
+/// replaced in the store by the node given after it under that key, and is
+/// not held in pieces there: a checked put beside it, or where it was,
+/// reads no pieces, fails no read, and is kept by both engines once the
+/// repeated key is removed (round 4; found by reading, no seed drew it).
 #[test]
 fn a_write_where_the_store_holds_otherwise_is_stored_or_refused_alike() {
     let start = OwnedNode::list(Vec::new(), vec![named(9, leaf(b"x"))]);
@@ -1807,6 +1898,35 @@ fn a_write_where_the_store_holds_otherwise_is_stored_or_refused_alike() {
                     list(vec![named(3, list(Vec::new())), named(0, leaf(b"g"))]),
                 ),
                 Hostile::Savepoint(vec![Hostile::Remove(at(&[1, 0]))], false),
+            ],
+        ),
+        (
+            "a value in pieces at a key the list repeats, then a checked put beside it",
+            vec![
+                Hostile::Replace(
+                    at(&[1]),
+                    list(vec![named(1, long()), named(1, list(Vec::new()))]),
+                ),
+                Hostile::Put(at(&[1, 2]), leaf(b"p")),
+                Hostile::Remove(at(&[1, 1])),
+                Hostile::Remove(at(&[1, 1])),
+            ],
+        ),
+        (
+            "a value in pieces beneath a key the list repeats, then checked puts where it was",
+            vec![
+                Hostile::Replace(
+                    at(&[1]),
+                    list(vec![
+                        named(1, list(vec![named(5, long())])),
+                        named(1, list(Vec::new())),
+                    ]),
+                ),
+                Hostile::Put(at(&[1, 1, 5, 7]), leaf(b"q")),
+                Hostile::Put(at(&[1, 1, 5, 8]), leaf(b"r")),
+                Hostile::Put(at(&[1, 2]), leaf(b"s")),
+                Hostile::Remove(at(&[1, 1])),
+                Hostile::Remove(at(&[1, 1])),
             ],
         ),
     ];

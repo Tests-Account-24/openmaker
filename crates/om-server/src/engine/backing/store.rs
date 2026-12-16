@@ -552,6 +552,14 @@ pub(crate) const UNHELD: &str = "a node past the store's bounds that the file wr
 /// 2, ... (the module doc's "Bounds"); each path split, with the value's
 /// length, onto `split`. A value past 4 GiB, which the writer refuses, is
 /// left whole.
+///
+/// Under a key a list repeats the store holds the node given last: the
+/// puts are made in the order given ([`diff`]), and a put replaces the node
+/// there with everything beneath it. So a value at or beneath a node given
+/// earlier under such a key is put in pieces, as every put of it must be,
+/// but is not on `split`: the store holds no pieces of it once the change
+/// is made, and a path noted there would be read as a value to join where
+/// the store holds the later node (review of #1838, round 4).
 fn split_long(
     path: &mut Vec<Vec<u8>>,
     node: &mut OwnedNode,
@@ -581,9 +589,32 @@ fn split_long(
         split.push((path.clone(), value.len()));
         return;
     }
-    for child in &mut node.children {
+    // The children a later one replaces: only a list out of key order can
+    // repeat a key, and none in order pays for the search.
+    let in_order = node
+        .children
+        .windows(2)
+        .all(|pair| pair[0].segment < pair[1].segment);
+    let replaced: Vec<bool> = match in_order {
+        true => Vec::new(),
+        false => {
+            let mut later = BTreeSet::new();
+            let mut replaced: Vec<bool> = node
+                .children
+                .iter()
+                .rev()
+                .map(|child| !later.insert(child.segment.as_slice()))
+                .collect();
+            replaced.reverse();
+            replaced
+        }
+    };
+    for (i, child) in node.children.iter_mut().enumerate() {
         path.push(child.segment.clone());
-        split_long(path, child, split);
+        match replaced.get(i) {
+            Some(true) => split_long(path, child, &mut Vec::new()),
+            _ => split_long(path, child, split),
+        }
         path.pop();
     }
 }

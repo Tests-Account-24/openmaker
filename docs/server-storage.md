@@ -2322,7 +2322,11 @@ savepoint level as the file engine's journal keeps it, and a level taken
 back is rolled back there the same way. While that tree is out of order
 the check is the writer's walk of it; once it is in key order the store
 is given it, so that a list given out of order and then put in order, by
-a write or by a take-back, is stored on both.
+a write or by a take-back, is stored on both. Under a key such a list
+repeats the store holds the node given last, each put replacing the one
+before it with everything beneath: a value over 65,535 bytes at or beneath
+an earlier node under that key is not noted as held in pieces, since the
+store holds none of it, and reads beside it join no pieces (round 4).
 A write past the store's bounds makes in the store the ancestors the file
 engine's put makes (lists, a value among them a list holding it), so that
 only the part past the bounds differs, and its verdict is kept where that
