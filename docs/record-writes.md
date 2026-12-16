@@ -46,7 +46,14 @@ FileMaker Pro's order:
   ([#921](https://github.com/OpenMaker-Dev/openmaker/issues/921)). The
   lock is held until the record is saved or reverted, so
   another client's change of it is refused (301, naming the holder)
-  meanwhile. Delete Record of the record being edited deletes it under
+  meanwhile. When the first edit of an existing record is a
+  [container insert](https://github.com/OpenMaker-Dev/openmaker/issues/2244)
+  into the first repetition, the desktop takes the lock before uploading
+  data or counting a stored reference, even when it cannot prepare the
+  attachment for reconnect. A refused insert or a copy of the stored value
+  that leaves nothing to save releases its new lock. FileMaker Pro's lock
+  timing for these cases is unmeasured.
+  Delete Record of the record being edited deletes it under
   that lock, its edits going with the session, as FileMaker Pro deletes the
   record being edited; a refusal before anything is sent (privileges, a
   file opened read-only) keeps the edits. A session that also holds a
