@@ -3557,15 +3557,88 @@ fn checkbox_sets_print_the_list_and_mark_each_records_choices() {
     let page = raster(&printed.bytes, 0);
     let pdf = String::from_utf8_lossy(&printed.bytes);
     let margins = &printed.plan.paper.margins;
+    // Each 11 pt marker's cross meets at its center, 2 pt from its row's top
+    // left; the rows are 14 pt apart.
     for (label, offset, expected) in [
         ("Red", 7, [true, true, false, false]),
         ("Blue", 21, [true, false, true, false]),
     ] {
         assert_eq!(text_origins(&pdf, 1, label).len(), 4);
         for (i, checked) in expected.into_iter().enumerate() {
-            let x = margins.left as u32 + 25;
+            let x = margins.left as u32 + 27;
             let y = margins.top as u32 + 40 * i as u32 + offset;
             assert_eq!(page.get_pixel(x, y)[0] < 180, checked, "{label} row {i}");
+        }
+    }
+    // FileMaker Pro 26.1.1 printed a one-item set in a 9 pt font, with no
+    // padding, as an 8 pt square with a 1 pt outline 2 pt from the field's
+    // top and left, at each of these heights; the wider fields showed the
+    // label (#1353). Preview draws the same marks.
+    rows.0.add_value_list(om_data::meta::ValueList {
+        id: 3,
+        name: "One".into(),
+        source: om_data::meta::ValueSource::Custom(vec!["1".into()]),
+        options: 0,
+        sort_locale: 0,
+        separator: " ".into(),
+    });
+    let frames = [(13., 13.), (40., 13.), (40., 21.)];
+    let mut measured = layout.clone();
+    measured.objects = ObjectStore {
+        root: vec![1, 2, 3],
+        objects: (frames.iter().zip(1..))
+            .map(|(&(width, height), id)| {
+                let mut set = self::field(id, 1, rect(20., 40. * id as f64, width, height));
+                set.style = Some(style(9.0, false, None));
+                let control = set.field_obj.as_mut().unwrap();
+                control.display_type = 3;
+                control.value_list_key = 3;
+                control.flags = 0x20;
+                set
+            })
+            .collect(),
+        ..Default::default()
+    };
+    let printed = render(&measured, &mut rows).unwrap();
+    let scene =
+        report::prepare_page(&measured, &printed.plan, 0, &Default::default(), &mut rows).unwrap();
+    let sets: Vec<_> = (scene.parts.iter().flat_map(|part| &part.objects))
+        .filter(|object| !object.checks.is_empty())
+        .collect();
+    assert_eq!(sets.len(), 3);
+    for (set, (width, _)) in sets.iter().zip(frames) {
+        let field = &set.bounds;
+        let mark = &set.checks[0].bounds;
+        assert!(!set.checks[0].checked());
+        assert_eq!(
+            (mark.left - field.left, mark.top - field.top),
+            (2.0, 2.0),
+            "{field:?}"
+        );
+        assert_eq!((mark.width(), mark.height()), (8.0, 8.0), "{field:?}");
+        assert_eq!(set.text.len(), usize::from(width > 13.0), "{field:?}");
+        for line in &set.text {
+            assert!(line.x >= mark.right, "{field:?}");
+        }
+    }
+    let page = raster(&printed.bytes, 0);
+    let ink = |x: f64, y: f64| page.get_pixel(x as u32, y as u32)[0];
+    for (set, _) in sets.iter().zip(frames) {
+        // The scene is in page coordinates, a pixel per point.
+        let (left, top) = (set.bounds.left, set.bounds.top);
+        for k in 2..=9 {
+            let k = f64::from(k);
+            // The outline, one point wide on each side.
+            for (x, y) in [(2., k), (9., k), (k, 2.), (k, 9.)] {
+                assert!(ink(left + x, top + y) < 100, "({x}, {y}) of {set:?}");
+            }
+            // Paper around it and inside it.
+            for (x, y) in [(1., k), (10., k), (k, 1.), (k, 10.)] {
+                assert!(ink(left + x, top + y) > 230, "({x}, {y}) of {set:?}");
+            }
+            if (3.0..=8.0).contains(&k) {
+                assert!(ink(left + k, top + 5.) > 230, "({k}, 5) of {set:?}");
+            }
         }
     }
     // Preview exposes each item it draws as a read-only checkbox, top to

@@ -1,5 +1,7 @@
 //! Fixed-size checkbox sets. Keep Browse's item order, column breaks,
 //! marker styles and matching, measuring labels in the PDF's bundled face.
+//! Markers sit where FileMaker Pro prints them (`options::Markers::Printed`),
+//! not where Browse draws them.
 use super::*;
 use crate::document::options;
 use om_data::host::{CalcSchema, ValueListEntry};
@@ -174,7 +176,7 @@ pub(super) fn prepare(
         ..Default::default()
     };
     let mut text = Vec::new();
-    let places = styles.place(rect, &sizes, Some(size as f32));
+    let places = styles.place(rect, &sizes, Some(size as f32), options::Markers::Printed);
     for ((item, lines), place) in items.into_iter().zip(labels).zip(places) {
         if !place.bounds.is_positive() {
             continue;

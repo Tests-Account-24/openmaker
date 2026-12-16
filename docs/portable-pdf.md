@@ -515,9 +515,13 @@ prints such values is unverified.
 
 Preview and PDF share the positions, marker styles and labels. They use
 Browse's column layout and omit a label that does not fit beside its box.
-Reports measure the labels in the embedded fonts, so column breaks can
-differ from Browse. The appearance in FileMaker Pro's printed output is
-unmeasured (layout-model.md 5.4).
+Each box is a square one point smaller than the field's font, 2 points
+from its item's top and left whatever the field's height, as FileMaker Pro
+prints a 9 point set (layout-model.md 5.4); Browse centers a smaller box
+in its row instead. The label is centered on its box. Reports measure the
+labels in the embedded fonts, so column breaks can differ from Browse.
+Other font sizes, the label's place, further rows and columns and a
+checked box's mark are not compared with FileMaker Pro's printed output.
 
 Reports refuse sliding sets, repeated fields, fields from another file,
 tables with restricted record visibility, the single unlabelled option,

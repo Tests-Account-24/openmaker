@@ -3,8 +3,10 @@
 //! left-aligned label; the field's text alignment does not center the
 //! labels. Items whose stored value is a line of the field's value are
 //! checked. Rows use at least their shaped labels' line height, including
-//! saved leading. Marker size and the fallback label gap remain inferred
-//! where native component geometry is unmeasured (layout-model.md 12, item 8).
+//! saved leading. Browse's marker size and the fallback label gap remain
+//! inferred where native component geometry is unmeasured (layout-model.md
+//! 12, item 8); printed markers follow FileMaker Pro's measured placement
+//! (`Markers::Printed`).
 //!
 //! An editable set is one focus stop. Clicking an item, or Space on the
 //! item the arrow keys or an item's first letter picked, changes the value
@@ -128,6 +130,24 @@ pub(crate) fn resolve(
     }
 }
 
+/// Where a set's markers sit in their items (layout-model.md 5.4).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Markers {
+    /// Browse [I, unmeasured]: a square two points smaller than the font,
+    /// centered in its row; a one-row control centers it in the field.
+    Browse,
+    /// Preview, Save Records as PDF and Print: a square one point smaller
+    /// than the font, two points from its item's top and left whatever the
+    /// field's height, with the label centered on it. [O] FileMaker Pro
+    /// 26.1.1 printed 8 pt at (2, 2) for a 9 pt font in 13 x 13, 40 x 13 and
+    /// 40 x 21 pt fields; [I] how it changes with the font size, and where
+    /// the label sits, are unmeasured.
+    Printed,
+}
+
+/// The printed marker's distance from its item's top and left, in points.
+const PRINTED_INSET: f32 = 2.0;
+
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Placement {
     pub mark: Rect,
@@ -143,6 +163,7 @@ fn placements(
     text_sizes: &[Vec2],
     style: &ResolvedStyle,
     label_left: Option<f32>,
+    markers: Markers,
 ) -> Vec<Placement> {
     if !rect.is_finite() || !rect.is_positive() {
         return Vec::new();
@@ -159,10 +180,12 @@ fn placements(
         .font_size
         .filter(|s| s.is_finite() && *s > 0.0)
         .unwrap_or(12.0) as f32;
-    let side = (size - 2.0)
-        .clamp(6.0, 13.0)
-        .min(rect.width())
-        .min(rect.height());
+    let side = match markers {
+        Markers::Browse => (size - 2.0).clamp(6.0, 13.0),
+        Markers::Printed => (size - 1.0).max(1.0),
+    }
+    .min(rect.width())
+    .min(rect.height());
     // Labels already carry the resolved font metrics and saved leading.
     // Advancing by the font size alone compresses tall line boxes and
     // places the click sensors above the later labels.
@@ -172,11 +195,20 @@ fn placements(
         .filter(|height| height.is_finite())
         .fold(size + 2.0, f32::max);
     let mut pitch = line_height.min(rect.height());
-    // A one-row control centers its markers in the field's height.
+    // A one-row control's items take the field's height; Browse centers
+    // its markers in it.
     if rect.height() < pitch * 2.0 {
         pitch = rect.height();
     }
-    let label_left = label_left.unwrap_or(side + 2.0);
+    // A printed marker keeps its inset at any field height. A field too
+    // small for the inset centers its marker instead [I].
+    let inset = (markers == Markers::Printed).then(|| {
+        vec2(
+            PRINTED_INSET.min((rect.width() - side) / 2.0),
+            PRINTED_INSET.min((rect.height() - side) / 2.0),
+        )
+    });
+    let label_left = label_left.unwrap_or(inset.map_or(0.0, |inset| inset.x) + side + 2.0);
     let mut cursor = rect.min;
     let mut column_width = 0.0_f32;
     text_sizes
@@ -186,11 +218,22 @@ fn placements(
                 cursor = pos2(cursor.x + column_width, rect.top());
                 column_width = 0.0;
             }
-            let width = side.max(label_left + text.x) + 4.0;
+            let (mark, label_top) = match inset {
+                None => (
+                    Rect::from_min_size(
+                        cursor + vec2(0.0, (pitch - side) / 2.0),
+                        Vec2::splat(side),
+                    ),
+                    (pitch - text.y) / 2.0,
+                ),
+                Some(inset) => (
+                    Rect::from_min_size(cursor + inset, Vec2::splat(side)),
+                    inset.y + (side - text.y) / 2.0,
+                ),
+            };
+            let width = (mark.right() - cursor.x).max(label_left + text.x) + 4.0;
             column_width = column_width.max(width);
-            let mark =
-                Rect::from_min_size(cursor + vec2(0.0, (pitch - side) / 2.0), Vec2::splat(side));
-            let label = cursor + vec2(label_left, (pitch - text.y) / 2.0);
+            let label = cursor + vec2(label_left, label_top);
             let placement = Placement {
                 mark,
                 label,
@@ -257,12 +300,19 @@ fn marker_style(styles: &Styles, checked: bool) -> (ResolvedStyle, Stroke, Color
 }
 
 impl Styles {
-    pub(crate) fn place(&self, rect: Rect, sizes: &[Vec2], size: Option<f32>) -> Vec<Placement> {
+    pub(crate) fn place(
+        &self,
+        rect: Rect,
+        sizes: &[Vec2],
+        size: Option<f32>,
+        markers: Markers,
+    ) -> Vec<Placement> {
         placements(
             rect,
             sizes,
             &self.text,
             size.and_then(|size| self.label_left?.at(size)),
+            markers,
         )
     }
 }
@@ -539,7 +589,7 @@ pub(super) fn show(
     for (index, ((item, galley), placement)) in items
         .iter()
         .zip(labels)
-        .zip(styles.place(rect, &sizes, size))
+        .zip(styles.place(rect, &sizes, size, Markers::Browse))
         .enumerate()
     {
         if !placement.bounds.is_positive() {
@@ -637,6 +687,7 @@ mod tests {
                 &[vec2(72.0, 9.0), vec2(23.0, 9.0), vec2(43.0, 9.0)],
                 &text(),
                 offset,
+                Markers::Browse,
             );
             assert_eq!(placed.len(), 3);
             assert!(placed
@@ -652,7 +703,7 @@ mod tests {
     #[test]
     fn marker_only_fields_do_not_draw_clipped_labels() {
         let rect = Rect::from_min_size(Pos2::ZERO, vec2(12.0, 11.0));
-        let placed = placements(rect, &[vec2(6.0, 9.0)], &text(), None);
+        let placed = placements(rect, &[vec2(6.0, 9.0)], &text(), None, Markers::Browse);
         assert!(rect.contains_rect(placed[0].mark));
         assert!(!placed[0].label_fits);
         assert_eq!(placed[0].mark.left(), 0.0);
@@ -666,6 +717,7 @@ mod tests {
             &[vec2(70.0, 9.0), vec2(10.0, 9.0), vec2(20.0, 9.0)],
             &text(),
             None,
+            Markers::Browse,
         );
         assert_eq!(placed[1].mark.left(), placed[0].mark.left());
         assert!(placed[2].mark.left() > placed[0].label.x + 70.0);
