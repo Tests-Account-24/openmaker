@@ -903,20 +903,7 @@ impl NativeProvider {
         }
     }
 
-    /// Refuse a change to a read-only file before anything is sent:
-    /// FileMaker's error 6, "File is read-only".
-    fn refuse_read_only(&self) -> Result<(), DataError> {
-        if self.read_only() {
-            Err(DataError::with_code(
-                6,
-                "This file is read-only: changes to it cannot be saved.",
-            ))
-        } else {
-            Ok(())
-        }
-    }
-
-    /// [`Self::refuse_read_only`], then refuse a change the account's
+    /// [`DataProvider::refuse_read_only`], then refuse a change the account's
     /// privilege set does not allow.
     fn require_writable(&self) -> Result<(), DataError> {
         self.refuse_read_only()?;
@@ -4283,6 +4270,19 @@ impl DataProvider for NativeProvider {
             self.calc.page.invalidate_record(table, id);
         }
         i64::try_from(id).map_err(|_| DataError::new("Record ID exceeds the supported range."))
+    }
+
+    /// FileMaker's error 6, "File is read-only", for a file this provider
+    /// cannot write ([`Self::read_only`]).
+    fn refuse_read_only(&self) -> Result<(), DataError> {
+        if self.read_only() {
+            Err(DataError::with_code(
+                6,
+                "This file is read-only: changes to it cannot be saved.",
+            ))
+        } else {
+            Ok(())
+        }
     }
 
     fn prepare_record_edit(

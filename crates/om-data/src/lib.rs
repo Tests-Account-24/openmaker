@@ -1532,6 +1532,17 @@ pub trait DataProvider: Send {
         Ok(EditPreparation::Unavailable)
     }
 
+    /// Refuse a change to the open file when it cannot be written:
+    /// FileMaker's 6, "File is read-only", before anything is sent. The
+    /// provider's own writes and `prepare_record_edit` refuse with it; a
+    /// script asks it where its Set Field opens no edit, for a value the
+    /// field already holds or one a related draft keeps until the commit
+    /// ([#2033](https://github.com/OpenMaker-Dev/openmaker/issues/2033)).
+    /// Providers whose files can always be written accept.
+    fn refuse_read_only(&self) -> Result<(), DataError> {
+        Ok(())
+    }
+
     /// Commit a script's write ([`ScriptWrite`]); inside a transaction the
     /// record is held as [`DataProvider::update_record`] holds it. A
     /// provider without rules of its own writes the layout's fields by
