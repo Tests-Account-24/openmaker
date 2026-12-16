@@ -7118,7 +7118,14 @@ fn a_live_shadow_makes_its_log_new_and_its_twin_again_once_it_outgrew_its_store(
     assert_eq!(std::fs::read(&existing).unwrap(), b"held");
     // Nor the name every save of a hosted file makes its new copy under,
     // in any case: a log there would fail that file's saves.
-    for kept in ["Hosted.FMP12", "Hosted.fmp12.omsave", "Hosted.fmp12.OmSave"] {
+    // Nor a name that is not plain ASCII: a folder that folds case by
+    // Unicode's rules takes a long s for an s.
+    for kept in [
+        "Hosted.FMP12",
+        "Hosted.fmp12.omsave",
+        "Hosted.fmp12.OmSave",
+        "Hosted.fmp12.om\u{17f}ave",
+    ] {
         let kept = folder.join(kept);
         let refused = engine().shadow_writes_live(Some(&kept)).unwrap_err();
         assert_eq!(refused.kind(), std::io::ErrorKind::InvalidInput, "{kept:?}");

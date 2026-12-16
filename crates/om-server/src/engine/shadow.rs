@@ -120,8 +120,9 @@
 //!   test fails;
 //! - the notes go to a file the server makes new at its start and keeps
 //!   open, when `OM_STORE_SHADOW_LOG` names one: a name that exists (a
-//!   hosted file, a link to one) or ends in `.fmp12` or `.omsave` (where a
-//!   save makes a hosted file's new copy) is refused, and the server does
+//!   hosted file, a link to one), ends in `.fmp12` or `.omsave` (where a
+//!   save makes a hosted file's new copy), or is not plain ASCII (which a
+//!   folder may fold onto one of those) is refused, and the server does
 //!   not start. A test's shadow appends to the file named, a
 //!   line at a time, so that the binaries of a suite share it;
 //! - a twin whose store has grown past twice the pages it was made with
@@ -224,10 +225,25 @@ impl Default for Shadow {
 /// file: `<file>.omsave` is where every save of that file makes its new
 /// copy (`store::save_copy_path`), and a log under that name would fail
 /// the file's saves until it was moved (review of #1941). Any case of
-/// either ending: a folder may fold case.
+/// either ending: a folder may fold case. And only a file name of plain
+/// ASCII: a folder that folds case by Unicode's rules (ext4's casefold)
+/// takes `omſave`, with a long s, for `omsave`, so a name with any other
+/// character is refused whole rather than folded here.
 fn new_log(path: &std::path::Path) -> std::io::Result<std::fs::File> {
     use std::io::{Error, ErrorKind};
     let named = format!("OM_STORE_SHADOW_LOG names {}", path.display());
+    let plain = path
+        .file_name()
+        .is_some_and(|name| name.as_encoded_bytes().is_ascii());
+    if !plain {
+        return Err(Error::new(
+            ErrorKind::InvalidInput,
+            format!(
+                "{named}, whose file name is not plain ASCII: give the log a name of plain \
+                 letters and digits, which no folder folds onto a name the server keeps"
+            ),
+        ));
+    }
     let ends_in = |ending: &str| {
         path.extension()
             .is_some_and(|extension| extension.eq_ignore_ascii_case(ending))
