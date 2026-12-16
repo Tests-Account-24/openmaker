@@ -2291,6 +2291,13 @@ comparison, assigning a price twice and deleting the draft on blank
 row 3 left both saved prices intact. FileMaker Pro resumed on a timer.
 The same behavior with the Continue button is inferred.
 
+A step that [leaves the portal](https://github.com/OpenMaker-Dev/openmaker/issues/1789)
+releases that editor too: Go to Field with no target, or Go to Object
+naming a missing object with error capture on. After Continue,
+`Get ( ActivePortalRowNumber )` stays 0 unless the user entered a row
+during the pause. This was not compared with FileMaker Pro and is
+inferred.
+
 In a related portal with a known order, Go to Portal Row
 [without Select](https://github.com/OpenMaker-Dev/openmaker/issues/1798)
 keeps the active field and repetition when the requested row number

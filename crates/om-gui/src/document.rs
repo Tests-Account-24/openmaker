@@ -1960,9 +1960,10 @@ impl DocumentState {
         }
     }
 
-    /// The worker already ran the field's exit triggers and selected a
-    /// whole row. Release the old editor in its own viewport before it
-    /// can take the row back, without firing that exit a second time.
+    /// The worker already ran the field's exit triggers, and selected a
+    /// whole row or left the portal (`portal_field_exit_pending`). Release
+    /// the old editor in its own viewport before it can take the row back,
+    /// without firing that exit a second time.
     pub(crate) fn leave_portal_editor(&mut self, ctx: &egui::Context) {
         if self.portal_field_exit_pending {
             if let Some(id) = self.related_editor.take() {
