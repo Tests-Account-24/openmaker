@@ -38,7 +38,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
 
-use om_data::calc::{Ctx, Date, ValueType};
+use om_data::calc::{Ctx, Date, Locale, ValueType};
 use om_data::host::{CalcNeed, CalcSchema, FieldClass, FieldDef, RecordValues, TableDef};
 use om_data::meta::{relation_option, JoinOp};
 use om_data::{DataProvider, FieldChanges, RecordCapabilities, ScriptWrite};
@@ -139,14 +139,20 @@ const SECOND: usize = 3;
 const STAGES: [&str; 4] = ["baseline", "created", "edited", "second"];
 
 /// What is entered into a field of type `kind` of `table` at `stage`:
-/// different at each stage, so that an edit that is lost shows.
-fn entered(kind: ValueType, table: &str, stage: usize) -> String {
+/// different at each stage, so that an edit that is lost shows. A date is
+/// typed as the file's `locale` shows one (`13/11/2026` in a French file),
+/// the order its users type and its commit parses.
+fn entered(locale: &Locale, kind: ValueType, table: &str, stage: usize) -> String {
     let n = stage as u32;
+    let date = || {
+        let date = Date::from_ymd(2026, 11, 13 + n).expect("a date");
+        date.format(locale)
+    };
     match kind {
         ValueType::Number => format!("{}", 41 + n),
-        ValueType::Date => format!("11/{}/2026", 13 + n),
+        ValueType::Date => date(),
         ValueType::Time => format!("10:3{n}:00"),
-        ValueType::Timestamp => format!("11/{}/2026 10:3{n}:00", 13 + n),
+        ValueType::Timestamp => format!("{} 10:3{n}:00", date()),
         _ => format!("Trust {} {table}", STAGES[stage]),
     }
 }
@@ -474,7 +480,7 @@ fn create(
             let record = provider
                 .create_record(t.layout, FieldChanges::new())
                 .map_err(|e| format!("New Record: {}", e.message))?;
-            edit(provider, t, record.id, stage)?;
+            edit(provider, &schema.locale, t, record.id, stage)?;
             Ok(record.id)
         }
         Route::Portal { parent, matches } => {
@@ -492,7 +498,8 @@ fn create(
                 .collect();
             let mut typed = BTreeSet::new();
             if let Some((id, _, kind)) = &t.field {
-                cells.insert(*id, Some(entered(*kind, &t.table, stage)));
+                let entered = entered(&schema.locale, *kind, &t.table, stage);
+                cells.insert(*id, Some(entered));
                 typed.insert(*id);
             }
             let record = provider
@@ -520,12 +527,13 @@ fn create(
 /// The field of `record` set as at `stage` and committed.
 fn edit(
     provider: &mut dyn DataProvider,
+    locale: &Locale,
     t: &Target,
     record: i64,
     stage: usize,
 ) -> Result<(), String> {
     let (id, name, kind) = t.field.as_ref().ok_or("no field to edit")?;
-    let entered = entered(*kind, &t.table, stage);
+    let entered = entered(locale, *kind, &t.table, stage);
     let result = if t.portal() {
         provider.write_record(&ScriptWrite {
             layout: t.layout,
@@ -618,7 +626,7 @@ fn work(
     t: &Target,
 ) -> Result<(i64, i64), String> {
     let made = create(provider, schema, targets, t, CREATED)?;
-    edit(provider, t, made, EDITED)?;
+    edit(provider, &schema.locale, t, made, EDITED)?;
     if t.portal() {
         // A second row, deleted as a portal row is.
         let second = create(provider, schema, targets, t, SECOND)?;
@@ -652,7 +660,7 @@ fn reads_as_entered(
         return Ok(());
     };
     let shown = text(schema, values, *id);
-    let entered = entered(*kind, &t.table, stage);
+    let entered = entered(&schema.locale, *kind, &t.table, stage);
     if shown != entered {
         return Err(format!(
             "record {record}'s {name} reads “{shown}”, not “{entered}”"
@@ -984,76 +992,97 @@ fn tasks_tree() -> om_hbam::OwnedNode {
     root
 }
 
-/// The whole measure of Tasks when the one field its layout lets the user
-/// type into is Name, auto-entered as the constant "Default" (Data,
-/// `0x4`). Duplicate Record enters the copy's own Name, not the edited one
-/// (`FieldDef::duplicate_copies`), so the edit is checked on the record
-/// duplicated, and the copy is checked by its own values across reopening.
+/// The whole measure of Tasks when its layout lets the user type into Name,
+/// auto-entered as the constant "Default" (Data, `0x4`), alone or with Due,
+/// an ordinary Date, in a French file. Duplicate Record enters the copy's
+/// own Name, not the edited one (`FieldDef::duplicate_copies`), so the edit
+/// is checked on the record duplicated, and the copy is checked by its own
+/// values across reopening. With Due shown, Due is edited, as Duplicate
+/// Record copies it, and typed day first as the file's locale has it (a
+/// US date, 11/13/2026, is no date there).
 #[test]
 fn trust_passes_a_table_whose_edited_field_duplicate_record_enters_anew() {
-    use fixture::{NAME, OCCURRENCE, TABLE};
+    use fixture::{DUE, NAME, OCCURRENCE, TABLE};
+    use om_data::calc::Locale;
     use om_hbam::slot::uint_segment;
     use om_hbam::{serial, OwnedNode};
     use om_layout::encode::{bytes, double, uint};
-    let dir = tempfile::tempdir().expect("a temporary folder");
-    let mut root = tasks_tree();
-    fixture::set_field_options(&mut root, TABLE, NAME, 0x4);
-    root.put(
-        &[
-            &uint_segment(TABLE),
-            &[3],
-            &[5],
-            &uint_segment(NAME),
-            &[0x0d],
-        ],
-        om_scripts::text_node(&[], "Default"),
-    );
-    // Layout 1 a Form layout whose body holds only a Name edit box.
-    let layout = uint_segment(fixture::LAYOUT);
-    let alias = serial::decode(&uint_segment(OCCURRENCE)).expect("an occurrence key");
-    let mut def = Vec::new();
-    uint(2, alias, &mut def);
-    double(8, 480.0, &mut def);
-    root.put(
-        &[&[4], &[5], &layout, &[2]],
-        OwnedNode::leaf(Vec::new(), def),
-    );
-    let mut body = Vec::new();
-    uint(1, 4, &mut body);
-    double(4, 0.0, &mut body);
-    double(5, 200.0, &mut body);
-    root.put(
-        &[&[4], &[5], &layout, &[3], &[1], &[2]],
-        OwnedNode::leaf(Vec::new(), body),
-    );
-    root.put(
-        &[&[4], &[5], &layout, &[3], &[1], &[7]],
-        OwnedNode::leaf(Vec::new(), vec![0, 0, 0, 1, 2, 1, 1]),
-    );
-    let frame = om_layout::Rect {
-        top: 20.0,
-        left: 110.0,
-        bottom: 42.0,
-        right: 230.0,
-        other: Vec::new(),
-    };
-    let mut store = Vec::new();
-    uint(1, 1, &mut store);
-    let name = om_layout::encode::field_object(1, &frame, alias, NAME);
-    bytes(2, &name, &mut store);
-    root.put(
-        &[&[4], &[5], &layout, &[7]],
-        OwnedNode::leaf(Vec::new(), store),
-    );
-    let path = dir.path().join(fixture::FILE);
-    fixture::write_tree(&path, &root);
+    for (locale, shown) in [
+        (Locale::en_us(), &[NAME][..]),
+        (Locale::fr_fr(), &[NAME, DUE][..]),
+    ] {
+        let dir = tempfile::tempdir().expect("a temporary folder");
+        let mut root = tasks_tree();
+        root.put(
+            &[&[2], &[0x0d]],
+            OwnedNode::leaf(Vec::new(), locale.to_record()),
+        );
+        fixture::set_field_options(&mut root, TABLE, NAME, 0x4);
+        root.put(
+            &[
+                &uint_segment(TABLE),
+                &[3],
+                &[5],
+                &uint_segment(NAME),
+                &[0x0d],
+            ],
+            om_scripts::text_node(&[], "Default"),
+        );
+        // Layout 1 a Form layout whose body holds only an edit box of each
+        // field shown.
+        let layout = uint_segment(fixture::LAYOUT);
+        let alias = serial::decode(&uint_segment(OCCURRENCE)).expect("an occurrence key");
+        let mut def = Vec::new();
+        uint(2, alias, &mut def);
+        double(8, 480.0, &mut def);
+        root.put(
+            &[&[4], &[5], &layout, &[2]],
+            OwnedNode::leaf(Vec::new(), def),
+        );
+        let mut body = Vec::new();
+        uint(1, 4, &mut body);
+        double(4, 0.0, &mut body);
+        double(5, 200.0, &mut body);
+        root.put(
+            &[&[4], &[5], &layout, &[3], &[1], &[2]],
+            OwnedNode::leaf(Vec::new(), body),
+        );
+        let mut part = vec![0, 0, 0, shown.len() as u8];
+        let mut store = Vec::new();
+        for key in 1..=shown.len() as u64 {
+            part.extend([2, 1, key as u8]);
+            uint(1, key, &mut store);
+        }
+        for (key, &field) in (1..).zip(shown) {
+            let top = 20.0 + 40.0 * (key - 1) as f64;
+            let frame = om_layout::Rect {
+                top,
+                left: 110.0,
+                bottom: top + 22.0,
+                right: 230.0,
+                other: Vec::new(),
+            };
+            let object = om_layout::encode::field_object(key, &frame, alias, field);
+            bytes(2, &object, &mut store);
+        }
+        root.put(
+            &[&[4], &[5], &layout, &[3], &[1], &[7]],
+            OwnedNode::leaf(Vec::new(), part),
+        );
+        root.put(
+            &[&[4], &[5], &layout, &[7]],
+            OwnedNode::leaf(Vec::new(), store),
+        );
+        let path = dir.path().join(fixture::FILE);
+        fixture::write_tree(&path, &root);
 
-    let card = card(&path, &dir.path().join("trust"), None, fixture::FILE);
-    assert_eq!(card.error, None);
-    let tasks = card.tables.iter().find(|t| t.table == "Tasks");
-    let tasks = tasks.expect("Tasks measured");
-    assert_eq!(tasks.route, "layout Tasks");
-    assert!(tasks.passed, "{:?}", tasks.error);
+        let card = card(&path, &dir.path().join("trust"), None, fixture::FILE);
+        assert_eq!(card.error, None, "{shown:?}");
+        let tasks = card.tables.iter().find(|t| t.table == "Tasks");
+        let tasks = tasks.expect("Tasks measured");
+        assert_eq!(tasks.route, "layout Tasks");
+        assert!(tasks.passed, "{shown:?}: {:?}", tasks.error);
+    }
 }
 
 /// A table's step that panics with a new record held in the window's
