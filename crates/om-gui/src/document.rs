@@ -4171,7 +4171,9 @@ fn show_list(
                 }
                 if session.record_at(index as u64).is_none() {
                     actions.push(Action::LoadRecordRange(index as u64));
-                    ui.painter().text(
+                    paint_layer_text(
+                        ui,
+                        ui.painter(),
                         record.left_center() + vec2(12.0, 0.0),
                         egui::Align2::LEFT_CENTER,
                         "Loading…",
@@ -4376,7 +4378,9 @@ fn list_notice(ui: &mut Ui, width: f32, text: &str) {
         rect.bottom() - 0.5,
         Stroke::new(1.0, theme::HAIRLINE),
     );
-    painter.with_clip_rect(rect.intersect(ui.clip_rect())).text(
+    paint_layer_text(
+        ui,
+        &painter.with_clip_rect(rect.intersect(ui.clip_rect())),
         rect.left_center() + vec2(12.0, 0.0),
         egui::Align2::LEFT_CENTER,
         text,
@@ -8913,10 +8917,32 @@ pub(crate) fn layer_galley(ui: &Ui, job: egui::text::LayoutJob) -> std::sync::Ar
     ui.fonts_mut(|fonts| scaled_text::layout_galley(fonts, job, scale))
 }
 
+/// `Painter::text` for the texts OpenMaker draws itself in `ui`'s layer:
+/// `text` placed at `pos` by `anchor`, its glyphs rasterized at the layer's
+/// scale (`layer_galley`), so that in the document's zoom layer it is as
+/// sharp as the layout's own text. At 100% it is `Painter::text`'s galley.
+fn paint_layer_text(
+    ui: &Ui,
+    painter: &egui::Painter,
+    pos: egui::Pos2,
+    anchor: egui::Align2,
+    text: &str,
+    font: FontId,
+    color: Color32,
+) -> Rect {
+    let job = egui::text::LayoutJob::simple(text.to_owned(), font, color, f32::INFINITY);
+    let galley = layer_galley(ui, job);
+    let rect = anchor.anchor_size(pos, galley.size());
+    painter.galley(rect.min, galley, color);
+    rect
+}
+
 /// A short caption centered in a part that shows none of its content.
 fn paint_note(ui: &Ui, rect: Rect, note: &str) {
     let painter = ui.painter().with_clip_rect(rect.intersect(ui.clip_rect()));
-    painter.text(
+    paint_layer_text(
+        ui,
+        &painter,
         rect.center(),
         egui::Align2::CENTER_CENTER,
         note,
@@ -9357,7 +9383,9 @@ fn paint_calculated_icon(ui: &Ui, svg: &str, rect: Rect, tint: Option<Color32>) 
         return;
     }
     let warning = || {
-        ui.painter().text(
+        paint_layer_text(
+            ui,
+            ui.painter(),
             rect.center(),
             egui::Align2::CENTER_CENTER,
             "\u{26a0}",
@@ -10774,6 +10802,76 @@ mod tests {
             );
         })
         .drop_without_applying_deltas();
+    }
+
+    /// The notes OpenMaker draws itself in the document's zoom layer are
+    /// rasterized at the zoom, as the layout's own text is
+    /// ([#913](https://github.com/OpenMaker-Dev/openmaker/issues/913)): at
+    /// 200% their glyphs take twice the atlas pixels of 100%, at twice the
+    /// size.
+    #[test]
+    fn own_notes_in_the_zoom_layer_are_rasterized_at_the_zoom() {
+        // Each text's first glyph's atlas width and its painted rect, from
+        // the zoom layer's origin.
+        let paint = |factor: f32| {
+            let ctx = egui::Context::default();
+            let mut origin = egui::Pos2::ZERO;
+            let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+                origin = zoom::show(ui, vec2(300.0, 120.0), factor, |ui| {
+                    let part = Rect::from_min_size(egui::Pos2::ZERO, vec2(300.0, 24.0));
+                    paint_note(ui, part, "Sub-summary part not shown");
+                    let mut band =
+                        ui.new_child(UiBuilder::new().max_rect(part.translate(vec2(0.0, 30.0))));
+                    list_notice(&mut band, 300.0, "No sub-summary parts");
+                    let band = part.translate(vec2(0.0, 60.0));
+                    container::paint_note(ui, band, "Media note");
+                    let icon = Rect::from_min_size(pos2(4.0, 90.0), vec2(20.0, 20.0));
+                    paint_calculated_icon(ui, "", icon, None);
+                })
+                .response
+                .rect
+                .min;
+            });
+            let shapes = std::mem::take(&mut output.shapes);
+            output.drop_without_applying_deltas();
+            shapes
+                .into_iter()
+                .filter_map(|clipped| match clipped.shape {
+                    egui::Shape::Text(text) => {
+                        let glyph = &text.galley.rows[0].glyphs[0];
+                        let rect = text.visual_bounding_rect().translate(-origin.to_vec2());
+                        Some((
+                            text.galley.text().to_owned(),
+                            (glyph.uv_rect.max[0] - glyph.uv_rect.min[0], rect),
+                        ))
+                    }
+                    _ => None,
+                })
+                .collect::<std::collections::BTreeMap<_, _>>()
+        };
+        let (actual, zoomed) = (paint(1.0), paint(2.0));
+        assert_eq!(
+            zoomed.keys().collect::<Vec<_>>(),
+            [
+                "Media note",
+                "No sub-summary parts",
+                "Sub-summary part not shown",
+                "\u{26a0}"
+            ]
+        );
+        for (text, (texels, rect)) in &zoomed {
+            let (unzoomed, at_100) = actual[text];
+            assert!(
+                f32::from(*texels) >= 1.8 * f32::from(unzoomed),
+                "{text}: {texels} texels at 200%, {unzoomed} at 100%"
+            );
+            let expected = Rect::from_min_max(at_100.min * 2.0, at_100.max * 2.0);
+            assert!(
+                (rect.min - expected.min).length() < 2.0
+                    && (rect.max - expected.max).length() < 2.0,
+                "{text}: {rect:?} at 200%, {at_100:?} at 100%"
+            );
+        }
     }
 
     #[test]

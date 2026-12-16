@@ -185,21 +185,27 @@ fn loaded_page<'a>(ui: &mut Ui, session: &'a Session) -> Option<&'a Page> {
             if session.layout.is_some() || session.layouts_loading {
                 ui.horizontal(|ui| {
                     ui.spinner();
-                    ui.label(RichText::new("Loading...").color(theme::WEAK_TEXT));
+                    page_note(ui, "Loading...");
                 });
             } else {
-                ui.label(RichText::new("This file has no layouts.").color(theme::WEAK_TEXT));
+                page_note(ui, "This file has no layouts.");
             }
         });
         return None;
     };
     if page.data.total == 0 {
         padded(ui, |ui| {
-            ui.label(RichText::new("No records").color(theme::WEAK_TEXT));
+            page_note(ui, "No records");
         });
         return None;
     }
     Some(page)
+}
+
+/// `loaded_page`'s message. Table view shows it in the document's zoom
+/// layer, where it is rasterized at the zoom (`table_label`).
+fn page_note(ui: &mut Ui, text: &str) {
+    table_label(ui, RichText::new(text).color(theme::WEAK_TEXT), false);
 }
 
 fn padded(ui: &mut Ui, add_contents: impl FnOnce(&mut Ui)) {
@@ -844,7 +850,7 @@ fn table_grid(
                     let absolute = index as u64;
                     let Some((_, record)) = session.record_at(absolute) else {
                         row.col(|ui| {
-                            ui.label("Loading…");
+                            table_label(ui, RichText::new("Loading…"), false);
                         });
                         for _ in fields {
                             row.col(|_| {});

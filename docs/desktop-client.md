@@ -1355,7 +1355,16 @@ atlas identity, zoom and logical job. Different logical sizes may share a
 raster job; they must not share converted geometry. An atlas or font
 replacement invalidates the identity. Text whose row and source mapping
 cannot be verified, justified text and elided text keep the ordinary
-renderer.
+renderer, as does text zoomed in so far that a glyph's raster would pass
+epaint's 1024-pixel limit, past which epaint draws no glyph. The notes
+OpenMaker draws itself in a zoomed Browse layout are rasterized at the
+final size too: a sub-summary part's note, List view's notice and
+"Loading…", the warning sign for a calculated icon, the note under a media
+file that does not play and a web viewer's note. A PDF's page bar
+([#2128](https://github.com/OpenMaker-Dev/openmaker/issues/2128)) and the
+Layout mode canvas's own captions
+([#2129](https://github.com/OpenMaker-Dev/openmaker/issues/2129)) keep the
+unzoomed raster.
 
 List view draws its header, records and footer in the same zoomed layer,
 in the layout's coordinates, so its rows scroll and take clicks as at 100%.
@@ -1379,9 +1388,10 @@ way; the wheel and the scroll bars still scroll them.
 A field being typed in lays its text out at the zoom as well, in Form, List
 and Find (`field_galley`, and the single-line editor's layouter), so its text
 stays as sharp as the field's text at rest; an empty editor's placeholder is
-egui's. Text `scaled_text` cannot rebuild (justified, elided or with leading
-space) keeps the unzoomed raster in the editor too, as do lines that a small
-zoom and font would put on one pixel row. A new zoom brings a scrolling
+egui's ([#2128](https://github.com/OpenMaker-Dev/openmaker/issues/2128)).
+Text `scaled_text` cannot rebuild (justified, elided or with leading space)
+keeps the unzoomed raster in the editor too, as do lines that a small zoom
+and font would put on one pixel row. A new zoom brings a scrolling
 field's insertion point back into view.
 
 Set Zoom Level with Lock on disables View > Actual Size, Zoom In and
