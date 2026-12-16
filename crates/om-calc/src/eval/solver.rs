@@ -902,6 +902,12 @@ impl<'h> Solver<'h> {
             None => HostFunction::Plugin(id),
         };
         let (v, e) = self.host.call_reporting(function, &values, &self.context);
+        // A read the host stopped (error 1: on OpenMaker Server the
+        // related records of a value list for `ValueListItems`) ends the
+        // evaluation rather than counting as the function's error.
+        if e == Some(CalcError::CANCELED) {
+            return self.built(Err(CalcError::CANCELED));
+        }
         if let Some(e) = e {
             self.errors.record(e);
         }
