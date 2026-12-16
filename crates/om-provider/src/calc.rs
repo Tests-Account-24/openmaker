@@ -2221,6 +2221,9 @@ impl NativeProvider {
         if held.is_empty() {
             return;
         }
+        for (&(table, field, _), found) in &mut data.lookups {
+            held::include_edited(&held, schema, table, field, found);
+        }
         for (&key, row) in &mut data.records {
             if let Some(row) = row {
                 held::apply(&held, schema, key, row, today);

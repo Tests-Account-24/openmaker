@@ -58,6 +58,34 @@ pub(super) fn apply(
     }
 }
 
+/// The index lists records under their saved values. Include records
+/// edited in this field so SQL can recheck the candidates against their
+/// staged values, both on a record page and in a script. A missing index
+/// still calls for a scan, even when the transaction has edits.
+pub(super) fn include_edited(
+    held: &HeldEdits<'_>,
+    schema: &CalcSchema,
+    table: u64,
+    field: u64,
+    found: &mut Option<Arc<[u64]>>,
+) {
+    let Some(found) = found else {
+        return;
+    };
+    let reps = schema
+        .table(table)
+        .and_then(|def| def.fields.get(&field))
+        .map_or(1, |def| def.repetitions);
+    let cells: Vec<u64> = (1..=reps).filter_map(|rep| cell_key(field, rep)).collect();
+    let mut ids: Vec<u64> = held.editing(table, &cells).collect();
+    if !ids.is_empty() {
+        ids.extend(found.iter().copied());
+        ids.sort_unstable();
+        ids.dedup();
+        *found = ids.into();
+    }
+}
+
 /// A record page's source with the held edits over it: a record they
 /// edit reads its held cells ([`apply`]), once per page, and an index
 /// read ([`CalcSource::lookup`]) adds the records whose field they edit.
@@ -200,29 +228,10 @@ impl CalcSource for HeldSource<'_> {
         self.inner.prefetch(table, ids)
     }
 
-    /// The host's answer, with the records whose `field` is held edited:
-    /// the host's index lists them under their saved values, and a held
-    /// value may hold `text` now. The caller checks each candidate against
-    /// [`Self::record`], which drops one whose held value no longer
-    /// matches, so an index read finds what a scan does.
     fn lookup(&self, table: u64, field: u64, text: &str) -> Result<Option<Arc<[u64]>>, CalcError> {
-        let Some(found) = self.inner.lookup(table, field, text)? else {
-            return Ok(None);
-        };
-        let reps = self
-            .schema
-            .table(table)
-            .and_then(|def| def.fields.get(&field))
-            .map_or(1, |def| def.repetitions);
-        let cells: Vec<u64> = (1..=reps).filter_map(|rep| cell_key(field, rep)).collect();
-        let mut ids: Vec<u64> = self.held.editing(table, &cells).collect();
-        if ids.is_empty() {
-            return Ok(Some(found));
-        }
-        ids.extend(found.iter().copied());
-        ids.sort_unstable();
-        ids.dedup();
-        Ok(Some(ids.into()))
+        let mut found = self.inner.lookup(table, field, text)?;
+        include_edited(&self.held, self.schema, table, field, &mut found);
+        Ok(found)
     }
 
     fn interrupted(&self) -> bool {
