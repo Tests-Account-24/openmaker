@@ -1,15 +1,18 @@
 //! Bulk reads of a file's source (docs/authoring.md, "Bulk source"):
 //! `get_source` lists, a page at a time, the text of every script (as
 //! `get_script` gives it), every field's formulas (as Manage Database
-//! shows them) and every custom function's body, and `search_source` finds
+//! shows them), every custom function's body, and every layout's and
+//! layout object's formulas and button actions, and `search_source` finds
 //! a plain substring in them. Each call reads the schema, the script
-//! catalog, the file's names and the custom functions over the service's
-//! reading connection (the custom functions with the names, once), and
-//! renders with what the single-object commands use: `step_text_fidelity`
-//! for a script's steps, indented as `get_script`'s `source`; the schema's
-//! formula text (`NativeProvider::database_schema_snapshot`) for fields;
-//! and the printer of `om_data::calc_field::formula_text` for custom
-//! functions.
+//! catalog, the layout catalog, the file's names and the custom functions
+//! over the service's reading connection (the custom functions with the
+//! names, once), and renders with what the single-object commands use:
+//! `step_text_fidelity` for a script's steps, indented as `get_script`'s
+//! `source`, and for a button's step, as `get_layout`'s action; the
+//! schema's formula text (`NativeProvider::database_schema_snapshot`) for
+//! fields; the printer of `om_data::calc_field::formula_text` for custom
+//! functions; and `calculation_text` for layout formulas
+//! ([`crate::layout_sources`]).
 //!
 //! Output and memory are bounded. A response, as compact JSON, takes at
 //! most `max_bytes`, and a page ends at `limit` objects or matches. A text
@@ -31,11 +34,12 @@ use om_data::meta::CustomFunctionEntry;
 use om_data::{DataProvider, DatabaseSchema, SchemaField, SchemaFieldKind, ScriptKind};
 use om_formula::formatted::Token;
 use om_provider::ScriptDefinitions;
-use om_scripts::display::{step_depths, step_text_fidelity, Fidelity, StepNames};
-use om_scripts::ScriptStep;
+use om_scripts::display::{calculation_text, step_depths, step_text_fidelity, Fidelity, StepNames};
+use om_scripts::{Calculation, ScriptStep};
 use serde_json::{json, Value};
 
 use crate::api::{AuthorError, ErrorKind, SearchSourceParams, SourceKind, SourceParams};
+use crate::layout_sources::{self, Layouts, Stored};
 use crate::refs::{self, reference};
 use crate::service::{Opened, ReadRetry, Service, SOURCE_FORMAT};
 
@@ -51,16 +55,19 @@ const LINE_BEFORE: usize = 100;
 const LINE_CHARS: usize = 400;
 /// How many texts that are not searched a search lists; all are counted.
 const NOT_SEARCHED_LISTED: usize = 20;
-/// The most bytes of JSON a custom function's body is searched in as text;
-/// a longer one is not searched, and said so.
+/// The most bytes of JSON a custom function's body or a layout formula
+/// printed from its formatted stream is searched in as text; a longer one
+/// is not searched, and said so.
 const MAX_SEARCHED_BYTES: usize = 16 << 20;
 
 /// The parts of an object's texts, in the order they are listed and
 /// searched: a script's `source`, a field's formulas (`options` stands for
-/// a field whose definition does not read), a custom function's `body`. A
-/// search cursor names a part by its name, so a part added to an object
-/// does not move the others.
-const PARTS: [&str; 7] = [
+/// a field whose definition does not read), a custom function's `body`,
+/// and a layout's and its objects' formulas and button `action`
+/// (`objects` stands for a layout whose objects do not decode). A search
+/// cursor names a part by its name, so a part added to an object does not
+/// move the others.
+const PARTS: [&str; 21] = [
     "source",
     "calculation",
     "auto_enter",
@@ -68,19 +75,65 @@ const PARTS: [&str; 7] = [
     "validation_message",
     "options",
     "body",
+    "objects",
+    "label",
+    "tooltip",
+    "button_text",
+    "placeholder",
+    "item",
+    "action",
+    "portal_filter",
+    "conditional_format",
+    "hide_condition",
+    "active_segment",
+    "calculated_icon",
+    "web_address",
+    "script_trigger",
 ];
 
 fn rank(part: &str) -> Option<usize> {
     PARTS.iter().position(|p| *p == part)
 }
 
+/// A part of an object: its place in [`PARTS`], and its index when the
+/// object has several (a conditional format's, an item's, a trigger's).
+type PartId = (usize, Option<u64>);
+
+/// A part as a cursor and an error name it: `conditional_format.2`.
+fn part_text((rank, index): PartId) -> String {
+    match index {
+        Some(index) => format!("{}.{index}", PARTS[rank]),
+        None => PARTS[rank].to_owned(),
+    }
+}
+
+fn parse_part(text: &str) -> Option<PartId> {
+    match text.split_once('.') {
+        Some((name, index)) => Some((rank(name)?, Some(index.parse().ok()?))),
+        None => Some((rank(text)?, None)),
+    }
+}
+
+/// A part's index in a result: `index`, and a trigger's `event` name.
+fn add_index(out: &mut Value, name: &str, index: Option<u64>) {
+    let Some(index) = index else { return };
+    out["index"] = json!(index);
+    if name == "script_trigger" {
+        let event = u16::try_from(index).ok();
+        out["event"] = json!(event.and_then(om_layout::triggers::event_name));
+    }
+}
+
 /// An object's place in a listing: scripts, then fields (by table, then
-/// field), then custom functions, each by id.
+/// field), then custom functions, then layouts, each by id; a layout's
+/// objects follow it, by key.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum Key {
     Script(u64),
     Field(u64, u64),
     CustomFunction(u64),
+    /// A layout, or with an object key, one of its objects.
+    Layout(u64, Option<u64>),
 }
 
 impl Key {
@@ -89,6 +142,10 @@ impl Key {
             Key::Script(id) => reference("script", id, file),
             Key::Field(table, field) => reference("field", format!("{table}.{field}"), file),
             Key::CustomFunction(id) => reference("custom_function", id, file),
+            Key::Layout(id, None) => reference("layout", id, file),
+            Key::Layout(id, Some(object)) => {
+                reference("layout_object", format!("{id}.{object}"), file)
+            }
         }
     }
 
@@ -97,6 +154,8 @@ impl Key {
             Key::Script(_) => "script",
             Key::Field(..) => "field",
             Key::CustomFunction(_) => "custom_function",
+            Key::Layout(_, None) => "layout",
+            Key::Layout(_, Some(_)) => "layout_object",
         }
     }
 
@@ -111,21 +170,20 @@ impl Key {
             Some("custom_function") => {
                 Ok(Key::CustomFunction(refs::custom_function_id(text, file)?))
             }
+            Some("layout") => Ok(Key::Layout(refs::layout_id(text, file)?, None)),
+            Some("layout_object") => {
+                let (layout, object) = refs::layout_object_id(text, file)?;
+                Ok(Key::Layout(layout, Some(object)))
+            }
             _ => Err(bad_cursor(text)),
         }
     }
 
-    /// The longest reference an object of `file` can have.
-    fn longest_reference(file: &str) -> String {
-        [
-            Key::Script(u64::MAX),
-            Key::Field(u64::MAX, u64::MAX),
-            Key::CustomFunction(u64::MAX),
-        ]
-        .map(|key| key.reference(file))
-        .into_iter()
-        .max_by_key(String::len)
-        .unwrap_or_default()
+    /// The longest reference of `keys`, the objects of `file` a page can
+    /// end at.
+    fn longest_reference(keys: &[Key], file: &str) -> String {
+        let references = keys.iter().map(|key| key.reference(file));
+        references.max_by_key(String::len).unwrap_or_default()
     }
 }
 
@@ -148,12 +206,12 @@ fn too_small(max_bytes: usize, needs: usize, what: &str) -> AuthorError {
     .with_details(json!({"max_bytes": max_bytes, "needs": needs}))
 }
 
-/// Where a search page ended: the last match's object, part (its place in
-/// [`PARTS`]) and byte offset in the part's text, with a digest of that
-/// text, which the next page checks before going on from the offset.
+/// Where a search page ended: the last match's object, part and byte
+/// offset in the part's text, with a digest of that text, which the next
+/// page checks before going on from the offset.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct SearchCursor {
-    at: (Key, usize, u64),
+    at: (Key, PartId, u64),
     digest: u64,
 }
 
@@ -163,7 +221,7 @@ impl SearchCursor {
         format!(
             "{}|{}|{offset}|{:016x}",
             key.reference(file),
-            PARTS[part],
+            part_text(part),
             self.digest
         )
     }
@@ -176,7 +234,7 @@ impl SearchCursor {
             .filter(|d| d.len() == 16)
             .and_then(|d| u64::from_str_radix(d, 16).ok());
         let offset = offset.and_then(|o| o.parse::<u64>().ok());
-        match (object, part.and_then(rank), offset, digest) {
+        match (object, part.and_then(parse_part), offset, digest) {
             (Some(object), Some(part), Some(offset), Some(digest)) => Ok(Self {
                 at: (Key::parse(object, file)?, part, offset),
                 digest,
@@ -185,11 +243,18 @@ impl SearchCursor {
         }
     }
 
-    /// The longest cursor a search of `file` can give.
-    fn longest(file: &str) -> String {
+    /// The longest cursor a search of `keys`, objects of `file`, can give:
+    /// only a layout's or an object's part has an index.
+    fn longest(keys: &[Key], file: &str) -> String {
+        let part = PARTS.iter().map(|p| p.len()).max().unwrap_or_default();
+        let index = match keys.iter().any(|key| matches!(key, Key::Layout(..))) {
+            true => format!(".{}", u64::MAX),
+            false => String::new(),
+        };
         format!(
-            "{}|validation_message|{}|{:016x}",
-            Key::longest_reference(file),
+            "{}|{}{index}|{}|{:016x}",
+            Key::longest_reference(keys, file),
+            "p".repeat(part),
             u64::MAX,
             u64::MAX
         )
@@ -218,26 +283,41 @@ enum Body<'a> {
     Steps(&'a [ScriptStep]),
     /// A text the schema read: a field's formula.
     Text(&'a str),
-    /// A custom function's body, its formatted stream decoded.
+    /// A custom function's body or a layout formula, its formatted stream
+    /// decoded.
     Tokens(Vec<Token>),
+    /// A layout formula whose formatted stream does not decode, shown from
+    /// its Polish stream by `calculation_text`.
+    Calc(&'a Calculation),
+    /// A button's step, as `get_layout`'s action text.
+    Step(&'a ScriptStep),
 }
 
 /// One text of an object.
 struct Part<'a> {
     /// One of [`PARTS`].
     name: &'static str,
+    /// For a part the object has several of, which.
+    index: Option<u64>,
     /// Why it does not read, else where it comes from.
     body: Result<Body<'a>, &'static str>,
-    /// A field formula's context occurrence.
+    /// A formula's context occurrence.
     context: Option<u64>,
+}
+
+impl Part<'_> {
+    fn id(&self) -> Option<PartId> {
+        Some((rank(self.name)?, self.index))
+    }
 }
 
 /// An object with its texts.
 struct Object<'a> {
     key: Key,
     name: Option<&'a str>,
-    /// A field's table's name.
-    table: Option<&'a str>,
+    /// What holds it, as a match names it: a field's `table`, a layout
+    /// object's `layout`, with its name.
+    holder: Option<(&'static str, &'a str)>,
     parts: Vec<Part<'a>>,
 }
 
@@ -248,11 +328,13 @@ fn field_parts(field: &SchemaField) -> Vec<Part<'_>> {
         out.push(match &field.calculation {
             Some(calculation) => Part {
                 name: "calculation",
+                index: None,
                 body: Ok(Body::Text(&calculation.formula)),
                 context: Some(calculation.context),
             },
             None => Part {
                 name: "calculation",
+                index: None,
                 body: Err("the calculation's definition or formula does not read"),
                 context: None,
             },
@@ -261,6 +343,7 @@ fn field_parts(field: &SchemaField) -> Vec<Part<'_>> {
     fn formula<'a>(name: &'static str, formula: &'a OptionFormula) -> Part<'a> {
         Part {
             name,
+            index: None,
             body: formula
                 .text
                 .as_deref()
@@ -283,6 +366,7 @@ fn field_parts(field: &SchemaField) -> Vec<Part<'_>> {
         }
         None if field.kind == SchemaFieldKind::Normal => out.push(Part {
             name: "options",
+            index: None,
             body: Err("the field's definition does not read, so its formulas were not read"),
             context: None,
         }),
@@ -431,6 +515,12 @@ fn render(object: &Object<'_>, names: &dyn StepNames, room: usize, stop: bool) -
             Body::Tokens(tokens) => {
                 let _ = print_body(tokens, names, &mut kept);
             }
+            Body::Calc(calc) => {
+                let _ = kept.write_str(&calculation_text(calc, names));
+            }
+            Body::Step(step) => {
+                let _ = kept.write_str(&step_text_fidelity(step, names).0);
+            }
         }
         room = kept.room;
         let stopped = kept.cut && stop;
@@ -512,6 +602,7 @@ struct Loaded {
     /// The occurrences' names, by id.
     occurrences: BTreeMap<u64, String>,
     functions: BTreeMap<u64, CustomFunctionEntry>,
+    layouts: Layouts,
     /// Every object with source, in listing order.
     keys: Vec<Key>,
 }
@@ -525,9 +616,10 @@ impl Loaded {
                 Object {
                     key,
                     name: Some(&script.name),
-                    table: None,
+                    holder: None,
                     parts: vec![Part {
                         name: "source",
+                        index: None,
                         body: Ok(Body::Steps(&script.steps)),
                         context: None,
                     }],
@@ -541,7 +633,7 @@ impl Loaded {
                 Object {
                     key,
                     name: Some(&field.name),
-                    table: Some(&table.name),
+                    holder: Some(("table", &table.name)),
                     parts: field_parts(field),
                 }
             }
@@ -556,15 +648,48 @@ impl Loaded {
                 Object {
                     key,
                     name: function.name.as_deref(),
-                    table: None,
+                    holder: None,
                     parts: vec![Part {
                         name: "body",
+                        index: None,
                         body,
                         context: None,
                     }],
                 }
             }
+            Key::Layout(layout, object) => {
+                let item = &self.layouts.items[&(layout, object)];
+                let mut parts: Vec<Part<'_>> = item.sources.iter().map(layout_part).collect();
+                parts.sort_by_key(Part::id);
+                let layout = self.layouts.names.get(&layout).map(String::as_str);
+                Object {
+                    key,
+                    name: item.name.as_deref(),
+                    holder: object.and(layout).map(|name| ("layout", name)),
+                    parts,
+                }
+            }
         }
+    }
+
+    /// `object`'s formulas as `get_source` lists them, their texts empty.
+    fn formulas(&self, object: &Object<'_>) -> Vec<Value> {
+        let formulas = object.parts.iter().map(|part| {
+            let mut formula = json!({"part": part.name});
+            add_index(&mut formula, part.name, part.index);
+            if !matches!(part.body, Ok(Body::Step(_))) {
+                formula["context"] = json!(part.context.map(|c| self.occurrence(c)));
+            }
+            match part.body {
+                Ok(_) => formula["text"] = json!(""),
+                Err(reason) => {
+                    formula["text"] = Value::Null;
+                    formula["unreadable"] = json!(reason);
+                }
+            }
+            formula
+        });
+        formulas.collect()
     }
 
     /// An occurrence's reference and name.
@@ -600,21 +725,7 @@ impl Loaded {
                 let (t, f) = self.at[&object.key];
                 let table = &schema.tables[t];
                 let field = &table.fields[f];
-                let formulas: Vec<Value> = object
-                    .parts
-                    .iter()
-                    .map(|part| {
-                        let mut formula = json!({
-                            "part": part.name,
-                            "context": part.context.map(|c| self.occurrence(c)),
-                            "text": text(part),
-                        });
-                        if let Err(reason) = part.body {
-                            formula["unreadable"] = json!(reason);
-                        }
-                        formula
-                    })
-                    .collect();
+                let formulas = self.formulas(object);
                 json!({
                     "kind": "field",
                     "ref": object.key.reference(file),
@@ -647,7 +758,66 @@ impl Loaded {
                 }
                 out
             }
+            Key::Layout(layout, None) => json!({
+                "kind": "layout",
+                "ref": object.key.reference(file),
+                "id": layout,
+                "name": object.name,
+                "formulas": self.formulas(object),
+            }),
+            Key::Layout(layout, Some(key)) => {
+                let item = &self.layouts.items[&(layout, Some(key))];
+                json!({
+                    "kind": "layout_object",
+                    "ref": object.key.reference(file),
+                    "key": key,
+                    "name": object.name,
+                    "object_kind": item.kind,
+                    "layout": {
+                        "ref": reference("layout", layout, file),
+                        "name": self.layouts.names.get(&layout),
+                    },
+                    "formulas": self.formulas(object),
+                })
+            }
         }
+    }
+}
+
+/// A layout formula's context occurrence.
+fn context(calc: &Calculation) -> Option<u64> {
+    let key = om_formula::Key(calc.context.clone()?);
+    key.id().filter(|id| *id != 0)
+}
+
+/// A layout's or an object's `source` as a part: a formula from its
+/// formatted stream, else its Polish stream; a button's step.
+fn layout_part(source: &layout_sources::Source) -> Part<'_> {
+    let (body, context) = match &source.stored {
+        Err(reason) => (Err(*reason), None),
+        Ok(Stored::Step(step)) => (Ok(Body::Step(step)), None),
+        Ok(Stored::Formula(calc)) => {
+            let tokens = calc
+                .formatted
+                .as_deref()
+                .and_then(|bytes| om_formula::formatted::decode(bytes).ok());
+            let polish = || {
+                let stream = calc.polish.as_deref()?;
+                om_formula::polish::decode(stream).ok()
+            };
+            let body = match tokens {
+                Some(tokens) => Ok(Body::Tokens(tokens)),
+                None if polish().is_some() => Ok(Body::Calc(calc)),
+                None => Err("the formula's text is not stored or does not decode"),
+            };
+            (body, context(calc))
+        }
+    };
+    Part {
+        name: source.part,
+        index: source.index,
+        body,
+        context,
     }
 }
 
@@ -658,13 +828,13 @@ fn fill(item: &mut Value, object: &Object<'_>, texts: Texts) {
             item["steps_with_stored_options"] = json!(texts.extras);
             item["steps_stored_whole"] = json!(texts.raw);
         }
-        Key::Field(..) | Key::CustomFunction(_) => {}
+        Key::Field(..) | Key::CustomFunction(_) | Key::Layout(..) => {}
     }
     for (n, kept) in texts.parts.into_iter().enumerate() {
         let Some(kept) = kept else { continue };
         match object.key {
             Key::Script(_) => item["source"] = json!(kept.text),
-            Key::Field(..) => item["formulas"][n]["text"] = json!(kept.text),
+            Key::Field(..) | Key::Layout(..) => item["formulas"][n]["text"] = json!(kept.text),
             Key::CustomFunction(_) => item["body"] = json!(kept.text),
         }
     }
@@ -952,25 +1122,25 @@ struct Hits<'a> {
     key: Key,
     reference: String,
     name: Option<&'a str>,
-    table: Option<&'a str>,
+    holder: Option<(&'static str, &'a str)>,
     after: Option<SearchCursor>,
     room: Room,
     total: usize,
     items: Vec<Value>,
     /// The last match listed, and once its part is searched, its digest.
-    last: Option<((Key, usize, u64), Option<u64>)>,
-    /// Texts not searched: their part and why.
-    not_searched: Vec<(&'static str, &'static str)>,
+    last: Option<((Key, PartId, u64), Option<u64>)>,
+    /// Texts not searched: their part, its index and why.
+    not_searched: Vec<(&'static str, Option<u64>, &'static str)>,
     error: Option<AuthorError>,
 }
 
 impl Hits<'_> {
-    /// A match at `at` in part `part` (its place in [`PARTS`]), at `line`
-    /// and `column` of the text, on `view` (its bytes `start..end`).
+    /// A match at `at` in part `part`, at `line` and `column` of the text,
+    /// on `view` (its bytes `start..end`).
     #[allow(clippy::too_many_arguments)]
     fn hit(
         &mut self,
-        part: usize,
+        part: PartId,
         at: u64,
         line: usize,
         column: usize,
@@ -994,16 +1164,17 @@ impl Hits<'_> {
             "ref": self.reference,
             "kind": self.key.kind(),
             "name": self.name,
-            "part": PARTS[part],
+            "part": PARTS[part.0],
             "line": line,
             "column": column,
             "line_text": "",
         });
+        add_index(&mut item, PARTS[part.0], part.1);
         if let Some(step) = step {
             item["step"] = json!(step);
         }
-        if let Some(table) = self.table {
-            item["table"] = json!(table);
+        if let Some((holder, name)) = self.holder {
+            item[holder] = json!(name);
         }
         let first = self.room.listed == 0;
         let comma = usize::from(!first);
@@ -1056,7 +1227,7 @@ impl Hits<'_> {
     }
 
     /// Part `part` was searched whole, its text digested as `digest`.
-    fn searched(&mut self, part: usize, digest: u64) {
+    fn searched(&mut self, part: PartId, digest: u64) {
         if let Some((at, kept @ None)) = &mut self.last {
             if (at.0, at.1) == (self.key, part) {
                 *kept = Some(digest);
@@ -1070,7 +1241,8 @@ impl Hits<'_> {
                     format!(
                         "The {} of {} changed since the page before, so the cursor's place \
                          in it is lost; search again without a cursor.",
-                        PARTS[part], self.reference
+                        part_text(part),
+                        self.reference
                     ),
                 ));
             }
@@ -1092,7 +1264,7 @@ fn search_object<'a>(
         key: object.key,
         reference: object.key.reference(file),
         name: object.name,
-        table: object.table,
+        holder: object.holder,
         after,
         room,
         total: 0,
@@ -1103,13 +1275,13 @@ fn search_object<'a>(
     };
     let mut ring = Vec::new();
     for part in &object.parts {
-        let Some(rank) = rank(part.name) else {
+        let Some(rank) = part.id() else {
             continue;
         };
         let body = match &part.body {
             Ok(body) => body,
             Err(reason) => {
-                hits.not_searched.push((part.name, reason));
+                hits.not_searched.push((part.name, part.index, reason));
                 continue;
             }
         };
@@ -1153,12 +1325,22 @@ fn search_object<'a>(
             Body::Tokens(tokens) => {
                 let mut kept = Kept::new(MAX_SEARCHED_BYTES, true);
                 if print_body(tokens, names, &mut kept).is_err() || kept.cut {
-                    hits.not_searched
-                        .push((part.name, "the body's text is too long to search (16 MiB)"));
+                    let reason = "the text is too long to search (16 MiB)";
+                    hits.not_searched.push((part.name, part.index, reason));
                     continue;
                 }
                 digest.write(kept.text.as_bytes());
                 search_text(&mut hits, rank, &kept.text, needle, &mut ring);
+            }
+            Body::Calc(calc) => {
+                let text = calculation_text(calc, names);
+                digest.write(text.as_bytes());
+                search_text(&mut hits, rank, &text, needle, &mut ring);
+            }
+            Body::Step(step) => {
+                let text = step_text_fidelity(step, names).0;
+                digest.write(text.as_bytes());
+                search_text(&mut hits, rank, &text, needle, &mut ring);
             }
         }
         hits.searched(rank, digest.0);
@@ -1168,7 +1350,7 @@ fn search_object<'a>(
 
 fn search_text(
     hits: &mut Hits<'_>,
-    part: usize,
+    part: PartId,
     text: &str,
     needle: &Needle,
     ring: &mut Vec<(usize, usize)>,
@@ -1215,6 +1397,7 @@ fn kinds(include: &Option<Vec<SourceKind>>) -> Result<Vec<SourceKind>, AuthorErr
             SourceKind::Scripts,
             SourceKind::FieldFormulas,
             SourceKind::CustomFunctions,
+            SourceKind::Layouts,
         ]),
         Some(kinds) if kinds.is_empty() => Err(AuthorError::new(
             ErrorKind::InvalidRequest,
@@ -1254,11 +1437,19 @@ impl Service {
         } else {
             None
         };
+        // Each layout read, then the catalog dropped: what is kept is its
+        // formulas and button steps.
+        let layouts = if wants(SourceKind::Layouts) {
+            let snapshot = opened.layout_catalog_snapshot().map_err(Self::read_error)?;
+            Some(layout_sources::read(&snapshot))
+        } else {
+            None
+        };
         // The names and custom functions may come from what this
         // connection read before: with no read above, ask the host, so its
         // changes arrive and a lost connection is found, before trusting
         // them.
-        if reused && schema.is_none() && scripts.is_none() {
+        if reused && schema.is_none() && scripts.is_none() && layouts.is_none() {
             opened.probe_host().map_err(Self::read_error)?;
             if opened.take_host_changes() {
                 return Err(ReadRetry::Stale);
@@ -1314,8 +1505,21 @@ impl Service {
         for function in functions {
             by_id.entry(function.id).or_insert(function);
         }
+        let layouts = layouts.unwrap_or_default();
+        // Layout formulas' contexts, named without the schema.
+        let formulas = layouts.items.values().flat_map(|item| &item.sources);
+        for source in formulas {
+            if let Ok(Stored::Formula(calc)) = &source.stored {
+                if let Some(id) = context(calc).filter(|id| !occurrences.contains_key(id)) {
+                    if let Some(name) = om_formula::Names::occurrence_name(names.names(), id) {
+                        occurrences.insert(id, name.to_owned());
+                    }
+                }
+            }
+        }
         let mut keys: Vec<Key> = at.keys().copied().collect();
         keys.extend(by_id.keys().map(|id| Key::CustomFunction(*id)));
+        keys.extend(layouts.items.keys().map(|(l, o)| Key::Layout(*l, *o)));
         keys.sort();
         let loaded = Loaded {
             file: self.file(),
@@ -1325,6 +1529,7 @@ impl Service {
             at,
             occurrences,
             functions: by_id,
+            layouts,
             keys,
         };
         Ok((loaded, names))
@@ -1354,6 +1559,8 @@ impl Service {
                 "scripts": count("script"),
                 "fields": count("field"),
                 "custom_functions": count("custom_function"),
+                "layouts": count("layout"),
+                "layout_objects": count("layout_object"),
             });
             let envelope = |listed: usize,
                             truncated: bool,
@@ -1379,7 +1586,7 @@ impl Service {
                 usize::MAX,
                 false,
                 Some("max_bytes"),
-                Some(Key::longest_reference(&loaded.file)),
+                Some(Key::longest_reference(keys, &loaded.file)),
             )));
             if reserve > max_bytes {
                 return Err(too_small(max_bytes, reserve, "the page's own fields").into());
@@ -1426,8 +1633,10 @@ impl Service {
                         .zip(&texts.parts)
                         .filter_map(|(part, kept)| Some((part, kept.as_ref()?.len)))
                         .map(|(part, len)| {
-                            json!({"ref": reference, "part": part.name, "bytes": len,
-                                   "kept_bytes": len})
+                            let mut entry = json!({"ref": reference, "part": part.name,
+                                                   "bytes": len, "kept_bytes": len});
+                            add_index(&mut entry, part.name, part.index);
+                            entry
                         })
                         .collect();
                     let overhead = r#","cut":true"#.len()
@@ -1535,7 +1744,7 @@ impl Service {
                 max,
                 false,
                 Some("max_bytes"),
-                Some(SearchCursor::longest(&loaded.file)),
+                Some(SearchCursor::longest(keys, &loaded.file)),
             )));
             if reserve > max_bytes {
                 return Err(too_small(max_bytes, reserve, "the page's own fields").into());
@@ -1573,14 +1782,16 @@ impl Service {
                 }
                 // Counted all, and the first kept as examples, listed only
                 // in the room the matches leave.
-                for (part, reason) in hits.not_searched {
+                for (part, index, reason) in hits.not_searched {
                     not_searched_total += 1;
                     if not_searched.len() < NOT_SEARCHED_LISTED {
-                        not_searched.push(json!({
+                        let mut entry = json!({
                             "ref": hits.reference,
                             "part": part,
                             "reason": reason,
-                        }));
+                        });
+                        add_index(&mut entry, part, index);
+                        not_searched.push(entry);
                     }
                 }
             }

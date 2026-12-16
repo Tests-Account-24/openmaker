@@ -1131,34 +1131,10 @@ fn unknown_fields(
     }
 }
 
-/// A layout or object trigger's name by its event id (`TriggerEventID`,
-/// script-runtime.md); the old view change id reads as OnViewChange, as
-/// `om_layout::triggers` reads it.
+/// A layout or object trigger's name by its event id
+/// (`om_layout::triggers::event_name`).
 fn trigger_name(event: u16) -> String {
-    let name = match event {
-        1 => "OnObjectEnter",
-        2 => "OnObjectExit",
-        3 => "OnObjectModify",
-        4 => "OnObjectSave",
-        5 => "OnObjectKeystroke",
-        6 => "OnObjectValidate",
-        7 => "OnPanelSwitch",
-        8 => "OnObjectAVPlayerChange",
-        101 => "OnLayoutEnter",
-        102 => "OnLayoutKeystroke",
-        103 => "OnRecordLoad",
-        104 => "OnRecordCommit",
-        105 => "OnRecordRevert",
-        106 => "OnModeEnter",
-        107 => "OnModeExit",
-        108 | 110 => "OnViewChange",
-        109 => "OnLayoutExit",
-        111 => "OnLayoutSizeChange",
-        112 => "OnGestureTap",
-        113 => "OnExternalCommandReceived",
-        other => return format!("event {other}"),
-    };
-    name.into()
+    om_layout::triggers::event_name(event).map_or_else(|| format!("event {event}"), str::to_owned)
 }
 
 /// A layout object's kind as results name it.

@@ -23,12 +23,17 @@ use om_formula::Formula;
 use crate::style::ObjectStyle;
 use crate::wire::{Fields, Merged, RawField, Result, Value};
 
-/// Attribute keys of the object attribute catalog.
-const LABEL: u64 = 2;
-const TOOLTIP: u64 = 3;
-const PLACEHOLDER: u64 = 6;
-const ITEMS: u64 = 17;
-const CONDITIONS: u64 = 138;
+/// Attribute keys of the object attribute catalog, also read by
+/// `om-author`'s bulk source: the label `KLabelCalc`, the tooltip, older
+/// layouts' button text (calc-encoding.md 8), the placeholder, the items
+/// (a button's step data, else item labels, each `17/<n>/5`) and the
+/// conditional formats.
+pub const LABEL: u64 = 2;
+pub const TOOLTIP: u64 = 3;
+pub const BUTTON_TEXT: u64 = 4;
+pub const PLACEHOLDER: u64 = 6;
+pub const ITEMS: u64 = 17;
+pub const CONDITIONS: u64 = 138;
 /// `KHideCondition`: its attribute key, also when its formula does not
 /// decode ([`ObjectCalcs::undecodable`]).
 pub const HIDE: u64 = 141;
@@ -39,8 +44,8 @@ pub const ACTIVE_SEGMENT: u64 = 142;
 /// A web viewer's web address: the formula node under the two-byte key
 /// `00 00` (layout-model.md 9.6); reported as attribute key 0 when it does
 /// not decode.
-const WEB_ADDRESS: &[u8] = &[0, 0];
-const WEB_ADDRESS_FORMULA: u64 = 5;
+pub const WEB_ADDRESS: &[u8] = &[0, 0];
+pub const WEB_ADDRESS_FORMULA: u64 = 5;
 /// Bound the optional display stream, as the web-address authoring path
 /// bounds the bytes it accepts. A missing caption never prevents evaluation.
 const MAX_WEB_ADDRESS_SOURCE_BYTES: usize = 64 * 1024;
@@ -52,9 +57,11 @@ const PORTAL_SORT: u64 = 10;
 /// 5.3.4): its attribute key, also when its formula does not decode
 /// ([`ObjectCalcs::undecodable`]).
 pub const BUTTON_ICON: u64 = 91;
+/// The formula of each item and each conditional format.
+pub const ENTRY_FORMULA: u64 = 5;
 /// Within a conditional formatting entry.
 const CONDITION_KIND: u64 = 1;
-const CONDITION_FORMULA: u64 = 5;
+const CONDITION_FORMULA: u64 = ENTRY_FORMULA;
 const CONDITION_FORMAT: u64 = 13;
 
 /// The object flag that turns the tooltip lookup on (layout-model.md 5.1).

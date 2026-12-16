@@ -54,7 +54,7 @@ pub use triggers::ScriptTrigger;
 pub use wire::{Error, RawField, RawValue, Result};
 
 /// `KScriptTriggers`: the trigger record of a layout or object.
-const TRIGGERS: u64 = 0x30;
+const TRIGGERS: u64 = triggers::CACHE;
 /// A catalog member's name; under a layout's object attributes, the
 /// object's name (layout-model.md 5.5).
 const NAME: u64 = 0x10;

@@ -1699,7 +1699,8 @@ fn bulk_source_is_listed_in_pages_and_searched() {
     );
     assert_eq!(
         all["totals"],
-        json!({"scripts": 4, "fields": 4, "custom_functions": 1})
+        json!({"scripts": 4, "fields": 4, "custom_functions": 1, "layouts": 0,
+               "layout_objects": 0})
     );
     for item in &items[..4] {
         let one = get(&mut service, text(&item["ref"]));
@@ -2006,4 +2007,94 @@ fn bulk_source_pages_fit_max_bytes_and_cursors_hold() {
         ..SearchSourceParams::default()
     }));
     assert_eq!(error(found)["kind"], "connection");
+}
+
+/// A layout object's formulas are source: `search_source` finds a field's
+/// name in the Name field's hide condition and conditional format, each
+/// placed by the object's reference, its part and the format's index, and
+/// `get_source` lists them with their context.
+#[test]
+fn bulk_source_reads_layout_formulas() {
+    use om_author::api::{SearchSourceParams, SourceKind, SourceParams};
+    use om_hbam::slot::uint_segment;
+    use serde_json::json;
+
+    const OBJECT: &str = "layout_object:1.2@Tasks.fmp12";
+    let mut root = form_tree();
+    let names = fixture::names();
+    let mut ctx = om_formula::Context::new(&names);
+    ctx.occurrence = Some(fixture::OCCURRENCE);
+    let formula = |text: &str| {
+        let compiled = om_formula::compile(text, &ctx).unwrap();
+        om_scripts::Calculation {
+            context: Some(om_formula::Key::from_id(fixture::OCCURRENCE).0),
+            formatted: Some(om_formula::formatted::encode(&compiled.tokens)),
+            polish: Some(om_formula::polish::encode(&compiled.expr)),
+        }
+        .encode(&[])
+    };
+    let (layout, object) = (uint_segment(fixture::LAYOUT), serial::encode(NAME_FIELD));
+    let attributes: [&[u8]; 5] = [&[4], &[5], &layout, &[5], &object];
+    // Hide object when (141), and conditional format 1 (138, 00 01, 5).
+    root.put(
+        &[&attributes[..], &[&[0x8d]]].concat(),
+        formula("IsEmpty ( Tasks::Name )"),
+    );
+    root.put(
+        &[&attributes[..], &[&[0x8a], &[0, 1], &[5]]].concat(),
+        formula("Length ( Tasks::Name ) > 20"),
+    );
+    let file = TempFile::from_tree("author-bulk-layouts", &root);
+    let host = host(&file, "OpenMaker Server test");
+    let mut service = Service::new(target(&host, ACCOUNT, PASSWORD));
+
+    // A page a match: the cursor goes on within the object, part by part.
+    let mut cursor = None;
+    let mut found = Vec::new();
+    loop {
+        let page = ok(service.handle(&Command::SearchSource(SearchSourceParams {
+            text: "Tasks::Name".into(),
+            limit: Some(1),
+            cursor,
+            ..SearchSourceParams::default()
+        })));
+        found.extend(page["matches"].as_array().unwrap().iter().cloned());
+        cursor = page["next_cursor"].as_str().map(str::to_owned);
+        if cursor.is_none() {
+            break;
+        }
+    }
+    let on_layout: Vec<&Value> = found.iter().filter(|m| m["ref"] == OBJECT).collect();
+    assert!(found.iter().any(|m| m["kind"] == "script"), "{found:#?}");
+    assert_eq!(
+        on_layout,
+        [
+            &json!({"ref": OBJECT, "kind": "layout_object", "name": null, "layout": "Tasks",
+                    "part": "conditional_format", "index": 1, "line": 1, "column": 10,
+                    "line_text": "Length ( Tasks::Name ) > 20"}),
+            &json!({"ref": OBJECT, "kind": "layout_object", "name": null, "layout": "Tasks",
+                    "part": "hide_condition", "line": 1, "column": 11,
+                    "line_text": "IsEmpty ( Tasks::Name )"}),
+        ]
+    );
+
+    let listed = ok(service.handle(&Command::GetSource(SourceParams {
+        include: Some(vec![SourceKind::Layouts]),
+        ..SourceParams::default()
+    })));
+    let tasks = json!({"ref": "occurrence:13631489@Tasks.fmp12", "name": "Tasks"});
+    assert_eq!(listed["totals"]["layout_objects"], 1);
+    assert_eq!(
+        listed["items"],
+        json!([{
+            "kind": "layout_object", "ref": OBJECT, "key": NAME_FIELD, "name": null,
+            "object_kind": "field",
+            "layout": {"ref": "layout:1@Tasks.fmp12", "name": "Tasks"},
+            "formulas": [
+                {"part": "conditional_format", "index": 1, "context": tasks,
+                 "text": "Length ( Tasks::Name ) > 20"},
+                {"part": "hide_condition", "context": tasks, "text": "IsEmpty ( Tasks::Name )"},
+            ],
+        }])
+    );
 }
