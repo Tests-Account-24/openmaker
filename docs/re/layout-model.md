@@ -4968,6 +4968,15 @@ name 26.0.3.307a.
     of the six starters' field styles store a Hover state; 6.1 shows one
     theme style that does
     ([#2309](https://github.com/OpenMaker-Dev/openmaker/issues/2309)).
+18. How FileMaker Pro draws an image fill whose `Image.libraryKey` names a
+    file library item (6.6): the `type` values of a gradient and of an
+    image, the stored values of `BackgroundSize.sizeValue`,
+    `BackgroundPosition.positionValue` and `BackgroundRepeat` (properties
+    2 to 4) for each of the Inspector's image fill options, whether its
+    slice option stores a border image (36 to 40), and how an oval or a
+    rounded frame clips the image
+    ([#2436](https://github.com/OpenMaker-Dev/openmaker/issues/2436)).
+    No file with an image fill has been read.
 
 ## 13. Implications for OpenMaker
 

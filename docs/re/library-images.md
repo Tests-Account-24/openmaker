@@ -1,9 +1,10 @@
 # File-contained layout images
 
-`Layout::decode_from_tree` loads button, popover button and graphic images
-from the file's library. No FileMaker application resource or icon is copied into
-OpenMaker. Hosted layout downloads include catalog root **31** in addition to
-the layout, theme and font catalogs.
+`Layout::decode_from_tree` loads button, popover button and graphic images,
+and those the layout's styles show, from the file's library. No FileMaker
+application resource or icon is copied into OpenMaker. Hosted layout
+downloads include catalog root **31** in addition to the layout, theme and
+font catalogs.
 
 The caller-supplied Contacts test database contains eight SVG library members.
 Their key paths are `31/5/<library_key>/0x53564720`: the final four-byte key is
@@ -46,7 +47,15 @@ whether or not another object uses that image. [U] The screenshot did
 not establish the Pro version or the behavior for missing members.
 
 `Layout.library_images` is keyed by the referenced `library_key`. It contains
-only nonzero keys referenced by the layout's buttons, popover buttons or graphics.
+only nonzero keys referenced by the layout's buttons, popover buttons or graphics,
+or by an `Image.libraryKey` (Style.proto field 3, layout-model.md 6.6) in a
+property's `imageVal` (field 12) or `backgroundImageVal` list (18) in a style
+the layout's cascade can reach: its objects' local styles and conditional
+formats, its parts', its own (`LayoutDef` background, box, table grid and
+layout-level styles) and its theme's. [I] A style's key names the same
+library as a button's; no file whose styles show a library image has been
+read ([#1924](https://github.com/OpenMaker-Dev/openmaker/issues/1924)). An
+image that does not decode, or names no member, loads nothing.
 Each `LibraryImage` retains the original encoded bytes and a format with MIME
 type/extension helpers. SVG originals take precedence over a raster preview.
 PNG/JPEG/GIF/BMP/TIFF/WebP fallback recognition uses image signatures rather

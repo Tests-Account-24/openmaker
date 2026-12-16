@@ -1066,6 +1066,21 @@ Browse shows no authoring part tabs or object kind captions.
   `31`), even when only a popover button uses an image on the layout
   ([#1061](https://github.com/OpenMaker-Dev/openmaker/issues/1061)).
   The icon component's style colors the original SVG.
+- A style can fill an object or a part with a library image
+  (`background-image`, property 1, layout-model.md 6.5 and 6.6). Browse,
+  Find and the Layout canvas load the images that the layout's objects,
+  conditional formats, parts, own styles and theme name this way, and
+  draw each image layer between the fill and the border, stretched over
+  the frame and clipped to its rounded corners, as a graphic's image is
+  drawn ([#1924](https://github.com/OpenMaker-Dev/openmaker/issues/1924)).
+  That drawing is OpenMaker's choice: FileMaker Pro's is unmeasured, and
+  background-size, -position and -repeat (properties 2 to 4) are not
+  decoded, so a tiled, cropped or original-size image is stretched too
+  ([#2436](https://github.com/OpenMaker-Dev/openmaker/issues/2436)).
+  Ovals, the layout's background, tabs, a slide control's contents area
+  and portal rows draw no image. A border image (`border-image-source`,
+  36) is loaded but not drawn. Preview, printing and PDF draw no style
+  images ([#2437](https://github.com/OpenMaker-Dev/openmaker/issues/2437)).
 - In Browse and Layout mode, a labeled button reserves its inner border's
   padding before placing the text and icon. This leaves room for a separate
   control over the edge of the button without changing the clickable area

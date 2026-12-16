@@ -42,9 +42,8 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 
 use om_hbam::slot::be_uint;
 use om_hbam::{serial, OwnedNode};
-pub use om_layout::library::library_keys;
+pub use om_layout::library::{library_keys, style_library_keys};
 use om_layout::object::AutosizingAnchors;
-use om_layout::wire::{Fields, RawValue, Value};
 use om_layout::{LayoutDef, LayoutObject, ObjectKind, ObjectStore, Rect};
 
 use crate::layout_placement::{
@@ -463,24 +462,11 @@ pub fn uses_library(object: &LayoutObject) -> bool {
 }
 
 /// Whether `styles` holds an image from the file's library: a property's
-/// `imageVal` 12 or `backgroundImageVal` 18, an `Image` whose `libraryKey`
-/// is field 3. An image that does not read counts as one.
+/// `imageVal` 12 or `backgroundImageVal` 18 with a nonzero `libraryKey`
+/// ([`style_library_keys`], which Browse loads). An image that does not
+/// read counts as one.
 pub fn style_image(styles: &om_layout::StyleSet) -> bool {
-    styles
-        .components
-        .iter()
-        .flat_map(|component| &component.properties)
-        .flat_map(|property| &property.other)
-        .any(|field| match (field.number, &field.value) {
-            (12 | 18, RawValue::Bytes(image)) => {
-                Fields::new(image, "Image").any(|field| match field {
-                    Ok(field) => field.number == 3 && field.value != Value::Varint(0),
-                    Err(_) => true,
-                })
-            }
-            (12 | 18, _) => true,
-            _ => false,
-        })
+    style_library_keys(styles).next().is_some()
 }
 
 /// [`movable`], `verb` naming the edit in a refusal ("moves", "deletes").

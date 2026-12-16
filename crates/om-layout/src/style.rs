@@ -9,6 +9,10 @@ pub(crate) const ROTATION: i32 = 613;
 const BOX_SHADOW: i32 = 122;
 // There is no need to allocate an unbounded resolved shadow list from a file.
 const MAX_BOX_SHADOWS: usize = 16;
+/// `background-image` (layout-model.md 6.5): a list of image layers.
+const BACKGROUND_IMAGE: i32 = 1;
+/// Layers past these lie under the first ones; a file need not make more.
+const MAX_BACKGROUND_IMAGES: usize = 16;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Color {
@@ -116,6 +120,41 @@ impl BoxShadow {
     }
 }
 
+/// `Image` (Style.proto, layout-model.md 6.6): what a property's
+/// `imageVal` (field 12, as `border-image-source` stores one) or each entry
+/// of its `backgroundImageVal` list (field 18, `background-image`) holds.
+/// The property keeps the stored bytes in `other`; this reads them.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Image {
+    /// 0 is none; the values of a gradient and of an image are unmeasured.
+    pub kind: i32,
+    /// The file library item `[31, 5, key]` the image shows
+    /// (library-images.md), 0 for none.
+    pub library_key: u64,
+}
+impl Image {
+    pub fn decode(buf: &[u8]) -> Result<Self> {
+        let mut out = Self::default();
+        for f in Fields::new(buf, "Image") {
+            let f = f?;
+            match (f.number, f.value) {
+                (1, Value::Varint(v)) => out.kind = v as i32,
+                (3, Value::Varint(v)) => out.library_key = v,
+                // A key that does not read may still name a library item.
+                (3, _) => {
+                    return Err(Error {
+                        message: "Image",
+                        offset: 0,
+                        reason: "libraryKey is not a varint",
+                    })
+                }
+                _ => {}
+            }
+        }
+        Ok(out)
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Property {
     pub id: i32,
@@ -195,6 +234,34 @@ impl Property {
         let x = coord.x.as_ref()?.points()?;
         let y = coord.y.as_ref()?.points()?;
         (x == y).then_some(x)
+    }
+
+    /// The images the property holds, kept undecoded in [`Self::other`]:
+    /// its `imageVal` (field 12) and each entry of its `backgroundImageVal`
+    /// list (18), in stored order. One that does not decode, or is not a
+    /// message, is an error.
+    pub fn images(&self) -> impl Iterator<Item = Result<Image>> + '_ {
+        self.other
+            .iter()
+            .filter_map(|field| match (field.number, &field.value) {
+                (12 | 18, RawValue::Bytes(bytes)) => Some(Image::decode(bytes)),
+                (12 | 18, _) => Some(Err(Error {
+                    message: "Property",
+                    offset: 0,
+                    reason: "image is not a message",
+                })),
+                _ => None,
+            })
+    }
+
+    /// The library items of the image layers (`background-image`), the
+    /// first on top. Gradients, none and layers that do not read show
+    /// none.
+    fn library_images(&self) -> Vec<u64> {
+        self.images()
+            .filter_map(|image| Some(image.ok()?.library_key).filter(|key| *key != 0))
+            .take(MAX_BACKGROUND_IMAGES)
+            .collect()
     }
 
     /// Style.proto field 19. Keep the source bytes for unchanged writes.
@@ -289,6 +356,16 @@ impl StyleSet {
         }
         Ok(out)
     }
+
+    /// Every image a property of these styles holds ([`Property::images`]),
+    /// in any component and state.
+    pub fn images(&self) -> impl Iterator<Item = Result<Image>> + '_ {
+        self.components
+            .iter()
+            .flat_map(|component| &component.properties)
+            .flat_map(Property::images)
+    }
+
     fn property(&self, component: i32, state: i32, id: i32) -> Option<&Property> {
         self.components
             .iter()
@@ -414,6 +491,10 @@ impl ThemeStyles {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ResolvedStyle {
     pub background: Option<Color>,
+    /// Property 1 (`background-image`): the file library items its image
+    /// layers show, the first on top, at most 16 ([`Property::images`]).
+    /// Empty when it sets none, gradients only or layers that do not read.
+    pub background_images: Option<Vec<u64>>,
     pub color: Option<Color>,
     pub icon_color: Option<Color>,
     pub font_family: Option<String>,
@@ -455,6 +536,7 @@ impl ResolvedStyle {
         }
         take!(
             background,
+            background_images,
             color,
             icon_color,
             font_family,
@@ -630,6 +712,7 @@ pub fn resolve_style(
     };
     ResolvedStyle {
         background: p(7).and_then(|p| p.color),
+        background_images: p(BACKGROUND_IMAGE).map(Property::library_images),
         color: p(70).and_then(|p| p.color),
         icon_color: p(514).and_then(|p| p.color),
         font_family: p(64).and_then(|p| p.string.clone()),
