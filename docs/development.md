@@ -73,12 +73,13 @@ Without the page host, or when the session's Wayland display does not
 answer, a Wayland session uses the X11 backend, through XWayland. Without
 XWayland either (no X server answers, or a library that winit's X11
 backend opens is missing), winit chooses the windows' backend: Wayland
-whenever `WAYLAND_DISPLAY` or `WAYLAND_SOCKET` is set, with no fallback to
-X11. Then:
+whenever `WAYLAND_DISPLAY` or `WAYLAND_SOCKET` has a nonempty value, with
+no fallback to X11. Then:
 
 - When the Wayland display answers (the page host is missing, or
   `OPENMAKER_WEB_VIEWER_BACKEND=x11` is set), the windows open on Wayland
-  and the web viewers show "Web viewer: unavailable on this display."
+  and the web viewers show an unavailable note (in the main window, "Web
+  viewer: unavailable on this display.")
 - When it does not (a `WAYLAND_DISPLAY` left from a compositor that went),
   no display is usable: `om-gui` exits before any window opens, with
   status 1 and winit's error, `openmaker: winit EventLoopError: os error at

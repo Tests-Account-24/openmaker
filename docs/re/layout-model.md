@@ -3421,12 +3421,14 @@ OpenMaker's runtime (`om-gui` `web_viewer`, the `web-viewer` feature):
   library that winit's X11 backend opens is missing (libX11, libX11-xcb,
   libXcursor, libXi, libxkbcommon-x11), the build leaves the backend to
   winit, which (0.30) takes Wayland whenever `WAYLAND_DISPLAY` or
-  `WAYLAND_SOCKET` is set and does not fall back to X11 when that
+  `WAYLAND_SOCKET` has a nonempty value and does not fall back to X11 when that
   connection fails. What happens then depends on the Wayland display (runs
   of a debug build with winit 0.30.13 and the mock provider, 2026-12-16):
   - **It answers** (no page host that can be run, or
     `OPENMAKER_WEB_VIEWER_BACKEND=x11`): the windows open on Wayland, and
-    every web viewer shows "Web viewer: unavailable on this display."
+    every web viewer shows an unavailable note: in the main window "Web
+    viewer: unavailable on this display.", in a second native window "Web
+    viewer: this window has no native window to show it in."
     Observed: on a headless sway 1.12 with no `DISPLAY` and
     `OPENMAKER_WEB_VIEWER_HOST` naming no file, the window opened as a
     native Wayland (`xdg_shell`) window. The note was not looked at (the
