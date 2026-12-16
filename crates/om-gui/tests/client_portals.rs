@@ -1989,6 +1989,70 @@ fn a_found_set_portal_commits_only_when_moving_to_another_record() {
 }
 
 #[test]
+fn a_paused_script_edits_the_current_record_in_a_found_set_portal() {
+    let hosted = host_with("found-editor", |root| {
+        root.put(
+            &[&[4], &[5], &uint_segment(PORTALS), &[7]],
+            OwnedNode::leaf(Vec::new(), portal_only_store(OCCURRENCE, NAME)),
+        );
+        for (id, script, step) in [(91, "Discard entry", 51), (92, "Keep entry", 75)] {
+            add_script(
+                root,
+                &fixture::script(
+                    id,
+                    script,
+                    vec![
+                        fixture::on(86, true),
+                        fixture::go_to_layout(PORTALS),
+                        fixture::go_to_record(1),
+                        go_to_portal_row_number("2"),
+                        ScriptStep::new(62),
+                        note(
+                            "$entered",
+                            r#"Get ( RecordNumber ) & "/" & Get ( ActivePortalRowNumber ) &
+                               "/" & Get ( ActiveFieldName ) & "/" & Get ( ActiveFieldContents ) &
+                               "/" & Tasks::Name"#,
+                        ),
+                        without_dialog(step),
+                        show(
+                            r#""entered " & $entered & "/" & Get ( LastError ) & "/" & Tasks::Name"#,
+                        ),
+                    ],
+                ),
+            );
+        }
+    });
+    let mut app = open(&hosted);
+    let mut expected = stored(&hosted, TABLE, &[(NAME, 1)]);
+    for (script, saved) in [("Discard entry", "Ship"), ("Keep entry", "edited")] {
+        run_to_pause(&mut app, script);
+        let name = || {
+            By::new()
+                .role(egui::accesskit::Role::TextInput)
+                .label("Name")
+        };
+        common::wait_until(&mut app, "row 2's Name editor", |app| {
+            app.query_all(name())
+                .any(|node| node.is_focused() && node.value().as_deref() == Some("Ship"))
+        });
+        assert_eq!(app.query_all(name()).count(), 1);
+        app.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+        app.event(egui::Event::Text("edited".into()));
+        common::wait_until(&mut app, "the edited name", |app| {
+            app.query_all(name())
+                .any(|node| node.is_focused() && node.value().as_deref() == Some("edited"))
+        });
+        common::click(&mut app, "Continue");
+        expect_shown(
+            &mut app,
+            &format!("entered 2/2/Name/edited/edited/0/{saved}"),
+        );
+        expected[1].1[0] = saved.into();
+        assert_eq!(stored(&hosted, TABLE, &[(NAME, 1)]), expected);
+    }
+}
+
+#[test]
 fn quick_find_needs_every_word_in_a_searched_field() {
     let hosted = host("quick");
     let mut app = open(&hosted);
@@ -2771,6 +2835,82 @@ fn a_pause_keeps_the_selected_row_after_leaving_a_portal_field() {
     common::click(&mut app, "Continue");
     expect_shown(&mut app, "selected 3/0/0");
     assert_eq!(stored(&hosted, NOTES, &[(BODY, 1)]), before);
+}
+
+/// A script that leaves the portal altogether once the row's editor has
+/// the keyboard: Continue must not hand that row back
+/// ([#1789](https://github.com/OpenMaker-Dev/openmaker/issues/1789)). A
+/// row the user enters during the pause is still the one Continue reports.
+#[test]
+fn a_pause_keeps_the_portal_left_after_leaving_a_portal_field() {
+    let leaves = [
+        ("Leave by field", ScriptStep::new(17)),
+        ("Leave by object", go_to_object(r#""Missing""#)),
+    ];
+    let hosted = host_with("pause-left-portal", |root| {
+        for (id, (name, leave)) in (90..).zip(leaves.iter().cloned()) {
+            // Long enough that only Continue ends it: the editor keeps
+            // the keyboard until the test has seen it, however slow the
+            // frames are.
+            let mut timed = ScriptStep::new(62);
+            timed.set_calculation(0, Some(&calc("60")));
+            add_script(
+                root,
+                &fixture::script(
+                    id,
+                    name,
+                    vec![
+                        fixture::on(86, true),
+                        go_to_field(NOTES_OCCURRENCE, BODY),
+                        timed,
+                        leave,
+                        note("$row", "Get ( ActivePortalRowNumber )"),
+                        ScriptStep::new(62),
+                        show(r#""left " & $row & "/" & Get ( ActivePortalRowNumber )"#),
+                    ],
+                ),
+            );
+        }
+    });
+    let mut app = open(&hosted);
+    expect(&mut app, "Show portals", "on Portals");
+    let body = By::new()
+        .role(egui::accesskit::Role::TextInput)
+        .label("Notes::Body");
+    for (name, entered, expected) in [
+        ("Leave by field", None, "left 0/0"),
+        ("Leave by object", None, "left 0/0"),
+        ("Leave by field", Some(1), "left 0/2"),
+    ] {
+        run_to_pause(&mut app, name);
+        common::wait_until(&mut app, "the first note to take focus", |app| {
+            app.query_all(body.clone())
+                .next()
+                .is_some_and(|n| n.is_focused())
+        });
+        app.query_all(
+            By::new()
+                .role(egui::accesskit::Role::Button)
+                .label("Continue"),
+        )
+        .next()
+        .unwrap()
+        .click_accesskit();
+        common::wait_until(&mut app, "the first pause to end", |app| {
+            !app.state().script_paused()
+        });
+        common::wait_for_label(&mut app, "Script paused");
+        if let Some(row) = entered {
+            app.query_all(body.clone()).nth(row).unwrap().click();
+            common::wait_until(&mut app, "the clicked note to take focus", |app| {
+                app.query_all(body.clone())
+                    .nth(row)
+                    .is_some_and(|n| n.is_focused())
+            });
+        }
+        common::click(&mut app, "Continue");
+        expect_shown(&mut app, expected);
+    }
 }
 
 /// A different note, the creation row or nothing can take the place
@@ -3954,7 +4094,13 @@ fn deleting_a_scripts_new_record_leaves_the_next_records_portal_edit_to_save() {
     let hosted = host("worker-new-delete");
     let mut app = open(&hosted);
     run_without_dialog(&mut app, "Leave new");
-    common::wait_until(&mut app, "unsaved record changes", common::unsaved);
+    // The script's edits count as unsaved as soon as it ends, while the
+    // window may still be reading the new record (`script_edits` counts
+    // them on a record not loaded yet). Delete Record before the record
+    // is in asks about no record and does nothing.
+    common::wait_until(&mut app, "the script's new record", |app| {
+        common::unsaved(app) && app.state().is_settled()
+    });
     let new = common::record_number(&app);
     common::click(&mut app, "Delete Record");
     common::wait_for_label(&mut app, "Permanently delete this ENTIRE record?");
@@ -4658,6 +4804,12 @@ fn portals_with_tab_order(tag: &str, triggers: &[(TriggerEvent, u64)]) -> common
     });
     let mut app = open(&hosted);
     expect(&mut app, "Show portals", "on Portals");
+    // The script has ended, but on a loaded machine the layout may still
+    // be reading its record, and the portal its rows ("first", "second",
+    // then the creation row), which the tests count and Tab through.
+    common::wait_until(&mut app, "the portal's records", |app| {
+        app.state().is_settled()
+    });
     app
 }
 
@@ -4921,20 +5073,30 @@ fn tab_goes_through_a_portal_row_by_row() {
                 Some((label, row))
             })
     };
-    let tab = |app: &mut common::App, typed: &str| {
+    // Tab (Shift-Tab with `modifiers`), and the field it moved the focus to.
+    // A Tab into a portal row gives the row's field the focus only in a
+    // frame that draws the row from a fresh read of the portal
+    // (`DocumentState::tab_goal`): while the portal is read again, that
+    // takes as many frames as the host takes to answer.
+    let press = |app: &mut common::App, modifiers: egui::Modifiers, typed: &str| {
+        let from = focused(app);
         app.event(egui::Event::Key {
             key: egui::Key::Tab,
             physical_key: None,
             pressed: true,
             repeat: false,
-            modifiers: egui::Modifiers::NONE,
+            modifiers,
         });
         if !typed.is_empty() {
             app.event(egui::Event::Text(typed.to_owned()));
         }
-        app.run_steps(4);
+        common::wait_until(app, "the Tab to move the focus", |app| {
+            let to = focused(app);
+            to.is_some() && to != from
+        });
         focused(app)
     };
+    let tab = |app: &mut common::App, typed: &str| press(app, egui::Modifiers::NONE, typed);
     app.query_all(field("Notes::Body")).next().unwrap().focus();
     app.run_steps(2);
     let at = |label: &str, row: usize| Some((label.to_owned(), row));
@@ -4949,9 +5111,10 @@ fn tab_goes_through_a_portal_row_by_row() {
     assert_eq!(tab(&mut app, ""), at("Notes::Body", 2), "the creation row");
     assert_eq!(tab(&mut app, ""), at("Code", 0));
     // Shift-Tab goes back the same way, as FileMaker Pro 26.0.3 does (#848).
-    app.key_press_modifiers(egui::Modifiers::SHIFT, egui::Key::Tab);
-    app.run_steps(4);
-    assert_eq!(focused(&app), at("Notes::Body", 2));
+    assert_eq!(
+        press(&mut app, egui::Modifiers::SHIFT, ""),
+        at("Notes::Body", 2)
+    );
     // Typing into the creation row begins a record and the portal is read
     // again; the Tab and key typed at once wait for the field they go to,
     // and are not lost.
@@ -5824,8 +5987,13 @@ fn root_and_portal_attachment_inserts_reconnect_before_the_first_save() {
     host.handle.close_connections();
     common::open_menu(&mut app, "Records");
     common::click(&mut app, "Refresh Window");
+    // Refresh Window saves the record first: what the scripts left goes to
+    // the worker as a commit, which finds the connection gone. The lost
+    // banner can show before that job ends, and its Reconnect… stays
+    // disabled (a click on it does nothing) until it does.
     common::wait_until(&mut app, "the lost connection", |a| {
-        a.query_by_label("Reconnect…").is_some()
+        a.query_by_role_and_label(egui::Role::Button, "Reconnect…")
+            .is_some_and(|button| !button.accesskit_node().is_disabled())
     });
     common::click(&mut app, "Reconnect…");
     common::wait_until(&mut app, "reconnect password", |a| {
@@ -6887,8 +7055,10 @@ fn saving_only_a_typed_global_runs_no_window_transaction() {
             (1, "typed", "typed"),
             (2, "1234.5", "1234.5"),
             (3, "01/02/2003", "01/02/2003"),
-            (4, "13:30", "13:30:00"),
-            (5, "1/2/2003 13:30", "1/2/2003 1:30 PM"),
+            // Times and timestamps keep their text too (calc-values.md,
+            // "Stored time and timestamp text").
+            (4, "13:30", "13:30"),
+            (5, "1/2/2003 13:30", "1/2/2003 13:30"),
         ] {
             let hosted = host_with(&format!("global-only-{data_type}"), |root| {
                 fixture::add_field(

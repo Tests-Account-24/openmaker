@@ -72,7 +72,8 @@ impl Val {
             return Val::Null;
         }
         match v {
-            Value::Text(t) => Val::Text(t.into_string()),
+            // A date field's text that is no date reads as its text [I].
+            Value::Text(t) | Value::InvalidDate(t) => Val::Text(t.into_string()),
             Value::Number(n) | Value::NumberText(n, _) => {
                 if n.is_empty() {
                     Val::Null
@@ -81,8 +82,8 @@ impl Val {
                 }
             }
             Value::Date(d) | Value::DateText(d, _) => Val::Date(d),
-            Value::Time(t) => Val::Time(t),
-            Value::Timestamp(t) => Val::Timestamp(t),
+            Value::Time(t) | Value::TimeText(t, _) => Val::Time(t),
+            Value::Timestamp(t) | Value::TimestampText(t, _) => Val::Timestamp(t),
             Value::Container(c) => Val::Container(c.text.into_string()),
             Value::Empty(_) => Val::Null,
         }

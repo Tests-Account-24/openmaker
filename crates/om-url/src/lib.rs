@@ -619,10 +619,20 @@ fn variable<'a>(variables: &'a [(String, Value)], name: &str) -> Option<&'a Valu
     variables.iter().find(|(n, _)| n == name).map(|(_, v)| v)
 }
 
+/// A variable's text: a text value's, or the text a field stored for a
+/// number, date, time or timestamp read from it, which needs no locale.
+/// Other values that are not text are not formatted yet
+/// ([#1954](https://github.com/OpenMaker-Dev/openmaker/issues/1954)).
 fn value_text(value: &Value) -> String {
     match value {
-        Value::Text(text) => text.as_str().to_owned(),
-        other => format!("{other:?}"),
+        Value::NumberText(_, text)
+        | Value::DateText(_, text)
+        | Value::TimeText(_, text)
+        | Value::TimestampText(_, text) => text.as_str().to_owned(),
+        other => match other.as_text() {
+            Some(text) => text.as_str().to_owned(),
+            None => format!("{other:?}"),
+        },
     }
 }
 
@@ -988,6 +998,13 @@ mod tests {
         assert_eq!(options.dump_header.as_deref(), Some("$$h"));
         assert!(options.location);
         assert_eq!(tokens(r#"-d "say \"hi\"""#), ["-d", "say \"hi\""]);
+        // A field's stored time is sent as the text it stored.
+        let at = om_calc::Time::from_micros(48_600_000_000, om_calc::TimeStyle::TimeOfDay);
+        let vars = vec![(
+            "$t".to_owned(),
+            Value::TimeText(at, om_calc::Text::plain("13:30")),
+        )];
+        assert_eq!(parse_options("-d @$t", &vars).data, ["13:30"]);
     }
 
     #[test]

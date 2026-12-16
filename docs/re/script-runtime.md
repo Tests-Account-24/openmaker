@@ -4363,11 +4363,13 @@ Execution model
   script frame 1,568 bytes, a button's step frame 0x128 (2.6, not
   probed), a parameter or `$` value 1,248 bytes plus 2 per code point (a
   container its reference text and stream bytes; numbers, dates and times
-  the fixed part alone), each `$` variable 28 bytes more plus 2 per code
-  point of its name, and 512 once. Above `Options::stack_memory_limit`
-  (FileMaker's 1 GiB by default) the call fails with 2 after the 104, 9
-  and 5 checks and before the parameter is copied. The values lie inside
-  the ranges the runs allow and reproduce all 21 lines of s15 exactly.
+  the fixed part alone, and one read from a field also the text it stored,
+  2 per code point, inferred), each `$` variable 28 bytes more plus 2 per
+  code point of its name, and 512 once. Above
+  `Options::stack_memory_limit` (FileMaker's 1 GiB by default) the call
+  fails with 2 after the 104, 9 and 5 checks and before the parameter is
+  copied. The values lie inside the ranges the runs allow and reproduce
+  all 21 lines of s15 exactly.
   A recursion without parameters or variables reaches about 685,000
   frames before error 2 (with a short parameter about 381,000); OpenMaker's
   frames are far smaller than FileMaker's, and the server's step budget
@@ -5467,11 +5469,14 @@ Execution (2.1, 6)
 Errors and dialogs (4.4, U1)
 
 - Error alerts: the message is `script: step line (step name): error
-  text`; a confirm code (4.4's list) has Cancel (only while Allow User
-  Abort is On) and Continue, others OK, which continues. Esc cancels when
-  Cancel is offered. Go to Record past the last record (101),
-  Refresh Object with no matching object (116) and Show/Hide Menubar
-  in a Mac script (3) are silent.
+  text`, and `step name: error text` for a one-step button or menu
+  command, which has no script or line (for example `Go to Layout:
+  Insufficient privileges (error 9)`). This wording is OpenMaker's own,
+  not measured against FileMaker Pro (U1). A confirm code (4.4's list) has
+  Cancel (only while Allow User Abort is On) and Continue, others OK,
+  which continues. Esc cancels when Cancel is offered. Go to Record past
+  the last record (101), Refresh Object with no matching object (116) and
+  Show/Hide Menubar in a Mac script (3) are silent.
   FileMaker Pro's alert for a step the user cancelled (error 1) is "<step
   name> has been canceled.  Do you wish to continue with this script?"
   with Cancel and Continue (obs, below); its other alert texts are not
@@ -5932,9 +5937,10 @@ Globals (2026-10-29; Claris "Global fields")
   entry's file-locale parser completes dates or refuses invalid text (500
   for Date/Timestamp, 501 for Time) before changing the global. Scripts keep
   the permissive `set_global` operation. Complete Date text retains its
-  accepted spelling (`DateText`). Time/Timestamp readback uses the file's
-  locale and the layout object's data format, as ordinary temporal display
-  does; the exact original spelling is not retained in calculation values.
+  accepted spelling in calculation values (`DateText`), and Time and
+  Timestamp text theirs (`TimeText`, `TimestampText`, calc-values.md
+  implementation notes). Their display uses the file's locale and the
+  layout object's data format, as ordinary temporal display does.
   This is an inferred implementation choice, not a measured global-entry
   result in Pro. Claris documents that
   [field formatting](https://help.claris.com/en/pro-help/content/formatting-fields.html)

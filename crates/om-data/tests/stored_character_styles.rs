@@ -47,6 +47,7 @@ fn stored_runs_keep_utf8_ranges_gaps_and_partial_face_overrides() {
                 size: Some(9),
                 color: Some(0xff0000),
                 flags: 256 << 16,
+                opaque: None,
             }
         )]
     );

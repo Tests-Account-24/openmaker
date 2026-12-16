@@ -21,6 +21,13 @@ impl CalcError {
     /// calculation. OpenMaker's own: FileMaker has no such stop inside a
     /// calculation.
     pub const CANCELED: CalcError = CalcError(1);
+    /// -2, OpenMaker's own (no code in `error-codes.csv`): `GetAsCSS` or
+    /// `GetAsSVG` read an opaque style ([`crate::CharStyle::opaque`]),
+    /// whose attributes only the host knows. It aborts the whole
+    /// calculation, as [`Self::CANCELED`] does, so `EvaluationError` and
+    /// `IsValid` cannot turn it into a value; the host that gave the style
+    /// refuses the write instead (record-writes.md).
+    pub const OPAQUE_STYLE: CalcError = CalcError(-2);
     /// 7: a `While` over its iteration limit; aborts the whole calculation.
     pub const OUT_OF_MEMORY: CalcError = CalcError(7);
     /// 14: `Sqrt(-1)`, `Ln(0)`, `10^405`, `Factorial(300)`.

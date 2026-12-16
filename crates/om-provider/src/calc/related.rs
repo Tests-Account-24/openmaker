@@ -790,7 +790,7 @@ fn ordered_bounds(value: &Value, kind: ValueType) -> Option<OrderedBounds> {
                 has_strip: false,
             })
         }
-        (ValueType::Time, Value::Time(time)) => {
+        (ValueType::Time, Value::Time(time) | Value::TimeText(time, _)) => {
             let m = time.micros();
             let eq = time_micros_key(m)?;
             if !valid_index_key(&eq) {
@@ -814,7 +814,7 @@ fn ordered_bounds(value: &Value, kind: ValueType) -> Option<OrderedBounds> {
                 has_strip: true,
             })
         }
-        (ValueType::Timestamp, Value::Timestamp(ts)) => {
+        (ValueType::Timestamp, Value::Timestamp(ts) | Value::TimestampText(ts, _)) => {
             let m = ts.micros();
             let eq = timestamp_micros_key(m)?;
             if !valid_index_key(&eq) {
@@ -1684,7 +1684,7 @@ impl JoinKey {
     fn selects(&self, value: &Value) -> bool {
         match self {
             JoinKey::Text(key) => {
-                matches!(value, Value::Text(text) if text.as_str()
+                matches!(value, Value::Text(text) | Value::InvalidDate(text) if text.as_str()
                     .split(om_query::keys::VALUE_SEPARATORS)
                     .any(|line| !line.is_empty() && om_collate::text_key(line.trim()) == *key))
             }
@@ -1728,7 +1728,7 @@ impl Shelves {
         for (at, (_, row)) in candidates.iter().enumerate() {
             for value in values(index, row.as_deref(), None) {
                 match &value {
-                    Value::Text(text) => {
+                    Value::Text(text) | Value::InvalidDate(text) => {
                         for line in text
                             .as_str()
                             .split(om_query::keys::VALUE_SEPARATORS)

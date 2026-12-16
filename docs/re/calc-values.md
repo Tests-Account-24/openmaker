@@ -395,7 +395,7 @@ By the result-type table (section 6.1) [O-code, O-run]:
 | date − date | number of days |
 | date ± time | timestamp (`Date(1;1;2001) - Time(1;0;0)` = 12/31/2000 11:00 PM) |
 | date ± timestamp | time: timestamp seconds ± date-as-timestamp seconds |
-| time ± number, time ± time | time, in seconds (`Time(1;0;0) - Time(2;0;0)` = -1:00:00, `Time(23;59;59) + 1` = 24:00:00) |
+| time ± number, time ± time | time, in seconds (`Time(1;0;0) - Time(2;0;0)` = -1:00:00, `Time(23;59;59) + 1` = 24:00:00); elapsed, except a clock time ± number (4.5) |
 | time ± timestamp | timestamp |
 | timestamp ± number | timestamp, in seconds |
 | timestamp − timestamp, timestamp ± date | time (`Timestamp(1/1/2001 0:00) - Timestamp(1/1/2000 0:00)` = 8784:00:00) |
@@ -432,7 +432,9 @@ Rules seen in en-US [O-run]:
   leading zeros; de-DE, fr-FR and sv-SE pad hours to two digits, ja-JP and
   en-US do not.
 - A time from `Time()`, most arithmetic or a number has the elapsed style.
-  For the exception with `Get ( CurrentTime )` on the left, see
+  The exception is `Get ( CurrentTime )` plus or minus a number on its
+  right, which keeps the time of day (at 1:29:14 PM, `+ 1` gave
+  `1:29:15 PM` and `0 + Get ( CurrentTime )` gave `13:29:14`); see
   [calc-functions.md 6.1.4](calc-functions.md#614-currenttime-as-text).
   Elapsed times use `h:mm:ss` with unpadded, unbounded hours, a leading
   `-` for negatives (`-0:00:01`) and seconds always shown.
@@ -1650,8 +1652,39 @@ templates).
   casts and arithmetic produce a plain date. Comparisons, date functions,
   SQL values, lookup keys and typed exports use its parsed day, not the
   entered text. `om_data::host::stored_text` accepts decoded styled text;
-  `stored_value` is the plain-text entry point. Stored time/timestamp
-  presentation remains unsupported.
+  `stored_value` is the plain-text entry point.
+- **Stored time and timestamp text [I, implementation].** FileMaker Pro
+  stores Browse entry of a time or timestamp as typed (`13:30`, `1/2/2026
+  13:30` in an en-US file, write-path.md 1.4), and FileMaker Server's
+  engine writes times in the file's own formats (`01:02:03.5`,
+  index-key-vectors.tsv), so a record's text need not be the evaluation
+  locale's form. Both hosts read a stored time as `TimeText` and a stored
+  timestamp as `TimestampText`, which keep that text as `DateText` does:
+  a field read, `&` and `GetAsText` give the stored text (`01:02:03.500`,
+  not `1:02:03.5`), and declaring the value as its own type keeps it, so
+  a value read and written back keeps its exact text. `GetAsTime`,
+  `GetAsTimestamp`, arithmetic, comparisons, time functions, SQL values,
+  relationship keys and typed exports use the parsed value. A timestamp
+  field holding a time alone (`9:41:43 AM`) is the exception that is
+  measured: declared as a timestamp it gets the date 1/1/0001
+  (auto-entry.md, "Get ( CurrentTimeUTCMilliseconds )"). Set Field,
+  Insert Calculated Result and Replace Field Contents write the stored
+  text only into a field of the value's own type or a text field; into
+  any other field they write the parsed value
+  (`Value::parsed_for_field`), so a time stored as `13` goes into a
+  Timestamp as 1/1/0001 1:00 PM, not as text the timestamp cannot read.
+  A find on an unstored calculation, OpenMaker Server's relationship
+  lookups in a date, time or timestamp index and the desktop's sort of
+  computed values read a date, time or timestamp in one form whatever its
+  stored text (`om_data::found::reader_text`): `13` and `13:00:00` are
+  one time for `!`, and `1/2/2026 24:00` is found by `1/3/2026 0:00`.
+  The script stack's memory guard counts the retained text
+  (script-runtime.md 13.18, inferred). That FileMaker reads a time's or
+  timestamp's stored text in calculations is inferred from the date
+  observation above; it is unmeasured for times, as are what a lookup
+  copies from them and what Set Field writes from one into a field of
+  another type. Character styles of stored times and timestamps are not
+  read.
 - **Stored character-style reads [implementation].** The desktop
   provider decodes record and stored-global character runs with the
   existing layout style-stream reader. Font IDs resolve through the
@@ -1802,11 +1835,23 @@ templates).
   [#615](https://github.com/OpenMaker-Dev/openmaker/issues/615)), so what one
   input assigns the next sees and it is dropped after [I: that a summary's
   inputs see the caller's variables at all, and what becomes of their
-  assignments, are unmeasured in FileMaker]. The summary cache keys
+  assignments, are unmeasured in FileMaker]. In a calculation a script
+  runs (a step's, a trigger's), the caller's are the running script's `$`
+  variables and its file's `$$` variables, which the runtime hands the
+  desktop's script host with each summary read
+  (`ScriptHost::summary_with_variables`, `field_value_with_variables`), so
+  `Set Variable [ $t ; Total ]` totals what the step's own reads of the
+  inputs show. The summary cache keys
   each result by the copy's `Variables::revision` pair (every assignment
   takes a new one), so a total read again after an assignment in the same
   evaluation is read again. A `FileCalc` used without a host reads with no
-  variables. Nested reads the host starts itself
+  variables, as ExecuteSQL's summary columns do
+  ([#1997](https://github.com/OpenMaker-Dev/openmaker/issues/1997)). Export
+  Records' unstored values and summaries
+  ([#1998](https://github.com/OpenMaker-Dev/openmaker/issues/1998)), and
+  OpenMaker Server scripts' summaries
+  ([#1999](https://github.com/OpenMaker-Dev/openmaker/issues/1999)), do not
+  read the running script's variables. Nested reads the host starts itself
   (a summary of an unstored calculation that reads a summary) stop at 32
   levels with `?`, as only a circular, broken file gets there.
 - **Summaries [O-run, I].** `om_data::summary` computes them for the

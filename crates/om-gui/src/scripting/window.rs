@@ -79,13 +79,15 @@ pub(crate) struct RelatedDraft {
     /// match fields are among `cells`).
     pub record: Option<u64>,
     pub cells: Cells,
-    /// Cells edited in Browse or entered by Insert Calculated Result on
-    /// a portal row. These take entry validation (`ScriptWrite::typed`).
+    /// Cells edited in Browse or entered by Insert Calculated Result or
+    /// Insert Text on a portal row. These take entry validation
+    /// (`ScriptWrite::typed`).
     pub typed: BTreeSet<u64>,
     /// Numeric readings for line inputs and calculated amounts.
     pub first_totals: BTreeMap<u64, FirstTotals>,
-    /// A saved field first edited by Insert Calculated Result, and the
-    /// original text its editor needs if the script leaves the edit open.
+    /// A saved field first edited by Insert Calculated Result or Insert
+    /// Text, and the original text its editor needs if the script leaves
+    /// the edit open.
     pub inserted_original: Option<(u64, String)>,
     /// Editor baselines on a saved line. On a new line, the inputs
     /// visible to calculations at assignment. Commit takes `cells`.
@@ -283,6 +285,9 @@ pub(crate) struct Uncommitted {
     /// The cells scripts set, repetitions too (first repetitions are also
     /// drafts by name, which the UI shows).
     pub cells: Cells,
+    /// Named editors can override a pending first repetition even by
+    /// restoring its stored text. Keep the binding across worker updates.
+    pub named_cells: BTreeMap<String, u64>,
     /// Exactly one script step set a field in an otherwise clean edit.
     pub single_field_step: bool,
     /// Assignment order for local GetField and Date entry rules.
@@ -795,6 +800,19 @@ impl Window {
         }))
     }
 
+    /// A window has one pending edit and one record session. Even if a
+    /// script navigates back to the original record, it cannot merge a
+    /// second edit into drafts the desktop left out of its snapshot.
+    pub(super) fn check_record_edit(&self) -> Result<(), DataError> {
+        if let Some((layout, record, _)) = self.state.omitted_edit {
+            return Err(DataError::with_code(
+                3,
+                format!("Save or revert the edit on layout ID {layout}, record ID {record} first."),
+            ));
+        }
+        Ok(())
+    }
+
     fn prepare_edit(
         &mut self,
         provider: &mut dyn DataProvider,
@@ -836,6 +854,7 @@ impl Window {
         text: String,
         (ordered, force_edit): (bool, bool),
     ) -> Result<(), DataError> {
+        self.check_record_edit()?;
         if self.current(provider)?.is_none() {
             return Err(DataError::with_code(101, "There is no current record."));
         }
@@ -871,6 +890,9 @@ impl Window {
             open.assigned_history = None;
         }
         open.cells.insert(cell, value);
+        if let Some(name) = name {
+            open.named_cells.insert(name.to_owned(), cell);
+        }
         if let Some(table) = self.table {
             self.forget_typed_cell(table, cell);
         }
@@ -925,6 +947,7 @@ impl Window {
             self.touch();
             return Ok(());
         }
+        self.check_record_edit()?;
         let Some((fields, record)) = self.current(provider)? else {
             return Err(DataError::with_code(101, "There is no current record."));
         };
@@ -1133,12 +1156,19 @@ impl Window {
                 return Err(error);
             }
         };
+        self.clear_saved_edits();
+        self.changed_data();
+        Ok(committed)
+    }
+
+    /// The save finished, including when the user discarded its unsaved
+    /// part. The recovery bar already refreshes the desktop in that case.
+    pub(super) fn clear_saved_edits(&mut self) {
         self.state.drafts.clear();
         self.state.typing = None;
         self.state.uncommitted = Uncommitted::default();
         self.early_line_totals.clear();
-        self.changed_data();
-        Ok(committed)
+        self.record = None;
     }
 
     /// [`Self::commit`]'s writes of record `id` through `layout` and of its
@@ -1345,7 +1375,10 @@ impl Window {
     /// it, or reverted when the commit is refused, so that no later write
     /// of the window is held in it.
     fn settle_stray_session(&mut self, provider: &mut dyn DataProvider) {
-        if !std::mem::take(&mut self.stray_session) || self.state.uncommitted.session {
+        if self.state.omitted_edit.is_some()
+            || !std::mem::take(&mut self.stray_session)
+            || self.state.uncommitted.session
+        {
             return;
         }
         if !provider.record_session_open() {

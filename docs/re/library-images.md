@@ -1,7 +1,7 @@
 # File-contained layout images
 
-`Layout::decode_from_tree` hydrates button and graphic images from the original
-database's library. No FileMaker application resource or icon is copied into
+`Layout::decode_from_tree` loads button, popover button and graphic images
+from the file's library. No FileMaker application resource or icon is copied into
 OpenMaker. Hosted layout downloads include catalog root **31** in addition to
 the layout, theme and font catalogs.
 
@@ -33,8 +33,20 @@ throughout the `HBSerialKey` range ([query-program.md](query-program.md)
 the synthetic decoder test uses id 200 and the two-byte segment `80 48`.
 FileMaker's mapping beyond the measured ids remains unverified.
 
+[O] On one layout in a third-party file, three popover buttons
+(`popoverButtonObj`, field 17 of the object) stored nonzero `libraryKey`
+values in field 4. All three led to SVG members under `31/5` using the
+serial encoding above. No ordinary button or graphic on the layout
+referenced them. A FileMaker Pro Browse screenshot on macOS showed a
+paperclip and three dots on two image-only buttons, and a list icon to
+the right of a third button's label
+([#1061](https://github.com/OpenMaker-Dev/openmaker/issues/1061)).
+[I] A popover button references the same library as an ordinary button
+whether or not another object uses that image. [U] The screenshot did
+not establish the Pro version or the behavior for missing members.
+
 `Layout.library_images` is keyed by the referenced `library_key`. It contains
-only nonzero keys referenced by that layout's decoded button or graphic objects.
+only nonzero keys referenced by the layout's buttons, popover buttons or graphics.
 Each `LibraryImage` retains the original encoded bytes and a format with MIME
 type/extension helpers. SVG originals take precedence over a raster preview.
 PNG/JPEG/GIF/BMP/TIFF/WebP fallback recognition uses image signatures rather

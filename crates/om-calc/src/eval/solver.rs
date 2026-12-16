@@ -121,9 +121,12 @@ impl Abort {
 
     /// Whether the abort ends the evaluations around a nested one too (an
     /// unstored calculation otherwise turns it into its `?` value): data
-    /// still being fetched, or the host's stop.
+    /// still being fetched, the host's stop, or a read of an opaque style.
     pub fn propagates(&self) -> bool {
-        self.pending || self.exhausted || self.error == CalcError::CANCELED
+        self.pending
+            || self.exhausted
+            || self.error == CalcError::CANCELED
+            || self.error == CalcError::OPAQUE_STYLE
     }
 }
 
@@ -381,14 +384,19 @@ impl<'h> Solver<'h> {
     }
 
     /// [`Self::check`] for a value an operator or function built: text
-    /// past the text limit, a function that refused to build it (error 7)
-    /// or a function the host stopped (error 1) ends the evaluation.
+    /// past the text limit, a function that refused to build it (error 7),
+    /// a function the host stopped (error 1) or one that read an opaque
+    /// style ([`CalcError::OPAQUE_STYLE`]) ends the evaluation.
     fn built(&mut self, result: Result<Value, CalcError>) -> Flow<Value> {
         match result {
-            Err(e) if e == CalcError::OUT_OF_MEMORY || e == CalcError::CANCELED => {
+            Err(e)
+                if e == CalcError::OUT_OF_MEMORY
+                    || e == CalcError::CANCELED
+                    || e == CalcError::OPAQUE_STYLE =>
+            {
                 Err(Abort::error(e))
             }
-            Ok(Value::Text(t)) if t.size() > self.budget.text => {
+            Ok(Value::Text(t) | Value::InvalidDate(t)) if t.size() > self.budget.text => {
                 Err(Abort::error(CalcError::OUT_OF_MEMORY))
             }
             r => Ok(self.check(r)),
@@ -1256,16 +1264,18 @@ impl<'h> Solver<'h> {
         Ok(Value::number(i64::from(code)))
     }
 
-    /// `IsValid`: 0 when evaluating the argument raised an error or read a
-    /// related field with no related record; the error does not count
+    /// `IsValid`: 0 when evaluating the argument raised an error, read a
+    /// related field with no related record, or gave a date field's text
+    /// that is no date (auto-entry.md "Lookups"); the error does not count
     /// outside. A variable bound to a field keeps the value read when bound.
     #[inline(never)]
     fn is_valid(&mut self, e: &Expr) -> Flow<Value> {
         let saved = mem::take(&mut self.errors);
         let saved_invalid = mem::replace(&mut self.invalid, false);
         let op = self.eval_as(e, Want::OPERAND)?.operand();
-        self.resolve(op)?;
-        let valid = self.errors.get().is_none() && !self.invalid;
+        let value = self.resolve(op)?;
+        let valid =
+            self.errors.get().is_none() && !self.invalid && !matches!(value, Value::InvalidDate(_));
         self.errors = saved;
         self.invalid = saved_invalid;
         Ok(Value::boolean(valid))

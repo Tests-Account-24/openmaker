@@ -850,6 +850,28 @@ impl NativeProvider {
         self.external.warnings()
     }
 
+    /// The related-file warnings the open file's own catalogs give: each
+    /// data source one of its occurrences uses whose definition names no
+    /// file OpenMaker opens, so its tables are unavailable (external.rs).
+    /// The same for the same file whatever this provider opened or read
+    /// before: it reads the data source catalog `[32]` again and opens no
+    /// related file, so it does not say whether a file a data source names
+    /// is hosted, reachable or admits the account; only opening the file
+    /// tells that ([`Self::related_file_warnings`]).
+    pub fn data_source_warnings(&mut self) -> Result<Vec<String>, DataError> {
+        self.require_open()?;
+        let session = self.session.as_mut().expect("open");
+        // A file that never had a data source has no catalog for them; its
+        // occurrences of another file's tables then name a source it lacks.
+        let downloads: Vec<Download> = download_node(session, vec![key_bytes(32)])?
+            .into_iter()
+            .collect();
+        let tree = download_tree(&downloads)?;
+        Ok(self
+            .external
+            .source_warnings(&self.catalog, &tree, &self.calc.file_name))
+    }
+
     fn require_open(&self) -> Result<(), DataError> {
         self.session
             .as_ref()
@@ -7225,7 +7247,9 @@ mod tests {
 
     #[test]
     fn selection_geometry_preserves_groups_locked_objects_and_both_panels() {
-        use om_data::layout_selection::{marquee, Coverage, MarqueeFrame, Scope, SelectAll};
+        use om_data::layout_selection::{
+            marquee, Coverage, MarqueeFrame, SameKinds, Scope, SelectAll,
+        };
         use om_layout::{LayoutObject, ObjectKind, ObjectStore, Rect};
 
         let object =
@@ -7284,6 +7308,18 @@ mod tests {
             selected(SelectAll::Kind(ObjectKind::Rectangle)),
             [1, 2, 8, 10]
         );
+        // Select Same with the unlocked rectangle selected, as measured.
+        let same = SameKinds::of([geometry[0].selection]);
+        let same: Vec<_> = geometry
+            .iter()
+            .filter(|obj| same.includes(obj.selection))
+            .map(|obj| obj.key)
+            .collect();
+        assert_eq!(same, [1, 2, 8, 10]);
+        // Web viewers, charts and plug-in objects share one kind, so a
+        // selected one gives Select Same nothing to match.
+        let external = om_data::layout_selection::Target::Object(om_layout::ObjectKind::External);
+        assert!(SameKinds::of([external]).is_empty());
         let locked = &geometry[1];
         assert!(locked.locked && !locked.movable && !locked.deletable);
         let frames: Vec<_> = geometry

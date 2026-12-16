@@ -679,8 +679,11 @@ Browse shows no authoring part tabs or object kind captions.
   measured blur (layout-model.md 9.2). An accompanying inset is still
   omitted. Buttons, multiple outer layers, translucent shadows or fills,
   rounded shapes and nested objects remain outside this support.
-- Text objects in Browse draw an edge only when its style resolves to a
-  line. A width and color alone leave the edge hidden.
+- Text objects and [portal rows](https://github.com/OpenMaker-Dev/openmaker/issues/1926)
+  in Browse draw an edge only when its style resolves to a line. A width
+  and color alone leave the edge hidden. OpenMaker checks the row after
+  applying alternate and active styles, an inference from normal rows
+  (layout-model.md 6.5).
 - Styled layout labels keep the stored formatting of literal text around
   a merge symbol or field. The replacement takes the styling at its
   opening delimiter. OpenMaker also applies this rule to merge variables
@@ -966,9 +969,10 @@ Browse shows no authoring part tabs or object kind captions.
   Picture cannot show, a PDF without its header, a file the player would
   not play) is refused with 734 or 700 before an edit is prepared or data
   uploaded. [Container menus and file dialogs](re/containers.md#desktop-menus-and-file-dialogs-2026-11-02)
-- Button icons come from the file's library root `31` as the original SVG,
-  colored through the icon component's style; no application icon is
-  substituted for a file's library image.
+- Buttons and popover buttons use the file's own library icons (root
+  `31`), even when only a popover button uses an image on the layout
+  ([#1061](https://github.com/OpenMaker-Dev/openmaker/issues/1061)).
+  The icon component's style colors the original SVG.
 - In Browse and Layout mode, a labeled button reserves its inner border's
   padding before placing the text and icon. This leaves room for a separate
   control over the edge of the button without changing the clickable area
@@ -1554,18 +1558,27 @@ in Browse, the Records menu disables New Record, Duplicate Record,
 Delete Record, Delete All Records (Delete Found Records for a partial
 found set), Show All Records, Show Omitted Only, Omit Record, Omit
 Multiple, Sort Records and Unsort. The toolbar disables the corresponding
-buttons and Share. The desktop checks shortcuts before starting a save.
+buttons and Share. The File menu disables Import Records > File, Export
+Records and Save/Send Records As > Excel, and keeps Print, Save/Send
+Records As > PDF and both submenus' headings. The desktop checks
+shortcuts and deferred menu commands before starting a save.
 Navigation, Refresh Window and Modify Last Find keep their usual
 availability. Next can still save the record the script left open.
 These limits apply to user commands. A script started during the pause
 can run its own steps.
 
-The comparison covered a local file with full menus on macOS.
+The comparison covered a local file with full menus on macOS, and the
+File menu only at an indefinite pause.
 Applying the same limits to other shortcuts beyond Command-N and
 Command-D, selected portal rows, other windows and files, hosted files
-and OpenMaker Go is inferred. The File menu can still offer Excel,
-import and export during a pause
-([#1488](https://github.com/OpenMaker-Dev/openmaker/issues/1488)).
+and OpenMaker Go is inferred, as is applying the File menu's limits in
+Preview mode, where the Preview toolbar's Save as Excel follows the menu.
+FileMaker also disables Save a Copy As and Save/Send Records As >
+Snapshot Link during a pause. OpenMaker's File menu always shows both
+commands disabled; a script's Save a Copy As step (37) runs on local
+files. A transfer chosen before a pause that begins during its
+save (an OnWindowTransaction script that pauses) still runs once the save
+ends.
 Outside a pause the Records menu can still
 offer Show All Records and Unsort on a full, unsorted set
 ([#1487](https://github.com/OpenMaker-Dev/openmaker/issues/1487)).
@@ -2500,8 +2513,10 @@ result. The records choice is stored as FileMaker stores it: in
 ([script-steps.md](re/script-steps.md) 11.7); `Records::of` reads it back
 for every host. The menus and toolbars run the command with the records
 being browsed and the step's dialog; the window adds only its own state:
-connected, not saving, and not waiting for a script or dialog. Export
-Records has the same window rule. Save Records as Excel of the current
+connected, not saving, not waiting for a script or dialog, and, except
+for PDF, no script paused
+([Browse commands during a script pause](#browse-commands-during-a-script-pause)).
+Export Records has the same window rule. Save Records as Excel of the current
 record writes the field-name row and that record alone; summary values
 are based on the window's found set. Local FileMaker Pro 26.0.3 checks
 confirm a total, running total and count (including restart), List,
@@ -2649,9 +2664,24 @@ stored tab order.
   Objects. Blank canvas clicks clear selection. With the Selection tool,
   Edit > Select All (Cmd/Ctrl+A) selects standalone objects, locked objects,
   each group as one, both tab panels and their contents, and field drafts.
-  The front panel stays active. OpenMaker maps its Shape Tools button to
-  the Rectangle tool for Select All. This selects ungrouped rectangles,
-  including those on inactive panels, and returns to the Selection tool.
+  The front panel stays active. With another tool, Select All selects the
+  objects of that tool's kind, including those on inactive panels, and
+  returns to the Selection tool: Text Tools selects text objects, Field
+  Tools fields and field drafts, Button Tools buttons, and Portal portals.
+  OpenMaker maps its Shape Tools button to the Rectangle tool, since it has
+  no sub-tools. Only the Selection and Rectangle tools were compared with
+  FileMaker; the others follow Claris's description. Panel Tools, Chart and
+  Web Viewer have no Select All
+  ([#1968](https://github.com/OpenMaker-Dev/openmaker/issues/1968)).
+  Select Same (Cmd+Option+A on macOS, Ctrl+Shift+A elsewhere, or Edit >
+  Select All chosen with Shift held, Option on macOS) works with the
+  Selection tool. It selects the objects of each selected object's kind,
+  in the same way a tool's Select All does, and leaves the tool alone.
+  With a rectangle selected it matched FileMaker. Matching every selected
+  kind when several are selected is OpenMaker's choice. Panels, and
+  objects inside groups, portals and popovers, have no kind to match. The
+  macOS menu bar keeps the label Select All while Option is held
+  ([#1969](https://github.com/OpenMaker-Dev/openmaker/issues/1969)).
   Selected shapes on inactive panels get outlines.
   The combined handles span the visible selection. Locked objects can be
   selected and refuse frame edits and deletion. A box starting on blank
@@ -2663,8 +2693,10 @@ stored tab order.
   control and label outlines use the saved tab geometry. The modified marquee uses
   the documented containment rule. That variant has not been tested in
   FileMaker. Select All treats slide panels like tab panels and a portal
-  as one object, both unverified against FileMaker. Other tool-specific
-  Select All actions, Select Same and popover-scoped boxes remain unavailable.
+  as one object, both unverified against FileMaker. Unlike a marquee, Select
+  All draws no tab-label outlines
+  ([#1970](https://github.com/OpenMaker-Dev/openmaker/issues/1970)).
+  Popover-scoped boxes remain unavailable.
   Draft text, buttons and portals keep their existing editors. Dragging any
   selected movable member moves the whole selection, including a mix of saved
   objects and unsaved field drafts. Origins snap to whole points, keeping
@@ -3412,7 +3444,11 @@ script's steps:
   ([#274](https://github.com/OpenMaker-Dev/openmaker/issues/274)). A
   file whose script index lacks a part every file FileMaker made has is
   refused too, and so is one whose stored digest is not the one OpenMaker
-  computes for its scripts.
+  computes for its scripts. A new or renamed script is refused when the
+  index lists another member under a key OpenMaker does not compute for
+  its name; a second separator or folder end, listed under its key and
+  its own key segment, does not count, and its entry is kept as it is
+  ([#1465](https://github.com/OpenMaker-Dev/openmaker/issues/1465)).
 - **Elsewhere the catalog is read-only, with the host's reason:** FileMaker
   Server, a host without the extension, an account that may not author,
   a file opened read-only. Nothing is written there.

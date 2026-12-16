@@ -238,8 +238,28 @@ pub enum Value {
     /// Date operations use the parsed date; text reads retain the stored
     /// presentation. Explicit casts and arithmetic produce ordinary dates.
     DateText(Date, Text),
+    /// A date field's stored text that is no date (`Widget 42`, which a
+    /// lookup copies there). `+` and `-` read it as an invalid date, a date
+    /// that counts as 0 days (`D + 1` = 1/1/0001), and `IsValid` is 0
+    /// (auto-entry.md "Lookups", "Other data types"). Everything else reads
+    /// it as the text it holds, as text: `&` and the text functions (`D &
+    /// ""` = `Widget 42`, measured), and comparison, conversions, other
+    /// operators, sorts and keys (unmeasured, so its type is
+    /// [`ValueType::Text`]).
+    InvalidDate(Text),
     Time(Time),
+    /// A stored time with the text the record holds (`13:30`, which
+    /// FileMaker Pro stores as typed, write-path.md 1.4; `01:02:03.500`).
+    /// As [`Value::DateText`]: text reads keep the stored text, time
+    /// operations use the time, and explicit casts and arithmetic produce
+    /// ordinary times.
+    TimeText(Time, Text),
     Timestamp(Timestamp),
+    /// A stored timestamp with the text the record holds (`1/2/2026
+    /// 13:30`, write-path.md 1.4), as [`Value::TimeText`]. A stored time
+    /// alone reads as its text, and declaring it a timestamp supplies
+    /// 1/1/0001 (auto-entry.md, "Get ( CurrentTimeUTCMilliseconds )").
+    TimestampText(Timestamp, Text),
     Container(Container),
     /// An empty date, time, timestamp or container (`Timestamp(date; "")`,
     /// `GetAsTime(" ")`); it keeps its type in arithmetic (spec 6.4).
@@ -394,11 +414,12 @@ impl Value {
 
     pub fn value_type(&self) -> ValueType {
         match self {
-            Value::Text(_) => ValueType::Text,
+            // Only `+` and `-` read an invalid date as a date (`ops::add`).
+            Value::Text(_) | Value::InvalidDate(_) => ValueType::Text,
             Value::Number(_) | Value::NumberText(..) => ValueType::Number,
             Value::Date(_) | Value::DateText(..) => ValueType::Date,
-            Value::Time(_) => ValueType::Time,
-            Value::Timestamp(_) => ValueType::Timestamp,
+            Value::Time(_) | Value::TimeText(..) => ValueType::Time,
+            Value::Timestamp(_) | Value::TimestampText(..) => ValueType::Timestamp,
             Value::Container(_) => ValueType::Container,
             Value::Empty(ty) => *ty,
         }
@@ -408,17 +429,33 @@ impl Value {
     /// `?` is not empty.
     pub fn is_empty(&self) -> bool {
         match self {
-            Value::Text(t) | Value::NumberText(_, t) => t.is_empty(),
+            Value::Text(t) | Value::NumberText(_, t) | Value::InvalidDate(t) => t.is_empty(),
             Value::Number(n) => n.is_empty(),
             Value::Container(c) => c.is_empty(),
             Value::Empty(_) => true,
-            Value::Date(_) | Value::DateText(..) | Value::Time(_) | Value::Timestamp(_) => false,
+            Value::Date(_)
+            | Value::DateText(..)
+            | Value::Time(_)
+            | Value::TimeText(..)
+            | Value::Timestamp(_)
+            | Value::TimestampText(..) => false,
         }
     }
 
     /// Whether this is the `?` result.
     pub fn is_invalid(&self) -> bool {
         matches!(self, Value::Number(n) if n.is_nan())
+    }
+
+    /// The text a text value holds, styles and JSON mark included: text,
+    /// or a date field's text that is no date, which only `+`, `-` and
+    /// `IsValid` tell from text ([`Value::InvalidDate`]). Code that takes
+    /// only text values asks this rather than matching [`Value::Text`].
+    pub fn as_text(&self) -> Option<&Text> {
+        match self {
+            Value::Text(t) | Value::InvalidDate(t) => Some(t),
+            _ => None,
+        }
     }
 
     /// The text form (spec 2.7, 4.5): what `&`, text functions and text
@@ -428,9 +465,12 @@ impl Value {
             // The text form is plain text: a parsed-JSON mark stays with the
             // value, not its text (`JSONParsedState ( GetAsText ( JSONParse
             // ( "[1]" ) ) )` = 0).
-            Value::Text(t) | Value::NumberText(_, t) | Value::DateText(_, t) => {
-                t.clone().with_json_state(0)
-            }
+            Value::Text(t)
+            | Value::NumberText(_, t)
+            | Value::DateText(_, t)
+            | Value::TimeText(_, t)
+            | Value::TimestampText(_, t)
+            | Value::InvalidDate(t) => t.clone().with_json_state(0),
             Value::Number(n) => Text::plain(n.to_text_with(cx.locale.decimal_separator)),
             Value::Date(d) => Text::plain(d.format(cx.locale)),
             Value::Time(t) => Text::plain(t.format(cx.locale)),
@@ -444,11 +484,11 @@ impl Value {
     /// dates as day numbers, times and timestamps as seconds.
     pub fn to_number(&self, cx: &Ctx) -> Number {
         match self {
-            Value::Text(t) => parse_number(t.as_str(), cx.locale),
+            Value::Text(t) | Value::InvalidDate(t) => parse_number(t.as_str(), cx.locale),
             Value::Number(n) | Value::NumberText(n, _) => n.clone(),
             Value::Date(d) | Value::DateText(d, _) => d.to_number(),
-            Value::Time(t) => t.to_number(),
-            Value::Timestamp(t) => t.to_number(),
+            Value::Time(t) | Value::TimeText(t, _) => t.to_number(),
+            Value::Timestamp(t) | Value::TimestampText(t, _) => t.to_number(),
             // Container data is 0 as a number, whatever its name (`GetAsNumber
             // ( HexDecode ( "3132" ; "99" ) )` = 0); a bare reference reads
             // its text.
@@ -476,7 +516,7 @@ impl Value {
     /// 1..=1460970 after truncation, unparsable text).
     pub fn to_date(&self, cx: &Ctx) -> Result<Option<Date>, CalcError> {
         match self {
-            Value::Text(t) => Date::parse(t.as_str(), cx.locale, cx.today),
+            Value::Text(t) | Value::InvalidDate(t) => Date::parse(t.as_str(), cx.locale, cx.today),
             Value::Container(c) => Date::parse(c.text.as_str(), cx.locale, cx.today),
             Value::Number(n) | Value::NumberText(n, _) => {
                 if n.is_empty() {
@@ -488,8 +528,8 @@ impl Value {
                 }
             }
             Value::Date(d) | Value::DateText(d, _) => Ok(Some(*d)),
-            Value::Time(_) => Err(CalcError::INVALID_DATE),
-            Value::Timestamp(t) => Ok(Some(t.date())),
+            Value::Time(_) | Value::TimeText(..) => Err(CalcError::INVALID_DATE),
+            Value::Timestamp(t) | Value::TimestampText(t, _) => Ok(Some(t.date())),
             Value::Empty(_) => Ok(None),
         }
     }
@@ -499,7 +539,7 @@ impl Value {
     /// unparsable text.
     pub fn to_time(&self, cx: &Ctx) -> Result<Option<Time>, CalcError> {
         match self {
-            Value::Text(t) => Time::parse(t.as_str(), cx.locale, cx.today),
+            Value::Text(t) | Value::InvalidDate(t) => Time::parse(t.as_str(), cx.locale, cx.today),
             Value::Container(c) => Time::parse(c.text.as_str(), cx.locale, cx.today),
             Value::Number(n) | Value::NumberText(n, _) => {
                 if n.is_empty() {
@@ -513,8 +553,8 @@ impl Value {
             Value::Date(d) | Value::DateText(d, _) => {
                 Ok(Time::from_seconds(&d.to_timestamp().to_number()))
             }
-            Value::Time(t) => Ok(Some(*t)),
-            Value::Timestamp(t) => Ok(Some(t.time_of_day())),
+            Value::Time(t) | Value::TimeText(t, _) => Ok(Some(*t)),
+            Value::Timestamp(t) | Value::TimestampText(t, _) => Ok(Some(t.time_of_day())),
             Value::Empty(_) => Ok(None),
         }
     }
@@ -524,7 +564,9 @@ impl Value {
     /// 500 out of range or for unparsable text.
     pub fn to_timestamp(&self, cx: &Ctx) -> Result<Option<Timestamp>, CalcError> {
         match self {
-            Value::Text(t) => Timestamp::parse(t.as_str(), cx.locale, cx.today),
+            Value::Text(t) | Value::InvalidDate(t) => {
+                Timestamp::parse(t.as_str(), cx.locale, cx.today)
+            }
             Value::Container(c) => Timestamp::parse(c.text.as_str(), cx.locale, cx.today),
             Value::Number(n) | Value::NumberText(n, _) => {
                 if n.is_empty() {
@@ -536,11 +578,11 @@ impl Value {
                 }
             }
             Value::Date(d) | Value::DateText(d, _) => Ok(Some(d.to_timestamp())),
-            Value::Time(t) => t
+            Value::Time(t) | Value::TimeText(t, _) => t
                 .to_timestamp(TimeStyle::TimeOfDay)
                 .map(Some)
                 .ok_or(CalcError::INVALID_DATE),
-            Value::Timestamp(t) => Ok(Some(t.with_date())),
+            Value::Timestamp(t) | Value::TimestampText(t, _) => Ok(Some(t.with_date())),
             Value::Empty(_) => Ok(None),
         }
     }
@@ -552,8 +594,8 @@ impl Value {
     pub fn is_true(&self, cx: &Ctx) -> bool {
         match self {
             Value::Date(_) | Value::DateText(..) => true,
-            Value::Time(t) => t.micros() != 0,
-            Value::Timestamp(t) => t.micros() != 0,
+            Value::Time(t) | Value::TimeText(t, _) => t.micros() != 0,
+            Value::Timestamp(t) | Value::TimestampText(t, _) => t.micros() != 0,
             other => other.to_number(cx).is_true(),
         }
     }
@@ -571,7 +613,9 @@ impl Value {
         match ty {
             ValueType::Text => Value::Text(self.to_text(cx)),
             ValueType::Number => match self {
-                Value::Text(t) | Value::Container(Container { text: t, .. }) => {
+                Value::Text(t)
+                | Value::InvalidDate(t)
+                | Value::Container(Container { text: t, .. }) => {
                     if t.is_empty() {
                         Value::Number(Number::empty())
                     } else {
@@ -582,7 +626,15 @@ impl Value {
                 Value::Empty(_) => Value::Number(Number::empty()),
                 other => Value::Number(other.to_number(cx)),
             },
+            // A stored date, time or timestamp declared as its own type keeps
+            // its stored text, except a timestamp's time alone, which gets
+            // its date (auto-entry.md, "Get ( CurrentTimeUTCMilliseconds )":
+            // a Timestamp auto-entry copying it holds 1/1/0001).
             ValueType::Date if matches!(self, Value::DateText(..)) => self.clone(),
+            ValueType::Time if matches!(self, Value::TimeText(..)) => self.clone(),
+            ValueType::Timestamp if matches!(self, Value::TimestampText(t, _) if !t.is_time_only()) => {
+                self.clone()
+            }
             ValueType::Date => match self.to_date(cx) {
                 Ok(Some(d)) => Value::Date(d),
                 Ok(None) => Value::empty(ty),
@@ -594,7 +646,9 @@ impl Value {
                 Err(_) => Value::invalid(),
             },
             ValueType::Timestamp => match self {
-                Value::Time(t) => or_invalid(t.to_timestamp(t.style()).map(Value::Timestamp)),
+                Value::Time(t) | Value::TimeText(t, _) => {
+                    or_invalid(t.to_timestamp(t.style()).map(Value::Timestamp))
+                }
                 _ => match self.to_timestamp(cx) {
                     Ok(Some(t)) => Value::Timestamp(t),
                     Ok(None) => Value::empty(ty),
@@ -602,6 +656,23 @@ impl Value {
                 },
             },
             ValueType::Container => self.clone(),
+        }
+    }
+
+    /// The parsed value a stored time or timestamp is written as into a
+    /// field of `ty`, or `None` when the value is written as it is. Its
+    /// stored text goes into a field of its own type and into a text
+    /// field, as text reads give it; into a field of another type it is
+    /// written as its plain time or timestamp, which converts as one does
+    /// (`13` stored in a Time field is 1:00 PM in a Timestamp field, not
+    /// text the timestamp cannot read).
+    pub fn parsed_for_field(&self, ty: ValueType) -> Option<Value> {
+        match (self, ty) {
+            (Value::TimeText(..), ValueType::Time | ValueType::Text)
+            | (Value::TimestampText(..), ValueType::Timestamp | ValueType::Text) => None,
+            (Value::TimeText(t, _), _) => Some(Value::Time(*t)),
+            (Value::TimestampText(t, _), _) => Some(Value::Timestamp(*t)),
+            _ => None,
         }
     }
 }

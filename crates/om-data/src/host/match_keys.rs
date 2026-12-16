@@ -340,7 +340,7 @@ impl WindowMatch {
             return Err(waiting());
         }
         if self.panel {
-            let layout = session.panel_layout(file.schema).ok_or_else(unsupported)?;
+            let layout = session.window_layout(file.schema).ok_or_else(unsupported)?;
             if file.schema.is_layout_pending(layout.id) {
                 file.source.need_layout(layout.id);
                 return Err(waiting());

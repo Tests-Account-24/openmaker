@@ -2812,9 +2812,7 @@ impl SchemaDraft {
                 "A field's calculation is evaluated from an occurrence of its own table.",
             ));
         }
-        let names = self.formula_names();
-        let compiled =
-            calc_field::compile(text, formula.context, &names, self.formulas.decimal_comma)?;
+        let compiled = self.compile_formula(text, formula.context)?;
         let key = om_formula::Key::from_id(formula.context).0;
         if let Some(problem) = crate::rules::option_formula_problem(&compiled.polish, &key) {
             return Err(unsupported(format!(
@@ -2840,8 +2838,11 @@ impl SchemaDraft {
         Ok((compiled, inputs))
     }
 
-    /// The names this draft's formulas compile against: its occurrences
-    /// and fields as edited so far, and the file's functions.
+    /// The names this draft's formulas are shown, compared and compiled
+    /// with: its tables, fields and occurrences as edited so far, the
+    /// file's functions, and the other files' tables its occurrences show,
+    /// as the provider shows the draft
+    /// ([`FormulaSettings::add_occurrences`]).
     fn formula_names(&self) -> om_formula::NameTable {
         let mut names = self.formulas.functions.clone();
         for (table, catalog) in &self.current.fields {
@@ -2860,17 +2861,63 @@ impl SchemaDraft {
                 names.set_summary_field(table_id, id, kind == Some(KIND_SUMMARY));
             }
         }
-        if let Some(occurrences) = &self.current.occurrences {
-            for member in members(occurrences) {
+        let own: BTreeSet<u64> = self
+            .current
+            .tables
+            .iter()
+            .flat_map(members)
+            .filter_map(|member| id_of(&member.segment))
+            .collect();
+        let occurrences: Vec<(u64, String, Option<u64>)> = self
+            .current
+            .occurrences
+            .iter()
+            .flat_map(members)
+            .filter_map(|member| {
                 let table = Self::occurrence_table(member).and_then(|t| id_of(&t));
-                if let (Some(id), Some(name), Some(table)) =
-                    (id_of(&member.segment), member_name(member), table)
-                {
-                    names.add_occurrence(id, &name, table);
-                }
+                Some((id_of(&member.segment)?, member_name(member)?, table))
+            })
+            .collect();
+        self.formulas.add_occurrences(
+            &mut names,
+            &own,
+            occurrences
+                .iter()
+                .map(|(id, name, table)| (*id, name.as_str(), *table)),
+        );
+        names
+    }
+
+    /// Compile `text` from occurrence `context` with the draft's names, as
+    /// Specify Calculation's OK does, refusing what
+    /// [`Self::check_own_reads`] refuses.
+    fn compile_formula(&self, text: &str, context: u64) -> Result<CompiledFormula, DataError> {
+        let names = self.formula_names();
+        let compiled = calc_field::compile(text, context, &names, self.formulas.decimal_comma)?;
+        self.check_own_reads(&compiled.expr)?;
+        Ok(compiled)
+    }
+
+    /// A formula that reads a field through an occurrence of another
+    /// file's table is refused: the text names it as Manage Database shows
+    /// it, but OpenMaker does not yet write such a formula's inputs
+    /// ([#1945](https://github.com/OpenMaker-Dev/openmaker/issues/1945)).
+    fn check_own_reads(&self, expr: &om_formula::Expr) -> Result<(), DataError> {
+        for field in expr.field_references() {
+            let Some(occurrence) = field.occurrence.id() else {
+                continue;
+            };
+            let Ok(member) = self.occurrence(&key_of(occurrence)) else {
+                continue;
+            };
+            if Self::occurrence_table(member).is_none() {
+                return Err(unsupported(
+                    "OpenMaker cannot yet save a formula that reads a field of another file's \
+                     table (#1945).",
+                ));
             }
         }
-        names
+        Ok(())
     }
 
     /// The base table of occurrence `occurrence` and the 26-byte
@@ -2942,14 +2989,15 @@ impl SchemaDraft {
         set_pure(definition, calc_triggers::pure(&inputs.triggers, &is_pure));
     }
 
-    /// Compile `calculation`'s formula for a field of `table`, as
-    /// Specify Calculation's OK does. Its context must be an occurrence of
-    /// the field's own table, the only ones FileMaker Pro offers.
-    fn compile_calculation(
+    /// Check `calculation` for a field of `table` as Specify Calculation's
+    /// OK does, whether its formula is compiled or kept: its context must
+    /// be an occurrence of the field's own table, the only ones FileMaker
+    /// Pro offers, since its dependencies are that table's fields.
+    fn check_calculation(
         &self,
         table: &[u8],
         calculation: &CalculationField,
-    ) -> Result<CompiledFormula, DataError> {
+    ) -> Result<(), DataError> {
         calculation.check().map_err(refuse)?;
         let context = self.occurrence(&key_of(calculation.context))?;
         if Self::occurrence_table(context).as_deref() != Some(table) {
@@ -2957,13 +3005,51 @@ impl SchemaDraft {
                 "A calculation field is evaluated from an occurrence of its own table.",
             ));
         }
+        Ok(())
+    }
+
+    /// Compile `calculation`'s formula for a field of `table`, as
+    /// Specify Calculation's OK does ([`Self::check_calculation`]).
+    fn compile_calculation(
+        &self,
+        table: &[u8],
+        calculation: &CalculationField,
+    ) -> Result<CompiledFormula, DataError> {
+        self.check_calculation(table, calculation)?;
+        self.compile_formula(&calculation.formula, calculation.context)
+    }
+
+    /// The streams of `stored` (a field's member `05`) when `calculation`
+    /// leaves its formula as the draft shows it: the same context and the
+    /// text the stored formatted stream prints as. Such a formula is not
+    /// compiled again, so a change to the field's other options keeps it
+    /// byte for byte whatever its text would compile to (a name the text
+    /// cannot tell apart, a comment that ends early). Its Polish stream
+    /// must decode; one that does not is refused, not replaced.
+    fn unchanged_formula(
+        &self,
+        stored: &OwnedNode,
+        calculation: &CalculationField,
+    ) -> Result<Option<CompiledFormula>, DataError> {
+        let part = |child: u8| Some(stored.child(&[child])?.assembled()?.into_owned());
+        let context = part(FORMULA_CONTEXT).and_then(|key| om_formula::Key(key).id());
+        let (Some(formatted), Some(polish)) = (part(FORMULA_TEXT), part(FORMULA_POLISH)) else {
+            return Ok(None);
+        };
         let names = self.formula_names();
-        calc_field::compile(
-            &calculation.formula,
-            calculation.context,
-            &names,
-            self.formulas.decimal_comma,
-        )
+        let text = calc_field::formula_text(&formatted, &names, self.formulas.decimal_comma);
+        if context != Some(calculation.context) || text.as_deref() != Some(&calculation.formula) {
+            return Ok(None);
+        }
+        let expr = om_formula::polish::decode(&polish).map_err(|_| {
+            unsupported("OpenMaker cannot read this calculation's stored formula to keep it.")
+        })?;
+        self.check_own_reads(&expr)?;
+        Ok(Some(CompiledFormula {
+            formatted,
+            polish,
+            expr,
+        }))
     }
 
     /// The member `05` holding a calculation's context and streams.
@@ -3075,8 +3161,22 @@ impl SchemaDraft {
         }
         let name = member_name(member).unwrap_or_default();
         let old_formula = member.child(&[FORMULA]).cloned();
-        let compiled = self.compile_calculation(table, calculation)?;
-        let formula = Self::formula_node(calculation.context, &compiled);
+        self.check_calculation(table, calculation)?;
+        // A formula left as shown keeps its stored member as it is.
+        let kept = match &old_formula {
+            Some(stored) => self
+                .unchanged_formula(stored, calculation)?
+                .map(|compiled| (compiled, stored.clone())),
+            None => None,
+        };
+        let (compiled, formula) = match kept {
+            Some(kept) => kept,
+            None => {
+                let compiled = self.compile_formula(&calculation.formula, calculation.context)?;
+                let formula = Self::formula_node(calculation.context, &compiled);
+                (compiled, formula)
+            }
+        };
         let old_options = u32::from_be_bytes(old_definition[OPTIONS].try_into().expect("4 bytes"));
         let old = CalculationField::decode(&old_definition, String::new(), calculation.context)
             .ok_or_else(|| unsupported("The field's definition cannot be read."))?;

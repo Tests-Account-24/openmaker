@@ -21,6 +21,9 @@ use crate::store::{ReadOnlyCause, SaveFault};
 
 #[path = "commit_oracle.rs"]
 mod commit_oracle;
+#[cfg(debug_assertions)]
+#[path = "export_refusal_oracle.rs"]
+mod export_refusal_oracle;
 #[path = "field_work_faults.rs"]
 mod field_work_faults;
 #[path = "field_work_oracle.rs"]
@@ -5352,7 +5355,7 @@ fn shaped_tree(shaping: Shaping) -> (OwnedNode, Vec<(&'static str, Shape)>) {
 }
 
 /// The kinds of step [`seeded_step`] gives, in order.
-const SEEDED_STEPS: usize = 31;
+const SEEDED_STEPS: usize = 32;
 
 /// Step `kind` of [`each_change_is_taken_back_whole`] on `file` as it is
 /// now, with the passwords it is given: every kind of operation the
@@ -5394,16 +5397,28 @@ fn seeded_step(kind: usize, file: &Hosted, reserved: Option<&[u8]>) -> Option<(S
             account: fixture::ACCOUNT.into(),
         })
     };
+    // Deferred work for Count, and on a file with the photo's stored
+    // calculations for PhotoLength too, which op73 computes from the photo
+    // it lends from the library.
+    let photo_length = uint_segment(22);
+    let calculated = file
+        .read_store()
+        .node(&[&t, &[0x03], &[0x05], &photo_length])
+        .is_some();
     let deferred_work = || {
+        let mut work = vec![OwnedNode::leaf(
+            uint_segment(fixture::COUNT),
+            0x40u32.to_be_bytes().to_vec(),
+        )];
+        if calculated {
+            work.push(OwnedNode::leaf(
+                photo_length.clone(),
+                0x40u32.to_be_bytes().to_vec(),
+            ));
+        }
         Operation::UploadToCatalog(UploadToCatalog {
             path: vec![t.clone(), vec![0x03], vec![0x01], vec![0xfd]],
-            node: OwnedNode::list(
-                vec![0xfd],
-                vec![OwnedNode::leaf(
-                    uint_segment(fixture::COUNT),
-                    0x40u32.to_be_bytes().to_vec(),
-                )],
-            ),
+            node: OwnedNode::list(vec![0xfd], work),
         })
     };
     let edit = |edit: DesignEdit| {
@@ -5454,7 +5469,7 @@ fn seeded_step(kind: usize, file: &Hosted, reserved: Option<&[u8]>) -> Option<(S
                 OwnedNode::leaf(serial::encode(2), vec![COMMIT_DELETED]),
             ];
             // The record uploaded whole, its photo's cell kept, as a client
-            // uploads it: step 30's deletion releases that photo.
+            // uploads it: step 29's deletion releases that photo.
             let mut one = named(&serial::encode(1), "Task one", 2);
             let photo = uint_segment(fixture::PHOTO);
             if let Some(cell) = node_at(file, &record(1)).and_then(|r| r.child(&photo).cloned()) {
@@ -5667,8 +5682,22 @@ fn seeded_step(kind: usize, file: &Hosted, reserved: Option<&[u8]>) -> Option<(S
                 bulk_delete: false,
             })
         }
+        // A server script's op71: one id, not durable, its reservation
+        // saved by the script's commit or a later save (review of #1838,
+        // round 3).
+        30 => Operation::ReserveRecordIds(ReserveRecordIds {
+            user: script,
+            holder: script_holder.into(),
+            request: CreateRecord {
+                table: vec![t.clone()],
+                count: 1,
+                txn: script.txn,
+            },
+            room: writes::UNCAPPED,
+            durable: false,
+        }),
         // Last: deferred work whose save fails serves the file read-only.
-        30 => Operation::FinishDeferredWork,
+        31 => Operation::FinishDeferredWork,
         _ => return None,
     };
     Some((Step::Operation(operation), Given::Nothing))
@@ -5913,6 +5942,421 @@ fn each_change_is_taken_back_whole(tag: &str, tree: &OwnedNode) -> Option<Swept>
         memory_is_disk_when_clean(&file, &disk, &what);
     }
     Some(swept)
+}
+
+/// A reply's kind, without what it holds, for a message.
+#[cfg(debug_assertions)]
+fn reply_kind(reply: &Reply) -> String {
+    let shown = format!("{reply:?}");
+    shown
+        .split(['(', ' ', '{'])
+        .next()
+        .unwrap_or_default()
+        .to_owned()
+}
+
+/// Which parts of two snapshots of a file differ, by name, without what
+/// they hold, for a message.
+#[cfg(debug_assertions)]
+fn untouched_differences(a: &Untouched, b: &Untouched) -> String {
+    let differs = [
+        ("tree", a.tree != b.tree),
+        ("catalog", a.catalog != b.catalog),
+        ("basis", a.basis != b.basis),
+        ("accounts", a.accounts != b.accounts),
+        ("waiting", a.waiting != b.waiting),
+        ("locks", a.locks != b.locks),
+        ("unsaved", a.unsaved != b.unsaved),
+        ("read-only", a.read_only != b.read_only),
+        ("refused", a.refused != b.refused),
+        ("saves", a.saves != b.saves),
+        ("disk", a.disk != b.disk),
+        ("copy left", a.copy_left != b.copy_left),
+    ];
+    let names: Vec<&str> = differs
+        .iter()
+        .filter(|(_, d)| *d)
+        .map(|(n, _)| *n)
+        .collect();
+    names.join(", ")
+}
+
+/// What [`each_failed_read_is_not_stored`] did on one tree: how many runs
+/// met a failed read, by the step's kind, and how many of those the
+/// failed-read rule answered (`file::unread_rule`).
+#[cfg(debug_assertions)]
+#[derive(Debug, Default)]
+struct Unread {
+    faults: BTreeMap<usize, u64>,
+    answered: u64,
+    /// Runs the rule covers that met a failed read and answered otherwise
+    /// than with a storage error: the kind and the reply's start.
+    otherwise: Vec<(usize, String)>,
+}
+
+/// docs/server-storage.md 5, "A read that fails": a transaction that met a
+/// read of the file that failed is never stored. `tree` is hosted twice;
+/// each kind of step ([`seeded_step`]) runs on the first with each of its
+/// reads failed in turn (`READ_FAULT`), the shadow on, so that the store
+/// engine's backing fails the same read: each leaves the file exactly as
+/// it was (deferred work serving it read-only besides), and an operation
+/// the failed-read rule covers answers its storage error 800. The run
+/// that meets no failed read is the one that stores, and its outcome is
+/// the outcome of the same step on the second copy, which never met one
+/// (but for the deferred work at opening, which after a failed read waits
+/// for the next load).
+/// `None` when the tree is not hosted.
+#[cfg(debug_assertions)]
+/// Whether a failed read makes `operation` not stored with the rule's 800
+/// (docs/server-storage.md 5, "A read that fails"): every kind that runs
+/// over a transaction, a server script's op71 that a later save stores
+/// among them, also where its request only reads (op72 with flags 0, op87
+/// with a delta of 0, op240's Save), but a record commit and field work,
+/// which keep their own rules. Listed here apart from `file::unread_rule`,
+/// which the sweep checks against it.
+fn under_the_rule(operation: &Operation) -> bool {
+    matches!(
+        operation,
+        Operation::ReserveRecordIds(_)
+            | Operation::EditDesign(_)
+            | Operation::SetNextSerial(_)
+            | Operation::ChangePassword(_)
+            | Operation::ResetPassword(_)
+            | Operation::EnableAccount(_)
+            | Operation::DeleteAccount(_)
+            | Operation::SaveFoundSet(_)
+            | Operation::AdvanceSerial(_)
+            | Operation::UploadToCatalog(_)
+            | Operation::ChangeSchema(_)
+            | Operation::StoreIndexes(_)
+            | Operation::StoreContainerData(_)
+            | Operation::AdjustContainerCount(_)
+            | Operation::SaveFile
+    )
+}
+
+fn each_failed_read_is_not_stored(tag: &str, tree: &OwnedNode) -> Option<Unread> {
+    use crate::engine::transaction::READ_FAULT;
+    let host = |tag: &str| -> Option<(fixture::TempFile, Arc<Hosted>)> {
+        let disk = fixture::TempFile::from_tree(tag, tree);
+        let hosted = HostedFile {
+            name: fixture::FILE.into(),
+            path: disk.0.clone(),
+        };
+        let hosting = Hosting::load(&[hosted], false, &EventLog::default(), &engine()).ok()?;
+        let file = hosting.by_name(fixture::FILE)?;
+        Some((disk, file))
+    };
+    let (disk, file) = host(tag)?;
+    let (_twin_disk, twin) = host(&format!("{tag}-twin"))?;
+    let drawn = Arc::new(AtomicU64::new(0));
+    let engine = FileEngine::new(Box::new(Rewound(Arc::clone(&drawn))));
+    engine.shadow_writes();
+    let twin_drawn = Arc::new(AtomicU64::new(0));
+    let twin_engine = FileEngine::new(Box::new(Rewound(Arc::clone(&twin_drawn))));
+    let mut unread = Unread::default();
+    let mut reserved: Option<Vec<u8>> = None;
+    for kind in 0..SEEDED_STEPS {
+        let Some((step, given)) = seeded_step(kind, &file, reserved.as_deref()) else {
+            continue;
+        };
+        let (twin_step, _) =
+            seeded_step(kind, &twin, reserved.as_deref()).expect("the twin's step");
+        let what = format!("{tag}: step {kind}");
+        let submit = |engine: &FileEngine, file: &Hosted, step: &Step| match step {
+            Step::Operation(operation) => {
+                engine.submit_with(file, operation.clone(), given.credentials())
+            }
+            Step::Draft(draft) => engine.submit_draft(file, draft.clone()),
+        };
+        let rule = match &step {
+            Step::Operation(operation) => {
+                let rule = under_the_rule(operation);
+                assert_eq!(file::unread_rule(operation), rule, "{what}");
+                rule
+            }
+            Step::Draft(_) => true,
+        };
+        let deferred = matches!(step, Step::Operation(Operation::FinishDeferredWork));
+        let later_save = matches!(
+            &step,
+            Step::Operation(Operation::ReserveRecordIds(op)) if !op.durable
+        );
+        twin_drawn.store(drawn.load(Ordering::Relaxed), Ordering::Relaxed);
+        let unfaulted = submit(&twin_engine, &twin, &twin_step);
+        let draws = drawn.load(Ordering::Relaxed);
+        let mut n = 0;
+        let outcome = loop {
+            n += 1;
+            assert!(n < 100_000, "{what}: no end to its reads");
+            let before = untouched(&file, &disk);
+            drawn.store(draws, Ordering::Relaxed);
+            READ_FAULT.with(|fault| fault.set((0, n)));
+            let outcome = submit(&engine, &file, &step);
+            let (reads, _) = READ_FAULT.with(|fault| fault.replace((0, 0)));
+            if reads < n {
+                break outcome;
+            }
+            *unread.faults.entry(kind).or_default() += 1;
+            let read_only = match deferred {
+                true => untouched(&file, &disk).read_only,
+                false => before.read_only,
+            };
+            let after = untouched(&file, &disk);
+            let expected = Untouched {
+                read_only,
+                ..before
+            };
+            assert!(
+                after == expected,
+                "{what}: read {n} failing: the file is not as it was ({})",
+                untouched_differences(&after, &expected)
+            );
+            assert!(
+                outcome.notices.changes.is_empty(),
+                "{what}: read {n} failing: notices"
+            );
+            // A change a later save stores (a server script's op71, which
+            // its commit or a save stores): that save, after the failed
+            // read, stores the record-id counter and the lock table as
+            // they were (review of #1838, round 3).
+            if later_save {
+                engine.submit_with(file.as_ref(), Operation::SaveFile, given.credentials());
+                let saved = untouched(&file, &disk);
+                assert!(
+                    saved.tree == expected.tree && saved.locks == expected.locks,
+                    "{what}: read {n} failing, then a save: {}",
+                    untouched_differences(&saved, &expected)
+                );
+                memory_is_disk_when_clean(&file, &disk, &what);
+            }
+            // The rule's reply says that a read of the file failed and no
+            // more: not the read's own error, whose text names what it read.
+            let said = format!("{:?}", outcome.reply);
+            assert!(
+                !rule || !said.contains("a test fails this read"),
+                "{what}: read {n} failing: the reply carries the read's error: {}",
+                reply_kind(&outcome.reply)
+            );
+            if rule && is_storage_error(&outcome.reply) {
+                unread.answered += 1;
+            } else if rule {
+                unread.otherwise.push((kind, reply_kind(&outcome.reply)));
+            }
+        };
+        // The deferred work at opening keeps its work and serves the file
+        // read-only after a read that failed; run again, it does its work at
+        // the next load (`field_work_faults`), not in this one.
+        if !(deferred && unread.faults.contains_key(&kind)) {
+            assert!(
+                outcome == unfaulted,
+                "{what}: run again with no read failing: {} against {}",
+                reply_kind(&outcome.reply),
+                reply_kind(&unfaulted.reply)
+            );
+        }
+        if let Reply::ReserveRecordIds(reply) = &outcome.reply {
+            reserved = reply.record.first().cloned();
+        }
+    }
+    Some(unread)
+}
+
+/// [`each_failed_read_is_not_stored`] on the plain fixture and on the six
+/// trees that give each site each shape once: every kind of operation the
+/// engine runs, each of its reads failed in turn, on both engines'
+/// backings.
+#[cfg(debug_assertions)]
+#[test]
+fn every_operation_that_meets_a_failed_read_stores_nothing() {
+    let shapings = std::iter::once(Shaping::Plain).chain((0..SHAPES.len()).map(Shaping::Each));
+    for shaping in shapings {
+        let (tree, _) = shaped_tree(shaping);
+        let tag = format!("engine-unread-{shaping:?}");
+        let unread = each_failed_read_is_not_stored(&tag, &tree).expect("hosted");
+        eprintln!("{shaping:?}: {unread:?}");
+        assert!(unread.faults.len() >= 15, "{shaping:?}: {unread:?}");
+        assert!(
+            unread.otherwise.is_empty(),
+            "{shaping:?}: {:?}",
+            unread.otherwise
+        );
+    }
+}
+
+/// How [`each_failed_page_read_is_not_stored`] went on one tree: runs that
+/// met a failed page read (and stored nothing), by the step's kind, once
+/// and for good; runs whose fault the operation did not need, which ended
+/// as the run with no fault.
+#[cfg(debug_assertions)]
+#[derive(Debug, Default)]
+struct UnreadPages {
+    once: BTreeMap<usize, u64>,
+    for_good: BTreeMap<usize, u64>,
+    unneeded: u64,
+}
+
+/// docs/server-storage.md 5, "A read that fails", on the store engine's
+/// backing alone: each kind of operation ([`seeded_step`]; drafts, which
+/// the engine completes, left out) runs over a twin of `tree` in a page
+/// store in memory (`shadow::twin_backings`), first with no fault, then
+/// with each read of a page beneath the twin failed in turn, once
+/// (`MemStore::fail_call`), then with each page failing every read
+/// (`MemStore::fail_reads`). A run that met a failed read stores nothing
+/// (`StoreEnd::Unread`); one that did not ends exactly as the run with no
+/// fault, reply and net edits; the twin's pages never change; and the
+/// operation run again with no fault ends as the first time. Each step
+/// then runs on the file engine, for the next. `None` when the tree is not
+/// hosted or not held alike.
+#[cfg(debug_assertions)]
+fn each_failed_page_read_is_not_stored(tag: &str, tree: &OwnedNode) -> Option<UnreadPages> {
+    use om_store::page::MemStore;
+
+    use super::backing::Backing;
+    use super::shadow::{twin_backings, StoreEnd};
+    use super::transaction::Locks;
+    let disk = fixture::TempFile::from_tree(tag, tree);
+    let hosted = HostedFile {
+        name: fixture::FILE.into(),
+        path: disk.0.clone(),
+    };
+    let hosting = Hosting::load(&[hosted], false, &EventLog::default(), &engine()).ok()?;
+    let file = hosting.by_name(fixture::FILE)?;
+    let drawn = Arc::new(AtomicU64::new(0));
+    let engine = FileEngine::new(Box::new(Rewound(Arc::clone(&drawn))));
+    let mut swept = UnreadPages::default();
+    let mut reserved: Option<Vec<u8>> = None;
+    for kind in 0..SEEDED_STEPS {
+        let Some((Step::Operation(operation), given)) =
+            seeded_step(kind, &file, reserved.as_deref())
+        else {
+            continue;
+        };
+        let what = format!("{tag}: step {kind}");
+        let twin = twin_backings(&file.read_store());
+        let draws = drawn.load(Ordering::Relaxed);
+        if let Some((pages, backing)) = twin {
+            let numbers = pages.numbers();
+            // The operation on the store engine's backing, `fault` set on the
+            // page store beneath it: its reply and how its change ends. Its
+            // locks are taken back, as no run here is stored.
+            let once = |fault: &dyn Fn(&MemStore)| -> (Outcome, String, bool) {
+                drawn.store(draws, Ordering::Relaxed);
+                let environment = Rewound(Arc::clone(&drawn));
+                let mut locks = Locks::new(file.locks(&WRITER));
+                let mut tx = Transaction::over(Backing::store(backing()));
+                fault(&pages);
+                let outcome = run(
+                    operation.clone(),
+                    given.credentials(),
+                    fixture::FILE,
+                    Hold::Transaction(&mut tx),
+                    &mut locks,
+                    &environment,
+                );
+                tx.settle();
+                pages.fail_call(None);
+                numbers.iter().for_each(|&page| pages.fail_reads(page, 0));
+                locks.take_back();
+                // Compared, never printed: the edits hold values.
+                let (end, unread) = match StoreEnd::of(tx) {
+                    StoreEnd::Stored(edits) => (format!("stored {edits:?}"), false),
+                    StoreEnd::Refused(refused) => (format!("refused {refused:?}"), false),
+                    StoreEnd::Unread => ("unread".to_owned(), true),
+                };
+                (outcome, end, unread)
+            };
+            let first = once(&|_| {});
+            assert!(!first.2, "{what}: a read failed with no fault");
+            let mut faulted = |fault: &dyn Fn(&MemStore), count: &mut u64| {
+                let (outcome, end, unread) = once(fault);
+                if unread {
+                    *count += 1;
+                    // Field work ends at the failed read, wherever it came, a
+                    // write's own read included
+                    // ([#1833](https://github.com/OpenMaker-Dev/openmaker/issues/1833)):
+                    // op73 answers it, and the deferred work at opening is
+                    // kept.
+                    match &operation {
+                        Operation::UpdateTable(_) => assert!(
+                            matches!(outcome.reply, Reply::UpdateTable(Err(_))),
+                            "{what}: op73 answered {}",
+                            reply_kind(&outcome.reply)
+                        ),
+                        Operation::FinishDeferredWork => assert!(
+                            outcome.reply == Reply::FinishDeferredWork(Ok(false))
+                                && outcome.holds_read_only.is_some(),
+                            "{what}: the deferred work was not kept"
+                        ),
+                        _ => {}
+                    }
+                } else {
+                    assert!(
+                        (&outcome, &end) == (&first.0, &first.1),
+                        "{what}: no failed read, and the reply or the change differs from the \
+                         run with no fault"
+                    );
+                    swept.unneeded += 1;
+                }
+            };
+            for n in 0.. {
+                let before = pages.calls();
+                let mut count = 0;
+                faulted(&|pages| pages.fail_call(Some(n)), &mut count);
+                *swept.once.entry(kind).or_default() += count;
+                // The failing call was past the run's last.
+                if pages.calls() - before <= n {
+                    break;
+                }
+            }
+            for &page in &numbers {
+                let mut count = 0;
+                faulted(&|pages| pages.fail_reads(page, u32::MAX), &mut count);
+                *swept.for_good.entry(kind).or_default() += count;
+            }
+            assert_eq!(pages.numbers(), numbers, "{what}: the twin's pages");
+            let again = once(&|_| {});
+            assert!(
+                (&again.0, &again.1) == (&first.0, &first.1),
+                "{what}: run again, the reply or the change differs"
+            );
+        }
+        drawn.store(draws, Ordering::Relaxed);
+        let outcome = engine.submit_with(&file, operation, given.credentials());
+        if let Reply::ReserveRecordIds(reply) = &outcome.reply {
+            reserved = reply.record.first().cloned();
+        }
+    }
+    Some(swept)
+}
+
+/// [`each_failed_page_read_is_not_stored`] on the plain fixture, on the
+/// six trees that give each site each shape once, and on the plain fixture
+/// with stored calculations over its photo, so that op73 lends the
+/// library to compute them and a failed read of the loan is met (review of
+/// #1838).
+#[cfg(debug_assertions)]
+#[test]
+fn every_operation_that_meets_a_failed_page_read_on_the_store_engine_stores_nothing() {
+    let shapings = std::iter::once(Shaping::Plain).chain((0..SHAPES.len()).map(Shaping::Each));
+    let mut trees: Vec<(String, OwnedNode)> = shapings
+        .map(|shaping| (format!("{shaping:?}"), shaped_tree(shaping).0))
+        .collect();
+    // Records enough that the library has pages of its own, which op73's
+    // loan reads first.
+    let (mut calculated, _) = shaped_tree(Shaping::Plain);
+    fixture::add_photo_calculations(&mut calculated);
+    fixture::add_tasks(&mut calculated, 4..=124);
+    trees.push(("PhotoCalculations".into(), calculated));
+    for (name, tree) in trees {
+        let tag = format!("engine-unread-pages-{name}");
+        let Some(swept) = each_failed_page_read_is_not_stored(&tag, &tree) else {
+            eprintln!("{name}: not held alike");
+            continue;
+        };
+        eprintln!("{name}: {swept:?}");
+        assert!(swept.once.values().sum::<u64>() > 0, "{name}: {swept:?}");
+    }
 }
 
 /// Run [`each_change_is_taken_back_whole`] on the trees `shapings` give:
@@ -6415,14 +6859,15 @@ fn an_upload_never_takes_the_key_of_a_member_the_library_holds() {
 /// A field catalog uploaded holding a value of 70,000 bytes, past the
 /// 65,535 a value of the store engine holds: the file engine accepts it,
 /// holds it whole and saves it in pieces of 1,000 bytes (`om_hbam::writer`).
-/// The shadow counts the upload once as a write past what the store holds,
-/// each later operation of that load as not run for the value past what the
-/// store holds, and compares the file's operations again once it is hosted
-/// again, the value then in pieces.
+/// The store engine's backing holds it in those pieces, so that both export
+/// alike, and the shadow counts the upload once as that difference of
+/// their trees in memory, each later operation of that load as not run for
+/// the value past what the store holds, and compares the file's operations
+/// again once it is hosted again, the value then in pieces on both.
 #[cfg(debug_assertions)]
 #[test]
 fn a_value_past_what_the_store_holds_is_counted_until_the_file_is_hosted_again() {
-    use super::shadow::{BEYOND, PAST_BOUNDS};
+    use super::shadow::{PAST_BOUNDS, SPLIT};
     let t = uint_segment(fixture::TABLE);
     let tree = fixture::tree(&[], true);
     let engine = engine();
@@ -6455,7 +6900,7 @@ fn a_value_past_what_the_store_holds_is_counted_until_the_file_is_hosted_again()
     let held = engine.shadow_counts().unwrap();
     assert_eq!(
         held.stated,
-        BTreeMap::from([(kind("UploadToCatalog", BEYOND), 1)])
+        BTreeMap::from([(kind("UploadToCatalog", SPLIT), 1)])
     );
     assert_eq!(
         held.skipped,
@@ -6483,4 +6928,151 @@ fn a_value_past_what_the_store_holds_is_counted_until_the_file_is_hosted_again()
         hosted_again.compared.get("UpdateTable"),
         Some(&(held.compared.get("UpdateTable").unwrap_or(&0) + 1))
     );
+}
+
+/// An upload of a list carrying an empty value is stored by both engines:
+/// the file engine holds it so in memory and its save writes a bare list,
+/// so after its next load a download of that node differs from the store
+/// engine's, which keeps the empty value (a stated difference,
+/// [#754](https://github.com/OpenMaker-Dev/openmaker/issues/754)). The
+/// shadow counts it at the upload that stores it (review of #1838: it
+/// compared it as equal, and a twin made after the reload hid it).
+#[cfg(debug_assertions)]
+#[test]
+fn a_list_carrying_an_empty_value_is_counted_where_it_is_stored() {
+    use super::shadow::EMPTY_LIST_VALUE;
+    let engine = engine();
+    engine.shadow_writes();
+    let disk = fixture::TempFile::from_tree("empty-list-value", &seeded_base());
+    let file = load_with(&disk, &engine);
+    let mut node = OwnedNode::list(Vec::new(), vec![OwnedNode::leaf(vec![2], vec![7])]);
+    node.value = Some(Vec::new());
+    let upload = Operation::UploadToCatalog(UploadToCatalog {
+        path: vec![vec![0x30], vec![1]],
+        node,
+    });
+    assert_eq!(
+        engine.submit(&file, upload).reply,
+        Reply::UploadToCatalog(Ok(true))
+    );
+    let counts = engine.shadow_counts().unwrap();
+    assert_eq!(
+        counts.stated,
+        BTreeMap::from([(("UploadToCatalog".to_owned(), EMPTY_LIST_VALUE), 1)]),
+        "{counts:?}"
+    );
+    // Saved, and loaded again: a bare list on the file engine.
+    let saved = om_hbam::HbamFile::open(&disk.0).unwrap();
+    let held = saved.subtree(&[&[0x30], &[1]]).unwrap().unwrap();
+    assert_eq!(held.value, None);
+    // The same with a key repeated, which the file engine's save refuses:
+    // not counted, but compared with the refusal before logging, which
+    // refuses it alike (review of #1838, round 3: the shadow counted it
+    // before the save's end was known).
+    let mut node = OwnedNode::list(
+        Vec::new(),
+        vec![
+            OwnedNode::leaf(vec![2], vec![7]),
+            OwnedNode::leaf(vec![2], vec![8]),
+        ],
+    );
+    node.value = Some(Vec::new());
+    let upload = Operation::UploadToCatalog(UploadToCatalog {
+        path: vec![vec![0x30], vec![2]],
+        node,
+    });
+    let reply = engine.submit(&file, upload).reply;
+    assert!(is_storage_error(&reply), "{reply:?}");
+    let after = engine.shadow_counts().unwrap();
+    assert_eq!(after.stated, counts.stated, "{after:?}");
+    assert_eq!(after.refused, counts.refused + 1, "{after:?}");
+}
+
+/// An op86 program's two writes at one path, a list out of key order and
+/// then the same list in order, are stored by the file engine, which holds
+/// the list in order; the store engine's backing, run as the shadow, stores
+/// the change alike (review of #1838: it refused it as out of order, and
+/// the shadow panicked).
+#[test]
+fn a_list_written_out_of_order_then_in_order_is_stored_alike() {
+    let engine = engine();
+    engine.shadow_writes();
+    let disk = fixture::TempFile::from_tree("reordered-alike", &seeded_base());
+    let file = load_with(&disk, &engine);
+    let list = |order: &[u8]| {
+        OwnedNode::list(
+            vec![1],
+            order
+                .iter()
+                .map(|key| OwnedNode::leaf(vec![*key], vec![*key]))
+                .collect(),
+        )
+    };
+    let at = vec![vec![0x31], vec![1]];
+    let writes = vec![
+        om_query::Write::Put {
+            path: at.clone(),
+            node: list(&[3, 2]),
+        },
+        om_query::Write::Put {
+            path: at.clone(),
+            node: list(&[2, 3]),
+        },
+    ];
+    let outcome = engine.submit_draft(&file, Draft::ChangeSchema { writes });
+    assert!(!is_storage_error(&outcome.reply), "{:?}", outcome.reply);
+    let read = file.read_store();
+    let held = read.node(&[&[0x31], &[1]]).unwrap();
+    let keys: Vec<Vec<u8>> = held.children.iter().map(|c| c.segment.clone()).collect();
+    assert_eq!(keys, [vec![2], vec![3]]);
+    drop(read);
+    let counts = engine.shadow_counts().unwrap();
+    assert_eq!(counts.taken_back, 0, "{counts:?}");
+    assert!(counts.compared.values().sum::<u64>() > 0, "{counts:?}");
+}
+
+/// The shadow compares a save that fails on content with the store
+/// engine's refusal before logging: an op13 upload of a field catalog with
+/// two fields' definitions out of key order fails the file engine's save
+/// ([#1244](https://github.com/OpenMaker-Dev/openmaker/issues/1244)), and
+/// the store engine's backing refuses it before logging with the same
+/// error, counted as refused alike. With the store engine's backing planted
+/// to refuse nothing, the shadow panics.
+#[cfg(debug_assertions)]
+#[test]
+fn the_shadow_compares_a_save_that_fails_on_content_with_the_refusal_before_logging() {
+    use super::backing::store::Plant;
+    use super::shadow::TWIN_PLANT;
+    let t = uint_segment(fixture::TABLE);
+    let tree = fixture::tree(&[], true);
+    let mut catalog = tree.at(&[&t, &[3]]).unwrap().clone();
+    let definitions = catalog.at_mut(&[&[5]]).unwrap();
+    definitions.children.reverse();
+    let upload = Operation::UploadToCatalog(UploadToCatalog {
+        path: vec![t.clone(), vec![3]],
+        node: catalog,
+    });
+    for plant in [None, Some(Plant::RefusesNothing)] {
+        let engine = engine();
+        engine.shadow_writes();
+        let disk = fixture::TempFile::from_tree("refused-alike", &tree);
+        let file = load_with(&disk, &engine);
+        TWIN_PLANT.with(|planted| planted.set(plant));
+        let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            engine.submit(&file, upload.clone())
+        }));
+        TWIN_PLANT.with(|planted| planted.set(None));
+        match plant {
+            None => {
+                let outcome = ran.expect("compared");
+                assert!(is_storage_error(&outcome.reply), "{:?}", outcome.reply);
+                assert_eq!(engine.shadow_counts().unwrap().refused, 1);
+            }
+            Some(_) => {
+                let panic = ran.expect_err("the shadow finds the plant");
+                let said = panic.downcast_ref::<String>().cloned().unwrap_or_default();
+                assert!(said.contains("would store the change"), "{said}");
+            }
+        }
+    }
 }

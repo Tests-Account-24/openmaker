@@ -428,6 +428,9 @@ pub struct CalcSchema {
     value_lists: Vec<ValueList>,
     /// The script catalog's members in display order.
     scripts: Vec<ScriptEntry>,
+    /// The names of the external data sources `[32, 5]` by their serial
+    /// id, the id a step's file reference `20` stores.
+    source_names: BTreeMap<u64, String>,
     /// The display order of base tables and of occurrences (raw ids);
     /// `None` for id order.
     table_order: Option<Vec<u64>>,
@@ -469,6 +472,7 @@ impl CalcSchema {
             page_format: None,
             value_lists: Vec::new(),
             scripts: Vec::new(),
+            source_names: BTreeMap::new(),
             table_order: None,
             occurrence_order: None,
             imported: Vec::new(),
@@ -681,6 +685,16 @@ impl CalcSchema {
 
     pub fn scripts(&self) -> &[ScriptEntry] {
         &self.scripts
+    }
+
+    /// External data source `id` (its serial id) is named `name`.
+    pub fn add_data_source(&mut self, id: u64, name: impl Into<String>) {
+        self.source_names.insert(id, name.into());
+    }
+
+    /// The external data sources' names by serial id ([`Self::add_data_source`]).
+    pub fn data_sources(&self) -> &BTreeMap<u64, String> {
+        &self.source_names
     }
 
     /// The display order of base tables (`[3, 16, 1, 03]`) and of

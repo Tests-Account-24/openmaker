@@ -319,10 +319,16 @@ and single-digit text operands cycling from 0 to 9. Reading the global gave
 operator runs ([#1540](https://github.com/OpenMaker-Dev/openmaker/issues/1540)).
 
 [I] Consecutive prefix `&` operators form a left-associated chain. Each
-join combines the result so far with the next operand.
+join combines the result so far with the next operand. Prefix order allows
+no other reading wherever the run sits: under `not`, as an argument of a
+function or as the right operand of another join. The run's first operand
+cannot itself start with `50`, since that byte would extend the run.
 
 [U] FileMaker's upper limit, styled text, side effects during a long chain,
-and the result of the original script were not measured.
+and the result of the original script were not measured. Every measured run
+was the whole formula. Runs nested in another expression, and runs whose
+first operand is itself deeply nested, are unmeasured
+([#1542](https://github.com/OpenMaker-Dev/openmaker/issues/1542)).
 
 ## 4. The formatted stream
 
@@ -853,7 +859,11 @@ Status after the engine runs of 10.1 (settled items keep their number):
    placeholder); the harness cannot reach `DBCalcFormula::Get` without an
    `HBPosition`. A reference to a deleted field displays as
    `Table::<Field Missing>` (`UnTokenize` on the Japanese server sample)
-   [O-run].
+   [O-run]. Also open: what it displays for a field read through an
+   occurrence of another file's table when that file cannot be opened
+   (the field's name is only in that file), and for a field or occurrence
+   whose name holds `}`: a `${...}` name is taken to end at the first `}`
+   (6.1) [I], so no text could name it.
 8. Settled: every function, operator, constant and Get selector absent from
    the corpus compiles to the bytes its arity class predicts (10.1), with
    two rule corrections (`Lookup`/`LookupNext` field references, 5.3;

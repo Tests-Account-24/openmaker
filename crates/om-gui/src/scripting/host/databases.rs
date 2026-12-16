@@ -764,9 +764,9 @@ impl WorkerHost<'_> {
             self.send(ScriptEvent::CloseFile);
             return Ok(());
         }
-        // Starting a script refreshes only the caller's windows. Let the
-        // desktop check the peer's pending records against ours before
-        // switching files or committing any of its windows.
+        // A peer can still have newer input on the desktop. Check its
+        // pending records against ours before switching files or
+        // committing any of its windows.
         let peer = &self.files.peers[&target].state;
         let edits = std::iter::once(&peer.window)
             .chain(&peer.others)
@@ -783,15 +783,16 @@ impl WorkerHost<'_> {
             file: target,
             edits,
         });
-        match self.pump(Some(id)) {
-            Some(crate::scripting::Answer::CloseFile(Ok(()))) => {}
+        let result = match self.pump(Some(id)) {
+            Some(crate::scripting::Answer::CloseFile(Ok(()))) => self.close_peer(target),
             Some(crate::scripting::Answer::CloseFile(Err(reason))) => {
                 super::note_failure(reason);
-                return Err(ErrorCode::UNAVAILABLE.into());
+                Err(ErrorCode::UNAVAILABLE.into())
             }
-            _ => return Err(ErrorCode::UNAVAILABLE.into()),
-        }
-        let result = self.close_peer(target);
+            _ => Err(ErrorCode::UNAVAILABLE.into()),
+        };
+        // The desktop may have disabled layout editing even if a close of
+        // the caller interrupted the wait before we read its approval.
         if result.is_err() {
             self.send(ScriptEvent::FileCloseRefused(target));
         }

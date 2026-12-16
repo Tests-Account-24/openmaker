@@ -19,7 +19,7 @@ use std::path::{Path, PathBuf};
 
 use egui::accesskit::Toggled;
 use egui::Role;
-use egui_kittest::kittest::{By, NodeT as _, Queryable};
+use egui_kittest::kittest::{NodeT as _, Queryable};
 use egui_kittest::Harness;
 use fixture::{OCCURRENCE, PHOTO, TABLE};
 use om_data::{DataError, DataProvider};
@@ -457,8 +457,12 @@ fn interactive_container_menus_preserve_the_attachment_on_rejection() {
             } else {
                 common::fill(&mut app, "File:", wrong.to_str().unwrap());
                 press(&mut app, "Insert");
+                // A menu command is one step: the alert names the step,
+                // with no script or line.
+                let alert =
+                    format!("{title}: File is of the wrong file type for import (error 700)");
                 common::wait_until(&mut app, "the wrong-file-type alert", |app| {
-                    app.query(By::new().label_contains("(error 700)")).is_some()
+                    app.query_by_label(&alert).is_some()
                 });
                 app.key_press(egui::Key::Enter);
             }

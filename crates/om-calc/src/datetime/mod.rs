@@ -43,6 +43,10 @@ pub enum TimeStyle {
     TimeOfDay,
     /// A bare hour with AM/PM (`1 PM`).
     HourOnly,
+    /// The clock's time of day (`Get ( CurrentTime )`): shown as
+    /// [`TimeStyle::TimeOfDay`], but kept when a number is added to or
+    /// subtracted from it on the right (spec `calc-functions.md` 6.1.4).
+    Clock,
 }
 
 /// A date.
@@ -363,6 +367,11 @@ impl Timestamp {
 
     pub fn with_separator(self, sep: Option<char>) -> Timestamp {
         Timestamp { sep, ..self }
+    }
+
+    /// A stored time alone, without a date ([`Timestamp::parse_stored`]).
+    pub(crate) fn is_time_only(self) -> bool {
+        self.time_only
     }
 
     /// Explicit conversion supplies the date even for a time-only field.

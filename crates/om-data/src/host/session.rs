@@ -366,8 +366,9 @@ pub struct OpenFile {
 const NO_PANEL: &str = "0\r";
 
 impl SessionInfo {
-    /// A panel query needs the same layout that owns the window's selection.
-    pub(super) fn panel_layout<'a>(
+    /// The window's layout: by the client window's id, since two layouts
+    /// can share a name; a host without one, by name (the first listed).
+    pub(super) fn window_layout<'a>(
         &self,
         schema: &'a CalcSchema,
     ) -> Option<&'a super::LayoutEntry> {
@@ -771,14 +772,17 @@ impl SessionInfo {
                 text(self.active_layout_object.as_deref().unwrap_or_default())
             }
             ACTIVE_LAYOUT_OBJECT_NAME => text(
-                &super::layout_objects::focused_object(
-                    file.schema,
-                    &self.layout_name,
-                    &self.active_field_table_name,
-                    &self.active_field_name,
-                )
-                .and_then(|o| o.name.clone())
-                .unwrap_or_default(),
+                self.window_layout(file.schema)
+                    .and_then(|entry| {
+                        super::layout_objects::focused_object(
+                            file.schema,
+                            entry,
+                            &self.active_field_table_name,
+                            &self.active_field_name,
+                        )
+                    })
+                    .and_then(|o| o.name.as_deref())
+                    .unwrap_or_default(),
             ),
             ACTIVE_MODIFIER_KEYS if desktop => number(self.modifier_keys),
             ACTIVE_RECORD_NUMBER => optional(self.active_record_number),
@@ -853,9 +857,12 @@ impl SessionInfo {
                 self.now
                     .map_or_else(|| today(self.utc_offset), |t| t.date()),
             ))),
+            // The clock style survives `+ 1` and `- 1`, a timestamp's time
+            // of day does not (calc-functions.md 6.1.4).
             CURRENT_TIME => Some(Ok(Value::Time(
                 self.now
-                    .map_or_else(|| time_of_day(self.utc_offset), |t| t.time_of_day()),
+                    .map_or_else(|| time_of_day(self.utc_offset), |t| t.time_of_day())
+                    .with_style(TimeStyle::Clock),
             ))),
             CURRENT_TIMESTAMP => Some(match self.now {
                 Some(t) => Ok(Value::Timestamp(t)),

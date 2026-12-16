@@ -141,12 +141,15 @@ struct Folder(PathBuf);
 
 impl Folder {
     fn new(tag: &str) -> Self {
+        Self::with_script(tag, fixture::script(1, "Greet", Vec::new()))
+    }
+
+    fn with_script(tag: &str, script: om_scripts::Script) -> Self {
         let dir = std::env::temp_dir().join(format!("om-gui-local-{tag}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         // Real files always have a script catalog: one script.
-        let scripts = [fixture::script(1, "Greet", Vec::new())];
-        let mut root = fixture::tree(&scripts, true);
+        let mut root = fixture::tree(&[script], true);
         fixture::add_local_accounts(&mut root);
         add_name_field(&mut root);
         fixture::write_tree(&dir.join(fixture::FILE), &root);
@@ -221,7 +224,12 @@ fn wait_open(app: &mut App) {
 
 #[test]
 fn a_file_on_this_computer_opens_saves_an_edit_and_reopens_with_it() {
-    let folder = Folder::new("edit");
+    let propose = fixture::script(
+        1,
+        "Propose name",
+        vec![fixture::set_field(fixture::NAME, r#""earlier script""#)],
+    );
+    let folder = Folder::with_script("edit", propose);
     let mut app = app();
     common::open_menu(&mut app, "File");
     common::click(&mut app, "Open...");
@@ -239,20 +247,39 @@ fn a_file_on_this_computer_opens_saves_an_edit_and_reopens_with_it() {
     common::wait_until(&mut app, "the save", |app| {
         app.state().is_settled() && !common::editing(app)
     });
-    common::open_menu(&mut app, "File");
-    common::click(&mut app, "Close");
-    common::wait_until(&mut app, "the file to close", |app| !app.state().is_open());
+    let reopen = |app: &mut App| {
+        common::open_menu(app, "File");
+        common::click(app, "Close");
+        common::wait_until(app, "the file to close", |app| !app.state().is_open());
 
-    // File > Open... opens the same chooser.
-    common::show_open_file(&mut app);
-    choose(&mut app, &folder.file());
-    sign_in(&mut app, fixture::PASSWORD);
-    wait_open(&mut app);
+        // File > Open... opens the same chooser.
+        common::show_open_file(app);
+        choose(app, &folder.file());
+        sign_in(app, fixture::PASSWORD);
+        wait_open(app);
+        assert_eq!(
+            common::text_field(app, "Name").value().as_deref(),
+            Some("Edited in the window")
+        );
+        assert!(app.state().error().is_none(), "{:?}", app.state().error());
+    };
+    reopen(&mut app);
+
+    // Typing the saved text back must override a pending Set Field, even
+    // though the editor now agrees with the page on disk.
+    common::open_menu(&mut app, "Scripts");
+    common::click(&mut app, "Propose name");
+    common::wait_until(&mut app, "the script's draft", |app| {
+        app.state().is_settled()
+            && common::text_field(app, "Name").value().as_deref() == Some("earlier script")
+    });
+    replace(&mut app, "Name", "Edited in the window");
     assert_eq!(
         common::text_field(&app, "Name").value().as_deref(),
         Some("Edited in the window")
     );
-    assert!(app.state().error().is_none(), "{:?}", app.state().error());
+    common::save_edited_record(&mut app);
+    reopen(&mut app);
 }
 
 #[test]
@@ -1604,9 +1631,16 @@ fn close_current_uses_the_open_identity_after_a_cross_folder_alias() {
 /// it had pending on it (#307): one New Record made, one committed into
 /// the transaction and edited after, and one a second window made. A
 /// record an earlier transaction saved, with an edit pending in its
-/// window, is not the reverted transaction's and keeps the edit.
+/// window, is not the reverted transaction's and keeps the edit. A field
+/// a second transaction restores reads the restored value after Commit
+/// Records, as FileMaker Pro's does, and Commit Transaction stores it
+/// (script-runtime.md 13.10,
+/// [#1889](https://github.com/OpenMaker-Dev/openmaker/issues/1889)).
+/// Another window on the record reads the saved value meanwhile, as
+/// FileMaker keeps a transaction to its window (8.5; inferred), and both
+/// read it after the revert.
 #[test]
-fn revert_transaction_lets_go_only_of_the_records_it_removes() {
+fn local_transactions_revert_their_own_records_and_read_staged_values() {
     use egui_kittest::kittest::{By, NodeT};
     use om_scripts::{flag, ScriptStep};
     let folder = Folder::new("revert-transaction");
@@ -1628,6 +1662,8 @@ fn revert_transaction_lets_go_only_of_the_records_it_removes() {
         s
     };
     let place = "Get ( RecordNumber ) & \"|\" & Get ( RecordID ) & \"|\" & Get ( FoundCount )";
+    let restored = "Get ( LastError ) & \"/\" & Get ( TransactionOpenState ) & \"/\" & ( Tasks::Count = 1234567 )";
+    let other = "Get ( RecordID ) & \"/\" & Tasks::Count";
     let scripts = [
         fixture::script(
             1,
@@ -1676,7 +1712,7 @@ fn revert_transaction_lets_go_only_of_the_records_it_removes() {
             4,
             "Keep an earlier save",
             vec![
-                capture,
+                capture.clone(),
                 fixture::set_variable("$main", "Get ( WindowName )"),
                 transaction(205, 6),
                 window(122, "\"C\""),
@@ -1692,6 +1728,56 @@ fn revert_transaction_lets_go_only_of_the_records_it_removes() {
                 window(123, "\"C\""),
                 step(75),
                 show("\"saved:\" & Tasks::Name & \"|\" & Get ( FoundCount ) & \"|\" & Get ( LastError )"),
+                step(121),
+            ],
+        ),
+        fixture::script(
+            5,
+            "Restore in a second transaction",
+            vec![
+                capture.clone(),
+                fixture::go_to_record(1),
+                fixture::set_variable("$old", "Tasks::Count"),
+                transaction(205, 6),
+                fixture::set_field(fixture::COUNT, "1234567"),
+                fixture::go_to_record(2),
+                transaction(206, 6),
+                fixture::go_to_record(1),
+                fixture::set_variable("$set", "Tasks::Count = 1234567"),
+                transaction(205, 14),
+                fixture::set_field(fixture::COUNT, "$old"),
+                fixture::set_variable("$field", restored),
+                step(75),
+                fixture::set_variable("$commit", restored),
+                transaction(206, 14),
+                show(&format!(
+                    "\"restored:\" & $set & \"|\" & $field & \"|\" & $commit & \"|\" & {restored} & \"|\" & Tasks::Count"
+                )),
+            ],
+        ),
+        fixture::script(
+            6,
+            "Read in another window",
+            vec![
+                capture,
+                fixture::set_variable("$main", "Get ( WindowName )"),
+                fixture::go_to_record(1),
+                window(122, "\"D\""),
+                window(123, "$main"),
+                transaction(205, 13),
+                fixture::set_field(fixture::COUNT, "1234567"),
+                step(75),
+                fixture::set_variable("$a", "Tasks::Count"),
+                window(123, "\"D\""),
+                fixture::set_variable("$b", other),
+                window(123, "$main"),
+                step(207),
+                transaction(206, 13),
+                fixture::set_variable("$c", "Tasks::Count"),
+                window(123, "\"D\""),
+                show(&format!(
+                    "\"other:\" & $a & \"|\" & $b & \"|\" & $c & \"|\" & {other}"
+                )),
                 step(121),
             ],
         ),
@@ -1712,6 +1798,16 @@ fn revert_transaction_lets_go_only_of_the_records_it_removes() {
         ("Revert committed new", "committed:", "committed:2|2|2"),
         ("Revert another window's", "window:", "window:2|2|2"),
         ("Keep an earlier save", "saved:", "saved:kept|3|0"),
+        (
+            "Restore in a second transaction",
+            "restored:",
+            "restored:1|0/1/0|0/1/0|0/0/0|3",
+        ),
+        (
+            "Read in another window",
+            "other:",
+            "other:1234567|1/3|3|1/3",
+        ),
     ] {
         common::open_menu(&mut app, "Scripts");
         common::click(&mut app, script);
@@ -2816,6 +2912,46 @@ fn related_totals_read_the_first_draft_then_the_saved_amount_until_commit() {
                & "|" & Last ( Notes::Amount ) & "|" & Last ( Notes::Extended )"#,
         )),
     );
+    // Insert Text with Select enters the price on saved rows 2 then 1
+    // and stops at the creation row (script-runtime.md 13.24).
+    let typed_prices = {
+        let amount = fixture::set_field_in(NOTES_OCCURRENCE, AMOUNT, "0").field_spec();
+        let typed = |text| {
+            let mut step = ScriptStep::new(61);
+            step.flags |= flag::SELECT_ALL;
+            step.set_field_spec(0, amount);
+            step.set_text(0, Some(text));
+            step
+        };
+        let mut row = ScriptStep::new(99);
+        row.flags |= flag::MENU_SELECTION | flag::NO_INTERACT | flag::SELECT_ALL;
+        let mut last = row.clone();
+        last.value = 2;
+        row.value = 5;
+        let mut revert = ScriptStep::new(51);
+        revert.flags |= flag::NO_INTERACT;
+        let mut enter = ScriptStep::new(17);
+        enter.set_field_spec(0, amount);
+        let log = fixture::set_variable(
+            "$log",
+            r#"$log & Get ( LastError ) & "/" & Get ( RecordOpenState ) & "/"
+               & Get ( RecordOpenCount ) & ";""#,
+        );
+        let mut steps = vec![fixture::on(86, true), enter.clone()];
+        for (number, text) in [("2", "11"), ("1", "13")] {
+            row.set_calculation(0, Some(&fixture::calc(number)));
+            steps.extend([row.clone(), typed(text), log.clone()]);
+        }
+        steps.extend([
+            revert,
+            log,
+            show(r#""typed " & $log"#),
+            enter,
+            last,
+            typed("11"),
+        ]);
+        steps
+    };
     let mut root = related_tree(&[
         fixture::script(1, "Related total", steps),
         fixture::script(2, "Report on save", vec![report, allow]),
@@ -2853,6 +2989,7 @@ fn related_totals_read_the_first_draft_then_the_saved_amount_until_commit() {
             "Read saved price",
             vec![reading(r#""saved " & Sum ( Notes::Amount )"#)],
         ),
+        fixture::script(19, "Insert typed prices", typed_prices),
     ]);
     fixture::add_field(
         &mut root,
@@ -3505,6 +3642,34 @@ fn related_totals_read_the_first_draft_then_the_saved_amount_until_commit() {
             .as_deref(),
         Some("8")
     );
+
+    // FileMaker Pro 26.1.1 gave 2/2 then 2/3 and Revert closed the
+    // record. Leaving row 2 runs its OnObjectSave dialog.
+    let amounts = || {
+        let rows = om_hbam::HbamFile::open(folder.file())
+            .unwrap()
+            .records(NOTES)
+            .unwrap();
+        rows.iter()
+            .map(|row| row.text(AMOUNT).transpose().unwrap())
+            .collect::<Vec<_>>()
+    };
+    let before = amounts();
+    common::open_menu(&mut app, "Scripts");
+    common::click(&mut app, "Insert typed prices");
+    common::wait_for_label(&mut app, "Saving in state 2");
+    common::click(&mut app, "OK");
+    common::wait_for_label(&mut app, "typed 0/2/2;0/2/3;0/0/0;");
+    common::click(&mut app, "OK");
+    common::wait_until(&mut app, "the refused creation row", |app| {
+        !app.state().script_running()
+            && app
+                .state()
+                .error()
+                .is_some_and(|e| e.contains("not supported here yet"))
+    });
+    assert!(!common::unsaved(&app));
+    assert_eq!(amounts(), before);
 }
 
 fn local_first_related(probe: RelatedProbe) {
@@ -3920,6 +4085,7 @@ fn duplicate_keeps_a_time_only_stamp_and_set_field_supplies_the_date() {
     use om_scripts::ScriptStep;
 
     const STAMP: u64 = 40;
+    const AT: u64 = 41;
     let folder = Folder::new("timestamp-copy");
     let read = r#"GetAsText ( GetField ( "Tasks::Stamp" ) )"#;
     let mut commit = ScriptStep::new(75);
@@ -3938,8 +4104,16 @@ fn duplicate_keeps_a_time_only_stamp_and_set_field_supplies_the_date() {
             ),
             fixture::set_field(STAMP, r#""09:41:43""#),
             fixture::set_variable("$draft", read),
+            commit.clone(),
+            fixture::set_variable("$saved", read),
+            // A Time field holding `13` (an hour alone), which reads as
+            // its stored text, is written into the Timestamp as its time,
+            // not as text the Timestamp cannot read.
+            fixture::set_field(STAMP, r#"GetField ( "Tasks::At" )"#),
             commit,
-            show(&format!(r#"$copy & "|" & $draft & "|" & {read}"#)),
+            show(&format!(
+                r#"$copy & "|" & $draft & "|" & $saved & "|" & {read} & "|" & GetField ( "Tasks::At" )"#
+            )),
         ],
     );
     let mut root = fixture::tree(&[script], true);
@@ -3955,15 +4129,18 @@ fn duplicate_keeps_a_time_only_stamp_and_set_field_supplies_the_date() {
         5,
         r#""""#,
     );
-    root.put(
-        &[
-            &uint_segment(TABLE),
-            &[5],
-            &om_hbam::serial::encode(1),
-            &uint_segment(STAMP),
-        ],
-        om_scripts::text_node(&[], "3:44:33 AM"),
-    );
+    fixture::add_field(&mut root, TABLE, AT, "At", 1, 4, 0, 0, 0);
+    for (field, text) in [(STAMP, "3:44:33 AM"), (AT, "13")] {
+        root.put(
+            &[
+                &uint_segment(TABLE),
+                &[5],
+                &om_hbam::serial::encode(1),
+                &uint_segment(field),
+            ],
+            om_scripts::text_node(&[], text),
+        );
+    }
     fixture::write_tree(&folder.file(), &root);
     let mut app = app();
     common::open_menu(&mut app, "File");
@@ -3975,7 +4152,7 @@ fn duplicate_keeps_a_time_only_stamp_and_set_field_supplies_the_date() {
     common::click(&mut app, "Check stamp");
     common::wait_for_label(
         &mut app,
-        "3:44:33 AM|1/1/0001 9:41:43 AM|1/1/0001 9:41:43 AM",
+        "3:44:33 AM|1/1/0001 9:41:43 AM|1/1/0001 9:41:43 AM|1/1/0001 1:00 PM|13",
     );
     common::click(&mut app, "OK");
 }

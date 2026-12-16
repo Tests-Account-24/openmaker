@@ -359,6 +359,10 @@ fn resolve(
             if callable(min) {
                 return Ok(Token::CustomFunction(Key::from_id(id)));
             }
+        } else if ctx.names.custom_function_shared(text) {
+            // Neither of two custom functions, nor what the name would
+            // find without them.
+            return Err((ErrorCode::FunctionNotFound, span));
         }
         if let Some(b) = catalog::find_builtin(text)
             .filter(|b| callable(b.min_args) && ctx.names.builtin_known(b.id))
@@ -2443,6 +2447,7 @@ mod tests {
             "87 0001",
             "4b",
             "40",
+            "50 00",
         ] {
             let mut deep = hex(header).repeat(n);
             deep.extend([Opcode::GET.0 as u8, 2]);

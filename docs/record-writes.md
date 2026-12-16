@@ -825,6 +825,14 @@ stored-calculation options keep the table read-only.
 [Number comparison](https://github.com/OpenMaker-Dev/openmaker/issues/1133#issuecomment-7204266349),
 [Text comparison](https://github.com/OpenMaker-Dev/openmaker/issues/1133#issuecomment-7204722695)
 
+A script step that writes a table the planner refuses gets error 3,
+OpenMaker's code for an unsupported operation, unless the refusal names
+a code of its own. That holds for a rule OpenMaker cannot evaluate for a
+write and for a definition it cannot read, on the desktop as on
+OpenMaker Server ([#1939](https://github.com/OpenMaker-Dev/openmaker/issues/1939)).
+FileMaker evaluates these definitions natively, so what it returns
+for them is not compared; error 3 is OpenMaker's choice.
+
 A global calculation without the unstored bit can also be present
 during a record write. The planner accepts Text, Number and Date results
 with 1 to 255 repetitions, no validation and only the global, bookkeeping
@@ -1114,8 +1122,8 @@ and portal-row creation are inferred. OpenMaker refuses to resample
 the clock when editing an existing record. Other Timestamp formulas
 using this clock remain unsupported.
 
-A Timestamp cell holding a time alone reads as a time in the file's
-clock format. Its number counts seconds since midnight. A stored date,
+A Timestamp cell holding a time alone reads as the time it holds, its
+stored text. Its number counts seconds since midnight. A stored date,
 including 1/1/0001, remains visible. Explicit `GetAsTimestamp`, a
 Timestamp auto-entry copying that field and a script assigning a bare
 time to a record's Timestamp field supply the date 1/1/0001. The desktop
@@ -1155,9 +1163,10 @@ type conversions and hosted Creation Time into Text remain unsupported.
 An ordinary single-repetition Text field in a local file can
 auto-enter a direct `$$` variable read. A Text value comes from the
 owning file's current script variables, and an unset variable gives an
-empty field. OpenMaker keeps the New Record snapshot through its preview
-and commit. That timing is inferred when the variable changes between
-those two steps. A non-Text value returns error 3 at evaluation.
+empty field. OpenMaker keeps the New Record snapshot through its preview,
+later edits of the open record and commit. That timing is inferred when
+the variable changes between New Record and commit. A non-Text value
+returns error 3 at evaluation.
 The planner checks nested custom functions too. Apart from the
 [local history rule](#local-history-on-an-edit) and the direct script
 locals below, it refuses other script variable reads with error 3,
@@ -1250,8 +1259,11 @@ still does; so does a chain of unstored calculations more than 32 deep,
 past which the calculation host reads them as `?`, or one whose read
 would evaluate unstored calculations more than 65,536 times (the host
 evaluates one on every read, so a chain that reads each step twice
-doubles at each). A loop or an aggregate over repetitions reads one
-again, which planning does not count. Each rule shares an allowance of
+doubles at each). A script step that writes a table refused for such
+an unstored calculation gets error 3, OpenMaker's code for an
+unsupported operation, on the desktop as on OpenMaker Server. A loop or
+an aggregate over repetitions reads one again, which planning does not
+count. Each rule shares an allowance of
 up to 65,536 unstored evaluations across its empty-input probes and
 formula body. Exhaustion during auto-entry or validation refuses the
 write with error 7. FileMaker continues evaluating past that limit. A
@@ -1319,15 +1331,59 @@ A default can stay blank in these cases.
 
 OpenMaker's client supplies stored text to record rules even when the
 text chunks sit beside character formatting
-([#1427](https://github.com/OpenMaker-Dev/openmaker/issues/1427)).
-If the rule keeps the previous text, the original cell retains its
-formatting. FileMaker Pro changed two masked-out slots in the measured
-case. OpenMaker evaluates these inputs as plain text. Apart from the
-[local history rule](#local-history-on-an-edit), it writes changed values
-as plain text. A change to formatting alone cannot be expressed
-by this comparison ([#1429](https://github.com/OpenMaker-Dev/openmaker/issues/1429)).
-For a styled Text global from another table, the client has no stored
-record cell to keep. That separate rule still requires plain session text.
+([#1427](https://github.com/OpenMaker-Dev/openmaker/issues/1427)),
+and with it the character runs of each formatted cell
+([#1429](https://github.com/OpenMaker-Dev/openmaker/issues/1429)).
+A stored or auto-entered calculation reads a formatted Text field with
+its runs. Each stored style reaches the evaluator as an opaque style: an
+id, equal styles sharing one, with no attributes the evaluator can see.
+The evaluator moves them as it moves any styled text (`&`, `Substitute`,
+`Filter`), merging equal neighbours, and the written cell keeps them where
+the result has them. Text the formula adds is stored in the cell's default
+style. A formula that prepends to its formatted previous value therefore
+keeps the old runs at their new UTF-16 offsets, as FileMaker Pro kept the
+run of the [measured history](re/auto-entry.md#a-styled-previous-value). A
+result that keeps the text and its runs leaves the cell as it was, run
+boundaries included. FileMaker Pro changed two masked-out slots in that
+case. Other formulas, and the default style for added text, are inferred.
+Direct edits, held edits committed through the record session or Commit
+Transaction, and imports keep runs this way, inside a transaction too:
+the import holds the formatted cells it computed, and the edits after it
+read them at Commit Transaction.
+
+These return error 3 and write nothing:
+
+- a calculated value with a style the formula sets itself (`TextColor`,
+  `TextStyleAdd`), on a new record too. OpenMaker writes no style it did
+  not read from the cell, so such a value, saved as plain text before
+  #1429, is refused until OpenMaker can store new styles. OpenMaker
+  Server's own script writes use the same rules: they refuse it too;
+- a function that changes the attributes of stored formatting
+  (`TextFontRemove`, `TextColorRemove`, `TextStyleAdd`, ...; not
+  `TextFormatRemove`), or a replacement whose style is laid over a
+  different stored style (`Substitute`, `Replace`), since the result's
+  attributes are not known;
+- `GetAsCSS` or `GetAsSVG` of stored formatting, wherever it occurs in the
+  formula, its custom functions or the unstored calculations it reads.
+  `EvaluationError` and `IsValid` do not hide it;
+- a result that keeps text whose stored formatting OpenMaker cannot read,
+  a change to the formatting of unchanged text, or more character runs
+  than one stored stream holds;
+- a calculation that reads or replaces a formatted cell whose text
+  OpenMaker cannot read exactly, such as a header that does not match its
+  text chunks: it is not read as empty;
+- a lookup that would replace formatted text, since the copied value's
+  formatting is not read.
+
+OpenMaker reads the stream forms the
+[local history rule](#local-history-on-an-edit) accepts. That rule writes
+its own styles. A result that reads no formatted text replaces formatted
+text with plain text. That FileMaker Pro does the same is inferred.
+OpenMaker Server's own writes supply no stored formatting, so they write
+calculated values as plain text; how they read formatted cells is
+[#1428](https://github.com/OpenMaker-Dev/openmaker/issues/1428). For a
+styled Text global from another table, the client has no stored record
+cell to keep. That separate rule still requires plain session text.
 
 Local scripted Text auto-entry supports concatenating a plain Text trigger,
 a literal separator, and a one-argument helper consisting of
@@ -1452,8 +1508,11 @@ does not cover related writes,
 explicit script transactions, hosted or routed writes, or OpenMaker Go.
 In FileMaker Pro a timestamp can trigger a helper both at New Record
 and at Commit after an edit ([native timing](re/auto-entry.md#a-modification-timestamp-and-a-recursive-getfield-helper)).
-Other unsupported custom functions in an auto-enter formula still stop
-planning with error 3.
+Other unsupported custom functions stop planning with error 3, whether
+an auto-enter formula, a validation calculation or a stored calculation
+calls them, or an unstored calculation such a formula reads. Native
+results for these formulas are unmeasured; error 3 is OpenMaker's code
+for the unsupported operation.
 
 **A field validated against a related-values list** (one field's values,
 "Include only related values starting from", file-metadata.md 6.4) is
@@ -1979,8 +2038,13 @@ file's ([#957](https://github.com/OpenMaker-Dev/openmaker/issues/957)):
       asks for (Ctrl+Enter, a click on the layout) does nothing, and an
       action that saves the record first (another record, layout or mode,
       closing the window, a replaced found set) is refused with the bar's
-      reason, before any trigger. Once settled, every window still connected
-      reads its records again. FileMaker has no such report; it is OpenMaker's own.
+      reason, before any trigger. Once the save settles, the desktop and
+      the script worker clear that window's pending edits. A script in
+      another file can then close this one without resubmitting work the
+      user resumed or discarded
+      ([#1919](https://github.com/OpenMaker-Dev/openmaker/issues/1919)).
+      Every connected window reads its records again. The recovery bar
+      is OpenMaker's own. FileMaker Pro has no such report.
     - **Check Again** (`DataProvider::reconcile_save`) reads back each
       file whose outcome is unknown and compares it with the values its
       commit computed and with what was there before (`read_back`). Nothing
@@ -2108,12 +2172,17 @@ implemented for globals, stays display-only. Supported global fields
 stay editable while a related file needed by another field's write rules
 is still closed. Temporal entry uses the shared typed-global operation and
 the file's entry parser: invalid Date/Timestamp (500) or Time (501) text
-keeps its draft and leaves the session value unchanged. Complete accepted
-Date text survives calculation readback. Time/Timestamp readback uses the
-file locale and the layout object's supported data format, rather than
-preserving the typed spelling. This follows Claris's documented display
-model (script-runtime.md "Globals") as an inferred choice; native global
-readback, field-exit timing and local-file GUI parity remain unmeasured.
+keeps its draft and leaves the session value unchanged. Accepted Date,
+Time and Timestamp text survives calculation readback, as a record
+field's stored text does: a Time global typed `13:30` reads `13:30` in a
+calculation, not `13:30:00` (calc-values.md, "Stored time and timestamp
+text"). What a field object shows is a separate step: one whose data
+format is as entered shows that text, as FileMaker Pro shows a record
+field typed so (write-path.md 1.4), and one with a format of its own
+formats the value (data-format.md). That a global, or a portal row,
+reads and shows its typed text as a record field does is inferred;
+native global readback, field-exit timing and local-file GUI parity
+remain unmeasured.
 Scripts use a separate assignment operation. A calculation field with
 global storage refuses assignment with error 201 and keeps its value.
 A normal global data field with an auto-enter calculation still follows
@@ -2456,17 +2525,17 @@ the starting occurrence, must be as FileMaker Pro writes them. It holds:
   auto-entry, copying a single-repetition stored Text, Number or Date
   value (a data field or a stored calculation), or a stored Date copying
   a stored Date under the same conditions. They retain the stored text,
-  as FileMaker Server did in battery s43 (auto-entry.md, Lookups). These
-  are the types both hosts read with their stored text. A related date
-  field holding text that is no date refuses the write with error 3 (the
-  desktop reads it as text, OpenMaker Server's scripts as `?`; FileMaker
-  copies the text). Times and timestamps lose their stored text when read
-  (`01:02:03.500` reads as `1:02:03.5`), and a date field holding other
-  text reads as text in calculations where FileMaker reads an invalid
-  date (`+ 1` gives 1/1/0001). Lookups of times and timestamps and of
-  numbers into a date field keep the table read-only. Text into Date
-  also keeps it read-only outside the local cases below ([#235](https://github.com/OpenMaker-Dev/openmaker/issues/235),
-  [#236](https://github.com/OpenMaker-Dev/openmaker/issues/236));
+  as FileMaker Server did in battery s43 (auto-entry.md, Lookups). A
+  related date field holding text that is no date refuses the write with
+  error 3 (the desktop reads it as an invalid date, OpenMaker Server's
+  scripts as `?`; FileMaker copies the text). Both hosts also read times
+  and timestamps with their stored text (calc-values.md, "Stored time and
+  timestamp text"), but what a lookup copies from them is unmeasured:
+  lookups of times and timestamps keep the table read-only
+  ([#1975](https://github.com/OpenMaker-Dev/openmaker/issues/1975)), as
+  do lookups of numbers into a date field. Text into Date also keeps it
+  read-only outside the local cases below
+  ([#1944](https://github.com/OpenMaker-Dev/openmaker/issues/1944));
 - on the local desktop, a Text lookup (`0x00000400`) through one
   unsorted equality from a Number with a non-replacing auto-enter
   calculation (`0x00000008`) to an indexed stored Text calculation

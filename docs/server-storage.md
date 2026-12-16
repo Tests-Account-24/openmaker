@@ -72,8 +72,11 @@ Both engines keep these, and a difference between them is a bug:
    covers requests that succeed and refusals the protocol defines. What a
    client sees when storage itself fails is specified in section 5.
 2. **Always an `.fmp12`.** A hosted file can be exported at any time as an
-   `.fmp12` that FileMaker opens. It holds exactly the file's key tree:
-   every node with its kind and value, empty lists included. Its page 0 is
+   `.fmp12` that FileMaker opens. It holds what the file engine's save of
+   the same tree holds: every node with its kind and value, empty lists
+   included, written as the file writer writes it (a value over 1,000
+   bytes in pieces, a list with an empty value as a bare list, section 5,
+   "The refusal before logging"). Its page 0 is
    the imported one except for the fields a writer maintains, the
    clean-close flag and the change number
    ([hbam-writer.md](re/hbam-writer.md) 5.1). Container data FileMaker
@@ -2187,11 +2190,9 @@ answers every call as the file engine's does:
   change's, not a savepoint's: no savepoint taken back or unwound forgets
   it, and the change is refused from then on and never stored, while a
   refusal of what the file cannot hold stays with its savepoint, as in the
-  file engine's journal. A write of op73's upkeep whose own read failed
-  ends the work as a read that failed. Not built: elsewhere a write's
-  error does not tell a failed read from such a refusal, so op73's
-  per-record container store can take one for a library refusal and go on
-  to the end of its work before the change fails
+  file engine's journal. A write whose own read fails answers it as such
+  (`WriteError::Unread`), so op73's per-record container store ends the
+  work there rather than taking it for a library refusal
   ([#1833](https://github.com/OpenMaker-Dev/openmaker/issues/1833)).
 - **Its loan** is a frozen version taken once the waiting writes are
   applied, read at the lent path. A read that fails as the backing looks
@@ -2210,16 +2211,40 @@ answers every call as the file engine's does:
   kept counts, the bases, and the count of changes against which the
   accounts were last decoded) is kept by each savepoint level as the
   journal keeps it, so that both backings give the same.
-- **A write past what the store holds** (section 6.11: 64 segments, 65,535
-  bytes of path or of value) is refused, with nothing applied, and
-  recorded. The file engine accepts such a value: a checked upload (op13)
-  of one 70,000-byte leaf is held whole in memory and saved as a list of
-  71 nodes, its length and 70 pieces of 1,000 bytes, as the writer saves
-  every value over 1,000 bytes (`om_hbam::writer`, which refuses only a
-  value past 4 GiB). Where the file engine accepts a value over 65,535
-  bytes, the store engine must split it as the writer does or refuse the
-  write; that is not built, and belongs to the step that refuses a change
-  before it is logged
+- **A value over 65,535 bytes**, more than a node of the store holds
+  (section 6.11), is held as the file writer saves it: a list of its
+  length (key `00`, four bytes big-endian) and its pieces of 1,000 bytes
+  keyed 1, 2, ... (`om_hbam::writer::MAX_INLINE_VALUE`), so that the
+  version exports as the file engine's save of the same tree, byte for
+  byte (the writer writes a whole value and that list alike). The file
+  engine holds the value whole until it saves, refusing only one past 4
+  GiB, and reads the pieces once it loads the file again, as the store
+  holds them. Lifting the store's bound instead would need another page
+  format (its value lengths are two bytes) for one value no client can
+  send. No request carries such a value in one node: op13's terminal value
+  has a two-byte length (`om_protocol::write::Upload`), and so has every
+  slot of an op13, op14, op70 or op88 payload (`om_hbam::slot`, value
+  class 7). The server's own values are put in pieces above 1,000 bytes as
+  they are made (`om_scripts::text_node` and `bytes_node`,
+  `om_data::containers::stream_node`), and a record-id list's entries hold
+  at most 496 bytes (`om_hbam::RidList`). One is not: Set Next Serial
+  Value stores a field's next serial value whole
+  (`writes::set_next_serial`), and a server script can give it any text.
+  Within the change that writes it, the backing reads such a value as the
+  file engine's tree holds it, a leaf of the whole value with nothing
+  beneath it (`engine::backing::store::AsFileEngine`): the change's reads,
+  a checked put's look for a value on its path, the catalog and accounts
+  it reads again and a loan, so that a value in pieces whose piece is
+  itself over 65,535 bytes is a value to both (review of #1838, round 3).
+  A write in the upkeep beneath such a value, which the file engine makes
+  a list holding it and its save refuses, is not made in the store: what
+  is read there differs until the change is refused on both. After the
+  change, the engines differ only in memory, until the file engine loads
+  the file again: a later change reads the pieces on the store engine,
+  and a download of that node gives an empty stream on the file engine
+  (`to_wire` cannot write the value) and the pieces on the store engine,
+  which is what the file engine sends once it has loaded its save. The
+  shadow counts it as a stated difference
   ([#764](https://github.com/OpenMaker-Dev/openmaker/issues/764)).
 - **A read with a limit** (a subtree or a page of subtrees asked for
   with a limit of bytes) is not answered as the file engine answers it:
@@ -2242,6 +2267,140 @@ answers every call as the file engine's does:
   (pinned by `a_node_with_children_and_no_list_flag_answers_otherwise_on_each_backing`).
   What the store engine holds of such a file is decided with the other
   shapes its import refuses (#792).
+
+**The refusal before logging.** The store engine's version is one its
+export can always write: the import checks every node
+(`engine::paged::check`), and before a change would be logged the store
+engine's backing checks what the change made (`StoreBacking::refusal`), so
+that it refuses exactly the changes whose save fails on content on the
+file engine: those `om_hbam::writer::rebuild` refuses, and those with a
+write the transaction refused (`SaveError::NotWritten` of `InvalidData`).
+It checks, over the change's net edits (`StoreBacking::net`):
+
+1. every node put, and every ancestor a put makes or turns into a list:
+   `om_hbam::writer::unwritable_key` (a segment over 219 bytes, a path
+   deeper than 16, a list holding a value, a list or a value in pieces at
+   the deepest level, an item no page holds);
+2. every list an operation gave whole to `Transaction::replace`, as the
+   file engine's tree holds it after the change's later writes: its
+   children in strictly increasing key order, without repeats, as the
+   writer requires (an op13 upload out of order fails the file engine's
+   save, [#1244](https://github.com/OpenMaker-Dev/openmaker/issues/1244)),
+   where the store's tree would put them in order and hold them;
+3. a write the transaction refused (`Transaction::refuse`), as on the file
+   engine;
+4. the store's own bounds (`om_store::tree::check_edits`: 64 segments and
+   65,535 bytes of path), checked as each write is made, since the draft
+   cannot hold more; the writer's bounds are tighter (16 segments of at
+   most 219 bytes), so check 1 refuses such a path at the latest;
+5. the export index's bound for every new path, counted as the writer
+   writes the node (`om_hbam::writer::written_entry_cost` at most
+   `MAX_INDEX_ENTRY`, 1,019 bytes): a value over 1,000 bytes is written as
+   a list of its pieces, whose fences and piece keys under the node's path
+   can begin a page, so it costs its path's keys and 7 bytes more (8 from
+   16,512 pieces on, whose last key takes three bytes), where a shorter
+   value costs them and 4. A value held in pieces is counted once, by its
+   length, whenever the change puts a piece of it: also where a list stood
+   at its path before the change, which is the same list after it, so that
+   no net edit puts the node itself (round 4). That is what the import
+   checks of every node of the file the writer writes, so the store
+   refuses a change exactly where its own import would refuse the export
+   of it (review of #1838, round 3).
+
+What the change holds otherwise than the file engine (a value held in
+pieces; what lies past the store's bounds, with the writer's verdict on
+it) is kept by each savepoint level, and settled by every later write at,
+above or beneath its path as the file engine's tree there then is: also
+by a write that changes nothing in the store, so that a node the store
+could not hold, then removed, is forgotten. Where a write gives a list out
+of key order or with a key repeated, the backing keeps the file engine's
+tree there for the rest of the change (`engine::backing::store::Given`):
+the file engine finds a child in such a list by a binary search of the
+order given, which can find another node than the store's search of key
+order, or none, so a later write there changes another node, a put's
+check (`put_refusals`) can take a put the store refuses, and a savepoint
+taken back puts each node back by the same search, elsewhere than it was
+or with the list in key order again. Each write at, above or beneath it
+is made there as the file engine makes it and kept in a journal of the
+savepoint level as the file engine's journal keeps it, and a level taken
+back is rolled back there the same way. While that tree is out of order
+the check is the writer's walk of it; once it is in key order the store
+is given it, so that a list given out of order and then put in order, by
+a write or by a take-back, is stored on both. Under a key such a list
+repeats the store holds the node given last, each put replacing the one
+before it with everything beneath: a value over 65,535 bytes at or beneath
+an earlier node under that key is not noted as held in pieces, since the
+store holds none of it, and reads beside it join no pieces (round 4).
+A write past the store's bounds makes in the store the ancestors the file
+engine's put makes (lists, a value among them a list holding it), so that
+only the part past the bounds differs, and its verdict is kept where that
+part begins (`engine::backing::store::Held`).
+
+A refused change is not stored: nothing of it is kept, and the reply is
+the failed save's, from the same code (`Outcome::not_stored` with
+storage error 800, the locks taken back, staged uploads as a failed save
+leaves them). What the writer accepts and writes in another shape is
+held as the file engine holds it in memory and exported as its save
+writes it: a list with an empty value as a bare list
+([#754](https://github.com/OpenMaker-Dev/openmaker/issues/754)), a value
+of 1,001 to 65,535 bytes in pieces. The one stated difference is check
+5: the file engine fails its save only when its whole index passes 16
+levels, which no check of one path can know, so a path past the bound is
+refused where the file engine may store it. It does store the measured
+cases: a value of 1,001 to 131,073 bytes under keys that cost 1,013 to
+1,015 bytes, which the store engine refuses, is saved by the file engine
+(`the_index_bound_is_where_the_store_engines_import_refuses_the_export`). No request FileMaker Pro
+sends reaches it: FileMaker's 66 templates reach 155 bytes against
+1,019, and a catalog's keys are short ids; only an op13 upload of many
+keys of up to 219 bytes each does. The shapes oracle
+(`engine::tests::export_refusal_oracle`: the shaped trees of
+[#751](https://github.com/OpenMaker-Dev/openmaker/pull/751), every kind
+of operation and hostile op13 uploads, each saved for real) and the
+shadow compare every other case and count that one, and the oracle
+exports every version both store, from the change number the file
+engine's save started from, and compares it with the file that save
+wrote, byte for byte.
+
+The shapes the import refuses
+([#792](https://github.com/OpenMaker-Dev/openmaker/issues/792)), on the
+write side:
+
+- **A list with an empty value** ([#754](https://github.com/OpenMaker-Dev/openmaker/issues/754)) can be uploaded (op13: a push slot
+  with a zero-length value). The store engine's backing holds it as the
+  file engine holds it in memory, so every read of the transaction, and a
+  write at, beneath or above it, answers alike, and its export writes a
+  bare list, as the file engine's save does. Once the file engine has
+  loaded that save again it reads a bare list where the store keeps the
+  empty value: a download of the node then differs in that one value, on
+  the first load after the save that wrote it and from then on. That is a
+  stated difference, which the shadow counts at the operation that stores
+  it (below); no FileMaker Pro 26 template holds such a list, and what
+  FileMaker does with one is unmeasured
+  ([#754](https://github.com/OpenMaker-Dev/openmaker/issues/754)).
+- **A value of 1,001 to 65,535 bytes held whole** comes from any upload or
+  commit with a value over 1,000 bytes. It is held whole on both, and
+  exported in pieces as the save writes it; after a load the file engine
+  reads the pieces, which every reader of a value reads alike
+  (`OwnedNode::assembled`, `om_scripts::node_bytes`).
+- **A value over 65,535 bytes**: held in the writer's pieces (above).
+- **A path whose export index entry could pass 1,019 bytes**: refused
+  before logging, check 5, the stated difference above.
+- **What the writer cannot write** (a segment over 219 bytes or empty, a
+  path deeper than 16, a list holding a value, a value under a value):
+  refused before logging by check 1, where the file engine's save fails on
+  it, with the same reply.
+- **Children out of order or repeated**: refused before logging by check
+  2, as the file engine's save fails.
+- **A node with children and no list flag**, and **a node neither a list
+  nor a value**, are not written by any operation: an upload pushes every
+  node that has children, a write beneath a node makes it a list on both
+  engines, and the second arises only on the file engine, from the first,
+  when its last child goes. A file holding the first is one the import
+  refuses: the store engine does not host it, and the shadow makes no twin
+  of it and counts it (above).
+- **Page 0 the writer does not write, and the five shapes
+  `om_hbam::stream` refuses**: no operation writes page 0 or the page
+  chain.
 
 It logs nothing yet: the store engine hosts its files read-only, and
 `View::changed_since` answers by the version, as the file engine's tree
@@ -2277,6 +2436,14 @@ Compared for each operation:
   order; and what the operation keeps of its locks to release or take
   back;
 - the draws, in number, kind and order;
+- how the change ended against the store engine's refusal before logging:
+  a save that failed on content (`InvalidData`) is refused by the store
+  engine with the same error, whose text the reply carries, so the reply
+  is the same (counted as refused alike); a change the file engine stored,
+  the store engine would store; a change the file engine keeps unsaved (a
+  file hosted read-only, an operation that saves nothing) and the store
+  engine refuses is counted, as are the stated differences (a path past
+  the index bound, a value held in pieces); `shadow::FileEnd`;
 - once the file engine stored the change or took it back, the tree node
   for node and kind for kind at and beneath every path either backing
   changed (the trees being equal elsewhere since the twin was made,
@@ -2291,17 +2458,35 @@ twin, and counted with the reason: an account edit that carries
 passwords, which are never copied; and the operations of a file whose
 tree holds a value or a path past what the store holds, or a node with
 children and no list flag, each counted apart. Counted differences: a
-write past what the store holds, which the file engine accepts (above).
+value over 65,535 bytes, which the store holds in the writer's pieces and
+the file engine whole until it loads its save again (above); a list
+carrying an empty value, stored, which the file engine's next load reads
+as a bare list (above); and a write past what the store holds, which no
+operation is known to make. Each is counted only when the file engine
+kept the change, which is known once its save ended: a change it refused
+on content is compared with the refusal before logging as any other (a
+list carrying an empty value and a key repeated, refused alike; review
+of #1838, round 3).
 Counted too: net edits past one entry's bounds, which this store does
 not log yet; and an operation whose failed save took an index the file
 cannot hold out of the file engine's tree, whose outcome is compared and
-whose tree and state are not. The oracles print what was compared, taken
-back, not run and counted at their end when the shadow is on. A
-difference panics with where it is and no content of the file: kinds,
-counts, short digests, and paths whose segments that can hold content
-(anything beneath a field's index, whose keys are the text indexed, and
-any segment longer than an id) are printed as their length. The write
-check (`Server::checking_reads`) and the oracles switch the shadow on when
+whose tree, state and end are not. That is one of the three ways a save
+can fail on content already in the tree before the change, which the
+refusal before logging, checking what the change made, does not see: a
+file loaded with content its writer cannot write is hosted read-only
+(`ReadOnlyCause::Unwritable`), so none of its changes is saved; an index
+a read left waiting, dropped by the save (counted, as above); and a change
+the file engine kept unsaved (a server script's op71), refused before
+logging where it was made (counted, `UNSAVED_REFUSED`). Every version the
+store engine holds is one its writer writes (its import refuses the
+rest, and every entry is checked), so none arises there. The oracles print what was compared,
+taken back, refused alike, not run and counted at their end when the
+shadow is on. A difference panics with where it is and no content of the
+file: kinds, counts, short digests, and paths whose segments that can hold
+content (anything beneath a field's index, whose keys are the text
+indexed, and any segment longer than an id) are printed as their length.
+The write check (`Server::checking_reads`) and the oracles switch the
+shadow on when
 `OM_STORE_SHADOW` is set to anything but `0`; it is off otherwise, as it
 made om-server's suite take 1.9 times as long
 (docs/performance/transaction-backings.md). `OM_STORE_SHADOW_LOG` notes
@@ -2781,6 +2966,52 @@ first, each with the test view's runs of its tests:
    compared after the failure with itself before and, run again, with a
    twin that saw no failure).
 
+   Every other operation that runs over a transaction follows one rule,
+   OpenMaker's own, on both engines: a transaction that met a read of the
+   file that failed is never stored, and nothing of it is kept in memory
+   (`engine::file::unread_rule`), whether the operation saves at once or
+   leaves its change for a later save, as a server script's op71 leaves its
+   reservation for its commit: otherwise a counter or a lock put after the
+   failed read would be saved by that later save. The transaction notes the
+   first such read (`Transaction::failed_read`): one of its reads, its
+   loan's, a write's own (`WriteError::Unread`, so that a write's error
+   tells a read that failed from a refusal of what the file cannot hold,
+   and op73's container stores end the work there,
+   [#1833](https://github.com/OpenMaker-Dev/openmaker/issues/1833)), and
+   those the store engine's backing makes for itself. Everything the
+   operation changed is taken back, and its reply is its storage error
+   800, "a read of the file failed", and no more (`Outcome::unread`),
+   whatever its run answered: an account edit answers that it was not
+   written; an authoring edit (op240) answers 800, "The file could not be
+   saved (a read of the file failed)", and what the file keeps (nothing
+   changed), where its run may have answered the read's own error, whose
+   text names what it read
+   ([#1864](https://github.com/OpenMaker-Dev/openmaker/issues/1864));
+   the others as a save that failed (op71, a server script's too, and op72
+   with status 800 and no id or value, op13 and op86's schema instructions with the storage
+   error, a find's indexes not stored, op88 with status 800, op87 with its
+   failure count, op240's Save as failed, a found set as not kept). The
+   rule goes by the operation's kind, so it also answers a request that
+   only reads: op72 with flags 0, op87 with a delta of 0 and op240's Save
+   answer 800 on a failed read, where op72 answered from what the failed
+   read left (status 0 and a value) before the rule. OpenMaker's choice:
+   FileMaker's answer to a failed read is unmeasured. Some of
+   these operations read through `.ok()`, which turns a failed read into
+   something else: op86's member-key counter
+   (`schema::write_member_keys`), which would put a counter lower than the
+   stored one; Set Next Serial Value's serial and field definition
+   (`writes::set_next_serial`), which would set the serial counting from
+   1; and the account edits' reads of the accounts, their index and a
+   privilege set (`hosting`), which answered an account missing or not
+   allowed. Under the rule none of these is stored. The file engine's
+   reads never fail, so on it the rule is met only in a test:
+   `engine::tests::every_operation_that_meets_a_failed_read_stores_nothing`
+   fails each read of every kind of operation in turn on both engines'
+   backings, and
+   `every_operation_that_meets_a_failed_page_read_on_the_store_engine_stores_nothing`
+   each read of a page beneath the store engine's backing, once and for
+   good.
+
    What the store engine will need of this: no step holds a table's
    records or its library whole, but three things are held in memory
    whole, as they were before: an index built for the work (about 730 MB
@@ -3024,7 +3255,10 @@ rule 4 (section 2), and `submit` reads it for every operation
   file (`store::SaveError::NotWritten`), so the file on disk is as it was
   and the copy the save made is gone. Everything the operation changed is
   taken back, and the reply is its storage error, with no notices
-  (`Outcome::not_stored`);
+  (`Outcome::not_stored`). The store engine refuses before logging exactly
+  what this save fails on content, with the same error, and so the same
+  reply ("The refusal before logging", above), and a change that met a
+  read that failed is not stored on either engine ("A read that fails");
 - *unknown*: the rename succeeded and flushing the folder after it failed
   (`store::SaveError::Unknown`). The renamed file holds the change, which
   may or may not survive a crash. The reply is the storage error, with no
@@ -4119,7 +4353,9 @@ store take unbounded memory or disk:
 
 - an item's encoded path and its value are each at most 64 KiB, the
   largest value the format's length fields allow; import refuses a file
-  beyond that;
+  beyond that, and a value an operation writes past it is held as the
+  file writer saves it, in pieces of 1,000 bytes (section 5, "A value
+  over 65,535 bytes");
 - a file's paths are held to the smaller of the store's bound above and
   what the file writer writes (`om_hbam::writer`): segments of at most 219
   bytes, 16 deep, and an entry of at most 1,019 bytes in the writer's

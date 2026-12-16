@@ -228,6 +228,7 @@ mod tests {
             size: Some(10),
             color: Some(0x010203),
             flags: BOLD | ITALIC | UNDERLINE | STRIKETHROUGH,
+            opaque: None,
         };
         assert_eq!(
             style_css(&style),

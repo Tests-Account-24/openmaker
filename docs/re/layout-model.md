@@ -2342,8 +2342,21 @@ color. A Text object with only its top edge enabled retained red and
 (solid, 5), and only the top drew. Removing that last style left all
 edges invisible and the Inspector showed None, with the width and color
 still present. A control with all four styles set to solid drew all four
-edges. Other object kinds and modes were not checked.
+edges. That trial covered only Text objects in Browse.
 [Native comparison](https://github.com/OpenMaker-Dev/openmaker/issues/1091#issuecomment-7191245927)
+
+[O, FileMaker Pro on macOS, version unknown] In a Browse screenshot
+of two scrolling portals, the normal rows (component 12) had a 1 pt
+width and grey color on every edge in the file. One row style had
+no line styles. The other had only a solid right edge. Neither portal
+used alternate rows. Neither showed horizontal rules through the
+unused slots. A vertical sample through the first portal, clear of
+the fields, was white across the saved line, the creation row and
+the empty area below them. The second portal's unused area was
+uniform grey. [I] A portal row, like a Text object, omits the line
+when the edge has no resolved style. [U] Active and alternate rows
+with their own overrides were not measured.
+[Portal row comparison](https://github.com/OpenMaker-Dev/openmaker/issues/1926)
 
 [O] Where a field's text sits when its style stores no vertical align (611).
 None of the 156 field objects of the six English starters resolves 611 from
@@ -3271,23 +3284,40 @@ OpenMaker's runtime (`om-gui` `web_viewer`, the `web-viewer` feature):
       still draws at 1: sharp, but half the size of the native window. [I]
       `WINIT_X11_SCALE_FACTOR=2` (or an `Xft.dpi` of 192) would give it the
       desktop's scale (not tried).
-    - WebKitGTK, in the app's process, takes GDK's scale from
-      `GDK_SCALE`, which some desktops set for X11 apps (Omarchy sets 2);
-      its pages then draw at that scale within objects the app draws at 1
+    - **Pages** follow the window's scale, not GDK's
       ([#1086](https://github.com/OpenMaker-Dev/openmaker/issues/1086)).
+      WebKitGTK runs in the app's process, where GDK takes its scale from
+      `GDK_SCALE` when it is set (some desktops set it for every X11 app;
+      Omarchy sets 2), else from XSETTINGS, else 1. With `GDK_SCALE` set,
+      the web viewers' GDK scale is the app's pixels per point rounded up
+      (GTK 3 has whole scales only), set once as GTK starts: a later change
+      would move the pages' child windows. Without it GDK's own scale is
+      kept, as it goes with the font resolution the desktop gives GTK [I].
+      Each page's zoom is the document's times the window's pixels per
+      point over GDK's scale, so a CSS pixel is a point of the layout at
+      the document's zoom [I, OpenMaker's choice; FileMaker Pro has no
+      Linux client]. Measured 2026-12-15 under Xvfb (WebKitGTK 2.54.3,
+      GTK 3.24.52) with `tests/web_viewer_native.rs`: at winit's scale 1
+      the page is the same, pixel for pixel, with `GDK_SCALE` 2, 1 and
+      unset; at `WINIT_X11_SCALE_FACTOR` 1.5 and 2, with `GDK_SCALE=2` and
+      unset, it fills its object at the window's scale. Not looked at:
+      what GTK draws for a page at GDK's scale rather than the page's zoom
+      (a `<select>`'s list, the context menu), which keeps the desktop's
+      scale without `GDK_SCALE` and the first window's with it, and
+      `GDK_DPI_SCALE`, which is left as set.
   - **Input** is X11's, with XIM for input methods (not measured).
   - **The clipboard** is X selections (arboard), which the compositor shares
     with Wayland applications.
 
-  A test runs the real event loop with `WAYLAND_DISPLAY` naming no socket.
+  A test runs the real event loop with `WAYLAND_DISPLAY` naming no socket
+  and `GDK_SCALE=2`, and checks the page's size and clicks its button in
+  the window's pixels at the scale winit gives it.
   `tests/web_viewer_native.rs`, built from
   [#1087](https://github.com/OpenMaker-Dev/openmaker/pull/1087)'s first
   revision (its shared-memory choice on NVIDIA's driver; without it the page
   stays blank there,
   [#1085](https://github.com/OpenMaker-Dev/openmaker/issues/1085)), passed
-  on Hyprland's XWayland at scale 1 with `GDK_SCALE` unset; with
-  `GDK_SCALE=2` its click on the page misses
-  ([#1086](https://github.com/OpenMaker-Dev/openmaker/issues/1086)). A native
+  on Hyprland's XWayland at scale 1 with `GDK_SCALE` unset. A native
   Wayland backend was studied and prototyped in
   [#323](https://github.com/OpenMaker-Dev/openmaker/issues/323).
 - Every window shows its own views. eframe 0.37 gives out only the root

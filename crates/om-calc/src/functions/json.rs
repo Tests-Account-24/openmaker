@@ -217,7 +217,7 @@ fn unfailure(text: &str) -> Failed {
 /// an empty document, `JSONGetElement ( 5 ; "" )` a bad root).
 fn text_document(v: &Value, cx: &Ctx) -> String {
     match v {
-        Value::Text(_) | Value::Container(_) => v.to_text(cx).into_string(),
+        Value::Text(_) | Value::InvalidDate(_) | Value::Container(_) => v.to_text(cx).into_string(),
         _ => String::new(),
     }
 }
@@ -236,7 +236,7 @@ fn path_for(arg: &Value, root: &Json, cx: &Ctx) -> std::result::Result<Vec<Seg>,
 
 fn whole_number(arg: &Value, cx: &Ctx) -> Option<i64> {
     let n = match arg {
-        Value::Text(t) => {
+        Value::Text(t) | Value::InvalidDate(t) => {
             let s = t.as_str().trim_matches(|c: char| c.is_ascii_whitespace());
             let decimal = cx.locale.decimal_separator;
             if !is_number_text(s, decimal) {

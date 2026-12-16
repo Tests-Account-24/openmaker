@@ -1,6 +1,7 @@
 //! A stored date retains its entered text and styling through field reads.
 //! Native Pro preserves those for GetAsText and text-result calculations;
 //! GetAsDate and arithmetic instead produce a normalized, unstyled date.
+//! Stored times and timestamps keep their text the same way.
 //! All fields and values in these regressions are synthetic.
 
 use om_data::calc::eval::{evaluate_text, Context, Variables};
@@ -40,7 +41,11 @@ fn schema() -> CalcSchema {
     schema.add_table(TABLE, "Records");
     schema.add_occurrence(OCCURRENCE, "Records", TABLE);
     schema.add_field(TABLE, FieldDef::data(1, "Due", ValueType::Date));
+    schema.add_field(TABLE, FieldDef::data(4, "At", ValueType::Time));
+    schema.add_field(TABLE, FieldDef::data(5, "Stamp", ValueType::Timestamp));
     for (id, name, ty, text) in [
+        (6, "Time copy", ValueType::Time, "At"),
+        (7, "Stamp copy", ValueType::Timestamp, "Stamp"),
         (2, "Date copy", ValueType::Date, "Due"),
         (
             3,
@@ -103,6 +108,57 @@ fn field_and_nested_calculation_reads_keep_entered_text_and_color() {
 }
 
 #[test]
+fn stored_times_and_timestamps_keep_their_text() {
+    let schema = schema();
+    let cx = Ctx::new(&schema.locale, today());
+    let mut source = MemorySource::new();
+    for (record, at, stamp) in [
+        (1, "01:02:03.500", "11/14/2026 14:45:53"),
+        (2, "13:30", "9:41:43 AM"),
+    ] {
+        let mut row = RecordValues::default();
+        row.set(4, 1, stored_value(at, ValueType::Time, &cx));
+        row.set(5, 1, stored_value(stamp, ValueType::Timestamp, &cx));
+        source.put_record(TABLE, record, row);
+    }
+    let info = SessionInfo::default();
+    let (mut locals, mut globals) = (Variables::new(), Variables::new());
+    let mut host = FileHost::new(
+        FileCalc::new(&schema, &source, today()),
+        &info,
+        &mut locals,
+        &mut globals,
+    );
+    // Text reads and a calculation of the field's own type keep the stored
+    // text; casts and arithmetic give ordinary values. A time alone in a
+    // Timestamp gets its date when declared a timestamp (auto-entry.md,
+    // "Get ( CurrentTimeUTCMilliseconds )").
+    for (record, expression, expected) in [
+        (1, "At & \"\"", "01:02:03.500"),
+        (1, "GetAsText ( At )", "01:02:03.500"),
+        (1, "Time copy", "01:02:03.500"),
+        (1, "At + 60", "1:03:03.5"),
+        (1, "GetAsTime ( At )", "1:02:03.5"),
+        (1, "Stamp & \"\"", "11/14/2026 14:45:53"),
+        (1, "Stamp copy", "11/14/2026 14:45:53"),
+        (1, "Stamp + 1", "11/14/2026 2:45:54 PM"),
+        (1, "GetAsTimestamp ( Stamp )", "11/14/2026 2:45:53 PM"),
+        (
+            1,
+            "Hour ( Stamp ) & \" \" & ( At = Time ( 1 ; 2 ; 3.5 ) )",
+            "14 1",
+        ),
+        (2, "At & \" \" & Hour ( At )", "13:30 13"),
+        (2, "Stamp & \"\"", "9:41:43 AM"),
+        (2, "Stamp copy", "01/01/0001 9:41:43 AM"),
+    ] {
+        let result = evaluate_text(expression, &mut host, &Context::record(OCCURRENCE, record));
+        assert_eq!(result.code(), 0, "{expression}");
+        assert_eq!(result.value.to_text(&cx).as_str(), expected, "{expression}");
+    }
+}
+
+#[test]
 fn stored_dates_still_compute_and_compare_as_dates_not_their_display_text() {
     let locale = locale();
     let cx = Ctx::new(&locale, today());
@@ -130,14 +186,51 @@ fn stored_dates_still_compute_and_compare_as_dates_not_their_display_text() {
 }
 
 #[test]
-fn empty_and_invalid_stored_dates_keep_the_existing_behavior() {
-    let locale = locale();
-    let cx = Ctx::new(&locale, today());
+fn empty_and_invalid_stored_dates() {
+    let schema = schema();
+    let cx = Ctx::new(&schema.locale, today());
     let empty = stored_value("", ValueType::Date, &cx);
     assert!(empty.is_empty());
     assert_eq!(empty.value_type(), ValueType::Date);
-    let invalid = stored_text(red("not a date"), ValueType::Date, &cx);
-    assert_eq!(invalid.value_type(), ValueType::Text);
-    assert_eq!(invalid.to_text(&cx).as_str(), "not a date");
-    assert_eq!(invalid.to_text(&cx).style_at(0).color, Some(0xdd0000));
+
+    // A date field holding other text: concatenation shows the text and
+    // `+` reads an invalid date (auto-entry.md "Lookups", "Other data
+    // types": `[Widget 42]`, `+1` = 1/1/0001; `IsValid` 0).
+    let mut source = MemorySource::new();
+    for (record, text) in [(1, red("Widget 42")), (2, Text::plain("[1]"))] {
+        let mut row = RecordValues::default();
+        row.set(1, 1, stored_text(text, ValueType::Date, &cx));
+        source.put_record(TABLE, record, row);
+    }
+    let info = SessionInfo::default();
+    let (mut locals, mut globals) = (Variables::new(), Variables::new());
+    let mut host = FileHost::new(
+        FileCalc::new(&schema, &source, today()),
+        &info,
+        &mut locals,
+        &mut globals,
+    );
+    for (record, expression, expected) in [
+        (1, "\"[\" & Due & \"]\"", "[Widget 42]"),
+        (1, "Due + 1", "01/01/0001"),
+        (1, "IsValid ( Due )", "0"),
+        // Everywhere else it is the text it holds: an ExecuteSQL argument,
+        // and JSON text a function gives back.
+        (
+            1,
+            "ExecuteSQL ( \"SELECT ? + 1 FROM Records FETCH FIRST 1 ROWS ONLY\" ; \"\" ; \"\" ; Due )",
+            "43",
+        ),
+        (2, "JSONParsedState ( NormalizeEmbedding ( Due ) )", "4"),
+    ] {
+        let result = evaluate_text(expression, &mut host, &Context::record(OCCURRENCE, record));
+        assert_eq!(result.code(), 0, "{expression}");
+        assert_eq!(result.value.to_text(&cx).as_str(), expected, "{expression}");
+    }
+    let text = evaluate_text("Due & \"\"", &mut host, &Context::record(OCCURRENCE, 1));
+    assert_eq!(text.value.to_text(&cx).style_at(0).color, Some(0xdd0000));
+    // A function that returns it whole is held to the text limit (error 7).
+    host.limits.text = 4;
+    let max = evaluate_text("Max ( Due )", &mut host, &Context::record(OCCURRENCE, 1));
+    assert_eq!(max.code(), 7);
 }

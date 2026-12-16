@@ -24,6 +24,7 @@ use om_collate::DateOrder;
 use om_hbam::DataType;
 use om_query::criteria::{Criterion, FindContext, Ymd};
 
+use crate::calc::{Ctx, Date, Value};
 use crate::{DataError, Field, FieldKind, Record, RecordPage};
 
 pub use om_scripts::runtime::FindKind;
@@ -487,17 +488,19 @@ pub fn findable(field: &om_hbam::Field) -> Findable {
 }
 
 /// The `candidates` every criterion accepts on the evaluated value of its
-/// field, in order: `value(record, i)` is the text of criterion `i`'s
-/// field on `record` (an unstored calculation computed there). A
-/// duplicates criterion (`!`) compares with the values of every record of
-/// `all`, as [`find`] does with stored values.
+/// field, in order: `value(record, i)` is the value of criterion `i`'s
+/// field on `record` (an unstored calculation computed there), read as
+/// its [`reader_text`]. A duplicates criterion (`!`) compares with the
+/// values of every record of `all`, as [`find`] does with stored values.
 pub fn filter_evaluated<E>(
     criteria: &[Criterion],
     candidates: impl IntoIterator<Item = u64>,
     all: &[u64],
     order: DateOrder,
-    mut value: impl FnMut(u64, usize) -> Result<String, E>,
+    cx: &Ctx,
+    mut value: impl FnMut(u64, usize) -> Result<Value, E>,
 ) -> Result<Vec<u64>, E> {
+    let mut value = |record: u64, i: usize| value(record, i).map(|v| reader_text(&v, order, cx));
     // For `!`: every record's value, read once, and the keys held by
     // several records.
     let mut known: Vec<HashMap<u64, String>> = vec![HashMap::new(); criteria.len()];
@@ -535,6 +538,54 @@ pub fn filter_evaluated<E>(
         kept.push(record);
     }
     Ok(kept)
+}
+
+/// `value` as text the find and sort readers take back as the same value,
+/// whatever the file's formats or the text a field stored: a date, and a
+/// timestamp's date, with `/` and a four-digit year in `order`; a time,
+/// and a timestamp's time, as `h:mm:ss` and its fraction of a second.
+/// Neither a stored spelling (`13`, `1/2/26`, `1/2/2026 24:00`) nor the
+/// locale's display form is what those readers take. Other values are
+/// their text.
+pub fn reader_text(value: &Value, order: DateOrder, cx: &Ctx) -> String {
+    match value {
+        Value::Date(d) | Value::DateText(d, _) => date_text(*d, order),
+        Value::Time(t) | Value::TimeText(t, _) => clock(t.micros()),
+        Value::Timestamp(t) | Value::TimestampText(t, _) => format!(
+            "{} {}",
+            date_text(t.date(), order),
+            clock(t.time_of_day().micros())
+        ),
+        other => other.to_text(cx).into_string(),
+    }
+}
+
+/// A date in `order`, with `/` and a four-digit year.
+fn date_text(date: Date, order: DateOrder) -> String {
+    let (year, month, day) = date.ymd();
+    match order {
+        DateOrder::MonthDayYear => format!("{month}/{day}/{year:04}"),
+        DateOrder::DayMonthYear => format!("{day}/{month}/{year:04}"),
+        DateOrder::YearMonthDay => format!("{year:04}/{month}/{day}"),
+    }
+}
+
+/// A time of `micros`: `h:mm:ss`, then its fraction of a second.
+fn clock(micros: i128) -> String {
+    let sign = if micros < 0 { "-" } else { "" };
+    let micros = micros.unsigned_abs();
+    let seconds = micros / 1_000_000;
+    let mut text = format!(
+        "{sign}{}:{:02}:{:02}",
+        seconds / 3600,
+        seconds / 60 % 60,
+        seconds % 60
+    );
+    let fraction = micros % 1_000_000;
+    if fraction != 0 {
+        text.push_str(format!(".{fraction:06}").trim_end_matches('0'));
+    }
+    text
 }
 
 /// The record field kind a criterion of `data_type` compares as.
@@ -1446,9 +1497,12 @@ mod tests {
     /// empty, 6), read through the callback the way a host computes it.
     #[test]
     fn evaluated_criteria_use_the_find_operators_and_see_every_record() {
-        let u = |record: u64| ["10", "2", "8", "4", "", "6"][record as usize - 1].to_string();
+        let u = |record: u64| ["10", "2", "8", "4", "", "6"][record as usize - 1];
         let all: Vec<u64> = (1..=6).collect();
         let today = (2026, 10, 29);
+        use crate::calc::{Locale, ValueType};
+        let locale = Locale::en_us();
+        let cx = Ctx::new(&locale, Date::from_ymd(2026, 10, 29).unwrap());
         let find = |text: &str, candidates: &[u64]| -> Vec<u64> {
             let criterion = criterion(text, FieldKind::Number, today).unwrap().unwrap();
             let mut reads = 0;
@@ -1457,9 +1511,10 @@ mod tests {
                 candidates.iter().copied(),
                 &all,
                 DateOrder::MonthDayYear,
-                |record, _| -> Result<String, ()> {
+                &cx,
+                |record, _| -> Result<Value, ()> {
                     reads += 1;
-                    Ok(u(record))
+                    Ok(Value::text(u(record)))
                 },
             )
             .unwrap();
@@ -1474,17 +1529,74 @@ mod tests {
         assert_eq!(find("4...8", &all), [3, 4, 6]);
         assert_eq!(find("!", &all), Vec::<u64>::new());
         // Only candidates are kept; duplicates count every record.
-        let doubled = |record: u64| ["2", "2", "8"][record as usize - 1].to_string();
+        let doubled = |record: u64| ["2", "2", "8"][record as usize - 1];
         let criterion = criterion("!", FieldKind::Number, today).unwrap().unwrap();
         let kept = filter_evaluated(
             &[criterion],
             [2, 3],
             &[1, 2, 3],
             DateOrder::MonthDayYear,
-            |record, _| -> Result<String, ()> { Ok(doubled(record)) },
+            &cx,
+            |record, _| -> Result<Value, ()> { Ok(Value::text(doubled(record))) },
         )
         .unwrap();
         assert_eq!(kept, [2]);
+
+        // Stored times and timestamps are read by their values, not their
+        // stored text: `13` and `13:00:00` are one time, and `1/2/2026
+        // 24:00` is midnight of 1/3/2026, as the calculation reads it.
+        for (kind, ty, stored, text, found) in [
+            (
+                FieldKind::Time,
+                ValueType::Time,
+                ["13", "13:00:00", "14:00"],
+                "!",
+                vec![1, 2],
+            ),
+            (
+                FieldKind::Time,
+                ValueType::Time,
+                ["13", "13:00:00", "14:00"],
+                "13:00",
+                vec![1, 2],
+            ),
+            (
+                FieldKind::Timestamp,
+                ValueType::Timestamp,
+                ["1/2/2026 24:00", "1/3/2026 0:00", "1/2/2026 0:00"],
+                "!",
+                vec![1, 2],
+            ),
+            (
+                FieldKind::Timestamp,
+                ValueType::Timestamp,
+                ["1/2/2026 24:00", "1/3/2026 12:00 AM", "1/2/2026 0:00"],
+                "1/3/2026 0:00",
+                vec![1, 2],
+            ),
+            (
+                FieldKind::Date,
+                ValueType::Date,
+                ["1/2/26", "01/02/2026", "1/3/2026"],
+                "!",
+                vec![1, 2],
+            ),
+        ] {
+            let kept = filter_evaluated(
+                &[super::criterion(text, kind, today).unwrap().unwrap()],
+                [1, 2, 3],
+                &[1, 2, 3],
+                DateOrder::MonthDayYear,
+                &cx,
+                |record, _| -> Result<Value, ()> {
+                    let value = crate::host::stored_value(stored[record as usize - 1], ty, &cx);
+                    // An unstored calculation of the field's type returning it.
+                    Ok(value.convert_declared(ty, &cx))
+                },
+            )
+            .unwrap();
+            assert_eq!(kept, found, "{stored:?} {text}");
+        }
     }
 
     #[test]
