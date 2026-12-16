@@ -1134,10 +1134,17 @@ fn a_start_killed_during_an_import_again_and_again_replays_one_attempt_at_most()
 /// to the older checkpoint, replays the log from it, records an incident,
 /// and every file equals its source and is held without an import. With
 /// the two kept checkpoints at one entry (round 1's compaction) both named
-/// those pages, and the open was refused.
+/// those pages, and the open was refused. On a store whose page budget no
+/// import reaches, as a server's, so that the checkpoints are the
+/// compaction's, not an import's.
 #[test]
 fn a_damaged_page_of_the_newest_version_falls_back_to_the_older_checkpoint() {
     use om_store::apply::TreeId;
+    let try_open = |sim: &Sim| {
+        StoreFolder::open_with(Arc::new(sim.fs()), &sim.random(), unhurried())
+            .map(|folder| folder.with_batch(PARTS))
+    };
+    let open = |sim: &Sim| try_open(sim).unwrap();
     let sources = [
         ("A.fmp12", file("store-fallback-a", 300)),
         ("B.fmp12", file("store-fallback-b", 320)),
