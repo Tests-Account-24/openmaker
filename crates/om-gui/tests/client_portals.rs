@@ -3339,6 +3339,9 @@ fn refreshing_a_portal_never_redirects_a_write_to_the_first_item() {
 }
 
 /// Wait until the window's record has nothing unsaved and no save runs.
+/// This cannot tell a save not yet started from one that ended, so the
+/// edit must already count as unsaved when the save is asked for (as
+/// [`retype`] waits for).
 fn wait_saved(app: &mut common::App) {
     common::wait_until(app, "the record saved", |app| {
         !common::unsaved(app) && !common::saving(app) && !app.state().script_running()
@@ -7870,13 +7873,23 @@ fn next_behind_the_front_window_commits_and_moves_that_window() {
     expect(&mut app, "Where", "where 2/2/Ship 1/1/Ship events commit;");
 }
 
-/// Replace the text of the field labelled `label` by typing.
+/// Replace the text of the field labelled `label` by typing, and wait
+/// until the window has taken the edit.
+///
+/// On a hosted file a record's first change waits for the host to lock
+/// the record (`record.prepare_edit`). Until the answer comes the typing
+/// is not yet the record's: the record counts nothing unsaved, and a save
+/// or move asked for meanwhile is held until the lock is granted. A
+/// [`wait_saved`] right after such a save then returned before the save
+/// started, and the test read the old value on a loaded machine
+/// ([#562](https://github.com/OpenMaker-Dev/openmaker/issues/562)).
 fn retype(app: &mut common::App, label: &str, text: &str) {
     common::text_field(app, label).focus();
     app.step();
     app.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
     common::text_field(app, label).type_text(text);
     app.run_steps(2);
+    common::wait_until(app, "the edit taken", common::unsaved);
 }
 
 /// The Portals layout on task 1 with the given layout triggers (each
@@ -8499,7 +8512,6 @@ fn mixed_edit(tag: &str) -> (hosted::Hosted, common::App) {
         app.state().is_settled() && common::text_field(app, "Code").value().is_some()
     });
     retype(&mut app, "Code", "b");
-    common::wait_until(&mut app, "the edit taken", common::unsaved);
     assert_eq!(
         common::text_field(&app, "Code").value().as_deref(),
         Some("b")
