@@ -3222,12 +3222,19 @@ impl OpenMakerApp {
                     .get(field)
                     .cloned()
                     .unwrap_or_else(|| originals.get(field).cloned().flatten().unwrap_or_default());
-                self.w.document.put_draft(
+                let open = &state.uncommitted;
+                let scripted = open
+                    .named_cells
+                    .get(field)
+                    .and_then(|cell| open.cells.get(cell))
+                    .map(|text| text.as_deref().unwrap_or_default());
+                self.w.document.put_worker_draft(
                     layout,
                     record,
                     field,
                     original,
                     value.clone().unwrap_or_default(),
+                    scripted,
                 );
             }
         }
