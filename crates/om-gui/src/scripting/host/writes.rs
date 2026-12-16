@@ -144,6 +144,22 @@ impl WorkerHost<'_> {
             }
             Target::Create | Target::Draft(_) => None,
         };
+        // Set Field's assignment to this field on a saved row stays the
+        // editor's baseline, as when typing over it (13.24). Totals read
+        // after the insert take its value (`saved_input`,
+        // [#1869](https://github.com/OpenMaker-Dev/openmaker/issues/1869)).
+        let assigned = match target {
+            Target::Record(_) => self
+                .s
+                .file
+                .window
+                .state
+                .uncommitted
+                .related
+                .get(index)
+                .and_then(|draft| draft.assigned_inputs.get(&field.field).cloned()),
+            Target::Create | Target::Draft(_) => None,
+        };
         self.write_field_to(field, value, Assignment::Other, Some(target))?;
         let state = &mut self.s.file.window.state;
         let draft = state
@@ -151,6 +167,9 @@ impl WorkerHost<'_> {
             .related
             .get_mut(index)
             .ok_or(HostError::Unsupported)?;
+        if let Some(assigned) = assigned {
+            draft.assigned_inputs.insert(field.field, assigned);
+        }
         if let Some(original) = original {
             draft.inserted.insert(
                 field.field,

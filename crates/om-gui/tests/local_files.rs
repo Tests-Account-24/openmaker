@@ -2967,6 +2967,29 @@ fn related_totals_read_the_first_draft_then_the_saved_amount_until_commit() {
         revert.clone(),
         prices,
     ];
+    // Set Field then Insert Calculated Result with Select on the same
+    // saved price, which FileMaker Pro 26.1.1 accepted (13.24,
+    // [#1869](https://github.com/OpenMaker-Dev/openmaker/issues/1869)).
+    let mut over_assigned = insert.clone();
+    over_assigned.set_calculation(0, Some(&fixture::calc("5")));
+    let insert_over_assignment = vec![
+        // Revert starts the readings over after the previous script's.
+        revert.clone(),
+        second.clone(),
+        fixture::set_field_in(NOTES_OCCURRENCE, AMOUNT, "12"),
+        reading(r#""assigned " & Sum ( Notes::Amount )"#),
+        over_assigned,
+        reading(
+            r#""inserted " & Get ( LastError ) & "|" & Sum ( Notes::Amount ) & "|"
+               & Min ( Notes::Amount ) & "|" & Substitute ( List ( Notes::Amount ) ; Char ( 13 ) ; "/" )
+               & "|" & Notes::Amount"#,
+        ),
+        first.clone(),
+        reading(
+            r#""moved " & Get ( ActivePortalRowNumber ) & "|" & Sum ( Notes::Amount ) & "|"
+               & Min ( Notes::Amount ) & "|" & Substitute ( List ( Notes::Amount ) ; Char ( 13 ) ; "/" )"#,
+        ),
+    ];
     let mut replace = insert.clone();
     replace.set_calculation(0, Some(&fixture::calc("9")));
     let mut units = insert.clone();
@@ -3377,6 +3400,7 @@ fn related_totals_read_the_first_draft_then_the_saved_amount_until_commit() {
         fixture::script(21, "Reprice begun line", reprice_line),
         fixture::script(22, "Insert into entered units", insert_units),
         fixture::script(23, "Unreadable insert", invalid_insert),
+        fixture::script(24, "Insert over assigned price", insert_over_assignment),
     ]);
     fixture::add_field(
         &mut root,
@@ -4140,6 +4164,48 @@ fn related_totals_read_the_first_draft_then_the_saved_amount_until_commit() {
             line.text(field).transpose().unwrap().as_deref(),
             Some(expected)
         );
+    }
+
+    // Saved prices 20, 6, 8 and 11. FileMaker Pro 26.1.1 changed 7 to
+    // 11, read Sum 44, inserted 17 and kept Sum 44 with Min 17 and List
+    // 33 and 17, before and after moving to row 1 (13.24,
+    // [#1869](https://github.com/OpenMaker-Dev/openmaker/issues/1869)). Here
+    // 6 becomes 12, Sum 51, then 5. Revert keeps the stored prices and
+    // a commit stores the inserted 5.
+    let before = amounts();
+    for commit in [false, true] {
+        common::open_menu(&mut app, "Scripts");
+        common::click(&mut app, "Insert over assigned price");
+        for label in [
+            "assigned 51",
+            "inserted 0|51|5|20/5/8/11|5",
+            "Saving in state 2",
+            "moved 1|51|5|20/5/8/11",
+        ] {
+            common::wait_for_label(&mut app, label);
+            common::click(&mut app, "OK");
+        }
+        // The window keeps the insert, not the assignment it replaced.
+        common::wait_until(&mut app, "the inserted price on row 2", |app| {
+            !app.state().script_running() && shows_price(app, "$5.00")
+        });
+        assert!(!shows_price(&app, "$12.00"));
+        assert_eq!(app.state().error(), None);
+        assert!(common::unsaved(&app));
+        if commit {
+            common::save_record(&mut app);
+        } else {
+            common::revert_record(&mut app);
+        }
+        common::wait_until(&mut app, "the closed record", |app| {
+            app.state().is_settled() && !app.state().script_running() && !common::unsaved(app)
+        });
+        let mut expected = before.clone();
+        if commit {
+            let at = before.iter().position(|a| a.as_deref() == Some("6"));
+            expected[at.unwrap()] = Some("5".into());
+        }
+        assert_eq!(amounts(), expected);
     }
 }
 

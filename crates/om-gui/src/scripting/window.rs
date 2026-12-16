@@ -199,7 +199,9 @@ pub(crate) struct PreparedDraft {
 /// ([`RelatedDraft::inserted`]).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct InsertedEntry {
-    /// The field's stored text: the editor's original.
+    /// The editor's original: the field's stored text, or Set Field's
+    /// assignment to it on the row when the insert followed one
+    /// ([#1869](https://github.com/OpenMaker-Dev/openmaker/issues/1869)).
     pub original: String,
     /// This entry's own key. The window shows each entry once, so a
     /// repeated update cannot overwrite what the user typed since, and a

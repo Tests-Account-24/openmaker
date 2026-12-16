@@ -393,6 +393,10 @@ impl WorkerHost<'_> {
             }
             // A prior Set Field can supply a different Number on the
             // same line. Preserve its draft, key and accepted version.
+            // Set Field's assignment to this same plain Number is the
+            // editor's baseline for the insert, which FileMaker Pro
+            // 26.1.1 accepted (13.24). A default there is unmeasured
+            // ([#1869](https://github.com/OpenMaker-Dev/openmaker/issues/1869)).
             Row::Record(id) if access.edits_every_record_id(key.table) => {
                 if let Some((i, draft)) = drafts
                     .iter()
@@ -408,19 +412,20 @@ impl WorkerHost<'_> {
                         || !draft.inserted.is_empty()
                         || draft.related_self.is_some()
                         || draft.cells.len() != 1
-                        || draft.cells.contains_key(&field.field)
                     {
                         return None;
                     }
                     let prior = *draft.cells.keys().next()?;
                     let input = self.schema()?.field(field.occurrence, prior)?;
+                    let same = prior == field.field;
                     if input.class != FieldClass::Data
                         || input.global
                         || input.repetitions != 1
                         || input.value_type != om_data::calc::ValueType::Number
                         || input.validation_options != 0
                         || (input.auto_enter.is_some()
-                            && !om_data::rules::named_number_default(input))
+                            && (same || !om_data::rules::named_number_default(input)))
+                        || (same && draft.assigned_inputs.get(&prior) != draft.cells.get(&prior))
                         || !access.modifies_field_id(key.table, prior)
                     {
                         return None;
@@ -1835,12 +1840,23 @@ impl WorkerHost<'_> {
     }
 
     /// A saved Number first read after Set Field contributes the assignment,
-    /// including a clear. Editor input still uses the saved value (13.24).
+    /// including a clear. Editor input still uses the saved value (13.24),
+    /// except an insert over that assignment: after Set Field changed 7 to
+    /// 11 and Insert Calculated Result entered 17, the first Min gave 17
+    /// in FileMaker Pro 26.1.1 while Sum kept its reading of 11
+    /// ([#1869](https://github.com/OpenMaker-Dev/openmaker/issues/1869)).
     pub(super) fn saved_input(&self, draft: &RelatedDraft, field: u64) -> Option<String> {
-        if self.elevated || self.report_record.is_some() || draft.typed.contains(&field) {
+        if self.elevated || self.report_record.is_some() {
             return None;
         }
-        let value = draft.assigned_inputs.get(&field)?;
+        let assigned = draft.assigned_inputs.get(&field)?;
+        let value = if !draft.typed.contains(&field) {
+            assigned
+        } else if draft.inserted.contains_key(&field) {
+            draft.cells.get(&field)?
+        } else {
+            return None;
+        };
         let access = self.schema()?.authenticated_account.set_access.as_ref()?;
         access
             .modifies_field_id(draft.table, field)
