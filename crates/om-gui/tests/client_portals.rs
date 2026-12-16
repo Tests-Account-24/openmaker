@@ -4110,6 +4110,109 @@ fn a_later_insert_into_an_entered_portal_field_replaces_the_first() {
     );
 }
 
+/// What Insert Text left in the field entered on a self-join portal's row
+/// is still a script's value: the commit applies a script's write rules
+/// to it, so a rule checked only during data entry does not refuse it,
+/// with Commit Records' "Skip data entry validation" or without. Once the
+/// user types another value into the field's editor, the value is the
+/// user's, and that rule refuses it (511)
+/// ([#1807](https://github.com/OpenMaker-Dev/openmaker/issues/1807)).
+#[test]
+fn an_insert_into_an_entered_portal_field_commits_under_a_scripts_rules() {
+    let insert = |text: &str| {
+        let mut step = ScriptStep::new(61);
+        step.set_field_spec(0, Some(field_spec(OTHER_TASKS, CODE, 0)));
+        step.set_text(0, Some(text));
+        step.set_flag(flag::SELECT_ALL, true);
+        step
+    };
+    let commit = |skip: bool| {
+        let mut step = without_dialog(75);
+        step.set_flag(flag::OPTION, skip);
+        step
+    };
+    let capture = || {
+        let mut step = ScriptStep::new(86);
+        step.flags |= flag::TURN_ON;
+        step
+    };
+    let enter = || {
+        vec![
+            capture(),
+            go_to_object("\"Other portal\""),
+            go_to_portal_row(1),
+            go_to_field(OTHER_TASKS, CODE),
+        ]
+    };
+    let hosted = host_with("insert-script-rules", |root| {
+        popover_the_portal(root);
+        // Code: at most 3 characters (0x200), checked only during data
+        // entry.
+        fixture::set_field_validation(root, TABLE, CODE, 0x200);
+        fixture::set_field_byte_limit(root, TABLE, CODE, 3);
+        // Insert, then commit in the same script.
+        for (id, name, label, text, skip) in [
+            (124, "Insert and skip", "skip", "four", true),
+            (125, "Insert and commit", "validated", "five", false),
+        ] {
+            let mut steps = enter();
+            steps.extend([
+                insert(text),
+                note("$insert", "Get ( LastError )"),
+                commit(skip),
+                show(&format!(
+                    "\"{label} \" & $insert & \":\" & Get ( LastError )"
+                )),
+            ]);
+            add_script(root, &fixture::script(id, name, steps));
+        }
+        let mut left = enter();
+        left.extend([insert("left"), show("\"left \" & Get ( LastError )")]);
+        add_script(root, &fixture::script(126, "Insert only", left));
+        let commit = vec![
+            capture(),
+            commit(false),
+            show("\"commit \" & Get ( LastError )"),
+        ];
+        add_script(root, &fixture::script(127, "Commit", commit));
+    });
+    let code = |hosted: &hosted::Hosted| {
+        stored(hosted, TABLE, &[(CODE, 1)])
+            .into_iter()
+            .find(|(id, _)| *id == 2)
+            .map(|(_, v)| v[0].clone())
+    };
+    let mut app = open(&hosted);
+    expect(&mut app, "Show portals", "on Portals");
+    app.get_by_role_and_label(egui::accesskit::Role::Button, "Notes popover")
+        .click();
+    wait_for_first_body(&mut app, "first");
+    expect(&mut app, "Insert and skip", "skip 0:0");
+    assert_eq!(code(&hosted).as_deref(), Some("four"));
+    expect(&mut app, "Insert and commit", "validated 0:0");
+    assert_eq!(code(&hosted).as_deref(), Some("five"));
+    // The user types over the insert left in the editor.
+    let editor = || {
+        By::new()
+            .role(egui::accesskit::Role::TextInput)
+            .label("Other tasks::Code")
+    };
+    expect(&mut app, "Insert only", "left 0");
+    common::wait_until(&mut app, "the insert in the editor", |app| {
+        app.state().is_settled()
+            && app.query(editor()).and_then(|e| e.value()).as_deref() == Some("left")
+    });
+    app.query(editor()).unwrap().focus();
+    common::wait_until(&mut app, "focus in the editor", |app| {
+        app.state().is_settled() && app.query(editor()).is_some_and(|e| e.is_focused())
+    });
+    app.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    app.query(editor()).unwrap().type_text("typed");
+    app.run_steps(2);
+    expect(&mut app, "Commit", "commit 511");
+    assert_eq!(code(&hosted).as_deref(), Some("five"));
+}
+
 /// A trigger that refuses the user's exit from a portal row's field gives
 /// that row's field the focus back, as one of the record's own fields gets
 /// it back (#1050): the click into Code is cancelled, and the row keeps

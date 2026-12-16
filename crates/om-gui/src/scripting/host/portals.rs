@@ -3924,7 +3924,7 @@ impl WorkerHost<'_> {
             record: None,
             cells: draft.cells.clone(),
             fields: om_data::FieldChanges::new(),
-            typed: draft.typed.clone(),
+            typed: draft.user_typed(),
             skip_validation: false,
             privilege_set: set.clone(),
             record_number: numbers.get(&index).copied(),
@@ -4050,7 +4050,7 @@ impl WorkerHost<'_> {
                 && draft.record == record.and_then(|id| u64::try_from(id).ok())
             {
                 cells.extend(draft.cells.clone());
-                typed.extend(draft.typed.iter().copied());
+                typed.extend(draft.user_typed());
             }
         }
         if !cells.is_empty() {
@@ -4075,7 +4075,7 @@ impl WorkerHost<'_> {
                     None => None,
                 },
                 cells: draft.previewed_cells(),
-                typed: draft.typed.clone(),
+                typed: draft.user_typed(),
             });
         }
         Some(pending)

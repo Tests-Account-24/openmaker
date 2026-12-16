@@ -85,8 +85,9 @@ pub(crate) struct RelatedDraft {
     pub record: Option<u64>,
     pub cells: Cells,
     /// Cells edited in Browse or entered by Insert Calculated Result or
-    /// Insert Text on a portal row. These take entry validation
-    /// (`ScriptWrite::typed`).
+    /// Insert Text on a portal row: the field's editor change its triggers
+    /// see. A commit checks them by entry validation (`ScriptWrite::typed`)
+    /// except a value Insert Text wrote ([`Self::user_typed`]).
     pub typed: BTreeSet<u64>,
     /// Numeric readings for line inputs and calculated amounts.
     pub first_totals: BTreeMap<u64, FirstTotals>,
@@ -185,6 +186,12 @@ pub(crate) struct InsertedEntry {
     /// repeated update cannot overwrite what the user typed since, and a
     /// later insert into the same field still shows.
     pub key: DraftKey,
+    /// The value Insert Text wrote into the field entered on the row: a
+    /// script's, committed under a script's write rules while the cell
+    /// still holds it ([`RelatedDraft::user_typed`]). `None` for the
+    /// entry of Insert Calculated Result, or of Insert Text into a Number
+    /// on the selected row, which commits as the user's (13.24).
+    pub scripted: Option<Option<String>>,
 }
 
 /// A related draft's identity ([`RelatedDraft::key`]), unique in the
@@ -201,6 +208,27 @@ impl DraftKey {
 }
 
 impl RelatedDraft {
+    /// The cells of `typed` a write checks as the user's entry
+    /// (`ScriptWrite::typed`, `PendingRecord::typed`): all but one still
+    /// holding what Insert Text wrote, a script's value, which keeps a
+    /// script's write rules until the user types another value into its
+    /// editor. `typed` keeps that cell, so the field's triggers and editor
+    /// still see the entry
+    /// ([#1807](https://github.com/OpenMaker-Dev/openmaker/issues/1807)).
+    pub fn user_typed(&self) -> BTreeSet<u64> {
+        self.typed
+            .iter()
+            .copied()
+            .filter(|cell| {
+                !self
+                    .inserted
+                    .get(cell)
+                    .and_then(|entry| entry.scripted.as_ref())
+                    .is_some_and(|value| self.cells.get(cell) == Some(value))
+            })
+            .collect()
+    }
+
     /// A refused save exposes the entry to List and numeric totals
     /// without marking it saved for the next exit (13.24).
     pub(super) fn input_visible(&self, field: u64, value: &Option<String>) -> bool {
@@ -1372,7 +1400,7 @@ impl Window {
             }
             if let Some(draft) = own {
                 cells.extend(draft.cells.clone());
-                typed.extend(draft.typed.iter().copied());
+                typed.extend(draft.user_typed());
             }
             let pinned = own
                 .and_then(|draft| draft.version.map(|version| (draft.table, version)))
@@ -1463,7 +1491,7 @@ impl Window {
                 record: record.or(reserved),
                 cells: draft.cells.clone(),
                 fields: FieldChanges::new(),
-                typed: draft.typed.clone(),
+                typed: draft.user_typed(),
                 skip_validation,
                 privilege_set: privilege_set.clone(),
                 record_number: record_numbers.get(&index).copied(),

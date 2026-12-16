@@ -2929,7 +2929,7 @@ impl<'a> WorkerHost<'a> {
         for draft in &open.related {
             if draft.table == table.id && draft.record == Some(record) {
                 cells.extend(draft.cells.clone());
-                typed.extend(draft.typed.iter().copied());
+                typed.extend(draft.user_typed());
             }
         }
         // The write its commit would make (`Window::commit`), in the
@@ -2962,7 +2962,7 @@ impl<'a> WorkerHost<'a> {
                         None => None,
                     },
                     cells: draft.previewed_cells(),
-                    typed: draft.typed.clone(),
+                    typed: draft.user_typed(),
                 })
             })
             .collect::<Option<_>>()?;

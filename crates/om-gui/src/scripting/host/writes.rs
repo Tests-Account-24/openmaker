@@ -162,6 +162,7 @@ impl WorkerHost<'_> {
                 InsertedEntry {
                     original,
                     key: DraftKey::fresh(),
+                    scripted: None,
                 },
             );
         }
@@ -187,8 +188,10 @@ impl WorkerHost<'_> {
     /// Into the field entered on a saved row the insert is an entry in its
     /// editor, as typing is: the field has an unsaved change that its
     /// OnObjectValidate and OnObjectSave see when it is left, and the
-    /// window shows the entry in the editor. Set Field, or an insert into
-    /// another row or field, is not one
+    /// window shows the entry in the editor. The value is still a
+    /// script's: the commit applies a script's write rules to it until the
+    /// user types another value into the editor. Set Field, or an insert
+    /// into another row or field, is not an entry
     /// ([#1807](https://github.com/OpenMaker-Dev/openmaker/issues/1807)).
     pub(super) fn replace_related_text(&mut self, field: FieldRef, value: &Value) -> HostResult {
         let target = self.related_target(field.occurrence)?;
@@ -223,12 +226,16 @@ impl WorkerHost<'_> {
                 .iter_mut()
                 .find(|d| !d.deleted && d.table == table && d.record == Some(record))
                 .ok_or(HostError::Unsupported)?;
+            // The value stays a script's, committed under a script's
+            // rules, until the user types another (`user_typed`).
+            let scripted = draft.cells.get(&cell).cloned();
             draft.typed.insert(cell);
             draft.inserted.insert(
                 cell,
                 InsertedEntry {
                     original,
                     key: DraftKey::fresh(),
+                    scripted,
                 },
             );
         }
