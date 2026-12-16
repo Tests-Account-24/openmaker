@@ -451,8 +451,11 @@ before the record commit writes it.
   afresh at each commit and gives none where a trigger changed it out of
   the measured shape, so a formula reading it is refused with 3 as without
   a preview, never given the preview's number. Outside a transaction the
-  write uses the snapshot up when it sends op71; a refusal before that
-  (a related value list, a privilege) leaves it. In a transaction the held
+  write consumes the snapshot when it sends op71. A refusal before then
+  leaves the snapshot available for a retry. The retry replays the
+  preview's clock samples, excluding any [drawn only by the refused
+  write](https://github.com/OpenMaker-Dev/openmaker/issues/2346).
+  FileMaker Pro's behavior here is unmeasured. In a transaction the held
   record takes the serial numbers at New Record (`hold_new`) and keeps the
   clock, UUID and context for Commit Transaction, also when a later write
   of the transaction changes it (which gives only a record number, when it
