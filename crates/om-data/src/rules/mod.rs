@@ -2556,6 +2556,39 @@ pub fn scripted_timestamp(
     Ok(Some(dated))
 }
 
+/// The text a Set Field step stores for a valid date given as text in a
+/// Date field: the date as `GetAsDate` reads it, written in the owning
+/// file's format with the separator it was given (calc-values.md 4.5,
+/// 4.6). FileMaker Pro 26.1.1 stored `02/28/2024` as `2/28/2024` and
+/// `01/02/26` as `1/2/2026` in an unpadded English file (auto-entry.md,
+/// Script locals at New Record). `None` keeps the text as given: text
+/// that is not a date, a date followed by more words (a time), and any
+/// text in a file whose locale is unreadable. The entry checks read the
+/// text as given, since a two-digit year is not a four-digit one (script
+/// oracle s18); a caller keeps it when they refuse the result too.
+pub fn scripted_date(schema: &CalcSchema, table: u64, text: &str, today: Date) -> Option<String> {
+    let (locale, unreadable) = schema
+        .table_context(table)
+        .map_or((&schema.locale, schema.locale_unreadable), |file| {
+            (&file.locale, file.locale_unreadable)
+        });
+    // The date parser ends a word at any white space but the no-break
+    // space, which can separate a date's fields.
+    if unreadable
+        || text
+            .trim()
+            .contains(|c: char| c.is_whitespace() && c != '\u{00A0}')
+    {
+        return None;
+    }
+    let date = Date::parse(text, locale, today).ok().flatten()?;
+    let formatted = date.format(locale);
+    // Keep the given text rather than store a spelling the field could
+    // not read back as the same day.
+    (formatted != text && Date::parse(&formatted, locale, today) == Ok(Some(date)))
+        .then_some(formatted)
+}
+
 fn supports_creation_time_text(locale: &Locale) -> bool {
     locale.twelve_hour
         && !locale.pad_hour
