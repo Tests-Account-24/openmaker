@@ -35,8 +35,12 @@ own chrome uses are in [design.md](design.md). Related notes:
   its window is in front, since the system menu says nothing before it
   opens; after a read that failed it asks again when the window next comes
   to the front. Elsewhere, and in the GUI tests, which run without a native
-  window, the menu bar is drawn inside each window. The window title is the
-  platform's own.
+  window, the menu bar is drawn inside each window. There a Scripts menu
+  with more scripts than the window has room for keeps Script Workspace
+  below the menu bar and scrolls its scripts, as File > Favorites and
+  Window > Show Window scroll theirs. FileMaker Pro's menus are the
+  platform's, which show scroll arrows; how FileMaker Pro 26 lays out a
+  long Scripts menu is unmeasured. The window title is the platform's own.
 - Show/Hide Toolbars changes the status toolbar and layout bar together.
   Lock disables View > Status Toolbar and its shortcut in the current
   window until a script changes the lock. `Get ( StatusAreaState )` returns
@@ -498,11 +502,12 @@ and 0 from the Commit Records after them (a relay capture of 2026-11-26,
 client's scripts get the same: `record.prepare_edit` refuses Set Field
 with 6 before a record session opens or the record is locked, so Commit
 Records has nothing to commit
-([#921](https://github.com/OpenMaker-Dev/openmaker/issues/921)). Two Set
-Fields still answer 0 and leave the refusal to Commit Records (6): one
-that sets a field to the value it holds, which opens no edit, and one into
-a related record's field, which is written only at the commit; FileMaker
-Pro's answers to these are not measured
+([#921](https://github.com/OpenMaker-Dev/openmaker/issues/921)). A Set
+Field that sets a field to the value it holds, which opens no edit, and
+one into a related record's field, which a related draft keeps until the
+commit, ask the provider whether the file can be written
+(`DataProvider::refuse_read_only`) and answer 6 too. FileMaker Pro's
+answers to these two are inferred from the measured one, not measured
 ([#2033](https://github.com/OpenMaker-Dev/openmaker/issues/2033)). On a
 local file that cannot be written FileMaker Pro's answers are inferred to
 be the same, not measured. The host's word counts at Open only: a file
@@ -1719,11 +1724,19 @@ Inferred, unmeasured in Pro:
   script finishes and the editor has its row back. Three quick moves
   back through a new invoice line reach the description field
   ([#1677](https://github.com/OpenMaker-Dev/openmaker/issues/1677)).
-  In Browse, if a portal Tab stop has an enter trigger, OpenMaker
-  queues every Tab from a focused stop, including portal checkboxes,
+  In Browse, if a portal Tab stop has an OnObjectEnter, OnObjectValidate,
+  OnObjectSave or OnObjectExit script, OpenMaker queues every Tab
+  from a focused stop, including portal checkboxes,
   radio button sets and pop-up menus. Space, composed text and paste
   events wait behind it. The macOS Edit menu targets a particular
   editor, so its field commands are unavailable during the move.
+
+  A [queued Tab or Shift-Tab](https://github.com/OpenMaker-Dev/openmaker/issues/1960)
+  from a portal editor waits for outstanding reads of the portal's
+  table. Otherwise Shift-Tab from the creation row can skip saved
+  rows while their editors reload and send a paste outside the portal.
+  This wait is OpenMaker's choice. FileMaker Pro's behavior with
+  delayed replies is unmeasured.
 
   When Tab moves between portal editors, OnObjectEnter waits for
   the previous field's exit triggers to approve the move. If the exit
@@ -1743,13 +1756,15 @@ Inferred, unmeasured in Pro:
   This was measured on a local Number field. Other field types and
   partial selections are inferred.
 
-  If the destination has an OnObjectEnter script, an exit script
-  that requests the original field keeps it active without running
-  the destination's triggers. A request for the destination puts
-  focus there, but only an approved exit runs its enter trigger.
-  Without [an enter script](https://github.com/OpenMaker-Dev/openmaker/issues/1739),
-  an approved move back to the original field can still run the
-  destination's exit. These requests identify the row by position.
+  OpenMaker also waits for the exit decision when the destination
+  [has no enter script](https://github.com/OpenMaker-Dev/openmaker/issues/1739).
+  In the invoice trial without OnObjectEnter, both applications
+  put the 4 in cost and left price at 33. OpenMaker also skips the
+  destination's exit on refusal, including across portals.
+  An exit script that requests the original field keeps it active
+  without running the destination's triggers. A request for the destination
+  puts focus there, but only an approved exit runs its enter trigger.
+  These requests identify the row by position.
   A refresh that reorders rows can change which request matches.
   Input held for an editor that lost focus is dropped. Without a
   hold, input can follow the new focus. If the script
@@ -2084,6 +2099,19 @@ runs in its own row in either case. Set Field into the blank creation
 row creates a related record. Delete Portal Row there deletes nothing
 (script-runtime.md 13.24).
 
+In Browse, a portal set to [Always](https://github.com/OpenMaker-Dev/openmaker/issues/1927)
+reserves the right edge for its vertical scroll bar even when every
+record fits. Clicking the empty track neither selects a row nor
+commits the record. Objects anchored to the right keep their positions
+relative to the portal frame.
+With "When scrolling", a floating bar overlays the rows on hover when
+there are more records to show. A portal with scrolling off uses the
+full row width. The 17-point width is inferred from a
+[Browse comparison](re/layout-model.md#532-portal-options-portalflags).
+The arrows move one row per click on portals tall enough to show them.
+Clicks on the empty track, the arrow step, hover timing and scrolling
+at other zoom levels are unmeasured in FileMaker Pro.
+
 A portal saved with FileMaker Pro 26.1's "Place row for new record at top"
 (portal option `0x400`, layout-model.md 5.3.2) draws the creation row,
 and the rows begun in it, above its records, when it does not scroll
@@ -2184,13 +2212,20 @@ the record itself; FileMaker Pro locks a record as editing begins
 (write-path.md 4.1), and whether it also locks the parent when a portal row
 is edited is unmeasured.
 
-Revert reloads the host's values. Delete Record asks "Permanently delete
-this ENTIRE record?" with Cancel and Delete, local or hosted, as FileMaker
-Pro does on a local file (client-ui.md, "Delete confirmations"; its button
-order and default are unmeasured, and OpenMaker keeps Cancel left and
-Delete right), then locks, deletes and verifies the record (write-path.md
-7). A server-side
-success is never reported for a local-only change. Save conflicts and lost
+Revert reloads the host's values. The toolbar, Records menu and keyboard
+shortcut for [Delete Record](https://github.com/OpenMaker-Dev/openmaker/issues/2005)
+wait for the current record to load before becoming available. A script
+can leave a record number on screen before its page arrives. This check
+does not affect Delete All Records or Delete Found Records. FileMaker
+Pro's behavior during that wait is unmeasured.
+
+Delete Record asks "Permanently delete this ENTIRE record?" with Cancel
+and Delete, local or hosted, as FileMaker Pro does on a local file
+(client-ui.md, "Delete confirmations"). OpenMaker puts Cancel on the
+left and Delete on the right. FileMaker's button order and default are
+unmeasured. After confirmation, OpenMaker locks, deletes and verifies
+the record (write-path.md 7). A server-side success is never reported
+for a local-only change. Save conflicts and lost
 connections are handled as in [recovery.md](recovery.md). The ignored
 `live_edit` test creates, edits, navigates and deletes a record through the
 GUI on an in-process `om-server`, checking the host's records after each
@@ -2989,8 +3024,10 @@ document window's close button checks that window, File > Close checks the
 file's windows, and Quit checks every open file. A layout save awaiting
 the host also keeps the affected windows open. After a connection drops,
 Revert Layout can still discard the local draft so the window can close.
-A script's Close Window step targeting another window can still discard
-its draft ([#978](https://github.com/OpenMaker-Dev/openmaker/issues/978)).
+The [Close Window script step](https://github.com/OpenMaker-Dev/openmaker/issues/978)
+checks the target and all its cards before closing any of them. A layout
+draft or a save in progress keeps them all open and returns error 3.
+This refusal is OpenMaker's choice, unmeasured in FileMaker Pro.
 Explicit saving, the handle sizes and the outline are OpenMaker's choices.
 FileMaker Pro saves layout changes when the user leaves or confirms them.
 

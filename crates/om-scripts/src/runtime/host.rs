@@ -31,7 +31,7 @@
 use std::sync::Arc;
 
 use om_calc::eval::{CalcHost, Context, FieldId, FieldInfo, Storage, Variables};
-use om_calc::{CalcError, Value, ValueType};
+use om_calc::{CalcError, Locale, Value, ValueType};
 use om_hbam::OwnedNode;
 
 use super::error::ErrorCode;
@@ -570,6 +570,9 @@ pub struct UrlRequest {
     /// The values of the `$` and `$$` variables the cURL options name
     /// (`-d @$data`, `--cookie $jar`), read before the request.
     pub variables: Vec<(String, Value)>,
+    /// The file's formats: a variable holding a number, date, time or
+    /// timestamp is sent as its text in them, as `GetAsText` gives it.
+    pub locale: Locale,
     /// The field the response goes into (the active one when its field is
     /// `None`), or `None` for a variable: a container field takes
     /// container data, other fields text.

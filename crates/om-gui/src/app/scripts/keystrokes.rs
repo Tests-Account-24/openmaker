@@ -166,7 +166,7 @@ enum Capture {
     Triggers,
     /// Every editing key waits behind the earlier keys or the trigger.
     Waiting,
-    /// A Tab and later keys may arrive before the enter trigger starts.
+    /// A Tab and later keys may arrive before exit or entry triggers start.
     /// Leave ordinary typing to the document as usual.
     PortalTab,
 }
@@ -611,9 +611,11 @@ impl OpenMakerApp {
             self.release_keystroke(ctx);
         }
         // The next pass applies the key given back, or takes the next one.
-        // A trigger's end wakes the window itself.
+        // A trigger's end or a reply for a waiting Tab wakes the window.
         let keys = &self.w.keys;
-        if keys.released || (!keys.ahead.is_empty() && self.may_dispatch_key()) {
+        if keys.released
+            || (keys.approved.is_none() && !keys.ahead.is_empty() && self.may_dispatch_key())
+        {
             ctx.request_repaint();
         }
         let gated = self.w.session.is_some()
@@ -733,6 +735,18 @@ impl OpenMakerApp {
             || held.target != self.key_target(ctx)
             || self.keyboard_elsewhere(ctx)
         {
+            return;
+        }
+        // A creation row can regain focus before the portal's saved rows
+        // have editors again. Tab would skip those rows and take the
+        // following typing with it. The reply wakes the window, and the
+        // checks above still apply when the key comes back.
+        if crate::document::tab_key(&held.key.event).is_some()
+            && self.w.document.active_related.is_some_and(|focus| {
+                focus.portal.is_some() && self.w.calcs.awaiting_table(focus.field.table)
+            })
+        {
+            self.w.keys.approved = Some(held);
             return;
         }
         if let (Some(object), Some(text)) = (held.target.object, held.key.text.as_ref()) {
@@ -985,6 +999,63 @@ mod tests {
     fn released(ctx: &egui::Context) -> Vec<Event> {
         ctx.with_plugin(|gate: &mut KeyGate| gate.released(ViewportId::ROOT))
             .unwrap()
+    }
+
+    #[test]
+    fn a_queued_shift_tab_waits_for_the_saved_rows_beside_the_creation_row() {
+        use crate::document::{RelatedField, RelatedFocus, RelatedRow};
+        use om_data::host::{CalcData, CalcNeed};
+
+        let ctx = egui::Context::default();
+        ctx.add_plugin(KeyGate::default());
+        let mut app = crate::app::tests::two_record_windows();
+        ctx.memory_mut(|m| m.request_focus(egui::Id::unique("creation row")));
+        app.w.document.active = Some("Notes::Body".into());
+        app.w.document.active_related = Some(RelatedFocus {
+            object: 4,
+            field: RelatedField {
+                layout: 1,
+                parent: 1,
+                table: 2,
+                row: RelatedRow::New {
+                    occurrence: 2,
+                    id: 0,
+                },
+                field: 3,
+            },
+            portal: Some(5),
+            occurrence: 2,
+            row: Some(3),
+            repetition: 1,
+        });
+
+        // OnObjectEnter finished. The creation row already has its editor
+        // back, but the saved rows have no Tab stops until their values arrive.
+        let needs = [2, 3].map(|record| CalcNeed::Record { table: 2, record });
+        app.w.calcs.unsent(needs.to_vec());
+        let reading = app.w.calcs.take_wanted();
+        let back = key(Key::Tab, Modifiers::SHIFT);
+        let stroke = keystroke(&back, Modifiers::SHIFT, false, true).unwrap();
+        app.w
+            .keys
+            .ahead
+            .push_back((app.key_owner(), app.key_target(&ctx), stroke));
+        app.settle_keystrokes(&ctx, true);
+        assert!(released(&ctx).is_empty());
+
+        let mut data = CalcData::default();
+        for record in [2, 3] {
+            data.records.insert((2, record), Some(Default::default()));
+        }
+        app.w.calcs.accept_data(&reading, Ok(data));
+        // A different table is still loading.
+        app.w.calcs.unsent(vec![CalcNeed::Record {
+            table: 7,
+            record: 2,
+        }]);
+        app.w.calcs.take_wanted();
+        app.settle_keystrokes(&ctx, true);
+        assert_eq!(released(&ctx), [back]);
     }
 
     #[test]

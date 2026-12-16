@@ -798,6 +798,7 @@ impl NativeProvider {
                 skip_data_entry_validation: transaction.skips_validation(),
                 skip_auto_enter: transaction.skips_auto_enter(),
                 mapped_cells: None,
+                relookup: None,
             },
             None => records::script_entry(false, create),
         };
@@ -972,6 +973,7 @@ impl NativeProvider {
                 skip_data_entry_validation: transaction.skips_validation(),
                 skip_auto_enter: transaction.skips_auto_enter(),
                 mapped_cells: None,
+                relookup: None,
             },
             None => records::script_entry(write.skip_validation, true),
         };

@@ -64,9 +64,9 @@ pub(super) enum Held {
     Key(Box<keystrokes::HeldKey>),
 }
 
-/// OnObjectEnter in the next portal editor depends on the exit being
-/// approved. Keep it with that exit through every stage, including a
-/// pause, instead of starting it with the next queued job.
+/// The next portal editor and any queued typing wait for the exit
+/// decision through every stage, including a pause. A refusal must
+/// undo the move even when the destination has no OnObjectEnter.
 #[derive(Clone, Debug)]
 pub(super) struct RelatedExit {
     left: crate::document::RelatedFocus,
@@ -256,6 +256,8 @@ pub(super) struct ScriptUi {
     /// The file a script's own Close File closes once the script has ended
     /// (`close_after_script`).
     close_file: Option<u64>,
+    /// Layout editing stays off between approval and the worker's last close.
+    pub(super) closing_windows: Vec<u32>,
     /// The peer whose layout editing is held for an approved scripted close.
     pub(super) closing_peer: Option<u64>,
     /// What started each script sent to the worker, oldest first and at
@@ -2262,9 +2264,6 @@ impl OpenMakerApp {
                         && next.portal.is_some()
                         && !left.same_editor(next)
                         && target == Some(next.object)
-                        && self
-                            .trigger_record(TriggerEvent::ObjectEnter, target)
-                            .is_some_and(|trigger| trigger.script.is_some())
                 });
                 let keys = enter.and_then(|_| self.portal_navigation(ctx, left.object));
                 let selected = self
@@ -2569,6 +2568,8 @@ impl OpenMakerApp {
         match event {
             ScriptEvent::FileOpened(_)
             | ScriptEvent::FileClosed(_)
+            | ScriptEvent::CheckCloseWindow { .. }
+            | ScriptEvent::WindowCloseDone
             | ScriptEvent::FileCloseRefused(_)
             | ScriptEvent::Globals { .. }
             | ScriptEvent::RequestPauseWindow { .. }
@@ -2752,6 +2753,7 @@ impl OpenMakerApp {
                 globals,
                 message,
             } => {
+                self.script.closing_windows.clear();
                 self.script.closing_peer = None;
                 self.script.running = false;
                 self.script.owner_file = None;
@@ -2880,6 +2882,7 @@ impl OpenMakerApp {
             ScriptEvent::Failed(message) => {
                 self.w.document.release_related_focus();
                 self.script.entered_during_exit = None;
+                self.script.closing_windows.clear();
                 self.script.closing_peer = None;
                 self.script.running = false;
                 self.script.owner_file = None;
@@ -3156,6 +3159,7 @@ impl OpenMakerApp {
         self.script.discarding = None;
         self.w.timer = None;
         self.script.queued.clear();
+        self.script.closing_windows.clear();
         self.script.entered_during_exit = None;
         self.script.held.clear();
         self.script.resumes.clear();
@@ -3759,8 +3763,18 @@ impl OpenMakerApp {
             Some(id) => (id, Answer::PauseWindow(state)),
             None => (0, Answer::CancelPause(state)),
         };
-        // A different front window may have lost its connection.
-        // Route the reply to the paused window regardless.
+        self.answer_window(ctx, owner, prompt, answer);
+    }
+
+    /// A worker waiting for an answer must hear back even if another
+    /// file is in front and its window has lost its connection.
+    pub(super) fn answer_window(
+        &mut self,
+        ctx: &egui::Context,
+        owner: u32,
+        prompt: u64,
+        answer: Answer,
+    ) {
         let request = Request::Answer { prompt, answer };
         if let Err(err) = self.worker.send(ctx, self.epoch, owner, request) {
             self.fail(&err);

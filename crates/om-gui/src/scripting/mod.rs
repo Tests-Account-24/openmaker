@@ -723,6 +723,8 @@ pub(crate) enum Answer {
     ContainerFile(Option<ContainerFileDialog>),
     /// A web viewer command's outcome: `Err` holds the step's error code.
     WebViewer(Result<(), i32>),
+    /// Whether the desktop can release the target window and its cards.
+    CloseWindow(Result<(), String>),
     /// Whether the target file's windows can close without losing a layout draft.
     CloseFile(Result<(), String>),
     /// Continue a paused script from the window as the user left it.
@@ -779,6 +781,13 @@ pub(crate) enum ScriptEvent {
     },
     /// Release the UI's preflight hold if the approved close could not finish.
     FileCloseRefused(u64),
+    /// Check the desktop's current layout drafts before closing a window or its cards.
+    CheckCloseWindow {
+        id: u64,
+        windows: Vec<u32>,
+    },
+    /// Release any surviving windows even if a commit stopped the close.
+    WindowCloseDone,
     Globals {
         file: u64,
         globals: Box<Variables>,

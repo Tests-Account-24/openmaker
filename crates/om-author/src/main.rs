@@ -149,6 +149,14 @@ commands (each prints one JSON response):
                                      the scripts it performs and that perform
                                      it, transitively, with cycles; other
                                      references between scripts apart
+  get-source [--include KINDS] [--limit N] [--max-bytes N] [--cursor CURSOR]
+                                     one page of the text of every script,
+                                     field formula and custom function
+                                     (KINDS: scripts,field_formulas,
+                                     custom_functions)
+  search-source --text TEXT [--case-sensitive] [--include KINDS] [--limit N]
+        [--max-bytes N] [--cursor CURSOR]
+                                     each place TEXT occurs in that source
   create-file --path PATH            make a new, blank file at PATH (.fmp12
                                      added), as File > Create New... does;
                                      never replaces a file (no connection)
@@ -188,7 +196,10 @@ of that option's kind; one of --script-name, --table-name,
 --occurrence-name, --layout-name, --value-list-name,
 --custom-function-name, --data-source-name NAME; or --field-name NAME with
 --table REF or --table-name NAME. N for --limit is how many references,
-objects and coverage places are listed (default 500).
+objects and coverage places are listed (default 500). For get-source and
+search-source, N for --limit is how many objects or matches a page lists
+(default 500), --max-bytes how many bytes of JSON they take (default
+100000), and CURSOR the next_cursor of the page before.
 run-script exits 1 when the script's last
 error is not 0; a run whose answer is lost is outcome_unknown, and it may
 have run.
@@ -251,6 +262,8 @@ struct Args {
     target_file: Option<String>,
     base: Option<String>,
     include_same: bool,
+    max_bytes: Option<String>,
+    case_sensitive: bool,
     views: Option<String>,
     default_view: Option<String>,
     in_menus: Option<String>,
@@ -376,6 +389,8 @@ fn parse_args(raw: Vec<String>) -> Result<Args, String> {
             "--target" => args.target_file = Some(value(&arg)?),
             "--base" => args.base = Some(value(&arg)?),
             "--include-same" => args.include_same = true,
+            "--max-bytes" => args.max_bytes = Some(value(&arg)?),
+            "--case-sensitive" => args.case_sensitive = true,
             "--password" => {
                 return Err(
                     "Passwords are not taken as arguments (other users can list them); use \
@@ -416,6 +431,22 @@ fn include(parts: &Option<String>) -> Result<Option<Vec<Part>>, String> {
         .map(|part| {
             serde_json::from_value(serde_json::Value::String(part.trim().to_owned()))
                 .map_err(|_| format!("“{part}” is not one of the metadata parts inspect lists."))
+        })
+        .collect::<Result<_, _>>()
+        .map(Some)
+}
+
+/// `--include` for get-source and search-source: kinds of source.
+fn source_kinds(kinds: &Option<String>) -> Result<Option<Vec<api::SourceKind>>, String> {
+    let Some(kinds) = kinds else {
+        return Ok(None);
+    };
+    kinds
+        .split(',')
+        .map(|kind| {
+            serde_json::from_value(serde_json::Value::String(kind.trim().to_owned())).map_err(
+                |_| format!("“{kind}” is not scripts, field_formulas or custom_functions."),
+            )
         })
         .collect::<Result<_, _>>()
         .map(Some)
@@ -1042,6 +1073,20 @@ fn command(name: &str, args: &Args) -> Result<Command, String> {
                 limit: number(&args.limit, "--limit")?,
             })
         }
+        "get_source" => Command::GetSource(api::SourceParams {
+            include: source_kinds(&args.include)?,
+            limit: count(&args.limit, "--limit")?,
+            max_bytes: count(&args.max_bytes, "--max-bytes")?,
+            cursor: args.cursor.clone(),
+        }),
+        "search_source" => Command::SearchSource(api::SearchSourceParams {
+            text: args.text.clone().ok_or("search-source needs --text TEXT")?,
+            case_sensitive: args.case_sensitive,
+            include: source_kinds(&args.include)?,
+            limit: count(&args.limit, "--limit")?,
+            max_bytes: count(&args.max_bytes, "--max-bytes")?,
+            cursor: args.cursor.clone(),
+        }),
         "find_uses" => Command::FindUses(find_uses(args)?),
         "broken_references" => Command::BrokenReferences(api::AnalysisParams {
             limit: count(&args.limit, "--limit")?,
@@ -1219,7 +1264,7 @@ mod tests {
             let built = command(
                 spec.cli,
                 match spec.cli {
-                    "place-text" | "set-text" => &text,
+                    "place-text" | "set-text" | "search-source" => &text,
                     "find-uses" => &object,
                     _ => &args,
                 },

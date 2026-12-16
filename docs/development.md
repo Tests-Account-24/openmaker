@@ -109,6 +109,11 @@ on a connection that sent no Connect of its own
 ([network-protocol](re/network-protocol.md) 3). It serves such reads only
 when started with `--second-connection-reads`, which a FileMaker Pro on
 the server's own machine, or behind a relay or port forward there, needs.
+Give the server a certificate that FileMaker Pro verifies by its chain
+there: in the one run where it had accepted the certificate only by
+"Always permit connection to this host", it refused it on its second
+connection, and in the one run with a chain it verified, the reads were
+answered.
 Beside it,
 the server writes an event log in FileMaker Server's format, `Event.log`
 and `Access.log` in `--log-folder` (default `Logs` in its state folder,
@@ -809,6 +814,12 @@ Each of these cost a debugging round:
   invisible and absent from the AccessKit tree, so kittest needs two extra
   `run_steps` before querying or rendering them. `Modal::should_close()`
   fires on kittest's synthesized click that opened it.
+- egui keeps a popup on screen by its size in the frame before. A menu
+  that grows taller than the room below its button (its rows arriving,
+  as the Scripts menu's do once the catalog is read) is drawn in its old
+  place the frame it grows and moved up the frame after, so a kittest
+  click aimed from that frame lands on another row. Make the harness tall
+  enough for the whole menu (`client_portals.rs`'s `run_script` checks).
 - `Popup::from_response` makes the popup an AccessKit child of its
   widget. For a widget in the document's zoom layer, whose AccessKit node
   carries the zoom transform, the popup's items (already in window points)
@@ -833,6 +844,15 @@ Each of these cost a debugging round:
 - Decide "a text field has the keyboard" at the start of the frame: the
   Return that closes a `TextEdit` is still `key_pressed` for handlers drawn
   later in the same frame.
+- A running script owns the window, which drops the user's commands and
+  keys until it ends. After a test clicks OK in a script's dialog, the
+  script still has to end on the worker: wait for `is_settled()` before
+  the next key or click.
+- A frame takes the worker's answers until none is left, so a request one
+  answer sends (a save after a trigger approves) can be answered in the
+  same frame. A test can then never see the state in between, such as
+  `common::saving`: check the state before the input and wait for the
+  end state.
 
 ## Debugging
 

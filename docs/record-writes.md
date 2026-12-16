@@ -1100,6 +1100,15 @@ re-enters the default. These formulas require an ordinary local desktop
 file and one repetition. Browse typing and persistence across reopen
 remain separate. See [the native comparison](https://github.com/OpenMaker-Dev/openmaker/issues/1095).
 
+These formulas may name the field instead of using `Self`, plainly or
+through any occurrence of its table, with the same results. The two
+forms were compared in FileMaker Pro only for the global Date default
+below, so this is inferred for Text. When a scripted assignment would run any
+other formula that reads the global's own value, by name or with
+`Self`, the step stops with error 3 rather than storing the assigned
+value. This includes a global Date default without the `?` test
+([#1461](https://github.com/OpenMaker-Dev/openmaker/issues/1461)).
+
 A local desktop global Date can use the replacing rule
 `If ( D = "?" or IsEmpty ( D ) ; Get ( CurrentDate ) ; D )`.
 All three references must name this field in the same occurrence or
@@ -2648,8 +2657,18 @@ the starting occurrence, must be as FileMaker Pro writes them. It holds:
   used an indexed Date (`0x80000400`). OpenMaker infers the same copy
   for a Date without the index bit (`0x400`) with these keys. The local
   host maintains the indexes the file holds, including any built on
-  demand. Relookup Field Contents still refuses a calculation
-  target with 201, even though FileMaker Pro refreshed these copies
+  demand. Relookup Field Contents with the local key as its target
+  copies each found record's Date again, as FileMaker Pro did. An empty
+  source keeps the copy, as in FileMaker Pro; a miss keeps it too
+  (inferred from the lookup's option). A record whose copies stay is not
+  written, so its modification values and count stay; FileMaker Pro was
+  not measured on those. A record whose copies change takes its
+  modification values as an ordinary relookup does (also unmeasured).
+  The key is not written, and Set Field into it still returns 201. A
+  record that does not store the key's `1` refuses the step (3) before
+  any record is written, rather than matching nothing. Inside an open
+  transaction this relookup returns 3. FileMaker was not measured there.
+  Other calculated targets keep 201
   ([#1315](https://github.com/OpenMaker-Dev/openmaker/issues/1315));
 - for other lookups, a field of another table of the same file through
   one relationship with only `=` predicates on stored Text match fields,
@@ -2778,8 +2797,17 @@ application creation plan.
   is inferred. Other operators and mixed types keep their whole-value
   comparison ([#1441](https://github.com/OpenMaker-Dev/openmaker/issues/1441)).
   Restrictions on unequal self-joins still apply. In a server script,
-  a pending edit can force a separate scan that still compares whole
-  Text values ([#1440](https://github.com/OpenMaker-Dev/openmaker/issues/1440)).
+  the scan a pending edit forces splits Text keys into lines as the
+  value index does
+  ([#1440](https://github.com/OpenMaker-Dev/openmaker/issues/1440)).
+  Two lines are equal when the calculation's collation and the right
+  field's index form both find them equal, so a Unicode raw index
+  compares code units. A key with no nonempty line, only separators,
+  relates nothing on either path. The scan does not reproduce the
+  index's collisions, so the index can still relate more: in English
+  `ß¶B` finds `ss`, whose flattened weights are the same, and lines
+  that share their first 219 key bytes (109 ASCII characters) match.
+  A hosted FileMaker Server script has not been measured.
 - **A second equality to a global on the related side.** On the local
   desktop, a single, unvalidated Number field with auto-entry
   `0x00000008` can directly read another table's stored Number data

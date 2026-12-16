@@ -1314,8 +1314,11 @@ mod tests {
     }
 
     /// A folder whose file system refuses hard links, as some do.
+    /// The fallback copy still needs a directory descriptor.
+    #[cfg(unix)]
     struct NoLinks<'a>(&'a crate::anchored::Folder);
 
+    #[cfg(unix)]
     impl Folder for NoLinks<'_> {
         fn descriptor(&self) -> std::os::fd::BorrowedFd<'_> {
             Folder::descriptor(self.0)
@@ -1330,6 +1333,7 @@ mod tests {
     /// name after its first copy (a backup's on such a file system). A stop
     /// asked once the first copy is complete stops it before the second one
     /// makes the name: the export is stopped and nothing is under its name.
+    #[cfg(unix)]
     #[test]
     fn a_stop_reaches_the_copy_into_a_name_after_a_refused_link() {
         let (disk, file) = hosted("export-no-links");
@@ -1533,7 +1537,7 @@ mod tests {
 /// ```sh
 /// cargo test -p om-server --lib -- --ignored exports_of_filemakers_files
 /// ```
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod templates {
     use std::path::{Path, PathBuf};
 
