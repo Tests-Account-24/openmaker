@@ -3,14 +3,18 @@
 //! aggregates, `GetNthRecord`) and Go to Related Record shows, through the
 //! file's relationship graph as `om_data::host` reads it, on the records
 //! as the session sees them (its open record and transaction included).
+//! Each hop applies the predicates the client's reads apply: for one
+//! two-key relationship whose second target is a constant global, the
+//! first equality alone (file-metadata.md 4.3).
 //!
 //! A hop whose predicates are all `=` (and `×`) is answered from the right
 //! field's value index, built on demand and then stored as for a client's
-//! join (query-program.md 7.1); other operators, and tables the session's
-//! transaction changed, are matched by scanning the right table. A match
-//! field on the side travelled from may be an unstored calculation, which is
-//! evaluated on each record ([`super::calculated`]); on the other side it
-//! never matches, as in FileMaker, where such a relationship is invalid.
+//! join (query-program.md 7.1); other operators, tables the session's
+//! transaction changed, and a hop whose read dropped predicates are
+//! matched by scanning the right table. A match field on the side
+//! travelled from may be an unstored calculation, which is evaluated on
+//! each record ([`super::calculated`]); on the other side it never
+//! matches, as in FileMaker, where such a relationship is invalid.
 //! The related set is in creation order unless the relationship sorts the
 //! direction travelled (file-metadata.md 4.3 step 3): then in its sort
 //! order, the order of a path being its last relationship's.
@@ -265,10 +269,24 @@ impl CalcSource for SessionSource<'_> {
         to: u64,
         cx: &Ctx,
     ) -> Result<Arc<[u64]>, CalcError> {
-        let path = schema.path(from, to).ok_or_else(relationship_missing)?;
+        // The client's read predicates, not the stored path's. A hop whose
+        // predicates the read dropped is still scanned, as its stored
+        // predicates were (their global target has no index): the index
+        // would relate keys that collide only there, which the client
+        // checks again and `by_index` does not (#2045), and it fails with
+        // 3 in a language this server cannot key.
+        let path = schema
+            .related_read_path(from, to)
+            .ok_or_else(relationship_missing)?;
+        let stored = schema.path(from, to).unwrap_or_default();
         let mut records = vec![record];
-        for hop in &path {
-            records = match self.by_index(schema, hop, &records, cx)? {
+        for (n, hop) in path.iter().enumerate() {
+            let found = if stored.get(n) == Some(hop) {
+                self.by_index(schema, hop, &records, cx)?
+            } else {
+                None
+            };
+            records = match found {
                 Some(found) => found,
                 None => self.by_scan(schema, hop, &records, cx)?,
             };

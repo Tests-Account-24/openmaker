@@ -1407,11 +1407,22 @@ These return error 3 and write nothing:
 - a result that keeps text whose stored formatting OpenMaker cannot read,
   a change to the formatting of unchanged text, or more character runs
   than one stored stream holds;
-- a calculation that reads or replaces a formatted cell whose text
-  OpenMaker cannot read exactly, such as a header that does not match its
-  text chunks: it is not read as empty;
+- a calculation that reads or replaces a stored cell whose text
+  OpenMaker cannot read exactly, formatted or not: bytes that are not
+  masked SCSU, or a header that does not match its text chunks
+  ([#2012](https://github.com/OpenMaker-Dev/openmaker/issues/2012)). It
+  is not read as empty. This covers the ordered Date rules, each one the
+  edit triggers with its own cell and its limits; the history rule's
+  inputs, which its helper reads by name; and a repeated filename, whose
+  cell and source are checked in the repetition that changes, a clear
+  included. Any other formula that names a repeating field is refused
+  when any of its repetitions is unreadable. A value the write gives that
+  cell does not lift the refusal while such a calculation runs
+  ([#2042](https://github.com/OpenMaker-Dev/openmaker/issues/2042)).
+  These forms have not been seen in FileMaker Pro's output, and what it
+  does with one is unmeasured;
 - a lookup that would replace formatted text, since the copied value's
-  formatting is not read.
+  formatting is not read, or text OpenMaker cannot read exactly.
 
 OpenMaker reads the stream forms the
 [local history rule](#local-history-on-an-edit) accepts. That rule writes
@@ -2634,7 +2645,11 @@ the starting occurrence, must be as FileMaker Pro writes them. It holds:
   formulas, numeric spellings, locales and imports are inferred.
   Relookup through this auto-entered key returns error 3. Hosted
   and routed writes, Server and Go still refuse this lookup.
-  [Manage Database cannot create it yet](https://github.com/OpenMaker-Dev/openmaker/issues/1435);
+  Manage Database saves it in a file on this computer, where the record
+  rules judge it
+  ([#1435](https://github.com/OpenMaker-Dev/openmaker/issues/1435);
+  [schema-manager.md](schema-manager.md#what-it-refuses-error-3-nothing-staged)).
+  How FileMaker Pro's own Manage Database authors it is unmeasured;
 - a local English MDY, value-indexed Date field (`0x80000400`, no
   validation, one repetition) copying plain Text through one unsorted
   equality on ordinary Text keys. Mode 0 keeps the prior date for an
@@ -2802,8 +2817,17 @@ application creation plan.
   ([#1440](https://github.com/OpenMaker-Dev/openmaker/issues/1440)).
   Two lines are equal when the calculation's collation and the right
   field's index form both find them equal, so a Unicode raw index
-  compares code units. A key with no nonempty line, only separators,
-  relates nothing on either path. The scan does not reproduce the
+  compares code units; the desktop's scans and a write's lookups compare
+  the same way where OpenMaker builds that form
+  ([#2044](https://github.com/OpenMaker-Dev/openmaker/issues/2044)).
+  For a target in a tailored language (Swedish, German, ...) they do
+  not: the scan compares in the collation alone, while the write's
+  lookup is keyed in English and can find nothing in that index, so a
+  lookup with a blank fallback can clear the stored value where the
+  scan relates a record
+  ([#2100](https://github.com/OpenMaker-Dev/openmaker/issues/2100)).
+  A key with no nonempty line, only separators, relates nothing on
+  either path. The scan does not reproduce the
   index's collisions, so the index can still relate more: in English
   `ß¶B` finds `ss`, whose flattened weights are the same, and lines
   that share their first 219 key bytes (109 ASCII characters) match.
@@ -2882,9 +2906,18 @@ application creation plan.
   - A formula that then follows the relationship by another key, the one
     the write computed, asks for it. The record is read again with that
     key and computed again, at most four times on the desktop: once for
-    each key computed from what another such read gives.
+    each key computed from what another such read gives. Lookups whose
+    keys do not depend on one another's reads ask for theirs in the same
+    computation, so any number of them takes one round. A lookup whose
+    key is computed from a read not yet made waits for that read, so a
+    chain of lookups still takes a round for each and is never read for
+    a key that is not final.
   - A branch that does not follow the relationship needs nothing. One
     that does, past those rounds, refuses the write with 3.
+  - A key computed from `Random` is drawn again each time the record is
+    computed, so its lookup is never read for the final key: a write that
+    fires it is refused with 3, and Manage Database does not save such a
+    lookup where only these rules accept it.
   - OpenMaker Server's scripts do not read again: such a write of theirs
     that follows the relationship is refused with 3.
   - That FileMaker follows the relationship by the computed key is

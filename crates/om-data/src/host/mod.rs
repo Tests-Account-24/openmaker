@@ -64,7 +64,7 @@ use om_formula::{Expr, Names};
 
 pub(crate) use data::scan_path;
 pub use data::{
-    join_compare_op, join_matches, join_matches_in, library_data, library_value,
+    join_compare_op, join_matches, join_matches_in, join_text_keys, library_data, library_value,
     may_read_hop_records, related_by_scan, relationship_missing, scan_hop, scan_hop_first,
     scan_values_bytes, stored_text, stored_value, styled_value, CachedSource, CalcCancel, CalcData,
     CalcNeed, CalcSource, Fetch, LookupKey, MemberKey, MemorySource, RecordValues, Recorder,
@@ -453,6 +453,7 @@ impl<'a> FileCalc<'a> {
                         .as_ref()
                         .is_some_and(|fields| fields.contains(&field))
                     {
+                        self.source.unavailable_read(table, record, field);
                         return Err(CalcError::from_code(3).expect("nonzero"));
                     }
                     version = values.mod_count;

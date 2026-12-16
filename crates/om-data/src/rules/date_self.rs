@@ -458,6 +458,10 @@ impl RecordPlan {
                 }
             }
         }
+        // A stored date the host could not read is not read as empty
+        // (#2012).
+        let none = BTreeSet::new();
+        let unknown = session.marks.as_ref().map_or(&none, |m| m.unknown());
         let mut budget = session.calculation_budget();
         let mut apply = |step: Option<(u64, &str)>| -> Result<(), DataError> {
             let mut changed = BTreeSet::new();
@@ -488,6 +492,12 @@ impl RecordPlan {
                     && !rule.inputs().any(|input| changed.contains(&input))
                 {
                     continue;
+                }
+                if std::iter::once(id)
+                    .chain(rule.inputs())
+                    .any(|cell| unknown.contains(&cell))
+                {
+                    return Err(self.unknown_text(id));
                 }
                 let proposed = values.get(&id).copied();
                 let result = rule.apply(proposed, &values, today);

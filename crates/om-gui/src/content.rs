@@ -202,7 +202,9 @@ fn loaded_page<'a>(ui: &mut Ui, session: &'a Session) -> Option<&'a Page> {
     Some(page)
 }
 
-fn padded(ui: &mut Ui, add_contents: impl FnOnce(&mut Ui)) {
+/// A loading, empty or unavailable state in place of the content, inset
+/// from the window's edges. Preview's states use it too.
+pub(crate) fn padded(ui: &mut Ui, add_contents: impl FnOnce(&mut Ui)) {
     egui::Frame::new()
         .inner_margin(egui::Margin::symmetric(20, 16))
         .show(ui, add_contents);

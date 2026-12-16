@@ -593,6 +593,16 @@ and OnWindowTransaction, as FileMaker Server's engine answered them
   brings the editor's tab panel forward when it enters a portal field
   or a [field of the layout's own table](https://github.com/OpenMaker-Dev/openmaker/issues/1687),
   with or without Select/perform (inferred without it for a portal).
+  If [an exit trigger changes layouts](https://github.com/OpenMaker-Dev/openmaker/issues/1688)
+  before Go to Field enters a portal, OpenMaker looks for the field
+  on the new layout. An empty layout gives error 102. A duplicate
+  layout brings the portal's panel forward and enters its first row.
+  These cases matched FileMaker Pro. Matching by occurrence and field
+  when object IDs are reused is inferred. If the step already chose
+  a related record or draft, changing layouts still gives 101.
+  OpenMaker stops the script with error 3 if the move has only an
+  object ID from the old layout or if the new layout shows the field
+  outside a matching portal. These refusals are unmeasured in FileMaker Pro.
   In Browse, Go to Field selects a [calendar date](https://github.com/OpenMaker-Dev/openmaker/issues/1702)
   of the layout's own table when it enters the field. The script sees
   the selection before the editor is drawn. The trials used calendars
@@ -1408,7 +1418,11 @@ Open items:
   verifies certificates even when a script turns that off (deliberate),
   refuses with 3 cURL options that could split the request (a method
   or header with CR or LF, framing headers that disagree with the body),
-  which cURL would send, and a cancelled transfer keeps its connection
+  which cURL would send, sends a variable named in its data (`-d @$var`)
+  as its text in the file's formats, as `GetAsText` gives it (the text
+  FileMaker sends for a number, date or time is unmeasured), refuses with
+  3 one holding a container (what FileMaker sends is unmeasured), and
+  a cancelled transfer keeps its connection
   until the server answers or the transfer's time limit passes (the step
   itself ends at once).
 - Script Workspace does not save to FileMaker Server. It saves step edits
@@ -1560,9 +1574,11 @@ uses it yet.
 - While it is open, `Runtime::run` returns `RunState::Debugger` before a
   step at which it stops:
   - the first step of a script started while no script runs (scripts
-    queued to run after the current ones do not count as running, and a
-    trigger on top of a script waiting for its first step is no new
-    script);
+    queued to run after the current ones do not count as running until
+    those have ended; a script started with Exit on top, in place of the
+    current one, keeps them queued after it, but one queued at the bottom
+    or one that cannot start lets them run; a trigger on top of a script
+    waiting for its first step is no new script);
   - a step with a breakpoint (flag `0x100000`);
   - the next step after a finished Step Over, Step Into or Step Out;
   - with `set_pause_on_error`, the next step after a step whose error is
@@ -1571,7 +1587,8 @@ uses it yet.
 - `Runtime::debug` continues with Run, Step Over, Step Into or Step Out,
   from a stop or from a Pause/Resume Script pause in a script it shows.
   It does not stop again at the step it continued from, so Run from a
-  breakpoint passes it.
+  breakpoint passes it, also when a trigger runs on top of the script
+  first and stops and continues there itself.
 - A stop belongs to its script and step. A trigger that runs on top of it
   follows the same rules, and its own stops and commands leave the lower
   stop, which holds again when its script is back on top there. A stop
@@ -1579,7 +1596,8 @@ uses it yet.
   forgotten, so no other script takes it over.
 - A failed step's error belongs to the script whose step it was, also
   when a trigger let the step run, or the debugger opened while it was
-  waiting. It stops that script, not one that runs on top first.
+  waiting. It stops that script, not one that runs on top first, and the
+  error of a step of that one does not replace it.
 - `Runtime::set_next_step` moves the current script's pointer while
   stopped. It is refused while a script transaction is open, since a jump
   could pass its Commit Transaction or reach another one. `Runtime::halt`
@@ -1598,6 +1616,9 @@ Choices not compared with FileMaker (script-runtime.md U17):
   or off, and at the end after a failed last step;
 - that a trigger script fired by a step counts as a sub-script for Step
   Over and Step Out;
+- that a script queued after the current ones is a caller of a trigger
+  once it runs, and not of a script started with Exit in place of the
+  current one;
 - that the Call Stack lists an Executable Only script's name;
 - what Set Next Step does across a block's boundaries (If, Loop), where
   OpenMaker follows the cached jump indexes as for any step; and that it

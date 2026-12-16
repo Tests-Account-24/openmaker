@@ -396,10 +396,14 @@ fn indexed_date_relationships_find_in_the_related_files_formats() {
 /// A relationship of Related's graph compares text in Related's language,
 /// as its own calculations do (`FileCalc::cx_for`): in a Swedish file
 /// "Wall" is "Vall" (Swedish keys `w` as `v`), in Root's English it is not.
+/// The target, Root's Name, is indexed in Swedish, whose keys OpenMaker
+/// does not build, so the collation alone decides; an English index would
+/// key the two apart (#2044).
 #[test]
 fn a_related_files_relationships_compare_in_its_own_language() {
     let mut root = fixture::tree(&[], true);
     let mut child = fixture::tree(&[], true);
+    fixture::set_field_language(&mut root, TABLE, NAME, 41);
     reference(&mut root, (REMOTE, "Remote Tasks"), 1, "Related");
     reference(&mut child, (BACK, "Back Tasks"), 1, "Root");
     fixture::add_relationship(&mut child, 9, (OCCURRENCE, NAME), 0, (BACK, NAME));
