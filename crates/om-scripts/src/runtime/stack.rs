@@ -69,7 +69,9 @@ fn text_size(text: &str) -> u64 {
 /// streams. Numbers, dates and times count [`DATA`] alone.
 fn value_size(value: &Value) -> u64 {
     DATA + match value {
-        Value::Text(text) | Value::NumberText(_, text) => text_size(text.as_str()),
+        Value::Text(text) | Value::NumberText(_, text) | Value::InvalidDate(text) => {
+            text_size(text.as_str())
+        }
         Value::Container(container) => {
             text_size(container.text.as_str())
                 + container

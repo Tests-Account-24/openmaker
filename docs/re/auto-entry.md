@@ -1279,6 +1279,13 @@ lookups; the values are then read through it:
   elsewhere: the number of its digits, an invalid date. In this FileMaker
   Server run the lookup kept the copied text. The run included no dates
   with short years.
+- Unmeasured: how such an invalid date compares, reads as a number
+  (`GetAsNumber`, `*`), as a condition, or in date functions, and what
+  `+` and `-` give with a time, a timestamp or another date. Set Field
+  of `abc` into a date field reads `?` before the commit (battery s18,
+  script-runtime.md 13.21); why that differs from the copied text here,
+  and what such a Set Field stores, is unmeasured
+  ([#1944](https://github.com/OpenMaker-Dev/openmaker/issues/1944)).
 - An empty related value is copied as empty (asset 2's date and time).
 
 In a local English MDY FileMaker Pro 26.1.1 file, a value-indexed Date
