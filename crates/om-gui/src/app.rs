@@ -1711,6 +1711,11 @@ impl OpenMakerApp {
                 .is_none_or(|session| self.w.document.selected_container(session).is_none())
     }
 
+    // Management commands need the host. Undo, Redo and Revert work on the local draft.
+    fn can_manage_design(&self) -> bool {
+        self.w.connection_lost.is_none() && self.design_allowed()
+    }
+
     fn layout_history_has_focus(&self, ctx: &egui::Context) -> bool {
         self.w.mode == Mode::Layout
             && self.design_allowed()
@@ -1966,7 +1971,7 @@ impl OpenMakerApp {
                     },
                     self.w.document.pending,
                 ),
-            design: self.design_allowed(),
+            design: self.can_manage_design(),
             export_records: input
                 && !self.script.busy()
                 && self.script.prompt.is_none()
@@ -2409,6 +2414,7 @@ impl OpenMakerApp {
                             save_records: &save_records,
                             print: self.prints() && self.full_menus(),
                             usable: self.bars_usable(),
+                            design: self.can_manage_design(),
                             commands: self.full_menus(),
                             found_set: self.w.found_set,
                         },
@@ -2424,7 +2430,7 @@ impl OpenMakerApp {
                             schema: self.w.calcs.schema().map(|schema| schema.as_ref()),
                             find: &self.w.find,
                             formatting: self.w.formatting_allowed.then_some(self.w.show_formatting),
-                            design: self.design_allowed(),
+                            design: self.can_manage_design(),
                             layouts: self.bars_usable(),
                             modes: self.full_menus(),
                         },
@@ -4180,8 +4186,12 @@ impl OpenMakerApp {
             {
                 actions.push(Action::Step(43, 0));
             }
+            let design = self.can_manage_design();
             for mode in Mode::ALL {
-                if input.consume_shortcut(&mode.shortcut()) && mode != self.w.mode {
+                if input.consume_shortcut(&mode.shortcut())
+                    && mode != self.w.mode
+                    && (mode != Mode::Layout || design)
+                {
                     actions.push(Action::SetMode(mode));
                 }
             }
@@ -4191,23 +4201,25 @@ impl OpenMakerApp {
             if input.consume_shortcut(&KeyboardShortcut::new(
                 Modifiers::COMMAND.plus(Modifiers::SHIFT),
                 Key::D,
-            )) {
+            )) && design
+            {
                 actions.push(Action::ManageDatabase);
             }
             if input.consume_shortcut(&KeyboardShortcut::new(
                 Modifiers::COMMAND.plus(Modifiers::SHIFT),
                 Key::S,
-            )) {
+            )) && design
+            {
                 actions.push(Action::ScriptWorkspace);
             }
-            if self.w.mode == Mode::Layout
-                && input.consume_shortcut(&KeyboardShortcut::new(Modifiers::COMMAND, Key::N))
-            {
-                actions.push(Action::NewLayout);
-            }
-            if let Some(layout) = shown_layout.filter(|_| self.w.mode == Mode::Layout) {
-                if input.consume_shortcut(&KeyboardShortcut::new(Modifiers::COMMAND, Key::E)) {
-                    actions.push(Action::DeleteLayout(layout));
+            if self.w.mode == Mode::Layout && design {
+                if input.consume_shortcut(&KeyboardShortcut::new(Modifiers::COMMAND, Key::N)) {
+                    actions.push(Action::NewLayout);
+                }
+                if let Some(layout) = shown_layout {
+                    if input.consume_shortcut(&KeyboardShortcut::new(Modifiers::COMMAND, Key::E)) {
+                        actions.push(Action::DeleteLayout(layout));
+                    }
                 }
             }
             if self.w.mode == Mode::Layout {
@@ -10571,7 +10583,14 @@ mod tests {
         app.apply(&ctx, Action::DismissAlert);
         assert_eq!(app.layout_history_commands(&ctx), (true, false));
 
+        let management = |app: &OpenMakerApp| {
+            app.with_menu_context(&ctx, true, false, None, |menu| {
+                (menu.design, menu.layout_revert)
+            })
+        };
+        assert_eq!(management(&app), (true, true));
         app.lose_connection(&DataError::new("Connection lost"));
+        assert_eq!(management(&app), (false, true));
         assert_eq!(app.layout_history_commands(&ctx), (true, false));
         app.apply(&ctx, Action::EditLayoutDraft(DraftEdit::Undo));
         assert_eq!(app.w.layout_workspace.new_field().unwrap().left, 21.0);
