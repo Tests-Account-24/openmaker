@@ -2261,6 +2261,11 @@ tree; ties U]: checked+focus, pressed+focus, checked+pressed, checked+hover,
 checked, then hover+focus, focus, hover, pressed, droptarget, placeholder,
 normal.
 
+[U] Which state Pro draws an empty field's placeholder text in while the
+field has the keyboard is unmeasured. By the order above focus would win
+over placeholder; OpenMaker keeps the placeholder state (desktop-client.md,
+Browse mode).
+
 [O, [#231](https://github.com/OpenMaker-Dev/openmaker/issues/231)] The six English starter solutions' themes (FileMaker Pro
 26.0.3), as OpenMaker resolves them:
 - **Field styles.** Edit boxes, pop-up menus, drop-down lists, calendars,

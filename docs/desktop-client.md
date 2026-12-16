@@ -1096,8 +1096,12 @@ Browse shows no authoring part tabs or object kind captions.
   stays its arrow's 20 points, not the icon component's 30. With none stored, an edit box,
   drop-down list or calendar puts its text at the top and a pop-up menu
   centers it, so a field its anchors make tall keeps its text at the top.
-  The focused editor puts the text in the same place. Drop-down lists and
-  calendars at the top is inferred. That Pro uses the file's stored margins,
+  The focused editor puts the text in the same place, and an empty
+  field's placeholder in the placeholder style's (state 18) font and
+  color, as at rest [I, OpenMaker: how FileMaker Pro colors the
+  placeholder while an empty field has the keyboard is unmeasured,
+  layout-model.md 6.4]. Drop-down lists and calendars at the top is
+  inferred. That Pro uses the file's stored margins,
   not its application copy of the theme, is inferred too: Meetings stores
   margins its theme's application copy does not have.
 - **The focused field.** In Form and List view, a field of the layout's
@@ -1480,8 +1484,8 @@ way; the wheel and the scroll bars still scroll them.
 
 A field being typed in lays its text out at the zoom as well, in Form, List
 and Find (`field_galley`, and the single-line editor's layouter), so its text
-stays as sharp as the field's text at rest; an empty editor's placeholder is
-egui's ([#2128](https://github.com/OpenMaker-Dev/openmaker/issues/2128)). It
+stays as sharp as the field's text at rest; an empty editor's placeholder
+keeps egui's unzoomed raster ([#2128](https://github.com/OpenMaker-Dev/openmaker/issues/2128)). It
 waits for a budget on the font atlas the zoomed rasters fill
 ([#2223](https://github.com/OpenMaker-Dev/openmaker/issues/2223)): a long
 placeholder rasterized at 400% overflows the atlas, even while the field's

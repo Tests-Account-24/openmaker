@@ -7930,8 +7930,10 @@ fn show_field_editor(
             _ => 0.0,
         };
     // The placeholder looks as it does in a read-only field: the field's
-    // font in its placeholder style (state 18).
+    // font in its placeholder style (state 18), black without a color, as
+    // `paint_rich_text` draws it.
     let placeholder = cache.text_style(layout, object, &[], 18);
+    let hint_color = placeholder.color.map(color).unwrap_or(Color32::BLACK);
     let hint = RichText::new(placeholder_text.unwrap_or(""))
         .font(FontId::new(
             placeholder.font_size.map_or(size, |size| size as f32),
@@ -7943,9 +7945,13 @@ fn show_field_editor(
                 matches!(placeholder.font_style, Some(2 | 3)),
             ),
         ))
-        .color(placeholder.color.map(color).unwrap_or(theme::CAPTION));
+        .color(hint_color);
     let mut child = ui.new_child(UiBuilder::new().max_rect(inner));
     child.set_clip_rect(ui.clip_rect().intersect(rect));
+    // egui gives every placeholder an editor shows its Ui's weak text
+    // color ([#2199](https://github.com/OpenMaker-Dev/openmaker/issues/2199)):
+    // here, the placeholder's own.
+    child.visuals_mut().weak_text_color = Some(hint_color);
     // A custom frame replaces the editor's own margin, so the text's
     // insets are the frame's.
     let frame = egui::Frame::new().inner_margin(egui::Margin {
