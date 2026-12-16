@@ -1326,6 +1326,7 @@ impl NativeProvider {
         if fields.is_empty() {
             return Ok(());
         }
+        let mut context = context.clone();
         let mut existing = BTreeMap::new();
         let mut changes = Cells::new();
         let mut serials = BTreeMap::new();
@@ -1340,6 +1341,14 @@ impl NativeProvider {
                 .cloned();
             if let Some(held) = &held {
                 entry.script |= held.script;
+                // A held new record keeps the file variables it read at
+                // creation, as hold() does (#1105): the check sees the
+                // values its commit will store.
+                if matches!(held.change, Change::New(_)) {
+                    if let Some(variables) = held.context.file_variables.clone() {
+                        context.file_variables = Some(variables);
+                    }
+                }
             }
             match held.map(|held| held.change) {
                 Some(Change::Deleted) => {
