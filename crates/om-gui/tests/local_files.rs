@@ -2791,13 +2791,17 @@ fn committing_a_typed_clear_saves_its_self_default() {
 /// FileMaker Pro 26.1.1 kept an earlier date typed into a Date limited by
 /// another Date of the record, yesterday, in the editor until Tab, then
 /// showed yesterday. A typed clear showed today. Both saved (auto-entry.md,
-/// "Date Self with a same-table Date dependency").
+/// "Date Self with a same-table Date dependency"). The rest is OpenMaker's
+/// own: a typed reference refuses the save even typed back (#2313), a
+/// transaction that skips auto-entry keeps the typing, and a clear back
+/// to a stored blank under a later limit saves today (#2314).
 #[test]
 fn leaving_a_typed_date_shows_its_limit_from_another_date() {
     use fixture::{OCCURRENCE, TABLE};
     use om_data::calc::Date;
     use om_hbam::slot::uint_segment;
     use om_layout::{encode, Rect};
+    use om_scripts::{flag, ScriptStep};
 
     const EVENT: u64 = 41;
     let today = || om_data::host::session::today(om_provider::local_utc_offset());
@@ -2808,7 +2812,20 @@ fn leaving_a_typed_date_shows_its_limit_from_another_date() {
     let start = today();
     let folder = Folder::new("date-limit-exit");
     let mut names = fixture::names();
-    let mut root = fixture::tree(&[fixture::script(1, "Greet", Vec::new())], true);
+    // Open Transaction [Skip auto-enter options], Pause, Commit Transaction.
+    let transaction = |id| {
+        let mut step = ScriptStep::new(id);
+        step.value = 2;
+        step
+    };
+    let mut open = transaction(205);
+    open.flags |= flag::SELECT_ALL;
+    let steps = vec![open, ScriptStep::new(62), transaction(206)];
+    let scripts = [
+        fixture::script(1, "Skip auto-entry", steps),
+        fixture::script(2, "Wait", vec![ScriptStep::new(62)]),
+    ];
+    let mut root = fixture::tree(&scripts, true);
     fixture::add_local_accounts(&mut root);
     for (field, name, options, offset) in
         [(40, "ReferenceDate", 0, -1), (EVENT, "EventDate", 0x88, 1)]
@@ -2851,10 +2868,11 @@ fn leaving_a_typed_date_shows_its_limit_from_another_date() {
     choose(&mut app, &folder.file());
     sign_in(&mut app, fixture::PASSWORD);
     wait_open(&mut app);
-    let event = |app: &App| {
-        common::text_field(app, "EventDate")
-            .value()
-            .unwrap_or_default()
+    let shown = |app: &App, field| common::text_field(app, field).value().unwrap_or_default();
+    let event = |app: &App| shown(app, "EventDate");
+    let leave_reference = |app: &mut App| {
+        common::text_field(app, "Name").focus();
+        app.run_steps(2);
     };
     common::replace(&mut app, "EventDate", &day(start, -2));
     shot(&mut app, "date-limit-typed");
@@ -2874,6 +2892,75 @@ fn leaving_a_typed_date_shows_its_limit_from_another_date() {
         "{cleared}"
     );
     common::save_edited_record(&mut app);
+    assert_eq!(event(&app), cleared);
+
+    // The reference typed, then typed back, still refuses the save: the
+    // event showed a result from the typed reference. A script run in
+    // between keeps that.
+    common::replace(&mut app, "ReferenceDate", &day(start, -3));
+    common::replace(&mut app, "EventDate", &day(start, -4));
+    tab_to_name(&mut app);
+    wait_for_typed_edit(&mut app);
+    assert_eq!(event(&app), day(start, -3));
+    common::replace(&mut app, "ReferenceDate", &day(start, -1));
+    leave_reference(&mut app);
+    common::open_menu(&mut app, "Scripts");
+    common::click(&mut app, "Wait");
+    common::wait_for_label(&mut app, "Script paused");
+    common::click(&mut app, "Continue");
+    common::wait_until(&mut app, "the script to end", |app| {
+        !app.state().script_running()
+    });
+    common::save_record(&mut app);
+    common::wait_until(&mut app, "the refused save", |app| {
+        app.state().error().is_some()
+    });
+    let refused = app.state().error().unwrap().to_owned();
+    assert!(refused.contains("Dependent Dates"), "{refused}");
+    common::click(&mut app, "OK");
+    common::revert_record(&mut app);
+    assert_eq!(event(&app), cleared);
+
+    // A transaction that skips auto-entry keeps what is typed at Tab and
+    // saves it so: here a cleared event under a later reference.
+    common::open_menu(&mut app, "Scripts");
+    common::click(&mut app, "Skip auto-entry");
+    common::wait_for_label(&mut app, "Script paused");
+    for typed in [day(start, -3), String::new()] {
+        common::replace(&mut app, "EventDate", &typed);
+        tab_to_name(&mut app);
+        common::wait_until(&mut app, "the typed edit", common::unsaved);
+        app.run_steps(4);
+        assert_eq!(event(&app), typed);
+    }
+    common::replace(&mut app, "ReferenceDate", &day(start, 1));
+    leave_reference(&mut app);
+    common::click(&mut app, "Continue");
+    common::wait_until(&mut app, "the commit", |app| {
+        assert!(app.state().error().is_none(), "{:?}", app.state().error());
+        app.state().is_settled() && !common::editing(app)
+    });
+    assert_eq!(event(&app), "");
+    assert_eq!(shown(&app, "ReferenceDate"), day(start, 1));
+
+    // Typed and cleared back to the stored blank, the event stays blank
+    // at Tab and saves today.
+    common::replace(&mut app, "Name", "Cleared back");
+    common::replace(&mut app, "EventDate", &day(start, 2));
+    tab_to_name(&mut app);
+    wait_for_typed_edit(&mut app);
+    assert_eq!(event(&app), day(start, 2));
+    let before = today();
+    common::replace(&mut app, "EventDate", "");
+    tab_to_name(&mut app);
+    assert_eq!(event(&app), "");
+    common::save_edited_record(&mut app);
+    let saved = event(&app);
+    assert!(
+        [day(before, 0), day(today(), 0)].contains(&saved),
+        "{saved}"
+    );
+
     common::open_menu(&mut app, "File");
     common::click(&mut app, "Close");
     common::wait_until(&mut app, "the file to close", |app| !app.state().is_open());
@@ -2882,7 +2969,8 @@ fn leaving_a_typed_date_shows_its_limit_from_another_date() {
         .records(TABLE)
         .unwrap();
     let row = rows.iter().find(|row| row.id == 1).unwrap();
-    assert_eq!(row.text(EVENT).transpose().unwrap(), Some(cleared));
+    assert_eq!(row.text(EVENT).transpose().unwrap(), Some(saved));
+    assert_eq!(row.text(40).transpose().unwrap(), Some(day(start, 1)));
 }
 
 /// Set Field through a global match key creates the first child, whose

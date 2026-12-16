@@ -1596,6 +1596,8 @@ impl ScriptSession {
             // Publish the script's edits before a timer or Continue can
             // replace them with the state of the window the user sees.
             s.file.window.frozen = false;
+            let skips_auto_entry =
+                s.file.transaction.is_some() && s.file.transaction_skips_auto_entry;
             let mut host = WorkerHost::new(io, s);
             host.thaw_others();
             host.reveal_window();
@@ -1603,6 +1605,7 @@ impl ScriptSession {
             host.send(ScriptEvent::Paused {
                 seconds,
                 allow_abort: self.runtime.allow_abort(),
+                skips_auto_entry,
                 message,
             });
         }

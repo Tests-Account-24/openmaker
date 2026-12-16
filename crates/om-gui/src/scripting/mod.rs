@@ -820,6 +820,9 @@ pub(crate) enum ScriptEvent {
     Paused {
         seconds: Option<f64>,
         allow_abort: bool,
+        /// The script's open transaction skips auto-entry ("Skip
+        /// auto-enter options"): typing keeps its text at field exit.
+        skips_auto_entry: bool,
         message: Option<String>,
     },
     /// Ask for edits when a timer expires or a refused abort resumes the script.

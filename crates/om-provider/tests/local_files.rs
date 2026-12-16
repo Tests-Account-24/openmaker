@@ -5165,6 +5165,7 @@ fn new_record_and_script_assignment_default_a_global_date() {
 #[test]
 fn a_date_limited_by_another_date_takes_new_record_set_field_and_browse_saves() {
     use fixture::{LAYOUT, OCCURRENCE};
+    use om_data::calc::Date;
     use om_data::host::session::today;
     use om_data::rules::RecordNumber;
     use om_data::{RecordCreation, ScriptWrite};
@@ -5188,10 +5189,15 @@ fn a_date_limited_by_another_date_takes_new_record_set_field_and_browse_saves() 
         record_number: Some(RecordNumber::LocalNewRecord(1)),
         ..Default::default()
     };
-    let days = || {
-        let (y, m, d) = today(om_provider::local_utc_offset()).ymd();
+    let format = |date: Date| {
+        let (y, m, d) = date.ymd();
         format!("{m}/{d}/{y}")
     };
+    let days = || format(today(om_provider::local_utc_offset()));
+    // Dates from the creation day on: the reference stays later than the
+    // New Record default.
+    let start = today(om_provider::local_utc_offset());
+    let after = |offset| format(Date::from_day(start.day_number() + offset).unwrap());
     let before = days();
     let id = provider
         .write_record_with_creation(&new, RecordCreation::NewRecord)
@@ -5211,38 +5217,31 @@ fn a_date_limited_by_another_date_takes_new_record_set_field_and_browse_saves() 
             ..new.clone()
         })
     };
-    set_reference(&mut provider, Some("1/10/2031")).unwrap();
-    assert_eq!(
-        shown(&mut provider, "EventDate").as_deref(),
-        Some("1/10/2031")
-    );
+    let reference = after(30);
+    set_reference(&mut provider, Some(&reference)).unwrap();
+    assert_eq!(shown(&mut provider, "EventDate"), Some(reference.clone()));
     // A Browse save carries no order. Only the event can be saved so.
     let browse = |provider: &mut NativeProvider, field: &str, value: &str| {
         let value = (!value.is_empty()).then(|| value.to_owned());
         provider.update_record(layout, id, FieldChanges::from([(field.to_owned(), value)]))
     };
-    for (typed, saved) in [("1/5/2031", "1/10/2031"), ("1/12/2031", "1/12/2031")] {
-        browse(&mut provider, "EventDate", typed).unwrap();
-        assert_eq!(shown(&mut provider, "EventDate").as_deref(), Some(saved));
+    let later = after(32);
+    for (typed, saved) in [(after(25), &reference), (later.clone(), &later)] {
+        browse(&mut provider, "EventDate", &typed).unwrap();
+        assert_eq!(shown(&mut provider, "EventDate").as_ref(), Some(saved));
     }
     let before = days();
     browse(&mut provider, "EventDate", "").unwrap();
     let cleared = shown(&mut provider, "EventDate").unwrap();
     assert!([before, days()].contains(&cleared), "{cleared}");
-    let refused = browse(&mut provider, "ReferenceDate", "1/20/2031").unwrap_err();
+    let refused = browse(&mut provider, "ReferenceDate", &after(40)).unwrap_err();
     assert_eq!(refused.code, Some(3), "{refused:?}");
-    assert_eq!(
-        shown(&mut provider, "ReferenceDate").as_deref(),
-        Some("1/10/2031")
-    );
+    assert_eq!(shown(&mut provider, "ReferenceDate"), Some(reference));
     // Clearing the reference keeps the event.
-    browse(&mut provider, "EventDate", "1/12/2031").unwrap();
+    browse(&mut provider, "EventDate", &later).unwrap();
     set_reference(&mut provider, None).unwrap();
     assert_eq!(shown(&mut provider, "ReferenceDate"), None);
-    assert_eq!(
-        shown(&mut provider, "EventDate").as_deref(),
-        Some("1/12/2031")
-    );
+    assert_eq!(shown(&mut provider, "EventDate"), Some(later));
 }
 
 #[test]

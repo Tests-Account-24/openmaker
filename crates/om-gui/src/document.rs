@@ -646,6 +646,17 @@ enum OptionChange {
     Other(String),
 }
 
+/// What leaving a typed field does to it
+/// ([`DocumentState::apply_typed_auto_entry`]).
+#[derive(Debug, Default)]
+pub(crate) struct FieldExit {
+    /// The auto-entry's result, shown in place of the typed text.
+    pub shown: Option<String>,
+    /// The save receives the field even where its text matches the
+    /// stored value (`om_data::rules::TypedDate::Held`).
+    pub held: bool,
+}
+
 /// An unsaved edit of one field: the field's name, the value the edit
 /// started from, and the edit.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -813,6 +824,10 @@ struct FieldBuffer {
     /// it still runs the field-exit auto-entry: FileMaker Pro 26.1.1
     /// restored a blank field's `Self` default after a clear (#1475).
     typed_back: bool,
+    /// A field exit left a value the save must receive even where it
+    /// matches the stored one ([`FieldExit::held`]). It stays a change
+    /// until the record is saved or reverted.
+    held: bool,
     /// This baseline is newer than the retained record page.
     refreshed: bool,
     retained_page: Option<PageKey>,
@@ -826,6 +841,7 @@ impl FieldBuffer {
             value: value.into(),
             ui_edited: false,
             typed_back: false,
+            held: false,
             refreshed: false,
             retained_page: None,
             accepted_version: None,
@@ -833,7 +849,7 @@ impl FieldBuffer {
     }
 
     fn changed(&self) -> bool {
-        self.pending_override || self.value != self.original
+        self.pending_override || self.held || self.value != self.original
     }
 
     /// Its editor was left after `completion`: a value still exactly the
@@ -865,6 +881,8 @@ impl FieldBuffer {
             self.typed_back = (self.ui_edited || self.typed_back)
                 && self.value == server
                 && self.original == server;
+            // A different stored value replaces what the exit held.
+            self.held &= self.original == server;
             self.original = server.into();
             self.value = server.into();
             self.ui_edited = false;
@@ -2336,13 +2354,13 @@ impl DocumentState {
     /// Text typed back to its original counts; a field only passed
     /// through does not. Only the field's own visit counts: once the
     /// window has moved to another layout or record, nothing is applied.
-    /// Whether the value changed.
+    /// Whether the value changed, or the field became a change only now.
     pub(crate) fn apply_typed_auto_entry(
         &mut self,
         layout: u32,
         record: i64,
         field: &str,
-        transform: impl FnOnce(&str) -> Option<String>,
+        transform: impl FnOnce(&str) -> FieldExit,
     ) -> bool {
         let key = (u64::from(layout), record, field.to_owned());
         if self.visit.as_ref() != Some(&key) {
@@ -2355,7 +2373,15 @@ impl DocumentState {
         if !buffer.ui_edited && !typed_back {
             return false;
         }
-        let Some(value) = transform(&buffer.value).filter(|value| *value != buffer.value) else {
+        let exit = transform(&buffer.value);
+        let was_changed = buffer.changed();
+        buffer.held |= exit.held;
+        let Some(value) = exit.shown.filter(|value| *value != buffer.value) else {
+            if buffer.changed() && !was_changed {
+                // Held as is: prepared and retained as typing is.
+                buffer.ui_edited = true;
+                return true;
+            }
             return false;
         };
         buffer.value = value;
@@ -2418,6 +2444,27 @@ impl DocumentState {
         self.put_worker_draft(layout, record, field, original, value, None);
     }
 
+    /// The fields of record `record` of `layout` a field exit held
+    /// ([`FieldExit::held`]).
+    pub(crate) fn held_fields(&self, layout: u32, record: i64) -> Vec<String> {
+        let layout = u64::from(layout);
+        self.buffers
+            .iter()
+            .filter(|((id, row, _), buffer)| *id == layout && *row == record && buffer.held)
+            .map(|((_, _, name), _)| name.clone())
+            .collect()
+    }
+
+    /// Hold `field` again once the worker's draft replaced its buffer.
+    pub(crate) fn hold_field(&mut self, layout: u32, record: i64, field: &str) {
+        if let Some(buffer) = self
+            .buffers
+            .get_mut(&(u64::from(layout), record, field.to_owned()))
+        {
+            buffer.held = true;
+        }
+    }
+
     /// A worker update can carry user input as well as a script's own cell.
     pub fn put_worker_draft(
         &mut self,
@@ -2438,6 +2485,7 @@ impl DocumentState {
                 value,
                 ui_edited: false,
                 typed_back: false,
+                held: false,
                 // The worker supplied this original; the retained page may
                 // still be loading or predate a targeted refresh.
                 refreshed: true,
@@ -2747,6 +2795,7 @@ impl DocumentState {
                 let value = &buffer.value;
                 let index = fields.iter().position(|field| field.name == *name)?;
                 if !buffer.refreshed
+                    && !buffer.held
                     && record
                         .values
                         .get(index)

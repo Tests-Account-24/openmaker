@@ -30,7 +30,7 @@ pub use history::{HistoryAssignment, HistoryStyle};
 mod named_auto_entry;
 pub use date_self::{
     check_related_date_self, global_date_assignment, scripted_date_self_clamp, typed_date_limit,
-    typed_date_self_clamp,
+    typed_date_limit_inputs, typed_date_self_clamp, TypedDate,
 };
 pub use global_evaluate::{global_evaluate_changes, global_evaluate_outputs};
 pub use global_text_input::global_text_input_changes;
@@ -12423,11 +12423,11 @@ mod tests {
             Ok::<_, DataError>(saved)
         };
         let definitions = plan.schema.table(limited.id).unwrap();
-        let typed = |row: &BTreeMap<u64, String>, text: &str| {
+        let typed = |row: &BTreeMap<u64, String>, field: u64, text: &str| {
             let shown = |input: &FieldDef| Some(row.get(&input.id).cloned().unwrap_or_default());
             typed_date_limit(
                 definitions,
-                &definitions.fields[&23],
+                &definitions.fields[&field],
                 text,
                 &plan.schema.locale,
                 today,
@@ -12439,22 +12439,41 @@ mod tests {
             ("10/26/2026", "10/27/2026"),
             ("10/27/2026", "10/27/2026"),
             ("10/29/2026", "10/29/2026"),
+            ("10/29/26", "10/29/2026"),
             ("", "10/28/2026"),
         ] {
             for sequence in [WriteSequence::SingleLocalFieldStep, WriteSequence::Local] {
                 let saved = save(&plan, &mut env, &row, 23, proposed, sequence).unwrap();
                 assert_eq!(saved[&23], expected, "{proposed:?} {sequence:?}");
             }
-            let shown = typed(&row, proposed);
-            assert_eq!(shown.as_deref().unwrap_or(proposed), expected);
+            let shown = match typed(&row, 23, proposed) {
+                Some(TypedDate::Shown(text)) => text,
+                None => proposed.to_owned(),
+                held => panic!("{proposed:?} {held:?}"),
+            };
+            assert_eq!(shown, expected);
         }
         // With a limit later than today, a cleared field stays blank at
         // the exit, as the save would raise a today shown there. The save
-        // stores today.
+        // stores today, also over a stored blank.
         let later = BTreeMap::from([(22, "10/30/2026".to_owned()), (23, "11/2/2026".to_owned())]);
-        assert_eq!(typed(&later, ""), None);
+        assert_eq!(typed(&later, 23, ""), Some(TypedDate::Held));
         let saved = save(&plan, &mut env, &later, 23, "", WriteSequence::Local).unwrap();
         assert_eq!(saved[&23], "10/28/2026");
+        let blank = BTreeMap::from([(22, "10/30/2026".to_owned())]);
+        let saved = save(&plan, &mut env, &blank, 23, "", WriteSequence::Local).unwrap();
+        assert_eq!(saved[&23], "10/28/2026");
+        // The reference typed, even back to its stored date, goes to the
+        // save, which has no order for its exits.
+        for text in ["10/26/2026", "10/27/2026"] {
+            assert_eq!(typed(&row, 22, text), Some(TypedDate::Held));
+        }
+        let restored = BTreeMap::from([
+            (22, Some("10/27/2026".to_owned())),
+            (23, Some("10/26/2026".to_owned())),
+        ]);
+        let refused = plan.compute(WriteMode::Update, &row, &restored, &env, entry);
+        assert_eq!(refused.unwrap_err().code, Some(error::UNAVAILABLE));
         // A later reference raises the event; clearing it keeps the event.
         let row = BTreeMap::from([(22, "10/27/2026".to_owned()), (23, "10/27/2026".to_owned())]);
         let step = WriteSequence::SingleLocalFieldStep;

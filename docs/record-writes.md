@@ -1000,18 +1000,25 @@ no limit reads, such as the
   unchanged limits, so the order cannot matter. Changing a Date that a
   limit reads this way returns error 3
   ([#2313](https://github.com/OpenMaker-Dev/openmaker/issues/2313)).
-  Insert, Paste, Replace Field Contents and dialog input are inferred
-  to evaluate as Set Field does.
+  So does a Date that a limit reads typed in Browse and then typed back
+  to its stored date before the save. The save's result matches
+  FileMaker's measurement for Browse typing only. For Open Transaction,
+  Insert, Paste, Replace Field Contents and dialog input it is inferred.
 - Leaving such a typed Date in Browse on the desktop shows its result
   before the save, as FileMaker showed the measured Case. The save
   evaluates the shown value again, so a result it would change stays
   as typed until the save. For the measured Case that is only a clear
   while the other Date is later than today: the field stays blank,
-  then saves today
+  then saves today, also over a stored blank
   ([#2314](https://github.com/OpenMaker-Dev/openmaker/issues/2314)).
-- Hosted, routed, mobile, related and import writes with auto-entry
-  remain outside this support. A table with the indirect GetField rule still
-  needs direct Set Field for ordered writes.
+  While a script is paused in an Open Transaction with Skip auto-enter
+  options, the field keeps the typed text, which the transaction
+  stores unchanged. That display is inferred.
+- Hosted, routed, related and import writes with auto-entry remain
+  outside this support. OpenMaker Go does not plan these rules, so its
+  writes of such a Date return error 3 as before. A table with the
+  indirect GetField rule still needs direct Set Field for ordered
+  writes.
 
 A local table accepts ordinary record writes to its other fields when a
 Container awaits transfer to embedded storage. This covers a

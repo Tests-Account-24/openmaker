@@ -10266,6 +10266,7 @@ mod tests {
                 owner: app.w.id,
                 seconds: None,
                 allow_abort: true,
+                skips_auto_entry: false,
             });
             app.script.paused = pause;
             app.error = alert();

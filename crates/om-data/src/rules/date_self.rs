@@ -371,10 +371,31 @@ pub fn typed_date_self_clamp(
     (clamped != entered).then_some(clamped)
 }
 
-/// The Date to show after leaving a typed Date whose limits are other
-/// Dates of `table`, `value_of` giving each one as the window shows it.
-/// Only for a Date no limit reads, the one kind a save evaluates without
-/// the order of field exits ([`RecordPlan::ordered_dates`]).
+/// What leaving a typed Date limited by other Dates does
+/// ([`typed_date_limit`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum TypedDate {
+    /// Show this date in place of the typed text.
+    Shown(String),
+    /// Keep the typed text, and give it to the save even where it matches
+    /// the stored value. A Date a limit reads was typed, so the save has
+    /// no order for its exits and refuses with 3 (#2313), even after the
+    /// stored date was typed back. Or the save evaluates the typed value
+    /// once more, and a value shown now would change there: a clear under
+    /// a limit later than today (#2314).
+    Held,
+}
+
+/// The other Dates [`typed_date_limit`] reads for `field`.
+pub fn typed_date_limit_inputs(field: &FieldDef, locale: &Locale) -> impl Iterator<Item = u64> {
+    bounds(field, locale).into_iter().flat_map(Bounds::inputs)
+}
+
+/// What leaving a typed Date does when its limits are other Dates of
+/// `table`, or when it is one such limit. `value_of` gives each limit as
+/// the window shows it. A result is shown only for a Date no limit reads,
+/// the one kind a save evaluates without the order of field exits
+/// ([`RecordPlan::ordered_dates`]).
 pub fn typed_date_limit(
     table: &TableDef,
     field: &FieldDef,
@@ -382,14 +403,14 @@ pub fn typed_date_limit(
     locale: &Locale,
     today: Date,
     value_of: impl Fn(&FieldDef) -> Option<String>,
-) -> Option<String> {
-    let limits = bounds(field, locale)?;
-    let occurrence = field.auto_enter.as_ref()?.occurrence()?;
+) -> Option<TypedDate> {
     let reads_field =
         |def: &FieldDef| bounds(def, locale).is_some_and(|b| b.inputs().any(|id| id == field.id));
-    if table.fields.values().any(reads_field) {
-        return None;
+    if supported(field, locale) && table.fields.values().any(reads_field) {
+        return Some(TypedDate::Held);
     }
+    let limits = bounds(field, locale)?;
+    let occurrence = field.auto_enter.as_ref()?.occurrence()?;
     let parse = |text: &str| match text {
         "" => Some(None),
         _ => Date::parse(text, locale, today).ok().flatten().map(Some),
@@ -416,10 +437,11 @@ pub fn typed_date_limit(
     // The save evaluates the editor's value again. A result it would
     // change stays raw until then: today for a clear under a later limit.
     if limits.apply(result, &values, today) != result {
-        return None;
+        return Some(TypedDate::Held);
     }
+    // The formatted result completes a two-digit year typed in place.
     let text = result.map(|day| day.format(locale)).unwrap_or_default();
-    (text != entered).then_some(text)
+    (text != proposed).then_some(TypedDate::Shown(text))
 }
 
 /// The value to hold at a local Set Field or Set Field by Name, before commit.
@@ -472,10 +494,10 @@ impl RecordPlan {
         if limits.is_empty() {
             return Ok(results);
         }
-        let inputs: BTreeSet<_> = limits
-            .iter()
-            .flat_map(|(id, rule)| std::iter::once(*id).chain(rule.inputs()))
-            .collect();
+        // The Dates a limit reads, then every Date the replay may change.
+        let read: BTreeSet<_> = limits.iter().flat_map(|(_, rule)| rule.inputs()).collect();
+        let mut inputs = read.clone();
+        inputs.extend(limits.iter().map(|(id, _)| *id));
         let supplied = changes.iter().filter(|(cell, _)| inputs.contains(cell));
         if mode == WriteMode::Update && supplied.clone().next().is_none() {
             return Ok(results);
@@ -581,11 +603,7 @@ impl RecordPlan {
             // Each result needs just its last value and the unchanged
             // limits, as for a Browse save of the measured dependent Date.
             let steps: Vec<_> = supplied.collect();
-            let leaves = steps.iter().all(|(cell, _)| {
-                !limits
-                    .iter()
-                    .any(|(_, rule)| rule.inputs().any(|i| i == **cell))
-            });
+            let leaves = steps.iter().all(|(cell, _)| !read.contains(cell));
             if !leaves
                 && (steps.len() > 1 || context.sequence != WriteSequence::SingleLocalFieldStep)
             {
