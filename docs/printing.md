@@ -1,20 +1,18 @@
 # Desktop Print
 
 File > Print (Cmd/Ctrl+P), Preview's Print toolbar button and script Print (43)
-share one owned print flow. On macOS and Linux it submits an ordinary vector PDF
-to CUPS using `/usr/bin/lp`; Windows returns command unavailable (3). CUPS must be
-installed and have an available PDF-capable print queue/filter chain. No native
-hardware dialog, screenshot or CSV conversion is used.
+share one owned print flow. On macOS and Linux it submits the vector PDF
+to a PDF-capable CUPS queue using `/usr/bin/lp`. On Windows it renders the
+PDF's selected pages and submits them through the Windows printer driver.
 
-The portable dialog offers the CUPS system/user default destination, destinations
-reported by `lpstat -e`, 1-999 copies, paper size, orientation, scale,
+The portable dialog offers the default printer, destinations reported by
+`lpstat -e` or the Windows spooler, 1-999 copies, paper size, orientation, scale,
 records being browsed or the current record, All pages or a contiguous
 inclusive From/To range, and Cancel. Choices apply to this job only.
-Selecting a printer does not change
-CUPS defaults or establish an OpenMaker printer preference for subsequent jobs.
-The default choice lets CUPS resolve its usual `LPDEST`/`PRINTER`/user/system
-default. An explicit selected destination is passed literally with `-d`; if it
-is unavailable the request fails, without falling back to another printer.
+Selecting a printer leaves the system default unchanged. CUPS resolves its
+usual `LPDEST`/`PRINTER`/user/system default. Windows looks up its default
+when submitting the job. If the user selected a specific printer and it
+is unavailable, submission fails without falling back to another printer.
 
 Print offers the same sheets, unrotated custom dimensions in points,
 orientation and 1% to 1000% scale as [Page Setup](page-setup.md).
@@ -26,12 +24,26 @@ keeps the found-set order and current Browse record.
 [Title and grand-summary sections](report-sections.md) use that same
 plan, including grand-only pages. Print submits the complete PDF
 with an explicit physical-page selection, one page per sheet, explicit
-media/orientation and no further scaling. It requests strict IPP attribute
+media/orientation and no further scaling. CUPS requests strict IPP attribute
 fidelity so unsupported job attributes can fail rather than be substituted. Standard paper sizes use CUPS media
 names; other dimensions use CUPS's point-based `Custom.WIDTHxLENGTH` notation and
-require a queue that supports that custom paper. Queue defaults govern finishing
+require a queue that supports that custom paper. CUPS defaults govern finishing
 such as duplex, trays and collation; there are no controls suggesting those
 options are decoded from saved native settings.
+
+On Windows, the `exprim-core` Windows spooler composes the report at
+300 dpi and submits the sheets through GDI. One copy of each selected
+page is rendered. The driver handles the requested copy count. OpenMaker
+requests one-sided color output and collation. Hardware margins can clip
+content. OpenMaker recognizes both whole-point and exact ISO dimensions
+when matching standard paper. Other dimensions request custom paper.
+The report still uses fallback margins when the layout has none. On
+Microsoft Print to PDF, that moved a starter's header 18 points down
+and right compared with Pro
+([#2262](https://github.com/OpenMaker-Dev/openmaker/issues/2262)).
+A job over 128 MiB
+of PDF or 32 million pixels per sheet is refused. These are OpenMaker's
+memory limits. FileMaker's native printer records never go to the driver.
 
 ## Physical page selection
 
@@ -134,25 +146,26 @@ Find/Layout printing refuses.
 ## Submission and lifetime
 
 The worker writes the fully validated vector report to a private temporary PDF,
-flushes it, keeps it alive throughout synchronous `lp` submission, and removes it
-on success, failure or cancellation before dispatch. Arguments use `Command`,
+flushes it, keeps it alive throughout synchronous submission, and removes it
+on success, failure or cancellation before dispatch. CUPS arguments use `Command`,
 with separate values and `--` before the path; printer names, titles and paths
 never pass through a shell. Nonzero command exit or spawn failure returns Print
 error 600 with a diagnostic through the normal capture/alert path. Temporary
 file failures return 801, unsupported requests 3, and no records 203.
 
-All-pages jobs explicitly send `page-ranges=1-2147483647`, overriding a saved
+On CUPS, all-pages jobs explicitly send `page-ranges=1-2147483647`, overriding a saved
 destination range without changing the user's defaults. CUPS encodes this as the
 full positive page range. Selected ranges send `page-ranges=FROM-TO`, including
 `N-N` for a single page. Both default and explicit destinations receive exactly
 one range override; finishing defaults remain in effect.
 
-Success means CUPS accepted submission, not that hardware printed the pages.
-Cancel in this dialog stops before submission; manage already queued jobs in the
-OS print queue. This slice does not track hardware completion or cancel a job
-already accepted by the spooler. The macOS comparison used PDF > Save
-as PDF in the Print sheet. Driver output, printable-area acceptance
-and physical printing remain unmeasured. No real
+Success means the spooler accepted the job. Cancel in OpenMaker stops
+before submission. A Windows virtual printer can also ask for an output
+file. Cancelling that driver prompt failed job creation in the Microsoft
+Print to PDF probe, indistinguishable from a driver error (600).
+Manage queued jobs in the OS print queue. The macOS comparison used PDF >
+Save as PDF in the Print sheet. On Windows the driver produced Letter
+portrait and A4 landscape sheets. Physical printing remains unmeasured. No real
 printer job or hardware dialog is used in automated validation: the dispatcher
 is injected in the Print regressions, and unit-test builds also default to a
 recording fake.

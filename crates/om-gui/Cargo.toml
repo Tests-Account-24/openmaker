@@ -97,6 +97,8 @@ block2 = "0.6"
 getrandom = { version = "0.2.17", optional = true }
 
 [target.'cfg(target_os = "windows")'.dependencies]
+# Compose the report PDF into sheets for the Windows print spooler (MIT OR Apache-2.0).
+exprim-core = { version = "0.5.0", features = ["print"] }
 keyring = { version = "3.6.3", features = ["windows-native"] }
 wry = { version = "0.58", default-features = false, features = ["os-webview"], optional = true }
 # Safe access to the UI thread's windows and the page's clipping region (MIT).
