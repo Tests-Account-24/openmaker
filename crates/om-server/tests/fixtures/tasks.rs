@@ -457,6 +457,11 @@ pub fn full_access(id: u64, name: &str, steps: Vec<ScriptStep>) -> Script {
 /// transaction, then loops on a failing step (Set Field into a
 /// calculation: 201). Set Revert Transaction on Error is Off, so the
 /// errors do not skip to Commit Transaction (script-runtime.md 8.4).
+///
+/// It changes record 1 again until it holds the record: a test that checks
+/// whether the record is free takes its lock for a moment, and a Set Field
+/// refused then (301, under error capture) would leave the runaway without
+/// it for good.
 pub fn runaway(id: u64) -> Script {
     script(
         id,
@@ -466,7 +471,10 @@ pub fn runaway(id: u64) -> Script {
             on(223, false),
             ScriptStep::new(205),
             go_to_record(1),
+            ScriptStep::new(71),
             set_field(NAME, "\"Runaway\""),
+            with_calc(72, "Get ( LastError ) = 0"),
+            ScriptStep::new(73),
             ScriptStep::new(71),
             set_field(DOUBLED, "1"),
             ScriptStep::new(73),
