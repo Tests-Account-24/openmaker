@@ -1807,11 +1807,8 @@ impl Window {
         Ok(())
     }
 
-    /// Leave the current record for another one (or none): remember its
-    /// values for Insert from Last Visited.
-    /// The records the window's record was to create are not created (it
-    /// was reverted or deleted): their previews go (#1047). Their reserved
-    /// serial numbers stay used, a gap.
+    /// Forget previews of rows the window will no longer create.
+    /// Serial numbers already issued stay used (#1047).
     fn discard_previews(&self, provider: &mut dyn DataProvider) {
         for draft in &self.state.uncommitted.related {
             if let Some(prepared) = &draft.prepared {
@@ -1820,6 +1817,7 @@ impl Window {
         }
     }
 
+    /// Remember the current record for Insert from Last Visited.
     fn leave_record(&mut self) {
         self.early_line_totals.clear();
         self.reset_record();
@@ -2322,6 +2320,10 @@ impl Window {
             self.last_sort = Some(sort);
             self.last_sort_spec = None;
         }
+        // Go to List of Records can get here without a commit. Release
+        // previews before the drafts that name them go, even when a
+        // script's find replaced the found set with an empty one.
+        self.discard_previews(provider);
         self.leave_record();
         self.changed_data();
         self.found = None;

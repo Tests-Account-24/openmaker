@@ -96,6 +96,7 @@ struct Provider {
     unsettled: Option<FieldChanges>,
     lost: bool,
     found: BTreeMap<u32, MemoryFoundSet>,
+    discarded: Vec<PreparedId>,
     /// The other host and port a file signed in to there is on: its
     /// `fmnet` names there are its own host's files.
     there: Option<(String, u16)>,
@@ -110,6 +111,7 @@ impl Provider {
             unsettled: None,
             lost: false,
             found: BTreeMap::new(),
+            discarded: Vec::new(),
             there: None,
         }
     }
@@ -620,6 +622,9 @@ impl DataProvider for Provider {
     fn drop_window(&mut self, window: u32) {
         self.note(&format!("drop:{window}"));
     }
+    fn discard_prepared(&mut self, id: PreparedId) {
+        self.discarded.push(id);
+    }
     fn change_found_set(&mut self, _: u32, change: FoundSetChange) -> Result<FoundSet, DataError> {
         if self.file == "Peer.fmp12" && self.server.lock().unwrap().peer_found_fails {
             return Err(DataError::with_code(
@@ -1123,6 +1128,67 @@ impl Client {
             })
             .collect()
     }
+}
+
+/// Both finds report 401. A window's find keeps the draft for another
+/// attempt. A script's find replaces the found set and drops the row.
+#[test]
+fn a_found_set_change_releases_a_portal_preview_only_when_it_drops_the_row() {
+    use crate::scripting::window::{DraftKey, PreparedDraft, RelatedDraft};
+    use om_data::found::{code, FindKind, FindRequest};
+
+    let mut provider = Provider::new(Default::default(), "Root.fmp12");
+    let mut window = Window::default();
+    window.set_layout(1, Some(0x8001));
+    window.state.record = Some(1);
+    window.state.uncommitted.related.push(RelatedDraft {
+        key: DraftKey::fresh(),
+        occurrence: 0xd00002,
+        table: 0x8002,
+        record: None,
+        cells: BTreeMap::new(),
+        typed: BTreeSet::new(),
+        first_totals: BTreeMap::new(),
+        inserted: BTreeMap::new(),
+        assigned_inputs: BTreeMap::new(),
+        line_display: BTreeMap::new(),
+        reserved: None,
+        matched_cells: BTreeSet::new(),
+        version: None,
+        begun: Some(1),
+        matched: false,
+        initial_number: None,
+        creation_parent: None,
+        first_related_key: None,
+        related_self: None,
+        deleted: false,
+        saved: BTreeMap::new(),
+        prepared: Some(PreparedDraft {
+            id: PreparedId(7),
+            values: BTreeMap::new(),
+            over: BTreeMap::new(),
+            context: None,
+        }),
+    });
+    let mut request = FindRequest::default();
+    request.set("Text", "absent");
+    let kind = FindKind::Replace;
+    let requests = vec![request];
+    let manual = FoundSetChange::ManualFind {
+        requests: requests.clone(),
+        kind,
+    };
+    let script = FoundSetChange::Find { requests, kind };
+    let no_match = |result: Result<FoundSet, DataError>| {
+        assert_eq!(result.unwrap_err().code, Some(code::NO_MATCH));
+    };
+    no_match(window.change_found_set(&mut provider, manual));
+    assert_eq!(window.state.uncommitted.related.len(), 1);
+    assert!(provider.discarded.is_empty());
+
+    no_match(window.change_found_set(&mut provider, script));
+    assert!(window.state.uncommitted.related.is_empty());
+    assert_eq!(provider.discarded, [PreparedId(7)]);
 }
 
 /// Commit Transaction run from a window that holds its new record apart

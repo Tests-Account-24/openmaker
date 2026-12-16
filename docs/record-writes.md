@@ -506,15 +506,20 @@ before the record commit writes it.
   reach the session (`take_typed_globals`), nothing is previewed and an
   earlier preview's values aren't shown, since the preview would read the
   global's value before it.
-  The script reads a row's fields as typed over the preview, Browse shows
-  the row that way, and the commit's write names the preview. A row whose
-  cells, or whose other unsaved records, changed since (a refused commit,
-  then an edit) is computed again under the same preview; one the provider no longer holds is previewed anew, and a
-  commit naming one is written once more without it. Revert Record, and
-  Delete Portal Row of the row, discard its preview. A Tab or a click into
-  another field and a step's Commit Records preview nothing; neither does
-  a commit without an OnObjectSave trigger: an OnRecordCommit script then
-  still reads the row's auto-entered fields empty.
+  The script and Browse show the typed values over the preview. The
+  commit names that preview. After a refused commit, changing the row
+  or another unsaved record it reads causes the provider to compute the
+  preview again under the same ID. If the provider no longer holds the
+  preview, the row gets a new preview or the commit retries without it.
+  Revert Record and Delete Portal Row discard the row's preview.
+  A [found-set change](https://github.com/OpenMaker-Dev/openmaker/issues/534)
+  that drops the draft also releases its preview, even when a scripted
+  find leaves the found set empty. A manual find with no matches keeps
+  both. Serial numbers already issued stay used.
+  Tab, a click into another field and the Commit Records step do not
+  preview the row. A commit without an OnObjectSave trigger also skips
+  the preview, so OnRecordCommit still reads the row's auto-entered
+  fields as empty.
 - **Unmeasured.** When FileMaker computes a begun portal row's auto-entered
   values and match fields relative to OnObjectSave in an ordinary commit is
   measured only for `Get ( RecordNumber )` ([#277](https://github.com/OpenMaker-Dev/openmaker/issues/277)'s native cases); that a
