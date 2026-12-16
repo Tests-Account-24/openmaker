@@ -3858,9 +3858,20 @@ impl OpenMakerApp {
             // `None`: the window closed. A window whose connection is lost
             // waits for nothing: its preparation is not answered.
             let edit = self.with_window(window, |app| {
-                let document = &app.w.document;
-                let live = app.w.connection_lost.is_none();
-                (live, document.preparing_edit(), document.failed_edit())
+                // A resumed script can select any window in this file.
+                // Wait for every edit its answer will carry. A Cancel
+                // takes only the paused window before it stops or asks
+                // for a fresh snapshot at the end of the pause.
+                let mut preparing = false;
+                let mut failed = false;
+                for doc in app.docs().filter(|d| d.file_id == app.w.file_id) {
+                    if doc.id != window && matches!(answer, PauseAnswer::Cancel { .. }) {
+                        continue;
+                    }
+                    preparing |= doc.document.preparing_edit();
+                    failed |= doc.document.failed_edit();
+                }
+                (app.w.connection_lost.is_none(), preparing, failed)
             });
             match edit {
                 Some((true, true, _)) => return,
@@ -3888,7 +3899,8 @@ impl OpenMakerApp {
                 // Continue goes on in the window it was clicked in.
                 let sent = live
                     && self.with_window(window, |app| {
-                        let answer = Answer::Resume(Box::new(app.window_state()));
+                        let answer =
+                            Answer::Resume(Box::new(app.window_state()), app.other_window_states());
                         app.enqueue_request(ctx, Request::Answer { prompt: 0, answer })
                     }) == Some(true);
                 if sent {
@@ -3911,10 +3923,10 @@ impl OpenMakerApp {
             }
             // Nor is a window whose connection is lost the script's to
             // take: its edits would go to a file that cannot save them.
-            let state = self
+            let (state, others) = self
                 .with_window(window, |app| {
                     if !live {
-                        return None;
+                        return (None, Vec::new());
                     }
                     // Keep the editor by record identity across the last
                     // redraw. A later user save still needs its
@@ -3922,14 +3934,19 @@ impl OpenMakerApp {
                     if answer == (PauseAnswer::Cancel { stopping: true }) {
                         app.w.document.hold_related_focus();
                     }
-                    Some(Box::new(app.window_state()))
+                    let others = if matches!(answer, PauseAnswer::Window(_)) {
+                        app.other_window_states()
+                    } else {
+                        Vec::new()
+                    };
+                    (Some(Box::new(app.window_state())), others)
                 })
-                .flatten();
+                .unwrap_or_default();
             // The worker leaves the pause at any answer but a Cancel that
             // may not stop the script: it then asks for the window.
             let ends = answer != (PauseAnswer::Cancel { stopping: false });
             let (prompt, answer) = match answer {
-                PauseAnswer::Window(id) => (id, Answer::PauseWindow(state)),
+                PauseAnswer::Window(id) => (id, Answer::PauseWindow(state, others)),
                 PauseAnswer::Resume | PauseAnswer::Cancel { .. } => (0, Answer::CancelPause(state)),
             };
             self.script.paused = None;
@@ -4595,8 +4612,8 @@ mod queued_window_tests {
                     return None;
                 };
                 let (kind, state) = match answer {
-                    Answer::Resume(state) => ("Resume", Some(state)),
-                    Answer::PauseWindow(state) => ("PauseWindow", state),
+                    Answer::Resume(state, _) => ("Resume", Some(state)),
+                    Answer::PauseWindow(state, _) => ("PauseWindow", state),
                     Answer::CancelPause(state) => ("CancelPause", state),
                     _ => return None,
                 };
@@ -4635,6 +4652,31 @@ mod queued_window_tests {
         let typed = Some((1, Some("typed".to_owned())));
         assert_eq!(sent_answers(&jobs), [(0, "Resume", typed)]);
         assert!(app.script.pause_answers.is_empty());
+    }
+
+    /// A timer resumes in window 1, but the next step could select
+    /// window 2 and commit its edits.
+    #[test]
+    fn a_pause_timeout_waits_for_another_windows_edit() {
+        let ctx = egui::Context::default();
+        let (mut app, jobs, token, request) = typed_during_a_pause(&ctx, 2);
+        app.answer_pause_window(&ctx, 1, Some(7));
+        assert!(jobs.try_recv().is_err(), "an answer went before the lock");
+
+        let reply = prepared(token, request, Ok(om_data::EditPreparation::Prepared));
+        app.with_window(2, |app| app.on_reply(&ctx, reply));
+        app.send_pause_answers(&ctx);
+        let Request::Answer {
+            prompt: 7,
+            answer: Answer::PauseWindow(Some(current), others),
+        } = jobs.try_recv().unwrap().request
+        else {
+            panic!("expected the timer's answer");
+        };
+        assert_eq!(current.id, 1);
+        assert_eq!(others.len(), 1);
+        assert_eq!(others[0].id, 2);
+        assert_eq!(others[0].drafts["Name"].as_deref(), Some("typed"));
     }
 
     /// Esc while Continue waits for the preparation cancels the pause in

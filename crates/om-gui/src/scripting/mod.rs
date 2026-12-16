@@ -728,10 +728,10 @@ pub(crate) enum Answer {
     CloseWindow(Result<(), String>),
     /// Whether the target file's windows can close without losing a layout draft.
     CloseFile(Result<(), String>),
-    /// Continue a paused script from the window as the user left it.
-    Resume(Box<WindowState>),
-    /// The script's window when a pause ends, if still open.
-    PauseWindow(Option<Box<WindowState>>),
+    /// Continue from the chosen window, with its file's other windows.
+    Resume(Box<WindowState>, Vec<WindowState>),
+    /// The paused window, if still open, and its file's other windows.
+    PauseWindow(Option<Box<WindowState>>, Vec<WindowState>),
     /// Cancel with the paused window's edits, if it is still open.
     CancelPause(Option<Box<WindowState>>),
 }
