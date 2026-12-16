@@ -368,14 +368,16 @@ fn year_name_day(v: &Value, cx: &Ctx) -> Option<i64> {
         Value::Date(d) | Value::DateText(d, _) => Some(d.day_number()),
         Value::Timestamp(t) | Value::TimestampText(t, _) => Some(t.date().day_number()),
         Value::Number(n) | Value::NumberText(n, _) => n.int().to_i64().filter(|&d| d >= 1),
-        Value::Text(t) => match Date::parse(t.as_str(), cx.locale, cx.today) {
-            Ok(d) => d.map(Date::day_number),
-            Err(_) => {
-                let (y, m, d) = loose_date_fields(t.as_str(), cx.locale, cx.today)?;
-                let m = if (1..=12).contains(&m) { m } else { 1 };
-                Date::normalized(m, d, y).map(Date::day_number)
+        Value::Text(t) | Value::InvalidDate(t) => {
+            match Date::parse(t.as_str(), cx.locale, cx.today) {
+                Ok(d) => d.map(Date::day_number),
+                Err(_) => {
+                    let (y, m, d) = loose_date_fields(t.as_str(), cx.locale, cx.today)?;
+                    let m = if (1..=12).contains(&m) { m } else { 1 };
+                    Date::normalized(m, d, y).map(Date::day_number)
+                }
             }
-        },
+        }
         Value::Container(c) => year_name_day(&Value::Text(c.text.clone()), cx),
         Value::Time(_) | Value::TimeText(..) | Value::Empty(_) => None,
     }
@@ -600,7 +602,7 @@ fn num_to_j_text(args: &[Value], cx: &Ctx) -> Result<Value, CalcError> {
         return Ok(Value::empty_text());
     }
     let n = match v {
-        Value::Text(t) => {
+        Value::Text(t) | Value::InvalidDate(t) => {
             let s = t.as_str();
             if s.trim().is_empty() {
                 Number::empty()

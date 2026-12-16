@@ -160,7 +160,7 @@
       "previous_status": "Implemented",
       "status": "Implemented",
       "scope": "Record pages with their record ids feed Form, List and Table views, with unstored calculations, summaries and globals. Browse edits text, numbers, dates, times and timestamps as data entry reads them ([editing records](desktop-client.md#editing-records)).",
-      "remaining": "Two entry differences from FileMaker Pro are measured, and other inputs and locales are not ([limits](record-writes.md#limits)). Summaries cannot be edited. A date field holding other text reads as text [#235](https://github.com/OpenMaker-Dev/openmaker/issues/235).",
+      "remaining": "Two entry differences from FileMaker Pro are measured, and other inputs and locales are not ([limits](record-writes.md#limits)). Summaries cannot be edited.",
       "issues": [
         235
       ],

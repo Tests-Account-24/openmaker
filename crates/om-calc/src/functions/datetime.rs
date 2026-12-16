@@ -67,7 +67,7 @@ fn time_of(v: &Value, cx: &Ctx) -> Result<Time, CalcError> {
     match v.to_time(cx) {
         Ok(t) => Ok(t.unwrap_or(midnight)),
         Err(e) => match v {
-            Value::Text(t)
+            Value::Text(t) | Value::InvalidDate(t)
                 if matches!(Date::parse(t.as_str(), cx.locale, cx.today), Ok(Some(_))) =>
             {
                 Ok(midnight)
@@ -252,13 +252,15 @@ fn timestamp(args: &[Value], cx: &Ctx) -> Result<Value, CalcError> {
 fn timestamp_date(v: &Value, cx: &Ctx) -> Option<Date> {
     match v {
         Value::Time(_) | Value::TimeText(..) => None,
-        Value::Text(t) => match Date::parse(t.as_str(), cx.locale, cx.today) {
-            Ok(d) => d,
-            Err(_) => {
-                let (y, m, d) = loose_date_fields(t.as_str(), cx.locale, cx.today)?;
-                Date::normalized(m, d, y)
+        Value::Text(t) | Value::InvalidDate(t) => {
+            match Date::parse(t.as_str(), cx.locale, cx.today) {
+                Ok(d) => d,
+                Err(_) => {
+                    let (y, m, d) = loose_date_fields(t.as_str(), cx.locale, cx.today)?;
+                    Date::normalized(m, d, y)
+                }
             }
-        },
+        }
         other => other.to_date(cx).ok().flatten(),
     }
 }

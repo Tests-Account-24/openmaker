@@ -2469,15 +2469,15 @@ the starting occurrence, must be as FileMaker Pro writes them. It holds:
   a stored Date under the same conditions. They retain the stored text,
   as FileMaker Server did in battery s43 (auto-entry.md, Lookups). A
   related date field holding text that is no date refuses the write with
-  error 3 (the desktop reads it as text, OpenMaker Server's scripts as
-  `?`; FileMaker copies the text), and a date field holding other text
-  reads as text in calculations where FileMaker reads an invalid date
-  (`+ 1` gives 1/1/0001). Both hosts also read times and timestamps with
-  their stored text (calc-values.md, "Stored time and timestamp text"),
-  but what a lookup copies from them is unmeasured: lookups of times and
-  timestamps, and of numbers into a date field, keep the table read-only
-  ([#39](https://github.com/OpenMaker-Dev/openmaker/issues/39)). Text into
-  Date also keeps it read-only outside the local cases below ([#235](https://github.com/OpenMaker-Dev/openmaker/issues/235));
+  error 3 (the desktop reads it as an invalid date, OpenMaker Server's
+  scripts as `?`; FileMaker copies the text). Both hosts also read times
+  and timestamps with their stored text (calc-values.md, "Stored time and
+  timestamp text"), but what a lookup copies from them is unmeasured:
+  lookups of times and timestamps keep the table read-only
+  ([#1975](https://github.com/OpenMaker-Dev/openmaker/issues/1975)), as
+  do lookups of numbers into a date field. Text into Date also keeps it
+  read-only outside the local cases below
+  ([#1944](https://github.com/OpenMaker-Dev/openmaker/issues/1944));
 - on the local desktop, a Text lookup (`0x00000400`) through one
   unsorted equality from a Number with a non-replacing auto-enter
   calculation (`0x00000008`) to an indexed stored Text calculation

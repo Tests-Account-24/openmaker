@@ -73,6 +73,7 @@ fn text_size(text: &str) -> u64 {
 fn value_size(value: &Value) -> u64 {
     DATA + match value {
         Value::Text(text)
+        | Value::InvalidDate(text)
         | Value::NumberText(_, text)
         | Value::DateText(_, text)
         | Value::TimeText(_, text)

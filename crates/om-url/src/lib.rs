@@ -619,18 +619,20 @@ fn variable<'a>(variables: &'a [(String, Value)], name: &str) -> Option<&'a Valu
     variables.iter().find(|(n, _)| n == name).map(|(_, v)| v)
 }
 
-/// A variable's text. A value read from a field with the text it stored
-/// is that text, which needs no locale; other values that are not text
-/// are not formatted yet
+/// A variable's text: a text value's, or the text a field stored for a
+/// number, date, time or timestamp read from it, which needs no locale.
+/// Other values that are not text are not formatted yet
 /// ([#1954](https://github.com/OpenMaker-Dev/openmaker/issues/1954)).
 fn value_text(value: &Value) -> String {
     match value {
-        Value::Text(text)
-        | Value::NumberText(_, text)
+        Value::NumberText(_, text)
         | Value::DateText(_, text)
         | Value::TimeText(_, text)
         | Value::TimestampText(_, text) => text.as_str().to_owned(),
-        other => format!("{other:?}"),
+        other => match other.as_text() {
+            Some(text) => text.as_str().to_owned(),
+            None => format!("{other:?}"),
+        },
     }
 }
 

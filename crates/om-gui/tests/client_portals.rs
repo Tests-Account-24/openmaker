@@ -4734,6 +4734,12 @@ fn portals_with_tab_order(tag: &str, triggers: &[(TriggerEvent, u64)]) -> common
     });
     let mut app = open(&hosted);
     expect(&mut app, "Show portals", "on Portals");
+    // The script has ended, but on a loaded machine the layout may still
+    // be reading its record, and the portal its rows ("first", "second",
+    // then the creation row), which the tests count and Tab through.
+    common::wait_until(&mut app, "the portal's records", |app| {
+        app.state().is_settled()
+    });
     app
 }
 
@@ -4997,20 +5003,30 @@ fn tab_goes_through_a_portal_row_by_row() {
                 Some((label, row))
             })
     };
-    let tab = |app: &mut common::App, typed: &str| {
+    // Tab (Shift-Tab with `modifiers`), and the field it moved the focus to.
+    // A Tab into a portal row gives the row's field the focus only in a
+    // frame that draws the row from a fresh read of the portal
+    // (`DocumentState::tab_goal`): while the portal is read again, that
+    // takes as many frames as the host takes to answer.
+    let press = |app: &mut common::App, modifiers: egui::Modifiers, typed: &str| {
+        let from = focused(app);
         app.event(egui::Event::Key {
             key: egui::Key::Tab,
             physical_key: None,
             pressed: true,
             repeat: false,
-            modifiers: egui::Modifiers::NONE,
+            modifiers,
         });
         if !typed.is_empty() {
             app.event(egui::Event::Text(typed.to_owned()));
         }
-        app.run_steps(4);
+        common::wait_until(app, "the Tab to move the focus", |app| {
+            let to = focused(app);
+            to.is_some() && to != from
+        });
         focused(app)
     };
+    let tab = |app: &mut common::App, typed: &str| press(app, egui::Modifiers::NONE, typed);
     app.query_all(field("Notes::Body")).next().unwrap().focus();
     app.run_steps(2);
     let at = |label: &str, row: usize| Some((label.to_owned(), row));
@@ -5025,9 +5041,10 @@ fn tab_goes_through_a_portal_row_by_row() {
     assert_eq!(tab(&mut app, ""), at("Notes::Body", 2), "the creation row");
     assert_eq!(tab(&mut app, ""), at("Code", 0));
     // Shift-Tab goes back the same way, as FileMaker Pro 26.0.3 does (#848).
-    app.key_press_modifiers(egui::Modifiers::SHIFT, egui::Key::Tab);
-    app.run_steps(4);
-    assert_eq!(focused(&app), at("Notes::Body", 2));
+    assert_eq!(
+        press(&mut app, egui::Modifiers::SHIFT, ""),
+        at("Notes::Body", 2)
+    );
     // Typing into the creation row begins a record and the portal is read
     // again; the Tab and key typed at once wait for the field they go to,
     // and are not lost.
