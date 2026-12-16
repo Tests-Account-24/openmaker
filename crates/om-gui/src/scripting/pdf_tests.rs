@@ -309,6 +309,69 @@ pub(super) fn title_grand_document() -> RenderLayout {
     document
 }
 
+/// The ordinary report as layout 3, whose tab panels decide which pages
+/// Preview draws (#1368). Its header prints on the first page only, with a
+/// field showing two repetitions of the field's one, refused there. A tab
+/// control in the body shows Alpha by default, whose label has an object
+/// option reports refuse on every page; Beta prints.
+pub(super) fn tabbed_document() -> RenderLayout {
+    let mut document = document();
+    let layout = &mut document.layout;
+    layout.id = 3;
+    layout.name = "Tabbed".into();
+    layout.parts[0].part_type = 0;
+    layout.objects.objects.retain(|o| o.id != 2);
+    layout.objects.root.retain(|id| *id != 2);
+    let mut repeated = field(40, 1, rect(12.0, 44.0, 330.0, 26.0));
+    repeated.field_obj.as_mut().unwrap().num_of_reps = 2;
+    let control = LayoutObject {
+        id: 50,
+        object_type: 11,
+        bounds: Some(rect(350.0, 168.0, 160.0, 42.0)),
+        tab: Some(om_layout::TabObject {
+            tab_height: 18,
+            default_panel_key: 51,
+            ..Default::default()
+        }),
+        children: vec![51, 52],
+        ..Default::default()
+    };
+    let panel = |id: u64, name: &str, left: i32, content: u64| LayoutObject {
+        id,
+        object_type: 12,
+        parent: Some(50),
+        bounds: Some(rect(0.0, 0.0, 160.0, 42.0)),
+        text: Some(name.into()),
+        tab_panel: Some(om_layout::TabPanelObject {
+            tab_left_edge: left,
+            tab_width: 80,
+            ..Default::default()
+        }),
+        children: vec![content],
+        ..Default::default()
+    };
+    let content = |id: u64, text: &str, panel: u64| LayoutObject {
+        parent: Some(panel),
+        ..label(id, text, rect(6.0, 20.0, 148.0, 18.0), 11.0, false)
+    };
+    // An object option no report prints (`printed_flags`), and nothing
+    // else reads.
+    let alpha = LayoutObject {
+        flags: 0x0010_0000,
+        ..content(53, "Alpha content", 51)
+    };
+    layout.objects.root.extend([40, 50]);
+    layout.objects.objects.extend([
+        repeated,
+        control,
+        panel(51, "Alpha", 0, 53),
+        panel(52, "Beta", 80, 54),
+        alpha,
+        content(54, "Beta content", 52),
+    ]);
+    document
+}
+
 /// The ordinary fixture with static PNG/JPEG pictures in every part.
 pub(super) fn picture_document() -> RenderLayout {
     let mut document = document();
