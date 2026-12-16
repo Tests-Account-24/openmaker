@@ -200,6 +200,7 @@ pub(crate) struct Reuse {
 struct Operation {
     layout: Option<u32>,
     set: CurrentSet,
+    entry: Entry<'static>,
     record_number: Option<RecordNumber>,
     single_field_step: bool,
     assignments: Option<om_data::ScriptAssignments>,
@@ -249,6 +250,16 @@ fn refused(message: &str) -> DataError {
 }
 
 impl NativeProvider {
+    /// The opened file knows the transaction options even before a related
+    /// file joins on its first write. Use them for both the new record and
+    /// the pending records it reads, without starting a transaction there.
+    fn preview_entry(&self, skip_validation: bool) -> Entry<'static> {
+        match &self.transaction {
+            Some(t) => Entry::script(t.skips_validation(), t.skips_auto_enter()),
+            None => Entry::script(skip_validation, false),
+        }
+    }
+
     /// [`DataProvider::preview_new_record`] (module docs), over the
     /// window's unsaved records `pending` when it gives them
     /// ([`DataProvider::preview_new_record_over`]). A `write` naming a
@@ -268,6 +279,11 @@ impl NativeProvider {
         let layout = self.decoded_layout(write.layout)?;
         let layout_table = self.read_table_for_layout(&layout)?.id;
         let table = write.table.unwrap_or(layout_table);
+        let entry = Entry {
+            keep_written: true,
+            ..self.preview_entry(write.skip_validation)
+        };
+        let pending_entry = self.preview_entry(false);
         if let Some(route) = self.external.route(table) {
             // A related record of another file's table, or a new record of
             // a layout of another file's table (#43), as `write_record`
@@ -309,6 +325,7 @@ impl NativeProvider {
                         .filter(|p| self.external.route(p.table).is_none())
                         .collect();
                     let operation = Operation {
+                        entry: pending_entry,
                         layout: Some(write.layout),
                         set: CurrentSet::Step(write.privilege_set.clone()),
                         record_number: None,
@@ -370,6 +387,7 @@ impl NativeProvider {
                             .collect();
                         let rows: Vec<&PendingRecord> = rows.iter().collect();
                         let operation = Operation {
+                            entry: pending_entry,
                             layout: None,
                             set: CurrentSet::Account,
                             record_number: None,
@@ -384,7 +402,7 @@ impl NativeProvider {
                 };
                 // As `routed_write` writes it: no layout of the owner's,
                 // the owner session's own set.
-                owner.preview_table(wire, None, CurrentSet::Account, (write, reads))
+                owner.preview_table(wire, None, CurrentSet::Account, entry, (write, reads))
             })?;
             let Some(preview) = owned else {
                 return Ok(None);
@@ -415,6 +433,7 @@ impl NativeProvider {
             {
                 let all: Vec<&PendingRecord> = pending.iter().collect();
                 let operation = Operation {
+                    entry: pending_entry,
                     layout: Some(write.layout),
                     set: CurrentSet::Step(write.privilege_set.clone()),
                     record_number: None,
@@ -428,7 +447,7 @@ impl NativeProvider {
             _ => None,
         };
         let set = CurrentSet::Step(write.privilege_set.clone());
-        self.preview_table(table, Some(write.layout), set, (write, reads))
+        self.preview_table(table, Some(write.layout), set, entry, (write, reads))
     }
 
     /// `pending`, records of this provider's tables, as a held-record
@@ -599,6 +618,7 @@ impl NativeProvider {
         let held = self.held_in_order();
         let reading: BTreeSet<u64> = plan.tables.values().copied().collect();
         let operation = Operation {
+            entry: self.preview_entry(false),
             layout: None,
             set: CurrentSet::Account,
             record_number: None,
@@ -698,6 +718,7 @@ impl NativeProvider {
             .collect();
         all.push(&own);
         let operation = Operation {
+            entry: self.preview_entry(false),
             layout: Some(write.layout),
             set: CurrentSet::Step(write.privilege_set.clone()),
             record_number: write.record_number,
@@ -788,19 +809,9 @@ impl NativeProvider {
                 .read_record(record.table, id)?
                 .map(|node| records::text_values(&records::stored_record(id, &node))))
         };
-        // The rules its write commits it by: the open transaction's
-        // options, else a script's write's (`hold_script`).
-        let entry_for = |provider: &Self, create: bool| match &provider.transaction {
-            Some(transaction) => Entry {
-                script: true,
-                keep_written: create,
-                imported: false,
-                skip_data_entry_validation: transaction.skips_validation(),
-                skip_auto_enter: transaction.skips_auto_enter(),
-                mapped_cells: None,
-                relookup: None,
-            },
-            None => records::script_entry(false, create),
+        let entry_for = |create| Entry {
+            keep_written: create,
+            ..operation.entry
         };
         // A held record the window changes is written again: that write
         // replaces its context (`hold`), unless it was written from a
@@ -842,7 +853,7 @@ impl NativeProvider {
                                 false => context,
                             };
                             let entry = match changed {
-                                true => entry_for(self, true),
+                                true => entry_for(true),
                                 false => entry,
                             };
                             let kept = (stamp.is_some(), !replaced);
@@ -864,7 +875,7 @@ impl NativeProvider {
                                 return Ok(None);
                             };
                             let (context, entry) = match changed {
-                                true => (window(self)?, entry_for(self, false)),
+                                true => (window(self)?, entry_for(false)),
                                 false => (context, entry),
                             };
                             let mut changes = values;
@@ -882,7 +893,7 @@ impl NativeProvider {
                                 return Ok(None);
                             };
                             let context = window(self)?;
-                            let entry = entry_for(self, false);
+                            let entry = entry_for(false);
                             let which = Written::Stored(id);
                             let (mode, serials) = (WriteMode::Update, BTreeMap::new());
                             (
@@ -902,7 +913,7 @@ impl NativeProvider {
                 }
                 None => {
                     let context = window(self)?;
-                    let entry = entry_for(self, true);
+                    let entry = entry_for(true);
                     // Under an id no stored record has.
                     let id = PENDING_IDS + at as u64;
                     let (mode, base, serials) =
@@ -950,6 +961,7 @@ impl NativeProvider {
         table: u64,
         layout: Option<u32>,
         set: CurrentSet,
+        entry: Entry<'_>,
         (write, reads): (&ScriptWrite, Option<Pending>),
     ) -> Result<Option<NewRecordPreview>, DataError> {
         self.require_action(table, om_data::host::security::RecordAction::Create)?;
@@ -963,20 +975,6 @@ impl NativeProvider {
                 }
             }
         }
-        // As the write's rules: a script's new record, held with the open
-        // transaction's options when there is one.
-        let entry = match &self.transaction {
-            Some(transaction) => Entry {
-                script: true,
-                keep_written: true,
-                imported: false,
-                skip_data_entry_validation: transaction.skips_validation(),
-                skip_auto_enter: transaction.skips_auto_enter(),
-                mapped_cells: None,
-                relookup: None,
-            },
-            None => records::script_entry(write.skip_validation, true),
-        };
         // Again, a preview's own context, serial numbers, clock and UUID
         // (refused when it is not this record's, or is held already).
         let origin = Origin {
