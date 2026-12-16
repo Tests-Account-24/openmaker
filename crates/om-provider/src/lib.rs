@@ -3589,13 +3589,12 @@ impl NativeProvider {
         if self.external.route(table).is_none() {
             self.require_delete(table, record_id)?;
         }
-        // The record this window's editing locked (`record.prepare_edit`)
-        // is deleted under that lock; a session holding more (a related
-        // record's write, container data) goes first, which lets it go.
+        // Delete under the edit lock. When the session holds other work,
+        // send only the deletion and discard the drafts after readback.
         if let Ok(record) = u64::try_from(record_id) {
             match self.session_edit(table, record) {
                 Some(true) => return self.delete_edited(table, record_id),
-                Some(false) => om_data::DataProvider::revert_record_session(self)?,
+                Some(false) => return self.delete_with_drafts(table, record),
                 None => {}
             }
         }
