@@ -2220,6 +2220,42 @@ impl<'a> WorkerHost<'a> {
         self.discard_record().map_err(|e| e.message)
     }
 
+    /// Revert only the identified edit. The visible record may have its
+    /// own field buffers, and must remain the worker's current record.
+    pub(crate) fn discard_hidden(
+        &mut self,
+        key: (u32, i64, u64),
+        open: super::Uncommitted,
+        drafts: om_data::FieldChanges,
+    ) -> Result<(), String> {
+        if self.s.file.window.state.omitted_edit != Some(key)
+            || self.s.file.transaction.is_some()
+            || self.p().unsettled_save().is_some()
+        {
+            return Err("The pending edit cannot be discarded now.".into());
+        }
+        let mut visible = std::mem::take(&mut self.s.file.window);
+        self.s.file.window.adopt(super::WindowState {
+            id: visible.id(),
+            layout: Some(key.0),
+            record: Some(key.1),
+            uncommitted: open,
+            drafts,
+            ..Default::default()
+        });
+        self.sync_layout(true);
+        let result = self.revert_record();
+        // A failed refresh after a confirmed deletion still settles the edit.
+        let state = &self.s.file.window.state;
+        if state.uncommitted.is_empty() && state.drafts.is_empty() {
+            visible.state.omitted_edit = None;
+            self.send(ScriptEvent::HiddenEditDiscarded(key));
+        }
+        self.s.file.window = visible;
+        self.sync_layout(true);
+        result
+    }
+
     /// Revert the window's record, for the user (`Start::Revert`) and for
     /// Revert Record/Request (51), which Records > Revert Record... runs:
     /// its drafts and what scripts left on it go, and a record New Record

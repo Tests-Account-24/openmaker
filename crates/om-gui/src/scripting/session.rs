@@ -1776,6 +1776,7 @@ fn start_in(runtime: &mut Runtime, host: &mut WorkerHost<'_>, start: Start) -> R
                 .map_err(|code| code.to_string())
         }
         Start::Commit => host.save_record(),
+        Start::DiscardHidden { key, open, drafts } => host.discard_hidden(key, *open, drafts),
         Start::Revert => host.revert_record(),
         Start::Trigger {
             event,
