@@ -1066,7 +1066,7 @@ fn a_replacing_auto_entry_reads_its_styled_previous_value() {
             (TABLE, OCCURRENCE),
             HISTORY,
             5,
-            "If ( IsEmpty ( History ) ; Name ; History )",
+            r#"Case ( IsEmpty ( History ) ; Name ; Name = "Added" ; Name & ¶ & History ; History )"#,
         );
         root.put(
             &[&uint_segment(TABLE), &[5], &[1], &cell.segment],
@@ -1078,6 +1078,13 @@ fn a_replacing_auto_entry_reads_its_styled_previous_value() {
     let page = provider.record_by_id(layout, 1).unwrap();
     assert_eq!(text(&page, 1, "History"), Some(prior.as_str()));
     provider.update_record(layout, 1, name("Changed")).unwrap();
+    // This stream is not one OpenMaker writes back: keeping the text
+    // with it is refused (#1429).
+    let refused = provider
+        .update_record(layout, 1, name("Added"))
+        .unwrap_err();
+    assert_eq!(refused.code, Some(3), "{refused:?}");
+    assert!(refused.message.contains("formatting"), "{refused:?}");
     // With no previous value, the same rule must still enter the name.
     provider.update_record(layout, 2, name("Second")).unwrap();
     provider.close();
@@ -1088,6 +1095,111 @@ fn a_replacing_auto_entry_reads_its_styled_previous_value() {
     assert_eq!(rows[0].text(fixture::NAME).unwrap().unwrap(), "Changed");
     assert_eq!(rows[0].cells[&HISTORY], om_hbam::Cell::from_owned(&cell));
     assert_eq!(rows[1].text(HISTORY).unwrap().unwrap(), "Second");
+}
+
+/// A calculation that adds to formatted text keeps its character runs at
+/// their new UTF-16 offsets, the added text in the default style, and
+/// refuses a style the formula sets itself (#1429).
+#[test]
+fn a_calculation_adding_to_formatted_text_keeps_its_runs() {
+    use fixture::{LAYOUT, OCCURRENCE};
+    use om_hbam::{serial, slot::uint_segment, OwnedNode};
+
+    const LOG: u64 = 40;
+    let default = [0, 0, 0, 0, 0, 0, 0, 12, 0, 0, 0, 255, 0];
+    let red = [0, 4, 0, 0, 0, 0, 0, 12, 255, 0, 0, 255, 0];
+    let bold = [0, 0x10, 0, 0, 1, 0, 0, 12, 0, 0, 0, 255, 0];
+    // Runs at UTF-16 offsets, a terminal run, then the styles and uses.
+    let stream = |runs: &[(u32, u32)], styles: &[(u32, [u8; 13])]| {
+        let mut out = (runs.len() as u32).to_be_bytes().to_vec();
+        out.extend(
+            runs.iter()
+                .flat_map(|(at, s)| [at, s])
+                .flat_map(|w| w.to_be_bytes()),
+        );
+        out.extend((styles.len() as u32).to_be_bytes());
+        for (uses, style) in styles {
+            out.extend(uses.to_be_bytes());
+            out.extend(13u32.to_be_bytes());
+            out.extend(style);
+        }
+        out
+    };
+    let cell = |text: &str, stream: Vec<u8>| {
+        let bytes = om_scsu::encode_scsu(text);
+        let units = text.encode_utf16().count() as u32;
+        let header = [bytes.len() as u32, units, 5]
+            .into_iter()
+            .flat_map(u32::to_be_bytes);
+        OwnedNode::list(
+            uint_segment(LOG),
+            vec![
+                OwnedNode::leaf([0], header.collect::<Vec<_>>()),
+                OwnedNode::leaf(serial::encode(1), bytes),
+                OwnedNode::list([0xff], vec![OwnedNode::leaf([1], stream)]),
+            ],
+        )
+    };
+    let styles = |uses| [(uses, default), (1, red), (1, bold)];
+    let prior = cell("Ada😀", stream(&[(0, 1), (3, 2), (5, 0)], &styles(1)));
+    let folder = Folder::new("calculated-formatting");
+    let path = folder.file(FILE, PASSWORD, |root| {
+        let mut names = fixture::names();
+        names.add_field(TABLE, LOG, "Log");
+        fixture::add_field(root, TABLE, LOG, "Log", 1, 1, 0, 0x88, 0);
+        let formula = r#"Case ( Name = "Red" ; TextColor ( Name ; RGB ( 255 ; 0 ; 0 ) ) & ¶ & Log ; Name & ¶ & Log )"#;
+        fixture::add_formula(root, &names, (TABLE, OCCURRENCE), LOG, 5, formula);
+        root.put(&[&uint_segment(TABLE), &[5], &[1], &prior.segment], prior.clone());
+    });
+    let mut provider = opened(&path);
+    let layout = LAYOUT as u32;
+    let refused = provider.update_record(layout, 1, name("Red")).unwrap_err();
+    assert_eq!(refused.code, Some(3), "{refused:?}");
+    assert!(
+        refused.message.contains("character formatting"),
+        "{refused:?}"
+    );
+    provider.update_record(layout, 1, name("Café")).unwrap();
+    let read = |path: &Path| {
+        let file = om_hbam::HbamFile::open(path).unwrap();
+        let rows = om_hbam::record::records(&file.key_tree().unwrap(), TABLE);
+        (
+            rows[0].text(fixture::NAME).unwrap().unwrap(),
+            rows[0].cells[&LOG].clone(),
+        )
+    };
+    provider.close();
+    let written = cell(
+        "Café\rAda😀",
+        stream(&[(0, 0), (5, 1), (8, 2), (10, 0)], &styles(2)),
+    );
+    assert_eq!(
+        read(&path),
+        ("Café".into(), om_hbam::Cell::from_owned(&written))
+    );
+
+    // A held edit commits through the record session. The unformatted
+    // run joins the text added before it.
+    let mut provider = opened(&path);
+    provider.begin_record_commit().unwrap();
+    let edit = om_data::ScriptWrite {
+        layout,
+        record: Some(1),
+        cells: [(fixture::NAME, Some("Bob".into()))].into(),
+        ..Default::default()
+    };
+    provider.write_record(&edit).unwrap();
+    provider.commit_record_session(false).unwrap();
+    provider.close();
+    let text = "Bob\rCafé\rAda😀";
+    let written = cell(
+        text,
+        stream(&[(0, 0), (9, 1), (12, 2), (14, 0)], &styles(2)),
+    );
+    assert_eq!(
+        read(&path),
+        ("Bob".into(), om_hbam::Cell::from_owned(&written))
+    );
 }
 
 #[test]

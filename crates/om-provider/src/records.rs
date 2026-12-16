@@ -2,7 +2,8 @@
 //! Record, editing and Delete Record. The server's commit reply carries no
 //! status, so every write is checked by reading the record back.
 
-pub(super) mod history;
+pub(super) mod formatting;
+mod history;
 
 use super::*;
 use om_data::rules::{
@@ -1905,12 +1906,14 @@ impl NativeProvider {
         // As the host served it just now: a record its view formula is not
         // true on arrived without its values (#670).
         self.require_viewable(table.id, &text_values(&stored))?;
+        let (stored_formatting, styles) = formatting::read(&node);
+        let formatted = formatting::environment(environment, stored_formatting);
         let mut prepared = self.prepare_record(
             plan,
             (WriteMode::Update, entry, Written::Stored(record)),
             &text_values(&stored),
             changes,
-            environment,
+            formatted.as_ref().unwrap_or(environment),
         )?;
         self.refuse_related_lists(table, plan, entry, entered(&prepared.values))?;
         let locked = self
@@ -1955,9 +1958,11 @@ impl NativeProvider {
                 crate::related_lists::Holding::none(),
             ),
         )?;
-        let expected = (!checks_cells(entry) && prepared.history_styles.is_empty())
-            .then(|| expected_values(table, &prepared.values))
-            .transpose()?;
+        let expected = (!checks_cells(entry)
+            && prepared.history_styles.is_empty()
+            && prepared.formatting.is_empty())
+        .then(|| expected_values(table, &prepared.values))
+        .transpose()?;
         let written = prepared.values.clone();
         let next = locked.checked_add(1).ok_or_else(|| {
             DataError::new("The record's modification count is exhausted. No values were changed.")
@@ -1971,7 +1976,7 @@ impl NativeProvider {
         );
         // The whole record with its new values and modification count; the
         // commit names the fields that changed (write-path.md 3.3, 3.4).
-        let styled = history::apply(&mut node, &mut prepared)?;
+        let styled = formatting::apply(&mut node, &mut prepared, &styles)?;
         node.set_child(OwnedNode::leaf(key_bytes(MOD_COUNT), mod_count_value(next)));
         let changed = changed_fields(table, &prepared.changed_fields)
             .into_iter()
@@ -2293,7 +2298,7 @@ impl NativeProvider {
             if let Some(expected) = styled.iter().find(|n| n.segment == key_bytes(*cell)) {
                 if node.child(&expected.segment) != Some(expected) {
                     return Err(DataError::new(
-                        "The stored history differs from the submitted styled value. Refresh before editing again.",
+                        "The stored formatted value differs from the submitted one. Refresh before editing again.",
                     ));
                 }
                 continue;

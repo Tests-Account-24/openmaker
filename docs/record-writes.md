@@ -1322,15 +1322,32 @@ A default can stay blank in these cases.
 
 OpenMaker's client supplies stored text to record rules even when the
 text chunks sit beside character formatting
-([#1427](https://github.com/OpenMaker-Dev/openmaker/issues/1427)).
-If the rule keeps the previous text, the original cell retains its
-formatting. FileMaker Pro changed two masked-out slots in the measured
-case. OpenMaker evaluates these inputs as plain text. Apart from the
-[local history rule](#local-history-on-an-edit), it writes changed values
-as plain text. A change to formatting alone cannot be expressed
-by this comparison ([#1429](https://github.com/OpenMaker-Dev/openmaker/issues/1429)).
-For a styled Text global from another table, the client has no stored
-record cell to keep. That separate rule still requires plain session text.
+([#1427](https://github.com/OpenMaker-Dev/openmaker/issues/1427)),
+and with it the character runs of each formatted cell
+([#1429](https://github.com/OpenMaker-Dev/openmaker/issues/1429)).
+A stored or auto-entered calculation reads a formatted Text field with
+its runs. The evaluator moves them as it moves any styled text (`&`,
+`Substitute`), and the written cell keeps them where the result has them.
+Text the formula adds is stored in the cell's default style. A formula
+that prepends to its formatted previous value therefore keeps the old runs
+at their new UTF-16 offsets, as FileMaker Pro kept the run of the
+[measured history](re/auto-entry.md#a-styled-previous-value). A result that
+keeps the text and its runs leaves the cell as it was. FileMaker Pro
+changed two masked-out slots in that case. Other formulas, and the default
+style for added text, are inferred.
+
+A calculated value with a style the formula sets itself (`TextColor`,
+`TextStyleAdd`) returns error 3 and nothing is written, on a new record
+too. So does a result that keeps text whose stored formatting OpenMaker
+cannot read, a change to the formatting of unchanged text, a formula that
+reads formatting itself (`GetAsCSS`), and a lookup that would replace
+formatted text, since the copied value's formatting is not read. OpenMaker
+reads the stream forms the [local history rule](#local-history-on-an-edit)
+accepts. That rule writes its own styles. A result that reads no formatted
+text replaces formatted text with plain text. That FileMaker Pro does the
+same is inferred. For a styled Text global from another table, the client
+has no stored record cell to keep. That separate rule still requires plain
+session text.
 
 Local scripted Text auto-entry supports concatenating a plain Text trigger,
 a literal separator, and a one-argument helper consisting of

@@ -4318,10 +4318,15 @@ impl NativeProvider {
                 Change::New(_) => held_serials(Some(transaction), *key, values),
                 _ => (values.clone(), BTreeMap::new()),
             };
-            let environment = RecordEnvironment {
+            let (stored_formatting, styles) = match base {
+                Some(_) => super::records::formatting::read(&node),
+                None => (None, Default::default()),
+            };
+            let mut environment = RecordEnvironment {
                 serials,
                 ..environment.clone()
             };
+            environment.context.stored_formatting = stored_formatting;
             let mut ready = self.prepare_record(
                 &plan,
                 (mode, entry, Written::held(mode, record)),
@@ -4357,7 +4362,8 @@ impl NativeProvider {
                 ),
             )?;
             // Script repetitions and nested styled values need cell readback.
-            let check_cells = held.script || !ready.history_styles.is_empty();
+            let check_cells =
+                held.script || !ready.history_styles.is_empty() || !ready.formatting.is_empty();
             let expected = match check_cells {
                 true => None,
                 false => Some(expected_values(&table_def, &ready.values)?),
@@ -4396,7 +4402,7 @@ impl NativeProvider {
                 ),
                 None => Vec::new(),
             };
-            let styled = super::records::history::apply(&mut node, &mut ready)?;
+            let styled = super::records::formatting::apply(&mut node, &mut ready, &styles)?;
             let acquired = super::containers::references(
                 &table_def,
                 &text_values(&stored_record(record, &node)),
