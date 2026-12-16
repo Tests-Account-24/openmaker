@@ -326,10 +326,14 @@ fn a_folder_this_server_did_not_make_is_refused_untouched() {
     drop(open(&sim));
 }
 
-/// A folder whose store lost a part is refused, typed, with what the
-/// administrator can do, and never created or imported over: `state`
-/// without the log, the log without `state`, and both without the page
-/// file. No case panics.
+/// A folder whose store lost or damaged a part is refused, typed, and
+/// never created or imported over: `state` without the log, the log
+/// without `state`, both without the page file, both copies of `state`
+/// damaged, the log's first segment damaged. No case panics. What the
+/// operator reads says what happened in the server's words and the one
+/// remedy that works while no file takes a change (review of #1872,
+/// P2-1): move the folder aside, which imports every `.fmp12` again; never
+/// a backup, a cluster or a function of the store's, nor a remedy twice.
 #[test]
 fn a_store_folder_missing_a_part_does_not_open() {
     let source = file("store-parts", 20);
@@ -355,23 +359,39 @@ fn a_store_folder_missing_a_part_does_not_open() {
         }
         fs.flush_folder("").unwrap();
     };
-    for (what, gone) in [
-        ("state without the log", &["log"][..]),
-        ("the log without state", &["state"][..]),
-        ("no page file", &["pages"][..]),
+    for (what, gone, damaged) in [
+        ("state without the log", &["log"][..], &[][..]),
+        ("the log without state", &["state"][..], &[][..]),
+        ("no page file", &["pages"][..], &[][..]),
+        ("both copies of state damaged", &[][..], &["state"][..]),
+        (
+            "the log's first segment damaged",
+            &[][..],
+            &["log/0000000000000001"][..],
+        ),
     ] {
         let sim = made();
         for path in gone {
             remove(&sim, path);
         }
-        let refused = try_open(&sim);
-        match &refused {
-            Err(StoreError::Open(e)) => {
-                assert!(!e.remedy().is_empty(), "{what}");
-                eprintln!("{what}: {e}");
-            }
-            other => panic!("{what}: {:?}", other.as_ref().err()),
+        for path in damaged {
+            let len = sim.durable(path).unwrap().len() as u64;
+            sim.damage(path, 0, len).unwrap();
         }
+        let refused = try_open(&sim);
+        let Err(error @ StoreError::Open { .. }) = &refused else {
+            panic!("{what}: {:?}", refused.as_ref().err());
+        };
+        let said = error.to_string();
+        eprintln!("{what}: {said}");
+        for not in ["backup", "cluster", "Store::", "Stop the server"] {
+            assert!(!said.contains(not), "{what}: {not:?} in {said}");
+        }
+        assert_eq!(
+            said.matches("move that folder aside").count(),
+            1,
+            "{what}: {said}"
+        );
         assert!(sim.visible("state").is_some() || what.contains("without state"));
     }
 }

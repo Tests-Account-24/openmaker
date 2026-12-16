@@ -4421,8 +4421,8 @@ store take unbounded memory or disk:
 **At the server's start** (OpenMaker's decisions,
 [#1600](https://github.com/OpenMaker-Dev/openmaker/issues/1600); section
 11, "What a start does"): an open that fails, for any of the faults
-above, stops the start, the error and what the administrator can do in
-the server's log; an open that succeeds reporting incidents not
+above, stops the start, with what happened and what to do on standard
+error (section 11, "What a start does"); an open that succeeds reporting incidents not
 acknowledged, or that the last batch it confirmed may be lost, is an
 error line and an alert for the store at every start. What is printed
 names the store folder's files, log segments, page numbers and kinds,
@@ -5891,10 +5891,10 @@ commit's error, not 0.
   the store folder <folder> is of an earlier format (mark 0), which this
   server does not open; nothing in it was changed. It holds only imports
   of .fmp12 files, which no client changed: the store engine took no
-  changes then. Stop the server, move that folder aside or remove it, and
-  start the server again with an empty or new store folder (--store-dir,
-  or the default one, which is made again when it is missing): it imports
-  every hosted .fmp12 again.
+  changes then. Move that folder aside or remove it, and start the server
+  again with an empty or new store folder (--store-dir, or the default
+  one, which is made again when it is missing): it imports every hosted
+  .fmp12 again.
   ```
 
   Nothing is lost by that: the store engine took no change while folders
@@ -5915,13 +5915,36 @@ commit's error, not 0.
      groups discarded.
   2. **An open that fails** (`om_store::store::OpenError`: a damaged log,
      an end it cannot read, no valid `state`, a page file it cannot open,
-     a full disk; section 6.12): the server does not start. Its log and
-     standard error give the error and what the administrator can do
-     (`OpenError::remedy`), naming the folder's files, log segments, page
-     numbers and kinds, never a key of a file's tree. Nothing the open
-     could not do is worked around: accepting a loss is the
-     administrator's explicit call (section 6.12), not yet a command of
-     the server's.
+     a full disk; section 6.12): the server does not start (exit status
+     1). Its standard error says, after `error: ` and in the server's own
+     words (`folder::open_words`), what happened, that nothing of the
+     files the store holds was changed (the open may have written the
+     store's own `state` and incident journal), and the one remedy that
+     works while no file takes a change: move the folder aside, which
+     imports every hosted `.fmp12` again; where something else can help
+     first (a full disk, a disk that failed, other settings), that comes
+     first. The store's own words follow as the detail, without their
+     remedies: a backup, a cluster and the store's recovery calls are no
+     command of this server's. For the log damaged:
+
+     ```text
+     the store folder <folder> does not open: its log is damaged, or could
+     not be read. Nothing of the files it holds was changed (the open may
+     have written the store's own state file and incident journal). No
+     file has taken a change in the store yet, so nothing is lost by
+     starting it over: move that folder aside or remove it, and start the
+     server again with an empty or new store folder (--store-dir, or the
+     default one, which is made again when it is missing): it imports
+     every hosted .fmp12 again. The store's own words: the log is damaged
+     (Header(Magic) in segment 1 at offset 0, entry 0): it cannot produce
+     everything it confirmed.
+     ```
+
+     These words change with the store engine's first write (PR 5): once
+     a file holds changes no `.fmp12` has, moving the folder aside loses
+     them ([#1957](https://github.com/OpenMaker-Dev/openmaker/issues/1957)). Nothing the open could not do is worked around: accepting a
+     loss is the administrator's explicit call (section 6.12), not yet a
+     command of the server's.
   3. **Incidents.** An open that reports incidents no administrator has
      acknowledged (`Opened::incidents`; section 6.12, "Recorded first,
      reported until acknowledged"), or that the last batch confirmed

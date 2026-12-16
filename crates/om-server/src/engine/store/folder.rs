@@ -88,11 +88,19 @@ pub enum StoreError {
     /// A source file could not be read.
     Io(io::Error),
     /// The store folder could not be made or read, or a file of the
-    /// server's own in it not written.
-    Folder(om_store::sys::Error),
-    /// The store does not open (`om_store::store::OpenError`, with what the
-    /// administrator can do): the server does not start.
-    Open(om_store::store::OpenError),
+    /// server's own in it not written: why, and the folder's path when the
+    /// folder was named by one.
+    Folder {
+        error: om_store::sys::Error,
+        folder: Option<PathBuf>,
+    },
+    /// The store does not open (`om_store::store::OpenError`): the server
+    /// does not start, and says in its own words what happened and what to
+    /// do ([`open_words`]). The folder's path, when it was named by one.
+    Open {
+        error: Box<om_store::store::OpenError>,
+        folder: Option<PathBuf>,
+    },
     /// The folder holds what this server did not make, or another mark:
     /// what it found.
     Foreign(String),
@@ -125,11 +133,27 @@ pub enum StoreError {
 impl StoreError {
     /// The error, naming the store folder `dir` where it says which.
     pub(crate) fn at(self, dir: &Path) -> StoreError {
+        let dir = Some(dir.to_path_buf());
         match self {
-            StoreError::EarlierFormat { folder: None } => StoreError::EarlierFormat {
-                folder: Some(dir.to_path_buf()),
-            },
+            StoreError::EarlierFormat { folder: None } => StoreError::EarlierFormat { folder: dir },
+            StoreError::Folder {
+                error,
+                folder: None,
+            } => StoreError::Folder { error, folder: dir },
+            StoreError::Open {
+                error,
+                folder: None,
+            } => StoreError::Open { error, folder: dir },
             other => other,
+        }
+    }
+
+    /// An open that failed (`om_store::store::OpenError`), its folder not
+    /// named yet.
+    fn open(error: om_store::store::OpenError) -> StoreError {
+        StoreError::Open {
+            error: Box::new(error),
+            folder: None,
         }
     }
 }
@@ -138,29 +162,40 @@ impl std::fmt::Display for StoreError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             StoreError::Io(e) => write!(f, "reading the file: {e}"),
-            StoreError::Folder(e) => write!(f, "the store folder: {e}"),
-            StoreError::Open(e) => write!(f, "the store does not open: {e}"),
+            StoreError::Folder { error, folder } => {
+                write!(f, "{}: {error}", named(folder.as_deref()))
+            }
+            StoreError::Open { error, folder } => {
+                let (what, first) = open_words(error);
+                write!(
+                    f,
+                    "{} does not open: {what}. Nothing of the files it holds was changed (the \
+                     open may have written the store's own state file and incident journal). \
+                     No file has taken a change in the store yet, so nothing is lost by starting \
+                     it over: {first}move that folder aside or remove it, and start the server \
+                     again with an empty or new store folder (--store-dir, or the default one, \
+                     which is made again when it is missing): it imports every hosted .fmp12 \
+                     again. The store's own words: {}.",
+                    named(folder.as_deref()),
+                    store_detail(error)
+                )
+            }
             StoreError::Foreign(what) => write!(
                 f,
                 "the store folder holds {what}, which this server did not make: nothing in it \
                  was changed; give --store-dir an empty or new folder (one this server made \
                  has the file {MARKER})"
             ),
-            StoreError::EarlierFormat { folder } => {
-                let folder = match folder {
-                    Some(folder) => format!("the store folder {}", folder.display()),
-                    None => "the store folder".into(),
-                };
-                write!(
-                    f,
-                    "{folder} is of an earlier format (mark 0), which this server does not \
-                     open; nothing in it was changed. It holds only imports of .fmp12 files, \
-                     which no client changed: the store engine took no changes then. Stop the \
-                     server, move that folder aside or remove it, and start the server again \
-                     with an empty or new store folder (--store-dir, or the default one, which \
-                     is made again when it is missing): it imports every hosted .fmp12 again."
-                )
-            }
+            StoreError::EarlierFormat { folder } => write!(
+                f,
+                "{} is of an earlier format (mark 0), which this server does not open; nothing \
+                 in it was changed. It holds only imports of .fmp12 files, which no client \
+                 changed: the store engine took no changes then. Move that folder aside or \
+                 remove it, and start the server again with an empty or new store folder \
+                 (--store-dir, or the default one, which is made again when it is missing): it \
+                 imports every hosted .fmp12 again.",
+                named(folder.as_deref())
+            ),
             StoreError::Store(why) => write!(f, "the store: {why}"),
             StoreError::Stopped(why) => write!(
                 f,
@@ -184,9 +219,96 @@ impl std::fmt::Display for StoreError {
 
 impl std::error::Error for StoreError {}
 
+/// "the store folder", with its path when it was named by one.
+fn named(folder: Option<&Path>) -> String {
+    match folder {
+        Some(folder) => format!("the store folder {}", folder.display()),
+        None => "the store folder".into(),
+    }
+}
+
+/// What happened, in the server's words, to a store that does not open,
+/// and what to try before moving the folder aside, where something else
+/// can help: an operator's words for each [`OpenError`] a start can meet.
+/// While no file takes a change (until the store engine's first write,
+/// docs/server-storage.md 11), moving the folder aside loses nothing; the
+/// store's own remedies (a backup, a cluster, its recovery calls) are no
+/// command of this server's, and are not given.
+fn open_words(error: &om_store::store::OpenError) -> (&'static str, &'static str) {
+    use om_store::state::StateError;
+    use om_store::store::OpenError;
+    match error {
+        OpenError::NoState { .. } => ("its state file is gone", ""),
+        OpenError::State(StateError::Disk(_) | StateError::Unreadable { .. }) => (
+            "the disk failed to read its state file",
+            "start the server again; if it fails the same way, ",
+        ),
+        OpenError::State(StateError::NewerFormat { .. }) => (
+            "its state file is of a newer format than this server reads",
+            "start the server that made it, or ",
+        ),
+        OpenError::State(_) => ("its state file has no valid copy", ""),
+        OpenError::Pages(_) => (
+            "its page file does not open (it is missing, damaged, or of a newer format)",
+            "",
+        ),
+        OpenError::LogDamaged(_) | OpenError::UnreadableEnd { .. } | OpenError::Log(_) => {
+            ("its log is damaged, or could not be read", "")
+        }
+        OpenError::Replay { .. } | OpenError::Unreadable(_) => (
+            "it cannot make again what it confirmed: an entry of its log does not apply, or a \
+             page does not read or check",
+            "",
+        ),
+        OpenError::NoSpace(_) => (
+            "the disk has no room to open it",
+            "make room on that disk and start the server again, or ",
+        ),
+        OpenError::Disk(_) | OpenError::Start(_) => (
+            "the disk failed, or the server was stopped, while it opened",
+            "start the server again; if it fails the same way, ",
+        ),
+        OpenError::Journal(_) => ("its incident journal could not be read or written", ""),
+        OpenError::Config(_) => (
+            "the store's settings cannot hold it",
+            "start the server with other store settings (--store-cache-mib), or ",
+        ),
+        OpenError::AfterIncidents(failed) => open_words(&failed.error),
+        OpenError::AfterGivingUp(failed) => open_words(&failed.error),
+        OpenError::Missing | OpenError::Exists | OpenError::Refused(_) => {
+            ("it refused to open", "")
+        }
+    }
+}
+
+/// The store's own words for an open that failed, without the remedies
+/// they carry, which name what this server does not do (a backup, a
+/// cluster, the store's recovery calls).
+fn store_detail(error: &om_store::store::OpenError) -> String {
+    use om_store::store::OpenError;
+    let mut text = error.to_string();
+    let mut errors = vec![error];
+    match error {
+        OpenError::AfterIncidents(failed) => errors.push(&failed.error),
+        OpenError::AfterGivingUp(failed) => errors.push(&failed.error),
+        _ => {}
+    }
+    for error in errors {
+        text = text.replace(&format!(" ({})", error.remedy()), "");
+    }
+    text.replace(
+        "; restore the store from a backup, or add the server to its cluster again as a new \
+         server",
+        "",
+    )
+}
+
 impl From<om_store::sys::Error> for StoreError {
-    fn from(e: om_store::sys::Error) -> Self {
-        StoreError::Folder(e)
+    fn from(error: om_store::sys::Error) -> Self {
+        StoreError::Folder {
+            error,
+            folder: None,
+        }
     }
 }
 
@@ -401,9 +523,9 @@ impl StoreFolder {
             Ok(opened) => opened,
             // The marker and nothing of a store, or a creation cut short.
             Err(om_store::store::OpenError::Missing) => {
-                Store::create(Arc::clone(&fs), random, config).map_err(StoreError::Open)?
+                Store::create(Arc::clone(&fs), random, config).map_err(StoreError::open)?
             }
-            Err(e) => return Err(StoreError::Open(e)),
+            Err(e) => return Err(StoreError::open(e)),
         };
         let opened_in = started.elapsed();
         let sources = sources::read(&*fs, &store.server())?;
