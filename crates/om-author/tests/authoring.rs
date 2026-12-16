@@ -1527,6 +1527,24 @@ fn scripts_resolve_only_referenced_external_occurrences_on_demand() {
     );
     let reason = refused(&mut svc, "CallsTools", &separator, &tools["revision"]);
     assert!(reason.contains("“-” is not among the scripts"), "{reason}");
+    // Nor does a whole stored step stand for a name Tools does not give:
+    // its id would be taken unchecked. The step stores Tools' file
+    // reference and its script key `01 id`, `id` the low six bits of the
+    // twelfth base64 digit (`K` 10, `L` 11, `M` 12).
+    let stored = |id: char| format!("AAAAAAAAAgE{id}AL6-AAAAAAAAAAAAAQAAAAAAUIAgAIAGIAMCgABAQA==");
+    for (name, id, expected) in [
+        ("-", 'K', "“-” is not among the scripts"), // Setup (10)
+        ("-", 'M', "“-” is not among the scripts"), // the separator (12)
+        ("Missing", 'L', "“Missing” is not among the scripts"), // Run (11)
+    ] {
+        let whole = format!(
+            "{source}Perform Script [ Specified: From list ; “{name}” from file: “Tools” ; \
+             Parameter: ; Stored step: {} ]\n",
+            stored(id)
+        );
+        let reason = refused(&mut svc, "CallsTools", &whole, &tools["revision"]);
+        assert!(reason.contains(expected), "{whole}: {reason}");
+    }
 
     let edited = format!(
         "{}Perform Script [ Specified: From list ; “Setup” from file: “Tools” ; Parameter: ]\n",

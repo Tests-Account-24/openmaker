@@ -23,6 +23,12 @@ pub enum Part {
     /// reference ties the key to the file it is an id of: text that names
     /// another file keeps no id of the first.
     OtherFilesScript,
+    /// `mReserved` as the key of another file's script the text names,
+    /// which that file does not give (missing, ambiguous, a separator, an
+    /// id that does not fit): stored bytes make up for it as for
+    /// [`Part::Reserved`], and from elsewhere not even a whole stored step
+    /// does, since no name of this file checks the id it carries (#1937).
+    NamedOtherFilesScript,
     Value,
     Flags,
     Slot(u16),
@@ -484,13 +490,13 @@ impl<'a> Parser<'a> {
         }
         // Only a script the text does not name may come from stored bytes
         // in text from elsewhere (`from_elsewhere`): a name says which.
-        let parts = (Part::OtherFilesScript, Part::Reserved);
+        let parts = (Part::OtherFilesScript, Part::NamedOtherFilesScript);
         if let Some(id) = self.other_script(source, script, file, parts) {
             match serial_key(id) {
                 Some(key) => self.step.set_script_key(Some(key)),
                 None => self.issue(
                     format!("The script id of {script} does not fit"),
-                    Some(Part::Reserved),
+                    Some(Part::NamedOtherFilesScript),
                 ),
             }
         }

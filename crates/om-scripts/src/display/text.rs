@@ -354,7 +354,7 @@ impl Extras {
     /// Whether these extras set `part`, so an issue about it is made up for.
     fn covers(&self, part: Part) -> bool {
         match part {
-            Part::Reserved => self.reserved.is_some(),
+            Part::Reserved | Part::NamedOtherFilesScript => self.reserved.is_some(),
             // The key and the file it is an id of, both stored.
             Part::OtherFilesScript => {
                 self.reserved.is_some() && self.covers(Part::Key(StepData::FILE_REFERENCES))
@@ -612,6 +612,7 @@ fn diff(target: &ScriptStep, parsed: &ScriptStep, issues: &[Issue]) -> Extras {
     if target.reserved != parsed.reserved
         || forced(Part::Reserved)
         || forced(Part::OtherFilesScript)
+        || forced(Part::NamedOtherFilesScript)
     {
         extras.reserved = Some(target.reserved);
     }
@@ -825,13 +826,34 @@ pub fn parse_record(
 ) -> Result<ScriptStep, String> {
     let read = read_record(record, names)?;
     let resolved = read.step.clone();
+    // The text shows another file's script as `<unknown>`: only then may a
+    // stored id stand for it (`from_elsewhere`).
+    let unnamed = read
+        .issues
+        .iter()
+        .any(|i| i.part == Some(Part::OtherFilesScript));
     let mut step = match read.extras.step {
-        Some(step) => step,
+        Some(step) => {
+            // From elsewhere, not even a whole stored step makes up for
+            // another file's script that the text names and that file does
+            // not give: no name of this file checks the id it carries
+            // (#1937).
+            let unfound = read
+                .issues
+                .iter()
+                .find(|i| i.part == Some(Part::NamedOtherFilesScript));
+            if let (Origin::Unknown, Some(issue)) = (origin, unfound) {
+                return Err(issue.message.clone());
+            }
+            step
+        }
         None => {
             // From elsewhere, a reference the text names but this file
             // does not have is not made up for by stored bytes.
             let covered = |part: Part| {
-                read.extras.covers(part) && !(origin == Origin::Unknown && part == Part::Reserved)
+                read.extras.covers(part)
+                    && !(origin == Origin::Unknown
+                        && matches!(part, Part::Reserved | Part::NamedOtherFilesScript))
             };
             let unread = read.issues.iter().find(|i| match i.part {
                 Some(part) => !covered(part),
@@ -846,7 +868,7 @@ pub fn parse_record(
         }
     };
     if origin == Origin::Unknown {
-        from_elsewhere(&mut step, &resolved)?;
+        from_elsewhere(&mut step, &resolved, unnamed)?;
     }
     // A pasted step is a new step: no UUIDs, owner or tags of another.
     if let Some(data) = &mut step.data {
@@ -865,8 +887,13 @@ pub fn parse_record(
 /// text named a part that the options hold under other ids, the bytes can
 /// only be another file's (this file's text names its own objects, and an
 /// ambiguous name already failed), so the part is taken as the names give
-/// it. Ids the text names nothing for fail the step.
-fn from_elsewhere(step: &mut ScriptStep, resolved: &ScriptStep) -> Result<(), String> {
+/// it. Ids the text names nothing for fail the step. `unnamed`: the text
+/// shows another file's script as `<unknown>`.
+fn from_elsewhere(
+    step: &mut ScriptStep,
+    resolved: &ScriptStep,
+    unnamed: bool,
+) -> Result<(), String> {
     // Add Account's privilege set is a key in `mReserved` that no flag
     // marks (local-files.md 2.4), a file-local id its text does not name:
     // from another file it cannot be checked, and dropping it would add the
@@ -934,7 +961,7 @@ fn from_elsewhere(step: &mut ScriptStep, resolved: &ScriptStep) -> Result<(), St
         );
     }
     let ours = file_ids(resolved);
-    let unnamed_other = unnamed_other_files_script(step, resolved);
+    let unnamed_other = unnamed && unnamed_other_files_script(step, resolved);
     let foreign: Vec<String> = file_ids(step)
         .into_iter()
         .filter(|(at, ids)| match at {
@@ -967,11 +994,13 @@ fn performed(step: &ScriptStep) -> Option<(Option<u64>, Option<&OwnedNode>)> {
 }
 
 /// Whether `step` performs a script of another file that its text shows
-/// as `<unknown> from file: “File”` (`resolved`: the text read alone): the
-/// script key is that file's id, which no name of this file gives, and its
-/// file reference, stored with it (`Part::OtherFilesScript`), is the data
-/// source the text names (#1937). The stored key is then taken: it is not
-/// one of this file's ids, and the text names the file it is an id of.
+/// as `<unknown> from file: “File”` (`resolved`: the text read alone, the
+/// caller checking that it shows `<unknown>`, not a name that file does
+/// not give): the script key is that file's id, which no name of this
+/// file gives, and its file reference, stored with it
+/// (`Part::OtherFilesScript`), is the data source the text names (#1937).
+/// The stored key is then taken: it is not one of this file's ids, and the
+/// text names the file it is an id of.
 fn unnamed_other_files_script(step: &ScriptStep, resolved: &ScriptStep) -> bool {
     let Some((None, Some(named))) = performed(resolved) else {
         return false;

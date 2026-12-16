@@ -413,10 +413,14 @@ Perform Script and Perform Script on Server (with Callback) take
 another file's script; Install OnTimer Script, which schedules a script
 of the current file, refuses one. The name must be one script's: the
 index lists a separator as a script, so the script the name selects is
-read from that file to check it is one. The edited line's `Stored`
-options cannot make the step perform another script than the one it
-names (another id, this file's script, or none): such a line is
-refused.
+read from that file to check it is one. Showing step text checks each
+named script the same way, since the text is read back to confirm it,
+so a command reads one script definition from that file for each
+distinct script of it that it shows. The edited line's `Stored` options
+cannot make the step perform another script than the one it names
+(another id, this file's script, or none): such a line is refused. A
+name that file does not give is refused too, even with a whole `Stored
+step`.
 
 When that file cannot be opened (the host does not have it, refuses the
 account, or cannot be reached), the script shows as `<unknown>`, and the
