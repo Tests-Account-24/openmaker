@@ -819,7 +819,11 @@ fn field_card(
     let filemaker = if !enters {
         Some("field entry off in Browse")
     } else if no_access {
-        // FileMaker Pro 26.0.3 shows it `<No Access>` too (#695's reading).
+        // FileMaker Pro 26.0.3 shows a related field without access as
+        // `<No Access>` and gives it no insertion point, outside portals, in
+        // saved rows and in the creation row (#695's reading [O],
+        // session-identity.md). For a field of the layout's own occurrence
+        // that is inferred.
         Some("no access")
     } else {
         match def.map(|d| d.class) {
