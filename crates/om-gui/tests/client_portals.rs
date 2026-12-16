@@ -5813,24 +5813,34 @@ fn a_script_into_the_creation_row_gives_its_field_the_keyboard() {
 /// own save if Cancel or Esc stops the script before it commits.
 #[test]
 fn a_pause_keeps_typing_in_a_new_portal_row() {
+    #[derive(Clone, Copy)]
     enum End {
         Timer,
         CancelAndResume,
         Stop,
     }
-    for (tag, prefill, end) in [
-        ("pause-stop", true, End::Stop),
-        ("pause-escape", false, End::Stop),
-        ("pause-cancel", true, End::CancelAndResume),
-        ("pause-prefill", true, End::Timer),
-        ("pause-create", false, End::Timer),
-    ] {
+    // Each case with its timed pause's duration in seconds (the `Timer`
+    // cases'), which runs in real time from when the worker begins it. On
+    // a loaded machine the frames that type the edit can outlast it: the
+    // timer's request for the window is answered first, and the keys go in
+    // after the script's commit, as keys typed after a pause ended would.
+    // A try whose pause can have run out shows nothing, so its case runs
+    // again with a pause of 10 seconds, which the test's waits still
+    // outlast ([#2185](https://github.com/OpenMaker-Dev/openmaker/issues/2185)).
+    let mut cases = std::collections::VecDeque::from([
+        ("pause-stop", true, End::Stop, 2),
+        ("pause-escape", false, End::Stop, 2),
+        ("pause-cancel", true, End::CancelAndResume, 2),
+        ("pause-prefill", true, End::Timer, 2),
+        ("pause-create", false, End::Timer, 2),
+    ]);
+    while let Some((tag, prefill, end, seconds)) = cases.pop_front() {
         let hosted = host_with(tag, |root| {
             if matches!(end, End::Stop) {
                 add_object_triggers(root, PORTAL_BODY, &[(TriggerEvent::ObjectSave, BODY_LOG)]);
             }
             let mut pause = ScriptStep::new(62);
-            pause.set_calculation(0, Some(&calc("2")));
+            pause.set_calculation(0, Some(&calc(&seconds.to_string())));
             let mut commit = ScriptStep::new(75);
             commit.flags |= flag::NO_INTERACT;
             let mut steps = vec![go_to_object(r#""Notes portal""#), go_to_portal_row(2)];
@@ -5873,15 +5883,32 @@ fn a_pause_keeps_typing_in_a_new_portal_row() {
                 }
             })
         });
+        // The worker begins the timed pause after this click.
+        let continued = std::time::Instant::now();
         if matches!(end, End::Timer) {
             common::click(&mut app, "Continue");
-            common::wait_for_label(&mut app, "Script paused for 2 seconds");
+            common::wait_for_label(&mut app, &format!("Script paused for {seconds} seconds"));
         }
         app.query_all(body()).nth(2).unwrap().focus();
         app.run_steps(2);
         app.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
         app.event(egui::Event::Text("edited".into()));
         app.run_steps(3);
+        // A pause that ended sooner than its duration fails below.
+        if matches!(end, End::Timer)
+            && !app.state().script_paused()
+            && continued.elapsed() >= std::time::Duration::from_secs(seconds)
+        {
+            assert!(
+                seconds < 10,
+                "{tag}: the pause ran out at {seconds} seconds"
+            );
+            common::wait_until(&mut app, "the script ended", |app| {
+                !app.state().script_running()
+            });
+            cases.push_front((tag, prefill, end, 10));
+            continue;
+        }
         assert_eq!(
             app.query_all(body())
                 .nth(2)
@@ -5889,9 +5916,10 @@ fn a_pause_keeps_typing_in_a_new_portal_row() {
                 .accesskit_node()
                 .value()
                 .as_deref(),
-            Some("edited")
+            Some("edited"),
+            "{tag}"
         );
-        assert!(app.state().script_paused());
+        assert!(app.state().script_paused(), "{tag}");
         match end {
             End::Timer => {}
             End::CancelAndResume => common::click(&mut app, "Cancel"),
