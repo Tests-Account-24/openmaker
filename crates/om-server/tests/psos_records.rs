@@ -60,6 +60,15 @@ const NOT_TEXT: u64 = 0xd0_0046;
 const LINES: u64 = 45;
 const LINE: u64 = 5;
 const BY_LINE: u64 = 0xd0_0047;
+/// Tasks::Token (a stored Text calculation), Notes::Gate (a global Text
+/// constant), Matched (indexed Text) and Amount (number), and the
+/// occurrences of Notes of `a_global_second_key_relates_by_the_first_key`.
+const TOKEN: u64 = 46;
+const GATE: u64 = 6;
+const MATCHED: u64 = 7;
+const AMOUNT: u64 = 8;
+const BY_GLOBAL: u64 = 0xd0_0048;
+const BY_INDEXED: u64 = 0xd0_0049;
 
 fn names() -> NameTable {
     let mut names = fixture::names();
@@ -75,11 +84,17 @@ fn names() -> NameTable {
     names.add_field(NOTES, DIGITS, "Digits");
     names.add_field(TABLE, LINES, "Lines");
     names.add_field(NOTES, LINE, "Line");
+    names.add_field(TABLE, TOKEN, "Token");
+    names.add_field(NOTES, GATE, "Gate");
+    names.add_field(NOTES, MATCHED, "Matched");
+    names.add_field(NOTES, AMOUNT, "Amount");
     for (occurrence, name) in [
         (BY_TEXT, "ByText"),
         (BY_NUMBER, "ByNumber"),
         (NOT_TEXT, "NotText"),
         (BY_LINE, "ByLine"),
+        (BY_GLOBAL, "ByGlobal"),
+        (BY_INDEXED, "ByIndexed"),
     ] {
         names.add_occurrence(occurrence, name, NOTES);
     }
@@ -871,6 +886,93 @@ fn multiline_text_keys_relate_the_same_records_during_an_edit() {
             "row {n}: {language} {tasks_keys:?} {notes_keys:?}"
         );
     }
+}
+
+/// Two equalities, Tasks::Name = Task and Tasks::Token = a second key,
+/// relate task Ship, whose stored Token calculation is empty, to its notes
+/// b-note (Amount 316) and a-note (752) when the second key is a global
+/// Text constant holding Match: only the first equality applies, as in
+/// the client's read (#1438, #1445). The control, an indexed Text field
+/// holding Match in both notes, relates nothing: the related Number is
+/// empty and Go to Related Record gives 101. This is FileMaker Pro's
+/// local result (auto-entry.md, "Calculations over related fields");
+/// FileMaker Server is unmeasured.
+#[test]
+fn a_global_second_key_relates_by_the_first_key() {
+    let mut root = tree();
+    fixture::add_field(&mut root, TABLE, TOKEN, "Token", 2, 1, 0, 0x8000_0000, 0);
+    fixture::add_formula(&mut root, &names(), (TABLE, OCCURRENCE), TOKEN, 5, "Code");
+    fixture::add_field(&mut root, NOTES, GATE, "Gate", 1, 1, 0, 0x0001_0004, 0);
+    fixture::add_field(
+        &mut root,
+        NOTES,
+        MATCHED,
+        "Matched",
+        1,
+        1,
+        0,
+        0x8000_0000,
+        0,
+    );
+    fixture::add_field(&mut root, NOTES, AMOUNT, "Amount", 1, 2, 0, 0, 0);
+    let notes = uint_segment(NOTES);
+    root.put(
+        &[&notes, &[8], &uint_segment(GATE)],
+        text_node(&[], "Match"),
+    );
+    for (record, amount) in [(2, "316"), (3, "752")] {
+        for (field, text) in [(MATCHED, "Match"), (AMOUNT, amount)] {
+            root.put(
+                &[&notes, &[5], &serial::encode(record), &uint_segment(field)],
+                text_node(&[], text),
+            );
+        }
+    }
+    for (id, occurrence, name, second) in [
+        (48, BY_GLOBAL, "ByGlobal", GATE),
+        (49, BY_INDEXED, "ByIndexed", MATCHED),
+    ] {
+        fixture::add_occurrence(&mut root, occurrence, name, NOTES);
+        fixture::add_relationship(&mut root, id, (OCCURRENCE, NAME), 0, (occurrence, TASK));
+        let mut predicate = vec![0];
+        predicate.extend(key(TOKEN));
+        predicate.extend(key(second));
+        root.put(
+            &[&[3], &[0xfb], &[5], &[id], &[3], &[2]],
+            OwnedNode::leaf(Vec::new(), predicate),
+        );
+    }
+    root.put(
+        &[&[17], &[5], &uint_segment(14)],
+        script(
+            14,
+            "Global key",
+            vec![
+                fixture::on(86, true),
+                fixture::go_to_record(1),
+                fixture::go_to_record(4),
+                set_var("$r", "ByGlobal::Amount & \",\" & ByIndexed::Amount"),
+                go_to_related(BY_INDEXED, NOTES_LAYOUT),
+                set_var(
+                    "$r",
+                    "$r & \"|\" & Get ( LastError ) & \",\" & Get ( LayoutTableName )",
+                ),
+                go_to_related(BY_GLOBAL, NOTES_LAYOUT),
+                exit_with(
+                    "$r & \"|\" & Get ( LastError ) & \",\" & Get ( FoundCount ) & \",\" & \
+                     Notes::Body",
+                ),
+            ],
+        )
+        .encode(),
+    );
+    let file = TempFile::from_tree("psos-related-global-key", &root);
+    let port = server::start(&file);
+    let (mut client, _) = server::logged_in(port, "client");
+    assert_eq!(
+        run(&mut client, 14),
+        (0, "316,|101,Tasks|0,2,b-note".to_string())
+    );
 }
 
 #[test]

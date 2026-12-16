@@ -3,6 +3,9 @@
 //! aggregates, `GetNthRecord`) and Go to Related Record shows, through the
 //! file's relationship graph as `om_data::host` reads it, on the records
 //! as the session sees them (its open record and transaction included).
+//! Each hop applies the predicates the client's reads apply: for one
+//! two-key relationship whose second target is a constant global, the
+//! first equality alone (file-metadata.md 4.3).
 //!
 //! A hop whose predicates are all `=` (and `×`) is answered from the right
 //! field's value index, built on demand and then stored as for a client's
@@ -265,7 +268,10 @@ impl CalcSource for SessionSource<'_> {
         to: u64,
         cx: &Ctx,
     ) -> Result<Arc<[u64]>, CalcError> {
-        let path = schema.path(from, to).ok_or_else(relationship_missing)?;
+        // The client's read predicates, not the stored path's.
+        let path = schema
+            .related_read_path(from, to)
+            .ok_or_else(relationship_missing)?;
         let mut records = vec![record];
         for hop in &path {
             records = match self.by_index(schema, hop, &records, cx)? {
