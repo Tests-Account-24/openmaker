@@ -182,20 +182,25 @@ Send Mail (63) through the email client, with dialog, opens a new message
 in the system's mail client on the desktop: a `mailto:` URL (RFC 6068,
 `om_url::mailto`) with the To, CC, BCC, subject and message the step's
 calculations give in the current record, for the user to look over and
-send. The URL goes to the application the system registers for
-`mailto:`, never to a web browser: on Linux the default handler of
-`x-scheme-handler/mailto` (`xdg-mime`), launched from its desktop entry's
-command (not through `xdg-open`, which exits 0 when the handler fails and
-falls back to a browser when none is registered); on macOS `open`. The
-step waits up to 10 seconds for the client's exit: zero is the message
-taken, non-zero a refusal, and a client that has not exited by then is
-unconfirmed, also 3. That client is left running, so its compose window
-may still appear after the step returned 3: a client launched fresh keeps
-running while the message is written, and only one already running
-answers within the wait. On Windows
-the step is 3 for now
-([#609](https://github.com/OpenMaker-Dev/openmaker/issues/609)): its
-`url.dll` launcher reports no failure.
+send. OpenMaker uses the registered `mailto:` application. On Linux
+it queries `xdg-mime` for the default handler of `x-scheme-handler/mailto`
+and runs the command in its desktop entry. Using `xdg-open` could hide
+a failed launch or fall back to a browser. On macOS it uses `open`.
+
+On Windows it reads the user's explicit `mailto` choice and looks up
+that class's open command. It passes the URL as one argument to a
+desktop executable. A shell launch can report success even when only
+the app chooser or account setup opened. Missing choices, DDE, delegated
+activation ([#2257](https://github.com/OpenMaker-Dev/openmaker/issues/2257))
+and commands without a single separate URL argument return error 3.
+Machine-wide defaults and policy overrides are unverified.
+
+OpenMaker waits up to 10 seconds for the handler to exit. It takes a
+zero exit as confirmation of the handoff. This cannot establish that
+the user sent the message. A nonzero exit or no answer in time gives
+error 3. A client still running is left open, so a compose window can
+still appear after the step returned 3.
+
 Address lists split at returns, semicolons and commas outside a quoted
 local part (`"Sales, West"@example.org` stays one address). FileMaker Pro
 hands the message to the email client too; a URL is OpenMaker's means,
@@ -1069,7 +1074,11 @@ dBase, and for imports Excel 97-2004 `.xls` too.
   The total or count repeats on every row. A running summary shows the
   result so far and can restart at each sorted break. A fraction uses
   the found set's total, or the group's total when subtotaled by a
-  sorted break field.
+  sorted break field. For an empty source value, an ordinary fraction
+  shows 0 on the first record of a sorted found set. A subtotaled
+  fraction shows 0 on the first record of each sorted group. Other
+  empty values stay blank.
+  This matches FileMaker Server 26.0.3's x05 exports.
 - An ungrouped export can also include a [summary by a break field](https://github.com/OpenMaker-Dev/openmaker/issues/195).
   For example, a total by Company stays blank when the records are
   unsorted or Company is in the sort order. Sorted by Name alone, it
@@ -1078,8 +1087,11 @@ dBase, and for imports Excel 97-2004 `.xls` too.
   inference. FileMaker Pro's behavior here is unmeasured.
 - In a grouped export a summary without a break field shows the grand
   summary on the first row only. Running totals and counts cover every
-  group. A fraction of a nonzero total is 1, even when the subtotal
-  field is missing from the sort.
+  group, even when the running values restart. A fraction of a nonzero
+  total is 1, including a subtotaled fraction, whether its break field
+  is in the sort or missing from it. These rules match FileMaker Server
+  26.0.3's x05 results. Grouped exports with restart or subtotal remain
+  unmeasured in FileMaker Pro.
 - If the [requested group field is missing from the sort](https://github.com/OpenMaker-Dev/openmaker/issues/194),
   the export omits columns summarized by it. With no remaining groups,
   each record gets a row. An unsorted found set keeps the grand summaries
@@ -1519,6 +1531,22 @@ Open items:
   well as a loop, stop with 3. That ends a looping relationship sort,
   which overflowed the server's stack before. The bound is OpenMaker's;
   FileMaker's handling of a loop is unmeasured.
+- In server scripts a relationship with a global match field matches by
+  the session's value of each repetition: the one a step set, an empty
+  one included, else the file's stored one (file-metadata.md 4.3,
+  inferred, unmeasured on FileMaker Server;
+  [#2103](https://github.com/OpenMaker-Dev/openmaker/issues/2103)).
+  Stored values are read for repetitions 1 to 255; above, the server
+  knows no cell id
+  ([#2260](https://github.com/OpenMaker-Dev/openmaker/issues/2260)), so
+  only a value a step set counts there. When the stored value of a
+  repetition no step has set does not read as text (it does not decode,
+  or has character styles), a hop that compares that global fails with 3
+  before any record is compared, whatever the hop's other keys hold, even
+  an empty key that would relate nothing. This over-refusal is
+  OpenMaker's choice, unverified against FileMaker Server. A calculation
+  still reads such a value as empty
+  ([#2250](https://github.com/OpenMaker-Dev/openmaker/issues/2250)).
 - Scripts: desktop steps still missing include the account steps
   ([#83](https://github.com/OpenMaker-Dev/openmaker/issues/83)) and the PDF
   steps other than Save Records as PDF
@@ -1684,6 +1712,22 @@ off. Linux follows the Mac behavior. Only a local script in Browse was
 [compared with FileMaker Pro](re/script-runtime.md#44-error-capture-and-dialogs).
 The silent error rule does not apply to a button's standalone step or to
 Windows, where the step can change the menu bar.
+
+## Enable Touch Keyboard on Windows
+
+Enable Touch Keyboard (174) sets the current window's touch keyboard
+setting to On or Off, or toggles it. `Get ( TouchKeyboardState )` returns
+1 for On and 0 for Off. OpenMaker starts each file with the setting off.
+New Window copies it, then each window keeps its own value. The setting
+lasts across script runs.
+Other desktop platforms still return error 3 for the step.
+
+The [FileMaker Pro comparison](re/script-runtime.md#1325-windows-s35-windows)
+used a Windows desktop without a touch screen. The initial value on a
+touch device is unmeasured. The setting is independent
+of whether a keyboard is visible. OpenMaker does not yet use it to show
+or suppress the system keyboard when a user taps a field
+([#2306](https://github.com/OpenMaker-Dev/openmaker/issues/2306)).
 
 ## Install Menu Set on the desktop
 
@@ -1996,10 +2040,10 @@ script moves to another field or commits directly. Revert discards it.
 
 This requires one matching field object in a portal without its own
 sort or filter. OpenMaker checks that the account can create the row
-and change both the Number and the copied key. An empty result is
-refused (3) to avoid creating a row with only the key. If the layout
-does not permit editing the related field, a nonempty insert returns
-201. If the script ends in the field, the editor keeps the amount
+and change both the Number and the copied key. OpenMaker refuses an
+empty or invalid result (3) before creating a row. If the layout
+does not permit editing the related field, an otherwise valid insert
+returns 201. If the script ends in the field, the editor keeps the amount
 for the user's save. The step does not fire OnObjectEnter or
 OnObjectModify. These choices and validation as typed input are inferred.
 Select off remains unsupported in another table (3). Inserting
@@ -2128,8 +2172,16 @@ must be editable, non-global and reached through the same occurrence.
 It must have one repetition, no validation and either no auto-enter
 calculation or the default above.
 Both edits commit or revert together. OpenMaker refuses other
-existing drafts, a changed match key, an empty result or a row
-whose position no longer matches its identity (3).
+existing drafts, a changed match key or a row whose position no
+longer matches its identity (3).
+
+On a selected portal row, OpenMaker refuses an empty or
+[invalid result](https://github.com/OpenMaker-Dev/openmaker/issues/2261)
+before leaving another field or changing a draft (3). This keeps an
+unreadable calculation from replacing a saved value with `?`. A formula
+that returns the text `"?"` still follows the usual field checks.
+This safeguard is OpenMaker's choice. FileMaker Pro's behavior with
+an unreadable calculation is unmeasured.
 
 If the script ends in the field, the editor keeps the changed amount
 for the user to save or revert. After a
@@ -2464,7 +2516,7 @@ the 2 keeps the amount at 10 until OnObjectSave starts, when it becomes
 with Select on can replace the assigned 2 with 7 on that same
 new line. As with typing, the input changes immediately and the
 amount stays 10 until field save. Commit saves the line once.
-Revert discards it. The step requires a nonempty result, a single
+Revert discards it. The step requires a valid, nonempty result, a single
 matching Number editor in an unsorted, unfiltered portal and
 permission to create the row and edit the input and match key.
 OpenMaker refuses a draft already prepared for commit. When

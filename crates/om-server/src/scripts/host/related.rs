@@ -9,7 +9,8 @@
 //!
 //! A hop whose predicates are all `=` (and `×`) is answered from the right
 //! field's value index, built on demand and then stored as for a client's
-//! join (query-program.md 7.1); other operators, tables the session's
+//! join (query-program.md 7.1), a Text equality's candidates compared again
+//! as the scan compares them; other operators, tables the session's
 //! transaction changed, and a hop whose read dropped predicates are
 //! matched by scanning the right table. A match field on the side
 //! travelled from may be an unstored calculation, which is evaluated on
@@ -20,20 +21,23 @@
 //! order, the order of a path being its last relationship's.
 
 use std::borrow::Cow;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
+use om_calc::ops::CompareOp;
 use om_calc::{CalcError, Ctx, Value, ValueType};
 use om_data::host::{
     join_compare_op, join_matches_in, relationship_missing, CalcSchema, CalcSource, FieldClass,
-    Hop, JoinOp, RecordValues, TableDef, VALUE_SEPARATORS,
+    FieldDef, Hop, JoinOp, JoinPredicate, RecordValues, TableDef, VALUE_SEPARATORS,
 };
 use om_hbam::slot::{be_uint, uint_segment};
-use om_hbam::{FieldKind, RidList};
+use om_hbam::{FieldKind, OwnedNode, RidList};
 use om_query::keys::TextKeys;
 use om_scripts::runtime::{ErrorCode, HostError, HostResult, LayoutTarget, RelatedRecords};
 
-use super::{values, FindSource, ServerHost, Window, INDEXES, VALUE_INDEX};
+use super::{
+    cell_id, record_path, segments, values, FindSource, ServerHost, Window, INDEXES, VALUE_INDEX,
+};
 use crate::engine::NO_LIMIT;
 use crate::modcount;
 
@@ -63,50 +67,175 @@ fn no_line(value: &Value) -> bool {
         if text.as_str().split(VALUE_SEPARATORS).all(str::is_empty))
 }
 
+/// The error of a hop with a global match field whose stored value the
+/// session cannot read ([`ServerHost::session_globals`]): 3, what OpenMaker
+/// cannot do, rather than relating by the value as empty. The hop is
+/// refused before any record is compared, whatever its other keys hold,
+/// even when they would relate nothing: an over-refusal that is OpenMaker's
+/// choice; what FileMaker Server does is unmeasured.
+fn unreadable_global() -> CalcError {
+    CalcError::from_code(3).expect("nonzero")
+}
+
+/// Whether the match values of `def` are a global field's, the same on
+/// every record of its table ([`SessionSource::hop_globals`]). A global
+/// calculation is evaluated on each record instead.
+fn shared_global(def: &FieldDef) -> bool {
+    def.global && !def.is_unstored_calculation()
+}
+
+/// Whether some value of `ours` compares to some value of `theirs` with
+/// `op` as a related read compares a predicate's two sides
+/// ([`join_matches_in`]): an equality into a Text field by lines, equal in
+/// the calculation's collation and in `form`, the form that field's value
+/// index keys text in. The one comparison of both ways to read a hop: the
+/// scan ([`SessionSource::by_scan`]) and the check of a Text equality's
+/// index candidates ([`SessionSource::by_index`]).
+fn values_match(
+    ours: &[Value],
+    op: CompareOp,
+    theirs: &[Value],
+    form: Option<TextKeys>,
+    cx: &Ctx,
+) -> bool {
+    ours.iter()
+        .any(|a| theirs.iter().any(|b| join_matches_in(a, op, b, form, cx)))
+}
+
+/// One `=` predicate of a hop read through the value index
+/// ([`SessionSource::by_index`]): its right field and that field's type,
+/// the form the field's index keys text in when it is a Text field
+/// ([`SessionSource::text_forms`]), and the source record's match values.
+type IndexLookup<'s> = (u64, ValueType, Option<TextKeys>, Cow<'s, [Value]>);
+
 /// The session's records as calculation data (`om_data::host`).
 pub(super) struct SessionSource<'a> {
     pub host: &'a ServerHost,
 }
 
 impl SessionSource<'_> {
+    /// The match values of each of `fields` (a hop's predicates' fields on
+    /// one side, `None` for one compared on no record) that is a global of
+    /// `table` ([`shared_global`]), from the session's global values
+    /// ([`ServerHost::session_globals`]): the one a step set, else the
+    /// file's stored one, of every populated repetition but `?`. Read once
+    /// for a hop and shared by all its records on that side, and by every
+    /// predicate naming the same field: one copy of a global's values per
+    /// hop, however many predicates the file gives it (AGENTS.md rule 6);
+    /// `None` for a field read on each record ([`Self::match_values`]). 3
+    /// when one of these globals has a stored value the session cannot read
+    /// ([`unreadable_global`]), before any record is compared.
+    fn hop_globals(
+        &self,
+        table: &TableDef,
+        fields: impl Iterator<Item = Option<u64>>,
+    ) -> Result<Vec<Option<Arc<[Value]>>>, CalcError> {
+        let mut session: Option<Arc<RecordValues>> = None;
+        let mut read: BTreeMap<u64, Arc<[Value]>> = BTreeMap::new();
+        fields
+            .map(|field| {
+                let Some(def) = field.and_then(|f| table.fields.get(&f)) else {
+                    return Ok(None);
+                };
+                if !shared_global(def) {
+                    return Ok(None);
+                }
+                if let Some(values) = read.get(&def.id) {
+                    return Ok(Some(Arc::clone(values)));
+                }
+                let globals = session.get_or_insert_with(|| self.host.session_globals(table.id));
+                if globals
+                    .unavailable_fields
+                    .as_ref()
+                    .is_some_and(|fields| fields.contains(&def.id))
+                {
+                    return Err(unreadable_global());
+                }
+                let repetitions = (def.id, 1)..=(def.id, def.repetitions.max(1));
+                let values: Arc<[Value]> = globals
+                    .values
+                    .range(repetitions)
+                    .map(|(_, value)| value)
+                    .filter(|v| !v.is_empty() && !v.is_invalid())
+                    .cloned()
+                    .collect();
+                read.insert(def.id, Arc::clone(&values));
+                Ok(Some(values))
+            })
+            .collect()
+    }
+
     /// The values of `field` of `table` (shown by `occurrence`) on `record`
     /// that can match: every repetition but empty ones and `?`; an unstored
-    /// or global calculation evaluated, a global field's session value.
-    fn match_values(
+    /// or global calculation evaluated, a stored field's cells read alone
+    /// ([`ServerHost::stored_values`]). A global field's are `shared`, the
+    /// hop's ([`Self::hop_globals`]), borrowed rather than copied.
+    fn match_values<'s>(
         &self,
         table: &TableDef,
         occurrence: u64,
         record: u64,
         field: u64,
-    ) -> Result<Vec<Value>, CalcError> {
+        shared: Option<&'s [Value]>,
+    ) -> Result<Cow<'s, [Value]>, CalcError> {
+        if let Some(values) = shared {
+            return Ok(Cow::Borrowed(values));
+        }
         let Some(def) = table.fields.get(&field) else {
-            return Ok(Vec::new());
+            return Ok(Cow::Borrowed(&[]));
         };
-        let repetitions = 1..=def.repetitions.max(1);
+        let repetitions = def.repetitions.max(1);
         let values: Vec<Value> = if def.is_unstored_calculation() {
-            repetitions
+            (1..=repetitions)
                 .filter_map(|rep| self.host.read_field(occurrence, record, field, rep).ok())
                 .collect()
         } else {
-            let store = if def.global {
-                Some(self.globals(table.id)?)
-            } else {
-                self.record(table.id, record)?
-            };
-            repetitions
-                .filter_map(|rep| store.as_deref()?.get(field, rep).cloned())
-                .collect()
+            self.host
+                .stored_values(table.id, record, field, repetitions)
         };
-        Ok(values
-            .into_iter()
-            .filter(|v| !v.is_empty() && !v.is_invalid())
-            .collect())
+        Ok(Cow::Owned(
+            values
+                .into_iter()
+                .filter(|v| !v.is_empty() && !v.is_invalid())
+                .collect(),
+        ))
+    }
+
+    /// For each predicate of `hop` into `to`, the form its right field's
+    /// value index keys text in ([`ServerHost::read_text_keys`]) when it is
+    /// an equality into a Text field, whose lines compare in that form
+    /// ([`values_match`]); `None` for the others.
+    fn text_forms(&self, to: &TableDef, hop: &Hop) -> Vec<Option<TextKeys>> {
+        hop.predicates
+            .iter()
+            .map(|p| {
+                let text = to
+                    .fields
+                    .get(&p.right)
+                    .is_some_and(|f| f.value_type == ValueType::Text);
+                (p.op == JoinOp::Equal && text).then(|| self.host.read_text_keys(to.id, p.right))
+            })
+            .collect()
     }
 
     /// The records of `hop.to` related to `sources` of `hop.from` through
     /// the value index of each predicate's right field, when every
     /// predicate is `=` or `×`, the right fields are stored, and the
     /// session has not changed the right table's records; `None` otherwise.
+    ///
+    /// A Text equality's candidates are compared again, as the scan
+    /// compares them ([`values_match`]), since the index relates keys that
+    /// are equal there alone: lines whose flattened weights are the same
+    /// (`ß` and `ss` in English), lines sharing the first 219 bytes of
+    /// their keys, all the index keeps (query-program.md 7.1), and a line
+    /// of characters with no primary weight, keyed as the empty text, the
+    /// key of the records whose field is empty (#2045). The scan and the
+    /// desktop's reads do not relate them either. Whether FileMaker does is
+    /// unmeasured: checking them is OpenMaker's choice, for one answer
+    /// whichever way a hop is read (FileMaker listing a record whose key it
+    /// cut under `ff 80` too, 7.1, suggests that it checks them). Only the
+    /// candidate's right field is read, for each source that may relate it
+    /// and no earlier one did.
     fn by_index(
         &self,
         schema: &CalcSchema,
@@ -133,39 +262,102 @@ impl SessionSource<'_> {
         if changed_here || !indexable {
             return Ok(None);
         }
+        let compared = hop
+            .predicates
+            .iter()
+            .map(|p| (p.op != JoinOp::Cartesian).then_some(p.left));
+        let shared = self.hop_globals(from, compared)?;
+        // Into a Text field, text of separators alone matches nothing
+        // ([`no_line`]), as the scan finds. A global's values without those
+        // are made once per field, like the values themselves, and shared
+        // by every such predicate.
+        let lines = |field: &u64| {
+            to.fields
+                .get(field)
+                .is_some_and(|f| f.value_type == ValueType::Text)
+        };
+        let mut lined: BTreeMap<u64, Arc<[Value]>> = BTreeMap::new();
+        let shared: Vec<Option<Arc<[Value]>>> = shared
+            .into_iter()
+            .zip(&hop.predicates)
+            .map(|(values, predicate)| {
+                let values = values?;
+                if !lines(&predicate.right) || !values.iter().any(no_line) {
+                    return Some(values);
+                }
+                Some(Arc::clone(lined.entry(predicate.left).or_insert_with(
+                    || values.iter().filter(|v| !no_line(v)).cloned().collect(),
+                )))
+            })
+            .collect();
+        let forms = self.text_forms(to, hop);
         let all: RidList = self.records(to.id)?.iter().copied().collect();
         let mut matched = RidList::new();
         'records: for &record in sources {
             // Each predicate's match values first: a predicate with none
             // relates nothing, whatever any index holds, so no index is
             // read (an empty match value never matches, file-metadata.md
-            // 4.3). Into a Text field, neither does text of separators
-            // alone ([`no_line`]), as the scan finds.
+            // 4.3).
             let mut lookups = Vec::new();
-            for predicate in &hop.predicates {
+            for ((predicate, shared), form) in hop.predicates.iter().zip(&shared).zip(&forms) {
                 if predicate.op == JoinOp::Cartesian {
                     continue;
                 }
                 let Some(right) = to.fields.get(&predicate.right) else {
                     continue 'records;
                 };
-                let mut values = self.match_values(from, hop.from, record, predicate.left)?;
-                if right.value_type == ValueType::Text {
-                    values.retain(|value| !no_line(value));
+                let mut values =
+                    self.match_values(from, hop.from, record, predicate.left, shared.as_deref())?;
+                if let Cow::Owned(values) = &mut values {
+                    if lines(&predicate.right) {
+                        values.retain(|value| !no_line(value));
+                    }
                 }
                 if values.is_empty() {
                     continue 'records;
                 }
-                lookups.push((predicate.right, right.value_type, values));
+                lookups.push((predicate.right, right.value_type, *form, values));
             }
             let mut these = all.clone();
-            for (field, value_type, values) in &lookups {
+            for (field, value_type, _, values) in &lookups {
                 let found = host.index_lookup(to.id, *field, *value_type, values, cx)?;
                 these = these.and(&found);
+            }
+            if lookups.iter().any(|(_, _, form, _)| form.is_some()) {
+                these = self.compared_again(to, hop.to, &these.and_not(&matched), &lookups, cx)?;
             }
             matched = matched.or(&these);
         }
         Ok(Some(matched.iter().collect()))
+    }
+
+    /// The records of `candidates`, the index's for one source record
+    /// ([`Self::by_index`]), that relate to it: for each Text equality of
+    /// `lookups`, the right field holds a value that one of the source's
+    /// values matches as the scan compares ([`values_match`]). `to` is
+    /// shown by `occurrence`.
+    fn compared_again(
+        &self,
+        to: &TableDef,
+        occurrence: u64,
+        candidates: &RidList,
+        lookups: &[IndexLookup<'_>],
+        cx: &Ctx,
+    ) -> Result<RidList, CalcError> {
+        let mut related = RidList::new();
+        'candidates: for candidate in candidates.iter() {
+            for (field, _, form, ours) in lookups {
+                let Some(form) = form else {
+                    continue;
+                };
+                let theirs = self.match_values(to, occurrence, candidate, *field, None)?;
+                if !values_match(ours, CompareOp::Eq, &theirs, Some(*form), cx) {
+                    continue 'candidates;
+                }
+            }
+            related.insert(candidate);
+        }
+        Ok(related)
     }
 
     /// The records of `hop.to` related to `sources` of `hop.from` by
@@ -173,14 +365,13 @@ impl SessionSource<'_> {
     /// operator, with the field types' comparison (file-metadata.md 4.3,
     /// `om_data::host::related_by_scan` for one hop). The right side reads
     /// stored values only. Each pair of repetitions is compared as the
-    /// client's scan compares it ([`join_matches_in`]): Text equality holds
+    /// client's scan compares it ([`values_match`]): Text equality holds
     /// when the two share a nonempty line, the lines the value index of a
     /// Text field keys ([`Self::by_index`]). Lines are equal in the
     /// calculation's collation and in the form the right field's index keys
     /// text in ([`ServerHost::read_text_keys`]), so a Unicode raw index's
-    /// code units count. The index can relate more: lines whose keys
-    /// collide there, by their flattened weights or their first 219 bytes,
-    /// are not equal here.
+    /// code units count, and lines whose keys collide in the index alone
+    /// are not equal, as when the index answers.
     fn by_scan(
         &self,
         schema: &CalcSchema,
@@ -192,23 +383,27 @@ impl SessionSource<'_> {
             return Err(relationship_missing());
         };
         // The form a Text target's index keys text in, for its equality.
-        let forms: Vec<Option<TextKeys>> = hop
+        let forms = self.text_forms(to, hop);
+        // A `×` predicate compares no values ([`join_compare_op`]), so its
+        // fields are not read.
+        let compared = |p: &JoinPredicate| p.op != JoinOp::Cartesian;
+        let left = hop.predicates.iter().map(|p| compared(p).then_some(p.left));
+        let right = hop
             .predicates
             .iter()
-            .map(|p| {
-                let text = to
-                    .fields
-                    .get(&p.right)
-                    .is_some_and(|f| f.value_type == ValueType::Text);
-                (p.op == JoinOp::Equal && text).then(|| self.host.read_text_keys(to.id, p.right))
-            })
-            .collect();
+            .map(|p| compared(p).then_some(p.right));
+        let ours_shared = self.hop_globals(from, left)?;
+        let theirs_shared = self.hop_globals(to, right)?;
         let keys = sources
             .iter()
             .map(|&record| {
                 hop.predicates
                     .iter()
-                    .map(|p| self.match_values(from, hop.from, record, p.left))
+                    .zip(&ours_shared)
+                    .map(|(p, shared)| match p.op {
+                        JoinOp::Cartesian => Ok(Cow::Borrowed(&[][..])),
+                        _ => self.match_values(from, hop.from, record, p.left, shared.as_deref()),
+                    })
                     .collect::<Result<Vec<_>, _>>()
             })
             .collect::<Result<Vec<_>, _>>()?;
@@ -217,9 +412,11 @@ impl SessionSource<'_> {
             let theirs = hop
                 .predicates
                 .iter()
-                .map(|p| match to.fields.get(&p.right) {
-                    Some(def) if def.is_unstored_calculation() => Ok(Vec::new()),
-                    _ => self.match_values(to, hop.to, candidate, p.right),
+                .zip(&theirs_shared)
+                .map(|(p, shared)| match to.fields.get(&p.right) {
+                    _ if p.op == JoinOp::Cartesian => Ok(Cow::Borrowed(&[][..])),
+                    Some(def) if def.is_unstored_calculation() => Ok(Cow::Borrowed(&[][..])),
+                    _ => self.match_values(to, hop.to, candidate, p.right, shared.as_deref()),
                 })
                 .collect::<Result<Vec<_>, _>>()?;
             let matches = keys.iter().any(|ours| {
@@ -227,11 +424,7 @@ impl SessionSource<'_> {
                     let Some(op) = join_compare_op(p.op) else {
                         return true;
                     };
-                    ours[i].iter().any(|a| {
-                        theirs[i]
-                            .iter()
-                            .any(|b| join_matches_in(a, op, b, forms[i], cx))
-                    })
+                    values_match(&ours[i], op, &theirs[i], forms[i], cx)
                 })
             });
             if matches {
@@ -251,14 +444,10 @@ impl CalcSource for SessionSource<'_> {
         Ok(self.host.all_records(table).into())
     }
 
+    /// The session's global values, as the step's own calculations read
+    /// them: those a step set, the file's stored ones otherwise.
     fn globals(&self, table: u64) -> Result<Arc<RecordValues>, CalcError> {
-        let mut values = RecordValues::default();
-        for ((t, field, repetition), value) in &self.host.globals {
-            if *t == table {
-                values.set(*field, *repetition, value.clone());
-            }
-        }
-        Ok(Arc::new(values))
+        Ok(self.host.session_globals(table))
     }
 
     fn related(
@@ -272,9 +461,7 @@ impl CalcSource for SessionSource<'_> {
         // The client's read predicates, not the stored path's. A hop whose
         // predicates the read dropped is still scanned, as its stored
         // predicates were (their global target has no index): the index
-        // would relate keys that collide only there, which the client
-        // checks again and `by_index` does not (#2045), and it fails with
-        // 3 in a language this server cannot key.
+        // fails with 3 in a language this server cannot key.
         let path = schema
             .related_read_path(from, to)
             .ok_or_else(relationship_missing)?;
@@ -357,6 +544,59 @@ impl ServerHost {
             }
             Some(values)
         })
+    }
+
+    /// The nonempty values of `field` of `table` on `record`, repetitions 1
+    /// to `repetitions`, as [`Self::record_values`] reads them (the
+    /// session's version of the record, decoded by the field's type, a
+    /// repetition's cell one that no field of the table has as its id), but
+    /// from that field's cells alone: what a related read compares
+    /// ([`SessionSource::match_values`]). A summary field has none.
+    fn stored_values(&self, table: u64, record: u64, field: u64, repetitions: u32) -> Vec<Value> {
+        let Some(definition) = self.schema.catalog.table(table) else {
+            return Vec::new();
+        };
+        let Some(def) = definition
+            .field(field)
+            .filter(|f| f.kind != FieldKind::Summary)
+        else {
+            return Vec::new();
+        };
+        let cells: Vec<Vec<u8>> = (1..=repetitions)
+            .filter_map(|rep| cell_id(field, rep))
+            .filter(|&id| id == field || definition.field(id).is_none())
+            .map(uint_segment)
+            .collect();
+        let cx = self.cx();
+        let ty = values::value_type(def.data_type);
+        let decode = |cell: &OwnedNode| values::decode(ty, Some(cell), &cx);
+        let found: Vec<Value> = if self.holds_record(table, record) {
+            self.with_record(table, record, |node| match node {
+                Some(node) => cells
+                    .iter()
+                    .filter_map(|cell| node.child(cell))
+                    .map(decode)
+                    .collect(),
+                None => Vec::new(),
+            })
+        } else {
+            // The file's: its cells through one reading.
+            let path = record_path(table, record);
+            self.read(|read| {
+                let mut found = Vec::new();
+                for cell in &cells {
+                    let mut at = segments(&path);
+                    at.push(cell);
+                    found.extend(read.view.subtree(&at, NO_LIMIT)?.map(Cow::into_owned));
+                }
+                Ok(found)
+            })
+            .unwrap_or_default()
+            .iter()
+            .map(decode)
+            .collect()
+        };
+        found.into_iter().filter(|v| !v.is_empty()).collect()
     }
 
     /// The records of `table` whose value index for `field` holds a key of

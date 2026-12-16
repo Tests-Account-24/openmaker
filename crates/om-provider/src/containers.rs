@@ -379,6 +379,10 @@ impl NativeProvider {
         let mut downloads = 2 * named.len();
         let reader = Arc::new(WriteContainers::default());
         let mut environment = environment.clone();
+        environment
+            .context
+            .stored_formatting
+            .get_or_insert_with(crate::records::formatting::blank);
         environment.containers =
             Some(Arc::clone(&reader) as Arc<dyn ContainerReader + Send + Sync>);
         // A formula following a relationship by a match field the write

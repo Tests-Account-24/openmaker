@@ -1108,6 +1108,14 @@ impl Window {
         &self.state.uncommitted.cells
     }
 
+    pub(super) fn prepare_named_edit(
+        &mut self,
+        provider: &mut dyn DataProvider,
+        field: &str,
+    ) -> Result<(), DataError> {
+        self.prepare_edit(provider, BTreeSet::new(), [field.to_owned()].into())
+    }
+
     /// Set a field of the current record (a draft until committed).
     pub fn set(
         &mut self,
@@ -1160,11 +1168,7 @@ impl Window {
             self.state.uncommitted.single_field_step = single_field_step;
             return Ok(());
         }
-        self.prepare_edit(
-            provider,
-            BTreeSet::new(),
-            [field.to_owned()].into_iter().collect(),
-        )?;
+        self.prepare_named_edit(provider, field)?;
         self.state.uncommitted.single_field_step = single_field_step;
         self.state
             .drafts

@@ -687,6 +687,12 @@ Browse shows no authoring part tabs or object kind captions.
   an earlier matching rule supplies the value. Browse follows the flags
   observed in [FileMaker PDF output](re/layout-model.md#67-cascade-how-local-overrides-combine-with-theme-styles).
   Their effect in FileMaker Browse mode is inferred.
+- Browse and the Layout canvas draw a uniform solid border inside a
+  rounded frame, following the same corners as the fill. A width without
+  a line style counts as solid where the object draws such edges.
+  Partial, mixed and non-solid borders still use straight segments.
+  Both modes use the top-left radius for all four corners, in whole
+  points up to 255. FileMaker Pro's exact stroke placement is unmeasured.
 - Browse draws a single opaque outer shadow behind the fill and border of
   an opaque, square, unrotated top-level rectangle. The offset and spread
   come from the stored style, with egui edge feathering approximating the
@@ -1096,37 +1102,96 @@ Browse shows no authoring part tabs or object kind captions.
   stays its arrow's 20 points, not the icon component's 30. With none stored, an edit box,
   drop-down list or calendar puts its text at the top and a pop-up menu
   centers it, so a field its anchors make tall keeps its text at the top.
-  The focused editor puts the text in the same place. Drop-down lists and
-  calendars at the top is inferred. That Pro uses the file's stored margins,
+  The focused editor puts the text in the same place, and an empty
+  field's placeholder in the placeholder style's (state 18) font and
+  color, as at rest [I, OpenMaker: how FileMaker Pro colors the
+  placeholder while an empty field has the keyboard is unmeasured,
+  layout-model.md 6.4]. The placeholder's color and the focused fill
+  (In Focus, state 4) are each taken from the file as they are, so a
+  theme whose In Focus fill matches its placeholder color hides the
+  placeholder while the field has the keyboard. Drop-down lists and calendars at the top is
+  inferred. That Pro uses the file's stored margins,
   not its application copy of the theme, is inferred too: Meetings stores
   margins its theme's application copy does not have.
-- **The focused field.** In Form and List view, a field of the layout's
-  own table on the current record whose control has the keyboard focus
-  draws its frame in its theme's **In Focus** state (state 4,
-  layout-model.md 6.4). Each property falls back to the Normal state where
-  the theme sets none.
+- **The focused field.** In Form and List view and in Find mode, a field
+  whose control has the keyboard focus draws its frame in its theme's
+  **In Focus** state (state 4, layout-model.md 6.4). With the pointer on
+  its control it draws focus+hover (9), which falls back to In Focus, then
+  Hover, then Normal, property by property (layout-model.md 6.7).
   - The control is an edit box, pop-up menu, drop-down list, calendar, or
-    checkbox or radio set.
+    checkbox or radio set, of a field of the layout's own table, a related
+    field on the layout or in a portal row (the creation row too), a later
+    repetition, or a Find request's criterion.
   - A checkbox or radio set's items and markers take In Focus too, and
     checked+focus (16) when checked.
+  - A selected container field draws In Focus too, under its selection
+    ring, which stays: re/containers.md documents that a click shows it.
+    A selection, and the layout's own field's editor, are of the first
+    repetition: a later repetition draws In Focus only when its own
+    control has the focus.
   - The six starters' themes give fields a blue border (0, 0.44, 0.81) In
-    Focus. Their plain edit boxes draw only the bottom line, so that line
-    turns blue.
+    Focus, and their "fill-container" style an opaque white fill too. Their
+    plain edit boxes draw only the bottom line, so that line turns blue.
   - The look comes from the file's theme only. A theme with no In Focus
-    style draws the field as before.
+    style draws a focused field as before, except under the pointer: there
+    focus+hover falls back to the theme's Hover style, if it has one.
 
-  **Not covered**, drawn in the Normal state as before:
-  - related fields, on the layout or in a portal row: their controls take
-    the focus under another id;
-  - container fields, which show their own selection (the starters' themes
-    give them In Focus styles too, such as a white background, which are
-    not drawn);
-  - Table view, which another renderer draws;
-  - Find mode, focus combined with hover (9), and buttons;
+  FileMaker Pro 26.0.3 draws a focused field of the layout's own table on
+  the Contacts starter as OpenMaker does
+  ([#231](https://github.com/OpenMaker-Dev/openmaker/issues/231)). The
+  rest is inferred from the theme's states: how Pro draws a focused field
+  in a portal row, a related field, a selected container, a Find request,
+  and focus+hover is unmeasured, and so is whether it keeps anything
+  besides the theme's state around a selected container.
+
+  **Not covered**:
+  - Table view's cells, which another renderer draws without the field's
+    theme styles ([#2308](https://github.com/OpenMaker-Dev/openmaker/issues/2308));
+  - Hover (2) on a field without the focus, which keeps Normal
+    ([#2309](https://github.com/OpenMaker-Dev/openmaker/issues/2309)), and a
+    button with the keyboard focus;
   - the field's text, which keeps the Normal state's font and color (no
-    starter theme changes them In Focus).
-
-  How FileMaker Pro draws a focused field has not been compared.
+    starter theme changes them In Focus);
+  - an object over a focused field in the same layer: the pointer on that
+    object still draws the field in focus+hover;
+  - a container in a portal row of the layout's own found set, which a
+    click does not select, so it draws neither the ring nor In Focus
+    ([#2322](https://github.com/OpenMaker-Dev/openmaker/issues/2322)).
+- **Buttons under the pointer.** In Browse and Find mode, a button, a
+  popover button or a button bar segment draws in its **Hover** state
+  (state 2, layout-model.md 6.4) while the pointer rests over it and the
+  primary mouse button is up; the bar's active segment uses checkedhover
+  (10). Fill, border, label and icon all take the state, and each property
+  falls back as the style cascade does (6.7), down to Normal (or the
+  active segment's Checked state) where the file saves none. In a portal
+  or List view only the row under the pointer changes. Choosing the state
+  requests no repaint of its own, since pointer input already draws a
+  frame; an icon tinted for the new state may still need rasterizing, and
+  the SVG loader repaints while it waits and once the icon is drawn.
+  - **Pressed (3) and checkedpressed (11) are not drawn yet**
+    ([#2143](https://github.com/OpenMaker-Dev/openmaker/issues/2143)).
+    While the primary mouse button is down, wherever the press began, a
+    button draws its plain state, Normal or Checked, and it hovers again
+    once the button is released over it. If the window loses focus during
+    a press and the release never arrives, egui still counts the button
+    down, so it stays in its plain state until the next primary release.
+    Only the primary button is held back on purpose; egui itself can drop
+    Hover during a long secondary-button hold. FileMaker Pro's transitions
+    are unmeasured, so this is OpenMaker's choice.
+  - A bar segment that performs nothing hovers like the others, and still
+    takes no click or keyboard focus.
+  - **Not covered**, drawn Normal as before: buttons that perform nothing
+    (other than segments), popover buttons in portal rows, which take no
+    click, the objects inside a grouped button, and keyboard focus on a
+    button (In Focus, 4). A press held longer than 0.8 seconds or moved
+    more than 6 points runs nothing when it is let go (egui's click
+    limits, [#2254](https://github.com/OpenMaker-Dev/openmaker/issues/2254)).
+  - OpenMaker Go has no pointer that rests over a button. A tap reaches the
+    window only once the touch gesture is recognized: it moves the pointer
+    and presses and releases in one pass, and the pointer leaves in the
+    next (`mobile/core/src/surface.rs`). So a tapped button can draw Hover
+    briefly, until the pass after the pointer leaves (egui keeps the last
+    position for that pass), and a finger held on it changes nothing.
 - The occurrence mapping accepts only the catalog encoding verified in real
   files; other encodings report an error.
 
@@ -1445,8 +1510,8 @@ way; the wheel and the scroll bars still scroll them.
 
 A field being typed in lays its text out at the zoom as well, in Form, List
 and Find (`field_galley`, and the single-line editor's layouter), so its text
-stays as sharp as the field's text at rest; an empty editor's placeholder is
-egui's ([#2128](https://github.com/OpenMaker-Dev/openmaker/issues/2128)). It
+stays as sharp as the field's text at rest; an empty editor's placeholder
+keeps egui's unzoomed raster ([#2128](https://github.com/OpenMaker-Dev/openmaker/issues/2128)). It
 waits for a budget on the font atlas the zoomed rasters fill
 ([#2223](https://github.com/OpenMaker-Dev/openmaker/issues/2223)): a long
 placeholder rasterized at 400% overflows the atlas, even while the field's
@@ -1689,7 +1754,13 @@ the transaction. FileMaker's handling of edits made during the pause
 is unmeasured.
 
 When the timer expires, the next step waits for the paused window's
-current edits. With Allow User Abort off, [canceling the pause](https://github.com/OpenMaker-Dev/openmaker/issues/1565)
+current edits, including [typing in the frame that handles the timeout](https://github.com/OpenMaker-Dev/openmaker/issues/2270).
+OpenMaker lets the editors take that frame's input before answering
+the timer. If Continue or a permitted Cancel ends the pause in that
+frame, the timer does not resume it again. This ordering is unmeasured
+in FileMaker Pro.
+
+With Allow User Abort off, [canceling the pause](https://github.com/OpenMaker-Dev/openmaker/issues/1565)
 also resumes the script with those edits. Commit Records then saves
 [typing in a new portal row](https://github.com/OpenMaker-Dev/openmaker/issues/1558)
 whether Set Field started the row or the user did. Even a zero-second
@@ -2953,11 +3024,20 @@ stored tab order.
   (`LayoutGeometry::revision`) and the field's table. The provider plans it
   as the host does, and the host checks the account, the layout's lock, the
   revision and the occurrence's table, and saves it whole or not at all.
-  Until the host answers, the field is what was sent: the canvas takes no
-  drag or click, the Inspector's controls take no input, and Revert Layout
-  waits.
+  While the host saves, the canvas and Inspector take no edits and Revert
+  Layout waits. When Save Layout requests fresh geometry, each window on
+  that layout waits for its own reply before accepting new edits, including
+  Insert > Field, Insert > Part and Part Setup. This keeps a new draft from
+  using the previous revision ([#1197](https://github.com/OpenMaker-Dev/openmaker/issues/1197)).
+  Changes already in the same save can continue with the revision the host
+  returned. This timing is OpenMaker's choice.
   - Placed: every window of the file reads the layout again, and the edit
     box shows in Layout mode and in Browse.
+    If another client deletes the field before that read, OpenMaker
+    keeps any unsaved control change and warns that it cannot be saved,
+    even if the field never appeared on the canvas
+    ([#1146](https://github.com/OpenMaker-Dev/openmaker/issues/1146)).
+    FileMaker Pro locks the layout during editing.
   - If the layout changed since it was shown (306), the host refuses the
     field placement. OpenMaker reads the layout again and keeps the new
     fields with their original revisions. Revert Layout discards them.
@@ -3354,6 +3434,12 @@ Edit Layout and Script Workspace also require a connection. Undo, Redo and
 Revert Layout remain available for local changes. FileMaker Pro's behavior
 during a disconnect is unmeasured.
 
+If the window that asked to create, duplicate or delete a layout closes
+before the host replies, the other windows of the file still refresh their
+layout lists, including hidden windows. A refusal still shows an error.
+A window keeps its current layout if it still exists. This timing has
+not been measured in FileMaker Pro.
+
 Manage Layouts opens from File > Manage > Layouts, Layouts > Manage Layouts
 and the Layout mode Manage button. Search, row selection, double-click,
 Open, Close, Enter and Escape work; Open goes to the chosen layout through
@@ -3384,8 +3470,9 @@ shows with the operation `om-author`'s `delete_layout` uses
 (`DataProvider::delete_layout`; [authoring](authoring.md), "Deleting
 layouts"). The window then shows the layout after it in the list (the one
 before, for the last) in Layout mode, as FileMaker Pro shows Contact
-Details after deleting Contact List; other windows of the file that showed
-it go to the first layout. A record's edits are kept by the layout they
+Details after deleting Contact List. Other windows showing the deleted
+layout switch to the File Options layout if available, otherwise the first
+layout they can show. A record's edits are kept by the layout they
 were made on, so before it asks, Delete Layout saves the window's record
 as leaving the record does, and the deletion is refused while the layout
 has unsaved changes in Layout mode or another window of the file holds
@@ -3474,9 +3561,16 @@ host has answered a change and, when the layout may have changed (saved, or
 refused because it changed meanwhile), the layout is read again, the
 window's canvas takes no edit and Part Setup cannot be opened anew; the dialog
 itself waits without closing, unless another window comes forward, which
-closes it as it closes Layout Setup. A change refused because the layout
-changed meanwhile closes it; opened again, it shows the layout as it is
-now.
+closes it as it closes Layout Setup. A conflict closes the dialog. Open
+it again to see the current layout.
+
+For Create, Insert > Part and the Part tool, the desktop remembers where
+the new part should start. If the host reports a part of the same kind and
+height already there, the desktop checks its top edge at the revision the
+host returned. A different position or an unverifiable result gives a
+conflict ([#1184](https://github.com/OpenMaker-Dev/openmaker/issues/1184)).
+A retry at the same position succeeds without another write. This check
+is OpenMaker's choice. FileMaker Pro locks the layout during editing.
 
 **The Part tool and Insert > Part.** Dragging the status toolbar's Part
 Tool button onto the layout, as Claris documents it (re/client-ui.md, "Part

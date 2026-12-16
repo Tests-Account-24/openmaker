@@ -21,7 +21,7 @@
 //! ([`DataError::code`]).
 mod date_self;
 mod formatting;
-pub use formatting::{StoredCell, StoredFormatting, StoredRuns, WrittenRuns};
+pub use formatting::{StoredCell, StoredFormatting, StoredRuns, WrittenRuns, WrittenStyle};
 mod global_evaluate;
 mod global_text_input;
 mod global_text_self;
@@ -1463,8 +1463,8 @@ pub struct PreparedRecord {
     /// For each changed history, prepend to the stored character stream
     /// or replace it with the single style supplied by Set Field.
     pub history_styles: BTreeMap<u64, HistoryStyle>,
-    /// The character runs of the changed cells whose calculated text kept
-    /// stored formatting ([`WriteContext::stored_formatting`]). The other
+    /// The character runs of calculated text that kept stored styles
+    /// or acquired new styles ([`WriteContext::stored_formatting`]). The other
     /// changed cells are plain text.
     pub formatting: BTreeMap<u64, WrittenRuns>,
 }
@@ -2720,7 +2720,8 @@ pub fn scripted_timestamp(
 /// that is not a date, a date followed by more words (a time), and any
 /// text in a file whose locale is unreadable. The entry checks read the
 /// text as given, since a two-digit year is not a four-digit one (script
-/// oracle s18); a caller keeps it when they refuse the result too.
+/// oracle s18); a caller keeps it when they refuse only the result, if
+/// [`same_typed_value`] holds.
 pub fn scripted_date(schema: &CalcSchema, table: u64, text: &str, today: Date) -> Option<String> {
     let (locale, unreadable) = schema
         .table_context(table)
@@ -2742,6 +2743,51 @@ pub fn scripted_date(schema: &CalcSchema, table: u64, text: &str, today: Date) -
     // not read back as the same day.
     (formatted != text && Date::parse(&formatted, locale, today) == Ok(Some(date)))
         .then_some(formatted)
+}
+
+/// Whether `given` and `stored`, two spellings of a value a script sets
+/// into a field of type `ty`, read as the same date, time or timestamp in
+/// `locale` on `today` (calc-values.md 4.4, 4.6) and have the same
+/// value-index keys (query-program.md 7.3), so that a calculation and a
+/// find see the given one as they would the stored one: `01/02/2026` and
+/// `1/2/2026`, `13:30` and `13:30:00`. The index keys no two-digit or
+/// missing year, so `1/2/26` is not `1/2/2026`. Other types, and text
+/// that is not such a value: false. A host keeps the given spelling
+/// instead of the one it stores only when this holds
+/// ([#2002](https://github.com/OpenMaker-Dev/openmaker/issues/2002),
+/// [#2278](https://github.com/OpenMaker-Dev/openmaker/issues/2278)).
+pub fn same_typed_value(
+    ty: ValueType,
+    given: &str,
+    stored: &str,
+    locale: &Locale,
+    today: Date,
+) -> bool {
+    fn same<T: PartialEq, E>(
+        read: impl Fn(&str) -> Result<Option<T>, E>,
+        a: &str,
+        b: &str,
+    ) -> bool {
+        matches!((read(a), read(b)), (Ok(Some(a)), Ok(Some(b))) if a == b)
+    }
+    let (read, data_type) = match ty {
+        ValueType::Date => (
+            same(|t| Date::parse(t, locale, today), given, stored),
+            DataType::Date,
+        ),
+        ValueType::Time => (
+            same(|t| Time::parse(t, locale, today), given, stored),
+            DataType::Time,
+        ),
+        ValueType::Timestamp => (
+            same(|t| Timestamp::parse(t, locale, today), given, stored),
+            DataType::Timestamp,
+        ),
+        _ => return false,
+    };
+    let keys = |text| om_query::keys::typed_value_keys(data_type, text, locale.date_order);
+    let stored = keys(stored);
+    read && !stored.is_empty() && keys(given) == stored
 }
 
 fn supports_creation_time_text(locale: &Locale) -> bool {
@@ -7166,7 +7212,13 @@ impl RecordPlan {
                             let plain = (&Value::text(value.as_str()), value.as_str());
                             let before = existing.get(id).map_or("", String::as_str);
                             marks
-                                .written(stored_formatting, *id, plain, before)
+                                .written(
+                                    stored_formatting,
+                                    *id,
+                                    plain,
+                                    before,
+                                    field.data_type == DataType::Text,
+                                )
                                 .map_err(|e| {
                                     DataError::with_code(error::UNAVAILABLE, e.message(&field.name))
                                 })?;
@@ -7383,7 +7435,13 @@ impl RecordPlan {
                     if let Some(marks) = session.marks.as_mut() {
                         let before = existing.get(id).map_or("", String::as_str);
                         let runs = marks
-                            .written(stored_formatting, *id, (&typed, &value), before)
+                            .written(
+                                stored_formatting,
+                                *id,
+                                (&typed, &value),
+                                before,
+                                field.data_type == DataType::Text,
+                            )
                             .map_err(|e| {
                                 DataError::with_code(error::UNAVAILABLE, e.message(&field.name))
                             })?;
@@ -9576,14 +9634,16 @@ fn sort_fields(hop: &crate::host::Hop) -> impl Iterator<Item = u64> + '_ {
 }
 
 /// The text of a formula made of quoted text joined by `&` and nothing
-/// else: a calculated custom message whose text needs no record.
+/// else: a calculated custom message whose text needs no record. A run of
+/// joins too deep for its binary shape decodes as one join of all its
+/// operands (calc-encoding.md 3.2). The decoder's depth, node and size
+/// limits bound the recursion and the text.
 fn literal_text(expr: &Expr) -> Option<String> {
     match expr {
         Expr::Text(text) => Some(text.value.clone()),
-        Expr::Call { op, args } if op.name() == Some("&") => match args.as_slice() {
-            [left, right] => Some(literal_text(left)? + &literal_text(right)?),
-            _ => None,
-        },
+        Expr::Call { op, args } if *op == om_formula::Opcode::CONCAT && args.len() >= 2 => {
+            args.iter().map(literal_text).collect()
+        }
         _ => None,
     }
 }
@@ -13348,6 +13408,23 @@ mod tests {
         assert_eq!(error.to_string(), "Pick another");
         let typed = plan.check_entry(2, "four", Entry::default()).unwrap_err();
         assert_eq!(typed.to_string(), "Pick another");
+        // 151 `50` bytes, then 152 digits: too deep for binary joins (and
+        // for the source compiler), so the decoder makes one join (#1543).
+        let digits: String = (0..152).map(|i| char::from(b'0' + i % 10)).collect();
+        let mut code = vec![0x50; 151];
+        for digit in digits.chars() {
+            code.extend(polish(&table, &format!("\"{digit}\"")));
+        }
+        let path = |part: u64| {
+            [table.id, 3, 5, 2, 0x20, part]
+                .map(om_hbam::slot::uint_segment)
+                .to_vec()
+        };
+        let stored = vec![(path(4), CONTEXT.to_vec()), (path(6), code)];
+        let others = &formulas[..formulas.len() - 1];
+        let long = plan_with(&table, others, &leaves, stored, true).unwrap();
+        let typed = long.check_entry(2, "four", Entry::default()).unwrap_err();
+        assert_eq!(typed.to_string(), digits);
         // A message reading the record, with no record: OpenMaker's wording.
         assert_eq!(
             plan.refusal(1, error::NOT_UNIQUE).to_string(),
@@ -16931,5 +17008,43 @@ mod tests {
         let mut held = existing();
         held.insert(big, "x".into());
         assert_eq!(write(&held), Ok(()));
+    }
+
+    /// A script's given spelling stands in for the one a host stores only
+    /// as the same value under the same index keys: the index keys no
+    /// two-digit or missing year
+    /// ([#2278](https://github.com/OpenMaker-Dev/openmaker/issues/2278)).
+    #[test]
+    fn a_given_spelling_is_the_same_value_only_under_the_same_keys() {
+        let locale = Locale::en_us();
+        let today = Date::from_ymd(2026, 12, 16).unwrap();
+        for (ty, given, stored, same) in [
+            (ValueType::Date, "01/02/2026", "1/2/2026", true),
+            (ValueType::Date, "1/2/26", "1/2/2026", false),
+            (ValueType::Date, "1/2", "1/2/2026", false),
+            (ValueType::Date, "1/3/2026", "1/2/2026", false),
+            // Read as the same date, but the index keys neither spelling.
+            (ValueType::Date, "02,01,2026", "2,1,2026", false),
+            (ValueType::Time, "13:30", "13:30:00", true),
+            (
+                ValueType::Timestamp,
+                "1/2/2026 13:30",
+                "1/2/2026 1:30:00 PM",
+                true,
+            ),
+            (
+                ValueType::Timestamp,
+                "1/2/26 13:30",
+                "1/2/2026 1:30:00 PM",
+                false,
+            ),
+            (ValueType::Text, "01/02/2026", "1/2/2026", false),
+        ] {
+            assert_eq!(
+                same_typed_value(ty, given, stored, &locale, today),
+                same,
+                "{ty:?} {given} {stored}"
+            );
+        }
     }
 }

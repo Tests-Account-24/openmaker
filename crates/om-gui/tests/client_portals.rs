@@ -6201,6 +6201,12 @@ fn a_pause_keeps_typing_in_a_new_portal_row() {
         CancelAndResume,
         Stop,
     }
+    // The `Timer` cases' pause runs in real time from when the worker
+    // begins it, and the edit must reach the editor before it runs out:
+    // keys typed after it go in after the script's commit. On a loaded
+    // machine the frames that type it took over 2 seconds
+    // ([#2185](https://github.com/OpenMaker-Dev/openmaker/issues/2185));
+    // 10 seconds leaves room, and the test's 30-second waits outlast it.
     for (tag, prefill, end) in [
         ("pause-stop", true, End::Stop),
         ("pause-escape", false, End::Stop),
@@ -6213,7 +6219,7 @@ fn a_pause_keeps_typing_in_a_new_portal_row() {
                 add_object_triggers(root, PORTAL_BODY, &[(TriggerEvent::ObjectSave, BODY_LOG)]);
             }
             let mut pause = ScriptStep::new(62);
-            pause.set_calculation(0, Some(&calc("2")));
+            pause.set_calculation(0, Some(&calc("10")));
             let mut commit = ScriptStep::new(75);
             commit.flags |= flag::NO_INTERACT;
             let mut steps = vec![go_to_object(r#""Notes portal""#), go_to_portal_row(2)];
@@ -6258,9 +6264,9 @@ fn a_pause_keeps_typing_in_a_new_portal_row() {
         });
         if matches!(end, End::Timer) {
             common::click(&mut app, "Continue");
-            common::wait_for_label(&mut app, "Script paused for 2 seconds");
+            common::wait_for_label(&mut app, "Script paused for 10 seconds");
         }
-        app.query_all(body()).nth(2).unwrap().focus();
+        app.query_all(body()).nth(2).expect(tag).focus();
         app.run_steps(2);
         app.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
         app.event(egui::Event::Text("edited".into()));
@@ -6268,13 +6274,14 @@ fn a_pause_keeps_typing_in_a_new_portal_row() {
         assert_eq!(
             app.query_all(body())
                 .nth(2)
-                .unwrap()
+                .expect(tag)
                 .accesskit_node()
                 .value()
                 .as_deref(),
-            Some("edited")
+            Some("edited"),
+            "{tag}"
         );
-        assert!(app.state().script_paused());
+        assert!(app.state().script_paused(), "{tag}");
         match end {
             End::Timer => {}
             End::CancelAndResume => common::click(&mut app, "Cancel"),

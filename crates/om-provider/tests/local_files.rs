@@ -1122,7 +1122,7 @@ fn a_replacing_auto_entry_reads_its_styled_previous_value() {
 /// A calculation that adds to formatted text keeps its character runs at
 /// their new UTF-16 offsets, the added text in the default style, on every
 /// write path: an edit, a held edit, and a transaction's import and the
-/// edits after it. It refuses what it cannot write exactly: a style the
+/// edits after it. It refuses what it cannot write exactly: a face the
 /// formula sets itself, also on a new record; a change or read of a stored
 /// style's attributes; and text it cannot read, formatted or not (#1429,
 /// #2012).
@@ -1196,6 +1196,10 @@ fn a_calculation_adding_to_formatted_text_keeps_its_runs() {
         names.add_field(TABLE, LOG, "Log");
         fixture::add_field(root, TABLE, LOG, "Log", 1, 1, 0, 0x88, 0);
         let formula = r##"Case (
+            Name = "Bold" ; TextStyleAdd ( Name ; Bold ) & ¶ & Log ;
+            Name = "Black" or Name = "Black again" ; TextColor ( "😀" ; RGB ( 0 ; 0 ; 0 ) ) ;
+            Name = "Sized" ; TextSize ( TextStyleAdd ( "😀" ; Plain ) ; 24 ) & " " & TextSize ( Name ; 16 ) ;
+            Name = "Blue" ; TextColor ( "😀" ; RGB ( 0 ; 0 ; 255 ) ) ;
             Name = "Red" ; TextColor ( Name ; RGB ( 255 ; 0 ; 0 ) ) & ¶ & Log ;
             Name = "Font" ; Name & TextFontRemove ( Log ) ;
             Name = "Color" ; Name & TextColorRemove ( Log ) ;
@@ -1216,17 +1220,17 @@ fn a_calculation_adding_to_formatted_text_keeps_its_runs() {
     });
     let mut provider = opened(&path);
     let layout = LAYOUT as u32;
-    // A style the formula sets; a stored style's attributes changed, laid
+    // A face the formula sets; a stored style's attributes changed, laid
     // under another or read, even where `IsValid` would hide the read or
     // a validation would take it for a value it refuses (507).
-    for refused in ["Red", "Font", "Color", "Swap", "CSS", "Valid", "Check"] {
+    for refused in ["Bold", "Font", "Color", "Swap", "CSS", "Valid", "Check"] {
         let error = provider
             .update_record(layout, 1, name(refused))
             .unwrap_err();
         assert_eq!(error.code, Some(3), "{refused}: {error:?}");
         assert!(error.message.contains("formatting"), "{refused}: {error:?}");
     }
-    let created = provider.create_record(layout, name("Red")).unwrap_err();
+    let created = provider.create_record(layout, name("Bold")).unwrap_err();
     assert_eq!(created.code, Some(3), "{created:?}");
     // Its text is not read: the formula must not read it as empty.
     for record in 2..=4 {
@@ -1313,6 +1317,61 @@ fn a_calculation_adding_to_formatted_text_keeps_its_runs() {
         read(&path, 0),
         ("Dee".into(), om_hbam::Cell::from_owned(&written))
     );
+
+    // A new color beside unstyled text and the previous runs. The
+    // existing red style is shared with the new prefix.
+    let mut provider = opened(&path);
+    provider.update_record(layout, 1, name("Red")).unwrap();
+    provider.create_record(layout, name("Red")).unwrap();
+    provider
+        .begin_transaction(TransactionOptions::default())
+        .unwrap();
+    let cells = [(fixture::NAME, Some("Black".into()))].into();
+    let id = provider.import_record(layout, None, &cells, true).unwrap();
+    provider.commit_transaction(false).unwrap();
+    // Recomputing the same color keeps the one-run stream. A different
+    // color alone would be lost by a text-only comparison.
+    provider
+        .update_record(layout, id, name("Black again"))
+        .unwrap();
+    let refused = provider
+        .update_record(layout, id, name("Blue"))
+        .unwrap_err();
+    assert_eq!(refused.code, Some(3), "{refused:?}");
+    assert!(
+        refused.message.contains("only the formatting"),
+        "{refused:?}"
+    );
+    provider.create_record(layout, name("Sized")).unwrap();
+    provider.close();
+    let edited = cell(
+        "Red\rDee\rEve\rBob\rCafé\rAda😀",
+        stream(
+            &[(0, 1), (3, 0), (21, 1), (24, 2), (26, 0)],
+            &[(2, default), (2, red), (1, bold)],
+        ),
+    );
+    let created = cell(
+        "Red\r",
+        stream(&[(0, 1), (3, 0), (4, 0)], &[(2, default), (1, red)]),
+    );
+    let mut black = default;
+    black[1] = 4;
+    let imported = cell("😀", stream(&[(0, 0)], &[(1, black)]));
+    // The emoji occupies two UTF-16 units. The first size resets faces,
+    // the last inherits them, and the space inherits everything.
+    let plain = [0x3f, 0xb2, 0, 0, 0, 0, 0, 24, 0, 0, 0, 255, 0];
+    let size = [0, 2, 0, 0, 0, 0, 0, 16, 0, 0, 0, 255, 0];
+    let sized = cell(
+        "😀 Sized",
+        stream(
+            &[(0, 0), (2, 1), (3, 2)],
+            &[(1, plain), (1, default), (1, size)],
+        ),
+    );
+    for (row, expected) in [(0, edited), (4, created), (5, imported), (6, sized)] {
+        assert_eq!(read(&path, row).1, om_hbam::Cell::from_owned(&expected));
+    }
 }
 
 #[test]

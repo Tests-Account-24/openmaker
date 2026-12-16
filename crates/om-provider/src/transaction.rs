@@ -2279,7 +2279,8 @@ impl NativeProvider {
         held_styled.retain(|cell| {
             om_hbam::slot::be_uint(&cell.segment).is_none_or(|id| !values.contains_key(&id))
         });
-        if let Some(mut node) = node.filter(|_| !prepared.formatting.is_empty()) {
+        if !prepared.formatting.is_empty() {
+            let mut node = node.unwrap_or_else(|| OwnedNode::list(Vec::new(), Vec::new()));
             let styled = super::records::formatting::apply(&mut node, &mut prepared, &styles)?;
             held_styled.extend(styled);
         }
