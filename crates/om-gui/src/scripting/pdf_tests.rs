@@ -874,17 +874,15 @@ fn title_grand_pdf_and_fake_print_share_complete_report_and_physical_page_contex
     assert_eq!(total(&text) - total(&moved), 845.0 - 368.0);
     assert_eq!(fake.jobs.lock().unwrap()[1].bytes, existing);
 
-    // Larger overhangs and unsupported part options preserve the file and never spool.
+    // Unsupported part options preserve the file and never spool.
     let mut invalid = title_grand_document();
     invalid.layout.parts[4].flags = 1;
-    for refused in [edge(3.0), invalid] {
-        c.server.lock().unwrap().refresh_render = Some(refused);
-        c.session.s.file.rendered.clear();
-        c.run();
-        assert!(c.result().starts_with("3|3|"));
-        assert_eq!(std::fs::read(&path).unwrap(), existing);
-        assert_eq!(fake.jobs.lock().unwrap().len(), 2);
-    }
+    c.server.lock().unwrap().refresh_render = Some(invalid);
+    c.session.s.file.rendered.clear();
+    c.run();
+    assert!(c.result().starts_with("3|3|"));
+    assert_eq!(std::fs::read(&path).unwrap(), existing);
+    assert_eq!(fake.jobs.lock().unwrap().len(), 2);
 }
 #[test]
 fn grouped_pdf_print_and_preview_pages_share_sorted_sub_summaries() {
@@ -2547,10 +2545,68 @@ fn desktop_pdf_continues_a_fixed_body_only_at_a_clear_break_and_checks_overflow(
     assert_eq!(page.get_pixel(x + 60, y + 3).0, [255, 255, 0, 255]);
     assert!((y + 1..y + 12).any(|j| (x..x + 50).any(|i| page.get_pixel(i, j)[0] < 128)));
     crossing.objects.objects[1].text_runs = vec![om_layout::TextRun::MergeField("Page".into())];
-    assert!(render(&crossing)
-        .unwrap_err()
-        .message
-        .contains("crosses its part"));
+    assert!(render(&crossing).is_ok());
+    // Pro printed 15 pt captions from y=62 in a 76 pt header, with ink
+    // below it from captions moved to y=71, and a fixed label 2 pt past a
+    // trailing grand summary (layout-model.md 4.3). Here the header meets
+    // a leading grand summary, whose fill moves behind the lower caption.
+    let mut summaries = crossing.clone();
+    let mut top = 0.0;
+    summaries.parts = [(1, 76.0), (2, 24.0), (4, 40.0), (6, 25.0), (7, 33.0)]
+        .into_iter()
+        .map(|(part_type, height)| {
+            top += height;
+            Part {
+                part_type,
+                top: top - height,
+                height,
+                style: (part_type == 2).then(|| crossing.parts[1].style.clone().unwrap()),
+                ..Default::default()
+            }
+        })
+        .collect();
+    summaries.objects = ObjectStore {
+        root: vec![1, 2, 3],
+        objects: vec![
+            label(
+                1,
+                "Header caption",
+                rect(12.0, 62.0, 200.0, 15.0),
+                12.0,
+                false,
+            ),
+            label(2, "Below", rect(410.0, 71.0, 90.0, 15.0), 12.0, false),
+            label(
+                3,
+                "Summary caption",
+                rect(12.0, 148.0, 200.0, 17.0),
+                12.0,
+                false,
+            ),
+        ],
+        ..Default::default()
+    };
+    let total = |report: &crate::report::PdfReport| {
+        let pdf = String::from_utf8_lossy(&report.bytes).into_owned();
+        assert_eq!(text_origins(&pdf, 1, "Header caption").len(), 1);
+        let [(0, _, y)] = text_origins(&pdf, 1, "Summary caption")[..] else {
+            panic!("one summary caption on the page");
+        };
+        y
+    };
+    let at_edge = total(&render(&summaries).unwrap());
+    summaries.objects.objects[2].bounds = Some(rect(12.0, 150.0, 200.0, 17.0));
+    let report = render(&summaries).unwrap();
+    assert_eq!(at_edge - total(&report), 2.0);
+    let page = raster(&report.bytes, 0);
+    let x = report.plan.paper.margins.left as u32 + 410;
+    let y = report.plan.pages[0]
+        .iter()
+        .find(|p| p.part == 1)
+        .unwrap()
+        .top as u32;
+    assert_eq!(page.get_pixel(x + 60, y + 3).0, [255, 255, 0, 255]);
+    assert!((y + 1..y + 12).any(|j| (x..x + 50).any(|i| page.get_pixel(i, j)[0] < 128)));
     let name = layout
         .objects
         .objects
@@ -4781,8 +4837,9 @@ fn wide_layouts_print_what_fits_the_page() {
         };
         (x, y)
     };
-    // A whole-point label can end just below the fractional body edge.
-    // Keep its baseline and refuse a larger crossing (layout-model.md 4.3).
+    // A label keeps its baseline below the fractional body edge, and
+    // the body clips it. A frame below the printable area leaves it out
+    // (layout-model.md 4.3).
     let mut edge = layout.clone();
     let caption = &mut edge.objects.objects[1];
     caption.bounds = Some(rect(10.0, 80.0, 200.0, 20.0));
@@ -4806,7 +4863,15 @@ fn wide_layouts_print_what_fits_the_page() {
     edge.objects.objects[1].bounds = Some(rect(10.0, 82.0, 200.0, 20.0));
     assert_eq!(printed(&edge).1, at_bottom.1 - 2.0);
     edge.objects.objects[1].bounds = Some(rect(10.0, 83.0, 200.0, 20.0));
-    assert!(render(&edge).unwrap_err().contains("crosses its part"));
+    assert_eq!(printed(&edge).1, at_bottom.1 - 3.0);
+    let last = om_layout::pagination::PageSize::for_layout(&edge)
+        .unwrap()
+        .printable_height();
+    edge.objects.objects[1].bounds = Some(rect(10.0, 83.0, 200.0, last - 83.0));
+    printed(&edge);
+    edge.objects.objects[1].bounds = Some(rect(10.0, 83.0, 200.0, last - 82.0));
+    let pdf = String::from_utf8_lossy(&render(&edge).unwrap().bytes).into_owned();
+    assert!(text_origins(&pdf, 1, "Printed").is_empty());
 
     // "Use fixed page margins" (flag 0x40, #609): within stored 36 pt
     // margins the text prints 18 pt further right and lower than within the

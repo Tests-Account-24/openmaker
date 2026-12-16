@@ -616,6 +616,10 @@ at four pixels per point. A dash means the case was not tried.
 Through 734 the whole string was extractable, even where the ink was
 cut. The omitted labels had no text draw in the PDF. [I] A small
 overhang leaves the text at its saved position with the body as a clip.
+[I] Every omitted frame ends below page y 752 and every printed one at or
+above it. With the 40 pt bottom inset of the fixed-body exports above,
+752 is where the printable area ends, so a label extending below it is
+left out. This copy's bottom inset was not recorded.
 [U] The exact omission rule, other part heights, adjacent rows and
 sliding parts. See [#1348](https://github.com/OpenMaker-Dev/openmaker/issues/1348).
 
@@ -648,7 +652,9 @@ at four pixels per point.
 
 The clipped labels retained their full text for extraction. Lowering the
 label did not add a page. [I] The summary clips its contents at the part
-edge. [U] The omission threshold when the summary meets the footer,
+edge. The omitted label ended at page y 128, well inside the printable
+area, so the printable-area limit of the body labels above does not
+explain it [I]. [U] The omission threshold when the summary meets the footer,
 other fonts, sizes, label heights and alignments, borders and fills
 at the edge, other part types and sliding.
 [Comparison](https://github.com/OpenMaker-Dev/openmaker/issues/1348)

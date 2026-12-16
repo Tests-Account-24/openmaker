@@ -68,23 +68,8 @@ Browse reads them. Refused with 3:
   two pages when the break falls between objects.
   Objects that slide up and parts they resize print at their measured heights
   ([report sliding](report-sliding.md)).
-- A fixed caption followed by one merge field may extend up to 2 pt below
-  a trailing grand summary. Preview, PDF and Print keep the label in place
-  and clip it to the part. The label must be upright and at the top level.
-  It cannot slide up or left, have a hide condition or use conditional
-  formatting. The caption cannot contain symbols or merge variables.
-  If sliding shortens the summary, OpenMaker refuses the report. The
-  same text style limits apply as for labels inside the part.
-  [FileMaker Pro's PDF](re/layout-model.md#43-parts) included the label
-  at 2 pt even when the footer began at the summary edge. The ink ended
-  2.75 pt above that edge. At 9 pt Pro sometimes omitted the label.
-  OpenMaker refuses overhangs greater than 2 pt. It checks the frame,
-  so it can clip text, borders or fills at the edge where Pro might
-  omit the label. Even in a top-aligned 17 pt box, a different font or
-  size can put the bottom of a letter below the edge. The limit and
-  clipping behavior for other fonts, sizes, short boxes, vertical
-  alignments, borders and fills are inferred, as are Preview and
-  physical printing.
+- An object may extend below the part that holds its top. It prints at
+  its saved position ([Objects below their part](#objects-below-their-part)).
 - Objects set to Hide when printing (bit `0x200` of their flags,
   [report sliding](report-sliding.md)) do not print, nor does anything they
   hold; like an object beyond the printable width they are not read or
@@ -226,15 +211,7 @@ variables listed above, mixed rich text outside the cases below,
 unsupported character faces in the runs described below, italic text in a
 family other than Arial, Helvetica or Optima,
 colors outside 0-1, unsupported glyphs/shaping, text overflow outside the
-[field text](#field-text) cases, and objects crossing part boundaries.
-Three kinds of label are the exceptions: a plain header caption that
-extends into the first printed body row ([Page background](#page-background)),
-a fixed label up to 2 pt below the body of a body-only layout
-([Fixed body labels](#fixed-body-labels)), and a fixed caption with one
-merge field up to 2 pt below a trailing grand summary
-([Supported layout and output contract](#supported-layout-and-output-contract)).
-A portal's objects can also extend past the portal's part; each prints
-only inside its row ([Portals](#portals)). Ordinary
+[field text](#field-text) cases. Ordinary
 flat character and paragraph styles, including uniform paragraph leading, can
 be used. A text object's or button's character runs that differ in nothing but
 their color print each in its own: a run's color, else the object's text color,
@@ -283,7 +260,7 @@ The pair must fit on one line, and the value's ink must fit vertically
 on the caption's baseline.
 Conditional formatting, case transforms, symbols in the caption and
 other mixtures of fonts, sizes or faces across the caption and value
-still refuse output. The usual part boundary check still applies.
+still refuse output.
 
 [FileMaker Pro's PDF](re/layout-model.md#82-styled-merge-values) showed
 an 11 pt Arial caption and a 12 pt Helvetica value in a trailing grand
@@ -421,23 +398,8 @@ Each page is painted as FileMaker Pro 26's PDFs paint it (layout-model.md 4.3):
 So a starter Details page is gray down to its bottom margin, as in Pro, and a
 list page is white below its last row.
 
-A plain text label starting in an ordinary header can extend into the
-first body row. The header keeps its height. The label paints in order
-with the other header objects, above the first row's background but
-below its fields. In a FileMaker Pro PDF a filled field covered part of
-two captions ([layout-model.md 4.3](re/layout-model.md#43-parts)).
-The background order, painting the body's borders after the label,
-applying the same rule to labels with frames, repeated headers and
-Preview are inferred.
-The label must be upright, at the top level, without merges, symbols,
-conditional formatting or a hide condition. The next part must be the
-body and the label must fit through the first printed row on that page,
-even after sliding. A portal's object that extends below the header is
-not such a caption: its row clips it inside the header
-([Portals](#portals)). Apart from these captions, portal objects,
-[fixed body labels](#fixed-body-labels) and the trailing grand-summary
-caption in the [output contract](#supported-layout-and-output-contract),
-an object crossing a part boundary refuses.
+A header object that extends below the header paints over the fills of
+the parts it reaches ([Objects below their part](#objects-below-their-part)).
 
 A part edge whose border style is unset draws no line, in Preview, PDF, Print
 and Browse. The starter lists' headers and sub-summaries store a width and
@@ -453,21 +415,43 @@ On a page with a footer, OpenMaker stops the body fill at the footer and
 uses the body's fill even if a summary part ends the page. Both choices are inferred, since Pro was measured only on pages
 that end with a body.
 
-### Fixed body labels
+### Objects below their part
 
-On a layout with just a body, Preview, PDF and Print keep the saved
-frame of a fixed, top-level Text label and clip it at the body bottom.
-OpenMaker accepts a lower edge up to two points past the body bottom
-rounded to the nearest point. The label must be upright, without a hide
-condition, conditional formatting, merge fields or variables. Supported
-layout symbols such as the current date can print there. A label must
-still fit if sliding shortens the body.
+An object belongs to the part that holds its top and may extend below
+it. Preview, PDF and Print keep its saved frame, so its text stays where
+it was placed, and the part keeps its height. What shows below the edge
+depends on the part:
 
-This limit follows [two labels in FileMaker Pro's saved PDFs](re/layout-model.md#43-parts).
-Pro cut ink at the edge and omitted text in lower positions. OpenMaker
-refuses a larger crossing because the omission rule is unknown. Applying
-the limit to other body heights, multiple records, Preview and Print
-is inferred.
+- **Headers.** A top-level object in a header or title header keeps its
+  ink below the header. It paints in order with the other header
+  objects, over the fills of the parts it reaches and under their
+  objects. A group, portal or tab control is cut at the header with
+  what it holds, and a portal's object keeps its row clip
+  ([Portals](#portals)).
+- **Other parts.** The part clips the object at its lower edge. The
+  clipped text stays in the PDF.
+- **Below the page.** An object that extends below both its part and the
+  printable area does not print, nor does anything it holds.
+
+These rules follow [FileMaker Pro's saved PDFs](re/layout-model.md#43-parts).
+Captions starting at y=62 in a 76 pt header printed. Ink from captions
+moved lower continued below the header until a filled body field
+covered it. Pro cut a body label and a trailing grand-summary total at
+their part's edge, both at the end of a page. It left out body labels
+whose frames ended 1 pt or more below where the printable area probably
+ended, and printed one ending there. Pro was measured with plain labels
+in a header followed by a body row. Other objects, other following parts,
+title headers, repeated headers, painting the following parts' borders
+after the object, clipping where another part follows on the same page,
+the printable area as the limit, and Preview are inferred.
+
+Pro also left out a total extending 9 pt below a trailing grand summary
+that met the footer, well inside the printable area, while one extending
+2 pt printed. That rule is unknown, and OpenMaker prints such a total
+cut at the summary's edge
+([#2071](https://github.com/OpenMaker-Dev/openmaker/issues/2071)).
+If sliding shortens a part, an object below its new edge still refuses
+the report ([#108](https://github.com/OpenMaker-Dev/openmaker/issues/108)).
 
 ## Field borders and fill
 
