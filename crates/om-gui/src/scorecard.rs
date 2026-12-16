@@ -796,11 +796,14 @@ fn field_card(
     // row.
     let choice = || {
         if related_kept {
-            om_data::choice::related_availability(object, true)
-        } else {
-            om_data::choice::availability(object, alias, portal, may_change)
+            return om_data::choice::related_availability(object, true).map_err(|e| e.message());
         }
-        .map_err(|e| e.message())
+        om_data::choice::availability(object, alias, portal, may_change)
+            .map_err(|e| e.message())?;
+        if let Some(reason) = refusal {
+            return Err(reason.message().to_owned());
+        }
+        Ok(())
     };
     // A container of the portal's occurrence in a portal row, saved or the
     // creation row (#584, `select_related_container`): a click selects it
@@ -832,10 +835,6 @@ fn field_card(
             Err(String::new())
         }
     } else if let Some(refusal) = refusal {
-        // An option set keeps its own gate above: Browse lets the user
-        // choose on a record the set may only view (`option_set_refusal`),
-        // and the save is refused with 200
-        // ([#2428](https://github.com/OpenMaker-Dev/openmaker/issues/2428)).
         Err(refusal.message().to_owned())
     } else if (!portal && may_change) || related_edits {
         Ok(())
@@ -1336,6 +1335,13 @@ fn fields_the_page_withholds_or_makes_view_only_score_refused() {
     };
     assert_eq!(
         card_with(&name, &schema, view_only.clone(), &global),
+        (true, None, None)
+    );
+    let mut choices = name.clone();
+    choices.field_obj.as_mut().unwrap().display_type = 3;
+    assert_eq!(card(&choices, &schema, view_only.clone()), refused);
+    assert_eq!(
+        card_with(&choices, &schema, view_only.clone(), &global),
         (true, None, None)
     );
     // Records through the layout view only: the provider refuses every

@@ -4209,15 +4209,19 @@ Limits:
   checks this alone, as a commit does not name its layout. FileMaker
   Pro's behavior here is unmeasured.
 - **Typing a refused change** covers edit boxes, drop-down lists and
-  calendars of the layout's own record, and Table view's cells. Checkbox
-  and radio button sets, pop-up menus, containers, portal rows and
-  related fields are not covered: most are not entered, and a set or
-  pop-up menu says why where the pointer rests on it. A field without
-  access is not entered. A
-  record the set may not edit refuses before a view-only field does, and
-  a text global under a set that edits no record is refused like any
-  field; both are OpenMaker's choices, as FileMaker Pro is unmeasured
-  there. Cut puts the selection on the clipboard before it is refused.
+  calendars of the layout's own record, and Table view's cells. It does
+  not cover containers, portal rows or related fields. A field without
+  access is not entered. Browse checks the record's edit rule before the
+  field's own access. A set that edits no record also cannot change a
+  text global. Both rules are OpenMaker's choices, unmeasured in
+  FileMaker Pro. Cut copies the selection before Browse refuses the edit.
+- **Choosing a value.** When an edit formula makes the layout's own
+  record [view only](https://github.com/OpenMaker-Dev/openmaker/issues/2428),
+  Browse disables its checkboxes, radio buttons and pop-up menus. Rest
+  the pointer on one to see why. A drop-down list or calendar still
+  lets you enter the field but offers no choices. In List view each
+  row uses its own record's access. A global field the account can edit
+  still accepts choices. FileMaker Pro's behavior here is unmeasured.
 - **Records without access through a layout** the set shows (#707):
   the account opens, and on that layout every record-bound field object,
   related field, portal cell and merge field shows `<No Access>` (a text
