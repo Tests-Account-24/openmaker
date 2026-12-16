@@ -3268,18 +3268,22 @@ until Save Layout, which sends each changed object's control with the
 operation `om-author`'s `set_field_control` uses
 (`DataProvider::set_field_control`; [authoring](authoring.md), "Field
 controls") after any deletions, one object at a time on the layout the one
-before made, then places a new field and sends its control. A list control
-without a value list is not sent: an alert asks for one. A layout changed
-since it was shown is refused (306): the layout is read again, and the
-control changes, like retyped texts, are kept (any refusal keeps them: a
-refused save never drops them; the alert says so). Revert Layout drops
-them. When the layout is read again without the object (another window
-or client deleted it), the change stays, as a retyped text's words do: an
-alert says it cannot be saved, Save Layout is refused for it, and closing
-or quitting waits until Revert Layout discards it (OpenMaker's choice, so
-that no change is dropped unseen; FileMaker Pro locks a layout being
-edited, so it meets no such case). An editor opened on such a text and
-left unchanged is no change. A related field's control is offered too. Limits: the canvas outlines the changed object but does not draw the
+before made, then places a new field and sends its control. When a control
+needs a list and none was chosen, Save Layout checks the field on the
+last layout the window read. It uses the stored list or asks for one.
+If another window or client deleted the field, the alert explains that
+the control change cannot be saved ([#1148](https://github.com/OpenMaker-Dev/openmaker/issues/1148)).
+
+A conflict (306) makes the window read the layout again. If an object
+you edited has disappeared since the previous read, the window warns that
+your changes to it cannot be saved. Any refusal keeps control changes and
+retyped text. Closing or quitting waits for you to save or discard them.
+Revert Layout discards all unsaved layout changes. This is OpenMaker's
+choice. FileMaker Pro locks a layout being edited. Opening a text editor
+and leaving the text unchanged makes no change. A related field's control
+is offered too.
+
+Limits: the canvas outlines the changed object but does not draw the
 control until the layout is saved and read again; the options under Values
 from (the arrow, editing, other values, auto-complete, the checkbox icon)
 and the button that edits value lists are not offered, and the Data tab's
