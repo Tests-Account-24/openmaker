@@ -3381,6 +3381,15 @@ impl SchemaDraft {
         let old_options = u32::from_be_bytes(old_definition[OPTIONS].try_into().expect("4 bytes"));
         let old = CalculationField::decode(&old_definition, String::new(), calculation.context)
             .ok_or_else(|| unsupported("The field's definition cannot be read."))?;
+        // A summary's type follows what it summarizes (5.11). As
+        // `change_field` does for a data field, a kept formula over
+        // another file's field does not change its result under a summary.
+        if other_file && calculation.result != old.result && self.summary_uses(table, field) {
+            return Err(unsupported(
+                "OpenMaker cannot yet change the result type of a calculation a summary field \
+                 uses.",
+            ));
+        }
         let mut calculation = calculation.clone();
         // The index language is not edited (OpenMaker does not rebuild an
         // index in a new language).
@@ -4190,12 +4199,25 @@ impl SchemaDraft {
                 .and_then(|(o, f)| self.resolve_field(o, f))
                 .is_some_and(|(_, d)| is_calc(&d) && options(&d) & PURE != 0)
         };
+        // A trigger through an occurrence of another file's table, of
+        // any type.
+        let other_file = |key: &[u8]| {
+            calc_triggers::related_input(key).is_some_and(|(o, _)| {
+                self.occurrence(&key_of(o))
+                    .is_ok_and(|occurrence| Self::occurrence_table(occurrence).is_none())
+            })
+        };
         let mut pure: BTreeMap<Vec<u8>, bool> = BTreeMap::new();
         // Least fixed point from "every calculation is pure": a field
-        // turns impure when one of its inputs is not pure.
-        for field in direct.keys() {
-            if definition(field).is_some_and(|d| is_calc(&d)) {
-                pure.insert(field.clone(), true);
+        // turns impure when one of its inputs is not pure. A reader of
+        // another file's field starts from the bit the file gave it, since
+        // what FileMaker counts there is not established (5.12), whatever
+        // its trigger's type; an impure input of its own still clears it.
+        for (field, triggers) in &direct {
+            if let Some(d) = definition(field).filter(|d| is_calc(d)) {
+                let seeded =
+                    !triggers.iter().any(|(key, _)| other_file(key)) || options(&d) & PURE != 0;
+                pure.insert(field.clone(), seeded);
             }
         }
         loop {

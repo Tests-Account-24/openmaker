@@ -7539,15 +7539,25 @@ fn formulas_name_the_fields_they_read_in_related_files() {
 /// `0x80000`, also when another calculation rebuilds the table's lists; a
 /// new formula over another file's field, or a change of what the kept
 /// inputs depend on, is refused, since what FileMaker writes for such an
-/// input is not established.
+/// input is not established. Doubled is listed once with a type-1
+/// trigger and the pure bit set, once with a type-0 trigger and the bit
+/// clear: a rebuild keeps either bit (review of #2157). With a summary
+/// over it, its result type is not changed (5.11).
 #[test]
 fn calculations_keep_what_they_read_in_related_files() {
+    keep_what_a_related_file_calculation_reads(0x000a_0000, 1);
+    keep_what_a_related_file_calculation_reads(0x0002_0000, 0);
+}
+
+fn keep_what_a_related_file_calculation_reads(doubled_options: u32, trigger_type: u8) {
     /// Related's `Pure = 1`, unstored and pure, and `FromGlobal =
     /// Setting`, an unstored calculation over a global field.
     const PURE: u64 = 19;
     const FROM_GLOBAL: u64 = 20;
     /// Root's `Again = Count`, a calculation without listed inputs.
     const AGAIN: u64 = 21;
+    /// Root's `Least`, the minimum of Doubled.
+    const LEAST: u64 = 22;
     const OPTIONS: u32 = 0x000a_0000;
     let mut files = files();
     let [(_, root), (_, child)] = &mut files[..] else {
@@ -7575,7 +7585,7 @@ fn calculations_keep_what_they_read_in_related_files() {
     let mut names = own.clone();
     names.add_occurrence(REMOTE, "Remote Tasks", TABLE);
     names.add_field(TABLE, PURE, "Pure");
-    fixture::set_field_options(root, TABLE, fixture::DOUBLED, OPTIONS);
+    fixture::set_field_options(root, TABLE, fixture::DOUBLED, doubled_options);
     let formula = (TABLE, OCCURRENCE);
     fixture::add_formula(
         root,
@@ -7587,12 +7597,21 @@ fn calculations_keep_what_they_read_in_related_files() {
     );
     fixture::add_field(root, TABLE, AGAIN, "Again", 2, 2, 0, 0, 0);
     fixture::add_formula(root, &own, formula, AGAIN, 5, "Count");
+    // Root's Least, the minimum (operation 4) of Doubled.
+    fixture::add_field(root, TABLE, LEAST, "Least", 3, 2, 0, 0, 0);
+    root.put(
+        &[&uint_segment(TABLE), &[3], &[5], &uint_segment(LEAST), &[9]],
+        OwnedNode::leaf(
+            Vec::new(),
+            fixture::summary_definition(4, 0, fixture::DOUBLED, None),
+        ),
+    );
     let (doubled, remote) = (uint_segment(fixture::DOUBLED), uint_segment(REMOTE));
     let trigger = [&[0, 3][..], &remote, &[1], &uint_segment(PURE)].concat();
     let leaf = |value: &[u8]| OwnedNode::leaf(Vec::new(), value.to_vec());
     let fields: [&[u8]; 4] = [&uint_segment(TABLE), &[3], &[1], &[0x0e]];
     let depends = [&fields[..], &[&[0xff, 0xf0], &doubled]].concat();
-    root.put(&[&depends[..], &[&trigger]].concat(), leaf(&[1]));
+    root.put(&[&depends[..], &[&trigger]].concat(), leaf(&[trigger_type]));
     let entry: [&[u8]; 5] = [&[3], &[17], &[1], &[0x0e], &uint_segment(TABLE)];
     let mut put =
         |path: &[&[u8]], value: &[u8]| root.put(&[&entry[..], path].concat(), leaf(value));
@@ -7609,7 +7628,7 @@ fn calculations_keep_what_they_read_in_related_files() {
     };
     let streams = (stored(5), stored(6));
 
-    let host = Host::new("related-calculations", files);
+    let host = Host::new(&format!("related-calculations-{trigger_type}"), files);
     let mut provider = host.open(ROOT);
     let shown = |schema: &om_data::DatabaseSchema, id: u64| {
         let fields = &schema.tables.iter().find(|t| t.id == TABLE).unwrap().fields;
@@ -7693,7 +7712,7 @@ fn calculations_keep_what_they_read_in_related_files() {
     let catalog = &saved.field_catalogs[&TABLE];
     let definition = catalog.at(&[&[5], &doubled, &[2]]).unwrap().value.clone();
     let options = u32::from_be_bytes(definition.unwrap()[8..12].try_into().unwrap());
-    assert_eq!(options, OPTIONS ^ 0x4000_0000, "{options:08x}");
+    assert_eq!(options, doubled_options ^ 0x4000_0000, "{options:08x}");
     let listed = catalog
         .at(&[&[1], &[0x0e], &[0xff, 0xf0], &doubled])
         .unwrap();
@@ -7706,6 +7725,14 @@ fn calculations_keep_what_they_read_in_related_files() {
         Window::new(&mut provider).read(&["Doubled"]),
         [(0, "1".into())]
     );
+    // A Minimum takes the type of what it summarizes (5.11): with Least
+    // over Doubled, Doubled's result does not change.
+    let schema = provider.begin_schema_edit().unwrap();
+    let mut dated = shown(&schema, fixture::DOUBLED);
+    dated.result = om_data::FieldKind::Date;
+    let refused = provider.apply_schema_change(change(dated)).unwrap_err();
+    assert_eq!(refused.code, Some(3), "{refused:?}");
+    assert!(refused.message.contains("summary"), "{refused:?}");
     provider.close();
 }
 
