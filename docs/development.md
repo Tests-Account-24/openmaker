@@ -109,6 +109,9 @@ on a connection that sent no Connect of its own
 ([network-protocol](re/network-protocol.md) 3). It serves such reads only
 when started with `--second-connection-reads`, which a FileMaker Pro on
 the server's own machine, or behind a relay or port forward there, needs.
+That FileMaker Pro must also verify the server's certificate by its
+chain: one it accepted only by "Always permit connection to this host" it
+refuses on its second connection.
 Beside it,
 the server writes an event log in FileMaker Server's format, `Event.log`
 and `Access.log` in `--log-folder` (default `Logs` in its state folder,

@@ -35,10 +35,10 @@
 //! transport and its address ([`crate::config::JoinRefusals`]), so a
 //! neighbour at the same address gets a few dozen guesses and then about one
 //! every 10 s. A copy of FileMaker Pro presents the same certificate from
-//! one launch to the next, and two copies on two Macs presented different
-//! ones; whether a certificate follows the machine, the installation or the
-//! user is not measured, and no FileMaker Pro has yet had such a read
-//! answered, which is why these reads wait for the operator to turn them on.
+//! one launch to the next and on its second connection, and two copies on
+//! two Macs presented different ones; whether a certificate follows the
+//! machine, the installation or the user is not measured, which is why
+//! these reads wait for the operator to turn them on.
 //!
 //! How a session's authority goes, in order. The step that begins taking
 //! it away first sets a flag the rule reads, an atomic set before anything

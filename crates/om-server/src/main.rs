@@ -138,10 +138,14 @@ const USAGE: &str = "usage: om-server [--bind <addr:port>] [--name <server name>
                     opening such connections only when it reached the server
                     as its own machine (the server on the same computer, or
                     behind a relay or port forward there); without this it
-                    then starts a new session every few seconds. Off by
-                    default: where clients share a certificate and an
-                    address, what keeps one from another's reads is the
-                    session's 32-bit id and a limit on wrong guesses
+                    then starts a new session every few seconds. It must
+                    also verify the server's certificate by its chain: one
+                    it accepted only in its certificate dialog (Always
+                    permit connection to this host) it refuses on such a
+                    connection. Off by default: where clients share a
+                    certificate and an address, what keeps one from
+                    another's reads is the session's 32-bit id and a limit
+                    on wrong guesses
   --schedules       schedules to run, one [name] section each: type (script,
                     the default, or backup); repeat (once, daily, every <n>
                     days, weekly <days>), at <time> or every <n>
