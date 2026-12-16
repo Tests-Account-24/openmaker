@@ -25,8 +25,10 @@ The other symbols Browse shows, `{{RecordNumber}}`, `{{CurrentDate}}`,
 [calc values](re/calc-values.md), layout calculations), print as Browse shows
 them (`om_data::host::layout::merge_text`): each the value of its `Get`
 function, evaluated on the record the part prints, as a calculation field there
-would be. So do merge variables (`<<$$name>>`, `<<$name>>`, with an optional
-`[n]`) in Preview, with the window's variables. Merge variables in Save
+would be. So do layout calculations (`<<ƒ:formula>>`), compiled from their
+text as Browse compiles them ([desktop client](desktop-client.md)), and merge
+variables (`<<$$name>>`, `<<$name>>`, with an optional `[n]`) in Preview, with
+the window's variables. Merge variables in Save
 Records as PDF and Print still return error 3. `{{RecordNumber}}` is the
 record's position in the found set, or the
 row's number in a portal row. In a header, footer, title or summary part the
@@ -47,14 +49,20 @@ Browse reads them. Refused with 3:
 - A `<<$...>>` Browse shows as written because it is no variable reference
   OpenMaker reads, such as a name with a space, which Set Variable accepts
   ([script runtime](re/script-runtime.md) 13.6).
-- A merge variable, or a symbol other than `{{PageNumber}}`, in an object whose
-  data format presents numbers, dates or times (other than General or as
-  entered): FileMaker formats an object's merge fields with it
-  ([data formats](re/data-format.md)), but whether it formats variables and
-  symbols is unmeasured, and Browse does not.
-- A symbol or variable whose evaluation fails, waits for data that cannot be
-  read, or gives `?`: the report is refused, as for a field, where Browse
-  shows `?`.
+- A merge variable, a layout calculation, or a symbol other than
+  `{{PageNumber}}`, in an object whose data format presents numbers, dates or
+  times (other than General or as entered): FileMaker formats an object's
+  merge fields with it ([data formats](re/data-format.md)), but whether it
+  formats variables, calculations and symbols is unmeasured. Browse formats
+  only a symbol's or a layout calculation's date or time result, with the
+  object's date or time format, and never a number or a merge variable.
+
+A symbol, variable or layout calculation whose evaluation fails, waits for data
+that cannot be read, or gives `?` refuses the report too, as a field does, where
+Browse shows `?`. That refusal carries the evaluation's own error code, such as
+1204 for a layout calculation that does not compile; Save Records as PDF and
+Print return 3 only when the evaluation gives no code, as for `?` or a pending
+read.
 
 ## Supported layout and output contract
 

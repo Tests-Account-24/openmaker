@@ -706,6 +706,23 @@ Browse shows no authoring part tabs or object kind captions.
   symbols.
   In OpenMaker an object-level uppercase style continues to apply to the
   whole object. Its precedence in FileMaker is unmeasured.
+- A text object's layout calculation (`<<ƒ:formula>>`, calc-values.md
+  "Layout calculations") shows its result in Browse, Preview and printed
+  output, in the run's style, and Layout mode shows the marker. Find mode
+  shows the text as written, marker and formula included, as it shows a
+  merge variable or symbol [I: FileMaker's Find mode is unmeasured]. On a
+  layout whose records the account's set gives no access each shows
+  `<No Access>` in Browse, as a merge field there does [I]. OpenMaker
+  compiles the formula from its text in the window's occurrence, as
+  `Evaluate` does, on the object's record or portal row: the compiled form
+  FileMaker stores beside it is not decoded, so a renamed field or
+  occurrence breaks it. The formula ends at the first `>>` outside quoted
+  text and `/* */` comments that closes each `<<` in it
+  (`om_layout::layout_calculation`); an unclosed one, or one over 64 KiB,
+  shows as written with the rest of its text, as an unclosed merge
+  variable does. One that does not compile shows `?` in Browse [I], and
+  nothing shows while its value waits for data. A date or time result
+  takes the object's date or time format, as a date symbol does [I].
 - Date fields, merge fields and date symbols in Browse can show the
   fixed named month and weekday presets in month-first English (see
   data-format.md). OpenMaker takes names from the file's locale for
@@ -3834,7 +3851,8 @@ Limits:
   there. Cut puts the selection on the clipboard before it is refused.
 - **Records without access through a layout** the set shows (#707):
   the account opens, and on that layout every record-bound field object,
-  related field, portal cell and merge field shows `<No Access>`, with no
+  related field, portal cell and merge field shows `<No Access>` (a text
+  object's layout calculation too [I]), with no
   editor and no Tab stop, while the layout's labels and shapes draw and
   the found set's count shows, as FileMaker Pro 26.0.3 draws it. No hide
   condition, conditional format, calculated label or tooltip is evaluated

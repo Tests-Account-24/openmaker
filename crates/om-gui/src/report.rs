@@ -4267,10 +4267,11 @@ fn part_objects<'s, 'a>(
 /// - So does a `<<$...>>` Browse keeps as written: Set Variable accepts a
 ///   name with a space (script-runtime.md 13.6), which a merge variable
 ///   may then name.
-/// - So does a merge variable or symbol other than the page number in an
-///   object whose data format presents numbers, dates or times: FileMaker
-///   formats merge fields with it (data-format.md), but whether it formats
-///   these too is unmeasured, and Browse does not.
+/// - So does a merge variable, a layout calculation or a symbol other than
+///   the page number in an object whose data format presents numbers,
+///   dates or times: FileMaker formats merge fields with it
+///   (data-format.md), but whether it formats these too is unmeasured, and
+///   Browse formats only a symbol's or calculation's date or time result.
 fn merged_refusal(object: &LayoutObject) -> Result<(), ReportError> {
     use om_data::host::layout::{merged, Merged};
     let formats = object.data_format.as_ref().is_some_and(|format| {
@@ -4298,7 +4299,8 @@ fn merged_refusal(object: &LayoutObject) -> Result<(), ReportError> {
             _ if formats => {
                 return Err(ReportError::unsupported(format!(
                     "Report object {} formats numbers, dates or times and holds a merge \
-                     variable or layout symbol; whether FileMaker formats them is unmeasured",
+                     variable, layout symbol or layout calculation; whether FileMaker \
+                     formats them is unmeasured",
                     object.id
                 )))
             }
@@ -6362,10 +6364,16 @@ pub(crate) enum Piece<'t> {
 }
 
 /// Whether `text` holds what [`Piece::Literal`] fills in, so its content
-/// needs evaluating: a merge variable, or a symbol Browse shows.
+/// needs evaluating: a merge variable, a symbol Browse shows, or a layout
+/// calculation.
 pub(crate) fn merges(text: &str) -> bool {
     use om_data::host::layout::{merged, Merged};
-    merged(text).any(|piece| matches!(piece, Merged::Variable(_) | Merged::Symbol(_)))
+    merged(text).any(|piece| {
+        matches!(
+            piece,
+            Merged::Variable(_) | Merged::Symbol(_) | Merged::Calculation(_)
+        )
+    })
 }
 
 /// Why a report that a script prints (Save Records as PDF, Print) refuses
