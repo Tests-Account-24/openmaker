@@ -4,6 +4,7 @@
 //! reads or sends a client license. Also the chooser of a file to save
 //! (`SaveChooser`), which a step's save dialog embeds.
 
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
 use egui::{Key, RichText};
@@ -15,6 +16,11 @@ use crate::widgets::dialog_button;
 /// One folder entry the chooser lists.
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Entry {
+    /// The name on disk, which need not be UTF-8: every path the chooser
+    /// opens, saves to or goes to is made from it (#670).
+    file_name: OsString,
+    /// The name as shown: bytes that are not UTF-8 become U+FFFD, so two
+    /// entries can show the same name.
     name: String,
     folder: bool,
 }
@@ -32,6 +38,10 @@ pub(crate) struct OpenFileDialog {
     folder: PathBuf,
     /// The path field: the chosen file, or a folder to show.
     pub path: String,
+    /// The path the path field was last filled with (the folder shown, or
+    /// a row clicked). Its text is lossy for a name that is not UTF-8, so
+    /// while the field still holds that text this path is the one meant.
+    filled: PathBuf,
     entries: Vec<Entry>,
     error: Option<String>,
 }
@@ -55,6 +65,7 @@ impl OpenFileDialog {
         let mut dialog = Self {
             folder: PathBuf::new(),
             path: String::new(),
+            filled: PathBuf::new(),
             entries: Vec::new(),
             error: None,
         };
@@ -73,22 +84,54 @@ impl OpenFileDialog {
                 self.error = Some(format!("This folder cannot be read: {e}"));
             }
         }
-        self.path = folder.display().to_string();
+        self.fill(folder.clone());
         self.folder = folder;
+    }
+
+    fn fill(&mut self, path: PathBuf) {
+        self.path = path.display().to_string();
+        self.filled = path;
+    }
+
+    /// The path the path field names: the one it was filled with while it
+    /// still shows that, or else its text, relative to the folder shown.
+    fn typed(&self) -> Option<PathBuf> {
+        if self.path == self.filled.display().to_string() {
+            return Some(self.filled.clone());
+        }
+        let path = PathBuf::from(self.path.trim());
+        if path.as_os_str().is_empty() {
+            None
+        } else if path.is_absolute() {
+            Some(path)
+        } else {
+            Some(self.folder.join(path))
+        }
     }
 
     /// The path field's choice: a folder is shown, a file opens.
     fn choose(&mut self) -> Option<ChooserAction> {
-        let path = PathBuf::from(self.path.trim());
-        if path.as_os_str().is_empty() {
-            return None;
-        }
-        let path = if path.is_absolute() {
-            path
-        } else {
-            self.folder.join(path)
-        };
+        let path = self.typed()?;
         if path.is_dir() {
+            self.show_folder(path);
+            None
+        } else {
+            Some(ChooserAction::Open(path))
+        }
+    }
+
+    /// Row `index` clicked: its path fills the path field.
+    fn click(&mut self, index: usize) {
+        if let Some(entry) = self.entries.get(index) {
+            self.fill(self.folder.join(&entry.file_name));
+        }
+    }
+
+    /// Row `index` double-clicked: a folder is shown, a file opens.
+    fn double_click(&mut self, index: usize) -> Option<ChooserAction> {
+        let entry = self.entries.get(index)?;
+        let path = self.folder.join(&entry.file_name);
+        if entry.folder {
             self.show_folder(path);
             None
         } else {
@@ -122,7 +165,8 @@ impl OpenFileDialog {
                 }
             });
             ui.add_space(4.0);
-            let mut navigate = None;
+            let current = self.typed();
+            let (mut clicked, mut double_clicked) = (None, None);
             egui::Frame::new()
                 .fill(theme::CONTROL_BG)
                 .stroke(egui::Stroke::new(1.0, theme::HAIRLINE))
@@ -141,9 +185,9 @@ impl OpenFileDialog {
                                         .color(theme::CAPTION),
                                 );
                             }
-                            for entry in &self.entries {
-                                let path = self.folder.join(&entry.name);
-                                let selected = Path::new(self.path.trim()) == path;
+                            for (index, entry) in self.entries.iter().enumerate() {
+                                let path = self.folder.join(&entry.file_name);
+                                let selected = current.as_ref() == Some(&path);
                                 let text = if entry.folder {
                                     format!("{}/", entry.name)
                                 } else {
@@ -151,19 +195,18 @@ impl OpenFileDialog {
                                 };
                                 let row = ui.selectable_label(selected, text);
                                 if row.double_clicked() {
-                                    if entry.folder {
-                                        navigate = Some(path);
-                                    } else {
-                                        action = Some(ChooserAction::Open(path));
-                                    }
+                                    double_clicked = Some(index);
                                 } else if row.clicked() {
-                                    self.path = path.display().to_string();
+                                    clicked = Some(index);
                                 }
                             }
                         });
                 });
-            if let Some(folder) = navigate {
-                self.show_folder(folder);
+            if let Some(index) = clicked {
+                self.click(index);
+            }
+            if let Some(open) = double_clicked.and_then(|index| self.double_click(index)) {
+                action = Some(open);
             }
             ui.add_space(8.0);
             ui.horizontal(|ui| {
@@ -200,21 +243,27 @@ fn list(folder: &Path, extension: &str) -> std::io::Result<Vec<Entry>> {
     let mut entries: Vec<Entry> = std::fs::read_dir(folder)?
         .filter_map(Result::ok)
         .filter_map(|entry| {
-            let name = entry.file_name().to_string_lossy().into_owned();
+            let file_name = entry.file_name();
+            let name = file_name.to_string_lossy().into_owned();
             if name.starts_with('.') {
                 return None;
             }
             let folder = entry.path().is_dir();
-            let kind = Path::new(&name)
+            let kind = Path::new(&file_name)
                 .extension()
                 .is_some_and(|e| e.eq_ignore_ascii_case(extension));
-            (folder || kind).then_some(Entry { name, folder })
+            (folder || kind).then_some(Entry {
+                file_name,
+                name,
+                folder,
+            })
         })
         .collect();
     entries.sort_by(|a, b| {
         b.folder
             .cmp(&a.folder)
             .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+            .then_with(|| a.file_name.cmp(&b.file_name))
     });
     Ok(entries)
 }
@@ -230,6 +279,10 @@ pub(crate) struct SaveChooser {
     place: String,
     /// The Save As field.
     pub name: String,
+    /// The real name of the file row last clicked: Save As shows it lossily
+    /// when it is not UTF-8, so while the field still holds that text this
+    /// name is the one meant.
+    picked: Option<OsString>,
     extension: &'static str,
     entries: Vec<Entry>,
     error: Option<String>,
@@ -248,6 +301,7 @@ impl SaveChooser {
             folder: PathBuf::new(),
             place: String::new(),
             name,
+            picked: None,
             extension,
             entries: Vec::new(),
             error: None,
@@ -276,22 +330,40 @@ impl SaveChooser {
     /// or while Where names no existing folder: Save never writes to a
     /// folder other than the one the field shows.
     pub fn chosen(&self) -> Option<PathBuf> {
-        let name = self.name.trim();
-        if name.is_empty() {
-            return None;
-        }
-        Some(self.place_folder()?.join(home_relative(name)))
+        let name = self.file_name()?;
+        Some(self.place_folder()?.join(name))
     }
 
-    /// The folder the Where field names: the one shown, or one typed there
-    /// (Enter not pressed yet) that exists.
+    /// The Save As name: the row clicked while the field still shows its
+    /// name, or else the text typed.
+    fn file_name(&self) -> Option<PathBuf> {
+        match &self.picked {
+            Some(picked) if picked.to_string_lossy() == self.name => Some(PathBuf::from(picked)),
+            _ => {
+                let name = self.name.trim();
+                (!name.is_empty()).then(|| home_relative(name))
+            }
+        }
+    }
+
+    /// The folder the Where field names: the one shown (by its real path
+    /// while the field still shows it), or one typed there (Enter not
+    /// pressed yet) that exists.
     fn place_folder(&self) -> Option<PathBuf> {
         let typed = self.place.trim();
-        if Path::new(typed) == self.folder {
+        if self.place == self.folder.display().to_string() || Path::new(typed) == self.folder {
             return Some(self.folder.clone());
         }
         let folder = self.folder.join(home_relative(typed));
         folder.is_dir().then_some(folder)
+    }
+
+    /// Row `index` clicked: a file's name fills Save As.
+    fn click(&mut self, index: usize) {
+        if let Some(entry) = self.entries.get(index).filter(|entry| !entry.folder) {
+            self.name = entry.name.clone();
+            self.picked = Some(entry.file_name.clone());
+        }
     }
 
     /// The chooser's fields and the folder's list. Enter in the Save As
@@ -316,11 +388,13 @@ impl SaveChooser {
                         .add(egui::TextEdit::singleline(&mut self.place).desired_width(260.0))
                         .labelled_by(label.id);
                     if field.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
-                        let typed = self.folder.join(home_relative(self.place.trim()));
-                        if typed.is_dir() {
-                            go = Some(typed);
-                        } else {
-                            self.error = Some(format!("“{}” is not a folder.", typed.display()));
+                        match self.place_folder() {
+                            Some(folder) => go = Some(folder),
+                            None => {
+                                let typed = self.folder.join(home_relative(self.place.trim()));
+                                self.error =
+                                    Some(format!("“{}” is not a folder.", typed.display()));
+                            }
                         }
                     }
                     let up = self.folder.parent().map(Path::to_path_buf);
@@ -334,6 +408,8 @@ impl SaveChooser {
                 ui.end_row();
             });
         ui.add_space(4.0);
+        let current = self.file_name();
+        let mut clicked = None;
         egui::Frame::new()
             .fill(theme::CONTROL_BG)
             .stroke(egui::Stroke::new(1.0, theme::HAIRLINE))
@@ -347,22 +423,26 @@ impl SaveChooser {
                         if let Some(error) = &self.error {
                             ui.label(RichText::new(error).color(theme::CAPTION));
                         }
-                        for entry in &self.entries {
+                        for (index, entry) in self.entries.iter().enumerate() {
                             let text = if entry.folder {
                                 format!("{}/", entry.name)
                             } else {
                                 entry.name.clone()
                             };
-                            let selected = !entry.folder && self.name.trim() == entry.name;
+                            let selected = !entry.folder
+                                && current.as_deref() == Some(Path::new(&entry.file_name));
                             let row = ui.selectable_label(selected, text);
                             if entry.folder && row.double_clicked() {
-                                go = Some(self.folder.join(&entry.name));
+                                go = Some(self.folder.join(&entry.file_name));
                             } else if !entry.folder && row.clicked() {
-                                self.name = entry.name.clone();
+                                clicked = Some(index);
                             }
                         }
                     });
             });
+        if let Some(index) = clicked {
+            self.click(index);
+        }
         if let Some(folder) = go {
             self.show_folder(folder);
         }
@@ -706,6 +786,48 @@ mod tests {
             dialog.choose(),
             Some(ChooserAction::Open(dir.join("b.fmp12")))
         );
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A name that is not UTF-8 is shown with U+FFFD, as is a sibling's
+    /// that has that character; choosing either row means that file, and a
+    /// folder so named can be saved to (#670: the shown name was joined to
+    /// the folder, naming the sibling).
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_row_chooses_its_own_file_when_its_name_is_not_utf8() {
+        use std::ffi::OsStr;
+        use std::os::unix::ffi::OsStrExt;
+        let dir = std::env::temp_dir().join(format!("om-gui-open-names-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let bad = dir.join(OsStr::from_bytes(b"Bad\xff.fmp12"));
+        let lookalike = dir.join("Bad\u{FFFD}.fmp12");
+        let sub = dir.join(OsStr::from_bytes(b"Sub\xff"));
+        std::fs::create_dir_all(&sub).unwrap();
+        for path in [&bad, &lookalike] {
+            std::fs::write(path, b"").unwrap();
+        }
+        // Both rows show "Bad\u{FFFD}.fmp12"; the sibling's bytes sort first.
+        let mut dialog = OpenFileDialog::in_folder(dir.clone());
+        assert_eq!(
+            [dialog.double_click(1), dialog.double_click(2)],
+            [
+                Some(ChooserAction::Open(lookalike.clone())),
+                Some(ChooserAction::Open(bad.clone()))
+            ]
+        );
+        dialog.click(2);
+        assert_eq!(dialog.choose(), Some(ChooserAction::Open(bad.clone())));
+        let mut chooser = SaveChooser::new(dir.clone(), String::new(), "fmp12");
+        chooser.click(2);
+        assert_eq!(chooser.chosen(), Some(bad.clone()));
+        chooser.click(1);
+        assert_eq!(chooser.chosen(), Some(lookalike));
+        // The folder row, and Save into it while Where shows it.
+        assert_eq!(dialog.double_click(0), None);
+        assert_eq!(dialog.folder, sub);
+        let chooser = SaveChooser::new(sub.clone(), "a.fmp12".into(), "fmp12");
+        assert_eq!(chooser.chosen(), Some(sub.join("a.fmp12")));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }
