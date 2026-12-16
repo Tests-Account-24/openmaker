@@ -993,6 +993,12 @@ scrolling prints), laid out as Browse lays them out:
   ([#1406](https://github.com/OpenMaker-Dev/openmaker/issues/1406)).
   Other object checks still apply. OpenMaker refuses sliding in the
   same part because an omitted child might still hold back a slider.
+- PDF and Print skip records the account cannot view before numbering
+  rows and applying the initial row and row count. When the account has
+  a record view limit, the client checks access even for an unsorted
+  portal and refuses output if it cannot read a candidate. This follows
+  [FileMaker Pro's Browse behavior](re/session-identity.md#25-what-openmaker-reads-and-answers)
+  and is inferred for printed output.
 - Related rows follow the relationship's order unless the portal has
   Sort portal records on (flag `0x8`, layout-model.md 5.3.2). A stored
   order alone has no effect. Preview, PDF and Print sort the full set of
@@ -1013,8 +1019,7 @@ scrolling prints), laid out as Browse lays them out:
   out a path, so the exception does not apply. Other disconnected keys,
   including Text, Time, Timestamp and globals, still refuse. So do
   missing keys, keys on reachable occurrences other than the portal's
-  own and sorting a related draft by another occurrence. OpenMaker
-  checks row access before taking the visible slice.
+  own and sorting a related draft by another occurrence.
 
 Refused (error 3, before any output file or print job):
 
