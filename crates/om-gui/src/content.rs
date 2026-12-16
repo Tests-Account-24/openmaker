@@ -203,9 +203,21 @@ fn loaded_page<'a>(ui: &mut Ui, session: &'a Session) -> Option<&'a Page> {
 }
 
 /// `loaded_page`'s message. Table view shows it in the document's zoom
-/// layer, where it is rasterized at the zoom (`table_label`).
-fn page_note(ui: &mut Ui, text: &str) {
-    table_label(ui, RichText::new(text).color(theme::WEAK_TEXT), false);
+/// layer, where it is rasterized at the zoom (`document::layer_galley`)
+/// and wraps within the page as it does at 100%.
+fn page_note(ui: &mut Ui, text: &str) -> egui::Response {
+    let text = RichText::new(text).color(theme::WEAK_TEXT);
+    if crate::document::layer_scale(ui) == 1.0 {
+        return ui.label(text);
+    }
+    let mut job = std::sync::Arc::unwrap_or_clone(egui::WidgetText::from(text).into_layout_job(
+        ui.style(),
+        egui::FontSelection::Default,
+        Align::Center,
+    ));
+    job.wrap = egui::text::TextWrapping::wrap_at_width(ui.available_width());
+    let galley = crate::document::layer_galley(ui, job);
+    ui.add(egui::Label::new(galley))
 }
 
 fn padded(ui: &mut Ui, add_contents: impl FnOnce(&mut Ui)) {
@@ -2398,5 +2410,22 @@ mod tests {
         };
         assert_eq!(column_value(&record, 0, &field, None), "Provider value");
         assert!(!calculated_column(&field, None));
+    }
+
+    /// A page message in a narrow Table view wraps within the page when
+    /// zoomed, as it does at 100%, instead of running past its edge.
+    #[test]
+    fn a_zoomed_page_note_wraps_within_the_page() {
+        let ctx = egui::Context::default();
+        let mut widths = (0.0, 0.0);
+        let output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            crate::document::zoom::show(ui, vec2(80.0, 200.0), 4.0, |ui| {
+                let available = ui.available_width();
+                let note = page_note(ui, "No records in this table");
+                widths = (available, note.rect.width());
+            });
+        });
+        output.drop_without_applying_deltas();
+        assert!(widths.1 <= widths.0 + 0.5, "{widths:?}");
     }
 }
