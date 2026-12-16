@@ -1450,7 +1450,7 @@ fn administrators_abort_scripts_and_shut_down() {
     let scripts = [
         fixture::server_work(),
         fixture::slow(60.0),
-        fixture::runaway(4),
+        fixture::runaway_holding(4),
     ];
     let file = TempFile::new("abort", &scripts, true);
     let folder = file.0.with_extension("logs");
