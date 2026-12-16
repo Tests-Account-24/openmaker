@@ -330,9 +330,11 @@ const SWEDISH_ORE: [u8; 7] = [0x01, 0x14, 0xb0, 0x13, 0xda, 0x12, 0x6b];
 /// The index holds note 1's `Øre` under the key FileMaker Server writes in
 /// Swedish (index-key-vectors.tsv) and note 2's `Ore` under its own, which
 /// English shares with `Øre`. Probed in English, `Øre` finds no note and
-/// the blank no-match value clears `prior`; scanned in English, `Ore`
+/// the no-match value `none` replaces `prior`; scanned in English, `Ore`
 /// relates note 1 first and copies its empty Payload over `prior`, where
-/// Swedish relates note 2.
+/// Swedish relates note 2. A key with no line relates nothing in either
+/// language, so its write applies the no-match option
+/// ([#2204](https://github.com/OpenMaker-Dev/openmaker/issues/2204)).
 #[test]
 fn a_lookup_through_a_tailored_index_does_not_clear_the_stored_value() {
     use om_data::field_options::{Lookup, NoMatch};
@@ -356,12 +358,16 @@ fn a_lookup_through_a_tailored_index_does_not_clear_the_stored_value() {
         to: NOTES_OCCURRENCE,
         copied: PAYLOAD,
         copy_empty: true,
-        no_match: NoMatch::Constant(String::new()),
+        no_match: NoMatch::Constant("none".into()),
     };
     let copied = uint_segment(COPIED);
     root.put(
         &[&uint_segment(TABLE), &[3], &[5], &copied, &[8]],
         OwnedNode::leaf([], lookup.encode().unwrap()),
+    );
+    root.put(
+        &[&uint_segment(TABLE), &[3], &[5], &copied, &[0x0b]],
+        om_scripts::text_node(&[], "none"),
     );
     put(&mut root, TABLE, 1, NAME, "Øre");
     put(&mut root, TABLE, 1, COPIED, "prior");
@@ -415,6 +421,19 @@ fn a_lookup_through_a_tailored_index_does_not_clear_the_stored_value() {
     assert_eq!(task.values[at("Copied")].as_deref(), Some("prior"));
     assert_eq!(task.values[at("Name")].as_deref(), Some("Øre"));
     assert_eq!(page.records.len(), 2, "New Record created nothing");
+
+    for name in ["", "\r\n"] {
+        p.update_record(1, 1, changes("Copied", "prior")).unwrap();
+        p.update_record(1, 1, changes("Name", name))
+            .unwrap_or_else(|e| panic!("{name:?}: {}", e.message));
+        let page = host.open(FILE).records(1, 0, 10).unwrap();
+        let task = page.records.iter().find(|r| r.id == 1).unwrap();
+        assert_eq!(
+            task.values[at("Copied")].as_deref(),
+            Some("none"),
+            "{name:?}"
+        );
+    }
 }
 
 /// An indexed relationship's related set is put in creation order, the
