@@ -560,6 +560,17 @@ fn unread_catalogs_suspend_calculated_keys_and_sort_levels() {
         om_data::host::sort_records(&source, &schema, FROM, vec![1, 2], &by_input, &cx).unwrap(),
         [2, 1]
     );
+    // Only a key with no occurrence uses Parent implicitly. An explicit
+    // occurrence missing from this schema must not pick up Parent::Input.
+    for (occurrence, expected) in [(None, [2, 1]), (Some(TO), [1, 2])] {
+        by_input.fields[1].field.occurrence = occurrence;
+        assert_eq!(
+            om_data::host::sort_records(&source, &schema, FROM, vec![1, 2], &by_input, &cx)
+                .unwrap(),
+            expected,
+            "{occurrence:?}"
+        );
+    }
 }
 
 #[test]
