@@ -2500,8 +2500,10 @@ the log as an error and never panics: the operation answers as the file
 engine answered it, and what follows its answer (the staged records
 settled, the notices to other clients) happens as without the shadow.
 The notes go to a file the server makes new at its start and keeps open:
-a name that exists, or a database's, is refused, and the server does not
-start, so that nothing it hosts is written to. A twin whose store has
+a name that exists, a database's, or the name a save makes a hosted
+file's new copy under (`<file>.omsave`) is refused, and the server does
+not start, so that nothing it hosts is written to and no save is kept
+from its copy. A twin whose store has
 grown past twice the pages it was made with and 4,096 more is made
 again from the file engine's tree, since a twin's pages are held in
 memory and none is freed. The comparison runs while the operation holds

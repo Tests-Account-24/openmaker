@@ -299,14 +299,26 @@ impl FileEngine {
 
     /// [`Self::shadow_writes`] for a server under real clients
     /// (`Shadow::live`): a difference is logged, never panicked with, and
-    /// the notes go to `log`, made new. An error when it cannot be made.
+    /// the notes go to `log`, made new. An error when it cannot be made,
+    /// and when a shadow is on already: a test's (`Self::check_writes`),
+    /// which panics on a difference and appends its notes, is not taken
+    /// for a server's.
     #[cfg(debug_assertions)]
     pub(crate) fn shadow_writes_live(&self, log: Option<&std::path::Path>) -> std::io::Result<()> {
-        if self.shadow.get().is_none() {
-            let shadow = super::shadow::Shadow::live(log)?;
-            let _ = self.shadow.set(std::sync::Arc::new(shadow));
+        let already = || {
+            std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "the shadow is on already, as a test's: a server under real clients switches \
+                 it on by itself, once",
+            )
+        };
+        if self.shadow.get().is_some() {
+            return Err(already());
         }
-        Ok(())
+        let shadow = super::shadow::Shadow::live(log)?;
+        self.shadow
+            .set(std::sync::Arc::new(shadow))
+            .map_err(|_| already())
     }
 
     /// Make a twin again once its store grew by `pages` past twice those it

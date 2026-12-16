@@ -7090,8 +7090,9 @@ fn the_shadow_compares_a_save_that_fails_on_content_with_the_refusal_before_logg
 
 /// A server's shadow under real clients (review of #1941). Its log is a
 /// file it makes new: a name that exists is refused, as is a database's
-/// name, so that nothing a server hosts is written to, and the notes go to
-/// the file made, each ending with the hosted file's name. And its twin is
+/// name and the name a save makes a file's new copy under, so that nothing
+/// a server hosts is written to and no save is kept from its copy, and
+/// the notes go to the file made, each ending with the hosted file's name. And its twin is
 /// made again once its store has grown past its bound: the twin's pages
 /// are held in memory and none is freed, so a file written for long would
 /// grow without bound. Here 300 reservations of a record id on one file,
@@ -7115,10 +7116,22 @@ fn a_live_shadow_makes_its_log_new_and_its_twin_again_once_it_outgrew_its_store(
     let refused = engine().shadow_writes_live(Some(&existing)).unwrap_err();
     assert_eq!(refused.kind(), std::io::ErrorKind::AlreadyExists);
     assert_eq!(std::fs::read(&existing).unwrap(), b"held");
-    let database = folder.join("Hosted.FMP12");
-    let refused = engine().shadow_writes_live(Some(&database)).unwrap_err();
-    assert_eq!(refused.kind(), std::io::ErrorKind::InvalidInput);
-    assert!(!database.exists());
+    // Nor the name every save of a hosted file makes its new copy under,
+    // in any case: a log there would fail that file's saves.
+    for kept in ["Hosted.FMP12", "Hosted.fmp12.omsave", "Hosted.fmp12.OmSave"] {
+        let kept = folder.join(kept);
+        let refused = engine().shadow_writes_live(Some(&kept)).unwrap_err();
+        assert_eq!(refused.kind(), std::io::ErrorKind::InvalidInput, "{kept:?}");
+        assert!(!kept.exists(), "{kept:?}");
+    }
+    assert_eq!(
+        crate::store::save_copy_path(&folder.join("Hosted.fmp12")),
+        folder.join("Hosted.fmp12.omsave")
+    );
+    // A test's shadow is not taken for a server's.
+    let chained = engine();
+    chained.shadow_writes();
+    assert!(chained.shadow_writes_live(None).is_err());
 
     let engine = engine();
     engine.shadow_writes_live(Some(&log)).unwrap();

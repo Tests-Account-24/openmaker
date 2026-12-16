@@ -120,8 +120,9 @@
 //!   test fails;
 //! - the notes go to a file the server makes new at its start and keeps
 //!   open, when `OM_STORE_SHADOW_LOG` names one: a name that exists (a
-//!   hosted file, a link to one) or ends in `.fmp12` is refused, and the
-//!   server does not start. A test's shadow appends to the file named, a
+//!   hosted file, a link to one) or ends in `.fmp12` or `.omsave` (where a
+//!   save makes a hosted file's new copy) is refused, and the server does
+//!   not start. A test's shadow appends to the file named, a
 //!   line at a time, so that the binaries of a suite share it;
 //! - a twin whose store has grown past twice the pages it was made with
 //!   and [`TWIN_SLACK`] more is made again from the file engine's tree: a
@@ -219,17 +220,31 @@ impl Default for Shadow {
 
 /// The file at `path` made new for a live shadow's notes: never one that
 /// exists (a hosted file, or a link to one, would be written to), nor a
-/// name a server hosts.
+/// name the server hosts (`.fmp12`) or keeps for itself beside a hosted
+/// file: `<file>.omsave` is where every save of that file makes its new
+/// copy (`store::save_copy_path`), and a log under that name would fail
+/// the file's saves until it was moved (review of #1941). Any case of
+/// either ending: a folder may fold case.
 fn new_log(path: &std::path::Path) -> std::io::Result<std::fs::File> {
     use std::io::{Error, ErrorKind};
     let named = format!("OM_STORE_SHADOW_LOG names {}", path.display());
-    let database = path
-        .extension()
-        .is_some_and(|extension| extension.eq_ignore_ascii_case("fmp12"));
-    if database {
+    let ends_in = |ending: &str| {
+        path.extension()
+            .is_some_and(|extension| extension.eq_ignore_ascii_case(ending))
+    };
+    if ends_in("fmp12") {
         return Err(Error::new(
             ErrorKind::InvalidInput,
             format!("{named}, a database's name: give the log a name of its own"),
+        ));
+    }
+    if ends_in("omsave") {
+        return Err(Error::new(
+            ErrorKind::InvalidInput,
+            format!(
+                "{named}, a name the server keeps for a save's new copy of a file: give the \
+                 log a name of its own"
+            ),
         ));
     }
     std::fs::OpenOptions::new()
