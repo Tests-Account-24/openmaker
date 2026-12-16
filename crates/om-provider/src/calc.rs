@@ -37,6 +37,7 @@ use crate::{
 
 mod demand;
 pub(crate) use demand::rule_reads;
+mod held;
 mod related;
 
 /// Check the paths used to read a related sort key, including paths its
@@ -1563,8 +1564,9 @@ impl NativeProvider {
 
     /// Fill a record page's unstored calculations, summaries and global
     /// fields, evaluated on each record in the layout's occurrence (`?`
-    /// where they need data that could not be read). Returns
-    /// the page's records as calculation data, for
+    /// where they need data that could not be read), over the held edits
+    /// the window's calculations read ([`held::HeldSource`]). Returns
+    /// the page's records as calculation data, the host's values only, for
     /// [`NativeProvider::read_calc_data`].
     pub(crate) fn calculate_page(
         &mut self,
@@ -1658,36 +1660,62 @@ impl NativeProvider {
         let mut needs = SchemaNeeds::default();
         if !computed.is_empty() {
             let globals = self.desktop_globals(&schema);
-            let session = self.session.as_mut().expect("open session");
-            let source = NativeSource::new(session, &schema, today)
-                .with_calculation_session(session_info.clone())
-                .with_session_globals(globals)
-                .with_library(&self.calc.library)
-                .with_fonts(&self.calc.fonts)
-                .with_external(&self.external);
-            source.seed(&seed);
-            let (mut locals, mut globals) = (Variables::new(), Variables::new());
-            let summaries = om_data::host::SummaryCache::default();
-            let mut host = FileHost::new(
-                FileCalc::new(&schema, &source, today).with_summary_cache(&summaries),
-                &session_info,
-                &mut locals,
-                &mut globals,
-            );
-            for record in &mut page.records {
-                let Ok(id) = u64::try_from(record.id) else {
-                    continue;
+            let (read, asked) = self.with_session_lent(|provider, session| {
+                let source = NativeSource::new(session, &schema, today)
+                    .with_calculation_session(session_info.clone())
+                    .with_session_globals(globals)
+                    .with_library(&provider.calc.library)
+                    .with_fonts(&provider.calc.fonts)
+                    .with_external(&provider.external);
+                source.seed(&seed);
+                // The held edits the script's own reads see (#2015); the
+                // source under them keeps the host's values.
+                let held = provider.held_edits();
+                let over;
+                let reads: &dyn CalcSource = if held.is_empty() {
+                    &source
+                } else {
+                    over = held::HeldSource::new(&source, held, &schema, today);
+                    &over
                 };
-                fill_record(&mut host, occurrence, id, &computed, record);
-            }
-            // A table this account cannot read leaves `?` in the fields
-            // that needed it, as FileMaker shows a calculation that failed;
-            // the page itself is complete.
-            let _ = source.take_failure();
-            seed.merge(source.snapshot());
-            needs = source.take_needs();
+                let (mut locals, mut globals) = (Variables::new(), Variables::new());
+                let summaries = om_data::host::SummaryCache::default();
+                let mut host = FileHost::new(
+                    FileCalc::new(&schema, reads, today).with_summary_cache(&summaries),
+                    &session_info,
+                    &mut locals,
+                    &mut globals,
+                );
+                for record in &mut page.records {
+                    let Ok(id) = u64::try_from(record.id) else {
+                        continue;
+                    };
+                    fill_record(&mut host, occurrence, id, &computed, record);
+                }
+                // A table this account cannot read leaves `?` in the fields
+                // that needed it, as FileMaker shows a calculation that
+                // failed; the page itself is complete.
+                let _ = source.take_failure();
+                (source.snapshot(), source.take_needs())
+            });
+            seed.merge(read);
+            needs = asked;
         }
         Ok((bounded_page(seed), needs))
+    }
+
+    /// `pass` with the open session lent out of the provider, beside the
+    /// rest of it: a page's source borrows the session while its
+    /// calculations read the held edits, which [`Self::held_edits`]
+    /// borrows from the whole provider. The session comes back also when
+    /// `pass` panics, as the worker survives a panic (`with_owner` in
+    /// related_owner.rs lends sessions the same way).
+    fn with_session_lent<T>(&mut self, pass: impl FnOnce(&Self, &mut Session) -> T) -> T {
+        let mut session = self.session.take().expect("open session");
+        let outcome =
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| pass(self, &mut session)));
+        self.session = Some(session);
+        outcome.unwrap_or_else(|panic| std::panic::resume_unwind(panic))
     }
 
     /// Data for a client's calculations: each need, read through a
@@ -2176,54 +2204,29 @@ impl NativeProvider {
     }
 
     /// The records of the answer that a transaction this window reads holds
-    /// edited (`held_edits`): their held cells over the host's values. A
-    /// field reference after Commit Records inside a script's transaction
-    /// reads what Commit Transaction will store, as FileMaker Pro does
-    /// (script-runtime.md 13.10,
+    /// edited (`held_edits`): their held cells over the host's values
+    /// ([`held::apply`]). A field reference after Commit Records inside a
+    /// script's transaction reads what Commit Transaction will store, as
+    /// FileMaker Pro does (script-runtime.md 13.10,
     /// [#1889](https://github.com/OpenMaker-Dev/openmaker/issues/1889)),
     /// and so do the unstored calculations and summaries computed from
-    /// this answer. That a record left and visited again in the same
-    /// transaction reads them too is inferred. The window's own drafts
-    /// still come over them. Related sets and finds stay the host's, and
-    /// only the answer has the held cells, not the working set of the
-    /// host's records.
+    /// this answer, as a record page computes its own
+    /// ([`Self::calculate_page`]). That a record left and visited again in
+    /// the same transaction reads them too is inferred. The window's own
+    /// drafts still come over them. Related sets and finds stay the
+    /// host's, and only the answer has the held cells, not the working set
+    /// of the host's records.
     fn overlay_held_edits(&self, schema: &CalcSchema, data: &mut CalcData, today: Date) {
         let held = self.held_edits();
         if held.is_empty() {
             return;
         }
-        for (&(table, record), row) in &mut data.records {
-            let Some(row) = row else {
-                continue;
-            };
-            let mut edits = held.of((table, record)).peekable();
-            if edits.peek().is_none() {
-                continue;
-            }
-            let Some(def) = schema.table(table) else {
-                continue;
-            };
-            // In the table's file's formats, a related file's its own.
-            let file = schema.table_context(table);
-            let cx = Ctx::new(file.map_or(&schema.locale, |file| &file.locale), today);
-            let values = Arc::make_mut(row);
-            for cells in edits {
-                for field in def.fields.values() {
-                    if field.global
-                        || field.class == FieldClass::Summary
-                        || field.is_unstored_calculation()
-                    {
-                        continue;
-                    }
-                    for rep in 1..=field.repetitions {
-                        let Some(held) = cell_key(field.id, rep).and_then(|key| cells.get(&key))
-                        else {
-                            continue;
-                        };
-                        let text = held.as_deref().unwrap_or_default();
-                        values.set(field.id, rep, stored_value(text, field.value_type, &cx));
-                    }
-                }
+        for (&(table, field, _), found) in &mut data.lookups {
+            held::include_edited(&held, schema, table, field, found);
+        }
+        for (&key, row) in &mut data.records {
+            if let Some(row) = row {
+                held::apply(&held, schema, key, row, today);
             }
         }
     }

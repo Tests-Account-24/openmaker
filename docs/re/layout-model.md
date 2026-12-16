@@ -2379,6 +2379,13 @@ The exact pivot, rotation of the frame's decorations, the effect of
 2700 on Text and precedence over a nonzero object rotation remain
 unmeasured.
 
+[I] A turned button turns as a whole, as the Text caption does: its
+label, icon and frame about the frame's center, in the same direction,
+the saved frame being what it covers and where it takes clicks.
+FileMaker Pro's direction, icon position, frame sides, clipping and
+click area for buttons are unmeasured
+([#2138](https://github.com/OpenMaker-Dev/openmaker/issues/2138)).
+
 **Font stretch (66).** [O] In four disposable local copies, FileMaker Pro
 26.1.1 on macOS saved PDFs of an upright Optima label (50 pt in a 241 by
 63 pt frame) and edit box (24 pt in 295 by 63 pt). The copies differed
@@ -4938,6 +4945,12 @@ name 26.0.3.307a.
     hover first, ties U), what a press dragged off the button shows, and
     whether a press begun elsewhere hovers it
     ([#2143](https://github.com/OpenMaker-Dev/openmaker/issues/2143)).
+17. Whether FileMaker Pro draws a field without the keyboard focus in its
+    Hover state (2) in Browse and Find (6.4), whether a checkbox set's
+    items take it, whether an object over the field stops it, and which
+    of the six starters' field styles store a Hover state; 6.1 shows one
+    theme style that does
+    ([#2309](https://github.com/OpenMaker-Dev/openmaker/issues/2309)).
 
 ## 13. Implications for OpenMaker
 

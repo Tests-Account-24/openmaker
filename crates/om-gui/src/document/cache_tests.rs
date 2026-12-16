@@ -969,8 +969,10 @@ fn cached_browse_paints_what_uncached_browse_paints() {
 /// no blinking cursor to ask for frames of its own; a field of the
 /// portal's first row and a related field on the layout, whose editors
 /// have other ids (#231); and a Find request's criterion. With the pointer
-/// on it, a focused field takes focus+hover (9). Then: a criterion on an
-/// empty found set; two repetitions of a field and of a container, whose
+/// on it, a field takes Hover (2)
+/// ([#2309](https://github.com/OpenMaker-Dev/openmaker/issues/2309)), and
+/// focus+hover (9) once it has the focus. Then: a criterion on an empty
+/// found set; two repetitions of a field and of a container, whose
 /// first cell's editor or selection lights that cell only; and a portal
 /// row's field whose record a re-read moves to the next row, where its
 /// editor, which had the focus under the first row's id, loses it.
@@ -998,8 +1000,8 @@ fn a_focused_field_draws_its_in_focus_state() {
     };
     let (gray32, blue32) = (super::color(gray), super::color(blue));
     let (orange32, green32) = (super::color(orange), super::color(green));
-    let purple = color(0.5, 0.2, 0.7);
-    let purple32 = super::color(purple);
+    let (purple, red) = (color(0.5, 0.2, 0.7), color(0.8, 0.1, 0.1));
+    let (purple32, red32) = (super::color(purple), super::color(red));
     // The middle of a field at (10, 130) in the layout, 200 by 24.
     let middle = egui::pos2(110.0, 150.0);
     for (id, name, case) in [
@@ -1043,8 +1045,9 @@ fn a_focused_field_draws_its_in_focus_state() {
             components.push((4, 7, vec![paint(514, orange)]));
             components.push((4, 16, vec![paint(514, green)]));
         }
-        // focus+hover gives the related field a purple border.
+        // Hover gives the related field a red border, focus+hover purple.
         if id == 43 {
+            components.push((1, 2, (0..4).map(|side| paint(20 + side, red)).collect()));
             components.push((1, 9, (0..4).map(|side| paint(20 + side, purple)).collect()));
         }
         field.style = Some(local(components));
@@ -1123,7 +1126,11 @@ fn a_focused_field_draws_its_in_focus_state() {
                     pressed,
                     modifiers: egui::Modifiers::NONE,
                 };
-                frame(&mut state, vec![egui::Event::PointerMoved(middle)]);
+                let hovered = frame(&mut state, vec![egui::Event::PointerMoved(middle)]);
+                assert!(
+                    hovered.contains(&red32) && !hovered.contains(&gray32),
+                    "{name} {id} {case}: Hover under the pointer: {hovered:?}"
+                );
                 frame(&mut state, vec![button(true)]);
             }
             _ => state.focus = Some(name.into()),

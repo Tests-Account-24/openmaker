@@ -56,9 +56,13 @@ FileMaker Pro's order:
   Delete Record of the record being edited deletes it under
   that lock, its edits going with the session, as FileMaker Pro deletes the
   record being edited; a refusal before anything is sent (privileges, a
-  file opened read-only) keeps the edits. A session that also holds a
-  related record's write or container data is reverted first, which lets
-  the lock go before the delete takes it again. A related record, a record
+  file opened read-only) keeps the edits. If the session holds related
+  edits or [container data](https://github.com/OpenMaker-Dev/openmaker/issues/2245),
+  OpenMaker sends only the deletion under the existing lock. It discards
+  the drafts and releases their attachments once it has read back that
+  the record is gone. A refused deletion leaves the session open for
+  Save, Revert or another Delete Record. This attachment case is
+  unmeasured in FileMaker Pro. A related record, a record
   of another file's table, and edits inside a script's own transaction are
   still locked only to commit them.
 - op65 ends every transaction, also after a failure, releasing what it
@@ -66,7 +70,13 @@ FileMaker Pro's order:
   disconnects.
 - An edit is refused when the record's modification count, from the lock
   and from the stored `fc`, differs from the count read when the record was
-  displayed. In a desktop script, a successful single-file record session
+  displayed. A missing `fc` means zero. If a stored count is malformed,
+  OpenMaker still displays that record and its neighbors. It leaves the
+  record's version unknown and refuses edits and deletes with error 306
+  while the count is unreadable, even if the lock would report zero.
+  Other records keep their own version checks. FileMaker Pro's behavior
+  with a malformed count is unmeasured.
+- In a desktop script, a successful single-file record session
   advances the current record's version to the count verified on readback
   for that table and record. This lets a second Set Field after Commit
   Records edit the same record. A refresh, a write to a different record,
@@ -152,7 +162,28 @@ OpenMaker does the same with the window's record session
   with a clock and UUID drawn at New Record: its auto-entered values (a
   creator, a creation timestamp, a UUID key) and stored calculations of
   its own fields show on record pages and to calculations, a script's
-  among them, before the commit. A later change computes them again.
+  among them, before the commit. A later change computes them again,
+  except that a calculated auto-entry that does not replace an existing
+  value keeps the nonempty value New Record gave it
+  (`RecordPlan::keep_entered_at_creation`). FileMaker Pro kept it when a
+  local script's Set Field by Name changed its input (auto-entry.md, "A
+  changed input before the first commit",
+  [#1451](https://github.com/OpenMaker-Dev/openmaker/issues/1451)). The
+  user's typing and a change to a related file's portal row take the same
+  path; that FileMaker keeps the value there too is inferred, as is that
+  a change of the field itself still sets it. A kept value with character
+  formatting, its formula's own or runs it keeps from another field's
+  result, refuses the commit (3) unless the field was set itself, also
+  with no change before the commit and where a direct create would store
+  a color or size (Limits). Computed again, unmeasured:
+  such a value that was empty after New Record, one New Record leaves to
+  the commit (below,
+  [#278](https://github.com/OpenMaker-Dev/openmaker/issues/278)), and
+  one of a repeating field or of a formula reading Self, a field named by
+  GetField, the creation date it is combined with, a `$$` variable or the
+  creation clock's Case, which keep their own rules. OpenMaker Server's
+  script engine does not keep them yet
+  ([#2328](https://github.com/OpenMaker-Dev/openmaker/issues/2328)).
   The check against a related file's value list that comes before op71,
   and that of each later change, computes the record with the same
   clock and UUID, so it judges the values the record holds and its
@@ -1453,7 +1484,14 @@ These return error 3 and write nothing:
 
 - any other new style, including a font, bold, or a color and size on
   the same run. Non-Text fields and OpenMaker Server's own script
-  writes still refuse all new styles.
+  writes still refuse all new styles;
+- a style of any kind, a color or size included, on a value New Record
+  gave a non-replacing auto-entry that a held new record keeps (above),
+  whether its formula set it or kept it from another field's result: the
+  held record keeps the value without its runs, so its commit refuses
+  unless the field was set itself. No change of an input is needed: New
+  Record then Commit Records refuses, where a direct create stores the
+  color or size;
 - a function that changes the attributes of stored formatting
   (`TextFontRemove`, `TextColorRemove`, `TextStyleAdd`, ...; not
   `TextFormatRemove`), or a replacement whose style is laid over a

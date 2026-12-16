@@ -3012,13 +3012,30 @@ fn finds_compute_unstored_calculations_and_skip_summaries_and_globals() {
 
 #[test]
 fn a_transaction_commits_both_tables_together_or_nothing() {
-    let file = file("transaction", &[]);
+    let file = file_with("transaction", &[], fixture::add_calculated);
     let (port, ca_pem) = host(&file.0);
     let mut a = open(port, &ca_pem);
     let mut b = open(port, &ca_pem);
     let (tasks, notes) = (layout(&mut a, "Tasks"), layout(&mut a, "Notes"));
     let before = (all_records(&mut b, tasks), all_records(&mut b, notes));
     all_records(&mut a, tasks);
+
+    // A held edit: the page computes its unstored calculations and
+    // summaries over it, as the script's own reads do (#2015). Label is
+    // Name & " (" & Count & ")", Total sums Count over the found set.
+    // Revert Transaction brings the saved values back.
+    let shown = |page: &RecordPage| {
+        [(1, "Count"), (1, "Label"), (1, "Total"), (2, "Total")]
+            .map(|(id, field)| text(page, id, field).map(str::to_owned))
+    };
+    a.begin_transaction(TransactionOptions::default()).unwrap();
+    a.update_record(tasks, 1, values(&[("Count", "42")]))
+        .unwrap();
+    let held = ["42", "Write tests (42)", "47", "47"].map(|v| Some(v.to_owned()));
+    assert_eq!(shown(&all_records(&mut a, tasks)), held);
+    a.revert_transaction().unwrap();
+    let saved = ["3", "Write tests (3)", "8", "8"].map(|v| Some(v.to_owned()));
+    assert_eq!(shown(&all_records(&mut a, tasks)), saved);
 
     // Commit: a change in Tasks, a new record in each table.
     a.begin_transaction(TransactionOptions::default()).unwrap();

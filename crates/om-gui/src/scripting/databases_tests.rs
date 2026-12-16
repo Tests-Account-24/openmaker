@@ -533,6 +533,19 @@ impl DataProvider for Provider {
                 (!sort.is_empty()).then_some(&sort[..]),
             );
         }
+        let limited_offices = schema.table_of(7).is_some()
+            && schema
+                .authenticated_account
+                .set_access
+                .as_ref()
+                .is_some_and(|access| !access.views_every_record_id(7));
+        if limited_offices {
+            for id in [1, 2] {
+                let mut office = RecordValues::default();
+                office.set(10, 1, Value::text("East"));
+                source.put_record(7, id, office);
+            }
+        }
         if let Some(table) = schema.table_of(90) {
             let mut row = RecordValues::default();
             row.set(1, 1, Value::text("peer row"));
@@ -548,7 +561,15 @@ impl DataProvider for Provider {
                 .fetch(&schema, need, &cx)
                 .map_err(|e| DataError::new(e.to_string()))?;
         }
-        Ok(recorder.take())
+        let mut data = recorder.take();
+        // The relationship includes both offices. Only the second is visible.
+        if let Some(first) = data.records.get_mut(&(7, 1)).filter(|_| limited_offices) {
+            *first = Some(Arc::new(RecordValues {
+                no_access: true,
+                ..Default::default()
+            }));
+        }
+        Ok(data)
     }
     fn calc_data_without_scans(
         &mut self,
@@ -3760,8 +3781,19 @@ fn refresh_window_retains_cleared_draft_originals_after_reload_failure() {
 /// which can ([`pdf_tests::tabbed_document`]), and a fourth whose pages
 /// draw only if a hide condition holds ([`hidable_unprintable_document`]).
 pub(super) fn preview_fixture() -> (Box<dyn DataProvider>, impl Fn() -> Vec<String>) {
+    preview_fixture_storing(None)
+}
+
+/// [`preview_fixture`] in a file that stores the page setup `page_format`
+/// (`[2, 87]`), if any.
+pub(super) fn preview_fixture_storing(
+    page_format: Option<Vec<u8>>,
+) -> (Box<dyn DataProvider>, impl Fn() -> Vec<String>) {
     let (provider, events, server) = report_server(false, None);
-    server.lock().unwrap().preview_layouts = true;
+    let mut file = server.lock().unwrap();
+    file.preview_layouts = true;
+    file.page_format = page_format;
+    drop(file);
     (provider, events)
 }
 

@@ -549,7 +549,7 @@ fn static_pictures_embed_once_in_pdf_and_fake_print_and_bad_images_refuse_atomic
     assert_eq!(text.matches("/SMask").count(), 1);
     // The header PNG's unit square, top row first, covers its whole frame
     // (layout 320, 16 to 480, 64, inside the printer's margins).
-    let margins = om_layout::paper::printer_margins();
+    let margins = om_layout::paper::PaperSettings::default().printer_margins();
     assert!(text.contains(&format!(
         "160 0 0 48 {} {} cm",
         margins.left + 320.0,
@@ -1607,8 +1607,8 @@ fn sliding_address_blocks_close_up_and_resize_parts_in_pdf_print_and_preview_pag
     )
     .unwrap();
     assert_eq!(fixed.pages.len(), 3);
-    // The printer's margins (`printer_margins`), a 40-point header and footer.
-    let margins = om_layout::paper::printer_margins();
+    // US Letter's printer margins, a 40-point header and footer.
+    let margins = om_layout::paper::PaperSettings::default().printer_margins();
     let (first, footer) = (margins.top + 40.0, 792.0 - margins.bottom - 40.0);
     let mut tops = Vec::new();
     let mut top = first;
@@ -3787,6 +3787,94 @@ fn checkbox_sets_print_the_list_and_mark_each_records_choices() {
         .unwrap()
         .value_list_key = 0;
     assert_eq!(render(&layout, &mut rows).unwrap_err().code, 3);
+}
+
+/// The relationship returns both offices, but the host withholds the first.
+/// The one printable row belongs to the second office, numbered 1.
+#[test]
+fn a_withheld_office_takes_no_space_in_a_printed_portal() {
+    use om_data::host::{privilege_set::Allow, security::SetAccess};
+
+    let temporary = tempfile::tempdir().unwrap();
+    let path = temporary.path().join("offices.pdf");
+    let mut print = ScriptStep::new(43);
+    print.flags = flag::NO_INTERACT;
+    let mut c = client(vec![
+        pdf(&crate::scripting::files::file_line(&path), false),
+        var("$pdf", "Get ( LastError )"),
+        print,
+        exit("$pdf & \"|\" & Get ( LastError )"),
+    ]);
+    let fake = Arc::new(crate::printing::tests::Fake::default());
+    c.session.set_print_dispatcher(fake.clone());
+    let portal = LayoutObject {
+        id: 40,
+        object_type: 9,
+        bounds: Some(rect(12.0, 90.0, 300.0, 40.0)),
+        portal: Some(om_layout::PortalObject {
+            table_alias_key: 7,
+            num_rows: 1.0,
+            initial_row: 1,
+            ..Default::default()
+        }),
+        children: vec![41, 42],
+        ..Default::default()
+    };
+    let mut district = field(41, 10, rect(4.0, 4.0, 140.0, 24.0));
+    district.parent = Some(40);
+    district
+        .field_obj
+        .as_mut()
+        .unwrap()
+        .field_spec
+        .as_mut()
+        .unwrap()
+        .table_key = 7;
+    let mut number = label(
+        42,
+        "Office {{RecordNumber}}",
+        rect(150.0, 4.0, 140.0, 24.0),
+        12.0,
+        false,
+    );
+    number.parent = Some(40);
+    let mut layout = document();
+    layout.layout.objects = ObjectStore {
+        root: vec![40],
+        objects: vec![portal, district, number],
+        ..Default::default()
+    };
+    {
+        let mut server = c.server.lock().unwrap();
+        let SetAccess::Custom(mut rules) = print_tests::no_print_no_export() else {
+            unreachable!()
+        };
+        rules.prints = true;
+        rules.exports = true;
+        let mut offices = rules.default.clone();
+        offices.actions.view = Allow::Limited(vec![1]);
+        rules.tables.insert(vec![7], offices);
+        server.set_access = Some(SetAccess::Custom(rules));
+        server.pdf_rows = vec![7];
+        server.report_groups = true;
+        server.refresh_render = Some(layout);
+    }
+    c.run_in(WindowState {
+        layout: Some(1),
+        record: Some(7),
+        ..Default::default()
+    });
+    assert_eq!(
+        c.result(),
+        "0|0",
+        "{:?}",
+        crate::scripting::host::last_failure()
+    );
+    let bytes = std::fs::read(path).unwrap();
+    assert_eq!(fake.jobs.lock().unwrap()[0].bytes, bytes);
+    let text = String::from_utf8_lossy(&bytes);
+    assert_eq!(text_origins(&text, 1, "Office 1").len(), 1);
+    assert_eq!(text_origins(&text, 1, "East").len(), 1);
 }
 
 /// A portal prints the rows it shows without scrolling (#263), as Browse

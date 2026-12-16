@@ -2204,7 +2204,9 @@ fn rasterize_icon(
 /// A button's icon square in `bounds`, ignoring inner padding: its side the
 /// icon size, at most the frame's; alone in the middle of the frame, or,
 /// with a label, centered 6 points plus half its side from the left edge,
-/// the label then starting its side plus 10 points from that edge.
+/// the label then starting its side plus 10 points from that edge. As in
+/// Browse, a frame too narrow for the icon and those 6 points takes the
+/// inset in, so the icon stays inside ([`crate::document::button_icon_inset`]).
 fn icon_square(object: &LayoutObject, bounds: &Rect, label: &str) -> Option<Rect> {
     let button = object.button.as_ref().filter(|b| b.library_key != 0)?;
     let side = f64::from(button.icon_size.max(1))
@@ -2214,7 +2216,7 @@ fn icon_square(object: &LayoutObject, bounds: &Rect, label: &str) -> Option<Rect
     let x = if label.is_empty() {
         (bounds.left + bounds.right) / 2.0
     } else {
-        bounds.left + side / 2.0 + 6.0
+        bounds.left + side / 2.0 + crate::document::button_icon_inset(6.0, bounds.width(), side)
     };
     let y = (bounds.top + bounds.bottom) / 2.0;
     Some(Rect {
@@ -3221,9 +3223,13 @@ fn report_object<'a>(
     // 5.5.2).
     let hide = object.flags & 0x4 != 0;
     let options = object.flags & !printed_flags(object.kind()) & !alignment_flags(layout, object);
+    // Browse also turns buttons, and Text and buttons by a half turn;
+    // reports turn only Text by a quarter turn.
     let unsupported_turn = match LabelTurn::read(object) {
         None if !clockwise_picture(object) => true,
         Some(LabelTurn::Upright) => false,
+        Some(LabelTurn::Half) => true,
+        Some(_) if object.kind() != ObjectKind::Text => true,
         _ => in_portal.is_some() || sliding_way(layout, object, part).is_some(),
     };
     let unsupported = if unsupported_turn {

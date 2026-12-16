@@ -185,6 +185,47 @@ fn edits_text(event: &egui::Event) -> bool {
     )
 }
 
+/// The keys that move to another field depend on the field's options.
+#[derive(Clone, Copy)]
+struct FieldTraversal {
+    enter: bool,
+    return_key: bool,
+}
+
+impl FieldTraversal {
+    fn matches(self, event: &egui::Event) -> bool {
+        crate::document::tab_key(event).is_some()
+            || (self.enter && crate::keypad::is_enter_press(event))
+            || (self.return_key && crate::keypad::is_return_press(event))
+    }
+}
+
+/// Insert has first claim on Command-minus and Shift-Command-N while
+/// editing. The input queue and the menu dispatcher must agree on them.
+fn insert_shortcut(event: &egui::Event) -> Option<u16> {
+    let egui::Event::Key {
+        key,
+        pressed: true,
+        modifiers,
+        ..
+    } = event
+    else {
+        return None;
+    };
+    let (required, step) = match key {
+        Key::Minus => (Modifiers::COMMAND, steps::INSERT_CURRENT_DATE),
+        Key::Semicolon => (Modifiers::COMMAND, steps::INSERT_CURRENT_TIME),
+        Key::N => (
+            Modifiers::COMMAND.plus(Modifiers::SHIFT),
+            steps::INSERT_CURRENT_USER_NAME,
+        ),
+        Key::I => (Modifiers::COMMAND, steps::INSERT_FROM_INDEX),
+        Key::Quote => (Modifiers::COMMAND, steps::INSERT_FROM_LAST_VISITED),
+        _ => return None,
+    };
+    modifiers.matches_logically(required).then_some(step)
+}
+
 /// A menu step on the field entered: a menu shown outside egui (the macOS
 /// system menu bar, OpenMaker Go's) runs it on the field it was chosen for.
 fn native_field_step(step: u16) -> bool {
@@ -2027,12 +2068,17 @@ impl OpenMakerApp {
                 && self.w.connection_lost.is_none()
                 && self.w.layout_workspace.has_changes()
                 && !self.w.layout_workspace.edits_held(),
-            layout_revert: self.w.mode == Mode::Layout
-                && self.w.session.as_ref().is_some_and(|session| {
-                    let workspace = &self.w.layout_workspace;
-                    !workspace.edits_held()
-                        && (workspace.has_changes() || workspace.draft_edits(session).1)
-                }),
+            layout_revert: self.w.session.as_ref().is_some_and(|session| {
+                let workspace = &self.w.layout_workspace;
+                if workspace.edits_held() {
+                    return false;
+                }
+                if self.w.mode == Mode::Layout {
+                    workspace.has_changes() || workspace.draft_edits(session).1
+                } else {
+                    self.w.connection_lost.is_some() && workspace.has_changes()
+                }
+            }),
             layout_history: if input {
                 self.layout_history_commands(ctx)
             } else {
@@ -3264,7 +3310,7 @@ impl OpenMakerApp {
         // own may not be seen (a Wayland session). They were read as the
         // command was chosen, before any close of the front file.
         let asking = matches!(launch, Launch::OpenFile { asking: true })
-            || ctx.input(|i| i.modifiers.shift || i.modifiers.alt);
+            || crate::file_panel::asks_for_account(ctx);
         let wake = ctx.clone();
         let shown =
             crate::file_panel::FilePanel::show(request, parent, move || wake.request_repaint());
@@ -3319,7 +3365,7 @@ impl OpenMakerApp {
     fn open_chosen(&mut self, ctx: &egui::Context, path: std::path::PathBuf, asking: bool) {
         self.open_file = None;
         if self.status == ConnectStatus::Idle && self.w.session.is_none() {
-            let ask = asking || ctx.input(|i| i.modifiers.shift || i.modifiers.alt);
+            let ask = asking || crate::file_panel::asks_for_account(ctx);
             self.open_local_with(
                 ctx,
                 om_data::LocalFile {
@@ -4096,6 +4142,19 @@ impl OpenMakerApp {
             .and_then(|object| object.field_obj.as_ref())
     }
 
+    fn field_traversal(&self, enter_keys: bool) -> FieldTraversal {
+        let field = self.active_field_object();
+        FieldTraversal {
+            enter: enter_keys && field.is_some_and(om_layout::FieldObject::next_object_on_enter),
+            return_key: field.is_some_and(om_layout::FieldObject::next_object_on_return),
+        }
+    }
+
+    fn insert_shortcuts_enabled(&self) -> bool {
+        self.text_field_entered()
+            && self.menu_commands() != om_data::host::privilege_set::MenuCommands::Minimum
+    }
+
     fn shortcuts(&self, ui: &Ui, actions: &mut Vec<Action>) {
         let open = self.w.session.is_some();
         // Document shortcuts must not act through dialogs or while searching
@@ -4120,8 +4179,7 @@ impl OpenMakerApp {
         let mut record_move = Vec::new();
         // Insert's shortcuts, into the field entered (the menu's own
         // availability: Editing only keeps them too).
-        let inserts = self.text_field_entered()
-            && self.menu_commands() != om_data::host::privilege_set::MenuCommands::Minimum;
+        let inserts = self.insert_shortcuts_enabled();
         // Copy with no field entered or other widget typing: the record's
         // (Edit > Copy's availability).
         let record_copy = browse
@@ -4143,17 +4201,9 @@ impl OpenMakerApp {
         let enter_keys = browse
             && !egui::Popup::is_any_open(ui.ctx())
             && (self.w.document.active.is_some() || !typing);
-        let field = self.active_field_object();
-        // Return goes on as the field that receives it draws
-        // (`document::return_goes_on`).
-        let enter_goes_next =
-            enter_keys && field.is_some_and(om_layout::FieldObject::next_object_on_enter);
-        let return_goes_next = field.is_some_and(om_layout::FieldObject::next_object_on_return);
-        let traverses_fields = |event: &egui::Event| {
-            crate::document::tab_key(event).is_some()
-                || (enter_goes_next && crate::keypad::is_enter_press(event))
-                || (return_goes_next && crate::keypad::is_return_press(event))
-        };
+        let traversal = self.field_traversal(enter_keys);
+        let enter_goes_next = traversal.enter;
+        let traverses_fields = |event: &egui::Event| traversal.matches(event);
         // A commit or record key after typing in the same frame waited for
         // this one: the editor has applied the typing (below). It goes back
         // only in the next frame, and only to the file, mode, layout, record
@@ -4324,30 +4374,15 @@ impl OpenMakerApp {
                     || input.events.iter().any(traverses_fields)
                     || self.has_pending_keystroke(traverses_fields);
                 // Before New Record: egui's match of Command-N ignores Shift.
-                for (modifiers, key, step) in [
-                    (Modifiers::COMMAND, Key::Minus, steps::INSERT_CURRENT_DATE),
-                    (
-                        Modifiers::COMMAND,
-                        Key::Semicolon,
-                        steps::INSERT_CURRENT_TIME,
-                    ),
-                    (
-                        Modifiers::COMMAND.plus(Modifiers::SHIFT),
-                        Key::N,
-                        steps::INSERT_CURRENT_USER_NAME,
-                    ),
-                    (Modifiers::COMMAND, Key::I, steps::INSERT_FROM_INDEX),
-                    (
-                        Modifiers::COMMAND,
-                        Key::Quote,
-                        steps::INSERT_FROM_LAST_VISITED,
-                    ),
-                ] {
-                    if input.consume_shortcut(&KeyboardShortcut::new(modifiers, key)) && !traversing
-                    {
+                input.events.retain(|event| {
+                    let Some(step) = insert_shortcut(event) else {
+                        return true;
+                    };
+                    if !traversing {
                         actions.push(Action::FieldMenuStep(step, 0, Box::new(target.clone())));
                     }
-                }
+                    false
+                });
             }
             // With no field entered, Copy copies the record, as Edit > Copy
             // does then (`menubar::edit_menu`).
@@ -5608,7 +5643,7 @@ impl OpenMakerApp {
             Action::ShowOpenFile => {
                 // Read now: a close of the front file comes first, and the
                 // keys may be let go meanwhile.
-                let asking = ctx.input(|i| i.modifiers.shift || i.modifiers.alt);
+                let asking = crate::file_panel::asks_for_account(ctx);
                 self.launch(ctx, Launch::OpenFile { asking });
             }
             Action::ShowHome(tab) => self.launch(ctx, Launch::Home(tab)),
@@ -7248,6 +7283,7 @@ impl OpenMakerApp {
             (name, occurrence),
             def,
             in_menus,
+            &session.paper.clone().unwrap_or_default(),
         ));
     }
 
@@ -7484,8 +7520,7 @@ impl OpenMakerApp {
                 Err(PollError::Stopped) => {
                     if !self.worker_stopped {
                         self.worker_stopped = true;
-                        self.script.closing_windows.clear();
-                        self.script.closing_peer = None;
+                        self.stop_worker_scripts();
                         // No answer will come for what waits on one.
                         self.part_setup = None;
                         // Hidden windows too, which Quit counts.
@@ -10147,6 +10182,11 @@ mod tests {
 
     #[test]
     fn reverting_a_disconnected_layout_draft_allows_close() {
+        check_offline_layout_revert(Mode::Layout);
+        check_offline_layout_revert(Mode::Browse);
+    }
+
+    fn check_offline_layout_revert(mode: Mode) {
         let ctx = egui::Context::default();
         let mut app = OpenMakerApp::new(Box::new(om_data::mock::MockProvider::new()));
         app.w = window_with_records(1, &["Ada"]);
@@ -10166,11 +10206,31 @@ mod tests {
             },
         );
         let commands = |app: &OpenMakerApp| {
-            app.with_menu_context(&ctx, true, false, None, |menu| {
-                (menu.layout_edit, menu.layout_revert)
-            })
+            use crate::menu_record::{Recorder, Row};
+            let mut items = Vec::new();
+            app.with_menu_context(&ctx, true, true, None, |context| {
+                menubar::menus(context, &mut Vec::new(), &mut |title, rows| {
+                    if title == "Layouts" {
+                        let mut chosen = None;
+                        let mut menu = Recorder::new(title.into(), &mut chosen, false, false);
+                        rows(&mut menu);
+                        items = menu.rows;
+                    }
+                });
+            });
+            let enabled = |name: &str| {
+                items.iter().any(
+                    |row| matches!(row, Row::Item { label, enabled: true, .. } if label == name),
+                )
+            };
+            (enabled("Save Layout"), enabled("Revert Layout"))
         };
         assert_eq!(commands(&app), (true, true));
+        // A script can leave the draft in Browse before the host disconnects.
+        app.w.mode = mode;
+        if mode == Mode::Browse {
+            assert_eq!(commands(&app), (false, false));
+        }
         app.lose_connection(&DataError::new("Connection lost"));
         assert!(app.w.connection_lost.is_some());
         assert_eq!(commands(&app), (false, true));
@@ -10181,6 +10241,8 @@ mod tests {
         app.apply(&ctx, Action::DismissAlert);
         app.apply(&ctx, Action::RevertLayout);
         assert!(!app.layout_unsaved());
+        assert!(app.w.session.is_some());
+        assert_eq!(commands(&app), (false, false));
         app.apply(&ctx, Action::CloseWindow);
         assert!(app.w.session.is_none());
         assert!(app.error.is_none());
