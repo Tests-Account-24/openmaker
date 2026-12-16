@@ -1113,11 +1113,15 @@ Browse shows no authoring part tabs or object kind captions.
     checked+focus (16) when checked.
   - A selected container field draws In Focus too, under its selection
     ring, which stays: re/containers.md documents that a click shows it.
+    A selection, and the layout's own field's editor, are of the first
+    repetition: a later repetition draws In Focus only when its own
+    control has the focus.
   - The six starters' themes give fields a blue border (0, 0.44, 0.81) In
     Focus, and their "fill-container" style an opaque white fill too. Their
     plain edit boxes draw only the bottom line, so that line turns blue.
   - The look comes from the file's theme only. A theme with no In Focus
-    style draws the field as before.
+    style draws a focused field as before, except under the pointer: there
+    focus+hover falls back to the theme's Hover style, if it has one.
 
   FileMaker Pro 26.0.3 draws a focused field of the layout's own table on
   the Contacts starter as OpenMaker does
@@ -1134,7 +1138,12 @@ Browse shows no authoring part tabs or object kind captions.
     ([#2309](https://github.com/OpenMaker-Dev/openmaker/issues/2309)), and a
     button with the keyboard focus;
   - the field's text, which keeps the Normal state's font and color (no
-    starter theme changes them In Focus).
+    starter theme changes them In Focus);
+  - an object over a focused field in the same layer: the pointer on that
+    object still draws the field in focus+hover;
+  - a container in a portal row of the layout's own found set, which a
+    click does not select, so it draws neither the ring nor In Focus
+    ([#2322](https://github.com/OpenMaker-Dev/openmaker/issues/2322)).
 - The occurrence mapping accepts only the catalog encoding verified in real
   files; other encodings report an error.
 

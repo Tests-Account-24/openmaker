@@ -128,6 +128,10 @@ pub(crate) struct DocumentState {
     portal_tab_trigger: bool,
     /// `tab_stops` as the last frame painted them.
     painted_stops: Vec<TabStop>,
+    /// The focused widget and the related field and object its stop in
+    /// `painted_stops` names, looked up once a frame for each focused
+    /// widget (`focused_related`).
+    focused_stop: Option<(egui::Id, Option<(RelatedField, u64)>)>,
     /// A Tab or Shift-Tab taken in the last frame (`resolve_tab`): its
     /// direction, the stop that had the focus (none: no widget had it),
     /// and the input events that came after it in that frame, which go
@@ -1367,6 +1371,25 @@ impl DocumentState {
         ((field.layout, field.parent, stop.row?.0) == (layout, parent, portal)).then_some(field.row)
     }
 
+    /// The related field, and the object showing it, whose control is the
+    /// focused widget `focused`, by the last frame's Tab stops
+    /// (`field_shows_focus`). Each field's frame asks before it is painted:
+    /// the stops are searched again only when the focus has moved.
+    fn focused_related(&mut self, focused: egui::Id) -> Option<(RelatedField, u64)> {
+        match self.focused_stop {
+            Some((id, key)) if id == focused => key,
+            _ => {
+                let key = self
+                    .painted_stops
+                    .iter()
+                    .find(|stop| stop.widget == focused)
+                    .and_then(|stop| stop.key);
+                self.focused_stop = Some((focused, key));
+                key
+            }
+        }
+    }
+
     /// A related field object of the current record, on `parent`, that
     /// this frame painted (#859): in portal row `row`, or on the layout.
     fn note_related_stop(
@@ -2114,6 +2137,7 @@ impl DocumentState {
         }
         self.clear_seen_focus();
         self.painted_stops = std::mem::take(&mut self.tab_stops);
+        self.focused_stop = None;
         self.portal_tab_trigger = false;
         // Keys that waited for a Tab's field far longer than Browse would
         // let them (it is not drawn) are dropped rather than typed later.
@@ -5133,20 +5157,24 @@ fn field_has_focus(
 /// theme's In Focus state (layout-model.md 6.4). Through, whatever the
 /// control (edit box, pop-up menu, drop-down list, calendar, checkbox or
 /// radio set):
-/// - the layout's own field's editor (`own`: `field_has_focus`);
-/// - a Find request's criterion (`find_field`);
+/// - a Find request's criterion (`find_field`), with or without records;
+/// - the layout's own field's editor (`own`: `field_has_focus`), and a
+///   selected container's selection (`select_container`,
+///   `select_related_container`): both are of the field's first
+///   repetition only;
 /// - a related field's control, on the layout or in a portal row, or that
 ///   of a later repetition of the layout's own field (`related_field`,
 ///   `paint_related_option_set`). It is drawn after the field's frame,
-///   under an id made from the record it shows, so the last frame's Tab
-///   stop for this object, cell and record names it (`note_related_stop`),
-///   as `focused_portal_row` finds the portal's row;
-/// - a selected container's selection (`select_container`,
-///   `select_related_container`).
+///   under an id made from the record it shows and the row it is in, so
+///   the last frame's Tab stop for this object, cell and record names it
+///   (`note_related_stop`), as `focused_portal_row` finds the portal's
+///   row, if its id is the one this row would give it: a re-read that
+///   moved the record to another row leaves the focus on the old row's
+///   editor, which egui then drops.
 fn field_shows_focus(
     ui: &Ui,
     session: &Session,
-    state: &DocumentState,
+    state: &mut DocumentState,
     (layout, object): (&Layout, &LayoutObject),
     (record_index, portal, own): (u64, Option<PortalRow>, bool),
     finding: bool,
@@ -5154,11 +5182,16 @@ fn field_shows_focus(
     if object.kind() != ObjectKind::Field {
         return false;
     }
+    if finding {
+        let id = ui.scope_id().with(("find", layout.id, object.id));
+        return ui.memory(|memory| memory.has_focus(id));
+    }
     let Some((_, record)) = session.record_at(record_index) else {
         return false;
     };
+    let first = object.field_spec().is_none_or(|spec| spec.repetition <= 1);
     if let Some(selection) = state.container.as_ref().filter(|selection| {
-        !finding
+        first
             && (selection.layout, selection.record, selection.object)
                 == (layout.id, record.id, object.id)
     }) {
@@ -5170,31 +5203,24 @@ fn field_shows_focus(
             _ => false,
         };
     }
-    if own {
+    if own && first {
         return true;
     }
     let Some(focused) = ui.memory(|memory| memory.focused()) else {
         return false;
     };
-    if finding {
-        return focused == ui.scope_id().with(("find", layout.id, object.id));
-    }
     let cell = object.field_spec().and_then(|spec| {
         om_data::rules::cell_of(
             spec.field_id()?,
             u32::try_from(spec.repetition.max(1)).ok()?,
         )
     });
-    state
-        .painted_stops
-        .iter()
-        .find(|stop| stop.widget == focused)
-        .and_then(|stop| stop.key)
-        .is_some_and(|(field, of)| {
-            of == object.id
-                && (field.layout, field.parent, Some(field.field)) == (layout.id, record.id, cell)
-                && portal.is_none_or(|row| field.row == RelatedRow::Record(row.record))
-        })
+    state.focused_related(focused).is_some_and(|(field, of)| {
+        of == object.id
+            && (field.layout, field.parent, Some(field.field)) == (layout.id, record.id, cell)
+            && portal.is_none_or(|row| field.row == RelatedRow::Record(row.record))
+            && ui.scope_id().with(("related", field, object.id)) == focused
+    })
 }
 
 /// A focused field's state: In Focus (4), or focus+hover (9) while the
