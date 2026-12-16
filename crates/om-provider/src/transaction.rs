@@ -1733,6 +1733,12 @@ impl NativeProvider {
                 .map(|(_, reuse)| &reuse.stamp)
                 .or(draws.stamp.as_ref()),
         )?;
+        // What its auto-entries that do not replace an existing value
+        // entered now stays through its later edits and at its commit
+        // (auto-entry.md, "A changed input before the first commit"): its
+        // context keeps it (`kept_from_creation`).
+        let entered = (&created.values, &created.formatted);
+        plan.keep_entered_at_creation(&mut context, entered, &cells);
         if plan.has_commit_history() {
             context.creation_defaults.get_or_insert_default().history =
                 Some(HistoryAtCreation::Empty);

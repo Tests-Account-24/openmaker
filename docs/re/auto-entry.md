@@ -1637,6 +1637,35 @@ Not measured: an unstored calculation over a related or global field, a
 chain of unstored calculations, a summary of another kind or over a
 sorted found set, and FileMaker Pro's own data entry.
 
+## A changed input before the first commit
+
+[O, FileMaker Pro 26.1.1 on macOS, a disposable local file,
+[#1451](https://github.com/OpenMaker-Dev/openmaker/issues/1451)]
+SourceTime is a Timestamp with the creation timestamp option.
+OriginalYear and LiveYear are Number fields that auto-enter
+`Year ( SourceTime )`, OriginalYear with "Do not replace existing value"
+on (option word `0x8`), LiveYear with it off (`0x88`). A script ran New
+Record, Set Field by Name on SourceTime and Commit Records, and read the
+fields after each step. Both fields held 2026 after New Record.
+
+| Set Field by Name before the first commit | OriginalYear / LiveYear |
+|---|---|
+| Clear SourceTime | 2026 / empty |
+| Set SourceTime to 1/2/2020 3:45 PM | 2026 / 2020 |
+
+Each step returned 0, and the closed file's cells agreed with the values
+read right after Set Field.
+
+- A non-replacing auto-entry keeps the nonempty value New Record gave it
+  when an input changes before the first commit, as it does after one.
+  A replacing one follows the input; clearing the input clears it.
+- [I] Set Field on the non-replacing field itself still sets it.
+
+Not measured: a non-replacing value that was empty after New Record (in
+the FileMaker Server s44 run above, A2 was filled by a Set Field before
+the first commit), formulas reading related records, lookups or
+`Random`, the user's typing, Duplicate Record and a hosted file.
+
 ## Creation Date with a calculated auto-entry value
 
 FileMaker Pro 26.1.1 kept both options on one local Date field after
