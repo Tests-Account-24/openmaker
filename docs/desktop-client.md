@@ -966,9 +966,10 @@ Browse shows no authoring part tabs or object kind captions.
   Picture cannot show, a PDF without its header, a file the player would
   not play) is refused with 734 or 700 before an edit is prepared or data
   uploaded. [Container menus and file dialogs](re/containers.md#desktop-menus-and-file-dialogs-2026-11-02)
-- Button icons come from the file's library root `31` as the original SVG,
-  colored through the icon component's style; no application icon is
-  substituted for a file's library image.
+- Buttons and popover buttons use the file's own library icons (root
+  `31`), even when only a popover button uses an image on the layout
+  ([#1061](https://github.com/OpenMaker-Dev/openmaker/issues/1061)).
+  The icon component's style colors the original SVG.
 - In Browse and Layout mode, a labeled button reserves its inner border's
   padding before placing the text and icon. This leaves room for a separate
   control over the edge of the button without changing the clickable area
