@@ -2625,7 +2625,11 @@ the starting occurrence, must be as FileMaker Pro writes them. It holds:
   formulas, numeric spellings, locales and imports are inferred.
   Relookup through this auto-entered key returns error 3. Hosted
   and routed writes, Server and Go still refuse this lookup.
-  [Manage Database cannot create it yet](https://github.com/OpenMaker-Dev/openmaker/issues/1435);
+  Manage Database saves it in a file on this computer, where the record
+  rules judge it
+  ([#1435](https://github.com/OpenMaker-Dev/openmaker/issues/1435);
+  [schema-manager.md](schema-manager.md#what-it-refuses-error-3-nothing-staged)).
+  How FileMaker Pro's own Manage Database authors it is unmeasured;
 - a local English MDY, value-indexed Date field (`0x80000400`, no
   validation, one repetition) copying plain Text through one unsorted
   equality on ordinary Text keys. Mode 0 keeps the prior date for an

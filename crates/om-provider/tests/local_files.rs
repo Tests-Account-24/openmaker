@@ -2910,6 +2910,192 @@ fn manage_database_saves_a_new_relationship_in_a_local_file() {
     again.close();
 }
 
+/// A lookup Manage Database's own checks do not know, from a Number key to
+/// an indexed Text calculation
+/// ([#1435](https://github.com/OpenMaker-Dev/openmaker/issues/1435)), is
+/// saved in a file on this computer because the record rules perform it
+/// (record-writes.md, Lookups): in a new file, Number auto-enters 5
+/// without replacing a value, and Caption looks up the Caption of the
+/// first Codes record whose Key, a stored and indexed calculation of its
+/// Code, is the Number's text. While Number is not auto-entered so, or
+/// once its auto-entry would replace a value, the rules cannot perform
+/// the lookup, and the change is refused. After the file opens again, New
+/// Record copies the caption of `5`, and Set Field with the text `05` that
+/// of `05`, not of `5.0` or `5`.
+#[test]
+fn a_lookup_from_a_number_to_a_text_calculation_is_saved_in_a_local_file() {
+    use om_data::calc_field::CalculationField;
+    use om_data::field_options::{
+        AutoCalculation, AutoEnterValue, FieldOptions, Indexing, Lookup, NoMatch, OptionFormula,
+    };
+    use om_data::layout_catalog::LayoutRequest;
+    use om_data::new_file::{blank, internal_creation, NewFile};
+    use om_data::{FieldKind, RelationshipMatch, RelationshipSide, SchemaChange, ScriptWrite};
+    let folder = Folder::new("number-text-lookup");
+    let path = folder.0.join("Lookups.fmp12");
+    let new = NewFile {
+        name: "Lookups".into(),
+        locale: om_calc::Locale::en_us(),
+        user: "Tester".into(),
+        time: om_collate::timestamp_key("12/16/2026 12:00:00", om_collate::DateOrder::MonthDayYear)
+            .unwrap(),
+        internal_creation: internal_creation(1_797_422_400),
+    };
+    let mut next = 0u8;
+    let bytes = blank(&new, &mut |out: &mut [u8]| {
+        for byte in out {
+            next = next.wrapping_add(1);
+            *byte = next;
+        }
+    })
+    .unwrap();
+    std::fs::write(&path, bytes).unwrap();
+    let open = || {
+        let mut provider = clean_client();
+        provider
+            .open_local(&local(&path, Some(("Admin", ""))))
+            .unwrap();
+        provider
+    };
+
+    let mut provider = open();
+    let schema = provider.begin_schema_edit().unwrap();
+    let lookups = schema.tables[0].id;
+    let starting = schema.occurrences[0].id;
+    let schema = provider
+        .apply_schema_change(SchemaChange::CreateTable {
+            name: "Codes".into(),
+            comment: String::new(),
+        })
+        .unwrap();
+    let codes = schema.tables.iter().find(|t| t.name == "Codes").unwrap().id;
+    let related = schema
+        .occurrences
+        .iter()
+        .find(|o| o.table_id == Some(codes))
+        .unwrap()
+        .id;
+    let mut stage = |change: SchemaChange| provider.apply_schema_change(change);
+    let field = |schema: &om_data::DatabaseSchema, table: u64, name: &str| {
+        let field = schema
+            .table(table)
+            .and_then(|t| t.fields.iter().find(|f| f.name == name))
+            .unwrap();
+        (field.id, field.options.clone())
+    };
+    let create = |table_id, name: &str, data_type| SchemaChange::CreateField {
+        table_id,
+        name: name.into(),
+        data_type,
+        comment: String::new(),
+    };
+    let set = |table_id, field_id, options: FieldOptions| SchemaChange::SetFieldOptions {
+        table_id,
+        field_id,
+        options: Box::new(options),
+    };
+    stage(create(codes, "Code", FieldKind::Text)).unwrap();
+    let schema = stage(create(codes, "Caption", FieldKind::Text)).unwrap();
+    let (caption, _) = field(&schema, codes, "Caption");
+    let mut calculation = CalculationField::new("Code", related);
+    calculation.storage.indexing = Indexing::Minimal;
+    let schema = stage(SchemaChange::CreateCalculationField {
+        table_id: codes,
+        name: "Key".into(),
+        comment: String::new(),
+        calculation,
+    })
+    .unwrap();
+    let (key, _) = field(&schema, codes, "Key");
+    stage(create(lookups, "Number", FieldKind::Number)).unwrap();
+    let schema = stage(create(lookups, "Caption", FieldKind::Text)).unwrap();
+    let (number, plain) = field(&schema, lookups, "Number");
+    let (looked_up, options) = field(&schema, lookups, "Caption");
+    stage(SchemaChange::CreateRelationship {
+        left_occurrence: starting,
+        right_occurrence: related,
+        matches: vec![RelationshipMatch {
+            left_field: number,
+            operator: 0,
+            right_field: key,
+        }],
+        left: RelationshipSide::default(),
+        right: RelationshipSide::default(),
+    })
+    .unwrap();
+    let mut lookup = options.unwrap();
+    lookup.auto_enter.value = AutoEnterValue::LookedUp(Some(Lookup {
+        from: starting,
+        to: related,
+        copied: caption,
+        copy_empty: false,
+        no_match: NoMatch::DoNotCopy,
+    }));
+    let auto_entered = |replace_existing| {
+        let mut options = plain.clone().unwrap();
+        options.auto_enter.value = AutoEnterValue::Calculated(AutoCalculation {
+            formula: OptionFormula::new("5", starting),
+            replace_existing,
+            skip_when_empty: true,
+        });
+        options
+    };
+    // The record rules match a Number key by its text only when it is
+    // auto-entered without replacing a value.
+    let refused = stage(set(lookups, looked_up, lookup.clone())).unwrap_err();
+    assert_eq!(refused.code, Some(3), "{refused:?}");
+    stage(set(lookups, number, auto_entered(false))).unwrap();
+    stage(set(lookups, looked_up, lookup)).unwrap();
+    let refused = stage(set(lookups, number, auto_entered(true))).unwrap_err();
+    assert!(refused.message.contains("“Caption”"), "{refused:?}");
+    provider.commit_schema_changes().unwrap();
+    let main = layout(&mut provider, "Lookups");
+    let codes_layout = provider
+        .create_layout(LayoutRequest {
+            name: "Codes".into(),
+            occurrence: related,
+            like: Some(main),
+        })
+        .unwrap()
+        .layout;
+    provider.close();
+
+    let mut provider = open();
+    for (code, label) in [("05", "Zero"), ("5.0", "Dot"), ("5", "Exact")] {
+        provider
+            .create_record(
+                codes_layout,
+                FieldChanges::from([
+                    ("Code".to_owned(), Some(code.to_owned())),
+                    ("Caption".to_owned(), Some(label.to_owned())),
+                ]),
+            )
+            .unwrap();
+    }
+    let created = provider.create_record(main, FieldChanges::new()).unwrap();
+    let set = provider.create_record(main, FieldChanges::new()).unwrap();
+    provider
+        .write_record(&ScriptWrite {
+            layout: main,
+            record: Some(set.id),
+            cells: [(number, Some("05".to_owned()))].into(),
+            ..ScriptWrite::default()
+        })
+        .unwrap();
+    provider.close();
+
+    let file = om_hbam::HbamFile::open(&path).unwrap();
+    let rows = file.records(lookups).unwrap();
+    let cell = |id: i64, field: u64| {
+        let row = rows.iter().find(|r| r.id == id as u64).unwrap();
+        row.text(field).transpose().unwrap()
+    };
+    assert_eq!(cell(created.id, number).as_deref(), Some("5"));
+    assert_eq!(cell(created.id, looked_up).as_deref(), Some("Exact"));
+    assert_eq!(cell(set.id, number).as_deref(), Some("05"));
+    assert_eq!(cell(set.id, looked_up).as_deref(), Some("Zero"));
+}
+
 /// Calculation fields made through the local-file path (#432), for
 /// FileMaker's own tools to open the file afterwards (schema-manager.md,
 /// "Validation"): a concatenation, an `IsEmpty` test, a constant and

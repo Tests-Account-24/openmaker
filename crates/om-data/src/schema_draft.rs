@@ -298,6 +298,37 @@ pub struct SchemaDraft {
     /// The host converts stored values for a type change as FileMaker
     /// Server does ([`SchemaDraft::with_host_conversion`]).
     host_converts: bool,
+    /// How the caller's record rules plan the file's tables
+    /// ([`SchemaDraft::with_record_rules`]).
+    rules: Option<RecordRules>,
+    /// Lookups the change being applied sets whose match fields
+    /// [`SchemaDraft::check_hop`] does not accept, by table and field, with
+    /// that refusal: the record rules judge them once the change is made
+    /// ([`SchemaDraft::apply`]).
+    unjudged: Vec<(Vec<u8>, Vec<u8>, DataError)>,
+}
+
+/// The rules OpenMaker's record writes plan a file's tables with
+/// (`rules::RecordPlan::from_desktop_file_schema`): the file's calculation
+/// schema, for its locale, custom functions and value lists, and whether
+/// they plan as for a file on this computer.
+#[derive(Clone, Debug)]
+struct RecordRules {
+    file: std::sync::Arc<crate::host::CalcSchema>,
+    local: bool,
+    planned: PlannedTables,
+}
+
+/// The tables, by key, whose lookups the record rules plan with the draft's
+/// catalogs as they are ([`SchemaDraft::rules_plan`]), worked out once for
+/// them. A copy starts again: the draft is copied to be changed.
+#[derive(Debug, Default)]
+struct PlannedTables(std::sync::OnceLock<BTreeSet<Vec<u8>>>);
+
+impl Clone for PlannedTables {
+    fn clone(&self) -> Self {
+        Self::default()
+    }
 }
 
 /// The error for a change the draft refuses.
@@ -1020,6 +1051,8 @@ impl SchemaDraft {
             formulas: FormulaSettings::default(),
             empty_tables: BTreeSet::new(),
             host_converts: false,
+            rules: None,
+            unjudged: Vec::new(),
         }
     }
 
@@ -1049,6 +1082,25 @@ impl SchemaDraft {
     /// hosted file's may be one that does not (#1267).
     pub fn with_host_conversion(mut self, converts: bool) -> Self {
         self.host_converts = converts;
+        self
+    }
+
+    /// The record rules the caller plans the file's tables with: `file`,
+    /// its calculation schema, and `local` as
+    /// `rules::RecordPlan::from_desktop_file_schema` takes it. A lookup
+    /// whose match fields the draft's own check does not accept is then
+    /// saved when these rules plan its table with it, as the draft would
+    /// save it ([`SchemaDraft::rules_plan`]); without them it is refused.
+    pub fn with_record_rules(
+        mut self,
+        file: std::sync::Arc<crate::host::CalcSchema>,
+        local: bool,
+    ) -> Self {
+        self.rules = Some(RecordRules {
+            file,
+            local,
+            planned: PlannedTables::default(),
+        });
         self
     }
 
@@ -1143,6 +1195,16 @@ impl SchemaDraft {
         let before = self.performable_options();
         let mut next = self.clone();
         next.apply_inner(change)?;
+        if let Some(rules) = &mut next.rules {
+            rules.planned = PlannedTables::default();
+        }
+        // A lookup the change sets that the draft's own check refuses for
+        // its match fields is saved only if the record rules plan it.
+        for (table, field, refusal) in std::mem::take(&mut next.unjudged) {
+            if next.related_options(&table, &field) != Some(true) {
+                return Err(refusal);
+            }
+        }
         next.keep_options(&before)?;
         *self = next;
         Ok(())
@@ -1183,9 +1245,13 @@ impl SchemaDraft {
                 decimal_comma: false,
             });
             parts.push(match &options.auto_enter.value {
-                AutoEnterValue::LookedUp(Some(lookup)) => self
-                    .check_lookup(table, &definition, &options, lookup)
-                    .is_ok(),
+                AutoEnterValue::LookedUp(Some(lookup)) => {
+                    match self.check_lookup(table, &definition, &options, lookup) {
+                        Ok(None) => true,
+                        Ok(Some(_)) => self.rules_plan(table),
+                        Err(_) => false,
+                    }
+                }
                 _ => false,
             });
         }
@@ -2139,7 +2205,14 @@ impl SchemaDraft {
                 None
             }
             (_, AutoEnterValue::LookedUp(Some(lookup))) => {
-                self.check_lookup(table, &definition, &new, lookup)?;
+                if let Some(refusal) = self.check_lookup(table, &definition, &new, lookup)? {
+                    if self.rules.is_none() {
+                        return Err(refusal);
+                    }
+                    // Judged once the lookup is in the catalog (`apply`).
+                    self.unjudged
+                        .push((table.to_vec(), field.to_vec(), refusal));
+                }
                 Some(vec![(lookup.from, lookup.to)])
             }
             (_, AutoEnterValue::Calculated(after)) => Some(
@@ -2559,19 +2632,19 @@ impl SchemaDraft {
     /// on plain stored text fields, unsorted or sorted by stored fields of
     /// that table (`check_hop`); a lookup that does not start
     /// from an occurrence of the field's table is refused as FileMaker Pro
-    /// does not offer it.
+    /// does not offer it. A lookup refused for its relationship's match
+    /// fields alone is `Ok(Some(refusal))`, for the record rules to judge
+    /// once it is in the catalog ([`Self::rules_plan`]).
     fn check_lookup(
         &self,
         table: &[u8],
         definition: &[u8],
         options: &FieldOptions,
         lookup: &Lookup,
-    ) -> Result<(), DataError> {
-        let cannot = |why: &str| {
-            Err(unsupported(format!(
-                "OpenMaker cannot yet perform this lookup: {why}"
-            )))
-        };
+    ) -> Result<Option<DataError>, DataError> {
+        let refusal =
+            |why: &str| unsupported(format!("OpenMaker cannot yet perform this lookup: {why}"));
+        let cannot = |why: &str| Err(refusal(why));
         let from = self.occurrence(&key_of(lookup.from))?;
         if Self::occurrence_table(from).as_deref() != Some(table) {
             return Err(refuse(
@@ -2620,9 +2693,85 @@ impl SchemaDraft {
                  date into a date field.",
             );
         }
-        self.check_hop(table, lookup.from, lookup.to, &to_table, false)
-            .or_else(cannot)?;
-        Ok(())
+        Ok(self
+            .check_hop(table, lookup.from, lookup.to, &to_table, false)
+            .err()
+            .map(refusal))
+    }
+
+    /// Whether OpenMaker's record rules plan table `table` (by key) as the
+    /// draft's catalogs now define it, its lookups included
+    /// (`rules::lookup_matches`): the judge of a lookup whose match fields
+    /// [`Self::check_lookup`] does not accept. The rules plan over the
+    /// caller's schema of the file for what the catalogs do not hold: its
+    /// locale, custom functions and value lists. Not without the caller's
+    /// rules ([`Self::with_record_rules`]).
+    fn rules_plan(&self, table: &[u8]) -> bool {
+        let Some(rules) = &self.rules else {
+            return false;
+        };
+        rules
+            .planned
+            .0
+            .get_or_init(|| self.tables_planned(rules))
+            .contains(table)
+    }
+
+    /// The tables with a lookup that the record rules plan
+    /// ([`Self::rules_plan`]), all from one decoding of the catalogs.
+    fn tables_planned(&self, rules: &RecordRules) -> BTreeSet<Vec<u8>> {
+        let looked_up: Vec<&Vec<u8>> = self
+            .current
+            .fields
+            .iter()
+            .filter(|(_, catalog)| {
+                members(catalog).iter().any(|member| {
+                    Self::definition_of(member).is_ok_and(|d| {
+                        u32::from_be_bytes(d[OPTIONS].try_into().expect("4 bytes"))
+                            & field_options::AUTO_LOOKUP
+                            != 0
+                    })
+                })
+            })
+            .map(|(table, _)| table)
+            .collect();
+        if looked_up.is_empty() {
+            return BTreeSet::new();
+        }
+        let Some(wire) = self.current.to_root().to_wire() else {
+            return BTreeSet::new();
+        };
+        let Ok(tree) = om_hbam::KeyTree::from_slots(om_hbam::SlotReader::with_path(
+            &wire,
+            Vec::<om_hbam::KeySegment<'_>>::new(),
+        )) else {
+            return BTreeSet::new();
+        };
+        let Ok(catalog) = om_hbam::Catalog::from_tree(&tree) else {
+            return BTreeSet::new();
+        };
+        let mut file = crate::rules::schema::calc_schema(&tree, &catalog, &rules.file.file_name);
+        file.adopt_file_settings(&rules.file);
+        looked_up
+            .into_iter()
+            .filter(|key| {
+                let id = id_of(key);
+                catalog
+                    .tables
+                    .iter()
+                    .find(|t| Some(t.id) == id)
+                    .is_some_and(|table| {
+                        crate::rules::RecordPlan::from_desktop_file_schema(
+                            table,
+                            &tree,
+                            &file,
+                            rules.local,
+                        )
+                        .is_ok()
+                    })
+            })
+            .cloned()
+            .collect()
     }
 
     /// Why OpenMaker's record rules cannot follow the relationship from

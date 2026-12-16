@@ -639,6 +639,21 @@ impl CalcSchema {
         self.relationships.push(relationship);
     }
 
+    /// `file`'s locale, custom functions and value lists, for a schema
+    /// decoded from a file's table, field, occurrence and relationship
+    /// catalogs alone (Manage Database's edited copy), which do not hold
+    /// them.
+    pub fn adopt_file_settings(&mut self, file: &CalcSchema) {
+        self.locale = file.locale.clone();
+        self.locale_unreadable = file.locale_unreadable;
+        for (id, function) in &file.custom_functions {
+            self.names
+                .add_custom_function(*id, &function.name, function.parameters.len() as u16);
+            self.custom_functions.insert(*id, Arc::clone(function));
+        }
+        self.value_lists.clone_from(&file.value_lists);
+    }
+
     pub fn add_custom_function(&mut self, id: u64, function: CustomFunction) {
         self.names
             .add_custom_function(id, &function.name, function.parameters.len() as u16);

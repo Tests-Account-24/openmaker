@@ -554,7 +554,15 @@ established:
     stored fields, by a value list's order or by Japanese text, or one
     with other than `=` predicates on stored text fields whose start side
     has no auto-entry other than a `Get ( UUID )` key (record-writes.md,
-    Lookups);
+    Lookups). In a file on this computer, a lookup refused only for its
+    match fields is saved when the record rules the file's writes use
+    plan its table with it, as the draft would save it: the local Number
+    key matched by its text against an indexed Text calculation
+    ([#1435](https://github.com/OpenMaker-Dev/openmaker/issues/1435)),
+    for example. The draft's table, field, occurrence and relationship
+    catalogs are planned with the open file's locale, custom functions
+    and value lists. A table the rules refuse for another reason keeps
+    the lookup refused. Hosted files keep the check above;
   - deleting a relationship, occurrence, table or copied field a lookup
     reads, and changing the match fields or sort order of a relationship
     a lookup or related auto-entered formula follows (their triggers are
@@ -879,6 +887,13 @@ wrote under the primary weights alone does not stay behind.
 - `cargo test -p om-gui --test database a_lookup_is_set_on_an_openmaker_server`:
   a lookup set through Lookup for Field and saved on an OpenMaker Server
   on loopback, read back, and performed by a write of its match field.
+- `cargo test -p om-provider --test local_files
+  a_lookup_from_a_number_to_a_text_calculation`: in a new file on this
+  computer, a lookup from a Number auto-entering 5 to an indexed Text
+  calculation is refused until the Number's auto-entry makes it one the
+  record rules perform, then saved; making the auto-entry replace values
+  is refused. After the file opens again, New Record and Set Field copy
+  the records whose codes are spelled `5` and `05`.
 - `cargo test -p om-data --lib related_formulas_are_written`: runs a15
   (an auto-entered `Contacts::Company & "!"` in Phone Numbers) and v28 (a
   validation by `Contacts::Company ≠ ""`) made through Create and Options
