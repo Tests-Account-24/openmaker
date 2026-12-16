@@ -3838,6 +3838,147 @@ fn a_step_leaving_a_changed_field_runs_its_save_trigger() {
     );
 }
 
+/// A popover button labeled "Notes popover", and the popover it opens,
+/// which holds the Notes portal.
+const POPOVER_BUTTON: u64 = 30;
+const POPOVER: u64 = 31;
+
+/// The Notes portal in a popover. Bounds are relative to the object's
+/// container.
+fn popover_the_portal(root: &mut OwnedNode) {
+    let layout = uint_segment(PORTALS);
+    let store = om_layout::encode::without_objects(&portal_store(PORTAL_FLAGS), &[PORTAL])
+        .expect("the portal at the top level");
+    let mut opens = Vec::new();
+    uint(3, POPOVER, &mut opens);
+    let mut button = Vec::new();
+    uint(1, 14, &mut button);
+    uint(2, POPOVER_BUTTON, &mut button);
+    bytes(4, &rect(60.0, 220.0, 80.0, 360.0), &mut button);
+    bytes(17, &opens, &mut button);
+    let mut opener = Vec::new();
+    uint(4, POPOVER_BUTTON, &mut opener);
+    let mut popover = Vec::new();
+    uint(1, 15, &mut popover);
+    uint(2, POPOVER, &mut popover);
+    bytes(4, &rect(85.0, 5.0, 185.0, 425.0), &mut popover);
+    uint(6, PORTAL, &mut popover);
+    bytes(18, &opener, &mut popover);
+    let objects = [
+        button,
+        popover,
+        portal_object(NOTES_OCCURRENCE, PORTAL_FLAGS, rect(5.0, 5.0, 75.0, 405.0)),
+    ];
+    let store = om_layout::encode::append_to_store(&store, &[POPOVER_BUTTON, POPOVER], &objects);
+    root.put(
+        &[&[4], &[5], &layout, &[7]],
+        OwnedNode::leaf(Vec::new(), store),
+    );
+    root.put(
+        &[
+            &[4],
+            &[5],
+            &layout,
+            &[5],
+            &serial::encode(POPOVER_BUTTON),
+            &[2],
+            &[6],
+        ],
+        OwnedNode::leaf(Vec::new(), calc("\"Notes popover\"").polish.unwrap()),
+    );
+}
+
+/// Close Popover leaving a portal row's field runs its OnObjectValidate
+/// and OnObjectSave only when the user typed into that field, as a step
+/// leaving it does (#1030), and its OnObjectExit always
+/// ([#1807](https://github.com/OpenMaker-Dev/openmaker/issues/1807)).
+/// Another row's Set Field, or a draft Delete Portal Row discarded,
+/// leaves the record changed but not the field.
+#[test]
+fn close_popover_saves_a_portal_field_only_when_it_was_typed_into() {
+    let close = |label: &str| {
+        vec![
+            note("$$trace", "\"\""),
+            ScriptStep::new(169),
+            show(&format!(
+                "\"{label} \" & $$trace & \":\" & Get ( LastError )"
+            )),
+        ]
+    };
+    let first_row = || {
+        vec![
+            go_to_object("\"Notes portal\""),
+            go_to_portal_row(1),
+            go_to_field(NOTES_OCCURRENCE, BODY),
+        ]
+    };
+    let hosted = host_with("popover-close-field", |root| {
+        popover_the_portal(root);
+        add_object_triggers(
+            root,
+            PORTAL_BODY,
+            &[
+                (TriggerEvent::ObjectValidate, 120),
+                (TriggerEvent::ObjectSave, 121),
+                (TriggerEvent::ObjectExit, 122),
+                (TriggerEvent::ObjectModify, 123),
+            ],
+        );
+        for (id, mark) in [(120, "V"), (121, "S"), (122, "F")] {
+            let log = vec![
+                note("$$trace", &format!("$$trace & \"{mark}\"")),
+                fixture::exit_with("1"),
+            ];
+            add_script(root, &hidden(fixture::script(id, mark, log)));
+        }
+        add_script(root, &hidden(fixture::script(123, "typed", close("typed"))));
+        let other_row = vec![
+            go_to_object("\"Notes portal\""),
+            go_to_portal_row_number("2"),
+            set_field(NOTES_OCCURRENCE, BODY, 0, "\"changed\""),
+        ];
+        let mut creation_row = go_to_portal_row_number("3");
+        creation_row.set_flag(flag::SELECT_ALL, true);
+        let discarded = vec![
+            go_to_object("\"Notes portal\""),
+            creation_row,
+            set_field(NOTES_OCCURRENCE, BODY, 0, "\"discard\""),
+            without_dialog(104),
+        ];
+        // Each case enters the first row, closes, and reverts.
+        for (id, name, label, mut steps) in [
+            (124, "Close untouched", "untouched", Vec::new()),
+            (125, "Close clean row", "clean", other_row),
+            (126, "Close after discard", "discarded", discarded),
+        ] {
+            steps.extend(first_row());
+            steps.extend(close(label));
+            steps.push(without_dialog(51));
+            add_script(root, &fixture::script(id, name, steps));
+        }
+    });
+    let mut app = open(&hosted);
+    expect(&mut app, "Show portals", "on Portals");
+    let open_popover = |app: &mut common::App| {
+        app.get_by_role_and_label(egui::accesskit::Role::Button, "Notes popover")
+            .click();
+        wait_for_first_body(app, "first");
+    };
+    for (script, expected) in [
+        ("Close untouched", "untouched F:0"),
+        ("Close clean row", "clean F:0"),
+        ("Close after discard", "discarded F:0"),
+    ] {
+        open_popover(&mut app);
+        expect(&mut app, script, expected);
+    }
+    // Typing runs OnObjectModify, whose script closes the popover.
+    open_popover(&mut app);
+    select_first_body(&mut app, "first");
+    app.query_all(body_editor()).next().unwrap().type_text("x");
+    expect_shown(&mut app, "typed VSF:0");
+}
+
 /// A trigger that refuses the user's exit from a portal row's field gives
 /// that row's field the focus back, as one of the record's own fields gets
 /// it back (#1050): the click into Code is cancelled, and the row keeps

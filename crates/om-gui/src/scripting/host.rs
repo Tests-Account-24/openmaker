@@ -5781,12 +5781,18 @@ impl Navigation for WorkerHost<'_> {
         });
         let field = self.focused_object();
         // As in the UI's field exit lifecycle, another field's draft
-        // does not validate/save the clean field that has the focus.
-        let modified = self.s.file.window.state.mode == Mode::Browse
-            && self.s.file.window.state.focus.as_ref().map_or_else(
-                || self.s.file.window.is_modified(),
-                |name| self.s.file.window.state.drafts.contains_key(name),
-            );
+        // does not validate/save the clean field that has the focus. A
+        // portal row's field (no `focus`) counts only its own row's
+        // typing, as when a step leaves it: an edit of another row or
+        // field, or a draft Delete Portal Row discarded, does not
+        // ([#1807](https://github.com/OpenMaker-Dev/openmaker/issues/1807)).
+        let modified = match &self.s.file.window.state.focus {
+            Some(name) => {
+                self.s.file.window.state.mode == Mode::Browse
+                    && self.s.file.window.state.drafts.contains_key(name)
+            }
+            None => self.focused_field_modified(),
+        };
         self.run_act(
             Act::ClosePopover {
                 window: self.s.file.window.id(),
