@@ -19,7 +19,7 @@ use std::sync::Arc;
 use om_calc::eval::{Pending, StoredContainer};
 use om_calc::ops::{self, CompareOp};
 use om_calc::{CalcError, Container, Ctx, Text, Timestamp, Value, ValueType};
-use om_query::keys::VALUE_SEPARATORS;
+use om_query::keys::{TextKeys, VALUE_SEPARATORS};
 use om_scripts::specs::SortSpec;
 
 use crate::containers::{self, MemberInfo};
@@ -938,6 +938,26 @@ fn plain_temporal(value: &Value) -> std::borrow::Cow<'_, Value> {
 /// matches by line (file-metadata.md 4.3). Keep the calculation's
 /// collation and leave the other operators and types to the evaluator.
 pub fn join_matches(a: &Value, op: CompareOp, b: &Value, cx: &Ctx) -> bool {
+    join_matches_in(a, op, b, None, cx)
+}
+
+/// [`join_matches`] for a Text target field whose value index keys text in
+/// `form` ([`crate::rules::read_text_keys`]): two lines are equal when the
+/// calculation's collation finds them equal and `form` gives them the same
+/// whole key (query-program.md 7.2), so that the lines a Unicode raw index
+/// tells apart by their code units stay apart. A line `form` does not key
+/// matches nothing, and a value with a character it does not key has no
+/// line to match, as in the index. The key is not cut to the index's
+/// length, and the collation is kept: lines whose index keys only collide
+/// (a long shared start, `ß` and `ss` in English) do not match. `None`
+/// compares in the collation alone.
+pub fn join_matches_in(
+    a: &Value,
+    op: CompareOp,
+    b: &Value,
+    form: Option<TextKeys>,
+    cx: &Ctx,
+) -> bool {
     use om_calc::text::{text_eq, text_eq_key};
 
     // A stored time or timestamp matches by its value, not the spelling it
@@ -955,15 +975,31 @@ pub fn join_matches(a: &Value, op: CompareOp, b: &Value, cx: &Ctx) -> bool {
     };
     let (a, b) = (a.as_str(), b.as_str());
     let language = cx.locale.language;
-    if a.is_empty() || b.is_empty() {
+    if a.is_empty() || b.is_empty() || form.is_some_and(|form| !form.keys(a) || !form.keys(b)) {
         return false;
     }
+    // A line's collation key, and its index key in `form` when given.
+    let key = |line: &str| -> Option<(Vec<u32>, Option<Vec<u8>>)> {
+        let index = match form {
+            Some(form) => Some(form.whole_key(line)?),
+            None => None,
+        };
+        Some((text_eq_key(line, language), index))
+    };
     let contains = |list: &str, single: &str| {
-        let key = text_eq_key(single, language);
-        lines(list).any(|line| text_eq_key(line, language) == key)
+        let Some(single) = key(single) else {
+            return false;
+        };
+        lines(list).any(|line| key(line).as_ref() == Some(&single))
     };
     match (a.contains(VALUE_SEPARATORS), b.contains(VALUE_SEPARATORS)) {
-        (false, false) => return text_eq(a, b, language),
+        (false, false) => {
+            return text_eq(a, b, language)
+                && form.is_none_or(|form| {
+                    form.whole_key(a)
+                        .is_some_and(|key| form.whole_key(b) == Some(key))
+                })
+        }
         (true, false) => return contains(a, b),
         (false, true) => return contains(b, a),
         (true, true) => {}
@@ -971,12 +1007,13 @@ pub fn join_matches(a: &Value, op: CompareOp, b: &Value, cx: &Ctx) -> bool {
     // Avoid comparing every pair of lines. Bound the number of keys
     // kept at once even when both cells contain large lists.
     let (small, large) = if a.len() <= b.len() { (a, b) } else { (b, a) };
-    let mut keys = lines(small)
-        .map(|line| text_eq_key(line, language))
-        .peekable();
+    let mut keys = lines(small).filter_map(key).peekable();
     while keys.peek().is_some() {
         let batch: BTreeSet<_> = keys.by_ref().take(4096).collect();
-        if lines(large).any(|line| batch.contains(&text_eq_key(line, language))) {
+        if lines(large)
+            .filter_map(key)
+            .any(|line| batch.contains(&line))
+        {
             return true;
         }
     }
