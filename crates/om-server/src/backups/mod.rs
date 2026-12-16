@@ -386,6 +386,10 @@ pub(crate) struct Outcome {
 
 /// A backup folder that refuses hard links, as some file systems do
 /// ([`Backups::refuse_hard_links`]).
+#[cfg_attr(
+    not(unix),
+    expect(dead_code, reason = "only Unix borrows the descriptor")
+)]
 struct WithoutLinks<'a>(&'a fs::Folder);
 
 impl export::Folder for WithoutLinks<'_> {

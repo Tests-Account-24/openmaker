@@ -10907,12 +10907,21 @@ impl LabelTurn {
     }
 
     pub(crate) fn point(self, center: egui::Pos2, point: egui::Pos2) -> egui::Pos2 {
-        let d = point - center;
+        if self == Self::Upright {
+            return point;
+        }
+        let (x, y) = self.offset(point.x - center.x, point.y - center.y);
+        center + vec2(x, y)
+    }
+
+    /// Where the turn takes the offset (`dx`, `dy`) from its center, the y
+    /// axis pointing down. Reports turn their page geometry by it too.
+    pub(crate) fn offset<T: std::ops::Neg<Output = T>>(self, dx: T, dy: T) -> (T, T) {
         match self {
-            Self::Upright => point,
-            Self::Clockwise => center + vec2(-d.y, d.x),
-            Self::Counterclockwise => center + vec2(d.y, -d.x),
-            Self::Half => center - d,
+            Self::Upright => (dx, dy),
+            Self::Clockwise => (-dy, dx),
+            Self::Counterclockwise => (dy, -dx),
+            Self::Half => (-dx, -dy),
         }
     }
 

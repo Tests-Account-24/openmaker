@@ -17,7 +17,7 @@ use std::sync::Arc;
 use om_formula::catalog::{self, Kind, NArgs, Opcode};
 use om_formula::{Expr, Key, Names, PluginFunctionId};
 
-use super::fields::{is_aggregate, FieldTarget};
+use super::fields::{is_aggregate, unless_stopped, FieldTarget};
 use super::host::{CalcHost, CalcLimits, CustomFunction, HostFunction, Pending};
 use super::vars::{Repetition, VarScope};
 use super::Context;
@@ -497,7 +497,7 @@ impl<'h> Solver<'h> {
             Expr::Number(n) | Expr::Boolean(n) => Value::Number(number(n)),
             Expr::Text(t) => Value::Text(Text::plain(t.value.as_str())),
             Expr::Variable(name) => self.variable(name, 1),
-            Expr::Get(selector) => self.get(*selector),
+            Expr::Get(selector) => self.get(*selector)?,
             // An unresolved name never stands in stored code (calc-encoding.md 3.1).
             Expr::Symbol(_) => self.fail(CalcError::TABLE_MISSING),
             Expr::List(_) => self.fail(CalcError::LIST_NOT_ALLOWED),
@@ -782,9 +782,17 @@ impl<'h> Solver<'h> {
             .host
             .call_reporting(HostFunction::Named(name), &values, &self.context);
         // A host function that refused to build its text past the limit
-        // (error 7) ends the evaluation, as the evaluator's own do.
-        if e == Some(CalcError::OUT_OF_MEMORY) {
-            return self.built(Err(CalcError::OUT_OF_MEMORY));
+        // (error 7) ends the evaluation, as the evaluator's own do; so does
+        // a read the host stopped (error 1: on OpenMaker Server the related
+        // record a field object shows for `GetLayoutObjectAttribute`), as
+        // in [`Self::plugin`]. ExecuteSQL's error 1 is its query's own
+        // "Operation aborted", its result (script-runtime.md).
+        let sql =
+            name.eq_ignore_ascii_case("ExecuteSQL") || name.eq_ignore_ascii_case("ExecuteSQLe");
+        if let Some(e) =
+            e.filter(|&e| e == CalcError::OUT_OF_MEMORY || (e == CalcError::CANCELED && !sql))
+        {
+            return self.built(Err(e));
         }
         if let Some(e) = e {
             self.errors.record(e);
@@ -914,16 +922,19 @@ impl<'h> Solver<'h> {
         self.built(Ok(v))
     }
 
-    fn get(&mut self, selector: u8) -> Value {
+    /// `Get ( selector )`. A read the host stopped (error 1: on OpenMaker
+    /// Server the related record of the field with the focus) ends the
+    /// evaluation ([`unless_stopped`]).
+    fn get(&mut self, selector: u8) -> Flow<Value> {
         if selector == CALCULATION_REPETITION_NUMBER {
-            return Value::number(i64::from(self.context.repetition));
+            return Ok(Value::number(i64::from(self.context.repetition)));
         }
         let r = if selector == SORT_ORDER {
             Err(CalcError::NOT_SUPPORTED)
         } else {
             self.host.get(selector, &self.context)
         };
-        self.check(r)
+        Ok(self.check(unless_stopped(r)?))
     }
 
     // Control forms (calc-values.md 8.1).
@@ -1106,10 +1117,17 @@ impl<'h> Solver<'h> {
             self.read_pending_value();
             return Some(Value::invalid());
         }
-        self.host
+        let (value, unavailable) = self
+            .host
             .variables(VarScope::of(name))
-            .get(&key, repetition)
-            .cloned()
+            .read(&key, repetition);
+        let value = value.cloned();
+        if unavailable {
+            if let Some(input) = self.host.unavailable_input() {
+                input.set(true);
+            }
+        }
+        value
     }
 
     fn variable(&mut self, name: &str, repetition: impl Into<Repetition>) -> Value {
@@ -1159,9 +1177,14 @@ impl<'h> Solver<'h> {
                             .variables(VarScope::of(name))
                             .mark_pending(&key, rep);
                     } else {
-                        self.host
-                            .variables(VarScope::of(name))
-                            .set(&key, rep, value.clone());
+                        let unavailable =
+                            self.host.unavailable_input().is_some_and(|flag| flag.get());
+                        self.host.variables(VarScope::of(name)).set_calculated(
+                            &key,
+                            rep,
+                            value.clone(),
+                            unavailable,
+                        );
                     }
                 }
                 Ok(value)

@@ -73,6 +73,10 @@ impl From<io::Error> for CopyError {
 
 /// What a name in a folder is, a link as itself.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(
+    not(unix),
+    expect(dead_code, reason = "only Unix reads backup entries")
+)]
 pub(super) enum Kind {
     File,
     Folder,
@@ -95,6 +99,7 @@ pub(super) struct Protected {
     /// of each folder above it.
     chains: Vec<Vec<Id>>,
     /// The numbers of each folder that holds a hosted file.
+    #[cfg(unix)]
     homes: Vec<Id>,
     /// The numbers of each `RC_Data_FMS` and `RC_Data_FMS/<file>`.
     containers: Vec<Id>,
@@ -108,6 +113,7 @@ impl Protected {
     /// Record `folder`, which holds a hosted file.
     pub fn add_home(&mut self, folder: &Folder) -> io::Result<()> {
         let chain = folder.chain()?;
+        #[cfg(unix)]
         self.homes.push(chain[0]);
         self.chains.push(chain);
         Ok(())
@@ -140,6 +146,7 @@ impl Protected {
     }
 
     /// Whether `folder` holds a hosted file.
+    #[cfg(unix)]
     pub fn is_home(&self, folder: &Folder) -> io::Result<bool> {
         Ok(self.homes.contains(&folder.id()?))
     }
@@ -345,6 +352,7 @@ fn copy_into(
     let before = walk.files;
     copy_into(&folder, below, from, depth, walk)?;
     if walk.files == before && made {
+        #[cfg(unix)]
         drop(folder);
         into.remove_empty(name)?;
     } else {

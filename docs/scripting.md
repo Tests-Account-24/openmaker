@@ -521,12 +521,14 @@ and OnWindowTransaction, as FileMaker Server's engine answered them
   window itself made, which [joins the transaction](https://github.com/OpenMaker-Dev/openmaker/issues/282).
   Record pages differ: every window's Browse display shows
   [the staged values](https://github.com/OpenMaker-Dev/openmaker/issues/2014).
-  A page computes its [unstored calculations and summaries](https://github.com/OpenMaker-Dev/openmaker/issues/2015)
-  over the staged values in the window that opened the transaction and
-  over the saved ones in another window, as that window's script
-  calculations do. That FileMaker Pro's Browse computes them so is
-  inferred. A page does not yet compute them over a record
-  [created in the transaction](https://github.com/OpenMaker-Dev/openmaker/issues/2376).
+  For existing records, a page computes [unstored calculations and summaries](https://github.com/OpenMaker-Dev/openmaker/issues/2015)
+  over staged values in the window that opened the transaction and
+  saved values in another window, as that window's script calculations
+  do. A page reads records [created in the transaction](https://github.com/OpenMaker-Dev/openmaker/issues/2376)
+  from the transaction, including new imports. In any window whose
+  found set includes them, they show their unstored calculations and
+  count toward summaries even when offscreen. This Browse behavior
+  is inferred and has not been measured in FileMaker Pro.
   For an existing record edited in that transaction, a script's
   [indexed `ExecuteSQL` query](https://github.com/OpenMaker-Dev/openmaker/issues/2382)
   checks the staged value in the window that opened the transaction,
@@ -689,6 +691,36 @@ and OnWindowTransaction, as FileMaker Server's engine answered them
   OpenMaker skips both formulas and applies the same refusal if an inline
   field is present. These two details are unverified. Editing the target
   formula sets or clears the flag. Editing only the value leaves it alone.
+- In a desktop script calculation, a direct reference to a record's
+  stored Text field fails with error 3 if OpenMaker cannot decode its
+  text. An absent cell is still empty. Once the window replaces every
+  unreadable repetition of a field, the next step can read the new
+  value before Commit Records. Revert restores the stored bytes and
+  the refusal. A separate refusal from a pending calculation still
+  applies.
+  Set Field, Set Field By Name and Insert Calculated Result refuse to
+  write a field from such a read, even if the formula handles the error.
+  Replace Field Contents by calculation stops at that record. Earlier
+  replacements stay committed. The refusal covers all repetitions of the
+  field. If Set Variable, Let or an insert assigns a variable after
+  such a read in the same step, OpenMaker remembers the failure for
+  that variable repetition, even for an empty result. A later step
+  that reads it, directly or through a copy, gets the same protection.
+  A fresh assignment without a failed read clears it for that repetition
+  alone ([#2332](https://github.com/OpenMaker-Dev/openmaker/issues/2332)).
+  A desktop script also remembers the failure with a calculated
+  parameter or an Exit Script result. The protection applies when a
+  step reads Get ( ScriptParameter ) or Get ( ScriptResult ). If the
+  script exits without a result, the caller keeps its previous result
+  and any failure that went with it. A new result replaces both
+  ([#2342](https://github.com/OpenMaker-Dev/openmaker/issues/2342)).
+  Perform Script on Server, with or without a callback, refuses a
+  parameter from a failed read with error 3 before sending it. The
+  client cannot tell whether a result received from the server came
+  from a failed read there.
+  This is OpenMaker's safeguard
+  ([#2291](https://github.com/OpenMaker-Dev/openmaker/issues/2291)).
+  FileMaker Pro's behavior on these bytes is unmeasured.
 - New Window opens an OS window with its own layout, found set, mode and
   record; Select Window and Close Window work by name.
 - If a script leaves an edit before the desktop loads the record's page,

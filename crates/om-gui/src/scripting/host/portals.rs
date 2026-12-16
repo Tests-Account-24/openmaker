@@ -2691,12 +2691,7 @@ impl WorkerHost<'_> {
                 return None;
             }
             let stored = self.stored_values(parent, record)?;
-            if stored.no_access
-                || stored
-                    .unavailable_fields
-                    .as_ref()
-                    .is_some_and(|fields| fields.contains(&source.id))
-            {
+            if stored.no_access || stored.unavailable(source.id) {
                 return None;
             }
             stored.get(source.id, 1)?.clone()

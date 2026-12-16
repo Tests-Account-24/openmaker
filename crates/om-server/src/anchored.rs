@@ -241,8 +241,8 @@ impl Folder {
     /// Whether this process may make a new entry in this folder, as a
     /// save makes its new copy: on Unix, write and search permission by
     /// its effective ids, as the save's `openat` is checked; on Windows,
-    /// the folder's read-only attribute alone (its access control list is
-    /// not read). An error when that could not be asked.
+    /// the right to create files in the directory. An error when that
+    /// could not be asked.
     pub fn allows_new_entries(&self) -> io::Result<bool> {
         #[cfg(unix)]
         {
@@ -250,7 +250,7 @@ impl Folder {
         }
         #[cfg(not(unix))]
         {
-            not_read_only(&self.dir)
+            may_create_in(&self.dir)
         }
     }
 
@@ -389,15 +389,7 @@ impl Folder {
         }
         #[cfg(windows)]
         {
-            use std::os::windows::fs::OpenOptionsExt;
-            // CreateFile needs this flag to open a directory. FlushFileBuffers
-            // requires write access even when the file itself was flushed.
-            const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
-            File::options()
-                .write(true)
-                .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
-                .open(&self.dir)?
-                .sync_all()
+            open_for_new_file(&self.dir)?.sync_all()
         }
         #[cfg(not(any(unix, windows)))]
         File::open(&self.dir).and_then(|d| d.sync_all())
@@ -432,7 +424,7 @@ pub fn folder_allows_new_entries(path: &Path) -> io::Result<bool> {
     }
     #[cfg(not(unix))]
     {
-        not_read_only(folder_of(path))
+        may_create_in(folder_of(path))
     }
 }
 
@@ -492,9 +484,35 @@ fn answer(asked: rustix::io::Result<()>) -> io::Result<bool> {
     }
 }
 
-/// Whether folder `dir` lacks the read-only attribute.
-#[cfg(not(unix))]
-fn not_read_only(dir: &Path) -> io::Result<bool> {
+/// Check the right to add a file without creating one. The directory's
+/// read-only attribute does not decide this. Ask for the same right when
+/// flushing after a rename. Generic write requests extra rights, including
+/// creating subdirectories and writing attributes, which a save never needs.
+#[cfg(windows)]
+fn open_for_new_file(dir: &Path) -> io::Result<File> {
+    use std::os::windows::fs::OpenOptionsExt;
+
+    const FILE_ADD_FILE: u32 = 2;
+    const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
+    File::options()
+        .access_mode(FILE_ADD_FILE)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+        .open(dir)
+}
+
+#[cfg(windows)]
+fn may_create_in(dir: &Path) -> io::Result<bool> {
+    match open_for_new_file(dir) {
+        Ok(folder) => Ok(folder.metadata()?.is_dir()),
+        Err(e) => match e.kind() {
+            io::ErrorKind::PermissionDenied | io::ErrorKind::ReadOnlyFilesystem => Ok(false),
+            _ => Err(e),
+        },
+    }
+}
+
+#[cfg(not(any(unix, windows)))]
+fn may_create_in(dir: &Path) -> io::Result<bool> {
     Ok(!std::fs::metadata(dir)?.permissions().readonly())
 }
 
@@ -520,6 +538,35 @@ fn mode_bits(mode: rustix::fs::Mode) -> u32 {
 fn identity(stat: &rustix::fs::Stat) -> FileId {
     // `st_dev` is narrower than 64 bits on some systems (macOS).
     (stat.st_dev as u64, stat.st_ino as u64)
+}
+
+#[cfg(all(test, windows))]
+#[test]
+fn a_directory_marked_read_only_can_still_hold_a_saves_copy() {
+    use std::fs;
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let dir = std::env::temp_dir().join(format!("om-folder-rights-{}-{stamp}", std::process::id()));
+    fs::create_dir(&dir).unwrap();
+    let path = dir.join("file.fmp12");
+    let folder = FileAt::open(&path).unwrap().folder_now().unwrap();
+    let original = dir.metadata().unwrap().permissions();
+    let mut marked = original.clone();
+    marked.set_readonly(true);
+    fs::set_permissions(&dir, marked).unwrap();
+    let local = folder_allows_new_entries(&path);
+    let hosted = folder.allows_new_entries();
+    let created = File::create_new(&path);
+    let flushed = folder.sync();
+    fs::set_permissions(&dir, original).unwrap();
+    drop(created.unwrap());
+    fs::remove_file(path).unwrap();
+    fs::remove_dir(dir).unwrap();
+    assert!(local.unwrap());
+    assert!(hosted.unwrap());
+    flushed.unwrap();
 }
 
 #[cfg(all(test, unix))]

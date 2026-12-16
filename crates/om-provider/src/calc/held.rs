@@ -6,9 +6,10 @@
 //! record ([`apply`]). The calculation data a window asks for has them in
 //! its answer (`NativeProvider::overlay_held_edits`), and a record page
 //! computes its unstored calculations and summaries over them
-//! ([`HeldSource`]), so that the page shows what the script's own reads
-//! give. Related sets and finds stay the host's, and the working set of
-//! the host's records never takes the held cells.
+//! ([`HeldSource`]). Pages also read records
+//! [created in the transaction](https://github.com/OpenMaker-Dev/openmaker/issues/2376)
+//! from the transaction itself. Related sets and finds stay the host's,
+//! and the working set of the host's records never takes the held cells.
 
 use std::cell::RefCell;
 use std::sync::Arc;
@@ -17,9 +18,11 @@ use om_data::calc::eval::{Pending, StoredContainer};
 use om_data::calc::{CalcError, Ctx, Date, Value};
 use om_data::containers::MemberInfo;
 use om_data::host::{stored_value, CalcSchema, CalcSource, FieldClass, RecordValues, ScanRows};
+use om_hbam::RidList;
 
 use super::{cell_key, RecordCache};
 use crate::transaction::HeldEdits;
+use crate::NativeProvider;
 
 /// `held`'s cells of record `key` over its values `row`, in the formats
 /// of the file holding its table (a related file's its own). Global
@@ -59,14 +62,15 @@ pub(super) fn apply(
 }
 
 /// The index lists records under their saved values. Include records
-/// edited in this field so SQL can recheck the candidates against their
-/// staged values, both on a record page and in a script. A missing index
+/// edited in this field and any new records the page supplies so SQL
+/// can recheck the candidates against their staged values. A missing index
 /// still calls for a scan, even when the transaction has edits.
 pub(super) fn include_edited(
     held: &HeldEdits<'_>,
     schema: &CalcSchema,
     table: u64,
     field: u64,
+    created: Option<&RidList>,
     found: &mut Option<Arc<[u64]>>,
 ) {
     let Some(found) = found else {
@@ -77,7 +81,10 @@ pub(super) fn include_edited(
         .and_then(|def| def.fields.get(&field))
         .map_or(1, |def| def.repetitions);
     let cells: Vec<u64> = (1..=reps).filter_map(|rep| cell_key(field, rep)).collect();
-    let mut ids: Vec<u64> = held.editing(table, &cells).collect();
+    let mut ids: Vec<u64> = held
+        .editing(table, &cells)
+        .chain(created.into_iter().flat_map(RidList::iter))
+        .collect();
     if !ids.is_empty() {
         ids.extend(found.iter().copied());
         ids.sort_unstable();
@@ -86,14 +93,17 @@ pub(super) fn include_edited(
     }
 }
 
-/// A record page's source with the held edits over it: a record they
-/// edit reads its held cells ([`apply`]), once per page, and an index
-/// read ([`CalcSource::lookup`]) adds the records whose field they edit.
+/// A record page reads edits over saved values ([`apply`]) and new
+/// records of its table directly from the transaction, once per page.
+/// An index lookup includes both kinds of record for SQL to recheck.
 /// Every other read is `inner`'s, related sets and their match keys
 /// included, as in the calculation data a window asks for. `inner` keeps
 /// only the host's values, so what it read stays valid for the working
 /// set.
 pub(super) struct HeldSource<'a> {
+    provider: &'a NativeProvider,
+    table: u64,
+    created: RidList,
     inner: &'a dyn CalcSource,
     held: HeldEdits<'a>,
     schema: &'a CalcSchema,
@@ -102,35 +112,56 @@ pub(super) struct HeldSource<'a> {
 }
 
 impl<'a> HeldSource<'a> {
-    pub(super) fn new(
+    pub(super) fn for_page(
         inner: &'a dyn CalcSource,
-        held: HeldEdits<'a>,
+        provider: &'a NativeProvider,
+        table: u64,
         schema: &'a CalcSchema,
         today: Date,
-    ) -> Self {
-        HeldSource {
+    ) -> Option<Self> {
+        let held = provider.held_edits();
+        // The same additions as found_ids, even when the new records
+        // are outside this page. Read their values only on demand.
+        let created = provider.with_held(table, RidList::new());
+        let created = provider.with_routed_held(table, created);
+        if held.is_empty() && created.is_empty() {
+            return None;
+        }
+        Some(Self {
             inner,
+            provider,
+            table,
+            created,
             held,
             schema,
             today,
             rows: RefCell::default(),
-        }
+        })
+    }
+
+    fn created(&self, table: u64, record: u64) -> bool {
+        table == self.table && self.created.contains(record)
     }
 }
 
 impl CalcSource for HeldSource<'_> {
     fn record(&self, table: u64, record: u64) -> Result<Option<Arc<RecordValues>>, CalcError> {
         let key = (table, record);
-        if self.held.of(key).next().is_none() {
-            return self.inner.record(table, record);
-        }
         if let Some(row) = self.rows.borrow().get(&key) {
             return Ok(row.clone());
         }
-        let mut row = self.inner.record(table, record)?;
-        if let Some(values) = &mut row {
-            apply(&self.held, self.schema, key, values, self.today);
-        }
+        let row = if self.created(table, record) {
+            self.provider
+                .held_new_values(self.schema, table, record, self.today)
+        } else if self.held.of(key).next().is_some() {
+            let mut row = self.inner.record(table, record)?;
+            if let Some(values) = &mut row {
+                apply(&self.held, self.schema, key, values, self.today);
+            }
+            row
+        } else {
+            return self.inner.record(table, record);
+        };
         self.rows.borrow_mut().insert(key, row.clone());
         Ok(row)
     }
@@ -152,7 +183,7 @@ impl CalcSource for HeldSource<'_> {
     }
 
     fn prefetch_records(&self, table: u64, records: &[u64]) {
-        self.inner.prefetch_records(table, records);
+        let _ = self.prefetch(table, records);
     }
 
     fn unavailable_read(&self, table: u64, record: u64, field: u64) {
@@ -221,16 +252,25 @@ impl CalcSource for HeldSource<'_> {
     }
 
     fn has_record(&self, table: u64, record: u64) -> bool {
-        self.inner.has_record(table, record)
+        self.created(table, record) || self.inner.has_record(table, record)
     }
 
     fn prefetch(&self, table: u64, ids: &[u64]) -> Result<(), CalcError> {
-        self.inner.prefetch(table, ids)
+        if table != self.table || self.created.is_empty() {
+            return self.inner.prefetch(table, ids);
+        }
+        let stored: Vec<_> = ids
+            .iter()
+            .copied()
+            .filter(|id| !self.created.contains(*id))
+            .collect();
+        self.inner.prefetch(table, &stored)
     }
 
     fn lookup(&self, table: u64, field: u64, text: &str) -> Result<Option<Arc<[u64]>>, CalcError> {
         let mut found = self.inner.lookup(table, field, text)?;
-        include_edited(&self.held, self.schema, table, field, &mut found);
+        let created = (table == self.table).then_some(&self.created);
+        include_edited(&self.held, self.schema, table, field, created, &mut found);
         Ok(found)
     }
 

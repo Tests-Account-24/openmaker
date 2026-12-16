@@ -10,11 +10,18 @@
 //!   That window is another egui viewport, whose native window eframe does
 //!   not give out (`web_viewer/viewports.rs` finds it): it gets one page per
 //!   row, each its own record's color.
-//! - First, in a process of its own (`OM_WEB_VIEWER_WINDOWS_EMBEDDED`), the
-//!   same with egui's embedded viewports, as on a backend without native
+//! - First, in a process of its own (`OM_WEB_VIEWER_WINDOWS_PASS=embedded`),
+//!   the same with egui's embedded viewports, as on a backend without native
 //!   windows: the New Window is an egui window inside the app's window, and
 //!   its rows' pages are views of the app's window where that egui window
 //!   shows them. It lies over the app's own page, which hides.
+//! - Then, in another (`card`), the New Window is a card (Dim parent window,
+//!   a close box) over the app's window: its rows' pages are views of the
+//!   app's window where the card shows them, and the app's own page, under
+//!   the card, hides. The card is narrow enough for the close box to lie
+//!   over the first row's viewer, whose page starts below the button: on
+//!   Linux a real click (XTest) on the button closes the card, and the
+//!   app's own page is mapped again.
 //!
 //! `tools/xvfb-run.sh -s "-screen 0 1920x1200x24" cargo test -p om-gui --features
 //! web-viewer --test web_viewer_windows_native` on Linux (the windows lie
@@ -48,10 +55,47 @@ const LAYOUT: u32 = 7;
 const ROWS: [(i64, &str, [u8; 3]); 2] = [(1, "red", [255, 0, 0]), (2, "blue", [0, 0, 255])];
 /// The web viewer's size in points (on X11 the display's scale is 1).
 const SIZE: (u16, u16) = (200, 60);
-/// Set in the process that runs the test with embedded viewports.
-const EMBEDDED: &str = "OM_WEB_VIEWER_WINDOWS_EMBEDDED";
+/// Set to a [`Pass`]'s name in the processes that run the other passes.
+const PASS: &str = "OM_WEB_VIEWER_WINDOWS_PASS";
+/// The Tasks starter solution's card word (Dim parent window), with a
+/// close box.
+const CARD: u32 = 0xC010_0010 | 0x0200;
+/// The card's width in points: its close box, at its top right corner,
+/// lies over the first row's viewer (at left 20, `SIZE` wide).
+const CARD_WIDTH: u16 = 220;
 
-struct Provider;
+/// How the New Window shows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Pass {
+    /// A window of its own beside the app's.
+    Windows,
+    /// An egui window inside the app's (egui's embedded viewports).
+    Embedded,
+    /// A card over the app's window.
+    Card,
+}
+
+impl Pass {
+    const OTHERS: [Pass; 2] = [Pass::Embedded, Pass::Card];
+
+    fn name(self) -> &'static str {
+        match self {
+            Pass::Windows => "windows",
+            Pass::Embedded => "embedded",
+            Pass::Card => "card",
+        }
+    }
+
+    fn current() -> Pass {
+        let pass = std::env::var(PASS).unwrap_or_default();
+        Pass::OTHERS
+            .into_iter()
+            .find(|p| p.name() == pass)
+            .unwrap_or(Pass::Windows)
+    }
+}
+
+struct Provider(Pass);
 
 fn names() -> om_formula::NameTable {
     let mut names = om_formula::NameTable::default();
@@ -84,12 +128,19 @@ fn step(id: u16, calcs: &[(u16, &str)]) -> ScriptStep {
 }
 
 /// OnLayoutEnter: the first window to enter the layout opens one more
-/// beside itself, as a List.
-fn scripts() -> ScriptCatalog {
+/// beside itself, or as a card over itself, as a List.
+fn scripts(pass: Pass) -> ScriptCatalog {
     let mut mark = step(141, &[(1, "1")]);
     mark.set_text(0, Some("$$second"));
     // Height, width, top and left.
-    let new_window = step(122, &[(1, "600"), (2, "900"), (3, "0"), (4, "920")]);
+    let new_window = if pass == Pass::Card {
+        let width = CARD_WIDTH.to_string();
+        let mut card = step(122, &[(1, "400"), (2, &width), (3, "100"), (4, "100")]);
+        card.set_number(0, Some(CARD as i32));
+        card
+    } else {
+        step(122, &[(1, "600"), (2, "900"), (3, "0"), (4, "920")])
+    };
     let mut list = ScriptStep::new(30);
     list.value = 2;
     let steps = vec![
@@ -207,7 +258,7 @@ impl DataProvider for Provider {
         }])
     }
     fn scripts(&mut self) -> Result<ScriptCatalog, DataError> {
-        Ok(scripts())
+        Ok(scripts(self.0))
     }
     fn calc_schema(&mut self) -> Result<Option<Arc<om_data::host::CalcSchema>>, DataError> {
         Ok(Some(Arc::new(schema())))
@@ -274,8 +325,11 @@ fn fail(message: String) -> ! {
 /// What the test asks of the window system: a window and a page are ids.
 #[cfg(target_os = "linux")]
 mod native {
+    use std::time::Duration;
+
     use x11rb::connection::Connection as _;
     use x11rb::protocol::xproto::{self, ConnectionExt as _};
+    use x11rb::protocol::xtest::ConnectionExt as _;
     use x11rb::rust_connection::RustConnection;
 
     use super::{fail, SIZE};
@@ -311,7 +365,7 @@ mod native {
 
         /// The mapped child windows of `parent` the web viewer's size, top
         /// to bottom: one per List row. `None` when they do not share one
-        /// column.
+        /// column. A page under a card's close box starts below it, shorter.
         pub fn pages(&self, parent: u64) -> Option<Vec<u64>> {
             let tree = self.x11.query_tree(parent as u32).ok()?.reply().ok()?;
             let mut pages: Vec<(i16, i16, u32)> = tree
@@ -327,8 +381,8 @@ mod native {
                         .ok()?
                         .map_state
                         == xproto::MapState::VIEWABLE;
-                    (mapped && (geometry.width, geometry.height) == SIZE)
-                        .then_some((geometry.y, geometry.x, child))
+                    let size = geometry.width == SIZE.0 && (1..=SIZE.1).contains(&geometry.height);
+                    (mapped && size).then_some((geometry.y, geometry.x, child))
                 })
                 .collect();
             pages.sort_unstable();
@@ -344,13 +398,14 @@ mod native {
         }
 
         fn color(&self, window: u32) -> Option<[u8; 3]> {
+            let geometry = self.x11.get_geometry(window).ok()?.reply().ok()?;
             let image = self
                 .x11
                 .get_image(
                     xproto::ImageFormat::Z_PIXMAP,
                     window,
-                    (SIZE.0 / 2) as i16,
-                    (SIZE.1 / 2) as i16,
+                    (geometry.width / 2) as i16,
+                    (geometry.height / 2) as i16,
                     1,
                     1,
                     !0,
@@ -393,6 +448,43 @@ mod native {
                 [] => None,
                 _ => fail(format!("more than one other eframe window: {found:x?}")),
             }
+        }
+
+        /// A real click (XTest) at `x`, `y` pixels in `window`. The pointer
+        /// moves, presses and releases from a thread of its own, so that
+        /// the app draws frames in between; `false` when it cannot.
+        pub fn click(&self, window: u64, x: i16, y: i16) -> bool {
+            let Ok(Ok(at)) = self
+                .x11
+                .translate_coordinates(window as u32, self.root, x, y)
+                .map(|c| c.reply())
+            else {
+                return false;
+            };
+            let root = self.root;
+            std::thread::spawn(move || {
+                let (x11, _) = x11rb::connect(None).expect("X display");
+                for (kind, detail) in [
+                    (xproto::MOTION_NOTIFY_EVENT, 0),
+                    (xproto::BUTTON_PRESS_EVENT, 1),
+                    (xproto::BUTTON_RELEASE_EVENT, 1),
+                ] {
+                    x11.xtest_fake_input(
+                        kind,
+                        detail,
+                        x11rb::CURRENT_TIME,
+                        root,
+                        at.dst_x,
+                        at.dst_y,
+                        0,
+                    )
+                    .and_then(|_| x11.flush())
+                    .unwrap_or_else(|e| fail(format!("no XTest click: {e}")));
+                    std::thread::sleep(Duration::from_millis(200));
+                }
+            });
+            println!("clicking at root ({}, {})", at.dst_x, at.dst_y);
+            true
         }
 
         /// Print `window`'s child windows: geometry, mapped, middle color.
@@ -566,13 +658,15 @@ mod native {
         }
 
         /// The containers in `window` the web viewer's size, top to bottom:
-        /// one per List row. `None` when they do not share one column.
+        /// one per List row. `None` when they do not share one column. A
+        /// page under a card's close box starts below it, shorter.
         pub fn pages(&self, window: u64) -> Option<Vec<u64>> {
             let window = self::window(window)?;
-            let size = (f64::from(SIZE.0), f64::from(SIZE.1));
             let mut pages: Vec<(i64, i64, u64)> = containers(&window)
                 .into_iter()
-                .filter(|(_, _, _, w, h)| (w.round(), h.round()) == size)
+                .filter(|(_, _, _, w, h)| {
+                    w.round() == f64::from(SIZE.0) && (1.0..=f64::from(SIZE.1)).contains(&h.round())
+                })
                 .map(|(view, x, y, _, _)| {
                     (
                         y.round() as i64,
@@ -666,6 +760,11 @@ mod native {
                 [] => None,
                 _ => fail(format!("more than one other window: {others:?}")),
             }
+        }
+
+        /// No real click here: the card pass does not click its close box.
+        pub fn click(&self, _window: u64, _x: i16, _y: i16) -> bool {
+            false
         }
 
         /// Print `window`'s containers: frame and whether they show.
@@ -802,6 +901,11 @@ mod native {
                 .collect()
         }
 
+        /// No real click here: the card pass does not click its close box.
+        pub fn click(&self, _window: u64, _x: i16, _y: i16) -> bool {
+            false
+        }
+
         pub fn describe(&mut self, window: u64) {
             eprintln!("WebView2 pages of {window:#x}: {:?}", self.pages(window));
         }
@@ -815,7 +919,10 @@ struct Driver {
     app: OpenMakerApp,
     native: native::Native,
     deadline: Instant,
-    embedded: bool,
+    pass: Pass,
+    pixels_per_point: f32,
+    /// The card's rows' pages, once the card pass clicked its close box.
+    clicked: Option<Vec<u64>>,
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos", windows))]
@@ -838,8 +945,8 @@ impl Driver {
     }
 
     fn step(&mut self, first: u64) {
-        if self.embedded {
-            return self.step_embedded(first);
+        if self.pass != Pass::Windows {
+            return self.step_one_window(first);
         }
         // The List's rows in record order, and Form view's current record.
         let rows = ROWS.map(|(_, _, color)| color).to_vec();
@@ -888,17 +995,21 @@ impl Driver {
         std::process::exit(0);
     }
 
-    /// With embedded viewports: the List's rows' pages in the app's own
-    /// window, once the New Window covers its Form page.
-    fn step_embedded(&mut self, first: u64) {
+    /// With embedded viewports or a card: the List's rows' pages in the
+    /// app's own window, once the New Window covers its Form page, which
+    /// hides (a page of it still shown would be another column).
+    fn step_one_window(&mut self, first: u64) {
+        if let Some(card_pages) = self.clicked.clone() {
+            return self.card_closed(first, &card_pages);
+        }
+        let pass = self.pass.name();
         let rows = ROWS.map(|(_, _, color)| color).to_vec();
         let colors = self.page_colors(first);
         if Instant::now() > self.deadline {
-            self.native.shot(first, "timeout-embedded");
+            self.native.shot(first, &format!("timeout-{pass}"));
             self.native.describe(first);
             fail(format!(
-                "timed out with embedded viewports: window {first:#x} pages {:?} colors \
-                 {colors:?}; error {:?}",
+                "timed out ({pass}): window {first:#x} pages {:?} colors {colors:?}; error {:?}",
                 self.native.pages(first),
                 self.app.error(),
             ));
@@ -907,20 +1018,67 @@ impl Driver {
             return;
         };
         println!(
-            "embedded: window {first:#x}: pages {:?}, colors {colors:?}",
+            "{pass}: window {first:#x}: pages {:?}, colors {colors:?}",
             self.native.pages(first)
         );
         if let Some(other) = self.native.second_window(first) {
-            fail(format!("embedded viewports, but another window {other:#x}"));
+            fail(format!("{pass}, but another window {other:#x}"));
+        }
+        if self.pass == Pass::Card && self.app.cards().len() != 1 {
+            fail(format!("no card over the window: {:?}", self.app.cards()));
         }
         if colors != rows {
             fail(format!(
-                "the embedded window's rows show {colors:?}, not each its own record's page \
+                "the {pass} List's rows show {colors:?}, not each its own record's page \
                  ({rows:?})"
             ));
         }
-        self.native.shot(first, "3-embedded-window-list");
-        println!("PASS (embedded viewports)");
+        if self.pass != Pass::Card {
+            self.native.shot(first, "3-embedded-window-list");
+            println!("PASS ({pass})");
+            std::process::exit(0);
+        }
+        self.native.shot(first, "4-card-list");
+        // The first row's page is shown, below the close box: a click at
+        // the button's middle reaches the card, not the page.
+        let Some(button) = self.app.cards().first().and_then(|c| c.close_box) else {
+            fail("the card has no close box".into());
+        };
+        let at = button.center() * self.pixels_per_point;
+        if !self
+            .native
+            .click(first, at.x.round() as i16, at.y.round() as i16)
+        {
+            println!("{pass}: no real click on this platform; the close box is not clicked");
+            println!("PASS ({pass})");
+            std::process::exit(0);
+        }
+        self.clicked = Some(self.native.pages(first).unwrap_or_default());
+    }
+
+    /// After the click on the card's close box: the card closes, its pages
+    /// go, and the app's own page (Form view's) is mapped again. Not its
+    /// color: on X11 a page shown again after it hid stays blank
+    /// ([#2409](https://github.com/OpenMaker-Dev/openmaker/issues/2409)).
+    fn card_closed(&mut self, first: u64, card_pages: &[u64]) {
+        let cards = self.app.cards();
+        let pages = self.native.pages(first);
+        if Instant::now() > self.deadline {
+            self.native.shot(first, "timeout-card-close");
+            self.native.describe(first);
+            fail(format!(
+                "the card's close box did not close it: cards {cards:?}, window {first:#x} \
+                 pages {pages:?}; error {:?}",
+                self.app.error(),
+            ));
+        }
+        let own = matches!(pages.as_deref(), Some([page]) if !card_pages.contains(page));
+        if !cards.is_empty() || !own {
+            return;
+        }
+        println!("card: closed by its close box; window {first:#x}: pages {pages:?}");
+        self.native.shot(first, "5-card-closed");
+        println!("PASS (card)");
         std::process::exit(0);
     }
 }
@@ -929,6 +1087,7 @@ impl Driver {
 impl eframe::App for Driver {
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         eframe::App::ui(&mut self.app, ui, frame);
+        self.pixels_per_point = ui.ctx().pixels_per_point();
         self.step(native::Native::first(frame));
         ui.ctx().request_repaint_after(Duration::from_millis(50));
     }
@@ -944,32 +1103,35 @@ fn main() {
     let Some(native) = native::Native::start() else {
         return;
     };
-    let embedded = std::env::var_os(EMBEDDED).is_some();
-    if !embedded {
-        // A process runs one event loop: the embedded run has its own.
+    let pass = Pass::current();
+    if pass == Pass::Windows {
+        // A process runs one event loop: each other pass has its own.
         let exe = std::env::current_exe().unwrap_or_else(|e| fail(format!("no executable: {e}")));
-        // Its watchdog starts only once it has its display: this bounds the
-        // wait before that too.
-        let mut child = std::process::Command::new(exe)
-            .env(EMBEDDED, "1")
-            .spawn()
-            .unwrap_or_else(|e| fail(format!("the embedded run did not start: {e}")));
-        let deadline = Instant::now() + Duration::from_secs(240);
-        let status = loop {
-            match child.try_wait() {
-                Ok(Some(status)) => break status,
-                Ok(None) if Instant::now() < deadline => {
-                    std::thread::sleep(Duration::from_millis(100));
+        for other in Pass::OTHERS {
+            let name = other.name();
+            // Its watchdog starts only once it has its display: this bounds
+            // the wait before that too.
+            let mut child = std::process::Command::new(&exe)
+                .env(PASS, name)
+                .spawn()
+                .unwrap_or_else(|e| fail(format!("the {name} run did not start: {e}")));
+            let deadline = Instant::now() + Duration::from_secs(240);
+            let status = loop {
+                match child.try_wait() {
+                    Ok(Some(status)) => break status,
+                    Ok(None) if Instant::now() < deadline => {
+                        std::thread::sleep(Duration::from_millis(100));
+                    }
+                    other => {
+                        let _ = child.kill();
+                        let _ = child.wait();
+                        fail(format!("the {name} run did not end: {other:?}"));
+                    }
                 }
-                other => {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    fail(format!("the embedded run did not end: {other:?}"));
-                }
+            };
+            if !status.success() {
+                fail(format!("the {name} run: {status}"));
             }
-        };
-        if !status.success() {
-            fail(format!("with embedded viewports: {status}"));
         }
     }
     // As `om_gui::run` does, before any other thread starts.
@@ -993,10 +1155,10 @@ fn main() {
         options,
         Box::new(move |cc| {
             om_gui::install_theme(&cc.egui_ctx);
-            if embedded {
+            if pass == Pass::Embedded {
                 cc.egui_ctx.set_embed_viewports(true);
             }
-            let app = OpenMakerApp::new(Box::new(Provider)).open_on_launch(Connection {
+            let app = OpenMakerApp::new(Box::new(Provider(pass))).open_on_launch(Connection {
                 host: "web-viewer.test.invalid".into(),
                 port: 5003,
                 file: "Rows.fmp12".into(),
@@ -1007,7 +1169,9 @@ fn main() {
                 app,
                 native,
                 deadline: Instant::now() + Duration::from_secs(120),
-                embedded,
+                pass,
+                pixels_per_point: 1.0,
+                clicked: None,
             }))
         }),
     );

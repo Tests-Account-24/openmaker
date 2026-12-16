@@ -1181,10 +1181,14 @@ pub struct OpenMakerApp {
     /// in it: Shift or Option was held as File > Open was chosen.
     open_file_asking: bool,
     viewport_windows: crate::web_viewer::ViewportWindows,
-    /// The layer of the viewport being drawn: the root's background, or the
-    /// egui window an embedded viewport is shown in. Web viewers hide under
-    /// what egui paints above it (`web_viewers.rs`).
-    viewport_layer: egui::LayerId,
+    /// The layer the window being drawn paints in: its viewport's (the
+    /// root's background, or the egui window an embedded viewport is shown
+    /// in), or a card's own layer (`window_styles.rs`). Web viewers hide
+    /// under what egui paints above it (`web_viewers.rs`).
+    window_layer: egui::LayerId,
+    /// The close box of the card being drawn, in window points: native web
+    /// views are kept out of it (`web_viewers.rs`).
+    card_close_box: Option<egui::Rect>,
     /// Open the form's file when the app first draws (`open_on_launch`).
     open_on_launch: bool,
     /// The reconnect of a file whose connection was lost (recovery.rs).
@@ -1307,7 +1311,8 @@ impl OpenMakerApp {
             file_panel: None,
             open_file_asking: false,
             viewport_windows: Default::default(),
-            viewport_layer: egui::LayerId::background(),
+            window_layer: egui::LayerId::background(),
+            card_close_box: None,
             open_on_launch: false,
             reconnect: None,
             open_file: None,
