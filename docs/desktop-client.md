@@ -753,9 +753,16 @@ Browse shows no authoring part tabs or object kind captions.
   second pair are a non-global calculation with a decoded formula
   (`0x80000000`) and an unvalidated global data field that auto-enters
   a constant (`0x00010004`). Other relationships keep all predicates.
+  OpenMaker Server's scripts read such a relationship the same way,
+  Go to Related Record included
+  ([#1445](https://github.com/OpenMaker-Dev/openmaker/issues/1445)).
+  They still scan the related table for it, as for both equalities:
+  keys that share only their first 219 index bytes do not relate, and
+  a target indexed in a language the server cannot key is still read.
   FileMaker Pro returned the first matching Number in local files.
   Applying this to the full set, other returned fields, edits to the
-  global, hosted reads and OpenMaker Go is inferred.
+  global, hosted reads, server scripts and OpenMaker Go is inferred;
+  FileMaker Server is unmeasured.
 - Related sets (related fields, portal rows, calculations over related
   records) of a hosted file are resolved hop by hop over each hop's
   applied predicates. Each hop uses the host's value index when it can:
