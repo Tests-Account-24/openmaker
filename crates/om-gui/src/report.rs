@@ -3328,6 +3328,9 @@ fn report_object<'a>(
     }
     // Both painters use f32. A clipped object's full size still has to
     // be representable, even when only a sliver falls inside the row.
+    // An object may extend below the part that holds its top: Pro printed
+    // such labels (layout-model.md 4.3), and the page decides how
+    // ([`prepare_page`]).
     if [
         rect.top,
         rect.left,
@@ -3340,28 +3343,10 @@ fn report_object<'a>(
     .any(|&n| !(n as f32).is_finite())
         || rect.width() < 0.0
         || rect.height() < 0.0
-        || (in_portal.is_none()
-            && (rect.left < 0.0
-                || (rect.bottom > layout.parts[part].bottom() + SLIDE_EPSILON
-                    && !body_edge_label(layout, object, &rect)
-                    && !summary_edge_label(layout, object, part, &rect)
-                    && !(via.is_none()
-                        && layout.parts[part].kind() == PartKind::Header
-                        && object.kind() == ObjectKind::Text
-                        && !hide
-                        && object.calcs.conditions.is_empty()
-                        && object
-                            .text_runs
-                            .iter()
-                            .all(|r| matches!(r, om_layout::TextRun::Literal(_)))
-                        && !symbol_texts(object).any(|s| merges(s))
-                        && matches!(LabelTurn::read(object), Some(LabelTurn::Upright))
-                        && layout.parts.get(part + 1).is_some_and(|body| {
-                            body.kind() == PartKind::Body && rect.bottom <= body.bottom()
-                        })))))
+        || (in_portal.is_none() && rect.left < 0.0)
     {
         return Err(ReportError::unsupported(
-            "A report object crosses its part or page bounds",
+            "A report object crosses its page bounds",
         ));
     }
     if let Some((portal, portal_rect, _)) = in_portal {
@@ -3402,49 +3387,6 @@ fn report_object<'a>(
         }
     }
     Ok(Some((object, rect, part)))
-}
-
-/// The two fixed labels in layout-model.md 4.3 printed through two
-/// points past the nearest whole-point body edge. Keep the full frame
-/// for alignment. Preview and PDF already clip to the printed part.
-fn body_edge_label(layout: &Layout, object: &LayoutObject, rect: &Rect) -> bool {
-    let [body] = layout.parts.as_slice() else {
-        return false;
-    };
-    body.kind() == PartKind::Body
-        && rect.bottom <= body.bottom().round() + 2.0
-        && object.kind() == ObjectKind::Text
-        && object.parent.is_none()
-        && sliding_way(layout, object, 0).is_none()
-        && layout
-            .object_property(object, 1, 1, 613)
-            .is_none_or(|p| p.int == Some(0))
-        && object.calcs.hide.is_none()
-        && object.calcs.conditions.is_empty()
-        && object
-            .text_runs
-            .iter()
-            .all(|r| matches!(r, om_layout::TextRun::Literal(_)))
-        && !symbol_texts(object).any(|text| text.contains("<<"))
-}
-
-/// Pro kept the complete total at a 2 pt overhang, even against a footer.
-/// Farther down it could omit the label altogether (layout-model.md 4.3).
-fn summary_edge_label(layout: &Layout, object: &LayoutObject, part: usize, rect: &Rect) -> bool {
-    use om_layout::TextRun;
-    let summary = &layout.parts[part];
-    summary.kind() == PartKind::TrailingGrandSummary
-        && rect.bottom <= summary.bottom() + 2.0
-        && object.kind() == ObjectKind::Text
-        && object.parent.is_none()
-        && sliding_way(layout, object, part).is_none()
-        && layout
-            .object_property(object, 1, 1, 613)
-            .is_none_or(|p| p.int == Some(0))
-        && object.calcs.hide.is_none()
-        && object.calcs.conditions.is_empty()
-        && matches!(object.text_runs.as_slice(),
-            [TextRun::Literal(s), TextRun::MergeField(_)] if !s.is_empty() && !merges(s))
 }
 
 /// The slide-up bits a report object may carry ([`sliding`]).
@@ -4784,9 +4726,11 @@ fn layout_part(
     for (i, cell, value, container) in values {
         let rect = cell.as_ref().unwrap_or(&part.rects[i]);
         let (top, bottom) = (rect.top - rise[i], rect.bottom - rise[i] - shrink[i]);
-        // report_object checked the saved edge. Both painters clip at
-        // that edge. A shorter part must still fit every object. A plain
-        // header label's printed limit depends on the following placement.
+        // An object may extend below the saved edge; the page decides how
+        // it prints ([`prepare_page`]). How Pro prints one in a part that
+        // sliding shortened is unmeasured
+        // ([#108](https://github.com/OpenMaker-Dev/openmaker/issues/108)),
+        // so a shorter part must still fit every object.
         if printed < height
             && bottom > printed + SLIDE_EPSILON
             && layout.parts[part.objects[i].2].kind() != PartKind::Header
@@ -5252,8 +5196,10 @@ pub(crate) fn prepare_page(
     parts.extend(fill_part(area.clone(), layout.background_style(1, 1)));
     // Each part's slide geometry once per page, not per placement.
     let mut part_cache: BTreeMap<usize, PartObjects<'_, '_>> = BTreeMap::new();
-    let mut first_caption = None;
-    for (position, placement) in placements.iter().enumerate() {
+    // Where the fills of the parts that header captions reach go, and
+    // the lowest caption bottom.
+    let mut captions: Option<(usize, f64)> = None;
+    for placement in placements {
         let part = &layout.parts[placement.part];
         let in_part = part_cache
             .entry(placement.part)
@@ -5309,15 +5255,19 @@ pub(crate) fn prepare_page(
             let inner_edge = if offset == 0.0 { 2 } else { 0 };
             prepared.style.border_width[inner_edge] = Some(0.0);
         }
-        // A caption crossing into this row remains visible over the row's
-        // background, but a field can cover it. Move only the fill behind
-        // the first such caption, once, even with several captions.
-        if let Some(index) = first_caption.take() {
-            if let Some(fill) = fill_part(prepared.bounds.clone(), prepared.style.clone()) {
-                parts.insert(index, fill);
-                prepared.style.background = None;
+        // A header caption crossing into this part remains visible over the
+        // part's background, but a field can cover it. Move the fill of each
+        // part the captions reach behind the first of them.
+        if let Some((index, lowest)) = &mut captions {
+            if placement.top < *lowest - SLIDE_EPSILON {
+                if let Some(fill) = fill_part(prepared.bounds.clone(), prepared.style.clone()) {
+                    parts.insert(*index, fill);
+                    *index += 1;
+                    prepared.style.background = None;
+                }
             }
         }
+        let omitted = omitted_objects(&laid, in_part, &prepared.bounds, part, &area);
         for laid in laid.objects {
             let LaidOutObject {
                 index,
@@ -5330,6 +5280,11 @@ pub(crate) fn prepare_page(
                 checks,
                 container: data,
             } = laid;
+            // A row background or tab shares its portal's or tab control's
+            // index.
+            if omitted[index] {
+                continue;
+            }
             // A portal row's background, or a tab with its label.
             if let Some((style, radius)) = fill {
                 prepared.objects.push(ReportObject {
@@ -5494,33 +5449,36 @@ pub(crate) fn prepare_page(
                 icon,
                 line,
             };
-            // A portal child that extends past the header is not a caption:
-            // its row clip, inside the header, cuts it.
-            if part.kind() == PartKind::Header
+            // Pro left the ink of header labels below the header, under the
+            // first body row's fields (layout-model.md 4.3). Every other part
+            // clips what extends below it, as Pro's body and trailing grand
+            // summary did at the end of a page. A portal's child keeps its row
+            // clip, and a container clips at the header with what it holds.
+            // No ink reaches the bottom margin; the frame stays as it is.
+            let reach = item.bounds.bottom.min(area.bottom);
+            if matches!(part.kind(), PartKind::Header | PartKind::TitleHeader)
                 && item.row_clip.is_none()
-                && item.bounds.bottom > prepared.bounds.bottom + SLIDE_EPSILON
+                && reach > prepared.bounds.bottom + SLIDE_EPSILON
+                && object.parent.is_none()
+                && !matches!(
+                    object.kind(),
+                    ObjectKind::Group | ObjectKind::Portal | ObjectKind::TabControl
+                )
             {
-                if !placements.get(position + 1).is_some_and(|row| {
-                    layout.parts[row.part].kind() == PartKind::Body
-                        && item.bounds.bottom <= row.top + row.height
-                }) {
-                    return Err(ReportError::unsupported(
-                        "A header label extends past the first printed body row",
-                    ));
-                }
-                // Pro paints the caption before the first body field (layout-model.md
-                // 4.3). Give it its own clip without extending the header's fill,
-                // borders or any other object's clip. Resume in stacking order.
+                // Give the caption its own clip without extending the
+                // header's fill, borders or any other object's clip. Resume
+                // in stacking order.
                 let bounds = prepared.bounds.clone();
                 parts.push(prepared);
-                first_caption.get_or_insert(parts.len());
+                let (_, lowest) = captions.get_or_insert((parts.len(), reach));
+                *lowest = lowest.max(reach);
                 parts.push(ReportPart {
                     bounds: Rect {
-                        bottom: item.bounds.bottom,
+                        bottom: reach,
                         ..bounds.clone()
                     },
                     style: ResolvedStyle::default(),
-                    objects: vec![item],
+                    objects: std::iter::once(item).chain(caption).collect(),
                 });
                 prepared = ReportPart {
                     bounds,
@@ -5529,8 +5487,8 @@ pub(crate) fn prepare_page(
                 };
             } else {
                 prepared.objects.push(item);
+                prepared.objects.extend(caption);
             }
-            prepared.objects.extend(caption);
         }
         parts.push(prepared);
     }
@@ -5552,14 +5510,21 @@ pub(crate) fn prepare_page(
         .fold(area.bottom, f64::min);
     if let Some(body) = layout.parts.iter().find(|p| p.kind() == PartKind::Body) {
         if limit > end {
-            parts.extend(fill_part(
+            let fill = fill_part(
                 Rect {
                     top: end,
                     bottom: limit,
                     ..area.clone()
                 },
                 layout.part_style(body, 1, 1),
-            ));
+            );
+            // Like a part's fill, behind header captions that reach it.
+            match captions {
+                Some((index, lowest)) if end < lowest - SLIDE_EPSILON => {
+                    parts.splice(index..index, fill);
+                }
+                _ => parts.extend(fill),
+            }
         }
     }
     let scene = ReportPage { parts };
@@ -5573,6 +5538,45 @@ pub(crate) fn prepare_page(
         &mut BTreeSet::new(),
     )?;
     Ok(scene)
+}
+
+/// Which of `in_part`'s objects [`prepare_page`] leaves out of `laid`, a
+/// part printed at `printed`, by index. An object's whole printed frame
+/// decides, before any of its cells, rows or tabs is drawn.
+///
+/// Pro left out a label whose frame extended below its part and the
+/// printable area, text and all, and printed one ending at that edge
+/// (layout-model.md 4.3). Every body label and summary total it printed
+/// ended up to 2 pt below its part, or below the part's edge rounded to
+/// the nearest point, and OpenMaker printed those before it left any out:
+/// keep them past the printable area too until Pro is measured there. A
+/// container's contents go with it; the walk visits parents first.
+fn omitted_objects(
+    laid: &LaidOutPart,
+    in_part: &PartObjects<'_, '_>,
+    printed: &Rect,
+    part: &Part,
+    area: &Rect,
+) -> Vec<bool> {
+    // The lowest edge of each object's own cells: a repeating field's
+    // last, not a portal's rows or a tab control's tabs.
+    let mut lowest = vec![f64::NEG_INFINITY; in_part.objects.len()];
+    for object in (laid.objects.iter()).filter(|o| o.fill.is_none() && o.row_clip.is_none()) {
+        lowest[object.index] = lowest[object.index].max(object.bounds.bottom);
+    }
+    let kept = part.bottom().round().max(part.bottom()) + 2.0 - part.bottom();
+    let mut omitted = BTreeSet::new();
+    (in_part.objects.iter().zip(lowest))
+        .map(|((object, _, _), bottom)| {
+            let out = (bottom > printed.bottom + kept + SLIDE_EPSILON
+                && bottom > area.bottom + SLIDE_EPSILON)
+                || object.parent.is_some_and(|id| omitted.contains(&id));
+            if out {
+                omitted.insert(object.id);
+            }
+            out
+        })
+        .collect()
 }
 
 /// A part with no objects that only fills `bounds` with `style`'s fill,
