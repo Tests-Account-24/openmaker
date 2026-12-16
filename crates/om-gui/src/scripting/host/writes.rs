@@ -391,14 +391,32 @@ impl WorkerHost<'_> {
         }
         // The entry checks read the date as given: a two-digit year fails
         // a four-digit-year rule (script oracle s18). Commit checks the
-        // stored spelling again, so one they refuse, such as `1/2/2026`
-        // past a six-character limit, keeps the given text instead. Any
-        // other error, such as a failed read of a value list's source,
+        // stored spelling again, so Set Field checks it too. When the rules
+        // refuse only that spelling (not the one a text field's value list
+        // holds), the field keeps the given text, but only when it is the
+        // same date under the same index key; else the stored spelling's
+        // refusal is Set Field's and the draft is unchanged: `1/2/26` past
+        // a six-character limit is 511, since the value index keys no
+        // two-digit year and a find would miss it. OpenMaker's choice;
+        // FileMaker is unmeasured (script-runtime.md 13.21,
+        // [#2278](https://github.com/OpenMaker-Dev/openmaker/issues/2278)).
+        // Any other error, such as a failed read of a value list's source,
         // fails the step before the draft changes.
         if let Some(date) = formatted {
+            let locale = schema
+                .table_context(table)
+                .map_or(&schema.locale, |file| &file.locale);
             match self.p().check_entry(table, cell, &date) {
                 Ok(()) => text = date,
-                Err(e) if entry_refusal(&e) => {}
+                Err(e)
+                    if entry_refusal(&e)
+                        && om_data::rules::same_typed_value(
+                            def.value_type,
+                            &text,
+                            &date,
+                            locale,
+                            self.today,
+                        ) => {}
                 Err(e) => return Err(self.failed(e)),
             }
         }

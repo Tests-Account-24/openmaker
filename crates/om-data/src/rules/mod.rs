@@ -2720,7 +2720,8 @@ pub fn scripted_timestamp(
 /// that is not a date, a date followed by more words (a time), and any
 /// text in a file whose locale is unreadable. The entry checks read the
 /// text as given, since a two-digit year is not a four-digit one (script
-/// oracle s18); a caller keeps it when they refuse the result too.
+/// oracle s18); a caller keeps it when they refuse only the result, if
+/// [`same_typed_value`] holds.
 pub fn scripted_date(schema: &CalcSchema, table: u64, text: &str, today: Date) -> Option<String> {
     let (locale, unreadable) = schema
         .table_context(table)
@@ -2742,6 +2743,51 @@ pub fn scripted_date(schema: &CalcSchema, table: u64, text: &str, today: Date) -
     // not read back as the same day.
     (formatted != text && Date::parse(&formatted, locale, today) == Ok(Some(date)))
         .then_some(formatted)
+}
+
+/// Whether `given` and `stored`, two spellings of a value a script sets
+/// into a field of type `ty`, read as the same date, time or timestamp in
+/// `locale` on `today` (calc-values.md 4.4, 4.6) and have the same
+/// value-index keys (query-program.md 7.3), so that a calculation and a
+/// find see the given one as they would the stored one: `01/02/2026` and
+/// `1/2/2026`, `13:30` and `13:30:00`. The index keys no two-digit or
+/// missing year, so `1/2/26` is not `1/2/2026`. Other types, and text
+/// that is not such a value: false. A host keeps the given spelling
+/// instead of the one it stores only when this holds
+/// ([#2002](https://github.com/OpenMaker-Dev/openmaker/issues/2002),
+/// [#2278](https://github.com/OpenMaker-Dev/openmaker/issues/2278)).
+pub fn same_typed_value(
+    ty: ValueType,
+    given: &str,
+    stored: &str,
+    locale: &Locale,
+    today: Date,
+) -> bool {
+    fn same<T: PartialEq, E>(
+        read: impl Fn(&str) -> Result<Option<T>, E>,
+        a: &str,
+        b: &str,
+    ) -> bool {
+        matches!((read(a), read(b)), (Ok(Some(a)), Ok(Some(b))) if a == b)
+    }
+    let (read, data_type) = match ty {
+        ValueType::Date => (
+            same(|t| Date::parse(t, locale, today), given, stored),
+            DataType::Date,
+        ),
+        ValueType::Time => (
+            same(|t| Time::parse(t, locale, today), given, stored),
+            DataType::Time,
+        ),
+        ValueType::Timestamp => (
+            same(|t| Timestamp::parse(t, locale, today), given, stored),
+            DataType::Timestamp,
+        ),
+        _ => return false,
+    };
+    let keys = |text| om_query::keys::typed_value_keys(data_type, text, locale.date_order);
+    let stored = keys(stored);
+    read && !stored.is_empty() && keys(given) == stored
 }
 
 fn supports_creation_time_text(locale: &Locale) -> bool {
@@ -16931,5 +16977,41 @@ mod tests {
         let mut held = existing();
         held.insert(big, "x".into());
         assert_eq!(write(&held), Ok(()));
+    }
+
+    /// A script's given spelling stands in for the one a host stores only
+    /// as the same value under the same index keys: the index keys no
+    /// two-digit or missing year
+    /// ([#2278](https://github.com/OpenMaker-Dev/openmaker/issues/2278)).
+    #[test]
+    fn a_given_spelling_is_the_same_value_only_under_the_same_keys() {
+        let locale = Locale::en_us();
+        let today = Date::from_ymd(2026, 12, 16).unwrap();
+        for (ty, given, stored, same) in [
+            (ValueType::Date, "01/02/2026", "1/2/2026", true),
+            (ValueType::Date, "1/2/26", "1/2/2026", false),
+            (ValueType::Date, "1/2", "1/2/2026", false),
+            (ValueType::Date, "1/3/2026", "1/2/2026", false),
+            (ValueType::Time, "13:30", "13:30:00", true),
+            (
+                ValueType::Timestamp,
+                "1/2/2026 13:30",
+                "1/2/2026 1:30:00 PM",
+                true,
+            ),
+            (
+                ValueType::Timestamp,
+                "1/2/26 13:30",
+                "1/2/2026 1:30:00 PM",
+                false,
+            ),
+            (ValueType::Text, "01/02/2026", "1/2/2026", false),
+        ] {
+            assert_eq!(
+                same_typed_value(ty, given, stored, &locale, today),
+                same,
+                "{ty:?} {given} {stored}"
+            );
+        }
     }
 }
