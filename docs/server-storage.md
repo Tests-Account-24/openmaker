@@ -1611,10 +1611,12 @@ hosted, as the other causes are: a file whose permissions change while it
 is hosted is served as it was hosted until it is closed and opened again
 or the server restarts (a file made unwritable is still replaced by the
 next save; a folder made unwritable fails the next save, as any save that
-cannot write its copy does). On Windows the entry has no identity here, so
-it is not verified to be the file loaded, and only the read-only attributes
-of the file and of its folder are looked at; the access control lists are
-not read ([#851](https://github.com/OpenMaker-Dev/openmaker/issues/851)).
+cannot write its copy does). On Windows the hosted file check uses the
+file's read-only attribute and does not verify its identity or file access
+control list. For both hosted and local files, Windows checks the right to
+create a file in the folder when OpenMaker opens the directory requesting
+`FILE_ADD_FILE`. This creates no entry and works even when the folder
+itself has the read-only attribute.
 Serving read-only a file the server's user may not write is what FileMaker
 Server does [O]: FileMaker Server 26.0.3 opened a file of mode 444 owned by
 its user with event 18 `Opened database "<name>" read only.`, listed it
@@ -3281,10 +3283,14 @@ rule 4 (section 2), and `submit` reads it for every operation
   does everything that follows from it (a commit's records are released);
   and the file takes no more changes (below).
 
-On Windows the server opens the directory for writing with
-`FILE_FLAG_BACKUP_SEMANTICS` and calls `sync_all` on that handle. If the
-open or the flush fails, the outcome is unknown even when flushing the
-file itself succeeded.
+On Windows the server reopens the directory by path with
+`FILE_FLAG_BACKUP_SEMANTICS` and requests the same `FILE_ADD_FILE`
+right as the check at open. In a local Windows trial, a directory that
+allowed new files but denied new subdirectories could be flushed with
+this right. Asking for generic write access failed with error 5.
+If opening the directory or calling `sync_all` fails, the outcome is
+unknown even when flushing the file itself succeeded. Durability across
+a crash has not been measured on Windows.
 
 After the rename nothing takes the change back. The save records that it
 replaced the file, and that its outcome is unknown until the folder's
