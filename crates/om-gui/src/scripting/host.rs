@@ -1868,7 +1868,8 @@ impl<'a> WorkerHost<'a> {
                 let request = selection.filter(|_| reveal_on == self.s.file.window.state.layout);
                 let length = request
                     .and(field.as_deref())
-                    .map(|name| self.field_text_length(name));
+                    .map(|name| self.field_text_length(name))
+                    .transpose()?;
                 let range = request
                     .zip(length)
                     .map(|((start, end), length)| selection_range(start, end, length));
@@ -3140,25 +3141,27 @@ impl<'a> WorkerHost<'a> {
     /// The text of `field`, a field of the window's table by name, as
     /// the window shows it: the current request's criterion in Find
     /// mode, else the current record's value with what is typed or set
-    /// on it. `Get ( ActiveFieldContents )` reads the focused field's.
-    fn field_text(&mut self, field: &str) -> Option<String> {
+    /// on it. `Get ( ActiveFieldContents )` reads the focused field's. A
+    /// failed read is the provider's error, not an empty field.
+    fn field_text(&mut self, field: &str) -> Result<Option<String>, DataError> {
         let state = &self.s.file.window.state;
         if state.mode == Mode::Find {
-            return state
+            return Ok(state
                 .find
                 .get(state.find_index)
-                .and_then(|r| r.get(field).map(str::to_owned));
+                .and_then(|r| r.get(field).map(str::to_owned)));
         }
         let (window, provider) = self.wp();
-        window.value(provider, field).ok().flatten()
+        window.value(provider, field)
     }
 
     /// [`Self::field_text`]'s length in characters (Unicode scalar
     /// values), the unit of the selection selectors and the field
-    /// editor's cursor.
-    fn field_text_length(&mut self, field: &str) -> u64 {
-        self.field_text(field)
-            .map_or(0, |text| text.chars().count() as u64)
+    /// editor's cursor. A failed read is the step's error (Set Selection
+    /// must not take it for an empty field and answer 5).
+    fn field_text_length(&mut self, field: &str) -> HostResult<u64> {
+        let text = self.field_text(field).map_err(data_error)?;
+        Ok(text.map_or(0, |text| text.chars().count() as u64))
     }
 
     /// What the window tells `Get`: the file and account, the window on
@@ -3242,8 +3245,9 @@ impl<'a> WorkerHost<'a> {
             let (window, provider) = self.wp();
             window.found_count(provider).ok()
         };
+        // `Get` reads what it can: a failed read answers empty here.
         let focus_text = match &state.focus {
-            Some(field) => self.field_text(field),
+            Some(field) => self.field_text(field).ok().flatten(),
             None => portal_text,
         };
         let window = &self.s.file.window;
@@ -6753,7 +6757,7 @@ impl Fields for WorkerHost<'_> {
         let Some(focus) = self.s.file.window.state.focus.clone() else {
             return Ok(());
         };
-        let length = self.field_text_length(&focus);
+        let length = self.field_text_length(&focus)?;
         let state = &mut self.s.file.window.state;
         state.select = false;
         state.selection = Some(selection_range(start, end, length));

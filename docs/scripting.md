@@ -634,9 +634,14 @@ and OnWindowTransaction, as FileMaker Server's engine answered them
   A later move to an edit box does not carry it over (inferred).
   [Set Selection](https://github.com/OpenMaker-Dev/openmaker/issues/1691)
   also reveals a field of the layout's own table and selects the
-  requested text when the editor gets focus. With a named field or the
-  current one, it keeps the range inside the field's text, as Pro
-  does ([#1695](https://github.com/OpenMaker-Dev/openmaker/issues/1695)).
+  requested text when the editor gets focus. With a named field, or
+  with no field while a field of the layout's own table has the focus
+  in its first repetition, it keeps the range inside the field's text,
+  as Pro does ([#1695](https://github.com/OpenMaker-Dev/openmaker/issues/1695)).
+  With no field while the focus is in a portal row or a later
+  repetition, the step leaves the selection as it is and returns 0, as
+  before. A field whose value cannot be read returns the read's error,
+  not 5.
   An end past the text stops at its last character, and a start past
   it puts the insertion point after the text. In an empty field the
   step returns 5 with the insertion point at 1. The field still takes
