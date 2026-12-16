@@ -3519,12 +3519,7 @@ pub(crate) fn sorted_portal_rows(
         if data.no_access {
             continue;
         }
-        if !unrelated
-            && data
-                .unavailable_fields
-                .as_ref()
-                .is_some_and(|fields| fields.contains(&field.id))
-        {
+        if !unrelated && data.unavailable(field.id) {
             return Err(failed());
         }
         visible.push(id);

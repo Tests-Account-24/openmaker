@@ -44,8 +44,11 @@ pub struct RecordValues {
     /// host has none of yet (#892): the host's related sets from it are
     /// not its own ([`CachedSource`] scans them over a draft).
     pub held_new: bool,
-    /// Fields a pending read refused or whose stored Text could not be decoded.
+    /// Fields a pending read refused, independent of any stored bytes.
     pub unavailable_fields: Option<Arc<BTreeSet<u64>>>,
+    /// Stored Text cells the client could not decode. An edit replaces
+    /// just its cell, even when the new value is empty.
+    pub unreadable_cells: Option<Arc<BTreeSet<(u64, u32)>>>,
 }
 
 impl RecordValues {
@@ -53,7 +56,28 @@ impl RecordValues {
         self.values.get(&(field, repetition))
     }
 
+    /// A field stays unavailable until every unreadable repetition
+    /// has been replaced. A refusal by the provider still stands.
+    pub fn unavailable(&self, field: u64) -> bool {
+        self.unavailable_fields
+            .as_ref()
+            .is_some_and(|fields| fields.contains(&field))
+            || self
+                .unreadable_cells
+                .as_ref()
+                .is_some_and(|cells| cells.range((field, 0)..=(field, u32::MAX)).next().is_some())
+    }
+
     pub fn set(&mut self, field: u64, repetition: u32, value: Value) {
+        if let Some(cells) = &mut self.unreadable_cells {
+            let cell = (field, repetition);
+            if cells.contains(&cell) {
+                Arc::make_mut(cells).remove(&cell);
+                if cells.is_empty() {
+                    self.unreadable_cells = None;
+                }
+            }
+        }
         if value.is_empty() {
             self.values.remove(&(field, repetition));
         } else {
@@ -585,7 +609,7 @@ pub trait CalcSource {
 
     /// A calculation read `field` of `record` of `table`, which the
     /// record's values mark unavailable
-    /// ([`RecordValues::unavailable_fields`]), and the read fails with 3.
+    /// ([`RecordValues::unavailable`]), and the read fails with 3.
     /// A source that must tell that failure from any other 3 notes it; by
     /// default nothing is noted.
     fn unavailable_read(&self, _table: u64, _record: u64, _field: u64) {}

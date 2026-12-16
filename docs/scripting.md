@@ -677,7 +677,11 @@ and OnWindowTransaction, as FileMaker Server's engine answered them
   formula sets or clears the flag. Editing only the value leaves it alone.
 - In a desktop script calculation, a direct reference to a record's
   stored Text field fails with error 3 if OpenMaker cannot decode its
-  text. An absent cell is still empty.
+  text. An absent cell is still empty. Once the window replaces every
+  unreadable repetition of a field, the next step can read the new
+  value before Commit Records. Revert restores the stored bytes and
+  the refusal. A separate refusal from a pending calculation still
+  applies.
   Set Field, Set Field By Name and Insert Calculated Result refuse to
   write a field from such a read, even if the formula handles the error.
   Replace Field Contents by calculation stops at that record. Earlier

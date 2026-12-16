@@ -448,11 +448,7 @@ impl<'a> FileCalc<'a> {
         } else {
             match self.source.record(table, record)? {
                 Some(values) => {
-                    if values
-                        .unavailable_fields
-                        .as_ref()
-                        .is_some_and(|fields| fields.contains(&field))
-                    {
+                    if values.unavailable(field) {
                         self.source.unavailable_read(table, record, field);
                         return Err(CalcError::from_code(3).expect("nonzero"));
                     }

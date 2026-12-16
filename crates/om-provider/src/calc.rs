@@ -234,10 +234,8 @@ pub(crate) fn record_values(
                 // An absent cell is empty. A stored Text cell that neither
                 // decoder could read must instead fail a calculation that
                 // asks for it, even when the row came from a cached page.
-                let unavailable = values
-                    .unavailable_fields
-                    .get_or_insert_with(Default::default);
-                Arc::make_mut(unavailable).insert(def.id);
+                let unreadable = values.unreadable_cells.get_or_insert_with(Default::default);
+                Arc::make_mut(unreadable).insert((def.id, rep));
             }
         }
     }
