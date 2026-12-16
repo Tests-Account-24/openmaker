@@ -170,8 +170,8 @@ pub struct ConnectionLimits {
     /// answered as a `Perform` naming an unknown connection, the session's
     /// own client included, and costs nothing. FileMaker Pro was seen
     /// opening other connections only when it reached the server as its own
-    /// machine, and which kind of client certificate it presents is not
-    /// measured, so the operator turns this on (`--second-connection-reads`).
+    /// machine, and none has yet had such a read answered, so the operator
+    /// turns this on (`--second-connection-reads`).
     pub second_connection_reads: bool,
     /// With `second_connection_reads`, what a refused read on a connection
     /// without a session of its own costs its client ([`JoinRefusals`]).
