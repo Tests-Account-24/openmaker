@@ -558,17 +558,65 @@ pub fn related_number_self(field: &FieldDef) -> Option<RelatedNumberSelf> {
 /// identify the same creation so a preview and its commit replay the
 /// calls in their field's evaluation order.
 #[derive(Clone, Debug, Default)]
-pub struct CreationUtcClock(Arc<Mutex<BTreeMap<u64, Vec<Value>>>>);
+pub struct CreationUtcClock {
+    samples: Arc<Mutex<BTreeMap<u64, Vec<Value>>>>,
+    /// Replays the samples drawn and draws none ([`Self::replay_only`]).
+    replay_only: bool,
+}
 
 impl PartialEq for CreationUtcClock {
     fn eq(&self, other: &Self) -> bool {
-        Arc::ptr_eq(&self.0, &other.0)
+        Arc::ptr_eq(&self.samples, &other.samples) && self.replay_only == other.replay_only
     }
 }
 
 impl Eq for CreationUtcClock {}
 
 impl CreationUtcClock {
+    /// The samples drawn so far, read without drawing more: what a pending
+    /// read of a held record computes with. A formula that needs a sample
+    /// not drawn yet fails, so its value is unknown until the write draws
+    /// it (#2032).
+    pub fn replay_only(&self) -> Self {
+        Self {
+            samples: Arc::clone(&self.samples),
+            replay_only: true,
+        }
+    }
+
+    /// A log of its own that starts with the samples drawn so far: what a
+    /// write draws, its check included, stays with the write until
+    /// [`Self::adopt`] gives it to the record (#2032).
+    pub fn private_copy(&self) -> Self {
+        let samples = self
+            .samples
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        Self {
+            samples: Arc::new(Mutex::new(samples)),
+            replay_only: self.replay_only,
+        }
+    }
+
+    /// Takes the samples of `copy`, a [`Self::private_copy`] of this log
+    /// that a write drew into, once the write succeeded. Nothing draws into
+    /// this log meanwhile, so `copy` holds its samples and the new ones.
+    pub fn adopt(&self, copy: &Self) {
+        if Arc::ptr_eq(&self.samples, &copy.samples) {
+            return;
+        }
+        let samples = copy
+            .samples
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        *self
+            .samples
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = samples;
+    }
+
     /// The single-pair Case draws once when its condition holds.
     /// An initially empty condition has no sample.
     fn drawn_stamp(
@@ -577,7 +625,7 @@ impl CreationUtcClock {
         ty: DataType,
         locale: &Locale,
     ) -> Result<Option<String>, DataError> {
-        let samples = self.0.lock().map_err(|_| {
+        let samples = self.samples.lock().map_err(|_| {
             DataError::with_code(error::UNAVAILABLE, "Cannot read the creation clock.")
         })?;
         let Some(sample) = samples.get(&field).and_then(|values| values.first()) else {
@@ -593,7 +641,9 @@ impl CreationUtcClock {
             })
     }
 
-    fn sample(&self, field: u64, call: usize) -> Result<Value, om_calc::CalcError> {
+    /// Field `field`'s `call`th sample, drawn now when it has none yet;
+    /// `None` when it has none and this view draws none.
+    fn sample(&self, field: u64, call: usize) -> Result<Option<Value>, om_calc::CalcError> {
         // A loop or recursion cannot keep growing the record's sample
         // log. Refuse large sequences rather than replay a partial one.
         const MAX_CLOCK_CALLS: usize = 64;
@@ -601,17 +651,59 @@ impl CreationUtcClock {
             return Err(om_calc::CalcError::NOT_SUPPORTED);
         }
         let mut by_field = self
-            .0
+            .samples
             .lock()
             .map_err(|_| om_calc::CalcError::NOT_SUPPORTED)?;
-        let samples = by_field.entry(field).or_default();
-        if let Some(value) = samples.get(call) {
-            return Ok(value.clone());
+        if let Some(value) = by_field.get(&field).and_then(|samples| samples.get(call)) {
+            return Ok(Some(value.clone()));
         }
-        let value = crate::host::session::utc_milliseconds()?;
-        samples.push(value.clone());
-        Ok(value)
+        if self.replay_only {
+            return Ok(None);
+        }
+        let value = match scripted_utc::next() {
+            Some(sample) => Value::number(sample),
+            None => crate::host::session::utc_milliseconds()?,
+        };
+        by_field.entry(field).or_default().push(value.clone());
+        Ok(Some(value))
     }
+}
+
+/// Samples a test gives the creation clock's next draws on its thread
+/// (feature `test-clock`), so that two draws decide a formula differently
+/// rather than by chance.
+#[cfg(feature = "test-clock")]
+mod scripted_utc {
+    use std::cell::RefCell;
+    use std::collections::VecDeque;
+
+    thread_local! {
+        static SAMPLES: RefCell<VecDeque<i64>> = const { RefCell::new(VecDeque::new()) };
+    }
+
+    pub(super) fn next() -> Option<i64> {
+        SAMPLES.with(|samples| samples.borrow_mut().pop_front())
+    }
+
+    pub(super) fn replace(next: Vec<i64>) -> Vec<i64> {
+        SAMPLES.with(|samples| samples.replace(next.into()).into())
+    }
+}
+
+#[cfg(not(feature = "test-clock"))]
+mod scripted_utc {
+    pub(super) fn next() -> Option<i64> {
+        None
+    }
+}
+
+/// Test builds only: the next `Get ( CurrentTimeUTCMilliseconds )` samples
+/// a [`CreationUtcClock`] draws on this thread are `next`, in order, before
+/// it reads the system clock again. Returns the samples left unused from
+/// the previous call.
+#[cfg(feature = "test-clock")]
+pub fn script_creation_utc_samples(next: impl IntoIterator<Item = i64>) -> Vec<i64> {
+    scripted_utc::replace(next.into_iter().collect())
 }
 
 /// How much the writer can establish about the order of local edits.
@@ -8096,14 +8188,21 @@ impl RecordPlan {
         host.limits = session.limits;
         host.file_context = session.file_context;
         let call = std::cell::Cell::new(0);
+        // A call a replaying view has no sample for. Recorded here, since
+        // `IsValid` or `EvaluationError` can turn its error into a value.
+        let unsampled = std::cell::Cell::new(false);
         let sample_clock = || {
             let index = call.get();
             call.set(index + 1);
-            session
+            let sample = session
                 .creation_utc_clock
                 .as_ref()
                 .ok_or(om_calc::CalcError::NOT_SUPPORTED)?
-                .sample(field, index)
+                .sample(field, index)?;
+            sample.ok_or_else(|| {
+                unsampled.set(true);
+                om_calc::CalcError::NOT_SUPPORTED
+            })
         };
         if session.creation_utc_clock.is_some() {
             host.creation_utc_sample = Some(&sample_clock);
@@ -8131,8 +8230,18 @@ impl RecordPlan {
             &mut host,
             &context,
             remaining,
-        )
-        .map_err(|_| {
+        );
+        if unsampled.get() {
+            let name = self.fields.get(&field).map_or("", |f| f.name.as_str());
+            return Err(RunError::Unread(DataError::with_code(
+                error::UNAVAILABLE,
+                format!(
+                    "Field {name}: Get ( CurrentTimeUTCMilliseconds ) has no sample drawn yet. \
+                     No values were changed."
+                ),
+            )));
+        }
+        let result = result.map_err(|_| {
             let name = self.fields.get(&field).map_or("", |f| f.name.as_str());
             let code = om_calc::CalcError::OUT_OF_MEMORY.code();
             RunError::Exhausted(DataError::with_code(
@@ -10336,12 +10445,12 @@ mod tests {
             let mut env = environment();
             let clock = CreationUtcClock::default();
             clock
-                .0
+                .samples
                 .lock()
                 .unwrap()
                 .insert(2, vec![Value::number(sample)]);
             clock
-                .0
+                .samples
                 .lock()
                 .unwrap()
                 .insert(5, vec![Value::number(sample + 1)]);
