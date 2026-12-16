@@ -1724,7 +1724,13 @@ the transaction. FileMaker's handling of edits made during the pause
 is unmeasured.
 
 When the timer expires, the next step waits for the paused window's
-current edits. With Allow User Abort off, [canceling the pause](https://github.com/OpenMaker-Dev/openmaker/issues/1565)
+current edits, including [typing in the frame that handles the timeout](https://github.com/OpenMaker-Dev/openmaker/issues/2270).
+OpenMaker lets the editors take that frame's input before answering
+the timer. If Continue or a permitted Cancel ends the pause in that
+frame, the timer does not resume it again. This ordering is unmeasured
+in FileMaker Pro.
+
+With Allow User Abort off, [canceling the pause](https://github.com/OpenMaker-Dev/openmaker/issues/1565)
 also resumes the script with those edits. Commit Records then saves
 [typing in a new portal row](https://github.com/OpenMaker-Dev/openmaker/issues/1558)
 whether Set Field started the row or the user did. Even a zero-second

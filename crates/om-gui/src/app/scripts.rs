@@ -235,6 +235,9 @@ pub(super) struct ScriptUi {
     pub running: bool,
     pub owner_file: Option<u64>,
     pub paused: Option<PausedScript>,
+    /// The worker waits for one window and prompt per pause. Its request
+    /// waits for the current frame's input before becoming an answer.
+    pub pause_request: Option<(u32, u64)>,
     /// Answers to the pause, with the window each is given from, until
     /// they are sent (`send_pause_answers`).
     pause_answers: Vec<(u32, PauseAnswer)>,
@@ -329,6 +332,7 @@ impl ScriptUi {
     /// worker left the pause (another pause's answers would not be these).
     pub(super) fn end_pause(&mut self) {
         self.paused = None;
+        self.pause_request = None;
         self.pause_answers.clear();
         self.answered_pause = None;
     }
@@ -3932,11 +3936,14 @@ impl OpenMakerApp {
                 PauseAnswer::Window(id) => (id, Answer::PauseWindow(state)),
                 PauseAnswer::Resume | PauseAnswer::Cancel { .. } => (0, Answer::CancelPause(state)),
             };
-            self.script.paused = None;
-            self.script.answered_pause = None;
             self.answer_window(ctx, window, prompt, answer);
             if ends {
-                self.script.pause_answers.clear();
+                self.script.end_pause();
+            } else {
+                // With Allow User Abort off the worker still needs its
+                // requested window, even if Cancel and the timer coincided.
+                self.script.paused = None;
+                self.script.answered_pause = None;
             }
         }
     }
@@ -4612,6 +4619,45 @@ mod queued_window_tests {
         result: Result<om_data::EditPreparation, om_data::DataError>,
     ) -> crate::worker::Reply {
         crate::worker::Reply::RecordEditPrepared(token, request, result)
+    }
+
+    /// Deliver the worker's timeout and a keystroke in the same frame,
+    /// without relying on the duration of a frame or on a real timer.
+    #[test]
+    fn a_pause_timeout_takes_the_frames_typing() {
+        use crate::worker::{Reply, Response, Worker};
+        let ctx = egui::Context::default();
+        let mut app = crate::app::tests::two_record_windows();
+        let (worker, jobs, replies) = Worker::capture_jobs_with_replies();
+        app.worker = worker;
+        app.w.record_capabilities.update = true;
+        app.w.view = ViewMode::Table;
+        app.w.document.focus = Some("Name".into());
+        app.w.document.select_all = true;
+        app.script.running = true;
+        app.script.paused = Some(PausedScript {
+            owner: 1,
+            seconds: Some(1.0),
+            allow_abort: true,
+        });
+        ctx.run_ui(Default::default(), |ui| app.show(ui))
+            .drop_without_applying_deltas();
+        assert_eq!(app.w.document.active.as_deref(), Some("Name"));
+        replies
+            .send(Response {
+                epoch: app.epoch,
+                window: 1,
+                reply: Reply::Script(ScriptEvent::RequestPauseWindow { id: 7 }),
+            })
+            .unwrap();
+        let input = egui::RawInput {
+            events: vec![egui::Event::Text("edited".into())],
+            ..Default::default()
+        };
+        ctx.run_ui(input, |ui| app.show(ui))
+            .drop_without_applying_deltas();
+        let typed = Some((1, Some("edited".to_owned())));
+        assert_eq!(sent_answers(&jobs), [(7, "PauseWindow", typed)]);
     }
 
     /// Continue, and the worker's request for the window when the timer
