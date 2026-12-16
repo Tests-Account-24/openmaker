@@ -43,6 +43,31 @@ copies and the loopback `fmnet:` path.
 A hosted file with several simultaneous related-file problems and a data
 source naming a different host remain unmeasured.
 
+### 1.2 Concurrent opens on Windows
+
+[O] FileMaker Pro 26.1.1 for Windows, 2026-12-16, separate local copies
+of its English Tasks starter
+([#30](https://github.com/OpenMaker-Dev/openmaker/issues/30)):
+
+- With Pro holding the file writable, a second process could open it for
+  metadata or reading. Write access, alone or with read access, failed
+  with Windows sharing violation 32. The second process allowed sharing
+  for read, write and delete in all four cases.
+- With the other process holding an open read/write handle first, Pro
+  reported the file in use and did not open it. This happened both with
+  read and delete sharing and with read, write and delete sharing.
+- With Pro first, OpenMaker at `d7684311c` reported Windows error 32.
+  With OpenMaker first, its window reported that the file could not be
+  locked and was read-only. Pro could then open the same path and create
+  a record. That OpenMaker build releases the unlocked handle after
+  reading the file.
+
+[I] Keeping a writable handle open excludes Pro as a second writer on
+this volume. A save that replaces the file must already hold the new
+file before publishing it. The observations do not establish Pro's
+byte-range locks, the behavior on network shares or the error number a
+FileMaker script receives.
+
 ## 2. Accounts `[23, 1, 5, A]`
 
 ### 2.1 Stored passwords `06`
