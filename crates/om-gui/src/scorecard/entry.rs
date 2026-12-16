@@ -1,10 +1,11 @@
 //! Entry (alpha criterion 2): a user of each given file enters a record
 //! through the desktop window. For each base table, on the layout with the
-//! most field objects FileMaker Pro lets the user change (the scorecard's
-//! `field_card`) among those the layout menu offers, the window opens a
-//! copy as File > Open does, goes to the layout from the layout bar, adds
-//! a record with the toolbar's New Record and fills each such object with
-//! the mouse and keyboard:
+//! most field objects FileMaker Pro lets the user change on a new record
+//! (the scorecard's `field_card`, without the first saved record's own
+//! access) among those the layout menu offers, the window opens a copy as
+//! File > Open does, goes to the layout from the layout bar, adds a record
+//! with the toolbar's New Record and fills each such object with the mouse
+//! and keyboard:
 //!
 //! - an edit box: typing a value of its field's type;
 //! - a drop-down list: its list opened and its first item chosen;
@@ -14,6 +15,11 @@
 //! - a container: selected, then Insert > Picture... with a small PNG;
 //! - a field of a portal: in the portal's creation row, where its
 //!   relationship allows creation (else FileMaker shows no row to type in).
+//!
+//! A field of the layout's own record that Browse refuses typing in on the
+//! new record (a record the set may view but not edit, or not view) is not
+//! filled, and not counted as failing: that FileMaker Pro refuses it too is
+//! inferred (session-identity.md 2.5).
 //!
 //! The user moves between objects by clicking. Then Ctrl+Enter commits
 //! the record (the window has no Save Record button, #871), and the
@@ -124,6 +130,9 @@ struct Row {
     /// Dialogs and errors while filling it.
     notes: Vec<String>,
     failure: Option<String>,
+    /// Why it was not filled: Browse refuses typing in it on the new record.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    refused: Option<String>,
     /// Portal readback observations before and after pending data completes.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     readback: Vec<Readback>,
@@ -341,7 +350,7 @@ fn plan(copy: &Path) -> Result<Vec<Plan>, String> {
         );
         let mut targets = Vec::new();
         let mut skipped = 0;
-        for field in card.fields.iter().filter(|f| f.filemaker_edits) {
+        for field in card.fields.iter().filter(|f| f.new_record_edits) {
             let portal = match &field.creation_row {
                 Some(row) if !row.allowed => {
                     skipped += 1;
@@ -933,6 +942,7 @@ fn measure(copy: &Path, plan: &Plan, png: &Path) -> (Vec<Row>, Option<String>) {
             reopened: None,
             notes: Vec::new(),
             failure: None,
+            refused: None,
             readback: Vec::new(),
         })
         .collect();
@@ -972,6 +982,21 @@ fn new_record(app: &mut App, notes: &mut Vec<String>) -> Result<(), String> {
         Some(error) => Err(format!("New Record: {error}")),
         None => Ok(()),
     }
+}
+
+/// Why Browse refuses typing in `target` on the window's current record, a
+/// new one (`OpenMakerApp::typing_refusal`): the plan left the first saved
+/// record's own access out (`FieldCard::new_record_edits`), and this is the
+/// new record's. A portal's creation row is a record of its own.
+fn refused(app: &App, target: &Target) -> Option<String> {
+    let refusal = app
+        .state()
+        .typing_refusal(&target.label)
+        .filter(|_| target.portal.is_none())?;
+    Some(format!(
+        "not entered: the new record refuses typing ({})",
+        refusal.message()
+    ))
 }
 
 /// Save the record as a user does without leaving it: Ctrl+Enter (the
@@ -1031,6 +1056,7 @@ fn tab_row(copy: &Path, plan: &Plan, (a, b): (usize, usize), find_mode: bool) ->
         reopened: None,
         notes: Vec::new(),
         failure: None,
+        refused: None,
         readback: Vec::new(),
     };
     let order = order(plan);
@@ -1049,6 +1075,9 @@ fn tab_row(copy: &Path, plan: &Plan, (a, b): (usize, usize), find_mode: bool) ->
             })?;
         } else {
             new_record(&mut app, &mut notes)?;
+            if let Some(why) = refused(&app, first).or_else(|| refused(&app, next)) {
+                return Ok((String::new(), String::new(), notes, Some(why)));
+            }
         }
         let rect = find(&mut app, first, order[a]).ok_or("no control on screen")?;
         click_at(&mut app, rect.center());
@@ -1071,10 +1100,15 @@ fn tab_row(copy: &Path, plan: &Plan, (a, b): (usize, usize), find_mode: bool) ->
         };
         let shown_a = value(&mut app, first, order[a]);
         let shown_b = value(&mut app, next, order[b]);
-        Ok::<_, String>((shown_a, shown_b, notes))
+        Ok::<_, String>((shown_a, shown_b, notes, None))
     }));
     match run {
-        Ok(Ok((shown_a, shown_b, notes))) => {
+        Ok(Ok((_, _, notes, Some(why)))) => {
+            row.entered = None;
+            row.refused = Some(why);
+            row.notes = notes;
+        }
+        Ok(Ok((shown_a, shown_b, notes, None))) => {
             row.shown = Some(format!(
                 "{}: “{shown_a}”, {}: “{shown_b}”",
                 first.label, next.label
@@ -1104,6 +1138,10 @@ fn entry(copy: &Path, plan: &Plan, png: &Path, rows: &mut [Row]) -> Result<(), S
     let mut first_typed: Option<(usize, String)> = None;
     for (i, target) in plan.targets.iter().enumerate() {
         let row = &mut rows[i];
+        row.refused = refused(&app, target);
+        if row.refused.is_some() {
+            continue;
+        }
         let Some(rect) = find(&mut app, target, order[i]) else {
             row.notes.push("no control on screen".into());
             continue;
@@ -1252,6 +1290,9 @@ fn same_value(kind: &str, typed: &str, stored: &str) -> bool {
 
 /// Why `row` fails, if it does: the first thing that went wrong.
 fn failure(row: &Row, stopped: Option<&str>) -> Option<String> {
+    if row.refused.is_some() {
+        return None;
+    }
     let notes = &row.notes;
     if notes.iter().any(|n| n == "no control on screen") {
         return Some("no control on screen".into());
@@ -1303,12 +1344,21 @@ fn failure(row: &Row, stopped: Option<&str>) -> Option<String> {
 fn summary(layouts: &[LayoutRow], rows: &[Row], tab: &[Row]) -> String {
     let mut out = String::from("# Entry: a record typed through the window\n\n");
     let failing = rows.iter().filter(|r| r.failure.is_some()).count();
+    let refused = rows.iter().filter(|r| r.refused.is_some()).count();
     out.push_str(&format!(
-        "{} field objects on {} layouts; {} kept after reopening, {} failing.\n\n",
+        "{} field objects on {} layouts; {} kept after reopening, {} failing{}.\n\n",
         rows.len(),
         layouts.len(),
-        rows.len() - failing,
-        failing
+        rows.len() - failing - refused,
+        failing,
+        if refused > 0 {
+            format!(
+                ", {refused} not entered: Browse refuses typing in them on the new record, \
+                 as FileMaker Pro is inferred to"
+            )
+        } else {
+            String::new()
+        }
     ));
     let mut reasons: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
     for row in rows {
@@ -1346,6 +1396,7 @@ fn summary(layouts: &[LayoutRow], rows: &[Row], tab: &[Row]) -> String {
             row.field,
             row.failure
                 .as_deref()
+                .or(row.refused.as_deref())
                 .unwrap_or("The second text is in the next field.")
         ));
     }
@@ -1375,7 +1426,7 @@ fn summary(layouts: &[LayoutRow], rows: &[Row], tab: &[Row]) -> String {
             field,
             r.control,
             r.kind,
-            cell(r.entered.as_deref()),
+            cell(r.entered.as_deref().or(r.refused.as_deref())),
             cell(r.shown.as_deref()),
             cell(r.stored.as_deref()),
             cell(r.reopened.as_deref()),

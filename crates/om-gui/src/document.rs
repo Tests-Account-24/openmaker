@@ -8651,7 +8651,7 @@ pub(crate) fn browse_edits(
 /// enter the field but not change it (`RecordCapabilities::typing_refusal`).
 /// A field without access, on a record the set may view, is not entered
 /// (FileMaker Pro unmeasured).
-fn browse_refusal(
+pub(crate) fn browse_refusal(
     session: &Session,
     capabilities: &RecordCapabilities,
     field: &Field,

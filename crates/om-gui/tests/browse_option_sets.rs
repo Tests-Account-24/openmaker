@@ -1322,6 +1322,10 @@ fn a_list_row_click_changes_that_rows_record_once_it_is_current() {
     assert_eq!(item(&app, Role::CheckBox, "Green"), (false, false));
     assert_eq!(item(&app, Role::RadioButton, "Gamma"), (false, false));
     assert!(menu_shows(&app).is_none());
+    click_shade_arrow(&mut app);
+    app.run_steps(10);
+    assert_eq!(shade(&app), Some((String::new(), true)));
+    assert!(!shade_list(&app));
     assert!(!common::unsaved(&app));
 
     common::open_menu(&mut app, "View");
