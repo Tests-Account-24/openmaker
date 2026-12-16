@@ -3294,6 +3294,12 @@ Edit Layout and Script Workspace also require a connection. Undo, Redo and
 Revert Layout remain available for local changes. FileMaker Pro's behavior
 during a disconnect is unmeasured.
 
+If the window that asked to create, duplicate or delete a layout closes
+before the host replies, the other windows of the file still refresh their
+layout lists, including hidden windows. A refusal still shows an error.
+A window keeps its current layout if it still exists. This timing has
+not been measured in FileMaker Pro.
+
 Manage Layouts opens from File > Manage > Layouts, Layouts > Manage Layouts
 and the Layout mode Manage button. Search, row selection, double-click,
 Open, Close, Enter and Escape work; Open goes to the chosen layout through
@@ -3324,8 +3330,9 @@ shows with the operation `om-author`'s `delete_layout` uses
 (`DataProvider::delete_layout`; [authoring](authoring.md), "Deleting
 layouts"). The window then shows the layout after it in the list (the one
 before, for the last) in Layout mode, as FileMaker Pro shows Contact
-Details after deleting Contact List; other windows of the file that showed
-it go to the first layout. A record's edits are kept by the layout they
+Details after deleting Contact List. Other windows showing the deleted
+layout switch to the File Options layout if available, otherwise the first
+layout they can show. A record's edits are kept by the layout they
 were made on, so before it asks, Delete Layout saves the window's record
 as leaving the record does, and the deletion is refused while the layout
 has unsaved changes in Layout mode or another window of the file holds

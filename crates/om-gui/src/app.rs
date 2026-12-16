@@ -7354,29 +7354,24 @@ impl OpenMakerApp {
         ));
     }
 
-    /// The host's answer to New Layout/Report: every window of the file
-    /// reads its layout list and the calculation schema again, and this
-    /// window opens the new layout in Layout mode once its list has it.
-    fn layout_created(
-        &mut self,
-        ctx: &egui::Context,
-        result: Result<om_data::layout_catalog::CreatedLayout, DataError>,
-    ) {
-        match &result {
-            Ok(created) => self.w.new_layout = Some(created.layout),
-            Err(err) => self.fail(err),
-        }
-        if result.as_ref().is_err_and(|err| err.lost) {
-            return;
+    /// New, Duplicate and Delete Layout change the file's catalog. Even
+    /// after a refusal the host may have a newer list. Include windows
+    /// hidden by a script, which can be shown again without reopening.
+    fn refresh_layout_catalog(&mut self, ctx: &egui::Context, error: Option<DataError>) {
+        if let Some(err) = error {
+            self.fail(&err);
+            if err.lost {
+                return;
+            }
         }
         self.request(ctx, Request::CalcSchema);
-        let file = self.w.file_id;
-        for id in self.window_ids() {
-            self.with_window(id, |app| {
-                if app.w.file_id == file {
-                    app.request(ctx, Request::Layouts);
-                }
-            });
+        let windows: Vec<_> = self
+            .docs()
+            .filter(|doc| doc.file_id == self.w.file_id)
+            .map(|doc| doc.id)
+            .collect();
+        for id in windows {
+            self.with_window(id, |app| app.request(ctx, Request::Layouts));
         }
     }
 
@@ -7394,33 +7389,6 @@ impl OpenMakerApp {
                  them before deleting the layout."
                     .into()
             })
-    }
-
-    /// The host's answer to Delete Layout: every window of the file reads
-    /// its layout list again, a window that showed the layout going to
-    /// another; this window shows the layout after it, in Layout mode.
-    fn layout_deleted(
-        &mut self,
-        ctx: &egui::Context,
-        result: Result<om_data::layout_catalog::RemovedLayout, DataError>,
-    ) {
-        let next = self.w.after_delete.take();
-        match &result {
-            Ok(_) => self.w.new_layout = next,
-            Err(err) => self.fail(err),
-        }
-        if result.as_ref().is_err_and(|err| err.lost) {
-            return;
-        }
-        self.request(ctx, Request::CalcSchema);
-        let file = self.w.file_id;
-        for id in self.window_ids() {
-            self.with_window(id, |app| {
-                if app.w.file_id == file {
-                    app.request(ctx, Request::Layouts);
-                }
-            });
-        }
     }
 
     fn object_edit_refused(
@@ -7668,7 +7636,12 @@ impl OpenMakerApp {
         true
     }
 
+    #[cfg(test)]
     fn on_reply(&mut self, ctx: &egui::Context, reply: Reply) {
+        self.on_reply_from(ctx, self.w.id, reply);
+    }
+
+    fn on_reply_from(&mut self, ctx: &egui::Context, sender: u32, reply: Reply) {
         // A dismissed/reopened dialog or another file cannot consume this reply.
         if matches!(
             &reply,
@@ -7712,7 +7685,7 @@ impl OpenMakerApp {
             // window's file takes the schema before the answer.
             Reply::Grown { grown, then } => {
                 self.accept_calc_schema(grown.result, grown.warnings, grown.sign_ins, true);
-                self.on_reply(ctx, *then);
+                self.on_reply_from(ctx, sender, *then);
             }
             Reply::RecordEditPrepared(token, request, result) => {
                 let layout = request.baseline.layout;
@@ -8495,8 +8468,26 @@ impl OpenMakerApp {
             Reply::FieldControlSet(result) => self.control_set(ctx, result),
             Reply::LayoutTextSet(result) => self.words_set(ctx, result),
             Reply::ObjectsDeleted(result) => self.objects_deleted(ctx, result),
-            Reply::LayoutCreated(result) => self.layout_created(ctx, result),
-            Reply::LayoutDeleted(result) => self.layout_deleted(ctx, result),
+            // Only the window that asked opens the new layout or chooses
+            // the neighbour of a deleted one. Another window may have its
+            // own navigation waiting on the host.
+            Reply::LayoutCreated(result) => {
+                if self.w.id == sender {
+                    if let Ok(created) = &result {
+                        self.w.new_layout = Some(created.layout);
+                    }
+                }
+                self.refresh_layout_catalog(ctx, result.err());
+            }
+            Reply::LayoutDeleted(result) => {
+                if self.w.id == sender {
+                    let next = self.w.after_delete.take();
+                    if result.is_ok() {
+                        self.w.new_layout = next;
+                    }
+                }
+                self.refresh_layout_catalog(ctx, result.err());
+            }
             Reply::PartOptionsSet(sent, result) => {
                 // Part Setup shows the part as saved, at the layout's new
                 // revision; every window of the file reads the layout again.
@@ -11648,6 +11639,60 @@ mod tests {
             [("Notes::Body".to_owned(), "==Smith".to_owned())]
         );
     }
+
+    #[test]
+    fn a_closed_windows_layout_reply_refreshes_its_file_without_moving_a_survivor() {
+        use om_data::layout_catalog::{CreatedLayout, RemovedLayout};
+        let ctx = egui::Context::default();
+        let mut app = three_windows();
+        app.windows[0].file_id = 7;
+        app.windows[1].file_id = 7;
+        app.remove_window(2);
+        let (worker, jobs) = worker::Worker::capture_jobs();
+        app.worker = worker;
+        // Window 3 has its own delete in flight. Window 4 is hidden.
+        let mut hidden = windows::Doc::new(4);
+        hidden.file_id = 7;
+        hidden.hidden = true;
+        app.windows.push(hidden);
+        app.windows[0].after_delete = Some(4);
+        for reply in [
+            Reply::LayoutCreated(Ok(CreatedLayout {
+                layout: 5,
+                changed: true,
+            })),
+            Reply::LayoutDeleted(Ok(RemovedLayout {
+                layout: 6,
+                changed: true,
+            })),
+            Reply::LayoutDeleted(Err(DataError::new("refused"))),
+        ] {
+            app.on_response(
+                &ctx,
+                worker::Response {
+                    epoch: app.epoch,
+                    window: 2,
+                    reply,
+                },
+            );
+            let schema = jobs.try_recv().unwrap();
+            assert_eq!(schema.window, 3);
+            assert!(matches!(schema.request, Request::CalcSchema));
+            let lists: Vec<_> = jobs
+                .try_iter()
+                .map(|job| {
+                    assert!(matches!(job.request, Request::Layouts));
+                    job.window
+                })
+                .collect();
+            assert_eq!(lists, [3, 4]);
+            assert_eq!(app.windows[0].new_layout, None);
+            assert_eq!(app.windows[0].after_delete, Some(4));
+            assert_eq!(app.w.id, 1);
+        }
+        assert_eq!(app.error(), Some("refused"));
+    }
+
     #[test]
     fn a_peer_loss_and_schema_reply_preserve_the_other_files_windows() {
         let mut app = two_record_windows();
