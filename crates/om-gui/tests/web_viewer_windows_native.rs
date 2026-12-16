@@ -1,6 +1,6 @@
 //! Web viewers in a second window and in List rows (the `web-viewer`
 //! feature): eframe's own event loop and windows, the browser's own
-//! processes; WebKitGTK under a real X server, or WKWebView on macOS.
+//! processes, WebKitGTK under X11, WKWebView on macOS or WebView2 on Windows.
 //!
 //! - Two records' web viewer pages are solid red and solid blue (`data:`
 //!   pages calculated from each record's Color field). The app's window
@@ -21,9 +21,10 @@
 //! side by side), skipped without a display; the same without the script on
 //! macOS, which opens two windows and reads the pages' colors from the
 //! system's `screencapture` of each. With `OM_WEB_VIEWER_SHOTS` set to a
-//! directory, each window is saved there as PNG.
+//! directory, each window is saved there as PNG. Windows reads pixels
+//! from the visible desktop, so leave both windows uncovered.
 #![cfg_attr(
-    not(any(target_os = "linux", target_os = "macos")),
+    not(any(target_os = "linux", target_os = "macos", windows)),
     allow(dead_code, unused_imports, reason = "no web viewer backend to test")
 )]
 
@@ -112,7 +113,7 @@ fn scripts() -> ScriptCatalog {
 }
 
 fn layout() -> Layout {
-    let page = "\"data:text/html,<!doctype html><body style='margin:0;background:\" & Rows::Color \
+    let page = "\"data:text/html,<!doctype html><style>body{color:#123}</style><body style='margin:0;background:\" & Rows::Color \
                 & \"'></body>\"";
     let compiled = compiled(page);
     let viewer = LayoutObject {
@@ -128,8 +129,9 @@ fn layout() -> Layout {
         }),
         external: Some(om_layout::ExternalObject {
             type_code: om_layout::ExternalObject::WEB_VIEWER,
-            // Interaction allowed, the URL encoded (FileMaker's defaults).
-            flags: 0x8001,
+            // On Windows exercise literal HTML with a CSS hash before
+            // the body. A URL fragment would cut off the row's color.
+            flags: if cfg!(windows) { 0x8021 } else { 0x8001 },
             ..Default::default()
         }),
         calcs: om_layout::calcs::ObjectCalcs {
@@ -695,7 +697,120 @@ mod native {
     }
 }
 
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(windows)]
+mod native {
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    use std::os::windows::process::CommandExt;
+
+    pub struct Native;
+
+    fn windows() -> Vec<winsafe::HWND> {
+        let mut found = Vec::new();
+        winsafe::EnumThreadWindows(winsafe::GetCurrentThreadId(), |w| {
+            if w.GetClassName().as_deref() == Ok("Window Class") {
+                found.push(w);
+            }
+            true
+        })
+        .unwrap();
+        found
+    }
+
+    impl Native {
+        pub fn start() -> Option<Self> {
+            Some(Self)
+        }
+
+        pub fn first(frame: &eframe::Frame) -> u64 {
+            let RawWindowHandle::Win32(hwnd) = frame.window_handle().unwrap().as_raw() else {
+                panic!("expected Win32");
+            };
+            hwnd.hwnd.get() as u64
+        }
+
+        pub fn second_window(&self, first: u64) -> Option<u64> {
+            windows()
+                .into_iter()
+                .map(|w| w.ptr() as u64)
+                .find(|id| *id != first)
+        }
+
+        pub fn pages(&self, window: u64) -> Option<Vec<u64>> {
+            let parent = windows().into_iter().find(|w| w.ptr() as u64 == window)?;
+            let mut found = Vec::new();
+            parent.EnumChildWindows(|child| {
+                if child.GetClassName().as_deref() == Ok("WRY_WEBVIEW") && child.IsWindowVisible() {
+                    let r = child.GetWindowRect().unwrap();
+                    found.push((r.top, r.left, child.ptr() as u64));
+                }
+                true
+            });
+            found.sort_unstable();
+            found
+                .windows(2)
+                .all(|p| p[0].1 == p[1].1 && p[0].0 < p[1].0)
+                .then(|| found.into_iter().map(|(_, _, id)| id).collect())
+        }
+
+        pub fn colors(&mut self, window: u64, pages: &[u64]) -> Vec<Option<[u8; 3]>> {
+            if pages.is_empty() {
+                return Vec::new();
+            }
+            let mut script = String::from(
+                r#"
+                Add-Type -AssemblyName System.Drawing
+                $image = New-Object System.Drawing.Bitmap(1, 1)
+                $g = [System.Drawing.Graphics]::FromImage($image)
+                function Read-PageColor($x, $y) {
+                    $g.CopyFromScreen($x, $y, 0, 0, $image.Size)
+                    $p = $image.GetPixel(0,0)
+                    "$($p.R) $($p.G) $($p.B)"
+                }
+            "#,
+            );
+            let Some(parent) = windows().into_iter().find(|w| w.ptr() as u64 == window) else {
+                return Vec::new();
+            };
+            for id in pages {
+                parent.EnumChildWindows(|w| {
+                    if w.ptr() as u64 == *id {
+                        let r = w.GetWindowRect().unwrap();
+                        script.push_str(&format!(
+                            "Read-PageColor {} {}\n",
+                            (r.left + r.right) / 2,
+                            (r.top + r.bottom) / 2
+                        ));
+                        return false;
+                    }
+                    true
+                });
+            }
+            let out = std::process::Command::new("powershell.exe")
+                .creation_flags(0x0800_0000)
+                .args(["-NoProfile", "-NonInteractive", "-Command", &script])
+                .output()
+                .unwrap();
+            String::from_utf8_lossy(&out.stdout)
+                .lines()
+                .map(|line| {
+                    let rgb: Vec<u8> = line
+                        .split_whitespace()
+                        .filter_map(|s| s.parse().ok())
+                        .collect();
+                    rgb.try_into().ok()
+                })
+                .collect()
+        }
+
+        pub fn describe(&mut self, window: u64) {
+            eprintln!("WebView2 pages of {window:#x}: {:?}", self.pages(window));
+        }
+
+        pub fn shot(&mut self, _: u64, _: &str) {}
+    }
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
 struct Driver {
     app: OpenMakerApp,
     native: native::Native,
@@ -703,7 +818,7 @@ struct Driver {
     embedded: bool,
 }
 
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
 impl Driver {
     /// The colors of `window`'s pages, top row first, once each shows red
     /// or blue.
@@ -810,7 +925,7 @@ impl Driver {
     }
 }
 
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
 impl eframe::App for Driver {
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         eframe::App::ui(&mut self.app, ui, frame);
@@ -819,12 +934,12 @@ impl eframe::App for Driver {
     }
 }
 
-#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+#[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
 fn main() {
     println!("skipped: no web viewer backend on this platform");
 }
 
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
 fn main() {
     let Some(native) = native::Native::start() else {
         return;

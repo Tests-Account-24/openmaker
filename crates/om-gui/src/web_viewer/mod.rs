@@ -17,8 +17,8 @@
 //! a new one, and a callback runs a script of the view's own file only.
 //!
 //! Native views come from a [`Backend`]: with the `web-viewer` feature,
-//! WebKitGTK on Linux and WKWebView on macOS. On Linux, on a Wayland
-//! session, the pages are drawn by a process of their own and Browse paints
+//! WebKitGTK on Linux, WKWebView on macOS and WebView2 on Windows.
+//! In a Linux Wayland session a separate process draws the pages and Browse paints
 //! them as textures in native Wayland windows (`wayland.rs`,
 //! [`composited`]); on an X11 session, or with
 //! `OPENMAKER_WEB_VIEWER_BACKEND=x11`, the views are X11 child windows of
@@ -37,6 +37,8 @@ mod viewports;
 mod wayland;
 #[cfg(all(feature = "web-viewer", target_os = "linux"))]
 mod webkit;
+#[cfg(all(feature = "web-viewer", windows))]
+mod webview2;
 
 pub(crate) use viewports::ViewportWindows;
 
@@ -72,7 +74,10 @@ const MESSAGE_ENTRIES: usize = 256;
 /// it when it polls; neither waits for the other. Clones share the count.
 #[derive(Clone, Debug, Default)]
 #[cfg_attr(
-    not(all(feature = "web-viewer", any(target_os = "linux", target_os = "macos"))),
+    not(all(
+        feature = "web-viewer",
+        any(target_os = "linux", target_os = "macos", windows)
+    )),
     allow(dead_code, reason = "only a native backend takes messages")
 )]
 pub(crate) struct MessageBudget {
@@ -81,7 +86,10 @@ pub(crate) struct MessageBudget {
 }
 
 #[cfg_attr(
-    not(all(feature = "web-viewer", any(target_os = "linux", target_os = "macos"))),
+    not(all(
+        feature = "web-viewer",
+        any(target_os = "linux", target_os = "macos", windows)
+    )),
     allow(dead_code, reason = "only a native backend takes messages")
 )]
 impl MessageBudget {
@@ -288,7 +296,7 @@ pub(crate) const PAGE_KEYS: egui::EventFilter = egui::EventFilter {
 /// Whether this build has a native backend for its platform.
 const NATIVE: bool = cfg!(all(
     feature = "web-viewer",
-    any(target_os = "linux", target_os = "macos")
+    any(target_os = "linux", target_os = "macos", windows)
 ));
 
 /// The native window a view is a child of.
@@ -299,13 +307,16 @@ pub(crate) enum NativeParent {
     /// An AppKit window's number (`NSWindow.windowNumber`).
     #[cfg(all(feature = "web-viewer", target_os = "macos"))]
     AppKit(isize),
+    /// A top-level window on the application's UI thread.
+    #[cfg(all(feature = "web-viewer", windows))]
+    Win32(isize),
     /// None: Browse paints the window's pages itself ([`composited`]).
     #[cfg(all(feature = "web-viewer", target_os = "linux"))]
     Composited,
 }
 
 impl NativeParent {
-    /// The native window eframe created for the root viewport: an X11 or
+    /// The native window eframe created for the root viewport: an X11, Win32 or
     /// AppKit window, or why there is none to host views in.
     #[allow(
         clippy::useless_conversion,
@@ -324,6 +335,8 @@ impl NativeParent {
             Ok(RawWindowHandle::AppKit(h)) => appkit::window_of_view(h.ns_view.as_ptr() as usize)
                 .map(Self::AppKit)
                 .ok_or(Unavailable::Window),
+            #[cfg(all(feature = "web-viewer", windows))]
+            Ok(RawWindowHandle::Win32(h)) => Ok(Self::Win32(h.hwnd.get())),
             Ok(_) => Err(Unavailable::Platform),
             Err(_) => Err(Unavailable::Window),
         }
@@ -417,7 +430,10 @@ pub(crate) enum Navigation {
 /// What a backend reports about its views, in the order it happened.
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 #[cfg_attr(
-    not(all(feature = "web-viewer", any(target_os = "linux", target_os = "macos"))),
+    not(all(
+        feature = "web-viewer",
+        any(target_os = "linux", target_os = "macos", windows)
+    )),
     allow(dead_code, reason = "only a native backend reports events")
 )]
 pub(crate) enum Event {
@@ -511,6 +527,8 @@ pub(crate) fn unavailable_note(reason: Unavailable) -> &'static str {
         Unavailable::Build => "Web viewer: this OpenMaker build has no web viewer support.",
         Unavailable::Window => "Web viewer: this window has no native window to show it in.",
         Unavailable::Platform => "Web viewer: unavailable on this display.",
+        #[cfg(all(windows, feature = "web-viewer"))]
+        Unavailable::Runtime => "Web viewer: the Microsoft Edge WebView2 Runtime is unavailable.",
     }
 }
 
@@ -521,6 +539,8 @@ pub(crate) fn media_note(reason: Unavailable) -> &'static str {
         Unavailable::Build => "No media player in this build.",
         Unavailable::Window => "Plays only in the file's first window.",
         Unavailable::Platform => "No media player on this display.",
+        #[cfg(all(windows, feature = "web-viewer"))]
+        Unavailable::Runtime => "The media player requires the Microsoft Edge WebView2 Runtime.",
     }
 }
 
@@ -530,11 +550,13 @@ pub(crate) enum Unavailable {
     /// backend.
     Build,
     /// The window's viewport has no native window of its own that is known
-    /// (one whose X11 or AppKit window was not found: `viewports.rs`). An
+    /// (one whose native window was not found: `viewports.rs`). An
     /// embedded viewport has the root's.
     Window,
     /// The backend could not start (no X11 display, a Wayland session).
     Platform,
+    #[cfg(all(windows, feature = "web-viewer"))]
+    Runtime,
 }
 
 /// Who a view belongs to.
@@ -745,7 +767,15 @@ fn native_backend(ctx: &egui::Context) -> Result<Box<dyn Backend>, Unavailable> 
     {
         appkit::AppKitBackend::start(ctx).map(|b| Box::new(b) as Box<dyn Backend>)
     }
-    #[cfg(not(all(feature = "web-viewer", any(target_os = "linux", target_os = "macos"))))]
+    #[cfg(all(feature = "web-viewer", windows))]
+    {
+        wry::webview_version().map_err(|_| Unavailable::Runtime)?;
+        Ok(Box::new(webview2::WindowsBackend::new(ctx)))
+    }
+    #[cfg(not(all(
+        feature = "web-viewer",
+        any(target_os = "linux", target_os = "macos", windows)
+    )))]
     {
         Err(Unavailable::Build)
     }
@@ -1725,7 +1755,10 @@ pub(crate) fn url_for(address: &str, options: WebViewerOptions) -> String {
 
 /// The URLs a page may go to.
 #[cfg_attr(
-    not(all(feature = "web-viewer", any(target_os = "linux", target_os = "macos"))),
+    not(all(
+        feature = "web-viewer",
+        any(target_os = "linux", target_os = "macos", windows)
+    )),
     allow(dead_code, reason = "only a native backend asks")
 )]
 pub(crate) fn allowed(url: &str) -> bool {
