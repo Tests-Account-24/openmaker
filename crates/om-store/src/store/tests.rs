@@ -7950,7 +7950,8 @@ fn room_leader(seed: u64, files: u64, held: Option<u64>) -> Store {
 /// installed; an error for what must not happen: an install that fails
 /// once it wrote its record, an open that fails, a refusal that changed
 /// the disk (but for the log's next segment, which the log makes ahead of
-/// need in its own course), or a checkpoint that fails after the open.
+/// need in its own course) or grew the page file, or a checkpoint that
+/// fails after the open.
 fn room_step(
     leader: &mut Store,
     mine: &[(u64, Payload)],
@@ -7972,6 +7973,8 @@ fn room_step(
     assert!(walk_copy(leader, &mut member, 1, 1 << 20, &mut |_| ()));
     sim.set_capacity(sim.used() + room);
     let image = sim.image();
+    // The page file's growth is not on the device until a flush: its end.
+    let end = member.space().end;
     let before = (member.published(), member.root_hashes());
     let installed = member
         .install_state()
@@ -7998,6 +8001,12 @@ fn room_step(
             .any(|(p, _)| !after.iter().any(|(q, _)| q == p));
         if !changed.is_empty() || gone {
             return Err(format!("refused, and the disk changed: {changed:?}"));
+        }
+        if member.space().end != end {
+            return Err(format!(
+                "refused, and the page file grew from {end} to {} pages",
+                member.space().end
+            ));
         }
     }
     drop(member);
