@@ -320,13 +320,17 @@ fn portal_store(flags: u64) -> Vec<u8> {
 /// [`portal_store`], the portal's Notes::Body shown as `body_display`
 /// ([`shown_field_object`]).
 fn portal_store_shown(flags: u64, body_display: u64) -> Vec<u8> {
+    portal_store_columns(flags, body_display, EXTRA)
+}
+
+fn portal_store_columns(flags: u64, body_display: u64, second: u64) -> Vec<u8> {
     portal_store_with(
         flags,
         body_display,
         field_object(
             PORTAL_EXTRA,
             NOTES_OCCURRENCE,
-            EXTRA,
+            second,
             rect(0.0, 310.0, 20.0, 390.0),
         ),
         field_object(
@@ -5497,6 +5501,75 @@ fn tab_the_portal(root: &mut OwnedNode) {
             &[&[4], &[5], &layout, &[5], &serial::encode(object), &[16]],
             text_node(&[], name),
         );
+    }
+}
+
+/// An exit can switch layouts before Go to Field gets to the portal.
+/// The new layout can even reuse both object IDs on a back tab.
+#[test]
+fn a_portal_move_looks_up_the_field_again_after_a_layout_switch() {
+    for (target, expected) in [
+        (None, "after 102/Tasks/0/"),
+        (Some(TASK), "after 102/Tasks/0/"),
+        (Some(BODY), "after 0/Tasks/1/Body"),
+    ] {
+        let hosted = host_with("portal-layout", |root| {
+            if target.is_some() {
+                tab_the_portal(root);
+                let copy = root
+                    .at(&[&[4], &[5], &uint_segment(PORTALS)])
+                    .unwrap()
+                    .clone();
+                root.put(&[&[4], &[5], &[1]], copy);
+                root.put(&[&[4], &[5], &[1], &[16]], text_node(&[], "Tasks"));
+            }
+            // Only on the source layout, show Task in place of Extra.
+            if target == Some(TASK) {
+                let store = portal_store_columns(PORTAL_FLAGS, 0, TASK);
+                root.put(
+                    &[&[4], &[5], &uint_segment(PORTALS), &[7]],
+                    OwnedNode::leaf(Vec::new(), store),
+                );
+            }
+            let mut enter = go_to_field(NOTES_OCCURRENCE, target.unwrap_or(BODY));
+            enter.set_flag(flag::SELECT_ALL, true);
+            add_object_exit_trigger(root, TASK_NAME, 90);
+            add_script(
+                root,
+                &hidden(fixture::script(
+                    90,
+                    "Change layout",
+                    vec![fixture::go_to_layout(1), fixture::exit_with("1")],
+                )),
+            );
+            add_script(
+                root,
+                &fixture::script(
+                    91,
+                    "Enter another layout",
+                    vec![
+                        fixture::on(86, true),
+                        fixture::go_to_layout(PORTALS),
+                        go_to_field(OCCURRENCE, NAME),
+                        enter,
+                        show(
+                            r#""after " & Get ( LastError ) & "/" & Get ( LayoutName ) & "/" & Get ( ActivePortalRowNumber ) & "/" & Get ( ActiveFieldName )"#,
+                        ),
+                    ],
+                ),
+            );
+        });
+        let mut app = open(&hosted);
+        expect(&mut app, "Enter another layout", expected);
+        if target.is_some() {
+            common::wait_until(&mut app, "the destination layout", |app| {
+                app.state().is_settled()
+            });
+            assert_eq!(
+                app.query_all(body_editor()).count(),
+                if target == Some(BODY) { 3 } else { 0 }
+            );
+        }
     }
 }
 
