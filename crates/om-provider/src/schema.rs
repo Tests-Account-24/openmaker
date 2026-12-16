@@ -374,7 +374,14 @@ impl NativeProvider {
                 // other clients the schema changed (schema-path.md 2.3a).
                 self.release(&edit.catalog_locks, edit.schema_lock, ATTENTION_SCHEMA);
                 let mut schema = self.database_schema_for_editing()?;
-                verify_saved(&edit.draft, &schema)?;
+                // Compared as the draft shows its formulas: a related file
+                // read since the edit began names fields the draft's
+                // text shows as missing.
+                let saved = schema_from_tree_with(
+                    &download_tree(&self.schema_downloads)?,
+                    edit.draft.formulas(),
+                )?;
+                verify_saved(&edit.draft, &saved)?;
                 schema.capabilities = self.schema_capabilities();
                 Ok(schema)
             }

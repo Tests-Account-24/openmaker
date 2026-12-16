@@ -667,6 +667,16 @@ wrote under the primary weights alone does not stay behind.
   it (7 and 8 exist only in memory, file-metadata.md 4.2).
 - **Comments.** A table's `[3, 16, 5, T, 03]` and a field's
   `[T, 3, 5, F, 03]`.
+- **Formulas.** Calculation, auto-entered and validation formulas are
+  printed from their formatted stream with the schema's current names
+  (calc-encoding.md 4.2). A field read through an occurrence of another
+  file's table is stored by this file's occurrence id and the other
+  file's field id, so its name comes from that file's schema
+  (`FormulaSettings::related`, filled from the calculation schema). When
+  that file has not been read, the formula shows the occurrence's name and
+  `<Field Missing>` (`Items::<Field Missing>`): text that does not compile
+  back, so it cannot be saved over the stored formula
+  ([#1258](https://github.com/OpenMaker-Dev/openmaker/issues/1258)).
 
 ## Limits
 
@@ -724,6 +734,16 @@ wrote under the primary weights alone does not stay behind.
   are OpenMaker's reading (schema-path.md 5.10, 7.2). FileMaker Server's
   engine opens a file with calculation fields OpenMaker made, exports it
   as XML and computes them; FileMaker Pro itself has not opened one.
+- **Formulas over other files' fields.** Their field names show only
+  when the related file is already open. The desktop and `om-author` open
+  related files when something first reads them (a layout or a
+  calculation), and reading the schema does not open them, so until then
+  such a formula shows `Items::<Field Missing>`. FileMaker Pro opens the
+  related file when Manage Database opens (file-metadata.md U11). What it
+  shows for such a field when the file cannot be opened was not measured.
+  Such formulas cannot be staged yet: the draft compiles against this
+  file's tables only and refuses them with 106
+  ([#1945](https://github.com/OpenMaker-Dev/openmaker/issues/1945)).
 - **Tables OpenMaker then opens read-only.** A table with a value from
   the last visited record opens read-only in OpenMaker's own browsing, as
   it does for files FileMaker Pro made

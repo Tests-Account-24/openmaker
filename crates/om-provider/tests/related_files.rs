@@ -19,6 +19,8 @@ use std::time::{Duration, Instant};
 use fixture::{ACCOUNT, COUNT, DUE, NAME, OCCURRENCE, SETTING, TABLE};
 use om_data::calc::eval::{display, evaluate_text, Context, Variables};
 use om_data::calc::Date;
+use om_data::calc_field::{self, FormulaSettings};
+use om_data::field_options::AutoEnterValue;
 use om_data::host::{
     CachedSource, CalcData, CalcNeed, CalcSchema, FileCalc, FileHost, SessionInfo,
 };
@@ -7298,6 +7300,58 @@ fn a_rebuilt_schema_imports_the_open_related_files_again_without_logging_in() {
     assert_eq!(window.read(&["Remote Tasks::Count"]), [(0, "37".into())]);
     let (_, logins) = host.captures.opens_and_logins();
     assert_eq!(logins.get(RELATED), Some(&1), "{logins:?}");
+}
+
+/// Manage Database's formulas name the fields they read through an
+/// occurrence of another file's table
+/// ([#1258](https://github.com/OpenMaker-Dev/openmaker/issues/1258)): by
+/// the related file's names when it is open, a text that compiles back to
+/// the stored references; by the occurrence's name alone when it is not,
+/// a text that does not compile.
+#[test]
+fn formulas_name_the_fields_they_read_in_related_files() {
+    const READS: u64 = 40;
+    const ENTERED: u64 = 41;
+    let mut names = fixture::names();
+    names.add_occurrence(REMOTE, "Remote Tasks", TABLE);
+    names.add_occurrence(MISSING, "Unavailable Tasks", TABLE);
+    let calculation = "Remote Tasks::Count & Unavailable Tasks::Count";
+    let entered = "Remote Tasks::Name";
+    let mut files = files();
+    let root = &mut files[0].1;
+    fixture::add_field(root, TABLE, READS, "Reads", 2, 1, 0, 0x2_0000, 0);
+    fixture::add_formula(root, &names, (TABLE, OCCURRENCE), READS, 5, calculation);
+    fixture::add_field(root, TABLE, ENTERED, "Entered", 1, 1, 0, 0x8, 0);
+    fixture::add_formula(root, &names, (TABLE, OCCURRENCE), ENTERED, 5, entered);
+    let host = Host::new("related-formulas", files);
+    let mut provider = host.open(ROOT);
+    let schema = provider.database_schema().unwrap();
+    let fields = &schema.tables.iter().find(|t| t.id == TABLE).unwrap().fields;
+    let field = |id| fields.iter().find(|f| f.id == id).unwrap();
+    let shown = &field(READS).calculation.as_ref().unwrap().formula;
+    assert_eq!(
+        shown,
+        "Remote Tasks::Count & Unavailable Tasks::<Field Missing>"
+    );
+    let AutoEnterValue::Calculated(auto) =
+        &field(ENTERED).options.as_ref().unwrap().auto_enter.value
+    else {
+        panic!("{:?}", field(ENTERED).options);
+    };
+    assert_eq!(auto.formula.text.as_deref(), Some(entered));
+
+    // Compiled with the names it was shown with, the text refers to what
+    // the stored formula does; the field of the file not open fails.
+    let calc = provider.calc_schema().unwrap().unwrap();
+    let names_shown = FormulaSettings::from_calc_schema(&calc).names(&schema);
+    let stored = calc_field::compile(entered, OCCURRENCE, &names, false).unwrap();
+    let again = calc_field::compile(entered, OCCURRENCE, &names_shown, false).unwrap();
+    assert_eq!(
+        (again.formatted, again.polish),
+        (stored.formatted, stored.polish)
+    );
+    let error = calc_field::compile(shown, OCCURRENCE, &names_shown, false).unwrap_err();
+    assert_eq!(error.code, Some(102), "{error:?}");
 }
 
 /// Root and Related share one connection (#740): the keepalive keeps it

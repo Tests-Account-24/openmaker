@@ -77,7 +77,9 @@ fn fold(name: &str) -> String {
 /// entries with the same name wins a lookup by name.
 #[derive(Clone, Debug, Default)]
 pub struct NameTable {
-    occurrences: HashMap<u64, (String, u64)>,
+    /// Each occurrence's name and base table; no table for one whose
+    /// table is not known here ([`Self::add_occurrence_without_table`]).
+    occurrences: HashMap<u64, (String, Option<u64>)>,
     occurrence_names: HashMap<String, u64>,
     fields: HashMap<(u64, u64), String>,
     /// Field kinds where known: true for summary fields.
@@ -95,14 +97,22 @@ pub struct NameTable {
 impl NameTable {
     /// A table occurrence showing base table `table`.
     pub fn add_occurrence(&mut self, id: u64, name: &str, table: u64) {
-        self.occurrences.insert(id, (name.to_owned(), table));
+        self.occurrences.insert(id, (name.to_owned(), Some(table)));
+        self.occurrence_names.entry(fold(name)).or_insert(id);
+    }
+
+    /// An occurrence whose base table is not known here, such as one of
+    /// another file's table when that file's schema was not read: it shows
+    /// its name and its name finds it, but no field resolves in it.
+    pub fn add_occurrence_without_table(&mut self, id: u64, name: &str) {
+        self.occurrences.insert(id, (name.to_owned(), None));
         self.occurrence_names.entry(fold(name)).or_insert(id);
     }
 
     /// Another file's occurrence `name` of base table `table`: fields
     /// resolve in it and it shows its name, but no name finds it.
     pub fn add_foreign_occurrence(&mut self, id: u64, name: &str, table: u64) {
-        self.occurrences.insert(id, (name.to_owned(), table));
+        self.occurrences.insert(id, (name.to_owned(), Some(table)));
     }
 
     /// A field of base table `table`.
@@ -141,7 +151,7 @@ impl NameTable {
     }
 
     fn table(&self, occurrence: u64) -> Option<u64> {
-        self.occurrences.get(&occurrence).map(|(_, t)| *t)
+        self.occurrences.get(&occurrence).and_then(|(_, t)| *t)
     }
 
     /// The custom and plug-in functions alone, without occurrences and

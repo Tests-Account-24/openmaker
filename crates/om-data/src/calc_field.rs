@@ -7,6 +7,8 @@
 //! `[T, 3, 5, F, 05]`, and written back by [`CalculationField::encode`]
 //! (docs/re/schema-path.md 5.5, 5.10).
 
+use std::collections::{BTreeMap, BTreeSet};
+
 use om_formula::{NameTable, Names};
 
 use crate::field_options::{Indexing, VALUE_INDEX, WORD_INDEX};
@@ -202,8 +204,9 @@ impl CalculationField {
 
 /// What a schema's formulas are compiled and shown with besides its own
 /// occurrences and fields: the file's decimal separator and its custom and
-/// plug-in functions (from the file's calculation schema); and the file's
-/// value lists, which field validation may name.
+/// plug-in functions (from the file's calculation schema); the file's
+/// value lists, which field validation may name; and the fields of the
+/// related files' tables its formulas read, for showing them.
 #[derive(Clone, Debug, Default)]
 pub struct FormulaSettings {
     /// The file's locale writes decimals with a comma (`1,5`).
@@ -220,6 +223,59 @@ pub struct FormulaSettings {
     /// second field), as (table id, field id): a field deletion leaves them
     /// alone.
     pub value_list_fields: Vec<(u64, u64)>,
+    /// The tables of other files this file's occurrences show, where the
+    /// calculation schema has read their file.
+    pub related: RelatedTables,
+}
+
+/// Other files' tables as a file's calculation schema imported them
+/// (`CalcSchema::import_file_schema`), for naming the fields a formula
+/// reads through an occurrence of one: a formula stores such a field by
+/// this file's occurrence id and the other file's field id
+/// (calc-encoding.md 2.5), and only the other file knows the field's name.
+#[derive(Clone, Debug, Default)]
+pub struct RelatedTables {
+    /// Each of this file's occurrences of another file's table, and that
+    /// table by the id the calculation schema gave it.
+    pub occurrences: BTreeMap<u64, u64>,
+    /// Those tables' fields by (table, field id): the field's name and
+    /// whether it is a summary field.
+    pub fields: BTreeMap<(u64, u64), (String, bool)>,
+}
+
+impl RelatedTables {
+    /// The occurrences of another file's table `schema` bound to the
+    /// table once it read that file, with the table's fields. An
+    /// occurrence whose table's fields are not read yet is left out.
+    pub fn from_calc_schema(schema: &crate::host::CalcSchema) -> Self {
+        let mut related = RelatedTables::default();
+        for occurrence in schema.occurrences() {
+            // This file's occurrences of another file's table only, not
+            // the imported files' own occurrences.
+            if schema.file_context(occurrence.id).is_some()
+                || schema.data_source(occurrence.id).is_none()
+                || schema.are_fields_pending(occurrence.table)
+            {
+                continue;
+            }
+            let Some(table) = schema.table(occurrence.table) else {
+                continue;
+            };
+            related.occurrences.insert(occurrence.id, table.id);
+            // A data source that found this file itself shows one of its
+            // own tables, whose fields its schema names.
+            if schema.table_context(table.id).is_none() {
+                continue;
+            }
+            for field in table.fields.values() {
+                let summary = field.class == crate::host::FieldClass::Summary;
+                related
+                    .fields
+                    .insert((table.id, field.id), (field.name.clone(), summary));
+            }
+        }
+        related
+    }
 }
 
 impl FormulaSettings {
@@ -249,12 +305,18 @@ impl FormulaSettings {
                     Some((table.id, spec.field))
                 })
                 .collect(),
+            related: RelatedTables::from_calc_schema(schema),
         }
     }
 
-    /// These functions with `schema`'s occurrences and fields.
+    /// These functions with `schema`'s occurrences and fields, for
+    /// showing its formulas. An occurrence of another file's table shows
+    /// that table's fields when [`Self::related`] has them; otherwise it
+    /// shows its own name and no field (`Items::<Field Missing>`), which
+    /// does not compile back.
     pub fn names(&self, schema: &crate::DatabaseSchema) -> NameTable {
         let mut names = self.functions.clone();
+        let own: BTreeSet<u64> = schema.tables.iter().map(|t| t.id).collect();
         for table in &schema.tables {
             for field in &table.fields {
                 names.add_field(table.id, field.id, &field.name);
@@ -265,9 +327,20 @@ impl FormulaSettings {
                 );
             }
         }
+        // This file's fields are the schema's as read or edited.
+        for ((table, id), (name, summary)) in &self.related.fields {
+            if !own.contains(table) {
+                names.add_field(*table, *id, name);
+                names.set_summary_field(*table, *id, *summary);
+            }
+        }
         for occurrence in &schema.occurrences {
-            if let Some(table) = occurrence.table_id {
-                names.add_occurrence(occurrence.id, &occurrence.name, table);
+            let table = occurrence
+                .table_id
+                .or_else(|| self.related.occurrences.get(&occurrence.id).copied());
+            match table {
+                Some(table) => names.add_occurrence(occurrence.id, &occurrence.name, table),
+                None => names.add_occurrence_without_table(occurrence.id, &occurrence.name),
             }
         }
         names
