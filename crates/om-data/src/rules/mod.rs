@@ -7401,9 +7401,9 @@ impl RecordPlan {
         values
     }
 
-    /// Error 3 when the formula of `field` reads or replaces a formatted
-    /// cell whose text the host could not read: the write would read it as
-    /// empty (#1429).
+    /// Error 3 when the formula of `field` reads or replaces a stored cell
+    /// whose text the host could not read, formatted or not: the write
+    /// would read it as empty (#1429, #2012).
     fn refuse_unknown_text(
         &self,
         field: u64,
@@ -7425,7 +7425,7 @@ impl RecordPlan {
     }
 
     /// Read the Text cells that still hold their stored text with their
-    /// formatting's opaque styles ([`formatting::Marks`]). A formatted cell
+    /// formatting's opaque styles ([`formatting::Marks`]). A stored cell
     /// whose text the host could not read is unavailable: a read of it the
     /// formula's own fields do not show fails (error 3).
     fn mark_formatting(

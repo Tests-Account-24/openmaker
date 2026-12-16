@@ -28,7 +28,8 @@ pub type StoredRuns = Vec<(Range<usize>, u32)>;
 /// with a stored style id, or `None` for text written unformatted.
 pub type WrittenRuns = Vec<(Range<usize>, Option<u32>)>;
 
-/// What the host read of a formatted text cell.
+/// What the host read of a formatted text cell, or of a cell whose text
+/// it could not read.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum StoredCell {
     /// Its runs over the text the host supplied for it.
@@ -36,16 +37,17 @@ pub enum StoredCell {
     /// Its text, read exactly, beside formatting the host cannot read
     /// (paragraph styles, an unknown stream).
     Unreadable,
-    /// Formatting beside text the host could not read exactly (a header
-    /// that does not match its chunks): the host supplied no text for it.
-    /// A calculation that reads or replaces it is refused, since it would
-    /// read it as empty.
+    /// Text the host could not read exactly, with or without formatting
+    /// (bytes that are not masked SCSU, a header that does not match its
+    /// chunks): the host supplied no text for it. A calculation that reads
+    /// or replaces it is refused, since it would read it as empty (#2012).
     Unknown,
 }
 
-/// The formatted text cells of the record a write changes, by cell. The
-/// host supplies it in [`super::WriteContext::stored_formatting`]. Without
-/// it, a calculated value is written as plain text, as before #1429.
+/// The formatted text cells of the record a write changes, and the cells
+/// whose text the host could not read, by cell. The host supplies it in
+/// [`super::WriteContext::stored_formatting`]. Without it, a calculated
+/// value is written as plain text, as before #1429.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct StoredFormatting {
     cells: Arc<BTreeMap<u64, StoredCell>>,
@@ -83,7 +85,7 @@ pub(super) enum Unwritable {
     Formatted,
     /// Text that came from formatting the host could not read.
     Unreadable,
-    /// It reads or replaces a formatted cell whose text the host could not
+    /// It reads or replaces a stored cell whose text the host could not
     /// read ([`StoredCell::Unknown`]).
     Unknown,
     /// The same text in different formatting: unmeasured in FileMaker.
@@ -102,7 +104,7 @@ impl Unwritable {
         let reason = match self {
             Self::Formatted => "its calculated value has character formatting OpenMaker cannot write yet",
             Self::Unreadable => "its calculation keeps text whose formatting OpenMaker cannot read",
-            Self::Unknown => "its calculation reads or replaces formatted text that OpenMaker cannot read exactly",
+            Self::Unknown => "its calculation reads or replaces stored text that OpenMaker cannot read exactly",
             Self::Restyled => "its calculation changes only the formatting of its text, which OpenMaker cannot write yet",
             Self::TooManyRuns => "its calculated value has more character formatting runs than OpenMaker can store",
             Self::ReadsStyles => "its calculation reads the character formatting of its inputs, which OpenMaker cannot evaluate yet",
@@ -186,7 +188,7 @@ pub(super) struct Marks {
     texts: BTreeMap<u64, Text>,
     /// By opaque style id.
     origins: Vec<Origin>,
-    /// The formatted cells whose text the host could not read.
+    /// The cells whose text the host could not read.
     unknown: BTreeSet<u64>,
     run_limit: usize,
 }
@@ -210,7 +212,7 @@ impl Marks {
         marks
     }
 
-    /// The formatted cells whose text the host could not read.
+    /// The cells whose text the host could not read.
     pub(super) fn unknown(&self) -> &BTreeSet<u64> {
         &self.unknown
     }

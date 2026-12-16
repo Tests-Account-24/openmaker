@@ -6,12 +6,14 @@
 //! (layout-model.md 8.1): the 12-byte header, a single character stream
 //! of at most 1000 bytes and 13-byte styles. The rules refuse a change to
 //! text in any other form, and any calculation that reads or replaces a
-//! formatted cell whose text is not read exactly.
+//! cell whose text is not read exactly, formatted or not.
 
 use std::collections::BTreeMap;
 use std::ops::Range;
 
-use super::{apply_values, error, history, key_bytes, rule_text, Cell, DataError, OwnedNode};
+use super::{
+    apply_values, error, history, key_bytes, rule_text, Cell, DataError, OwnedNode, MOD_COUNT,
+};
 use om_data::rules::{
     PreparedRecord, RecordEnvironment, StoredCell, StoredFormatting, WriteContext, WrittenRuns,
 };
@@ -38,7 +40,8 @@ pub(crate) struct Styles {
 }
 
 /// The formatted text cells of stored record `node` for the rules, and
-/// the styles they name. `None`: no cell is formatted.
+/// the styles they name, with every cell whose text the rules are not
+/// given (`text_values`). `None`: there is no such cell.
 pub(crate) fn read(node: &OwnedNode) -> (Option<StoredFormatting>, Styles) {
     let mut styles = Styles::default();
     let mut cells = BTreeMap::new();
@@ -47,6 +50,12 @@ pub(crate) fn read(node: &OwnedNode) -> (Option<StoredFormatting>, Styles) {
             continue;
         };
         if child.child(&[0xff]).is_none() {
+            // Bytes that are not masked SCSU, or chunks that disagree with
+            // their header (#2012): unknown, as formatted text is below,
+            // so that no calculation reads the cell as empty.
+            if id != MOD_COUNT && rule_text(&Cell::from_owned(child)).is_none() {
+                cells.insert(id, StoredCell::Unknown);
+            }
             continue;
         }
         let formatting = match stored(child) {

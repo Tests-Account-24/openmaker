@@ -1369,9 +1369,15 @@ These return error 3 and write nothing:
 - a result that keeps text whose stored formatting OpenMaker cannot read,
   a change to the formatting of unchanged text, or more character runs
   than one stored stream holds;
-- a calculation that reads or replaces a formatted cell whose text
-  OpenMaker cannot read exactly, such as a header that does not match its
-  text chunks: it is not read as empty;
+- a calculation that reads or replaces a stored cell whose text
+  OpenMaker cannot read exactly, formatted or not: bytes that are not
+  masked SCSU, or a header that does not match its text chunks
+  ([#2012](https://github.com/OpenMaker-Dev/openmaker/issues/2012)). It
+  is not read as empty. A value the write gives that cell does not lift
+  the refusal while such a calculation runs
+  ([#2042](https://github.com/OpenMaker-Dev/openmaker/issues/2042)).
+  FileMaker Pro writes no such cell, so what it does with one is
+  unmeasured;
 - a lookup that would replace formatted text, since the copied value's
   formatting is not read.
 
