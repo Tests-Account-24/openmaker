@@ -357,6 +357,7 @@ impl ExportSource for Mem {
                 "Addresses".into()
             },
             related: occurrence != CONTACTS,
+            qualified: occurrence != CONTACTS,
             ty: f.ty,
             kind: f.kind,
             repetitions: f.repetitions,

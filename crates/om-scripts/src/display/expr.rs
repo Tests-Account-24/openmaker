@@ -5,14 +5,40 @@
 //! operator precedence needs them, and Let variables, whose names the
 //! Polish stream does not keep, as `_v0`, `_v1`, ...
 
+use std::fmt;
+
 use om_formula::catalog::{self, Kind};
 use om_formula::{Context, Expr, Number, Opcode, FIELD_MISSING, FUNCTION_MISSING, TABLE_MISSING};
 
-/// The formula's text.
-pub(super) fn text(expr: &Expr, ctx: &Context<'_>) -> String {
-    let mut out = String::new();
+/// The formula's text, written to `out` a piece at a time: a writer that
+/// keeps only part of it stops the printing at its first error.
+pub(super) fn text_into(expr: &Expr, ctx: &Context<'_>, out: &mut dyn fmt::Write) -> fmt::Result {
+    let mut out = Out { out, failed: false };
     write(expr, ctx, &mut out);
-    out
+    match out.failed {
+        true => Err(fmt::Error),
+        false => Ok(()),
+    }
+}
+
+/// The writer, which takes nothing more after its first error.
+struct Out<'a> {
+    out: &'a mut dyn fmt::Write,
+    failed: bool,
+}
+
+impl Out<'_> {
+    fn push_str(&mut self, s: &str) {
+        if !self.failed {
+            self.failed = self.out.write_str(s).is_err();
+        }
+    }
+
+    fn push(&mut self, c: char) {
+        if !self.failed {
+            self.failed = self.out.write_char(c).is_err();
+        }
+    }
 }
 
 /// The binding strength of an operator (higher binds tighter).
@@ -39,7 +65,7 @@ fn operator(expr: &Expr) -> Option<u8> {
 }
 
 /// An operand, in parentheses when it binds looser than `min`.
-fn operand(expr: &Expr, min: u8, ctx: &Context<'_>, out: &mut String) {
+fn operand(expr: &Expr, min: u8, ctx: &Context<'_>, out: &mut Out<'_>) {
     let wrap = operator(expr).is_some_and(|p| p < min);
     if wrap {
         out.push_str("( ");
@@ -50,7 +76,7 @@ fn operand(expr: &Expr, min: u8, ctx: &Context<'_>, out: &mut String) {
     }
 }
 
-fn call(name: &str, args: &[Expr], ctx: &Context<'_>, out: &mut String) {
+fn call(name: &str, args: &[Expr], ctx: &Context<'_>, out: &mut Out<'_>) {
     out.push_str(name);
     if args.is_empty() {
         return;
@@ -60,7 +86,7 @@ fn call(name: &str, args: &[Expr], ctx: &Context<'_>, out: &mut String) {
     out.push_str(" )");
 }
 
-fn list(args: &[Expr], ctx: &Context<'_>, out: &mut String) {
+fn list(args: &[Expr], ctx: &Context<'_>, out: &mut Out<'_>) {
     for (n, arg) in args.iter().enumerate() {
         if n > 0 {
             out.push_str(" ; ");
@@ -73,7 +99,10 @@ fn local(slot: u16) -> String {
     format!("_v{slot}")
 }
 
-fn write(expr: &Expr, ctx: &Context<'_>, out: &mut String) {
+fn write(expr: &Expr, ctx: &Context<'_>, out: &mut Out<'_>) {
+    if out.failed {
+        return;
+    }
     let names = ctx.names;
     match expr {
         Expr::Empty => {}
@@ -234,7 +263,7 @@ fn is_one(expr: &Expr) -> bool {
 
 /// A text literal as FileMaker quotes it: quotes and backslashes escaped,
 /// a return shown as `¶` and a `¶` as `\¶`.
-fn literal(value: &str, out: &mut String) {
+fn literal(value: &str, out: &mut Out<'_>) {
     out.push('"');
     for c in value.chars() {
         match c {

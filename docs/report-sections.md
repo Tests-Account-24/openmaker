@@ -132,10 +132,36 @@ kept the break at 734 pt. Ignoring other hidden objects, continuing at
 other clear breaks, border treatment, Preview and physical printing are
 inferred. Whether the flag is necessary is unknown.
 
+## Sliding body continuation
+
+A body without part flag `0x80` keeps its saved height when that height
+exceeds the space between the header and footer, even when its objects
+[resize it](report-sliding.md). For a single selected record whose layout
+has only that body and an optional ordinary header and footer, the
+objects slide up as usual and must all fit on page one. The body then
+continues, empty, on as many further pages as its saved height needs.
+Each page holds the space between the header and footer, and repeats them.
+The page breaks add no border. FileMaker Pro 26.1.1 printed one record's
+3,348 pt calendar body on six landscape pages this way, and on one page
+with `0x80` ([layout model 4.3](re/layout-model.md#43-parts)).
+
+Error 3 refuses such a body with content that needs more than page one,
+another part flag (`0x400` included), several records or other parts.
+Any other part is refused too when it has no `0x80`, was saved taller
+than the space between the header and footer of the page it prints on
+(on page one, its title header and footer where the layout has them),
+and shrinks there as measured on that page ([portable PDF](portable-pdf.md) describes the `0x80` case). A
+short row after a title cover is checked against the ordinary page it
+moves to, not the cover. Parts that fit on a page print at their height
+after sliding with or without the bit. Whether FileMaker Pro does the
+same with several records is unmeasured. The header, the space each page
+holds and the 1,000-page bound are inferred or OpenMaker's choice.
+
 ## Bounds and acceptance
 
 One body is required. Bodyless (summary-only) reports, splitting outside
-the [fixed body case](#fixed-body-continuation),
+the [fixed](#fixed-body-continuation) and [sliding](#sliding-body-continuation)
+body cases,
 explicit page breaks/restarts ("page break before/after each occurrence"),
 unknown part options, columns
 and responsive forms remain refused. Existing unsupported objects, typography, page ranges and opaque output

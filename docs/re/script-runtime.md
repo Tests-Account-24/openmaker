@@ -2561,8 +2561,16 @@ creating Attachments; its option word is 257.
   Set Field left 77 and 7. Both steps (Set Field and Revert) returned 0
   in all four copies. RecordOpenState was 0 at script start and after
   Revert. [U] A preceding commit or scripted move, a different display
-  order, a click while an edited field is leaving and activation by
-  assistive technology with an editor focused.
+  order and activation by assistive technology with an editor focused.
+- [O] FileMaker Pro 26.1.1 on macOS, two local copies. After Insert Text
+  edited a parent field, a click on the background of saved row 2 ran
+  the [parent's OnObjectExit](https://github.com/OpenMaker-Dev/openmaker/issues/1763).
+  It read active row 0 and related price 33 (the first record). When it
+  returned true, the next script read row 2 and price 7. When it returned
+  false, the next script read row 0 and price 33. Both readings in each
+  copy gave RecordOpenState 2. Revert Record returned 0 and restored
+  state 0. [I] OnObjectValidate and OnObjectSave precede selection too.
+  [U] An exit that changes focus, a paused trigger and hosted files.
 - [O] In [two local copies](https://github.com/OpenMaker-Dev/openmaker/issues/1537)
   in FileMaker Pro 26.1.1 on macOS, four scripts per copy read
   `Last ( Related::Value )` through an unsorted Text equality allowing
@@ -2766,6 +2774,19 @@ creating Attachments; its option word is 257.
   [U] When an entered new line starts contributing to the count,
   the trigger sequence for inserts, and counts across windows,
   transactions and hosted files.
+- [O] In FileMaker Pro 26.1.1 on macOS, a local Browse layout had a
+  popover holding two saved rows. Go to Field entered the related
+  Number, Go to Portal Row [2] without Select chose row 2, and Go to
+  Field entered the Number again. The active row read 2 and the field
+  held 7. [Insert Text with no target](https://github.com/OpenMaker-Dev/openmaker/issues/2150),
+  Select off and 9 in text slot 0 returned 0 and left 79 in row 2.
+  Closing the popover then ran validation, save and field exit, and
+  Revert returned 0. [I] With no caret the insert goes at the end of
+  the row's text, as for a field of the layout's own table. [U] A Text
+  field, a caret or selection inside the text, rows being created,
+  hosted files, an empty value (Insert Calculated Result with no
+  calculation), and other steps with no target there, such as Set
+  Field.
 - Delete Portal Row without an active row is 3; with one it deletes the
   row's record (the creation row: nothing) and no row is active
   afterwards; the deletion is the parent's: Revert Record brings it back.
@@ -4971,11 +4992,24 @@ Server engine (11.3, 11.5)
   `RecordPlan::check_entry`, Set Field's own errors for a field validated
   Always (for a script; a user's entry checks them during data entry
   too), on the value as Set Field gives it (`1/2/26` is not a 4-digit year
-  even once stored as 1/2/2026); a value list of a field's values is
-  checked by the host (`RecordPlan::value_list_field`; the server looks
-  the text's English index key up in the field's value index, else in its
-  stored values, as committed). The commit checks a changed value against
-  them again (an auto-entered one). Existing values are the commit's 505,
+  even once stored as 1/2/2026), then on the spelling the server stores;
+  when they refuse only that one (`13:30:00` past five characters), the
+  value is stored as given if it reads as the same value with the same
+  index keys, and is otherwise refused with that spelling's error (`1/2/26`
+  under a six-character limit is 511: the index keys no two-digit year)
+  (inferred, [#2002](https://github.com/OpenMaker-Dev/openmaker/issues/2002):
+  FileMaker is unmeasured, 13.21); a value list of a field's values is
+  checked by the host at Set Field (`RecordPlan::value_list_field`; the
+  server looks the value up by the source field's own index key: typed
+  for a Date, Time or Timestamp source, and for a Number source in a file
+  whose decimal separator is a point (a Number source holding `5` admits
+  `5.0`); otherwise in the field's supported text index form, where a
+  Text source in an index language OpenMaker does not support is 3. It
+  looks in the field's value index, else in its stored values, as
+  committed: `ServerHost::field_holds`). The commit's planner
+  checks a changed value against the other entry rules again (an
+  auto-entered one); it looks a field-based list up again only for an
+  import. Existing values are the commit's 505,
   checked by the host like unique values (`existing_fields_for`; another
   record must hold the value in some repetition, the session's own changes
   counted), for fields validated during data entry too, unless the write
@@ -5679,9 +5713,28 @@ Triggers (7)
   Record, Go to Layout, a mode step, Go to Field, Go to Portal Row, Go to
   Object) runs that field object's OnObjectValidate and OnObjectSave
   before its OnObjectExit, as the user's own exit does (#1030). Changed
-  means the user's typing in that field: a field of the layout's table, or
-  a portal row's field the user typed into its related record. A script's
-  Set Field does not count, and neither does another field of the record.
+  means an unsaved editor change of that field: the user's typing in it
+  (a field of the layout's table, or a portal row's field in that row's
+  related record), or an insert step's entry into its editor. Insert
+  Calculated Result or Insert Text with Select into a Number on the
+  selected portal row enters it (13.24: moving to another column after
+  Insert Calculated Result ran OnObjectSave). [I] So does Insert Text into
+  the field that has the focus, though its value still commits under a
+  script's rules (Writes). On a portal row OpenMaker runs that step
+  only with "Select entire contents" and through an occurrence of the
+  layout's own table (into another table's field it is 3), and counts it
+  as an entry only on a saved row; on a row being created only a cell the
+  user typed into counts. A script's Set Field does not count, and neither
+  does another field of the record or another row's edit.
+  Close Popover applies the same rule to a portal row's field and to a
+  later repetition of the layout's own field
+  ([#1807](https://github.com/OpenMaker-Dev/openmaker/issues/1807)). [O]
+  FileMaker Pro ran only OnObjectExit for an unchanged portal row's
+  Number field, and OnObjectValidate, OnObjectSave and OnObjectExit after
+  Insert Text appended to it (layout-model.md, Close Popover); other
+  cases are [I]. For a named field of the
+  layout's table it still counts a script's Set Field into the field
+  ([#2158](https://github.com/OpenMaker-Dev/openmaker/issues/2158)).
   Revert Record runs OnObjectExit only. A record or related record that
   OnObjectSave's script writes joins the step's own commit. An edit is saved
   once: after its OnObjectSave stage has passed, through a step or the
@@ -6404,7 +6457,15 @@ Writes (2026-10-29; 13.20-13.22; `scripting/host/writes.rs`, `om-provider`
   script's commit writes it: the typed cells of a `ScriptWrite`
   (`ScriptWrite::typed`, a value no script set) are checked as a user's
   entry, and typing into a global sets the session's value, never the
-  record's.
+  record's. [I] Insert Text into the field entered on a portal row's saved
+  record is that field's editor entry for its triggers (Triggers), but its
+  value is a script's: it is committed under a script's rules, with or
+  without Commit Records' "Skip data entry validation", until the user
+  types another value into the editor (`RelatedDraft::user_typed`;
+  [#1807](https://github.com/OpenMaker-Dev/openmaker/issues/1807)).
+  FileMaker's behavior for this insert is unmeasured. Insert Calculated
+  Result, or Insert Text into a Number, on the selected row is the user's
+  entry (13.24).
 - What scripts leave on a record (2026-10-29): the cells Set Field set
   (repetitions too), the related records changed, created or deleted
   through it, and a record New Record made stay with the record when the

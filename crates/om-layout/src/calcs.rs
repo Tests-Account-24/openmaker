@@ -12,10 +12,10 @@
 //! | `10` | `KSortOrder`: a portal's stored `DBSortSpec` |
 //! | `17/0/5` | the parameter of a button's Perform Script action |
 //! | `37` | `KFilter`: a portal's row filter |
-//! | `91` | `KButtonIconSvgCalc`: a button's calculated SVG icon (FileMaker Pro 26.1, used with `buttonObj.flags` `0x4`) |
 //! | `138/<n>` | `KCFConditions`: `5` the formula, `13` a `CFCondition`, `1` its predefined kind |
 //! | `141` | `KHideCondition` |
 //! | `142` | `KActiveObjectCalc`: the active button bar segment |
+//! | `145` | `KButtonIconSvgCalc` (`0x91`): a button's calculated SVG icon (FileMaker Pro 26.1, used with `buttonObj.flags` `0x4`) |
 //! | `00 00/5` | a web viewer's web address (a two-byte key, layout-model.md 9.6) |
 
 use om_formula::Formula;
@@ -23,12 +23,17 @@ use om_formula::Formula;
 use crate::style::ObjectStyle;
 use crate::wire::{Fields, Merged, RawField, Result, Value};
 
-/// Attribute keys of the object attribute catalog.
-const LABEL: u64 = 2;
-const TOOLTIP: u64 = 3;
-const PLACEHOLDER: u64 = 6;
-const ITEMS: u64 = 17;
-const CONDITIONS: u64 = 138;
+/// Attribute keys of the object attribute catalog, also read by
+/// `om-author`'s bulk source: the label `KLabelCalc`, the tooltip, older
+/// layouts' button text (calc-encoding.md 8), the placeholder, the items
+/// (a button's step data, else item labels, each `17/<n>/5`) and the
+/// conditional formats.
+pub const LABEL: u64 = 2;
+pub const TOOLTIP: u64 = 3;
+pub const BUTTON_TEXT: u64 = 4;
+pub const PLACEHOLDER: u64 = 6;
+pub const ITEMS: u64 = 17;
+pub const CONDITIONS: u64 = 138;
 /// `KHideCondition`: its attribute key, also when its formula does not
 /// decode ([`ObjectCalcs::undecodable`]).
 pub const HIDE: u64 = 141;
@@ -39,8 +44,8 @@ pub const ACTIVE_SEGMENT: u64 = 142;
 /// A web viewer's web address: the formula node under the two-byte key
 /// `00 00` (layout-model.md 9.6); reported as attribute key 0 when it does
 /// not decode.
-const WEB_ADDRESS: &[u8] = &[0, 0];
-const WEB_ADDRESS_FORMULA: u64 = 5;
+pub const WEB_ADDRESS: &[u8] = &[0, 0];
+pub const WEB_ADDRESS_FORMULA: u64 = 5;
 /// Bound the optional display stream, as the web-address authoring path
 /// bounds the bytes it accepts. A missing caption never prevents evaluation.
 const MAX_WEB_ADDRESS_SOURCE_BYTES: usize = 64 * 1024;
@@ -49,12 +54,15 @@ const MAX_WEB_ADDRESS_SOURCE_BYTES: usize = 64 * 1024;
 pub const PORTAL_FILTER: u64 = 37;
 const PORTAL_SORT: u64 = 10;
 /// `KButtonIconSvgCalc`, a button's calculated icon (layout-model.md
-/// 5.3.4): its attribute key, also when its formula does not decode
+/// 5.3.4): its attribute key `0x91` (145; hbkey-constants.csv stores it as
+/// `02 01 91`), also when its formula does not decode
 /// ([`ObjectCalcs::undecodable`]).
-pub const BUTTON_ICON: u64 = 91;
+pub const BUTTON_ICON: u64 = 0x91;
+/// The formula of each item and each conditional format.
+pub const ENTRY_FORMULA: u64 = 5;
 /// Within a conditional formatting entry.
 const CONDITION_KIND: u64 = 1;
-const CONDITION_FORMULA: u64 = 5;
+const CONDITION_FORMULA: u64 = ENTRY_FORMULA;
 const CONDITION_FORMAT: u64 = 13;
 
 /// The object flag that turns the tooltip lookup on (layout-model.md 5.1).
@@ -269,7 +277,7 @@ mod tests {
             (vec![10], vec![0, 0, 0, 0]),
             (vec![6, 6], vec![0xff]),
             // A 26.1 calculated button icon (`KButtonIconSvgCalc`).
-            (vec![91, 6], compile("\"<svg/>\" & Score")),
+            (vec![0x91, 6], compile("\"<svg/>\" & Score")),
         ];
         // The tree takes keys in order.
         let mut entries: Vec<(Vec<u8>, Vec<u8>)> = entries

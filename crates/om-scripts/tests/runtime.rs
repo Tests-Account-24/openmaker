@@ -900,8 +900,8 @@ fn navigation_records_and_fields_reach_the_host() {
 /// Set Variable by Name sets the variable its calculation names, at the
 /// repetition asked for, and a name that is not a variable's is error 5;
 /// Replace Field Contents by Name replaces the field its calculation names
-/// in every record of the found set, and a name that names no field is
-/// error 102 [I: both inferred from Set Variable and Set Field By Name].
+/// in every record of the found set. An inactive target is error 5
+/// [O]. A name that finds no field is error 102 [I].
 #[test]
 fn steps_by_name_find_their_variable_and_field() {
     let mut h = host();
@@ -922,6 +922,9 @@ fn steps_by_name_find_their_variable_and_field() {
         step.set_calculation(0, Some(&calc(h, value)));
         step
     };
+    // The field name can remain stored after its flag was cleared.
+    let mut inactive = replace(&h, "\"People::Age\"", "99");
+    inactive.set_flag(flag::FIELD_SPEC_BY_CALC, false);
     let steps = vec![
         set(&h, "\"$$by\" & \"Name\"", Some("2"), "41"),
         set(&h, "\"$$plain\"", None, "\"x\""),
@@ -929,6 +932,8 @@ fn steps_by_name_find_their_variable_and_field() {
         ScriptStep::new(7),
         replace(&h, "\"People::Age\"", "Length ( People::Name ) * 10"),
         set_var(&h, "$$replaced", "Get ( LastError )"),
+        inactive,
+        set_var(&h, "$$inactive", "Get ( LastError )"),
         replace(&h, "\"People::Height\"", "1"),
         set_var(&h, "$$missing", "Get ( LastError )"),
         set(&h, "\"name\"", None, "1"),
@@ -944,6 +949,7 @@ fn steps_by_name_find_their_variable_and_field() {
     assert_eq!(var_text(rt.globals(0), "$$byName", 1), None);
     assert_eq!(g(&mut rt, "$$plain"), "x");
     assert_eq!(g(&mut rt, "$$replaced"), "0");
+    assert_eq!(g(&mut rt, "$$inactive"), "5");
     assert_eq!(
         [age_is(&h, 1), age_is(&h, 2), age_is(&h, 3)],
         ["30", "30", "20"]

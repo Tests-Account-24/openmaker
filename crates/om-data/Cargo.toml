@@ -25,6 +25,12 @@ getrandom = "0.2.17"
 md-5 = "0.10"
 flate2 = "1.1"
 
+[features]
+# `rules::script_creation_utc_samples` and `rules::script_record_uuids`:
+# tests give the creation clock its samples and new records their UUIDs
+# (om-provider's tests).
+test-clock = []
+
 [target.'cfg(unix)'.dependencies]
 rustix = { version = "1.1", features = ["fs", "process", "system"] }
 # The account's full name (getpwuid_r), which macOS keeps out of /etc/passwd.

@@ -154,8 +154,19 @@ For Insert File (131), the Target parameter includes the inline field's
 [repetition calculation](re/script-steps.md#10-corpus-answers-implementation)
 in slot 10. Design analysis reads its references and button placement
 checks its calculation streams. OpenMaker still refuses a button step
-with unreadable calculations or unexplained data. Calculated field
-repetitions remain unverified in Pro. Variable targets are covered below.
+with unreadable calculations or unexplained data.
+
+In Insert File, Go to Field and Set Field, Specify Field or Specify Target
+shows the stored repetition formula. Enter a positive whole number to
+[replace it with a fixed repetition](https://github.com/OpenMaker-Dev/openmaker/issues/1826).
+In Insert File, switching between Field and Variable keeps the repetition.
+For example, switching to `$out` with `$i` as the repetition gives
+`$out[$i]`. The picker can keep a formula or replace it with a number.
+It cannot write a new formula. Saving without a change preserves the
+step, including any inactive calculation. Unknown data inside a formula
+is kept even when the new fixed repetition makes that formula inactive.
+The comparison with FileMaker Pro covered editing local scripts. Running
+Insert File on a calculated field repetition remains unverified.
 
 Perform Script on Server with Callback reads the slots FileMaker Pro
 writes (script-steps.md 12.2): the callback by name (`[00 6]` = 1, slot 7)
@@ -577,6 +588,16 @@ and OnWindowTransaction, as FileMaker Server's engine answered them
   Insert Text without Select inserts at the caret or replaces the
   selected text. This was measured on a local Number field in
   FileMaker Pro 26.1.1. Other field types are inferred.
+- [Close Popover](https://github.com/OpenMaker-Dev/openmaker/issues/1807)
+  runs OnObjectExit on an unchanged portal field even when another
+  row has an edit. Only unsaved input in the focused cell adds
+  OnObjectValidate and OnObjectSave before exit. The same rule applies
+  to later repetitions. FileMaker Pro was checked on a
+  [local Number field](re/layout-model.md#53-object-type-catalog-wire-layoutobjecttype)
+  using Insert Text. OpenMaker still reports a missing field for
+  [Insert Text without a target in a portal](https://github.com/OpenMaker-Dev/openmaker/issues/2150).
+  The trigger order with keyboard input, other field types, later
+  repetitions and hosted files is inferred.
 - Insert Text reads its [literal from slot 0](https://github.com/OpenMaker-Dev/openmaker/issues/1712).
   With only slot 1 present, the insert uses empty text. This can
   clear a field or variable with Select on. The script workspace
@@ -931,6 +952,22 @@ codes and timing (script-runtime.md 13.21, 291 engine runs):
 - Rules checked on entry fail Set Field itself, and only for fields
   validated Always: maximum characters 511, numeric 502, 4-digit year
   500, time 501, range 503, value list 506.
+- They read the value as given, then the spelling the server stores (a
+  date, time or timestamp in the file's format). The commit's planner
+  repeats the entry checks on that stored text; a field-based value
+  list is looked up only by Set Field (and again at commit only for an
+  import), and the commit's other rules, such as a validation
+  calculation (507), are checked independently. When the entry checks
+  and list lookup refuse only the stored spelling, the field keeps the
+  given text if it reads as the same date, time or timestamp and has
+  the same index keys (`13:30` for `13:30:00`, `01/02/2026` for
+  `1/2/2026`). Otherwise the stored spelling's refusal is Set Field's,
+  and the field keeps its value: `1/2/26` under a six-character limit
+  is 511, since the value index keys no two-digit year, and so is the
+  number 60 set into a Time field with a five-character limit, whose
+  text would read as 60 hours
+  ([#2002](https://github.com/OpenMaker-Dev/openmaker/issues/2002);
+  OpenMaker's choice, FileMaker is unmeasured).
 - Existing value is Commit's 505.
 
 Replace Field Contents (91) visits the found records in order and applies
@@ -1021,18 +1058,36 @@ comma-separated, merge, HTML table, FMPXMLRESULT, Excel `.xlsx` and
 dBase, and for imports Excel 97-2004 `.xls` too.
 - Exports cover related fields, repetitions, group-by summaries, every
   export character set and FileMaker's line endings and quoting.
-- Without group-by fields each row holds its record's summaries, read in
-  one pass over the found set (`om_data::summary::Summary::values`): a
-  total or count on every row, the running total so far and the record's
-  fraction of total, as FileMaker Pro 26.0.3 wrote them without restart
-  or subtotal. Restarting running totals, subtotaled fractions, running
-  counts and FileMaker Server's own values follow the same rule but are
-  unmeasured (script-steps.md, "Implementation notes (import/export)",
-  Exports). In a grouped export a summary without a break field shows
-  `GetSummary ( s ; s )` on the first row only, in server scripts as on
-  the desktop: a running total's found-set total and a fraction's 1, as
-  FileMaker Pro 26.0.3 wrote them without restart or subtotal. Restart,
-  subtotal and FileMaker Server's own values are unmeasured.
+- On the desktop, Export Records and Save Records as Excel evaluate
+  unstored fields (including related fields) and summary inputs with a
+  copy of the running script's `$` and `$$` variables. Calculations share
+  that copy during the export. Assignments to it do not change the
+  script's variables. FileMaker Pro's behavior here is unmeasured.
+  Server scripts have a [separate limitation](https://github.com/OpenMaker-Dev/openmaker/issues/1999).
+- Without grouping, ordinary summary columns show each record's values,
+  read in one pass over the found set (`om_data::summary::Summary::values`).
+  The total or count repeats on every row. A running summary shows the
+  result so far and can restart at each sorted break. A fraction uses
+  the found set's total, or the group's total when subtotaled by a
+  sorted break field.
+- An ungrouped export can also include a [summary by a break field](https://github.com/OpenMaker-Dev/openmaker/issues/195).
+  For example, a total by Company stays blank when the records are
+  unsorted or Company is in the sort order. Sorted by Name alone, it
+  shows the grand total on every row. This matches FileMaker Server
+  26.0.3's x05 tab exports. Other formats follow the same rule by
+  inference. FileMaker Pro's behavior here is unmeasured.
+- In a grouped export a summary without a break field shows the grand
+  summary on the first row only. Running totals and counts cover every
+  group. A fraction of a nonzero total is 1, even when the subtotal
+  field is missing from the sort.
+- If the [requested group field is missing from the sort](https://github.com/OpenMaker-Dev/openmaker/issues/194),
+  the export omits columns summarized by it. With no remaining groups,
+  each record gets a row. An unsorted found set keeps the grand summaries
+  on the first row only. A different sort gives each record its own
+  summary values. These cases match FileMaker Server 26.0.3's x05 tab
+  exports. Mixed matching and missing group fields and other formats
+  follow the same rule by inference. FileMaker Pro's behavior with a
+  missing group field is unmeasured.
 - A group's summary its values cannot give (the sample standard
   deviation of a group with one value) is `?` in that group only, written
   as FileMaker Server writes it: nothing in tab, an unquoted empty field
@@ -1104,9 +1159,14 @@ clearing either copy no longer deletes the other's data.
 The desktop client runs OnLayoutEnter's script before OnRecordLoad's, as
 FileMaker's engine does. The client and server share one summary module
 (`om_data::summary`) for every kind. ExecuteSQL summary columns summarize
-the query's found set: the whole table without a WHERE, otherwise the
-records the WHERE leaves, and in a join only the first table's conditions
-(execute-sql.md 8.1). Finds on unstored calculations are evaluated record
+the whole table without a WHERE and the records the WHERE leaves otherwise.
+In a join only the first table's conditions count (execute-sql.md 8.1).
+On the desktop, ExecuteSQL and ExecuteSQLe in a script use the script's
+`$` and `$$` variables for calculated columns and summary inputs. If a
+calculated column changes a variable, the next summary reads the new
+value. This behavior is inferred and unmeasured in FileMaker Pro.
+
+Finds on unstored calculations are evaluated record
 by record over the candidates, on the client and in server scripts. Summary
 fields are never criteria (error 201), and Set Field into a global in Find
 mode sets its value (script-runtime.md 13.19). An unstored calculation whose
@@ -1274,18 +1334,26 @@ Open items:
 - Steps: the step catalog is FileMaker Pro 26.1.1's (valid ids below 251).
   Its new steps 249 Replace Field Contents by Name and 250 Set Variable by
   Name ([#349](https://github.com/OpenMaker-Dev/openmaker/issues/349)) are
-  stored as its binaries write them (script-steps.md 12.4), edited in the
-  Script Workspace, and run as Replace Field Contents and Set Variable do
-  with the field found as Set Field By Name finds its target and the
-  variable named by the calculation in slot 3. Their step text, the
-  errors for a name that finds nothing (102) or is not a variable's (5),
-  and the order the calculations are evaluated in are OpenMaker's
-  inference: no step saved or run by FileMaker Pro 26.1.1 has been
-  compared. On the desktop the unnamed id 248 fails with error 3: 26.1.1's
-  step table gives it no client. OpenMaker Server's scripts keep FileMaker
-  Server 26.0.3's table until FileMaker Server 26.1.1 ships: ids from 248,
-  these two steps among them, fail with error 4, and Save a Copy as Add-on
-  Package (96) with error 3 without evaluating its options.
+  editable in the Script Workspace. Step 250 takes the variable name
+  from calculation slot 3. The step text, an unknown field name's
+  error 102, an invalid variable name's error 5 and the evaluation
+  order are inferred. On the desktop the unnamed id 248 fails with
+  error 3 because FileMaker Pro 26.1.1's step table gives it no client.
+  OpenMaker Server uses FileMaker Server 26.0.3's step table. Step
+  ids from 248 on, including 249 and 250, fail there with error 4.
+  Save a Copy as Add-on Package (96) fails there with error 3 without
+  evaluating its options.
+- [Replace Field Contents by Name](https://github.com/OpenMaker-Dev/openmaker/issues/1336)
+  uses an inline field first, then the field name in calculation slot 1
+  if enabled. Otherwise it replaces the active field throughout the
+  found set, just like Replace Field Contents without a target. If
+  either step needs the active field and none has focus, it returns
+  5 and leaves the records alone. This was
+  [measured on local Number fields](re/script-steps.md#124-filemaker-pro-2611-additions)
+  with the dialog off. OpenMaker shows the effective target in the
+  step line. Copying keeps an inactive name. Entering a name selects
+  it in place of any inline field. The editor presentation, portal
+  fields and hosted cases were not compared with FileMaker.
 - Replace Field Contents and Replace Field Contents by Name: serial numbers
   with "Use Entry Options" (`[00 5, 03]`, the field's own serial settings)
   fail with error 3 before any record is written; the field's settings are
@@ -1302,6 +1370,31 @@ Open items:
   Insert Text with Select can enter a portal row's Number (see
   [portal focus](#portal-focus-between-desktop-scripts)). Other inserts
   fail with error 3.
+  The exception is a field entered on a saved portal row, in any
+  table. Insert Text or Insert Calculated Result with no target, or
+  naming that field, writes it through the same related editor
+  ([#2150](https://github.com/OpenMaker-Dev/openmaker/issues/2150)).
+  With Select it replaces the field's contents. Without Select the
+  text goes in at the field's selection, or at the end when there is
+  none. A saved Number 7 became 79 in FileMaker Pro 26.1.1, and the
+  same is inferred for other types. An empty value, such as Insert
+  Calculated Result with no calculation, is refused as on the
+  selected row's editor: OpenMaker stops the script with error 3
+  rather than erase the saved value or a selection in it. So is the
+  invalid result of a calculation OpenMaker cannot read (one with no
+  formula stream, or one that does not decode), whose text is `?`;
+  literal text `?` is inserted as usual. On a row
+  being created or the creation row, an insert with no target fails
+  with error 3, and a named field follows the rules above. Other steps
+  that take the active field when they have no target fail in a
+  portal row's field with error 3, not 102 (field missing). Set Field,
+  Insert Current Date, Time and User Name, the data file steps'
+  results, the clipboard steps, Insert from Index, Relookup Field
+  Contents and Sort Records by Field are among them. They leave the
+  field unchanged, and error capture catches the 3 so the script goes
+  on. A data file step still does its own work first, as for an index
+  error above: Open Data File leaves the file open and Read from Data
+  File advances the position before its result fails.
   Shared globals still address the session's value. The related insertion
   limits are OpenMaker's. FileMaker Pro 26.1.1 has not been compared for
   these cases ([#531](https://github.com/OpenMaker-Dev/openmaker/issues/531)).
@@ -1321,9 +1414,16 @@ Open items:
   transactions. These limits are OpenMaker's. The combination of related
   record selection and container storage is inferred from
   [separate script probes](re/containers.md) and remains unverified in
-  FileMaker Pro. Deleting the edited portal row from the Records menu
-  before reverting can leave an unused library member
-  ([#1308](https://github.com/OpenMaker-Dev/openmaker/issues/1308)).
+  FileMaker Pro.
+- If a script [deletes the parent record](https://github.com/OpenMaker-Dev/openmaker/issues/1309)
+  before saving an attachment on a related row, OpenMaker releases
+  the reference held by the discarded edit. A saved copy on a surviving
+  row keeps its reference. If a lock blocks the deletion, the edit
+  can still be saved. If you [delete the edited portal row](https://github.com/OpenMaker-Dev/openmaker/issues/1308)
+  with Records > Delete Record and then revert, the row returns with
+  its saved contents. OpenMaker releases the pending attachment's
+  reference and keeps any saved copies. These cases are unmeasured in
+  FileMaker Pro.
 - On the desktop Replace Field Contents and Replace Field Contents by Name
   refuse with error 3 a field reached through a relationship from the
   layout's occurrence, a self-join's too, whose related records Set Field
@@ -1365,19 +1465,51 @@ Open items:
   report with 3 ([Portals](portable-pdf.md#portals)). The step gives 0,
   OpenMaker's reading of "ignored"; FileMaker's error then is unmeasured.
   The entry is judged once, when the sort runs, against the occurrence
-  it sorts. OpenMaker Server's window keeps the order without the
-  entries left out, and summaries' break fields, a grouped export and
-  the layouts the found set is carried to use it: an entry left out stays
-  out on a layout whose occurrence reaches its field, so that the found
-  set is never grouped by a key that did not order it [I]. An entry the
-  sort used is not left out later on a layout whose occurrence cannot
-  reach it; reading it there fails with 103
-  ([#2149](https://github.com/OpenMaker-Dev/openmaker/issues/2149)). With
+  it sorts. The window keeps the order without the entries left out, on
+  both hosts (on the desktop its found set and last sort order,
+  `om_data::host::kept_sort_order`), and summaries' break fields, a
+  grouped export and the layouts the found set is carried to use it: an
+  entry left out stays out on a layout whose occurrence reaches its
+  field, so that the found set is never grouped by a key that did not
+  order it [I]
+  ([#2120](https://github.com/OpenMaker-Dev/openmaker/issues/2120)). On
+  the desktop, Sort Records without a stored order sorts by that kept
+  order again, and the Sort Records dialog shows the stored order as it
+  was accepted, the entry left out included [I]. OpenMaker Server's
+  window also keeps the occurrence it was sorted on, and summaries' break
+  fields and a grouped export's group keys read the order's entries
+  through it, on any layout the found set is carried to: an entry the sort used is not
+  left out later on a layout whose occurrence cannot reach it, and a
+  related entry is read through the relationships from that occurrence,
+  even where the new layout's occurrence reaches that table differently.
+  The window keeps the occurrence the sort started from, not the keys it
+  read: each read follows the relationships and values current then.
+  While they are unchanged the groups follow the order the records are
+  in. A peer's change to a join or a related value between the sort and
+  the read can reach another related record or value, and a relationship
+  removed since fails with 103. Leaving such an entry out of
+  the groups instead would group the records by fewer keys than ordered
+  them, so one group could gather records the order keeps apart. This is
+  OpenMaker's choice, following the rule that an entry is judged once;
+  what FileMaker does is unmeasured (script-steps.md 11.10)
+  ([#2149](https://github.com/OpenMaker-Dev/openmaker/issues/2149)). An
+  export reads the sort fields up to the last one it groups by this way,
+  as group keys and as columns; its other columns read from the current
+  layout's occurrence. Such a column of another occurrence of the
+  window's table is read from the record itself, as on the layout sorted
+  on, and keeps its repetitions. FMPXMLRESULT still names it with its
+  occurrence (`Linked tasks::Status`), as any column of another
+  occurrence than the layout's, so that an import matching names does
+  not take it for the layout's own field [I]. The export matches a sort
+  field to a group-by field only when both name the same occurrence, so
+  after a layout change it does not group by an entry named through the
+  earlier layout's occurrence, although summaries do
+  ([#2196](https://github.com/OpenMaker-Dev/openmaker/issues/2196)). With
   every entry left out the records keep their order and the window counts
-  as sorted, by no field [I]. On the desktop the window's sort still
-  names the entry, so summaries and a grouped export do not follow the
-  sort yet
-  ([#2120](https://github.com/OpenMaker-Dev/openmaker/issues/2120)). An
+  as sorted, by no field, on both hosts: summaries have no break field
+  but read the found set as sorted (a fraction of total is 0 on an empty
+  first record), and on the desktop Sort Records without a stored order
+  repeats that sort [I]. An
   entry that is reachable but fails (a path the sort cannot read, a value
   that cannot be read) still fails the sort, as do relationships that did
   not all decode, where a missing path does not show the tables unrelated
@@ -1392,12 +1524,10 @@ Open items:
   steps other than Save Records as PDF
   ([#96](https://github.com/OpenMaker-Dev/openmaker/issues/96)). Set
   Web Viewer and Perform JavaScript in Web Viewer need a native web viewer
-  (the `web-viewer` feature on Linux, under X11 or, on a Wayland session,
-  XWayland, and on macOS; Browse in Form or List view, or in Table view
-  in a part its Table View Properties include; layout-model.md 9.6);
-  elsewhere
-  they fail with 116 (no live web
-  viewer) rather than succeed. On macOS, a `data:text/html,` address that
+  (the `web-viewer` feature on Linux, macOS or Windows, in Browse in Form
+  or List view, or in Table view in a part its Table View Properties
+  include, layout-model.md 9.6). Without a live viewer the steps fail
+  with 116. On macOS and Windows, a `data:text/html,` address that
   starts with literal markup after the comma keeps its hashes in the HTML
   when the viewer loads it (layout-model.md 9.6). The error codes for a
   page still loading (5), a missing or throwing function (5) and a viewer
@@ -2560,7 +2690,13 @@ Record) are numbered as Browse shows them, by the portal's sort and filter,
 and keep their record from then on (#192). In an unfiltered portal with
 a [disconnected Date or Number sort key](portable-pdf.md#portals), Browse
 and script row navigation keep relationship order. This is inferred from
-FileMaker Pro PDF exports. Go to Related Record with
+FileMaker Pro PDF exports. In Browse and script row navigation, a portal
+or relationship sort skips a key that explicitly names a missing table
+occurrence. The remaining keys still apply. A key with no occurrence
+uses the table being sorted, and a pending catalog delays the sort.
+FileMaker Pro's handling of a missing occurrence is unmeasured
+([#1420](https://github.com/OpenMaker-Dev/openmaker/issues/1420)).
+Go to Related Record with
 "Show only related records" and "Match current record only" keeps the
 active row's record current in the destination found set when the set
 contains it. A scrolling filtered portal contributes all saved filter

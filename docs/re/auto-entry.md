@@ -2246,6 +2246,19 @@ After reopening, both globals were nonempty and differed from the default.
 global alone. Both yield the same text. An empty global, a formula that
 changes nonempty text and creation by script alone remain unmeasured.
 
+[U] Set Field on a global whose formula reads it only indirectly: through
+a custom function whose body names the field, or through `GetField` or
+`Evaluate` text that names it
+([#2053](https://github.com/OpenMaker-Dev/openmaker/issues/2053)).
+Two related runs suggest that names resolved at run time are not change
+triggers. An ordinary field did not recalculate when a field reached
+only through `GetField` changed
+([GetField in a local custom auto-enter helper](#getfield-in-a-local-custom-auto-enter-helper)).
+A replacing global with the [discarded Evaluate rule](#a-global-calculation-discarding-an-evaluate-result)
+kept text assigned to it directly, but the evaluated text there did not
+name the global. Whether a field named in a custom function's body
+triggers its caller has not been compared.
+
 ### A global Date defaulting to today
 
 [O, FileMaker Pro 26.1.1 on macOS, [#1454](https://github.com/OpenMaker-Dev/openmaker/issues/1454)]

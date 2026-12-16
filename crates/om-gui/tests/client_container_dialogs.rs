@@ -760,8 +760,22 @@ fn set_field_stores_decoded_data_on_the_first_related_record() {
             show("\"refused \" & Get ( LastError )"),
         ],
     );
+    let mut delete = ScriptStep::new(9);
+    delete.flags |= om_scripts::flag::NO_INTERACT;
+    let delete_parent = fixture::script(
+        3,
+        "Delete parent",
+        vec![
+            fixture::on(86, true),
+            fixture::go_to_record(1),
+            assign("saved.png"),
+            fixture::set_variable("$assigned", "Get ( LastError )"),
+            delete,
+            show("\"deleted \" & $assigned & \":\" & Get ( LastError )"),
+        ],
+    );
     let table = uint_segment(NOTES);
-    let root = tree(&[script, denied], |root| {
+    let root = tree(&[script, denied, delete_parent], |root| {
         fixture::add_local_accounts(root);
         fixture::add_calculated(root);
         fixture::add_field(root, NOTES, PHOTO, "Picture", 1, 6, 0, 0, 0);
@@ -826,4 +840,24 @@ fn set_field_stores_decoded_data_on_the_first_related_record() {
     settle(&mut app);
     drop(app);
     assert_eq!(digest(&file), before);
+
+    // Reusing the saved member takes a second reference. Deleting its
+    // parent drops the draft, leaving the saved note and its one reference.
+    std::fs::remove_file(temporary.path().join("alias.fmp12")).unwrap();
+    let mut app = local_app();
+    open_local(&mut app, &file);
+    common::open_menu(&mut app, "Scripts");
+    common::click(&mut app, "Delete parent");
+    common::wait_for_label(&mut app, "deleted 0:0");
+    common::click(&mut app, "OK");
+    settle(&mut app);
+    drop(app);
+    let reopened = HbamFile::open(&file).unwrap();
+    assert_eq!(reopened.records(TABLE).unwrap().len(), 1);
+    let notes = reopened.records(NOTES).unwrap();
+    let note = notes.iter().find(|row| row.id == 2).unwrap();
+    assert_eq!(note.text(PHOTO).unwrap().unwrap(), photos[0].1);
+    let root = reopened.key_tree().unwrap().root.to_owned_node();
+    let count = root.at(&[&table, &[0x1f], &[5], &key, &[0x12]]).unwrap();
+    assert_eq!(count.value.as_deref(), Some(1u32.to_be_bytes().as_slice()));
 }

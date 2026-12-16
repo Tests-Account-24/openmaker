@@ -1684,6 +1684,36 @@ fn notes(state: &Arc<Mutex<State>>) -> Vec<Option<String>> {
         .collect()
 }
 
+/// Step 249 can keep a name it no longer uses. Check every record
+/// because a wrong target overwrites the entire found set.
+#[test]
+fn replace_with_an_inactive_name_writes_only_the_focused_field() {
+    let mut focus = step(17);
+    focus.set_field_spec(0, Some(field("Name")));
+    let mut replace = step(249);
+    replace.set_flag(flag::NO_INTERACT, true);
+    replace.set_calculation(1, Some(&calc(r#""Contacts::Note""#)));
+    replace.set_flag(flag::FIELD_SPEC_BY_CALC, false);
+    replace.set_number(1, Some(3));
+    replace.set_calculation(0, Some(&calc(r#""Person " & Get ( RecordNumber )"#)));
+    let (mut app, state) = open_with(State {
+        calc_schema: true,
+        scripts: ScriptCatalog {
+            scripts: vec![script(150, "Replace names", vec![focus, replace])],
+            ..Default::default()
+        },
+        ..Default::default()
+    });
+    run(&mut app, "Replace names");
+    wait_idle(&mut app);
+    assert!(app.state().error().is_none(), "{:?}", app.state().error());
+    let mut expected = rows();
+    for (i, record) in expected.iter_mut().enumerate() {
+        record.values[0] = Some(format!("Person {}", i + 1));
+    }
+    assert_eq!(state.lock().unwrap().rows, expected);
+}
+
 #[test]
 fn transactions_hold_changes_until_commit_transaction() {
     let (mut app, state) = open(Vec::new());

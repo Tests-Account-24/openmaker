@@ -1198,12 +1198,12 @@ impl<'a> WorkerHost<'a> {
         }
     }
 
-    /// Whether the user changed the field the focus is in: a field of the
-    /// layout's table being typed into (`typing`), or a portal row's field
-    /// whose related record the user typed it into (the row's draft's typed
-    /// cells), unless a step already saved that edit (`saved`, #1040). A
-    /// script's Set Field does not count; nor does another field's change
-    /// (#1030).
+    /// Whether the field the focus is in has an unsaved editor change: a
+    /// field of the layout's table being typed into (`typing`), or a portal
+    /// row's field the user typed into, or an insert step entered, in that
+    /// row's related record (the row's draft's typed cells), unless a step
+    /// already saved that edit (`saved`, #1040). A script's Set Field does
+    /// not count; nor does another field's change (#1030).
     fn focused_field_modified(&mut self) -> bool {
         let state = &self.s.file.window.state;
         if state.mode != Mode::Browse {
@@ -1297,6 +1297,30 @@ impl<'a> WorkerHost<'a> {
             PortalIdentity::Creation => None,
         }?;
         Some((index, cell))
+    }
+
+    /// The saved record of the active portal row when `field` is the field
+    /// entered on it: its object's occurrence and field, and the
+    /// repetition that has the focus.
+    pub(super) fn entered_row_field(&mut self, field: FieldRef) -> Option<u64> {
+        let state = &self.s.file.window.state;
+        let row = state.portal.filter(|row| {
+            row.row > 0
+                && row.occurrence == field.occurrence
+                && row.repetition.max(1) == field.repetition.max(1)
+        })?;
+        let (object, layout) = (row.field?, state.layout?);
+        let render = self.render(layout)?;
+        let spec = render.layout.objects.get(object)?.field_spec()?;
+        if om_layout::occurrence_id(spec.table_key) != Some(field.occurrence)
+            || spec.field_id() != Some(field.field)
+        {
+            return None;
+        }
+        match self.active_row_target(row.occurrence).ok()?? {
+            PortalIdentity::Record(record) => Some(record),
+            PortalIdentity::New(_) | PortalIdentity::Creation => None,
+        }
     }
 
     pub(crate) fn firing(&mut self, event: TriggerEvent, token: u64) {
@@ -1448,7 +1472,17 @@ impl<'a> WorkerHost<'a> {
 
     /// The pre-event triggers an action passes, in order.
     fn stages(&mut self, act: &Act) -> Vec<(TriggerEvent, Option<u64>)> {
-        let focus = self.focused_object();
+        // Close Popover resumes by stage number. Keep the original field
+        // and its save decision even if a trigger moves the focus.
+        let (focus, field_modified) = match act {
+            Act::ClosePopover {
+                field, modified, ..
+            } => (*field, *modified),
+            _ => {
+                let focus = self.focused_object();
+                (focus, focus.is_some() && self.focused_field_modified())
+            }
+        };
         let modified =
             self.s.file.window.is_modified() && self.s.file.window.state.mode == Mode::Browse;
         // A step that leaves the field the user changed saves it first, as
@@ -1456,7 +1490,6 @@ impl<'a> WorkerHost<'a> {
         // "OnObjectSave": "after object data has been validated and saved,
         // but before the field is exited"; #1030). Revert Record does not
         // save it.
-        let field_modified = focus.is_some() && self.focused_field_modified();
         let leaving_object = |stages: &mut Vec<(TriggerEvent, Option<u64>)>, saves: bool| {
             if let Some(object) = focus {
                 if saves && field_modified {
@@ -1509,19 +1542,8 @@ impl<'a> WorkerHost<'a> {
             Act::Portal { .. } | Act::InsertAssigned { .. } | Act::Traverse(_) => {
                 leaving_object(&mut stages, true)
             }
-            Act::ClosePopover {
-                popover,
-                field,
-                modified,
-                ..
-            } => {
-                if let Some(object) = *field {
-                    if *modified {
-                        stages.push((TriggerEvent::ObjectValidate, Some(object)));
-                        stages.push((TriggerEvent::ObjectSave, Some(object)));
-                    }
-                    stages.push((TriggerEvent::ObjectExit, Some(object)));
-                }
+            Act::ClosePopover { popover, .. } => {
+                leaving_object(&mut stages, true);
                 stages.push((TriggerEvent::ObjectExit, Some(*popover)));
             }
             Act::Focus { field, .. } => {
@@ -2360,9 +2382,7 @@ impl<'a> WorkerHost<'a> {
                 before.discard_drafts_for(layout, record);
             }
             self.adjust_containers(&taken, -1);
-            for (table, reference) in related {
-                let _ = self.p().adjust_related_container(table, &reference, -1);
-            }
+            self.release_related_containers(related);
         }
         *self.s.file.cache.borrow_mut() = CalcData::default();
         reverted
@@ -2679,16 +2699,19 @@ impl<'a> WorkerHost<'a> {
             source = source.with_overlay(table, record, values);
         }
         // Summaries break into the groups of the window's sort. A related
-        // key stays in place as unresolved rather than being dropped.
+        // key stays in place as unresolved rather than being dropped. A
+        // sort that left out every entry sorted by no field: no group, but
+        // still sorted (#2120).
         let window = &self.s.file.window;
         if let (true, Some(occurrence)) = (window.sorted, self.s.file.occurrence) {
             if let Some(table) = schema.table_of(occurrence) {
                 let fields: Arc<[u64]> = window
                     .last_sort
                     .iter()
+                    .flatten()
                     .map(|s| schema.sort_key_field(table.id, &s.field))
                     .collect();
-                source = source.with_found_sort(occurrence, fields);
+                source = source.with_found_sort(occurrence, Some(fields));
             }
         }
         if let Some(info) = &self.report_session {
@@ -2929,7 +2952,7 @@ impl<'a> WorkerHost<'a> {
         for draft in &open.related {
             if draft.table == table.id && draft.record == Some(record) {
                 cells.extend(draft.cells.clone());
-                typed.extend(draft.typed.iter().copied());
+                typed.extend(draft.user_typed());
             }
         }
         // The write its commit would make (`Window::commit`), in the
@@ -2962,7 +2985,7 @@ impl<'a> WorkerHost<'a> {
                         None => None,
                     },
                     cells: draft.previewed_cells(),
-                    typed: draft.typed.clone(),
+                    typed: draft.user_typed(),
                 })
             })
             .collect::<Option<_>>()?;
@@ -3434,20 +3457,48 @@ impl<'a> WorkerHost<'a> {
 
     /// The field an insert or clipboard step works on.
     fn target_name(&mut self, field: Option<FieldRef>) -> Result<String, HostError> {
+        let state = &self.s.file.window.state;
         match field {
             // A name alone cannot address a later repetition, even in
             // Find mode or when only layout fields are available.
             Some(field) if field.repetition > 1 => Err(HostError::Unsupported),
             Some(field) => self.field_name(field),
-            None => self
-                .s
-                .file
-                .window
-                .state
-                .focus
-                .clone()
-                .ok_or(HostError::Error(ErrorCode::FIELD_MISSING)),
+            None => match &state.focus {
+                Some(name) => Ok(name.clone()),
+                // A portal row's field has the focus: it is not missing,
+                // but it has no name on the layout's record for this step.
+                // The step does nothing, so a script can capture the error
+                // and go on, as it could the 102 this was before.
+                None if state
+                    .portal
+                    .is_some_and(|row| row.row > 0 && row.field.is_some()) =>
+                {
+                    Err(ErrorCode::UNAVAILABLE.into())
+                }
+                None => Err(ErrorCode::FIELD_MISSING.into()),
+            },
         }
+    }
+
+    /// The field entered on the active portal row, as a step's target: the
+    /// field object's occurrence and field, and the repetition with the
+    /// focus. `None` while a field of the layout's table has the focus, and
+    /// for a field of another occurrence than the row's.
+    fn entered_portal_field(&mut self) -> Option<FieldRef> {
+        let state = &self.s.file.window.state;
+        if state.focus.is_some() {
+            return None;
+        }
+        let row = state.portal.filter(|row| row.row > 0)?;
+        let (object, layout) = (row.field?, state.layout?);
+        let render = self.render(layout)?;
+        let spec = render.layout.objects.get(object)?.field_spec()?;
+        let field = FieldRef {
+            occurrence: om_layout::occurrence_id(spec.table_key)?,
+            field: spec.field_id()?,
+            repetition: row.repetition.max(1),
+        };
+        (field.occurrence == row.occurrence).then_some(field)
     }
 
     /// Whether a named insert would lose the identity of a related record.
@@ -3499,13 +3550,126 @@ impl<'a> WorkerHost<'a> {
                 return self.insert_portal_value(field, editor, &value);
             }
         }
-        self.insert(
-            InsertTarget {
-                field: Some(field),
-                select_all: true,
+        let target = InsertTarget {
+            field: Some(field),
+            select_all: true,
+        };
+        if let Some((field, record)) = self.entered_insert_target(target) {
+            return self.insert_entered(field, record, true, &value);
+        }
+        self.insert(target, value)
+    }
+
+    /// `current` with `inserted` in place of what an insert replaces: all
+    /// of it with Select; in the focused field its selection, all of it
+    /// when a step selected it, else nothing at its end; in another field
+    /// nothing at its end. Also the selection after it: the insertion
+    /// point after the inserted text, `None` at the end.
+    fn splice(
+        &self,
+        current: &str,
+        inserted: &str,
+        select_all: bool,
+        focused: bool,
+    ) -> (String, Option<(u64, u64)>) {
+        let state = &self.s.file.window.state;
+        let chars: Vec<char> = current.chars().collect();
+        let (start, size) = match (select_all, focused) {
+            (true, _) => (0, chars.len()),
+            (false, true) => match state.selection {
+                Some((start, size)) => {
+                    let start = (start as usize).saturating_sub(1).min(chars.len());
+                    (start, (size as usize).min(chars.len() - start))
+                }
+                None if state.select => (0, chars.len()),
+                None => (chars.len(), 0),
             },
-            value,
-        )
+            (false, false) => (chars.len(), 0),
+        };
+        let mut text: String = chars[..start].iter().collect();
+        text.push_str(inserted);
+        text.extend(&chars[start + size..]);
+        let caret = start + inserted.chars().count();
+        let at_end = start + size == chars.len();
+        (text, (!at_end).then_some((caret as u64 + 1, 0)))
+    }
+
+    /// The field entered on a saved portal row and that row's record, when
+    /// Insert Text or Insert Calculated Result has no target or names
+    /// that field. `None` leaves the step to [`Fields::insert`]: a row
+    /// being created, or the creation row, keeps the named path there
+    /// ([#2017](https://github.com/OpenMaker-Dev/openmaker/issues/2017),
+    /// [#2182](https://github.com/OpenMaker-Dev/openmaker/issues/2182)).
+    fn entered_insert_target(&mut self, target: InsertTarget) -> Option<(FieldRef, u64)> {
+        let field = self.entered_portal_field().filter(|entered| {
+            target.field.is_none_or(|field| {
+                (field.occurrence, field.field, field.repetition.max(1))
+                    == (entered.occurrence, entered.field, entered.repetition)
+            })
+        })?;
+        if field.repetition != 1 || !self.related_insert(field) {
+            return None;
+        }
+        match self.active_row_target(field.occurrence) {
+            Ok(Some(PortalIdentity::Record(record))) => Some((field, record)),
+            _ => None,
+        }
+    }
+
+    /// Insert into `field`, the field entered on the active portal row
+    /// ([`Self::entered_insert_target`]), whose saved record is `record`,
+    /// through the related editor a named insert uses
+    /// (`replace_related_text`). With Select the value replaces the
+    /// field's contents, as for a named related field. Without it the
+    /// value goes in at the field's selection, or at the end with none,
+    /// as FileMaker Pro 26.1.1 put `9` after a saved row's `7`.
+    fn insert_entered(
+        &mut self,
+        field: FieldRef,
+        record: u64,
+        select_all: bool,
+        value: &Value,
+    ) -> HostResult {
+        let container = self
+            .schema()
+            .and_then(|schema| schema.field(field.occurrence, field.field))
+            .is_none_or(|def| def.value_type == ValueType::Container);
+        // An empty value can be a calculation that is missing (the
+        // runtime gives it as empty text) or failed. As the selected
+        // row's editor does (`insert_portal_value`), refuse it rather
+        // than erase the saved value or a selection in it. A calculation
+        // that cannot be read (no formula stream, or one that does not
+        // decode) gives the invalid value, whose text is `?`: refuse it
+        // too, so it never replaces saved text. Literal text "?" is valid.
+        if self.s.file.window.state.mode != Mode::Browse
+            || matches!(value, Value::Container(_))
+            || container
+            || value.is_invalid()
+            || self.text(value).is_empty()
+        {
+            return Err(HostError::Unsupported);
+        }
+        let selection = if select_all {
+            self.replace_related_text(field, value)?;
+            None
+        } else {
+            // The row's value with its unsaved changes, as `Get (
+            // ActiveFieldContents )` reads it.
+            let current = self
+                .file(|file| file.field_value(field.occurrence, record, field.field, 1))
+                .and_then(Result::ok)
+                .ok_or(HostError::Unsupported)?;
+            let current = self.text(&current);
+            let inserted = self.written_text(Some(field), "", value);
+            let (text, selection) = self.splice(&current, &inserted, false, true);
+            self.replace_related_text(field, &Value::text(text))?;
+            selection
+        };
+        // The insertion point follows the inserted text.
+        let state = &mut self.s.file.window.state;
+        state.select = false;
+        state.selection = selection;
+        Ok(())
     }
 
     fn named_insert_target(&mut self, field: Option<FieldRef>) -> HostResult<String> {
@@ -3521,10 +3685,34 @@ impl<'a> WorkerHost<'a> {
     }
 
     fn change(&mut self, change: FoundSetChange) -> HostResult {
+        let sorted_on = match change {
+            FoundSetChange::Sort(_) => self.occurrence(),
+            _ => None,
+        };
         let (window, provider) = self.wp();
         let result = window.change_found_set(provider, change);
         *self.s.file.cache.borrow_mut() = CalcData::default();
+        if let (Ok(_), Some(occurrence)) = (&result, sorted_on) {
+            self.keep_sorted_order(occurrence);
+        }
         result.map(|_| ()).map_err(data_error)
+    }
+
+    /// The window's sort order as the records were sorted by it: without
+    /// the entries a sort of `occurrence` left out, as the provider's found
+    /// set keeps it (`om_data::host::kept_sort_order`), so that summaries'
+    /// break fields and a grouped export follow the sort (#2120). Judged
+    /// once, here: the table's other layouts and Sort Records without a
+    /// stored order use the kept order as it is. The stored order the Sort
+    /// Records dialog shows (`Window::last_sort_spec`) stays as accepted.
+    fn keep_sorted_order(&mut self, occurrence: u64) {
+        let Ok(Some(schema)) = self.p().calc_schema() else {
+            return;
+        };
+        let window = &mut self.s.file.window;
+        if let Some(sort) = &mut window.last_sort {
+            *sort = om_data::host::kept_sort_order(&schema, occurrence, sort);
+        }
     }
 
     /// The window's find requests, or 400 outside Find mode.
@@ -4964,14 +5152,26 @@ impl CalcHost for WorkerHost<'_> {
         default_call(function)
     }
 
-    /// `ExecuteSQL` and `ExecuteSQLe` query the file through the provider,
-    /// waiting for what they read as other script calculations do, with
-    /// the window's unsaved edits on the current record.
     fn call_reporting(
         &mut self,
         function: HostFunction<'_>,
         args: &[Value],
         context: &Context,
+    ) -> (Value, Option<CalcError>) {
+        self.call_reading(function, args, context, None)
+    }
+}
+
+impl WorkerHost<'_> {
+    /// `ExecuteSQL` and `ExecuteSQLe` query the file through the provider,
+    /// waiting for what they read as other script calculations do, with
+    /// the window's unsaved edits on the current record.
+    fn call_reading(
+        &mut self,
+        function: HostFunction<'_>,
+        args: &[Value],
+        context: &Context,
+        variables: Option<om_data::runtime::StepVariables<'_>>,
     ) -> (Value, Option<CalcError>) {
         if let Some(variant) = om_data::sql::calc::Variant::of(&function) {
             let Some(schema) = self.schema().cloned() else {
@@ -4994,10 +5194,14 @@ impl CalcHost for WorkerHost<'_> {
             } else {
                 file
             };
-            // A report row's query reads the script's variables, as the
-            // row's other calculations do (`variables`).
-            let vars = match (&mut self.lent, self.report_record.is_some()) {
-                (Some((locals, globals)), true) => Vars::Scoped { locals, globals },
+            // Script calculations supply their own scope. Report rows
+            // evaluated by the host use the variables lent for printing.
+            let vars = match (variables, &mut self.lent, self.report_record.is_some()) {
+                (Some(v), _, _) => Vars::Scoped {
+                    locals: v.locals,
+                    globals: v.globals,
+                },
+                (None, Some((locals, globals)), true) => Vars::Scoped { locals, globals },
                 _ => Vars::Shared(&mut self.s.file.variables),
             };
             return om_data::host::sql::execute(file, &info, vars, 0, variant, args);
@@ -5054,6 +5258,16 @@ impl ScriptHost for WorkerHost<'_> {
             repetition,
             Some(variables),
         )
+    }
+
+    fn call_reporting_with_variables(
+        &mut self,
+        function: HostFunction<'_>,
+        args: &[Value],
+        context: &Context,
+        variables: om_data::runtime::StepVariables<'_>,
+    ) -> (Value, Option<CalcError>) {
+        self.call_reading(function, args, context, Some(variables))
     }
 
     fn summary_with_variables(
@@ -5738,13 +5952,13 @@ impl Navigation for WorkerHost<'_> {
                 .map(|p| p.button_key)
         });
         let field = self.focused_object();
-        // As in the UI's field exit lifecycle, another field's draft
-        // does not validate/save the clean field that has the focus.
-        let modified = self.s.file.window.state.mode == Mode::Browse
-            && self.s.file.window.state.focus.as_ref().map_or_else(
-                || self.s.file.window.is_modified(),
-                |name| self.s.file.window.state.drafts.contains_key(name),
-            );
+        // Named fields include script drafts on close. For a portal or
+        // later repetition, only unsaved typing in this cell counts.
+        let state = &self.s.file.window.state;
+        let modified = match &state.focus {
+            Some(name) => state.mode == Mode::Browse && state.drafts.contains_key(name),
+            None => field.is_some() && self.focused_field_modified(),
+        };
         self.run_act(
             Act::ClosePopover {
                 window: self.s.file.window.id(),
@@ -5805,10 +6019,17 @@ impl Records for WorkerHost<'_> {
             self.confirm("", crate::app::DELETE_RECORD_MESSAGE.into(), "Delete")?;
         }
         let deleted = self.deleted_entry();
+        let related = self.related_container_releases(|_| true);
         let file = &mut self.s.file;
-        file.window
-            .delete(self.provider.get_mut().as_mut(), file.transaction.as_mut())
-            .map_err(data_error)?;
+        let result = file
+            .window
+            .delete(self.provider.get_mut().as_mut(), file.transaction.as_mut());
+        // A refused delete keeps the drafts. A confirmed deletion drops
+        // them even if reading the new found count then fails.
+        if file.window.state.uncommitted.related.is_empty() {
+            self.release_related_containers(related);
+        }
+        result.map_err(data_error)?;
         *self.s.file.cache.borrow_mut() = CalcData::default();
         self.committed_records(deleted.into_iter().collect());
         self.after(TriggerEvent::RecordLoad, None);
@@ -6327,6 +6548,18 @@ impl Fields for WorkerHost<'_> {
         self.insert_selecting(field, value, false)
     }
 
+    /// The field entered on a portal row has no name on the layout's
+    /// record. Insert Text and Insert Calculated Result with no target, or
+    /// naming that field, write its row through the related editor before
+    /// any name is asked for
+    /// ([#2150](https://github.com/OpenMaker-Dev/openmaker/issues/2150)).
+    fn insert_entry(&mut self, target: InsertTarget, value: Value) -> HostResult {
+        if let Some((field, record)) = self.entered_insert_target(target) {
+            return self.insert_entered(field, record, target.select_all, &value);
+        }
+        self.insert(target, value)
+    }
+
     /// Insert Text and the other insert steps: into the focused field the
     /// text replaces its selection, as typing does, and the insertion
     /// point follows it; the field is being typed into until it is left.
@@ -6367,31 +6600,13 @@ impl Fields for WorkerHost<'_> {
                 .map_err(data_error)?
                 .unwrap_or_default()
         };
-        let state = &self.s.file.window.state;
-        let chars: Vec<char> = current.chars().collect();
-        let (start, size) = match (target.select_all, focused) {
-            (true, _) => (0, chars.len()),
-            (false, true) => match state.selection {
-                Some((start, size)) => {
-                    let start = (start as usize).saturating_sub(1).min(chars.len());
-                    (start, (size as usize).min(chars.len() - start))
-                }
-                None if state.select => (0, chars.len()),
-                None => (chars.len(), 0),
-            },
-            (false, false) => (chars.len(), 0),
-        };
-        let mut text: String = chars[..start].iter().collect();
-        text.push_str(&inserted);
-        text.extend(&chars[start + size..]);
-        let caret = start + inserted.chars().count();
-        let at_end = start + size == chars.len();
+        let (text, selection) = self.splice(&current, &inserted, target.select_all, focused);
         self.write_named(&name, text)?;
         if focused {
             let state = &mut self.s.file.window.state;
             state.typing = Some(name);
             state.select = false;
-            state.selection = (!at_end).then_some((caret as u64 + 1, 0));
+            state.selection = selection;
         }
         Ok(())
     }
@@ -6578,6 +6793,11 @@ impl Fields for WorkerHost<'_> {
         // the found set's own records.
         if field.is_some_and(|f| self.is_related(f.occurrence)) {
             return Err(HostError::Unsupported);
+        }
+        // With no explicit target, both Replace steps need an active
+        // field before they can commit or ask to replace the found set.
+        if field.is_none() && self.s.file.window.state.focus.is_none() {
+            return Err(ErrorCode::INVALID.into());
         }
         let name = self.target_name(field)?;
         // Every target would need an owned typed value and its own +1.
@@ -6800,6 +7020,8 @@ impl FoundSets for WorkerHost<'_> {
     }
 
     fn sort_records(&mut self, order: Option<&OwnedNode>, with_dialog: bool) -> HostResult {
+        // The window's last order, sorted by again.
+        let mut repeated = order.is_none();
         let (mut sort, mut spec) = match order {
             Some(node) => {
                 let spec = om_data::specs::SortSpec::from_node(node)
@@ -6807,9 +7029,9 @@ impl FoundSets for WorkerHost<'_> {
                 // With the dialog, the order the user chooses is checked,
                 // so a stored key this host cannot sort by can be replaced.
                 let sort = if with_dialog {
-                    Vec::new()
+                    None
                 } else {
-                    self.sort_fields(spec.clone())?
+                    Some(self.sort_fields(spec.clone())?)
                 };
                 (sort, Some(spec))
             }
@@ -6848,7 +7070,7 @@ impl FoundSets for WorkerHost<'_> {
             let (layout, fields) = self.sort_dialog_layout();
             let current = match spec.clone() {
                 Some(spec) => spec,
-                None => self.spec_of(&sort, &fields),
+                None => self.spec_of(sort.as_deref().unwrap_or_default(), &fields),
             };
             let occurrence = self.occurrence();
             match self.ask(Prompt::Sort {
@@ -6858,8 +7080,9 @@ impl FoundSets for WorkerHost<'_> {
                 current,
             }) {
                 Some(Answer::Sort(BrowseSort::Sort(chosen))) => {
-                    sort = self.sort_fields(chosen.clone())?;
+                    sort = Some(self.sort_fields(chosen.clone())?);
                     spec = Some(chosen);
+                    repeated = false;
                 }
                 // The dialog's Unsort, as Records > Unsort (OpenMaker's
                 // reading for a script's dialog: the step then succeeds).
@@ -6867,9 +7090,12 @@ impl FoundSets for WorkerHost<'_> {
                 _ => return Err(ErrorCode::CANCELED.into()),
             }
         }
-        if sort.is_empty() {
+        // Without fields there is nothing to sort by. The last order is
+        // empty after a sort that left out every entry: repeated, the
+        // records keep their order, sorted by no field (#2120).
+        let Some(sort) = sort.filter(|sort| repeated || !sort.is_empty()) else {
             return Ok(());
-        }
+        };
         self.commit_window()?;
         self.change(FoundSetChange::Sort(sort))?;
         let table = self.s.file.window.table;
@@ -7251,9 +7477,15 @@ impl Files for WorkerHost<'_> {
     }
 
     fn export_records(&mut self, call: &om_data::runtime::TransferCall<'_>) -> HostResult {
-        // Export Records and Save Records as Excel.
-        self.require_options(false, true)?;
-        self.export_step(call)
+        self.export_step(call, None)
+    }
+
+    fn export_records_with(
+        &mut self,
+        call: &om_data::runtime::TransferCall<'_>,
+        variables: om_data::runtime::StepVariables<'_>,
+    ) -> HostResult {
+        self.export_step(call, Some(variables))
     }
 
     fn save_a_copy_as(&mut self, paths: &[String], kind: u16, _create_folders: bool) -> HostResult {

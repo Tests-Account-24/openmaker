@@ -2190,7 +2190,7 @@ mod tests {
         let ctx = egui::Context::default();
         let draft = |deleted: bool| RelatedDraft {
             first_totals: Default::default(),
-            inserted_original: None,
+            inserted: Default::default(),
             line_display: Default::default(),
             assigned_inputs: Default::default(),
             key: crate::scripting::DraftKey::fresh(),

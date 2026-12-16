@@ -792,6 +792,10 @@ pub enum SessionError {
     /// password, or another handle is opening it: a second Open there
     /// would replace it (#1011). It opens on a connection of its own.
     FileHeld,
+    /// A download passed the byte limit its reader set
+    /// ([`Session::download_at_most`]): it stopped there, and what arrived
+    /// was dropped.
+    TooLarge(usize),
 }
 
 impl SessionError {
@@ -811,6 +815,12 @@ impl std::fmt::Display for SessionError {
             }
             SessionError::FileHeld => {
                 write!(f, "the file is open on this connection for another account")
+            }
+            SessionError::TooLarge(limit) => {
+                write!(
+                    f,
+                    "the download is larger than {limit} bytes, the most its reader keeps"
+                )
             }
         }
     }
@@ -1726,6 +1736,25 @@ impl Session {
         self.download_with_max(key_path, DOWNLOAD_MAX_RETURN)
     }
 
+    /// [`Session::download`] of a subtree whose pages may hold at most
+    /// `limit` bytes of slots in all: past it the download stops, before
+    /// the page that passes it is kept, and fails with
+    /// [`SessionError::TooLarge`]. For a reader that would otherwise hold
+    /// whatever a host sends.
+    pub fn download_at_most(
+        &mut self,
+        key_path: &[&[u8]],
+        limit: usize,
+    ) -> Result<DownloadReply, SessionError> {
+        self.download_pages(
+            key_path,
+            DOWNLOAD_MAX_RETURN,
+            build_download,
+            parse_download_reply,
+            limit,
+        )
+    }
+
     /// Download several key paths of the opened file's HBAM tree (op90) in
     /// pipelined round trips, following multi-page replies until every
     /// subtree is complete. Replies are returned in the order of `key_paths`.
@@ -2094,7 +2123,13 @@ impl Session {
         key_path: &[&[u8]],
         max_return: u32,
     ) -> Result<DownloadReply, SessionError> {
-        self.download_pages(key_path, max_return, build_download, parse_download_reply)
+        self.download_pages(
+            key_path,
+            max_return,
+            build_download,
+            parse_download_reply,
+            usize::MAX,
+        )
     }
 
     /// Download a catalog node via op15 without asking for a read lock.
@@ -2108,15 +2143,19 @@ impl Session {
             DOWNLOAD_MAX_RETURN,
             om_protocol::build_download_from_host,
             om_protocol::parse_download_from_host_reply,
+            usize::MAX,
         )
     }
 
+    /// Follow the pages of a download, keeping at most `limit` bytes of
+    /// slots in all.
     fn download_pages(
         &mut self,
         key_path: &[&[u8]],
         max_return: u32,
         build: fn(&DownloadRequest<'_>) -> Vec<u8>,
         parse: fn(&[u8]) -> Result<DownloadReply, om_protocol::PerformError>,
+        limit: usize,
     ) -> Result<DownloadReply, SessionError> {
         let file_id = self.opened_file_id()?;
         let mut resume = Resume::start();
@@ -2132,6 +2171,9 @@ impl Session {
             let reply = parse(&result)
                 .map_err(|e| SessionError::Protocol(format!("download reply: {e}")))?;
             check_progress(&reply.resume, reply.slots.len())?;
+            if reply.slots.len() > limit.saturating_sub(slots.len()) {
+                return Err(SessionError::TooLarge(limit));
+            }
             slots.extend_from_slice(&reply.slots);
             if !reply.resume.has_more() {
                 return Ok(DownloadReply { slots, ..reply });

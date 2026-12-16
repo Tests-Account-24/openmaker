@@ -1472,19 +1472,28 @@ fn a_value_entered_over_a_new_records_preview_stays_entered() {
 fn server_scripts_validate_every_repetition() {
     // Code (validated Always by `Length ( Self ) <= 3`) gets three
     // repetitions; Name, two, at most 11 characters, validated Always;
-    // Tags (three repetitions, value-indexed) unique values, Always.
+    // Tags (three repetitions, value-indexed) unique values, Always; Due
+    // (date), At (time) and Stamp (timestamp) at most 6, 5 and 14
+    // characters, Always.
     let mut steps = vec![
         fixture::on(86, true),
         fixture::go_to_record(1),
         set_var("$r", "\"\""),
     ];
-    let probes: [(u64, i16, &str); 6] = [
+    let probes: [(u64, i16, &str); 13] = [
         (fixture::CODE, 2, "\"toolong\""),
         (fixture::CODE, 3, "\"abcd\""),
         (fixture::CODE, 2, "\"abc\""),
         (NAME, 2, "\"twelve chars\""),
         (NAME, 2, "\"eleven char\""),
         (TAGS, 3, "\"red\""),
+        (fixture::DUE, 1, "\"1/2/26\""),
+        (fixture::DUE, 1, "739618"),
+        (AT, 1, "\"13:30\""),
+        (AT, 1, "60"),
+        (STAMP, 1, "\"1/2/2026 13:30\""),
+        (STAMP, 1, "\"1/2/26 13:30\""),
+        (STAMP, 1, "60"),
     ];
     for (field, repetition, text) in probes {
         steps.extend(commit_repetition(field, repetition, text));
@@ -1499,11 +1508,31 @@ fn server_scripts_validate_every_repetition() {
     ] {
         steps.extend(commit_repetition(field, repetition, text));
     }
-    steps.push(exit_with(
+    steps.push(set_var(
+        "$r",
         "$r & Tasks::Tags[2] & \"|\" & GetNthRecord ( Tasks::Code[2] ; 1 ) & \"|\" & \
-         GetNthRecord ( Tasks::Name[2] ; 1 ) & \"|\" & GetNthRecord ( Tasks::Name ; 1 )",
+         GetNthRecord ( Tasks::Name[2] ; 1 ) & \"|\" & GetNthRecord ( Tasks::Name ; 1 ) & \
+         \"|\" & GetNthRecord ( Tasks::Due ; 1 ) & \"|\" & GetNthRecord ( Tasks::At ; 1 ) & \
+         \"|\" & GetNthRecord ( Tasks::Stamp ; 1 ) & \"|\" & \
+         GetAsNumber ( GetNthRecord ( Tasks::At ; 1 ) ) & \"|\" & \
+         GetAsNumber ( GetNthRecord ( Tasks::Stamp ; 1 ) )",
     ));
+    // The kept spellings are found by value.
+    for (field, criterion) in [(AT, "13:30:00"), (STAMP, "1/2/2026 1:30 PM")] {
+        steps.push(find(28, &[(false, &[(OCCURRENCE, field, criterion)])]));
+        steps.push(set_var(
+            "$r",
+            "$r & \"|\" & Get ( LastError ) & \"/\" & Get ( FoundCount )",
+        ));
+    }
+    steps.push(exit_with("$r"));
     let mut root = tree();
+    fixture::add_field(&mut root, TABLE, AT, "At", 1, 4, 0, 0, 0);
+    fixture::add_field(&mut root, TABLE, STAMP, "Stamp", 1, 5, 0, 0, 0);
+    for (field, limit) in [(fixture::DUE, 6), (AT, 5), (STAMP, 14)] {
+        fixture::set_field_validation(&mut root, TABLE, field, 0x600);
+        fixture::set_field_byte_limit(&mut root, TABLE, field, limit);
+    }
     root.put(
         &[&[17], &[5], &uint_segment(8)],
         script(8, "Validation", steps).encode(),
@@ -1520,12 +1549,21 @@ fn server_scripts_validate_every_repetition() {
     // calculation checks each repetition on its own value (507); Set Field
     // refuses a value over the maximum number of characters itself (511,
     // the commit has nothing to refuse); a unique value may be in no
-    // repetition of another record (504).
+    // repetition of another record (504). A date, time or timestamp
+    // whose spelling in the file's format is over the limit keeps the
+    // text given when it is the same value under the same index key
+    // (`13:30`, `1/2/2026 13:30`), which the commit accepts too; else Set
+    // Field refuses it (511) and the field keeps its value: `1/2/26` has
+    // no date key, and a number is seconds or days where its text is
+    // hours or no date (FileMaker is unmeasured,
+    // [#2002](https://github.com/OpenMaker-Dev/openmaker/issues/2002)).
     assert_eq!(
         run(&mut client, 8),
         (
             0,
-            "0/507,0/507,0/0,511/0,0/0,0/0,0/504,0/0,0/0,green|abc|eleven char|Write tests"
+            "0/507,0/507,0/0,511/0,0/0,0/0,511/0,511/0,0/0,511/0,0/0,511/0,511/0,\
+             0/504,0/0,0/0,green|abc|eleven char|Write tests|10/1/2026|13:30|\
+             1/2/2026 13:30|48600|63902957400|0/1|0/1"
                 .to_string()
         )
     );
@@ -1955,6 +1993,100 @@ fn an_entered_value_a_replacing_calculation_empties_reads_as_stored() {
     let port = server::start(&file);
     let (mut client, _) = server::logged_in(port, "client");
     assert_eq!(run(&mut client, 8), (0, "manual|0|manual".to_string()));
+}
+
+/// A stored cell whose text the server cannot read is not read as empty
+/// (<https://github.com/OpenMaker-Dev/openmaker/issues/2041>): Log, whose replacing auto-entry is `Name & ¶ & Log`, holds on
+/// record 3 an 8-byte header and one chunk, the header counting one byte
+/// more than the chunk holds, and on record 4 a lone surrogate, which is
+/// not masked SCSU. Set Field into Name fails at the commit with 3, and
+/// Log keeps its bytes. So does a duplicate of record 4, which holds the
+/// copied bytes. Record 1, whose Log is empty, takes the value.
+#[test]
+fn a_calculation_over_a_cell_the_server_cannot_read_is_refused() {
+    const LOG: u64 = 47;
+    let mut names = names();
+    names.add_field(TABLE, LOG, "Log");
+    let mut root = tree();
+    // Auto-entered calculation (0x8) that replaces an existing value (0x80).
+    fixture::add_field(&mut root, TABLE, LOG, "Log", 1, 1, 0, 0x88, 0);
+    fixture::add_formula(
+        &mut root,
+        &names,
+        (TABLE, OCCURRENCE),
+        LOG,
+        5,
+        "Name & ¶ & Log",
+    );
+    let bytes = om_scsu::encode_scsu("Ada😀");
+    let header = [bytes.len() as u32 + 1, 5].map(u32::to_be_bytes).concat();
+    let chunked = OwnedNode::list(
+        uint_segment(LOG),
+        vec![
+            OwnedNode::leaf([0], header),
+            OwnedNode::leaf(serial::encode(1), bytes),
+        ],
+    );
+    let surrogate = [0x0e, 0xd8, 0].map(|b| b ^ 0x5a).to_vec();
+    assert!(om_scsu::decode_scsu(&surrogate).is_err());
+    let undecodable = OwnedNode::leaf(uint_segment(LOG), surrogate);
+    for (record, cell) in [(3, &chunked), (4, &undecodable)] {
+        let key = [uint_segment(TABLE), vec![5], serial::encode(record)];
+        root.put(&[&key[0], &key[1], &key[2], &cell.segment], cell.clone());
+    }
+    // Go to Record First, Last, and Last then Previous.
+    for (id, to) in [(8, &[1][..]), (9, &[2, 3]), (10, &[2])] {
+        let mut steps = vec![fixture::on(86, true)];
+        steps.extend(to.iter().map(|choice| fixture::go_to_record(*choice)));
+        steps.extend([
+            fixture::set_field(NAME, "\"Bob\""),
+            ScriptStep::new(75),
+            exit_with("Get ( RecordID ) & \"|\" & Get ( LastError )"),
+        ]);
+        root.put(
+            &[&[17], &[5], &uint_segment(id)],
+            script(id, "Set Name", steps).encode(),
+        );
+    }
+    let duplicate = vec![
+        fixture::on(86, true),
+        fixture::go_to_record(2),
+        ScriptStep::new(8),
+        ScriptStep::new(75),
+        exit_with("Get ( LastError )"),
+    ];
+    root.put(
+        &[&[17], &[5], &uint_segment(11)],
+        script(11, "Duplicate", duplicate).encode(),
+    );
+    let file = TempFile::from_tree("psos-unread-cell", &root);
+    let port = server::start(&file);
+    let (mut client, _) = server::logged_in(port, "client");
+    // Record `id`'s Log as the server stores it.
+    let stored = |client: &mut Session, id: u64| {
+        let (table, record) = (uint_segment(TABLE), serial::encode(id));
+        let path: [&[u8]; 3] = [&table, &[5], &record];
+        let reply = client.download(&path).unwrap();
+        let base = path.iter().map(|s| om_hbam::KeySegment(s)).collect();
+        let reader = om_hbam::SlotReader::with_path(&reply.slots, base);
+        let tree = om_hbam::KeyTree::from_slots(reader).unwrap();
+        let log = tree.node(&path).and_then(|n| n.child(&uint_segment(LOG)));
+        log.map(om_hbam::Cell::from_node)
+    };
+    for (script, record, cell) in [(9, 3, &chunked), (10, 4, &undecodable)] {
+        let kept = Some(om_hbam::Cell::from_owned(cell));
+        assert_eq!(stored(&mut client, record), kept, "{record}");
+        assert_eq!(run(&mut client, script).1, format!("{record}|3"));
+        assert_eq!(stored(&mut client, record), kept, "{record}");
+    }
+    assert_eq!(run(&mut client, 11).1, "3");
+    let records = server::records_of(&mut client, TABLE);
+    assert_eq!(records.len(), 4);
+    assert_eq!(server::cell(&records, 3, NAME), Some("alpha"));
+    assert_eq!(server::cell(&records, 4, NAME), None);
+    assert_eq!(run(&mut client, 8), (0, "1|0".into()));
+    let records = server::records_of(&mut client, TABLE);
+    assert_eq!(server::cell(&records, 1, LOG), Some("Bob\r"));
 }
 
 /// A new record's looked-up value read before its commit (#474) is not

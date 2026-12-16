@@ -17,13 +17,14 @@
 //! forms (10.3) on the client.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 use om_collate::DateOrder;
 use om_data::calc::Ctx;
 use om_data::found::{
     self, code, FindKind, FindRequest, Findable, FoundSet, FoundSetChange, SortField,
 };
-use om_data::host::{CalcSource, FileCalc, Hop, SortNesting};
+use om_data::host::{CalcSchema, CalcSource, FileCalc, Hop, SortNesting};
 use om_data::{DataError, Record};
 use om_hbam::{RidList, Table};
 use om_query::find::{
@@ -40,11 +41,15 @@ use crate::{download_records, download_tree, failure, record_ids, NativeProvider
 const SORT_BATCH: usize = 500;
 
 /// One table's found set. `ids` is in display order (sorted, when `sort`
-/// is not empty); `None` is every record in creation order.
+/// is set); `None` is every record in creation order.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct TableFound {
     ids: Option<Vec<u64>>,
-    sort: Vec<SortField>,
+    /// The order the records were sorted by, without the entries the sort
+    /// left out (`om_data::host::kept_sort_order`): what summaries' break
+    /// fields read. Empty when every entry was left out, a found set
+    /// sorted by no field; `None` when unsorted.
+    sort: Option<Vec<SortField>>,
 }
 
 impl TableFound {
@@ -79,14 +84,25 @@ pub(crate) struct SavedFound {
 }
 
 impl NativeProvider {
-    /// The names of the fields `table`'s found set is sorted by, in
-    /// priority order and as requested (`Occurrence::Field` or a bare
-    /// field name); empty when unsorted.
-    pub(crate) fn found_sort(&self, table: u64) -> Vec<String> {
-        self.found
-            .get(&table)
-            .map(|f| f.sort.iter().map(|s| s.field.clone()).collect())
-            .unwrap_or_default()
+    /// The fields `table`'s found set is sorted by, less the entries the
+    /// sort left out, as calculations read them
+    /// ([`CalcSource::found_sort`]): `None` when unsorted, an empty list
+    /// when sorted by no field (#2120). A key of an occurrence of another
+    /// table keeps its place as unresolved
+    /// ([`CalcSchema::sort_key_field`]), so later keys never group
+    /// without it.
+    pub(crate) fn found_sort(&self, schema: &CalcSchema, table: u64) -> Option<Arc<[u64]>> {
+        let sort = self.found.get(&table)?.sort.as_ref()?;
+        Some(
+            sort.iter()
+                .map(|key| schema.sort_key_field(table, &key.field))
+                .collect(),
+        )
+    }
+
+    /// Whether `table`'s found set is sorted, if by no field.
+    fn found_sorted(&self, table: u64) -> bool {
+        self.found.get(&table).is_some_and(|f| f.sort.is_some())
     }
 
     /// The found set of `table` in display order, without records deleted
@@ -157,11 +173,11 @@ impl NativeProvider {
         let state = match sorted {
             Some((ids, sort)) => TableFound {
                 ids: Some(ids),
-                sort,
+                sort: Some(sort),
             },
             None => TableFound {
                 ids: (!saved.all).then(|| ids.clone()),
-                sort: Vec::new(),
+                sort: None,
             },
         };
         self.found.insert(table.id, state);
@@ -294,7 +310,7 @@ impl NativeProvider {
         FoundSet {
             found: found.len() as u64,
             total: all.len() as u64,
-            sorted: !self.found_sort(table).is_empty(),
+            sorted: self.found_sorted(table),
         }
     }
 
@@ -442,7 +458,7 @@ impl NativeProvider {
                 if state.ids.is_some() {
                     state.ids = Some(all.iter().filter(|id| current.contains(id)).collect());
                 }
-                state.sort.clear();
+                state.sort = None;
             }
             FoundSetChange::Sort(sort) => {
                 let ids = if let Some(translated) = imported_sort {
@@ -456,9 +472,14 @@ impl NativeProvider {
                 } else {
                     self.sorted(Some(occurrence), &table, &current, &sort)?
                 };
+                // The order the records were sorted by, which summaries'
+                // break fields read: an entry the sort left out does not
+                // stand before the later fields as an unresolved key
+                // (#2120). Judged once, here, as the sort judged it.
+                let schema = self.calc_schema_cached()?;
                 state = TableFound {
                     ids: Some(ids),
-                    sort,
+                    sort: Some(om_data::host::kept_sort_order(&schema, occurrence, &sort)),
                 };
             }
             FoundSetChange::Omit(records) => {
@@ -472,7 +493,7 @@ impl NativeProvider {
             FoundSetChange::ShowOmitted => {
                 state = TableFound {
                     ids: Some(all.iter().filter(|id| !current.contains(id)).collect()),
-                    sort: Vec::new(),
+                    sort: None,
                 };
             }
             FoundSetChange::Records(records) => {
@@ -484,7 +505,7 @@ impl NativeProvider {
                             .filter(|id| all.contains(*id))
                             .collect(),
                     ),
-                    sort: Vec::new(),
+                    sort: None,
                 };
             }
             FoundSetChange::Find { requests, kind }
@@ -514,7 +535,7 @@ impl NativeProvider {
                 no_match = ids.is_empty();
                 state = TableFound {
                     ids: Some(ids),
-                    sort: Vec::new(),
+                    sort: None,
                 };
             }
             FoundSetChange::QuickFind(groups) => {
@@ -539,12 +560,12 @@ impl NativeProvider {
                 }
                 state = TableFound {
                     ids: Some(matched.iter().collect()),
-                    sort: Vec::new(),
+                    sort: None,
                 };
             }
         }
         let found = state.ids.as_ref().map_or(all.len(), Vec::len) as u64;
-        let sorted = !state.sort.is_empty();
+        let sorted = state.sort.is_some();
         self.calc.page = om_data::host::CalcData::default();
         self.found.insert(table.id, state);
         if no_match {
@@ -776,22 +797,21 @@ impl NativeProvider {
         let mut keep: Vec<(FieldIndex, Vec<u8>)> = Vec::new();
         let mut remove: Vec<(FieldIndex, Vec<u8>)> = Vec::new();
         // Criteria the client evaluates on the host's candidates.
-        let mut filters: Vec<(usize, Criterion)> = Vec::new();
+        let mut filters: Vec<(&om_hbam::Field, Criterion)> = Vec::new();
         // Criteria on unstored calculations, by field id.
         let mut evaluated: Vec<(u64, Criterion)> = Vec::new();
         let file_language = self.file_language()?;
         for (name, text) in criteria {
-            let index = table
+            let field = table
                 .fields
                 .iter()
-                .position(|f| f.name == *name)
+                .find(|f| f.name == *name)
                 .ok_or_else(|| {
                     DataError::with_code(
                         code::FIELD_MISSING,
                         format!("The table has no field named {name:?}."),
                     )
                 })?;
-            let field = &table.fields[index];
             // Text keyed as the field's index keys it (query-program.md 7.2).
             let context = context.with_text_keys(read_text_keys(field, file_language));
             let criterion = Criterion::parse(text, field.data_type, &context)
@@ -813,7 +833,7 @@ impl NativeProvider {
                 }
             }
             if !plan.exact {
-                filters.push((index, criterion));
+                filters.push((field, criterion));
             }
         }
         // One SimpleFind of the finders that keep records, then one of each
@@ -1305,13 +1325,13 @@ impl NativeProvider {
     }
 
     /// The `candidates` whose stored values every criterion of `filters`
-    /// accepts (by field position), read in batches. A duplicates criterion
+    /// accepts, read in batches. A duplicates criterion
     /// among them already has the host's FindDuplicates finder applied.
     fn filter(
         &mut self,
         table: &Table,
         candidates: &RidList,
-        filters: &[(usize, Criterion)],
+        filters: &[(&om_hbam::Field, Criterion)],
     ) -> Result<RidList, DataError> {
         let order = self.calc_schema_cached()?.locale.date_order;
         let session = self
@@ -1324,10 +1344,16 @@ impl NativeProvider {
             let data = download_records(session, table.id, batch)?;
             let tree = download_tree(std::slice::from_ref(&data))?;
             for row in om_hbam::record::records(&tree, table.id) {
-                let values = row.values_for(table);
-                let accepted = filters.iter().all(|(index, criterion)| {
-                    let value = values.get(*index).cloned().flatten().unwrap_or_default();
-                    criterion.matches(&value, order, &|_| true)
+                let accepted = filters.iter().all(|(field, criterion)| {
+                    // As in the value index, an unused repetition does not
+                    // make a populated field count as empty.
+                    let mut filled = repetition_texts(&row, field)
+                        .filter(|s| !s.is_empty())
+                        .peekable();
+                    if filled.peek().is_none() {
+                        return criterion.matches("", order, &|_| true);
+                    }
+                    filled.any(|value| criterion.matches(&value, order, &|_| true))
                 });
                 if accepted {
                     kept.insert(row.id);
@@ -2051,17 +2077,22 @@ fn client_find_error(table: &Table, error: ClientFindError) -> DataError {
 /// host's indexes read them. A repetition whose key would pass `u64::MAX`
 /// cannot have a cell and is empty ([`om_data::rules::cell_of`]).
 fn field_texts(row: &om_hbam::record::Record, field: &om_hbam::Field) -> Vec<String> {
+    repetition_texts(row, field).collect()
+}
+
+fn repetition_texts<'a>(
+    row: &'a om_hbam::record::Record,
+    field: &'a om_hbam::Field,
+) -> impl Iterator<Item = String> + 'a {
     let repetitions = field
         .decoded_options()
         .map_or(1, |o| o.max_repetitions.max(1));
-    let text = |id: Option<u64>| {
-        id.and_then(|id| row.text(id))
-            .and_then(Result::ok)
+    (1..=repetitions).map(move |n| {
+        om_data::rules::cell_of(field.id, u32::from(n))
+            .and_then(|id| row.cells.get(&id))
+            .and_then(crate::records::stored_cell_text)
             .unwrap_or_default()
-    };
-    (1..=repetitions)
-        .map(|n| text(om_data::rules::cell_of(field.id, u32::from(n))))
-        .collect()
+    })
 }
 
 /// English (21), whose keys a cartesian predicate's values are given in.
