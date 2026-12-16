@@ -364,6 +364,18 @@ impl Store {
                 }
                 Err(e) => return Err(self.stop_log(format!("the log's discard: {e}"), &e)),
             }
+            // The segment the discard begins is made now, its room
+            // allocated and flushed (`Log::prepare`), so that a disk with
+            // room for the copy and less than a segment refuses the
+            // install here, rather than after the older checkpoint is
+            // retired, when every open would need that segment again.
+            match self.log.prepare() {
+                Ok(()) => {}
+                Err(e @ (LogError::NoSpace(_) | LogError::Refused(_))) => {
+                    return self.copy_refused(format!("the log's next segment: {e}"));
+                }
+                Err(e) => return Err(self.stop_log(format!("the log's next segment: {e}"), &e)),
+            }
         }
         // The room the installed state's open groups hold for their later
         // application (section 6.9), set aside before the record: what it

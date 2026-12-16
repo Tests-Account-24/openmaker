@@ -3306,7 +3306,11 @@ member as it was, when:
   not hold once. That is the store's own defect, and stops the store;
 - the log is to be discarded (step 5) and cannot be: the state's entry is
   the log's largest index (2^54 - 1, 3.4), after which no segment can
-  begin, or the segment numbers are spent (`Log::discardable`);
+  begin, or the segment numbers are spent (`Log::discardable`), or the
+  disk has no room for the next segment, which is made here (3.7,
+  `Log::prepare`: its file allocated and flushed, and the log's folder);
+  a file made and not allocated stays empty, and the log takes it the
+  next time it makes a segment;
 - the page file cannot set aside what those groups hold past what the
   member's own open groups hold now, after the copy's pages set aside and
   not taken are given back: a disk that cannot grow the file refuses the
@@ -3342,8 +3346,9 @@ member as it was, when:
    before step 0, and what the member's own held past theirs goes back
    now; nothing of it is written, and nothing of it can fail.
 5. The log, as the record says:
-   - discarded: the next segment is made (3.7) with its header (3.2)
-     giving the state's entry as the entry before its first; one update of
+   - discarded: the next segment, made before step 0 (3.7), is given its
+     header (3.2), which names the state's entry as the entry before its
+     first; one update of
      `state`, written to both slots (1.3), lists that segment alone, with
      the marker and the committed position at the state's entry, and
      clears the record; the old segment files are removed, and the folder

@@ -842,7 +842,7 @@ pub(crate) enum CopyPlant {
     /// trees its store tree accounts for.
     TableUnchecked,
     /// A copy installed without asking first whether the log's discard can
-    /// be done.
+    /// be done, or making its segment.
     DiscardUnchecked,
 }
 

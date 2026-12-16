@@ -5447,9 +5447,14 @@ is marked as OpenMaker's decision, with its reason.
     it did after the record before);
   - the log is to be discarded and cannot be: the state is at the log's
     largest index, after which no segment can begin, or no number is left
-    for that segment (OpenMaker's decision: unchecked, an offer at the
-    largest index was installed, retired the older checkpoint, and then
-    had its discard refused at the install and at every open);
+    for that segment, or the disk has no room for it: the segment the
+    discard begins is made here, its room allocated and flushed
+    (OpenMaker's decision: unchecked, an offer at the largest index was
+    installed, retired the older checkpoint, and then had its discard
+    refused at the install and at every open; and a disk with room for
+    the copy and less than one segment ran out after the older checkpoint
+    was retired, and every open needed that segment again until the disk
+    had room);
   - the page file cannot set aside the room those groups hold past what
     the member's own open groups hold now (the copy's pages set aside and
     not taken given back first): a full disk refuses the install there,
@@ -5505,7 +5510,7 @@ is marked as OpenMaker's decision, with its reason.
      state's held past theirs goes back now.
   5. The log, as the record says. Kept, it keeps what follows, and an
      update of `state` clears the record. Discarded:
-     - a new segment is made that begins after the installed entry;
+     - the segment made before step 0 is begun after the installed entry;
      - one update of `state`, written to both slots, lists that segment
        alone, with the marker and the committed position at the installed
        entry, and clears the record;

@@ -7678,3 +7678,72 @@ fn an_install_whose_discard_cannot_be_done_is_refused_before_its_record() {
         assert!(e.contains("the segment numbers are spent"), "{e}");
     }
 }
+
+/// The segment an install's discard begins is made before the install's
+/// record (format section 6.8, "Before step 0"; the fourth review by
+/// reading of #1896, a note): a member whose disk has room for the copy
+/// and less than one segment refuses the install, its `state` and page
+/// file byte for byte as before (the segment's file, made and not
+/// allocated, is left empty, and the log takes it later), and goes on.
+/// Planted (`DiscardUnchecked`, `b413de041`'s install), the install
+/// retires the older checkpoint before the segment's allocation fails,
+/// the store stops, and every open needs that segment again until the
+/// disk has room; with room, the open finishes the install.
+#[test]
+fn an_install_makes_its_log_s_next_segment_before_its_record() {
+    let payloads = copy_payloads(40);
+    let (_, _, mut leader) = copy_member(77, &payloads);
+    for plant in [None, Some(CopyPlant::DiscardUnchecked)] {
+        let (sim, fs, mut member) = copy_member(78, &payloads[..10]);
+        if let Some(plant) = plant {
+            member.plant_copy(plant);
+        }
+        let to = member.server();
+        leader.unpin(Some(to));
+        let offered = leader.offer_state(to, 1, 1).unwrap().unwrap();
+        assert!(member
+            .begin_state_copy(offered.at, offered.trees, offered.pages)
+            .unwrap());
+        assert!(walk_copy(&leader, &mut member, 1, 16 << 10, &mut |_| ()));
+        let image = sim.image();
+        let used: u64 = image
+            .iter()
+            .map(|(_, b)| b.as_ref().map_or(0, |b| b.len() as u64))
+            .sum();
+        sim.set_capacity(used + (16 << 10));
+        let installed = member.install_state();
+        if plant.is_none() {
+            assert_eq!(installed.unwrap(), None);
+            let after = sim.image();
+            for (path, bytes) in &image {
+                let now = after.iter().find(|(p, _)| p == path).map(|(_, b)| b);
+                assert_eq!(now, Some(bytes), "{path} changed");
+            }
+            for (path, bytes) in &after {
+                let new = !image.iter().any(|(p, _)| p == path);
+                assert!(
+                    !new || bytes.as_ref().is_some_and(|b| b.is_empty()),
+                    "{path} made"
+                );
+            }
+            assert!(member.stopped().is_none() && !member.copy_open());
+            let why = &member.copy_refusals()[0];
+            assert!(why.contains("the log's next segment"), "{why}");
+            continue;
+        }
+        // `b413de041`'s install: the older checkpoint retired, then the
+        // segment refused, at the install and at the open.
+        let e = installed.expect_err("the discard refused").to_string();
+        assert!(e.contains("full"), "{e}");
+        assert_eq!(member.checkpoints().len(), 1);
+        drop(member);
+        sim.restart();
+        let Err(e) = Store::open_member(fs.clone(), CONFIG, Fencing::Kept) else {
+            panic!("the open had room");
+        };
+        assert!(e.to_string().contains("full"), "{e}");
+        sim.set_capacity(u64::MAX);
+        let (member, _) = Store::open_member(fs, CONFIG, Fencing::Kept).unwrap();
+        assert_eq!(member.published().index, 40);
+    }
+}
