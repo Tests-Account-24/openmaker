@@ -4987,8 +4987,13 @@ Server engine (11.3, 11.5)
   (inferred, [#2002](https://github.com/OpenMaker-Dev/openmaker/issues/2002):
   FileMaker is unmeasured, 13.21); a value list of a field's values is
   checked by the host at Set Field (`RecordPlan::value_list_field`; the
-  server looks the text's English index key up in the field's value
-  index, else in its stored values, as committed). The commit's planner
+  server looks the value up by the source field's own index key: typed
+  for a Date, Time or Timestamp source, and for a Number source in a file
+  whose decimal separator is a point (a Number source holding `5` admits
+  `5.0`); otherwise in the field's supported text index form, where a
+  Text source in an index language OpenMaker does not support is 3. It
+  looks in the field's value index, else in its stored values, as
+  committed: `ServerHost::field_holds`). The commit's planner
   checks a changed value against the other entry rules again (an
   auto-entered one); it looks a field-based list up again only for an
   import. Existing values are the commit's 505,
