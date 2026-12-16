@@ -682,9 +682,14 @@ and OnWindowTransaction, as FileMaker Server's engine answered them
   write a field from such a read, even if the formula handles the error.
   Replace Field Contents by calculation stops at that record. Earlier
   replacements stay committed. The refusal covers all repetitions of the
-  field and lasts for the step that read it. It does not follow a value
-  through a variable to another step
-  ([#2332](https://github.com/OpenMaker-Dev/openmaker/issues/2332)).
+  field. If Set Variable, Let or an insert assigns a variable after
+  such a read in the same step, OpenMaker remembers the failure for
+  that variable repetition, even for an empty result. A later step
+  that reads it, directly or through a copy, gets the same protection.
+  A fresh assignment without a failed read clears it for that repetition
+  alone ([#2332](https://github.com/OpenMaker-Dev/openmaker/issues/2332)).
+  Script parameters and results do not carry this information
+  ([#2342](https://github.com/OpenMaker-Dev/openmaker/issues/2342)).
   This is OpenMaker's safeguard
   ([#2291](https://github.com/OpenMaker-Dev/openmaker/issues/2291)).
   FileMaker Pro's behavior on these bytes is unmeasured.

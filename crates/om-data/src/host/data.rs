@@ -588,7 +588,17 @@ pub trait CalcSource {
     /// ([`RecordValues::unavailable_fields`]), and the read fails with 3.
     /// A source that must tell that failure from any other 3 notes it; by
     /// default nothing is noted.
-    fn unavailable_read(&self, _table: u64, _record: u64, _field: u64) {}
+    fn unavailable_read(&self, _table: u64, _record: u64, _field: u64) {
+        if let Some(read) = self.unavailable_input() {
+            read.set(true);
+        }
+    }
+
+    /// The step's failed-read flag for variables read or assigned by
+    /// calculations inside this source.
+    fn unavailable_input(&self) -> Option<&Cell<bool>> {
+        None
+    }
 
     /// What an earlier scan read of `table`'s `fields` and the source kept
     /// ([`CalcSource::keep_scan_rows`]), so a scan matches against it
@@ -1521,6 +1531,10 @@ impl<'a, S: CalcSource + ?Sized> Recorder<'a, S> {
 }
 
 impl<S: CalcSource + ?Sized> CalcSource for Recorder<'_, S> {
+    fn unavailable_input(&self) -> Option<&Cell<bool>> {
+        self.inner.unavailable_input()
+    }
+
     fn record(&self, table: u64, record: u64) -> Result<Option<Arc<RecordValues>>, CalcError> {
         let r = self.note(self.inner.record(table, record))?;
         self.data
@@ -2116,10 +2130,8 @@ impl<'a> CachedSource<'a> {
 }
 
 impl CalcSource for CachedSource<'_> {
-    fn unavailable_read(&self, _table: u64, _record: u64, _field: u64) {
-        if let Some(read) = self.unavailable_read {
-            read.set(true);
-        }
+    fn unavailable_input(&self) -> Option<&Cell<bool>> {
+        self.unavailable_read
     }
 
     fn record(&self, table: u64, record: u64) -> Result<Option<Arc<RecordValues>>, CalcError> {

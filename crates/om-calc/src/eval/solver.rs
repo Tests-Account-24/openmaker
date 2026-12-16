@@ -1100,10 +1100,17 @@ impl<'h> Solver<'h> {
             self.read_pending_value();
             return Some(Value::invalid());
         }
-        self.host
+        let (value, unavailable) = self
+            .host
             .variables(VarScope::of(name))
-            .get(&key, repetition)
-            .cloned()
+            .read(&key, repetition);
+        let value = value.cloned();
+        if unavailable {
+            if let Some(input) = self.host.unavailable_input() {
+                input.set(true);
+            }
+        }
+        value
     }
 
     fn variable(&mut self, name: &str, repetition: impl Into<Repetition>) -> Value {
@@ -1153,9 +1160,14 @@ impl<'h> Solver<'h> {
                             .variables(VarScope::of(name))
                             .mark_pending(&key, rep);
                     } else {
-                        self.host
-                            .variables(VarScope::of(name))
-                            .set(&key, rep, value.clone());
+                        let unavailable =
+                            self.host.unavailable_input().is_some_and(|flag| flag.get());
+                        self.host.variables(VarScope::of(name)).set_calculated(
+                            &key,
+                            rep,
+                            value.clone(),
+                            unavailable,
+                        );
                     }
                 }
                 Ok(value)
