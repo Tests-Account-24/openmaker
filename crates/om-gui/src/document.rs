@@ -770,6 +770,9 @@ enum CandidatePreparation {
 
 struct FieldBuffer {
     original: String,
+    /// Without a named draft, Commit would write a script cell that
+    /// differs from the stored original, even if the user restored it.
+    pending_override: bool,
     value: String,
     /// Real UI input changed this buffer; worker-supplied drafts do not
     /// acquire a UI edit baseline until the user changes them.
@@ -783,12 +786,17 @@ impl FieldBuffer {
     fn new(value: &str) -> Self {
         Self {
             original: value.into(),
+            pending_override: false,
             value: value.into(),
             ui_edited: false,
             refreshed: false,
             retained_page: None,
             accepted_version: None,
         }
+    }
+
+    fn changed(&self) -> bool {
+        self.pending_override || self.value != self.original
     }
 
     /// Its editor was left after `completion`: a value still exactly the
@@ -809,6 +817,9 @@ impl FieldBuffer {
         }
     }
     fn refresh(&mut self, server: &str) {
+        if self.pending_override {
+            return;
+        }
         self.refreshed = false;
         self.retained_page = None;
         if self.value == self.original || self.value == server {
@@ -828,7 +839,7 @@ impl FieldBuffer {
                 return;
             }
         }
-        let clean = self.value == self.original;
+        let clean = !self.changed();
         self.refresh(server);
         if clean {
             self.retained_page = page;
@@ -837,7 +848,7 @@ impl FieldBuffer {
     fn refresh_targeted(&mut self, server: &str, page: Option<PageKey>) {
         // An evaluation overlays real drafts; that overlay must never become
         // their stored original merely because its value matches the draft.
-        if self.value == self.original {
+        if !self.changed() {
             self.refresh(server);
             self.refreshed = true;
             self.retained_page = page;
@@ -894,7 +905,7 @@ impl DocumentState {
     ) -> Vec<(u64, om_data::RecordEditRequest)> {
         let mut requests = Vec::new();
         for ((layout, record, name), buffer) in &self.buffers {
-            if !buffer.ui_edited || buffer.value == buffer.original {
+            if !buffer.ui_edited || !buffer.changed() {
                 continue;
             }
             let key = (*layout, *record, name.clone());
@@ -981,7 +992,7 @@ impl DocumentState {
         self.buffers
             .iter()
             .filter_map(|((layout, record, _), buffer)| {
-                if !buffer.ui_edited || buffer.value == buffer.original {
+                if !buffer.ui_edited || !buffer.changed() {
                     return None;
                 }
                 Some((u32::try_from(*layout).ok()?, *record))
@@ -1087,7 +1098,7 @@ impl DocumentState {
         let waiting = self.edit_preparations.iter().any(|(key, state)| {
             *state == CandidatePreparation::Failed
                 || (*state != CandidatePreparation::Accepted
-                    && self.buffers.get(key).is_some_and(|b| b.value != b.original))
+                    && self.buffers.get(key).is_some_and(FieldBuffer::changed))
         });
         if waiting {
             let mut retained = Vec::new();
@@ -1960,9 +1971,10 @@ impl DocumentState {
         }
     }
 
-    /// The worker already ran the field's exit triggers and selected a
-    /// whole row. Release the old editor in its own viewport before it
-    /// can take the row back, without firing that exit a second time.
+    /// The worker already ran the field's exit triggers, and selected a
+    /// whole row or left the portal (`portal_field_exit_pending`). Release
+    /// the old editor in its own viewport before it can take the row back,
+    /// without firing that exit a second time.
     pub(crate) fn leave_portal_editor(&mut self, ctx: &egui::Context) {
         if self.portal_field_exit_pending {
             if let Some(id) = self.related_editor.take() {
@@ -2209,7 +2221,7 @@ impl DocumentState {
     pub fn edited(&self, field: &str) -> bool {
         self.buffers
             .iter()
-            .any(|((_, _, name), b)| name == field && b.value != b.original)
+            .any(|((_, _, name), b)| name == field && b.changed())
     }
 
     /// Apply an auto-entry to a typed draft, keeping its record version.
@@ -2254,7 +2266,7 @@ impl DocumentState {
             })
     }
 
-    /// A draft a script left: `value` over the stored `original`.
+    #[cfg(test)]
     pub fn put_draft(
         &mut self,
         layout: u32,
@@ -2263,11 +2275,25 @@ impl DocumentState {
         original: String,
         value: String,
     ) {
+        self.put_worker_draft(layout, record, field, original, value, None);
+    }
+
+    /// A worker update can carry user input as well as a script's own cell.
+    pub fn put_worker_draft(
+        &mut self,
+        layout: u32,
+        record: i64,
+        field: &str,
+        original: String,
+        value: String,
+        scripted: Option<&str>,
+    ) {
         self.edit_preparations
             .remove(&(u64::from(layout), record, field.to_owned()));
         self.buffers.insert(
             (u64::from(layout), record, field.to_owned()),
             FieldBuffer {
+                pending_override: scripted.is_some_and(|text| text != original),
                 original,
                 value,
                 ui_edited: false,
@@ -2574,9 +2600,7 @@ impl DocumentState {
                 if *id != layout || *row != record.id {
                     return None;
                 }
-                if buffer.original == buffer.value
-                    || !self.accepted_buffer(&(*id, *row, name.clone()), buffer)
-                {
+                if !buffer.changed() || !self.accepted_buffer(&(*id, *row, name.clone()), buffer) {
                     return None;
                 }
                 let value = &buffer.value;
@@ -2599,7 +2623,7 @@ impl DocumentState {
     pub fn unsaved(&self) -> usize {
         self.buffers
             .values()
-            .filter(|buffer| buffer.value != buffer.original)
+            .filter(|buffer| buffer.changed())
             .count()
     }
 
@@ -2607,9 +2631,7 @@ impl DocumentState {
     pub fn drafted_records(&self) -> std::collections::BTreeSet<(u32, i64)> {
         self.buffers
             .iter()
-            .filter(|(key, buffer)| {
-                buffer.value != buffer.original && self.accepted_buffer(key, buffer)
-            })
+            .filter(|(key, buffer)| buffer.changed() && self.accepted_buffer(key, buffer))
             .filter_map(|((layout, record, _), _)| Some((u32::try_from(*layout).ok()?, *record)))
             .collect()
     }
@@ -2619,9 +2641,7 @@ impl DocumentState {
         self.buffers
             .iter()
             .filter(|(key, buffer)| {
-                buffer.ui_edited
-                    && buffer.value != buffer.original
-                    && self.accepted_buffer(key, buffer)
+                buffer.ui_edited && buffer.changed() && self.accepted_buffer(key, buffer)
             })
             .filter_map(|((layout, record, _), _)| Some((u32::try_from(*layout).ok()?, *record)))
             .collect()
@@ -2634,7 +2654,7 @@ impl DocumentState {
             let Ok(layout) = u32::try_from(*layout) else {
                 continue;
             };
-            if buffer.value != buffer.original
+            if buffer.changed()
                 && self.accepted_buffer(&(u64::from(layout), *record, name.clone()), buffer)
             {
                 drafts
@@ -2658,7 +2678,7 @@ impl DocumentState {
             .filter(|((id, row, _name), buffer)| {
                 *id == u64::from(layout)
                     && *row == record
-                    && buffer.value != buffer.original
+                    && buffer.changed()
                     && self.accepted_buffer(&(*id, *row, _name.clone()), buffer)
             })
             .map(|((_, _, name), _)| name.clone())
@@ -5215,7 +5235,7 @@ fn paint_object_repetition(
         .layout_cache
         .formatted_style(layout, object, conditions, 1, style_state);
     if !finding && object.kind() == ObjectKind::Text {
-        omit_unstyled_text_borders(&mut style);
+        omit_unstyled_borders(&mut style);
     }
     if object.kind() == ObjectKind::Line {
         line::paint(ui.painter(), rect, object.flags, &style);
@@ -10201,10 +10221,10 @@ fn paint_box(ui: &Ui, rect: Rect, style: &ResolvedStyle, kind: ObjectKind) {
     }
 }
 
-/// Clear the widths a Text object retains on edges without a resolved
-/// line style (layout-model.md 6.5). Apply this after the
-/// cascade so inherited and conditional lines still draw.
-pub(crate) fn omit_unstyled_text_borders(style: &mut ResolvedStyle) {
+/// Text objects and portal rows can retain widths on edges without a
+/// line style (layout-model.md 6.5). Check after the cascade and row
+/// overlays so inherited and explicitly enabled lines still draw.
+pub(crate) fn omit_unstyled_borders(style: &mut ResolvedStyle) {
     for (width, line_style) in style.border_width.iter_mut().zip(style.border_style) {
         if line_style.is_none() {
             *width = None;

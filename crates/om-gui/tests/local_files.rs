@@ -141,12 +141,15 @@ struct Folder(PathBuf);
 
 impl Folder {
     fn new(tag: &str) -> Self {
+        Self::with_script(tag, fixture::script(1, "Greet", Vec::new()))
+    }
+
+    fn with_script(tag: &str, script: om_scripts::Script) -> Self {
         let dir = std::env::temp_dir().join(format!("om-gui-local-{tag}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         // Real files always have a script catalog: one script.
-        let scripts = [fixture::script(1, "Greet", Vec::new())];
-        let mut root = fixture::tree(&scripts, true);
+        let mut root = fixture::tree(&[script], true);
         fixture::add_local_accounts(&mut root);
         add_name_field(&mut root);
         fixture::write_tree(&dir.join(fixture::FILE), &root);
@@ -221,7 +224,12 @@ fn wait_open(app: &mut App) {
 
 #[test]
 fn a_file_on_this_computer_opens_saves_an_edit_and_reopens_with_it() {
-    let folder = Folder::new("edit");
+    let propose = fixture::script(
+        1,
+        "Propose name",
+        vec![fixture::set_field(fixture::NAME, r#""earlier script""#)],
+    );
+    let folder = Folder::with_script("edit", propose);
     let mut app = app();
     common::open_menu(&mut app, "File");
     common::click(&mut app, "Open...");
@@ -239,20 +247,39 @@ fn a_file_on_this_computer_opens_saves_an_edit_and_reopens_with_it() {
     common::wait_until(&mut app, "the save", |app| {
         app.state().is_settled() && !common::editing(app)
     });
-    common::open_menu(&mut app, "File");
-    common::click(&mut app, "Close");
-    common::wait_until(&mut app, "the file to close", |app| !app.state().is_open());
+    let reopen = |app: &mut App| {
+        common::open_menu(app, "File");
+        common::click(app, "Close");
+        common::wait_until(app, "the file to close", |app| !app.state().is_open());
 
-    // File > Open... opens the same chooser.
-    common::show_open_file(&mut app);
-    choose(&mut app, &folder.file());
-    sign_in(&mut app, fixture::PASSWORD);
-    wait_open(&mut app);
+        // File > Open... opens the same chooser.
+        common::show_open_file(app);
+        choose(app, &folder.file());
+        sign_in(app, fixture::PASSWORD);
+        wait_open(app);
+        assert_eq!(
+            common::text_field(app, "Name").value().as_deref(),
+            Some("Edited in the window")
+        );
+        assert!(app.state().error().is_none(), "{:?}", app.state().error());
+    };
+    reopen(&mut app);
+
+    // Typing the saved text back must override a pending Set Field, even
+    // though the editor now agrees with the page on disk.
+    common::open_menu(&mut app, "Scripts");
+    common::click(&mut app, "Propose name");
+    common::wait_until(&mut app, "the script's draft", |app| {
+        app.state().is_settled()
+            && common::text_field(app, "Name").value().as_deref() == Some("earlier script")
+    });
+    replace(&mut app, "Name", "Edited in the window");
     assert_eq!(
         common::text_field(&app, "Name").value().as_deref(),
         Some("Edited in the window")
     );
-    assert!(app.state().error().is_none(), "{:?}", app.state().error());
+    common::save_edited_record(&mut app);
+    reopen(&mut app);
 }
 
 #[test]
