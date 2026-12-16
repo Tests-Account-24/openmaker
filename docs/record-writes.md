@@ -2867,9 +2867,15 @@ application creation plan.
   - A formula that then follows the relationship by another key, the one
     the write computed, asks for it. The record is read again with that
     key and computed again, at most four times on the desktop: once for
-    each key computed from what another such read gives.
+    each key computed from what another such read gives. Lookups whose
+    keys do not depend on one another's reads ask for theirs in the same
+    computation, so any number of them takes one round.
   - A branch that does not follow the relationship needs nothing. One
     that does, past those rounds, refuses the write with 3.
+  - A key computed from `Random` is drawn again each time the record is
+    computed, so its lookup is never read for the final key: a write that
+    fires it is refused with 3, and Manage Database does not save such a
+    lookup where only these rules accept it.
   - OpenMaker Server's scripts do not read again: such a write of theirs
     that follows the relationship is refused with 3.
   - That FileMaker follows the relationship by the computed key is

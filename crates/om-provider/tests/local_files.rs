@@ -2919,9 +2919,13 @@ fn manage_database_saves_a_new_relationship_in_a_local_file() {
 /// first Codes record whose Key, a stored and indexed calculation of its
 /// Code, is the Number's text. While Number is not auto-entered so, or
 /// once its auto-entry would replace a value, the rules cannot perform
-/// the lookup, and the change is refused. After the file opens again, New
-/// Record copies the caption of `5`, and Set Field with the text `05` that
-/// of `05`, not of `5.0` or `5`.
+/// the lookup, and the change is refused; so is a Number auto-entering
+/// `Random`, whose key each computation of the record draws again. Four
+/// more Text fields look up the same caption through four more
+/// occurrences of Codes. After the file opens again, New Record copies
+/// the caption of `5` into all five, its independent lookups read
+/// together rather than one round each, and Set Field with the text `05`
+/// that of `05`, not of `5.0` or `5`.
 #[test]
 fn a_lookup_from_a_number_to_a_text_calculation_is_saved_in_a_local_file() {
     use om_data::calc_field::CalculationField;
@@ -3023,31 +3027,78 @@ fn a_lookup_from_a_number_to_a_text_calculation_is_saved_in_a_local_file() {
         right: RelationshipSide::default(),
     })
     .unwrap();
-    let mut lookup = options.unwrap();
-    lookup.auto_enter.value = AutoEnterValue::LookedUp(Some(Lookup {
+    let first = Lookup {
         from: starting,
         to: related,
         copied: caption,
         copy_empty: false,
         no_match: NoMatch::DoNotCopy,
-    }));
-    let auto_entered = |replace_existing| {
+    };
+    let mut lookup = options.unwrap();
+    lookup.auto_enter.value = AutoEnterValue::LookedUp(Some(first.clone()));
+    let auto_entered = |formula: &str, replace_existing| {
         let mut options = plain.clone().unwrap();
         options.auto_enter.value = AutoEnterValue::Calculated(AutoCalculation {
-            formula: OptionFormula::new("5", starting),
+            formula: OptionFormula::new(formula, starting),
             replace_existing,
             skip_when_empty: true,
         });
         options
     };
     // The record rules match a Number key by its text only when it is
-    // auto-entered without replacing a value.
+    // auto-entered without replacing a value, and a write performs the
+    // lookup only for a key it does not draw anew each time it computes
+    // the record.
     let refused = stage(set(lookups, looked_up, lookup.clone())).unwrap_err();
     assert_eq!(refused.code, Some(3), "{refused:?}");
-    stage(set(lookups, number, auto_entered(false))).unwrap();
+    stage(set(lookups, number, auto_entered("Random", false))).unwrap();
+    let refused = stage(set(lookups, looked_up, lookup.clone())).unwrap_err();
+    assert_eq!(refused.code, Some(3), "{refused:?}");
+    stage(set(lookups, number, auto_entered("5", false))).unwrap();
     stage(set(lookups, looked_up, lookup)).unwrap();
-    let refused = stage(set(lookups, number, auto_entered(true))).unwrap_err();
-    assert!(refused.message.contains("“Caption”"), "{refused:?}");
+    for (formula, replace) in [("Random", false), ("5", true)] {
+        let options = auto_entered(formula, replace);
+        let refused = stage(set(lookups, number, options)).unwrap_err();
+        assert!(refused.message.contains("“Caption”"), "{refused:?}");
+    }
+    // Four more lookups of the caption by the same key, each through an
+    // occurrence of its own.
+    let mut more = Vec::new();
+    for n in 2..=5 {
+        let name = format!("Codes {n}");
+        let schema = stage(SchemaChange::CreateOccurrence {
+            table_id: codes,
+            name: name.clone(),
+        })
+        .unwrap();
+        let other = schema
+            .occurrences
+            .iter()
+            .find(|o| o.name == name)
+            .unwrap()
+            .id;
+        stage(SchemaChange::CreateRelationship {
+            left_occurrence: starting,
+            right_occurrence: other,
+            matches: vec![RelationshipMatch {
+                left_field: number,
+                operator: 0,
+                right_field: key,
+            }],
+            left: RelationshipSide::default(),
+            right: RelationshipSide::default(),
+        })
+        .unwrap();
+        let schema = stage(create(lookups, &format!("Caption {n}"), FieldKind::Text)).unwrap();
+        let (id, options) = field(&schema, lookups, &format!("Caption {n}"));
+        let mut options = options.unwrap();
+        options.auto_enter.value = AutoEnterValue::LookedUp(Some(Lookup {
+            to: other,
+            ..first.clone()
+        }));
+        stage(set(lookups, id, options)).unwrap();
+        more.push(id);
+    }
     provider.commit_schema_changes().unwrap();
     let main = layout(&mut provider, "Lookups");
     let codes_layout = provider
@@ -3091,9 +3142,11 @@ fn a_lookup_from_a_number_to_a_text_calculation_is_saved_in_a_local_file() {
         row.text(field).transpose().unwrap()
     };
     assert_eq!(cell(created.id, number).as_deref(), Some("5"));
-    assert_eq!(cell(created.id, looked_up).as_deref(), Some("Exact"));
     assert_eq!(cell(set.id, number).as_deref(), Some("05"));
-    assert_eq!(cell(set.id, looked_up).as_deref(), Some("Zero"));
+    for field in std::iter::once(looked_up).chain(more) {
+        assert_eq!(cell(created.id, field).as_deref(), Some("Exact"), "{field}");
+        assert_eq!(cell(set.id, field).as_deref(), Some("Zero"), "{field}");
+    }
 }
 
 /// Calculation fields made through the local-file path (#432), for

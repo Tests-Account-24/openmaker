@@ -562,7 +562,12 @@ established:
     for example. The draft's table, field, occurrence and relationship
     catalogs are planned with the open file's locale, custom functions
     and value lists. A table the rules refuse for another reason keeps
-    the lookup refused. Hosted files keep the check above;
+    the lookup refused, as does a relationship or order the check above
+    refuses, and a match key computed from `Random`, which a write draws
+    again each time it computes the record (record-writes.md, "A match
+    field the write computes itself"). Only the tables holding such a
+    lookup are planned, once per change. Hosted files keep the check
+    above;
   - deleting a relationship, occurrence, table or copied field a lookup
     reads, and changing the match fields or sort order of a relationship
     a lookup or related auto-entered formula follows (their triggers are
@@ -891,9 +896,15 @@ wrote under the primary weights alone does not stay behind.
   a_lookup_from_a_number_to_a_text_calculation`: in a new file on this
   computer, a lookup from a Number auto-entering 5 to an indexed Text
   calculation is refused until the Number's auto-entry makes it one the
-  record rules perform, then saved; making the auto-entry replace values
-  is refused. After the file opens again, New Record and Set Field copy
-  the records whose codes are spelled `5` and `05`.
+  record rules perform, then saved; making the auto-entry replace values,
+  or auto-entering `Random`, is refused. Four more lookups by the same
+  key, through occurrences of their own, are saved too. After the file
+  opens again, New Record and Set Field copy into all five the records
+  whose codes are spelled `5` and `05`.
+- `cargo test -p om-data --lib
+  a_lookup_sorted_by_a_value_list_stays_refused_with_the_record_rules`:
+  with the record rules, a lookup through a relationship sorted by a
+  custom value list's order stays refused.
 - `cargo test -p om-data --lib related_formulas_are_written`: runs a15
   (an auto-entered `Contacts::Company & "!"` in Phone Numbers) and v28 (a
   validation by `Contacts::Company ≠ ""`) made through Create and Options

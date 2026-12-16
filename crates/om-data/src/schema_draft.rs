@@ -319,11 +319,18 @@ struct RecordRules {
     planned: PlannedTables,
 }
 
-/// The tables, by key, whose lookups the record rules plan with the draft's
-/// catalogs as they are ([`SchemaDraft::rules_plan`]), worked out once for
+/// The tables, by key, holding a lookup the record rules judge that they
+/// plan with the draft's catalogs as they are, with the lookups among them
+/// keyed by `Random` ([`SchemaDraft::rules_perform`]), worked out once for
 /// them. A copy starts again: the draft is copied to be changed.
 #[derive(Debug, Default)]
-struct PlannedTables(std::sync::OnceLock<BTreeSet<Vec<u8>>>);
+struct PlannedTables(std::sync::OnceLock<BTreeMap<Vec<u8>, BTreeSet<u64>>>);
+
+/// [`SchemaDraft::check_hop`]'s refusal of a relationship's match fields:
+/// for a lookup, the one refusal the record rules judge instead
+/// ([`SchemaDraft::check_lookup`]).
+const MATCH_FIELDS: &str =
+    "it matches with = on stored text fields without auto-entered values only.";
 
 impl Clone for PlannedTables {
     fn clone(&self) -> Self {
@@ -1089,8 +1096,8 @@ impl SchemaDraft {
     /// its calculation schema, and `local` as
     /// `rules::RecordPlan::from_desktop_file_schema` takes it. A lookup
     /// whose match fields the draft's own check does not accept is then
-    /// saved when these rules plan its table with it, as the draft would
-    /// save it ([`SchemaDraft::rules_plan`]); without them it is refused.
+    /// saved when these rules perform it as the draft would save it
+    /// ([`SchemaDraft::rules_perform`]); without them it is refused.
     pub fn with_record_rules(
         mut self,
         file: std::sync::Arc<crate::host::CalcSchema>,
@@ -1237,18 +1244,12 @@ impl SchemaDraft {
         let mut parts = Vec::new();
         let options_word = u32::from_be_bytes(definition[OPTIONS].try_into().expect("4 bytes"));
         if options_word & field_options::AUTO_LOOKUP != 0 {
-            let mut options = FieldOptions::decode(&definition, None, None)?;
-            let names = om_formula::NameTable::default();
-            options.read_members(&DraftMembers {
-                member,
-                names: &names,
-                decimal_comma: false,
-            });
+            let options = Self::related_members(member, &definition)?;
             parts.push(match &options.auto_enter.value {
                 AutoEnterValue::LookedUp(Some(lookup)) => {
                     match self.check_lookup(table, &definition, &options, lookup) {
                         Ok(None) => true,
-                        Ok(Some(_)) => self.rules_plan(table),
+                        Ok(Some(_)) => self.rules_perform(table, field),
                         Err(_) => false,
                     }
                 }
@@ -2633,8 +2634,9 @@ impl SchemaDraft {
     /// that table (`check_hop`); a lookup that does not start
     /// from an occurrence of the field's table is refused as FileMaker Pro
     /// does not offer it. A lookup refused for its relationship's match
-    /// fields alone is `Ok(Some(refusal))`, for the record rules to judge
-    /// once it is in the catalog ([`Self::rules_plan`]).
+    /// fields alone ([`MATCH_FIELDS`]) is `Ok(Some(refusal))`, for the
+    /// record rules to judge once it is in the catalog
+    /// ([`Self::rules_perform`]).
     fn check_lookup(
         &self,
         table: &[u8],
@@ -2693,85 +2695,120 @@ impl SchemaDraft {
                  date into a date field.",
             );
         }
-        Ok(self
-            .check_hop(table, lookup.from, lookup.to, &to_table, false)
-            .err()
-            .map(refusal))
+        match self.check_hop(table, lookup.from, lookup.to, &to_table, false) {
+            Ok(()) => Ok(None),
+            // The rules judge other match fields; a relationship or an
+            // order the draft refuses stays refused.
+            Err(why) if why == MATCH_FIELDS => Ok(Some(refusal(why))),
+            Err(why) => cannot(why),
+        }
     }
 
-    /// Whether OpenMaker's record rules plan table `table` (by key) as the
-    /// draft's catalogs now define it, its lookups included
-    /// (`rules::lookup_matches`): the judge of a lookup whose match fields
-    /// [`Self::check_lookup`] does not accept. The rules plan over the
+    /// Whether OpenMaker's record rules perform field `field` of `table`'s
+    /// lookup (both by key) as the draft's catalogs now define them: the
+    /// judge of a lookup whose match fields [`Self::check_lookup`] does not
+    /// accept. They plan the table, its lookups included
+    /// (`rules::lookup_matches`), and its match key is not drawn by
+    /// `Random`, which a write draws again each time it computes the record
+    /// (`RecordPlan::lookups_keyed_by_random`). The rules plan over the
     /// caller's schema of the file for what the catalogs do not hold: its
     /// locale, custom functions and value lists. Not without the caller's
     /// rules ([`Self::with_record_rules`]).
-    fn rules_plan(&self, table: &[u8]) -> bool {
+    fn rules_perform(&self, table: &[u8], field: &[u8]) -> bool {
         let Some(rules) = &self.rules else {
             return false;
         };
-        rules
-            .planned
-            .0
-            .get_or_init(|| self.tables_planned(rules))
-            .contains(table)
+        let planned = rules.planned.0.get_or_init(|| self.tables_planned(rules));
+        planned
+            .get(table)
+            .zip(id_of(field))
+            .is_some_and(|(drawn, field)| !drawn.contains(&field))
     }
 
-    /// The tables with a lookup that the record rules plan
-    /// ([`Self::rules_plan`]), all from one decoding of the catalogs.
-    fn tables_planned(&self, rules: &RecordRules) -> BTreeSet<Vec<u8>> {
-        let looked_up: Vec<&Vec<u8>> = self
+    /// The tables holding a lookup the record rules judge
+    /// ([`Self::judged_by_rules`]) that they plan, with their lookups keyed
+    /// by `Random` ([`Self::rules_perform`]): those tables alone, all from
+    /// one decoding of the catalogs.
+    fn tables_planned(&self, rules: &RecordRules) -> BTreeMap<Vec<u8>, BTreeSet<u64>> {
+        let judged: Vec<&Vec<u8>> = self
             .current
             .fields
             .iter()
-            .filter(|(_, catalog)| {
-                members(catalog).iter().any(|member| {
-                    Self::definition_of(member).is_ok_and(|d| {
-                        u32::from_be_bytes(d[OPTIONS].try_into().expect("4 bytes"))
-                            & field_options::AUTO_LOOKUP
-                            != 0
-                    })
-                })
+            .filter(|(table, catalog)| {
+                members(catalog)
+                    .iter()
+                    .any(|member| self.judged_by_rules(table, member))
             })
             .map(|(table, _)| table)
             .collect();
-        if looked_up.is_empty() {
-            return BTreeSet::new();
+        if judged.is_empty() {
+            return BTreeMap::new();
         }
         let Some(wire) = self.current.to_root().to_wire() else {
-            return BTreeSet::new();
+            return BTreeMap::new();
         };
         let Ok(tree) = om_hbam::KeyTree::from_slots(om_hbam::SlotReader::with_path(
             &wire,
             Vec::<om_hbam::KeySegment<'_>>::new(),
         )) else {
-            return BTreeSet::new();
+            return BTreeMap::new();
         };
         let Ok(catalog) = om_hbam::Catalog::from_tree(&tree) else {
-            return BTreeSet::new();
+            return BTreeMap::new();
         };
         let mut file = crate::rules::schema::calc_schema(&tree, &catalog, &rules.file.file_name);
         file.adopt_file_settings(&rules.file);
-        looked_up
+        judged
             .into_iter()
-            .filter(|key| {
+            .filter_map(|key| {
                 let id = id_of(key);
-                catalog
-                    .tables
-                    .iter()
-                    .find(|t| Some(t.id) == id)
-                    .is_some_and(|table| {
-                        crate::rules::RecordPlan::from_desktop_file_schema(
-                            table,
-                            &tree,
-                            &file,
-                            rules.local,
-                        )
-                        .is_ok()
-                    })
+                let table = catalog.tables.iter().find(|t| Some(t.id) == id)?;
+                let plan = crate::rules::RecordPlan::from_desktop_file_schema(
+                    table,
+                    &tree,
+                    &file,
+                    rules.local,
+                )
+                .ok()?;
+                Some((key.clone(), plan.lookups_keyed_by_random()))
             })
-            .cloned()
             .collect()
+    }
+
+    /// Whether field `member` of `table` has a lookup the draft's own
+    /// check refuses for its match fields alone, for the record rules to
+    /// judge ([`Self::check_lookup`]).
+    fn judged_by_rules(&self, table: &[u8], member: &OwnedNode) -> bool {
+        let Ok(definition) = Self::definition_of(member) else {
+            return false;
+        };
+        let word = u32::from_be_bytes(definition[OPTIONS].try_into().expect("4 bytes"));
+        if definition[0] != KIND_NORMAL || word & field_options::AUTO_LOOKUP == 0 {
+            return false;
+        }
+        let Some(options) = Self::related_members(member, &definition) else {
+            return false;
+        };
+        let AutoEnterValue::LookedUp(Some(lookup)) = &options.auto_enter.value else {
+            return false;
+        };
+        matches!(
+            self.check_lookup(table, &definition, &options, lookup),
+            Ok(Some(_))
+        )
+    }
+
+    /// Field `member`'s options with what [`Self::related_options`] reads
+    /// of its members: its lookup and its formulas.
+    fn related_members(member: &OwnedNode, definition: &[u8]) -> Option<FieldOptions> {
+        let mut options = FieldOptions::decode(definition, None, None)?;
+        let names = om_formula::NameTable::default();
+        options.read_members(&DraftMembers {
+            member,
+            names: &names,
+            decimal_comma: false,
+        });
+        Some(options)
     }
 
     /// Why OpenMaker's record rules cannot follow the relationship from
@@ -2885,9 +2922,7 @@ impl SchemaDraft {
             let theirs = definition_of(to_table, &key_of(theirs))
                 .is_some_and(|d| stored_value_of(&d) && d[1] == type_code(FieldKind::Text));
             if predicate.op != crate::meta::JoinOp::Equal || !ours || !theirs {
-                return Err(
-                    "it matches with = on stored text fields without auto-entered values only.",
-                );
+                return Err(MATCH_FIELDS);
             }
         }
         if relationship.predicates.is_empty() {
@@ -9816,6 +9851,88 @@ mod tests {
             refused.message
         );
         assert_eq!(definition(&draft), before);
+    }
+
+    /// The record rules of a file on this computer judge a lookup the
+    /// draft refuses for its match fields alone
+    /// ([#1435](https://github.com/OpenMaker-Dev/openmaker/issues/1435)).
+    /// One through a relationship sorted by a value list's order stays
+    /// refused, as without them, though the rules order by a custom list
+    /// the file holds.
+    #[test]
+    fn a_lookup_sorted_by_a_value_list_stays_refused_with_the_record_rules() {
+        use om_scripts::specs::{SortEntry, SortSpec, SpecField};
+        let (base, _) = engine_runs(include_str!(
+            "../tests/fixtures/contacts-related-options.txt"
+        ));
+        let mut file = crate::host::CalcSchema::new("Contacts", om_calc::Locale::en_us());
+        file.add_value_list(crate::meta::ValueList {
+            id: 7,
+            name: "Order".into(),
+            source: crate::meta::ValueSource::Custom(vec!["Work".into(), "Home".into()]),
+            options: 0,
+            sort_locale: 0,
+            separator: " ".into(),
+        });
+        let mut draft = SchemaDraft::new(engine_catalogs(&base))
+            .with_record_rules(std::sync::Arc::new(file), true);
+        // Relationship 2, Contacts::PrimaryKey = Phone Numbers::ForeignKey,
+        // with Phone Numbers' records in value list 7's order of field 2.
+        draft
+            .apply(&SchemaChange::ChangeRelationship {
+                relationship_id: 2,
+                matches: vec![RelationshipMatch {
+                    left_field: 9,
+                    operator: 0,
+                    right_field: 5,
+                }],
+                left: crate::RelationshipSide::default(),
+                right: crate::RelationshipSide {
+                    allow_creation: true,
+                    sort: true,
+                    order: Some(SortSpec {
+                        keep_sorted: true,
+                        blanks_last: false,
+                        fields: vec![SortEntry {
+                            field: SpecField {
+                                occurrence: Some(0xd00004),
+                                field: 2,
+                                repetition: 1,
+                            },
+                            summary: None,
+                            value_list: Some(7),
+                            descending: false,
+                            locale: 0,
+                        }],
+                    }),
+                    ..crate::RelationshipSide::default()
+                },
+            })
+            .unwrap_or_else(|e| panic!("order: {}", e.message));
+        draft
+            .apply(&SchemaChange::CreateField {
+                table_id: 0x8002,
+                name: "L".into(),
+                data_type: FieldKind::Text,
+                comment: String::new(),
+            })
+            .unwrap();
+        let mut options = FieldOptions::default();
+        options.auto_enter.value = AutoEnterValue::LookedUp(Some(Lookup {
+            from: 0xd00002,
+            to: 0xd00004,
+            copied: 2,
+            copy_empty: false,
+            no_match: crate::field_options::NoMatch::DoNotCopy,
+        }));
+        let refused = draft
+            .apply(&SchemaChange::SetFieldOptions {
+                table_id: 0x8002,
+                field_id: 0x0e,
+                options: Box::new(options),
+            })
+            .unwrap_err();
+        assert!(refused.message.contains("value list order"), "{refused:?}");
     }
 
     /// An order that only reads as the stored one is a change (#945's
