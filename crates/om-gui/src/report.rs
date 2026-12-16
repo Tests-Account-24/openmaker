@@ -5254,7 +5254,7 @@ pub(crate) fn prepare_page(
                 bottom: placement.top + placement.height,
                 ..Default::default()
             },
-            style: layout.part_style(part, 1, 1),
+            style: placement_style(layout, part, placement.record)?,
             objects: Vec::new(),
         };
         if let Some(offset) = placement.body_offset {
@@ -5584,6 +5584,34 @@ fn omitted_objects(
             out
         })
         .collect()
+}
+
+/// The style `part` prints in for the selected record at `record`. A body
+/// whose alternate rows are on (property 616) takes its alternate fill on
+/// every second record. FileMaker Pro 26.1.1 counts the records across the
+/// whole print: a group or a page does not restart the count
+/// (layout-model.md 4.3), and both pieces of a body split across pages
+/// belong to one record. Only the fill was measured, so the alternate
+/// style's borders and other properties are not taken. A rounded alternate
+/// refuses, as a rounded part does, rather than print square.
+fn placement_style(
+    layout: &Layout,
+    part: &Part,
+    record: usize,
+) -> Result<ResolvedStyle, ReportError> {
+    let mut style = layout.part_style(part, 1, 1);
+    if record % 2 == 1 {
+        let alternate = |id| layout.alternate_part_property(part, 1, 1, id);
+        if corner_radius(alternate, "A report body's alternate style")? != 0.0 {
+            return Err(ReportError::unsupported(
+                "Rounded report parts are unsupported",
+            ));
+        }
+        if let Some(fill) = layout.alternate_part_fill(part, 1, 1) {
+            style.background = Some(fill);
+        }
+    }
+    Ok(style)
 }
 
 /// A part with no objects that only fills `bounds` with `style`'s fill,
