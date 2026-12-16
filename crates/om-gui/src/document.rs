@@ -128,6 +128,10 @@ pub(crate) struct DocumentState {
     portal_tab_trigger: bool,
     /// `tab_stops` as the last frame painted them.
     painted_stops: Vec<TabStop>,
+    /// The focused widget and the related field and object its stop in
+    /// `painted_stops` names, looked up once a frame for each focused
+    /// widget (`focused_related`).
+    focused_stop: Option<(egui::Id, Option<(RelatedField, u64)>)>,
     /// A Tab or Shift-Tab taken in the last frame (`resolve_tab`): its
     /// direction, the stop that had the focus (none: no widget had it),
     /// and the input events that came after it in that frame, which go
@@ -1367,6 +1371,25 @@ impl DocumentState {
         ((field.layout, field.parent, stop.row?.0) == (layout, parent, portal)).then_some(field.row)
     }
 
+    /// The related field, and the object showing it, whose control is the
+    /// focused widget `focused`, by the last frame's Tab stops
+    /// (`field_shows_focus`). Each field's frame asks before it is painted:
+    /// the stops are searched again only when the focus has moved.
+    fn focused_related(&mut self, focused: egui::Id) -> Option<(RelatedField, u64)> {
+        match self.focused_stop {
+            Some((id, key)) if id == focused => key,
+            _ => {
+                let key = self
+                    .painted_stops
+                    .iter()
+                    .find(|stop| stop.widget == focused)
+                    .and_then(|stop| stop.key);
+                self.focused_stop = Some((focused, key));
+                key
+            }
+        }
+    }
+
     /// A related field object of the current record, on `parent`, that
     /// this frame painted (#859): in portal row `row`, or on the layout.
     fn note_related_stop(
@@ -2114,6 +2137,7 @@ impl DocumentState {
         }
         self.clear_seen_focus();
         self.painted_stops = std::mem::take(&mut self.tab_stops);
+        self.focused_stop = None;
         self.portal_tab_trigger = false;
         // Keys that waited for a Tab's field far longer than Browse would
         // let them (it is not drawn) are dropped rather than typed later.
@@ -3524,7 +3548,8 @@ fn find_field(
                 &name,
             )
         } else {
-            let styles = options::styles(&state.layout_cache, layout, object, &[], false);
+            let focused = ui.memory(|memory| memory.has_focus(id));
+            let styles = options::styles(&state.layout_cache, layout, object, &[], focused);
             let single_items = single.then(|| options::single_item(choices));
             options::show(
                 ui,
@@ -4952,10 +4977,6 @@ fn paint_new_row(
             }
         }
     }
-    let style = state
-        .layout_cache
-        .formatted_style(layout, object, &[], 1, 1);
-    paint_box(ui, rect, &style, object.kind());
     let field = RelatedField {
         layout: layout.id,
         parent,
@@ -4963,6 +4984,16 @@ fn paint_new_row(
         row,
         field: target.cell,
     };
+    // In Focus while its control has the keyboard (`field_shows_focus`).
+    let editor = ui.scope_id().with(("related", field, object.id));
+    let style_state = match ui.memory(|memory| memory.has_focus(editor)) {
+        true => focus_state(ui, rect),
+        false => hover_state(ui, rect),
+    };
+    let style = state
+        .layout_cache
+        .formatted_style(layout, object, &[], 1, style_state);
+    paint_box(ui, rect, &style, object.kind());
     // A begun record a step created holds what the step set: the editor
     // starts from it.
     let mut target = target;
@@ -5131,10 +5162,8 @@ fn button_state(ui: &Ui, id: egui::Id, checked: bool) -> i32 {
 /// Whether the current record's named editor for `object` has the
 /// keyboard focus on the record at `record_index`, in Browse: its control,
 /// whether an edit box, pop-up menu, drop-down list, calendar or option
-/// set, has the id of the field's editor. Such a field draws in its theme's
-/// In Focus state (layout-model.md 6.4). A related field's control has
-/// another id (`related_field`), and a container its own selection: both
-/// keep the Normal state.
+/// set, has the id of the field's editor. A related field's control has
+/// another id (`related_field`): `field_shows_focus` finds it.
 fn field_has_focus(
     ui: &Ui,
     session: &Session,
@@ -5149,6 +5178,119 @@ fn field_has_focus(
             let id = ui.scope_id().with((layout.id, object.id, record.id));
             ui.memory(|memory| memory.has_focus(id))
         })
+}
+
+/// Whether field object `object`, on the record at `record_index` and in
+/// portal row `portal`, has the keyboard focus; it then draws in its
+/// theme's In Focus state (layout-model.md 6.4). Through, whatever the
+/// control (edit box, pop-up menu, drop-down list, calendar, checkbox or
+/// radio set):
+/// - a Find request's criterion (`find_field`), with or without records;
+/// - the layout's own field's editor (`own`: `field_has_focus`), and a
+///   selected container's selection (`select_container`,
+///   `select_related_container`): both are of the field's first
+///   repetition only;
+/// - a related field's control, on the layout or in a portal row, or that
+///   of a later repetition of the layout's own field (`related_field`,
+///   `paint_related_option_set`), on the current record only. It is drawn
+///   after the field's frame, under an id made from the record it shows
+///   and the row it is in, so the last frame's Tab stop for this object,
+///   cell and record names it (`note_related_stop`), as
+///   `focused_portal_row` finds the portal's row, if its id is the one
+///   this row would give it: a re-read that moved the record to another
+///   row leaves the focus on the old row's editor, which egui then drops.
+fn field_shows_focus(
+    ui: &Ui,
+    session: &Session,
+    state: &mut DocumentState,
+    (layout, object): (&Layout, &LayoutObject),
+    (record_index, portal, own): (u64, Option<PortalRow>, bool),
+    finding: bool,
+) -> bool {
+    if object.kind() != ObjectKind::Field {
+        return false;
+    }
+    if finding {
+        let id = ui.scope_id().with(("find", layout.id, object.id));
+        return ui.memory(|memory| memory.has_focus(id));
+    }
+    let Some((_, record)) = session.record_at(record_index) else {
+        return false;
+    };
+    let first = object.field_spec().is_none_or(|spec| spec.repetition <= 1);
+    if let Some(selection) = state.container.as_ref().filter(|selection| {
+        first
+            && (selection.layout, selection.record, selection.object)
+                == (layout.id, record.id, object.id)
+    }) {
+        return match (selection.row, portal) {
+            (None, None) => true,
+            (Some(selected), Some(row)) => {
+                (selected.record, selected.number) == (row.record, row.number)
+            }
+            _ => false,
+        };
+    }
+    if own && first {
+        return true;
+    }
+    // Only the current record has related editors: a List view record
+    // that just stopped being current keeps its old Tab stop for a frame.
+    if record_index != session.current {
+        return false;
+    }
+    let Some(focused) = ui.memory(|memory| memory.focused()) else {
+        return false;
+    };
+    let cell = object.field_spec().and_then(|spec| {
+        om_data::rules::cell_of(
+            spec.field_id()?,
+            u32::try_from(spec.repetition.max(1)).ok()?,
+        )
+    });
+    state.focused_related(focused).is_some_and(|(field, of)| {
+        of == object.id
+            && (field.layout, field.parent, Some(field.field)) == (layout.id, record.id, cell)
+            && portal.is_none_or(|row| field.row == RelatedRow::Record(row.record))
+            && ui.scope_id().with(("related", field, object.id)) == focused
+    })
+}
+
+/// A focused field's state: In Focus (4), or focus+hover (9) while the
+/// pointer rests on its frame `rect`, in its layer and clip; an object over
+/// it in the same layer is not checked. Not the field's response
+/// (`Context::read_response`): reading a focused widget's response before
+/// it is drawn surrenders its focus to a click elsewhere, such as on its
+/// own drop-down list's item. A property focus+hover does not save falls
+/// back to In Focus, then Hover, then Normal (layout-model.md 6.7).
+fn focus_state(ui: &Ui, rect: Rect) -> i32 {
+    if ui.rect_contains_pointer(rect) {
+        9
+    } else {
+        4
+    }
+}
+
+/// A field without the keyboard focus: Hover (2) while the pointer rests
+/// on its frame `rect` and the primary button is up, as a button hovers
+/// (`button_state`), else Normal (1). The frame is tested as
+/// `focus_state` tests it, in its layer and clip, so in a portal or List
+/// view only the row under the pointer hovers, and an object over the
+/// field in the same layer is not checked. Not a control's response: each
+/// kind of control has its own id, and a related field has a control on
+/// the current record only. A disabled `ui` (a sub-summary band) hovers
+/// nothing. Pointer input already draws a frame: nothing asks for another.
+/// A property Hover does not save falls back to Normal (layout-model.md
+/// 6.7). Whether FileMaker Pro draws a field's Hover state is unmeasured.
+fn hover_state(ui: &Ui, rect: Rect) -> i32 {
+    let hovered = ui.is_enabled()
+        && !ui.input(|i| i.pointer.primary_down())
+        && ui.rect_contains_pointer(rect);
+    if hovered {
+        2
+    } else {
+        1
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -5416,6 +5558,14 @@ fn paint_object_repetition(
     });
     let field_focused = (portal.is_none() || current_row.is_some())
         && field_has_focus(ui, session, layout, object, record_index, finding);
+    let shows_focus = field_shows_focus(
+        ui,
+        session,
+        state,
+        (layout, object),
+        (record_index, portal, field_focused),
+        finding,
+    );
     // The response a button, a popover button or a segment gives below,
     // after it is painted. Its state is this frame's already.
     let button_id = ui
@@ -5423,10 +5573,12 @@ fn paint_object_repetition(
         .with((layout.id, object.id, record_index, portal, "button"));
     let style_state = if matches!(object.kind(), ObjectKind::TabPanel | ObjectKind::SlidePanel) {
         7
-    } else if field_focused {
-        4
+    } else if shows_focus {
+        focus_state(ui, rect)
     } else if object.script_step().is_some() || object.popover_button.is_some() || segment {
         button_state(ui, button_id, active)
+    } else if object.kind() == ObjectKind::Field {
+        hover_state(ui, rect)
     } else {
         1
     };
@@ -5447,7 +5599,7 @@ fn paint_object_repetition(
         {
             paint_outer_box_shadow(ui, rect, &style);
         }
-        paint_box(ui, rect, &style, object.kind());
+        paint_box(ui, rect, &LabelTurn::frame(object, &style), object.kind());
     }
     if object.kind() == ObjectKind::Popover {
         let id = ui
@@ -7134,6 +7286,30 @@ fn related_refusal(
     items_refusal(set.items())
 }
 
+/// Why related drop-down list or calendar `list` in `rect` offers nothing
+/// (`related_refusal`, reading the items only with `items`), where the
+/// pointer rests on its arrow or icon: the tooltip and accessible
+/// description of `response`, the field's click sensor, whether the
+/// field may be entered or is protected.
+fn related_arrow_refusal(
+    state: &DocumentState,
+    list: &RelatedList<'_, '_>,
+    target: &crate::calc::RelatedRecord,
+    rect: Rect,
+    response: &egui::Response,
+    items: bool,
+) {
+    let on_arrow = response
+        .hover_pos()
+        .is_some_and(|pointer| drop_down::arrow(rect).contains(pointer));
+    if !list.with_arrow || !on_arrow {
+        return;
+    }
+    if let Some(refusal) = related_refusal(state, list.set, target, items) {
+        response.clone().on_hover_text(refusal);
+    }
+}
+
 /// Why a control offers no items: they could not be read (or are still
 /// being read), or the list has none.
 fn items_refusal(items: &Result<std::sync::Arc<Choices>, ChoiceError>) -> Option<String> {
@@ -7232,8 +7408,10 @@ fn paint_related_option_set(
             label,
         )
     } else {
-        // A related field's set keeps its normal state (#753's first slice).
-        let styles = options::styles(&state.layout_cache, layout, object, set.conditions, false);
+        // With the keyboard focus, its items and markers take its theme's
+        // In Focus state, as its frame does (`field_shows_focus`).
+        let focused = ui.memory(|memory| memory.has_focus(id));
+        let styles = options::styles(&state.layout_cache, layout, object, set.conditions, focused);
         let single_items = single.then(|| options::single_item(&choices));
         options::show(
             ui,
@@ -7505,6 +7683,10 @@ fn related_field(
                     click,
                 });
             }
+            // Its field entry refuses the list before any item is read.
+            if let Some(list) = list {
+                related_arrow_refusal(state, list, target, rect, &response, false);
+            }
             return Some(response);
         }
         // A row shown while its portal's records are read again takes no
@@ -7543,17 +7725,7 @@ fn related_field(
             {
                 drop_down::open_once_read(ui, id);
             }
-            // Why the arrow offers no list, where the pointer rests on it:
-            // the field's tooltip and its accessible description.
-            if list.with_arrow
-                && response
-                    .hover_pos()
-                    .is_some_and(|pointer| drop_down::arrow(rect).contains(pointer))
-            {
-                if let Some(refusal) = related_refusal(state, list.set, target, true) {
-                    response.clone().on_hover_text(refusal);
-                }
-            }
+            related_arrow_refusal(state, list, target, rect, &response, true);
         }
         return Some(response);
     }
@@ -7930,8 +8102,10 @@ fn show_field_editor(
             _ => 0.0,
         };
     // The placeholder looks as it does in a read-only field: the field's
-    // font in its placeholder style (state 18).
+    // font in its placeholder style (state 18), black without a color, as
+    // `paint_rich_text` draws it.
     let placeholder = cache.text_style(layout, object, &[], 18);
+    let hint_color = placeholder.color.map(color).unwrap_or(Color32::BLACK);
     let hint = RichText::new(placeholder_text.unwrap_or(""))
         .font(FontId::new(
             placeholder.font_size.map_or(size, |size| size as f32),
@@ -7943,9 +8117,13 @@ fn show_field_editor(
                 matches!(placeholder.font_style, Some(2 | 3)),
             ),
         ))
-        .color(placeholder.color.map(color).unwrap_or(theme::CAPTION));
+        .color(hint_color);
     let mut child = ui.new_child(UiBuilder::new().max_rect(inner));
     child.set_clip_rect(ui.clip_rect().intersect(rect));
+    // egui gives every placeholder an editor shows its Ui's weak text
+    // color ([#2199](https://github.com/OpenMaker-Dev/openmaker/issues/2199)):
+    // here, the placeholder's own.
+    child.visuals_mut().weak_text_color = Some(hint_color);
     // A custom frame replaces the editor's own margin, so the text's
     // insets are the frame's.
     let frame = egui::Frame::new().inner_margin(egui::Margin {
@@ -9329,11 +9507,15 @@ enum ButtonIconMode<'a> {
 /// Paint the available icon and return the label's bounds, if it shows,
 /// and whether there is icon content. The design canvas uses the latter
 /// to decide whether to show its outline and caption for an image-only button.
+/// A turned button (`LabelTurn`) places both upright in `frame`, its sides
+/// exchanged for a quarter turn, and turns them about its center: the icon
+/// is painted turned, and the label's bounds are where its turned text
+/// shows, for `paint_turned_text`.
 fn paint_label_icon(
     ui: &Ui,
     cache: &layout_cache::LayoutCache,
     (layout, object): (&Layout, &LayoutObject),
-    mut rect: Rect,
+    frame: Rect,
     (text, text_style, rich): (&str, &ResolvedStyle, Option<&om_layout::StyledText>),
     mode: ButtonIconMode<'_>,
     (state, border): (i32, Option<Color>),
@@ -9354,8 +9536,12 @@ fn paint_label_icon(
         (None, None) => None,
     };
     let Some((key, size, direction, calculated)) = icon else {
-        return (Some(rect), false);
+        return (Some(frame), false);
     };
+    let turn = LabelTurn::read(object).unwrap_or_default();
+    let center = frame.center();
+    let shown = |upright: Rect| turn.rect(center, upright);
+    let mut rect = shown(frame);
     // Browse supplies its visible label. Layout keeps an authored
     // image-only button image-only even when its library key is missing.
     let label_shows = !matches!(mode, ButtonIconMode::Layout) || direction != 1;
@@ -9374,7 +9560,7 @@ fn paint_label_icon(
     if !rect.is_positive() {
         return (None, false);
     }
-    let full_label = label_shows.then_some(rect);
+    let full_label = label_shows.then_some(shown(rect));
     let svg = match mode {
         ButtonIconMode::Browse(svg) => svg,
         ButtonIconMode::Layout if calculated => return (full_label, false),
@@ -9398,6 +9584,16 @@ fn paint_label_icon(
     let edge = if direction == 5 { 1 } else { 3 };
     let icon_inset = if padding[edge].is_none() { 6.0 } else { 0.0 };
     let size = (size.max(1) as f32).min(rect.width()).min(rect.height());
+    // A turned button's upright width after padding (its saved height for
+    // a quarter turn, its width for a half turn) bounds the inset: keep it
+    // from pushing the icon past that, where the turn would take the icon
+    // outside the saved frame. An upright button keeps its placement
+    // ([#2372](https://github.com/OpenMaker-Dev/openmaker/issues/2372)).
+    let icon_inset = if turn == LabelTurn::Upright {
+        icon_inset
+    } else {
+        f32::min(icon_inset, rect.width() - size)
+    };
     let (at, label) = button_icon_and_label(rect, size, direction, has_label, icon_inset, || {
         let [top, right, bottom, left] = text_style.padding.map(|p| p.unwrap_or(0.0) as f32);
         ui.fonts_mut(|fonts| {
@@ -9411,14 +9607,29 @@ fn paint_label_icon(
             fonts.layout_job(job).size().y + top + bottom
         })
     });
+    // The icon is square: it turns in place about its own center.
+    let at = shown(at);
     if let Some(svg) = svg {
-        paint_calculated_icon(ui, svg, at, tint);
+        paint_calculated_icon(ui, svg, at, tint, turn);
     } else if let Some(image) = library {
-        egui::Image::new(image)
+        turned_image(egui::Image::new(image), turn)
             .show_loading_spinner(false)
             .paint_at(ui, at);
     }
-    (label_shows.then_some(label), true)
+    // When the icon takes the label's width, the label's rectangle is
+    // empty or inverted: show no label, as turning would normalize it into
+    // a rectangle beside the frame.
+    let label = (label_shows && label.is_positive()).then(|| shown(label));
+    (label, true)
+}
+
+/// `image` turned by `turn` about its center; upright, as it was.
+fn turned_image(image: egui::Image<'_>, turn: LabelTurn) -> egui::Image<'_> {
+    if turn == LabelTurn::Upright {
+        image
+    } else {
+        image.rotate(turn.angle(), vec2(0.5, 0.5))
+    }
 }
 
 /// The icon and label's bounds. For vertical choices the
@@ -9504,8 +9715,9 @@ const ICON_SHOWN: std::time::Duration = std::time::Duration::from_secs(1);
 /// `om_data::host::layout::MAX_ICON_SVG`) or that the SVG worker cannot
 /// draw shows a warning sign instead, as FileMaker Pro shows a warning
 /// icon for SVG it does not support (Claris); the sign's look, and which
-/// SVG FileMaker Pro refuses, are unmeasured.
-fn paint_calculated_icon(ui: &Ui, svg: &str, rect: Rect, tint: Option<Color32>) {
+/// SVG FileMaker Pro refuses, are unmeasured. A turned button's icon is
+/// drawn turned about its center (`turn`); its warning sign stays upright.
+fn paint_calculated_icon(ui: &Ui, svg: &str, rect: Rect, tint: Option<Color32>, turn: LabelTurn) {
     use std::hash::{Hash, Hasher};
     // Form view can paint objects outside the current scroll clip.
     // Only visible icons can admit or renew a cache entry.
@@ -9598,7 +9810,7 @@ fn paint_calculated_icon(ui: &Ui, svg: &str, rect: Rect, tint: Option<Color32>) 
         warning();
         return;
     }
-    egui::Image::new(source)
+    turned_image(egui::Image::new(source), turn)
         .show_loading_spinner(false)
         .paint_at(ui, rect);
 }
@@ -10019,11 +10231,16 @@ fn select_container(
     } else if selected && clicked_elsewhere_on_layout(ui, &response) {
         state.container = None;
     }
-    let selected = state.container.as_ref() == Some(&selection);
-    if selected {
+    let now = state.container.as_ref() == Some(&selection);
+    if now {
         paint_container_selection(ui, rect);
     }
-    selected
+    // Its frame, painted before, shows the change the next frame
+    // (`field_shows_focus`).
+    if now != selected {
+        ui.ctx().request_repaint();
+    }
+    now
 }
 
 /// A selected container field's focus ring.
@@ -10066,7 +10283,11 @@ fn select_related_container(
     } else if selected && clicked_elsewhere_on_layout(ui, &response) {
         state.container = None;
     }
-    if state.container.as_ref() == Some(&selection) {
+    let now = state.container.as_ref() == Some(&selection);
+    if now != selected {
+        ui.ctx().request_repaint();
+    }
+    if now {
         ui.painter().rect_stroke(
             rect.shrink(1.0),
             CornerRadius::same(2),
@@ -10492,6 +10713,32 @@ fn paint_box(ui: &Ui, rect: Rect, style: &ResolvedStyle, kind: ObjectKind) {
             painter.rect_filled(rect, CornerRadius::same(radius), fill);
         }
     }
+    let border = |side| {
+        let width = border_width(style, side)?;
+        let tint = style.border_color[side]
+            .map(color)
+            .unwrap_or(Color32::BLACK);
+        Some(Stroke::new(width, tint))
+    };
+    // One solid stroke follows the fill around the corners, inside the
+    // frame as in reports. Keep partial and differing edges independent.
+    if radius > 0
+        && kind != ObjectKind::Oval
+        && style
+            .border_style
+            .iter()
+            .all(|s| matches!(s, None | Some(5)))
+    {
+        if let Some(stroke) = border(0).filter(|s| (1..4).all(|i| border(i) == Some(*s))) {
+            painter.rect_stroke(
+                rect,
+                CornerRadius::same(radius),
+                stroke,
+                egui::StrokeKind::Inside,
+            );
+            return;
+        }
+    }
     let segments = [
         [rect.left_top(), rect.right_top()],
         [rect.right_top(), rect.right_bottom()],
@@ -10499,16 +10746,8 @@ fn paint_box(ui: &Ui, rect: Rect, style: &ResolvedStyle, kind: ObjectKind) {
         [rect.left_top(), rect.left_bottom()],
     ];
     for (side, points) in segments.into_iter().enumerate() {
-        if let Some(width) = border_width(style, side) {
-            painter.line_segment(
-                points,
-                Stroke::new(
-                    width,
-                    style.border_color[side]
-                        .map(color)
-                        .unwrap_or(Color32::BLACK),
-                ),
-            );
+        if let Some(stroke) = border(side) {
+            painter.line_segment(points, stroke);
         }
     }
 }
@@ -10537,14 +10776,21 @@ fn paint_text(ui: &mut Ui, rect: Rect, text: &str, style: &ResolvedStyle) {
     let _ = paint_rich_text(ui, rect, text, style, None, None);
 }
 
-/// A vertical Text label is laid out horizontally, then turned about
-/// the center of its saved frame. Keep the clip in page coordinates.
+/// A turned Text label or button (local property 613, layout-model.md
+/// 6.5) is laid out upright in its saved frame, with the width and height
+/// exchanged for a quarter turn (a half turn keeps them), then turned
+/// about the frame's center: the label, a button's icon and a button's
+/// frame sides. The saved frame is what the turned object covers, so it
+/// also takes the clicks. FileMaker Pro turned Text at 900
+/// counterclockwise; buttons and 1800 follow the same rule unmeasured.
+/// Keep the clip in page coordinates.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(crate) enum LabelTurn {
     #[default]
     Upright,
     Clockwise,
     Counterclockwise,
+    Half,
 }
 
 impl LabelTurn {
@@ -10552,14 +10798,19 @@ impl LabelTurn {
         if object.rotation != 0 {
             return None;
         }
+        let turns = matches!(
+            object.kind(),
+            ObjectKind::Text | ObjectKind::Button | ObjectKind::PopoverButton
+        );
         match object
             .style
             .as_ref()
             .map_or(Some(0), om_layout::ObjectStyle::local_rotation)
         {
             Some(0) => Some(Self::Upright),
-            Some(900) if object.kind() == ObjectKind::Text => Some(Self::Counterclockwise),
-            Some(2700) if object.kind() == ObjectKind::Text => Some(Self::Clockwise),
+            Some(900) if turns => Some(Self::Counterclockwise),
+            Some(1800) if turns => Some(Self::Half),
+            Some(2700) if turns => Some(Self::Clockwise),
             _ => None,
         }
     }
@@ -10569,6 +10820,7 @@ impl LabelTurn {
             Self::Upright => 0.0,
             Self::Clockwise => std::f32::consts::FRAC_PI_2,
             Self::Counterclockwise => -std::f32::consts::FRAC_PI_2,
+            Self::Half => std::f32::consts::PI,
         }
     }
 
@@ -10578,6 +10830,37 @@ impl LabelTurn {
             Self::Upright => point,
             Self::Clockwise => center + vec2(-d.y, d.x),
             Self::Counterclockwise => center + vec2(d.y, -d.x),
+            Self::Half => center - d,
+        }
+    }
+
+    /// The frame `style` of turned button `object` draws, its upright
+    /// sides (top, right, bottom, left) where the turn takes them. A Text
+    /// object's frame keeps its sides, as reports draw it
+    /// (portable-pdf.md). Both are inferred.
+    pub(crate) fn frame<'a>(
+        object: &LayoutObject,
+        style: &'a ResolvedStyle,
+    ) -> Cow<'a, ResolvedStyle> {
+        let turn = match Self::read(object) {
+            Some(turn) if turn != Self::Upright && object.kind() != ObjectKind::Text => turn,
+            _ => return Cow::Borrowed(style),
+        };
+        let mut frame = style.clone();
+        frame.border_width = turn.sides(style.border_width);
+        frame.border_style = turn.sides(style.border_style);
+        frame.border_color = turn.sides(style.border_color);
+        Cow::Owned(frame)
+    }
+
+    /// Upright `sides` (top, right, bottom, left) in the order the turned
+    /// object shows them: turned counterclockwise, the right side is on top.
+    fn sides<T>(self, [top, right, bottom, left]: [T; 4]) -> [T; 4] {
+        match self {
+            Self::Upright => [top, right, bottom, left],
+            Self::Counterclockwise => [right, bottom, left, top],
+            Self::Clockwise => [left, top, right, bottom],
+            Self::Half => [bottom, left, top, right],
         }
     }
 
@@ -10798,6 +11081,7 @@ mod tests {
             );
         }
         let object = LayoutObject {
+            object_type: 10,
             button: Some(button),
             style,
             ..Default::default()
@@ -10924,6 +11208,70 @@ mod tests {
     }
 
     #[test]
+    fn a_turned_button_turns_its_icon_side_and_frame_with_its_label() {
+        let turned = |turn| om_layout::ObjectStyle {
+            local_styles: Some(om_layout::StyleSet {
+                components: vec![om_layout::style::ComponentStyle {
+                    component: 1,
+                    state: 1,
+                    properties: vec![om_layout::Property {
+                        id: 613,
+                        int: Some(turn),
+                        ..Default::default()
+                    }],
+                    ..Default::default()
+                }],
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let button = |icon_size| om_layout::ButtonObject {
+            library_key: 7,
+            icon_size,
+            display_type: 4,
+            ..Default::default()
+        };
+        // Upright, the 100 by 90 frame is 90 by 100 with the icon at the
+        // left: the left side shows at the bottom turned counterclockwise
+        // (900), at the top clockwise (2700). Its icon, gap and inset take
+        // 18 points there.
+        let frame = button_frame();
+        for (turn, label, border) in [(900, 40.0..=112.0, 2), (2700, 58.0..=130.0, 0)] {
+            let object = LayoutObject {
+                object_type: 10,
+                style: Some(turned(turn)),
+                ..Default::default()
+            };
+            let (shown, icon) = layout_button_icon(frame, button(8), true, Some(turned(turn)));
+            assert!(icon);
+            assert_eq!(
+                shown,
+                Some(Rect::from_x_y_ranges(frame.x_range(), label)),
+                "{turn}"
+            );
+            let mut upright = ResolvedStyle::default();
+            upright.border_width[3] = Some(2.0);
+            let turned = LabelTurn::frame(&object, &upright);
+            assert_eq!(turned.border_width[border], Some(2.0), "{turn}");
+        }
+        // Too narrow for a label beside its 16 point icon, inset and gap,
+        // the button shows none, as it does upright. Turning the inverted
+        // label would place it beside the frame.
+        for (turn, size) in [
+            (900, vec2(40.0, 22.0)),
+            (2700, vec2(40.0, 22.0)),
+            (1800, vec2(22.0, 40.0)),
+        ] {
+            let frame = Rect::from_min_size(pos2(100.0, 100.0), size);
+            assert_eq!(
+                layout_button_icon(frame, button(16), true, Some(turned(turn))),
+                (None, true),
+                "{turn}"
+            );
+        }
+    }
+
+    #[test]
     fn clipped_calculated_icons_do_not_claim_visible_cache_slots() {
         let ctx = egui::Context::default();
         ctx.run_ui(egui::RawInput::default(), |ui| {
@@ -10931,11 +11279,17 @@ mod tests {
             ui.set_clip_rect(clip);
             let outside = clip.translate(vec2(0.0, 40.0));
             for icon in 0..MAX_CALCULATED_ICONS {
-                paint_calculated_icon(ui, &format!("<svg>{icon}</svg>"), outside, None);
+                paint_calculated_icon(
+                    ui,
+                    &format!("<svg>{icon}</svg>"),
+                    outside,
+                    None,
+                    LabelTurn::Upright,
+                );
             }
             let id = egui::Id::unique("openmaker calculated icons");
             assert!(ui.data(|data| data.get_temp::<CalculatedIcons>(id).is_none()));
-            paint_calculated_icon(ui, "<svg/>", clip.shrink(10.0), None);
+            paint_calculated_icon(ui, "<svg/>", clip.shrink(10.0), None, LabelTurn::Upright);
             assert_eq!(
                 ui.data(|data| data.get_temp::<CalculatedIcons>(id).unwrap().0.len()),
                 1
@@ -11016,7 +11370,7 @@ mod tests {
                 let band = part.translate(vec2(0.0, 60.0));
                 container::paint_note(ui, band, "Media note");
                 let icon = Rect::from_min_size(pos2(4.0, 90.0), vec2(20.0, 20.0));
-                paint_calculated_icon(ui, "", icon, None);
+                paint_calculated_icon(ui, "", icon, None, LabelTurn::Upright);
             })
         };
         assert_rasterized_at_the_zoom(

@@ -485,7 +485,7 @@ and also fail with error 4, so they can wait.
 |---|---|
 | 1: control flow, variables, errors, navigation, records, fields | 1 Perform Script, 68-73 and 125 control, 72, 85, 86, 89, 90, 103, 141, 200, 205-207, 223, 6 Go to Layout, 16, 17, 99, 145, 4, 5, 22 Enter Find Mode, 55, 7-10, 51, 75, 104, 133, 182, 76, 147, 77, 13, 14, 60, 61, 91, 116, 130, 11, 12, 40, 50, 46-49 (clipboard through the host), 45, 80, 79, 167, 180, 208 |
 | 2: finds, sorts, found sets, windows, dialogs, files, data files, import/export, URL | 21, 23-28, 39, 126-128, 150, 154, 155, 228, 29-31, 81, 92, 97, 119-124, 166, 169, 87 Show Custom Dialog, 62 Pause/Resume, 83 Change Password, 134-138 accounts, 33, 34, 37, 3, 35, 36, 139, 143, 144, 152, 225, 56, 131, 132, 158, 159, 188-199, 160 Insert from URL, 224 Execute URL, 111 Open URL, 146, 175, 237 web viewer, 117 Execute SQL, 203 Data API, 164, 210 PSOS, 148 OnTimer, 238 persistent data, 142 menu sets, 115 formatting bar, 168, 63 Send Mail, 84, 94, 102, 44, 211 |
-| 3: platform-bound | printing and PDF (41 Preview, 42, 43, 242-247), spelling (18-20, 106-109, 209), mobile/iOS (161, 174, 176, 185, 187, 201), AV (59, 177-179), OS integration (57 Send Event, 64 DDE, 67 AppleScript, 65 Dial Phone, 66 Speak, 93 Beep, 181 Get Folder Path, 157 Install Plug-In, 186 plug-in steps), AI (202, 212-222, 226, 227, 239-241), Open Menu Item dialogs (32, 38, 88, 105, 112-114, 118, 129, 140, 149, 151, 156, 165, 172, 183), 82, 95, 96, 139 conversions |
+| 3: platform-bound | printing and PDF (41 Preview, 42, 43, 242-247), spelling (18-20, 106-109, 209), mobile/iOS (161, 176, 185, 187, 201), Enable Touch Keyboard (174, Windows and iOS), AV (59, 177-179), OS integration (57 Send Event, 64 DDE, 67 AppleScript, 65 Dial Phone, 66 Speak, 93 Beep, 181 Get Folder Path, 157 Install Plug-In, 186 plug-in steps), AI (202, 212-222, 226, 227, 239-241), Open Menu Item dialogs (32, 38, 88, 105, 112-114, 118, 129, 140, 149, 151, 156, 165, 172, 183), 82, 95, 96, 139 conversions |
 
 ### 7.1 Steps that need a host capability
 
@@ -2027,10 +2027,14 @@ B, `g2` by B and K, `gu`, `gk` grouped by B but unsorted or sorted by K:
   - a running total or count: its value at the end of the group (with
     restart, the group's own);
   - a fraction of total: the group's share of the found set's total;
-  - a subtotaled fraction: 1;
+  - a subtotaled fraction: 1 when grouped by its subtotal field and
+    the group's total is nonzero;
   - any other operation: over the group.
 
   With two levels each summary is by its own level (`g2`, B and K).
+  On record 5, which has no N and starts group c, FileMaker Server
+  wrote 1 for SFS by B and an empty cell for SFS by K (`x5_g2_tab`).
+  The same record's own SFS was 0 (`x5_s_tab`).
 - A summary of a repeating field that summarizes repetitions individually,
   with repetitions of its own, holds per repetition the summary over that
   repetition. Exports write every repetition: without groups the record's
@@ -2107,13 +2111,19 @@ c  3 3   15   5   1    .2 1   3   3                  3    3    ?                
 SNRI by B is `11 8 15`, `1 7 3` and `10` (repetitions 2 and 3 empty) in
 FMPXMLRESULT, and `11|15|18`, `1|15|18`, `10|15|18` in tab.
 
-OpenMaker Server, running the same scripts over the file FileMaker
-generated for x05, differs in:
+OpenMaker Server ran the same scripts over the file FileMaker generated
+for x05. The following differences were recorded in that run.
 
 - repeating summaries ([#190](https://github.com/OpenMaker-Dev/openmaker/issues/190));
 - `GetSummary ( s ; s )` and the grand row of restarting running summaries
-  and subtotaled fractions ([#191](https://github.com/OpenMaker-Dev/openmaker/issues/191));
-- a subtotaled fraction of an empty value that starts its group ([#192](https://github.com/OpenMaker-Dev/openmaker/issues/192));
+  and subtotaled fractions ([#191](https://github.com/OpenMaker-Dev/openmaker/issues/191)).
+  The shared summary calculation now gives 15, 5 and 1 for SRT, SRCR and
+  SFS in the sorted `gets s` case, checked against the recorded values
+  without rerunning the server battery.
+- a subtotaled fraction of an empty value that starts its group
+  ([#192](https://github.com/OpenMaker-Dev/openmaker/issues/192)).
+  The shared calculation now matches SF and SFS on all six records
+  unsorted and in the three recorded sorts. The server battery was not rerun.
 - invalid summaries, error 15 and no file ([#193](https://github.com/OpenMaker-Dev/openmaker/issues/193);
   OpenMaker now writes them in the forms above, checked by unit tests,
   without a rerun of x05);

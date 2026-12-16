@@ -670,6 +670,15 @@ From a record of occurrence X to occurrence Y over relationship R:
    [I] For Text equality compare nonempty lines separated by CR, LF,
    U+2028 or U+2029. A shared line suffices. The related record keeps
    its place in the order below even when several lines match.
+   [U] Whether lines that are equal in the target's value index alone
+   relate: `ß` and `ss` (the same flattened weights in English), lines
+   that share the first 219 bytes of their keys and differ after them,
+   and a line of characters with no primary weight (U+0000), keyed as
+   the empty text, the key of the records whose field is empty
+   (query-program.md 7.1, 7.2). That FileMaker lists a record whose key
+   it cut under `ff 80` as well (7.1) suggests that it compares the
+   index's candidates again; OpenMaker does, on every path
+   ([#2045](https://github.com/OpenMaker-Dev/openmaker/issues/2045)).
 2. Applied comparisons use the field types (calc-values.md 6.2).
    [O] In the probe an empty match value never matched, even for ≠
    and the inequalities. A record with an empty N was in no inequality

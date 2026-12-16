@@ -1091,7 +1091,11 @@ dBase, and for imports Excel 97-2004 `.xls` too.
   The total or count repeats on every row. A running summary shows the
   result so far and can restart at each sorted break. A fraction uses
   the found set's total, or the group's total when subtotaled by a
-  sorted break field.
+  sorted break field. For an empty source value, an ordinary fraction
+  shows 0 on the first record of a sorted found set. A subtotaled
+  fraction shows 0 on the first record of each sorted group. Other
+  empty values stay blank.
+  This matches FileMaker Server 26.0.3's x05 exports.
 - An ungrouped export can also include a [summary by a break field](https://github.com/OpenMaker-Dev/openmaker/issues/195).
   For example, a total by Company stays blank when the records are
   unsorted or Company is in the sort order. Sorted by Name alone, it
@@ -1100,8 +1104,11 @@ dBase, and for imports Excel 97-2004 `.xls` too.
   inference. FileMaker Pro's behavior here is unmeasured.
 - In a grouped export a summary without a break field shows the grand
   summary on the first row only. Running totals and counts cover every
-  group. A fraction of a nonzero total is 1, even when the subtotal
-  field is missing from the sort.
+  group, even when the running values restart. A fraction of a nonzero
+  total is 1, including a subtotaled fraction, whether its break field
+  is in the sort or missing from it. These rules match FileMaker Server
+  26.0.3's x05 results. Grouped exports with restart or subtotal remain
+  unmeasured in FileMaker Pro.
 - If the [requested group field is missing from the sort](https://github.com/OpenMaker-Dev/openmaker/issues/194),
   the export omits columns summarized by it. With no remaining groups,
   each record gets a row. An unsorted found set keeps the grand summaries
@@ -1723,6 +1730,22 @@ off. Linux follows the Mac behavior. Only a local script in Browse was
 The silent error rule does not apply to a button's standalone step or to
 Windows, where the step can change the menu bar.
 
+## Enable Touch Keyboard on Windows
+
+Enable Touch Keyboard (174) sets the current window's touch keyboard
+setting to On or Off, or toggles it. `Get ( TouchKeyboardState )` returns
+1 for On and 0 for Off. OpenMaker starts each file with the setting off.
+New Window copies it, then each window keeps its own value. The setting
+lasts across script runs.
+Other desktop platforms still return error 3 for the step.
+
+The [FileMaker Pro comparison](re/script-runtime.md#1325-windows-s35-windows)
+used a Windows desktop without a touch screen. The initial value on a
+touch device is unmeasured. The setting is independent
+of whether a keyboard is visible. OpenMaker does not yet use it to show
+or suppress the system keyboard when a user taps a field
+([#2306](https://github.com/OpenMaker-Dev/openmaker/issues/2306)).
+
 ## Install Menu Set on the desktop
 
 Install Menu Set (142) can select standard menus. They are already
@@ -2034,15 +2057,17 @@ script moves to another field or commits directly. Revert discards it.
 
 This requires one matching field object in a portal without its own
 sort or filter. OpenMaker checks that the account can create the row
-and change both the Number and the copied key. An empty result is
-refused (3) to avoid creating a row with only the key. If the layout
-does not permit editing the related field, a nonempty insert returns
-201. If the script ends in the field, the editor keeps the amount
+and change both the Number and the copied key. OpenMaker refuses an
+empty or invalid result (3) before creating a row. If the layout
+does not permit editing the related field, an otherwise valid insert
+returns 201. If the script ends in the field, the editor keeps the amount
 for the user's save. The step does not fire OnObjectEnter or
 OnObjectModify. These choices and validation as typed input are inferred.
 Select off remains unsupported in another table (3). Inserting
-from an entered field requires a line already begun and an
-[assigned input](https://github.com/OpenMaker-Dev/openmaker/issues/1622).
+from an entered field requires a line already begun, with an
+[assigned input](https://github.com/OpenMaker-Dev/openmaker/issues/1622)
+or by an [earlier insert](https://github.com/OpenMaker-Dev/openmaker/issues/2017)
+into the same field.
 
 With no portal row selected, a [direct reference](https://github.com/OpenMaker-Dev/openmaker/issues/1530)
 to the Number also sees the first match created by Set Field before
@@ -2166,8 +2191,16 @@ must be editable, non-global and reached through the same occurrence.
 It must have one repetition, no validation and either no auto-enter
 calculation or the default above.
 Both edits commit or revert together. OpenMaker refuses other
-existing drafts, a changed match key, an empty result or a row
-whose position no longer matches its identity (3).
+existing drafts, a changed match key or a row whose position no
+longer matches its identity (3).
+
+On a selected portal row, OpenMaker refuses an empty or
+[invalid result](https://github.com/OpenMaker-Dev/openmaker/issues/2261)
+before leaving another field or changing a draft (3). This keeps an
+unreadable calculation from replacing a saved value with `?`. A formula
+that returns the text `"?"` still follows the usual field checks.
+This safeguard is OpenMaker's choice. FileMaker Pro's behavior with
+an unreadable calculation is unmeasured.
 
 If the script ends in the field, the editor keeps the changed amount
 for the user to save or revert. After a
@@ -2502,7 +2535,7 @@ the 2 keeps the amount at 10 until OnObjectSave starts, when it becomes
 with Select on can replace the assigned 2 with 7 on that same
 new line. As with typing, the input changes immediately and the
 amount stays 10 until field save. Commit saves the line once.
-Revert discards it. The step requires a nonempty result, a single
+Revert discards it. The step requires a valid, nonempty result, a single
 matching Number editor in an unsorted, unfiltered portal and
 permission to create the row and edit the input and match key.
 OpenMaker refuses a draft already prepared for commit. When
@@ -2583,14 +2616,29 @@ Result does, under the same conditions (see
 local comparison, inserts on saved rows 2 then 1 each return 0 and
 give state and count 2/2 then 2/3. Revert returns them to 0/0 and
 leaves the stored records unchanged. On the blank creation row the
-step still stops with error 3. FileMaker read 2/1 there while the
-price stayed entered, but OpenMaker would count the new line at once,
-and a second insert into that line is not supported
-([#2017](https://github.com/OpenMaker-Dev/openmaker/issues/2017)).
+step [begins a line](https://github.com/OpenMaker-Dev/openmaker/issues/2017)
+as Insert Calculated Result does. As in the local comparison, the
+first insert there gives 2/1. Selecting the new line again leaves
+the price, and a second insert into it gives 2/2. Count and Sum
+keep the saved prices, and Revert returns to 0/0 with the stored
+records unchanged. OpenMaker counts such a line once its field is left, when
+a step or the user saves its value, and keeps counting it until it is
+committed or discarded, even after a later Set Field replaces the
+saved value. FileMaker was read only before and after that point, and
+not for Set Field on such a line, so this rule is inferred. Insert
+Calculated Result begins lines through the same draft and follows the
+same rule, but its count was not compared with FileMaker. A later
+insert into the line must name the field the line began with, or a
+field a later Set Field assigned on the line once the window shows it,
+which follows the rule for an
+[assigned input](https://github.com/OpenMaker-Dev/openmaker/issues/1622)
+on a line the user began. Into another field of the line, even one the
+user typed into, it returns 3 and keeps what was typed.
 Insert Text into a line begun by Set Field follows Insert Calculated
 Result's rule for that case, which is inferred for Insert Text. Empty
-text on a portal row is refused (3). Commit after these inserts and
-the OnRecordRevert timing are unmeasured.
+text on a portal row is refused (3). Commit after these inserts, the
+OnRecordRevert timing and aggregates on a line entered again are
+unmeasured.
 
 [Deleting the only draft](https://github.com/OpenMaker-Dev/openmaker/issues/1803)
 leaves the parent open with state 2 and count 1. Commit Records or

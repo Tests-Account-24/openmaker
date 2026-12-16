@@ -26,7 +26,7 @@ use om_data::runtime::{ErrorCode, FieldRef, HostError, HostResult, Mode};
 
 use super::portals::{InsertEditor, Target};
 use super::{data_error, WorkerHost, FIELD_LOCKED};
-use crate::scripting::{DraftKey, InsertedEntry};
+use crate::scripting::{DraftKey, InsertedEntry, InsertedLine};
 
 /// "Repetition number is invalid" (Set Field past the field's
 /// repetitions, as on FileMaker Server).
@@ -113,9 +113,9 @@ impl WorkerHost<'_> {
         self.write_field_to(field, value, assignment, None)
     }
 
-    /// A field entered by Insert Calculated Result is saved on exit.
-    /// Reuse an existing draft so the row keeps its identity and any
-    /// other assignments through field exit and commit.
+    /// A field entered by Insert Calculated Result or Insert Text is saved
+    /// on exit. Reuse an existing draft so the row keeps its identity and
+    /// any other assignments through field exit and commit.
     pub(super) fn insert_portal_value(
         &mut self,
         field: FieldRef,
@@ -130,11 +130,6 @@ impl WorkerHost<'_> {
         let state = &self.s.file.window.state;
         let layout = state.layout.ok_or(HostError::Unsupported)?;
         let mut row = state.portal.ok_or(HostError::Unsupported)?;
-        // An empty result can mean the calculation failed. Do not erase
-        // a saved amount or create a record with only the copied key.
-        if self.text(value).is_empty() {
-            return Err(HostError::Unsupported);
-        }
         let capabilities = self.p().record_capabilities(layout).map_err(data_error)?;
         if !capabilities.can_edit_related(field.occurrence, field.field) {
             return Err(ErrorCode(FIELD_LOCKED).into());
@@ -173,6 +168,10 @@ impl WorkerHost<'_> {
             draft.first_totals.remove(&field.field);
         }
         if matches!(target, Target::Create) {
+            draft.inserted_line = Some(InsertedLine {
+                field: field.field,
+                left: false,
+            });
             row.identity = Some(crate::scripting::PortalIdentity::New(draft.key));
         }
         row.field = Some(object);

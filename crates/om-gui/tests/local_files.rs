@@ -2975,6 +2975,15 @@ fn related_totals_read_the_first_draft_then_the_saved_amount_until_commit() {
         fixture::set_field_in(NOTES_OCCURRENCE, UNITS, "2").field_spec(),
     );
     units.set_calculation(0, Some(&fixture::calc("2")));
+    let mut unreadable = units.clone();
+    unreadable.set_calculation(
+        0,
+        Some(&Calculation {
+            context: Some(Calculation::NO_CONTEXT.to_vec()),
+            ..Default::default()
+        }),
+    );
+    let invalid_insert = vec![second.clone(), unreadable, commit.clone()];
     let mut five = insert.clone();
     five.set_calculation(0, Some(&fixture::calc("5")));
     let edit_both = vec![
@@ -3228,21 +3237,22 @@ fn related_totals_read_the_first_draft_then_the_saved_amount_until_commit() {
                & "|" & Last ( Notes::Amount ) & "|" & Last ( Notes::Extended )"#,
         )),
     );
-    // Insert Text with Select enters the price on saved rows 2 then 1
-    // and stops at the creation row (script-runtime.md 13.24).
-    let typed_prices = {
+    // Insert Text with Select enters the price on saved rows 2 then 1,
+    // then begins a line on blank row 3 and enters it again
+    // (script-runtime.md 13.24).
+    let (typed_prices, begin_line, reprice_line, insert_units) = {
         let amount = fixture::set_field_in(NOTES_OCCURRENCE, AMOUNT, "0").field_spec();
-        let typed = |text| {
+        let units = fixture::set_field_in(NOTES_OCCURRENCE, UNITS, "0").field_spec();
+        let insert_text = |field, text| {
             let mut step = ScriptStep::new(61);
             step.flags |= flag::SELECT_ALL;
-            step.set_field_spec(0, amount);
+            step.set_field_spec(0, field);
             step.set_text(0, Some(text));
             step
         };
+        let typed = |text| insert_text(amount, text);
         let mut row = ScriptStep::new(99);
         row.flags |= flag::MENU_SELECTION | flag::NO_INTERACT | flag::SELECT_ALL;
-        let mut last = row.clone();
-        last.value = 2;
         row.value = 5;
         let mut revert = ScriptStep::new(51);
         revert.flags |= flag::NO_INTERACT;
@@ -3253,20 +3263,77 @@ fn related_totals_read_the_first_draft_then_the_saved_amount_until_commit() {
             r#"$log & Get ( LastError ) & "/" & Get ( RecordOpenState ) & "/"
                & Get ( RecordOpenCount ) & ";""#,
         );
+        let mut blank = fixture::set_variable("$blank", "0");
+        blank.set_calculation(
+            1,
+            Some(&calculation(
+                r#"$blank & Get ( LastError ) & "/" & Get ( RecordOpenState ) & "/"
+                   & Get ( RecordOpenCount ) & "/" & Count ( Notes::Amount ) & "/"
+                   & Sum ( Notes::Amount ) & ";""#,
+            )),
+        );
         let mut steps = vec![fixture::on(86, true), enter.clone()];
         for (number, text) in [("2", "11"), ("1", "13")] {
             row.set_calculation(0, Some(&fixture::calc(number)));
             steps.extend([row.clone(), typed(text), log.clone()]);
         }
+        // FileMaker's blank row was 3. Here it follows three saved rows.
+        let mut last = row.clone();
+        last.value = 2;
+        let mut reselect = row.clone();
+        reselect.set_calculation(0, Some(&fixture::calc("$$row")));
+        row.set_calculation(0, Some(&fixture::calc("$row")));
+        // Leaving the price counts the line. A later Set Field supersedes
+        // that save but must not take the line out of the count.
+        let begin_line = vec![
+            enter.clone(),
+            last.clone(),
+            typed("11"),
+            fixture::set_variable("$$row", "Get ( ActivePortalRowNumber )"),
+            reselect.clone(),
+        ];
+        let reprice_line = vec![
+            reselect,
+            fixture::set_variable(
+                "$open",
+                r#"Get ( RecordOpenState ) & "/" & Get ( RecordOpenCount )"#,
+            ),
+            fixture::set_field_in(NOTES_OCCURRENCE, AMOUNT, "17"),
+            show(
+                r#""repriced " & $open & ";" & Get ( LastError ) & "/"
+                   & Get ( RecordOpenState ) & "/" & Get ( RecordOpenCount )"#,
+            ),
+            revert.clone(),
+        ];
+        // A later insert enters only the field the line began with, not
+        // another one the user typed into.
+        let mut enter_units = ScriptStep::new(17);
+        enter_units.set_field_spec(0, units);
+        let insert_units = vec![
+            enter.clone(),
+            last.clone(),
+            typed("11"),
+            enter_units,
+            ScriptStep::new(62),
+            insert_text(units, "13"),
+        ];
         steps.extend([
-            revert,
+            revert.clone(),
             log,
             show(r#""typed " & $log"#),
             enter,
             last,
             typed("11"),
+            blank.clone(),
+            fixture::set_variable("$row", "Get ( ActivePortalRowNumber )"),
+            row,
+            typed("13"),
+            blank.clone(),
+            revert,
+            blank,
+            show(r#""blank " & $blank"#),
         ]);
-        steps
+        (steps, begin_line, reprice_line, insert_units)
     };
     let mut root = related_tree(&[
         fixture::script(1, "Related total", steps),
@@ -3306,6 +3373,10 @@ fn related_totals_read_the_first_draft_then_the_saved_amount_until_commit() {
             vec![reading(r#""saved " & Sum ( Notes::Amount )"#)],
         ),
         fixture::script(19, "Insert typed prices", typed_prices),
+        fixture::script(20, "Begin priced line", begin_line),
+        fixture::script(21, "Reprice begun line", reprice_line),
+        fixture::script(22, "Insert into entered units", insert_units),
+        fixture::script(23, "Unreadable insert", invalid_insert),
     ]);
     fixture::add_field(
         &mut root,
@@ -3511,6 +3582,28 @@ fn related_totals_read_the_first_draft_then_the_saved_amount_until_commit() {
         }
     };
     save(&mut app, Some("0|1|20|20/10|10"), "10", "1", "10");
+
+    // A formula with only a context has no readable expression. Its
+    // display text must never replace the saved quantity on row 2.
+    let started = app.state().scripts_started().len();
+    common::open_menu(&mut app, "Scripts");
+    common::click(&mut app, "Unreadable insert");
+    common::wait_until(&mut app, "the insert to stop", |app| {
+        app.state().scripts_started().len() > started && app.state().is_settled()
+    });
+    let rows = om_hbam::HbamFile::open(folder.file())
+        .unwrap()
+        .records(NOTES)
+        .unwrap();
+    let saved = rows.last().unwrap();
+    assert_eq!(saved.text(UNITS).transpose().unwrap().as_deref(), Some("1"));
+    assert!(!common::unsaved(&app));
+    let error = app.state().error().unwrap_or_default();
+    assert!(
+        error.contains("Insert Calculated Result") && error.contains("not supported"),
+        "{error}"
+    );
+    common::click(&mut app, "OK");
 
     // Saved prices 20 and 10. A deletion exposes the other line's edit
     // before commit, even when the deleted line was only a draft.
@@ -3977,15 +4070,77 @@ fn related_totals_read_the_first_draft_then_the_saved_amount_until_commit() {
     common::click(&mut app, "OK");
     common::wait_for_label(&mut app, "typed 0/2/2;0/2/3;0/0/0;");
     common::click(&mut app, "OK");
-    common::wait_until(&mut app, "the refused creation row", |app| {
+    // FileMaker Pro 26.1.1 gave 2/1 on blank row 3 and 2/2 after leaving
+    // the price and inserting there again, Count and Sum unchanged.
+    common::wait_for_label(&mut app, "Saving in state 2");
+    common::click(&mut app, "OK");
+    common::wait_for_label(&mut app, "blank 0/2/1/3/34;0/2/2/3/34;0/0/0/3/34;");
+    common::click(&mut app, "OK");
+    common::wait_until(&mut app, "the script's end", |app| {
+        !app.state().script_running()
+    });
+    assert_eq!(app.state().error(), None);
+    assert!(!common::unsaved(&app));
+    assert_eq!(amounts(), before);
+
+    // A line counted once its price was left stays counted after Set
+    // Field replaces the price in a later script (inferred, #2017).
+    common::open_menu(&mut app, "Scripts");
+    common::click(&mut app, "Begin priced line");
+    common::wait_for_label(&mut app, "Saving in state 2");
+    common::click(&mut app, "OK");
+    common::wait_until(&mut app, "the begun line", |app| {
+        !app.state().script_running() && common::unsaved(app)
+    });
+    common::open_menu(&mut app, "Scripts");
+    common::click(&mut app, "Reprice begun line");
+    common::wait_for_label(&mut app, "repriced 2/2;0/2/2");
+    common::click(&mut app, "OK");
+    common::wait_until(&mut app, "the reverted line", |app| {
+        !app.state().script_running() && !common::unsaved(app)
+    });
+    assert_eq!(amounts(), before);
+
+    // Insert Text into Units refuses the line an insert into Amount
+    // began (3) and keeps what the user typed there for the save.
+    common::open_menu(&mut app, "Scripts");
+    common::click(&mut app, "Insert into entered units");
+    common::wait_for_label(&mut app, "Saving in state 2");
+    common::click(&mut app, "OK");
+    common::wait_for_label(&mut app, "Script paused");
+    common::wait_until(&mut app, "the new line's units editor", |app| {
+        app.query_all_by_role_and_label(egui::Role::TextInput, "Notes::Units")
+            .any(|n| n.is_focused())
+    });
+    type_value(&mut app, "4");
+    common::click(&mut app, "Continue");
+    common::wait_until(&mut app, "the refused insert", |app| {
         !app.state().script_running()
             && app
                 .state()
                 .error()
-                .is_some_and(|e| e.contains("not supported here yet"))
+                .is_some_and(|e| e.contains("step 6 (Insert Text) is not supported here yet"))
     });
-    assert!(!common::unsaved(&app));
-    assert_eq!(amounts(), before);
+    assert!(app
+        .query_all_by_role_and_label(egui::Role::TextInput, "Notes::Units")
+        .any(|n| n.accesskit_node().value().as_deref() == Some("4")));
+    common::click(&mut app, "OK");
+    common::save_record(&mut app);
+    common::wait_until(&mut app, "the saved line", |app| {
+        app.state().is_settled() && !app.state().script_running() && !common::unsaved(app)
+    });
+    let rows = om_hbam::HbamFile::open(folder.file())
+        .unwrap()
+        .records(NOTES)
+        .unwrap();
+    assert_eq!(rows.len(), before.len() + 1);
+    let line = rows.last().unwrap();
+    for (field, expected) in [(AMOUNT, "11"), (UNITS, "4")] {
+        assert_eq!(
+            line.text(field).transpose().unwrap().as_deref(),
+            Some(expected)
+        );
+    }
 }
 
 fn local_first_related(probe: RelatedProbe) {

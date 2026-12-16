@@ -350,24 +350,32 @@ impl WorkerHost<'_> {
             }
             // Replacing an assignment on a line the user began is another
             // entry in that editor, with the same pending match and key.
+            // So is another insert into the field an insert began a line
+            // with on the creation row (script-runtime.md 13.24, #2017),
+            // whether or not the window has shown that line yet. Only that
+            // field: the window marks every cell the user edits as typed.
             Row::New(id)
                 if access.can_create_in_table(key.table)
                     && access.modifies_field_id(key.table, key.field) =>
             {
                 index = state.uncommitted.draft_index(id)?;
                 let draft = drafts.get(index)?;
+                let assigned = draft.begun.is_some()
+                    && draft.assigned_inputs.contains_key(&field.field)
+                    && draft
+                        .first_totals
+                        .get(&field.field)
+                        .is_some_and(|t| t.assigned);
                 if draft.deleted
                     || draft.record.is_some()
-                    || draft.begun.is_none()
                     || draft.prepared.is_some()
                     || draft.occurrence != field.occurrence
                     || !key.matches(draft)
                     || !draft.typed.contains(&field.field)
-                    || !draft.assigned_inputs.contains_key(&field.field)
-                    || !draft
-                        .first_totals
-                        .get(&field.field)
-                        .is_some_and(|t| t.assigned)
+                    || !(assigned
+                        || draft
+                            .inserted_line
+                            .is_some_and(|line| line.field == field.field))
                 {
                     return None;
                 }
@@ -1746,6 +1754,7 @@ impl WorkerHost<'_> {
                     begun: None,
                     matched: false,
                     initial_number: None,
+                    inserted_line: None,
                     creation_parent: None,
                     first_related_key: None,
                     related_self: None,
@@ -2091,6 +2100,7 @@ impl WorkerHost<'_> {
                         begun: None,
                         matched: false,
                         initial_number: None,
+                        inserted_line: None,
                         creation_parent: None,
                         first_related_key: None,
                         related_self,
@@ -2150,6 +2160,7 @@ impl WorkerHost<'_> {
                         begun: None,
                         matched: true,
                         initial_number,
+                        inserted_line: None,
                         creation_parent: parent,
                         first_related_key: first_related.map(|(key, _)| key),
                         related_self: None,
