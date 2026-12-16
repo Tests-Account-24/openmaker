@@ -121,9 +121,12 @@ impl Abort {
 
     /// Whether the abort ends the evaluations around a nested one too (an
     /// unstored calculation otherwise turns it into its `?` value): data
-    /// still being fetched, or the host's stop.
+    /// still being fetched, the host's stop, or a read of an opaque style.
     pub fn propagates(&self) -> bool {
-        self.pending || self.exhausted || self.error == CalcError::CANCELED
+        self.pending
+            || self.exhausted
+            || self.error == CalcError::CANCELED
+            || self.error == CalcError::OPAQUE_STYLE
     }
 }
 
@@ -381,11 +384,16 @@ impl<'h> Solver<'h> {
     }
 
     /// [`Self::check`] for a value an operator or function built: text
-    /// past the text limit, a function that refused to build it (error 7)
-    /// or a function the host stopped (error 1) ends the evaluation.
+    /// past the text limit, a function that refused to build it (error 7),
+    /// a function the host stopped (error 1) or one that read an opaque
+    /// style ([`CalcError::OPAQUE_STYLE`]) ends the evaluation.
     fn built(&mut self, result: Result<Value, CalcError>) -> Flow<Value> {
         match result {
-            Err(e) if e == CalcError::OUT_OF_MEMORY || e == CalcError::CANCELED => {
+            Err(e)
+                if e == CalcError::OUT_OF_MEMORY
+                    || e == CalcError::CANCELED
+                    || e == CalcError::OPAQUE_STYLE =>
+            {
                 Err(Abort::error(e))
             }
             Ok(Value::Text(t) | Value::InvalidDate(t)) if t.size() > self.budget.text => {

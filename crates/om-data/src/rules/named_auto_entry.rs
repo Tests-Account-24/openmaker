@@ -186,12 +186,25 @@ impl RecordPlan {
             return Ok(None);
         }
         let mut remaining = session.calculation_budget();
+        // A write keeps or refuses formatting the named field carries
+        // (#1429). Its text alone reaches the cell.
+        let mut evaluate = |prefix: &BTreeMap<u64, String>| {
+            let (value, text) = self
+                .evaluate_repetition_value(id, 1, expression, prefix, session, &mut remaining)
+                .map_err(super::RunError::into_error)?;
+            match value.as_text() {
+                Some(styled) if session.marks.is_some() && !styled.is_plain() => {
+                    Err(DataError::with_code(
+                        error::UNAVAILABLE,
+                        super::formatting::Unwritable::Formatted.message(&field.name),
+                    ))
+                }
+                _ => Ok(text),
+            }
+        };
         let mut prefix = existing.clone();
         let mut result = if mode == WriteMode::Create {
-            Some(
-                self.evaluate_repetition(id, 1, expression, &prefix, session, &mut remaining)
-                    .map_err(super::RunError::into_error)?,
-            )
+            Some(evaluate(&prefix)?)
         } else {
             None
         };
@@ -237,10 +250,7 @@ impl RecordPlan {
             if expression.dependencies.contains(cell)
                 && (replacing || result.as_deref().is_none_or(str::is_empty))
             {
-                result = Some(
-                    self.evaluate_repetition(id, 1, expression, &prefix, session, &mut remaining)
-                        .map_err(super::RunError::into_error)?,
-                );
+                result = Some(evaluate(&prefix)?);
             }
         }
         Ok(result)

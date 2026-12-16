@@ -126,6 +126,7 @@ impl DataProvider for DocumentProvider {
                         size: Some(13),
                         color: Some(0xdd0000),
                         flags: 256,
+                        opaque: None,
                     },
                 )),
             );

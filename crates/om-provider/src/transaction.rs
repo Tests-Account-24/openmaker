@@ -430,6 +430,10 @@ pub(crate) enum Change {
         mod_count: Option<u64>,
         cells: EncodedChanges,
         later: Cells,
+        /// The cells among `cells` whose calculation kept stored character
+        /// formatting (#1429), as they are written over `cells`: `cells`
+        /// holds their text for what reads the held row.
+        styled: Vec<OwnedNode>,
     },
     Deleted,
 }
@@ -847,6 +851,7 @@ impl NativeProvider {
                         mod_count,
                         cells,
                         later,
+                        ..
                     }),
                     base,
                 ) => {
@@ -1314,6 +1319,7 @@ impl NativeProvider {
                     mod_count,
                     cells,
                     later,
+                    ..
                 } => {
                     let mut node = match mod_count {
                         None => OwnedNode::list(serial::encode(record), Vec::new()),
@@ -1983,6 +1989,9 @@ impl NativeProvider {
         };
         // The script's held edits of the record go under the row's.
         let mut changes = BTreeMap::new();
+        let mut held_styled = Vec::new();
+        // The record as the row finds it, whose formatting the rules read.
+        let mut node = None;
         let (record, mod_count, mode, existing, mut held_cells, later) = match record {
             None => {
                 let (none, empty) = (BTreeMap::new(), EncodedChanges::new());
@@ -2001,8 +2010,9 @@ impl NativeProvider {
                         mod_count,
                         cells,
                         later,
+                        styled,
                     }) => {
-                        let mut node = match mod_count {
+                        let stored = match mod_count {
                             Some(_) => self.read_record(table.id, record)?.ok_or_else(|| {
                                 DataError::with_code(
                                     RECORD_MISSING,
@@ -2011,8 +2021,10 @@ impl NativeProvider {
                             })?,
                             None => OwnedNode::list(serial::encode(record), Vec::new()),
                         };
-                        apply_values(&mut node, cells.clone());
-                        let existing = text_values(&stored_record(record, &node));
+                        let imported = imported_node(stored, &cells, &styled);
+                        let existing = text_values(&stored_record(record, &imported));
+                        node = Some(imported);
+                        held_styled = styled;
                         (record, mod_count, WriteMode::Update, existing, cells, later)
                     }
                     Some(Change::New(values)) => {
@@ -2022,10 +2034,11 @@ impl NativeProvider {
                     }
                     Some(Change::Edit { mod_count, values }) => {
                         changes = values;
-                        let node = self.read_record(table.id, record)?.ok_or_else(|| {
+                        let stored = self.read_record(table.id, record)?.ok_or_else(|| {
                             DataError::with_code(RECORD_MISSING, "This record no longer exists.")
                         })?;
-                        let existing = text_values(&stored_record(record, &node));
+                        let existing = text_values(&stored_record(record, &stored));
+                        node = Some(stored);
                         let empty = EncodedChanges::new();
                         (
                             record,
@@ -2037,11 +2050,12 @@ impl NativeProvider {
                         )
                     }
                     None => {
-                        let node = self.read_record(table.id, record)?.ok_or_else(|| {
+                        let read = self.read_record(table.id, record)?.ok_or_else(|| {
                             DataError::with_code(RECORD_MISSING, "This record no longer exists.")
                         })?;
-                        let stored = stored_record(record, &node);
+                        let stored = stored_record(record, &read);
                         let locked = super::records::mod_count(&stored)?;
+                        node = Some(read);
                         let empty = EncodedChanges::new();
                         (
                             record,
@@ -2065,12 +2079,18 @@ impl NativeProvider {
             WriteMode::Create => Written::New((record != 0).then_some(record)),
             _ => Written::Stored(record),
         };
-        let prepared = self.prepare_record(
+        // The stored runs of the cells the row's calculations change (#1429).
+        let (stored_formatting, styles) = match &node {
+            Some(node) => super::records::formatting::read(node),
+            None => (None, Default::default()),
+        };
+        let formatted = super::records::formatting::environment(&environment, stored_formatting);
+        let mut prepared = self.prepare_record(
             &plan,
             (mode, entry, written),
             &existing,
             &changes,
-            &environment,
+            formatted.as_ref().unwrap_or(&environment),
         )?;
         self.refuse_related_lists(&table, &plan, entry, entered(&prepared.values))?;
         let record = if reserve {
@@ -2126,7 +2146,16 @@ impl NativeProvider {
             (&existing, &prepared.values),
             (written, crate::related_lists::Holding::uncomputed(&held)),
         )?;
-        held_cells.extend(prepared.values);
+        // A cell the row writes replaces what an earlier row left in it.
+        let values = prepared.values.clone();
+        held_styled.retain(|cell| {
+            om_hbam::slot::be_uint(&cell.segment).is_none_or(|id| !values.contains_key(&id))
+        });
+        if let Some(mut node) = node.filter(|_| !prepared.formatting.is_empty()) {
+            let styled = super::records::formatting::apply(&mut node, &mut prepared, &styles)?;
+            held_styled.extend(styled);
+        }
+        held_cells.extend(values);
         self.hold(
             table.id,
             record,
@@ -2134,6 +2163,7 @@ impl NativeProvider {
                 mod_count,
                 cells: held_cells,
                 later,
+                styled: held_styled,
             },
             false,
             context,
@@ -2150,12 +2180,18 @@ impl NativeProvider {
         table: &Table,
         plan: &om_data::rules::RecordPlan,
         record: u64,
-        (mod_count, cells, later, typed): (Option<u64>, &EncodedChanges, &Cells, &BTreeSet<u64>),
+        (mod_count, cells, later, styled, typed): (
+            Option<u64>,
+            &EncodedChanges,
+            &Cells,
+            &[OwnedNode],
+            &BTreeSet<u64>,
+        ),
         (entry, environment, txn): (Entry, &om_data::rules::RecordEnvironment, u32),
         unique: &mut UniqueHeld,
     ) -> Result<Prepared, DataError> {
         let record_key = serial::encode(record);
-        let mut node = match mod_count {
+        let node = match mod_count {
             None => OwnedNode::list(record_key.clone(), Vec::new()),
             Some(expected) => {
                 let node = self.read_record(table.id, record)?.ok_or_else(|| {
@@ -2170,7 +2206,8 @@ impl NativeProvider {
                 node
             }
         };
-        apply_values(&mut node, cells.clone());
+        let mut node = imported_node(node, cells, styled);
+        let mut styled = styled.to_vec();
         let file_language = self.file_language()?;
         let imported_unique = plan.unique_fields_for(Entry::import(true));
         let mut written = cells.clone();
@@ -2184,13 +2221,17 @@ impl NativeProvider {
             )?;
         } else {
             let existing = text_values(&stored_record(record, &node));
+            // The stored runs of the cells the later edits' calculations
+            // change, the import's own among them (#1429).
+            let (stored_formatting, styles) = super::records::formatting::read(&node);
+            let formatted = super::records::formatting::environment(environment, stored_formatting);
             // Over what the import left, not the stored row (#1035).
-            let ready = self.prepare_record(
+            let mut ready = self.prepare_record(
                 plan,
                 (WriteMode::Update, entry, Written::Unknown),
                 &existing,
                 later,
-                environment,
+                formatted.as_ref().unwrap_or(environment),
             )?;
             self.refuse_related_lists(table, plan, entry, entered(&ready.values))?;
             // The record's unique values are noted once, as the later edits
@@ -2228,8 +2269,14 @@ impl NativeProvider {
                 (&existing, &ready.values),
                 (Written::Unknown, crate::related_lists::Holding::none()),
             )?;
-            apply_values(&mut node, ready.values.clone());
-            written.extend(ready.values);
+            let values = ready.values.clone();
+            styled.retain(|cell| {
+                om_hbam::slot::be_uint(&cell.segment).is_none_or(|id| !values.contains_key(&id))
+            });
+            styled.extend(super::records::formatting::apply(
+                &mut node, &mut ready, &styles,
+            )?);
+            written.extend(values);
         }
         let (commit, next) = match mod_count {
             None => (OwnedNode::leaf(record_key, vec![write::COMMIT_NEW]), 0),
@@ -2253,7 +2300,7 @@ impl NativeProvider {
             entry: commit,
             expected: None,
             cells: Some((written, next)),
-            styled: Vec::new(),
+            styled,
             released: Vec::new(),
             acquired: Vec::new(),
         })
@@ -4189,6 +4236,7 @@ impl NativeProvider {
                     mod_count,
                     cells,
                     later,
+                    ..
                 } => {
                     let mut node = match mod_count {
                         None => OwnedNode::list(serial::encode(key.1), Vec::new()),
@@ -4336,6 +4384,7 @@ impl NativeProvider {
                 mod_count,
                 cells,
                 later,
+                styled,
             } = &held.change
             {
                 // Its related-values lists were checked at its import, before
@@ -4353,7 +4402,7 @@ impl NativeProvider {
                     &table_def,
                     &plan,
                     record,
-                    (*mod_count, cells, later, &held.typed),
+                    (*mod_count, cells, later, styled, &held.typed),
                     (entry, &environment, txn),
                     &mut unique,
                 )?;
@@ -4396,10 +4445,15 @@ impl NativeProvider {
                 Change::New(_) => held_serials(Some(transaction), *key, values),
                 _ => (values.clone(), BTreeMap::new()),
             };
-            let environment = RecordEnvironment {
+            let (stored_formatting, styles) = match base {
+                Some(_) => super::records::formatting::read(&node),
+                None => (None, Default::default()),
+            };
+            let mut environment = RecordEnvironment {
                 serials,
                 ..environment.clone()
             };
+            environment.context.stored_formatting = stored_formatting;
             let mut ready = self.prepare_record(
                 &plan,
                 (mode, entry, Written::held(mode, record)),
@@ -4435,7 +4489,8 @@ impl NativeProvider {
                 ),
             )?;
             // Script repetitions and nested styled values need cell readback.
-            let check_cells = held.script || !ready.history_styles.is_empty();
+            let check_cells =
+                held.script || !ready.history_styles.is_empty() || !ready.formatting.is_empty();
             let expected = match check_cells {
                 true => None,
                 false => Some(expected_values(&table_def, &ready.values)?),
@@ -4474,7 +4529,7 @@ impl NativeProvider {
                 ),
                 None => Vec::new(),
             };
-            let styled = super::records::history::apply(&mut node, &mut ready)?;
+            let styled = super::records::formatting::apply(&mut node, &mut ready, &styles)?;
             let acquired = super::containers::references(
                 &table_def,
                 &text_values(&stored_record(record, &node)),
@@ -4623,6 +4678,16 @@ fn note_unique(
         }
     }
     Ok(())
+}
+
+/// Record node `node` as an import leaves it: its `cells`, then the
+/// formatted ones among them in their `styled` form.
+fn imported_node(mut node: OwnedNode, cells: &EncodedChanges, styled: &[OwnedNode]) -> OwnedNode {
+    apply_values(&mut node, cells.clone());
+    for cell in styled {
+        node.set_child(cell.clone());
+    }
+    node
 }
 
 /// A record as the transaction holds it after an import: `base` (the

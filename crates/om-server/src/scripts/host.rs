@@ -2175,6 +2175,7 @@ impl ServerHost {
             creation_defaults: None,
             file_variables: None,
             other_globals: None,
+            stored_formatting: None,
         }
     }
 

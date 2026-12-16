@@ -1323,15 +1323,59 @@ A default can stay blank in these cases.
 
 OpenMaker's client supplies stored text to record rules even when the
 text chunks sit beside character formatting
-([#1427](https://github.com/OpenMaker-Dev/openmaker/issues/1427)).
-If the rule keeps the previous text, the original cell retains its
-formatting. FileMaker Pro changed two masked-out slots in the measured
-case. OpenMaker evaluates these inputs as plain text. Apart from the
-[local history rule](#local-history-on-an-edit), it writes changed values
-as plain text. A change to formatting alone cannot be expressed
-by this comparison ([#1429](https://github.com/OpenMaker-Dev/openmaker/issues/1429)).
-For a styled Text global from another table, the client has no stored
-record cell to keep. That separate rule still requires plain session text.
+([#1427](https://github.com/OpenMaker-Dev/openmaker/issues/1427)),
+and with it the character runs of each formatted cell
+([#1429](https://github.com/OpenMaker-Dev/openmaker/issues/1429)).
+A stored or auto-entered calculation reads a formatted Text field with
+its runs. Each stored style reaches the evaluator as an opaque style: an
+id, equal styles sharing one, with no attributes the evaluator can see.
+The evaluator moves them as it moves any styled text (`&`, `Substitute`,
+`Filter`), merging equal neighbours, and the written cell keeps them where
+the result has them. Text the formula adds is stored in the cell's default
+style. A formula that prepends to its formatted previous value therefore
+keeps the old runs at their new UTF-16 offsets, as FileMaker Pro kept the
+run of the [measured history](re/auto-entry.md#a-styled-previous-value). A
+result that keeps the text and its runs leaves the cell as it was, run
+boundaries included. FileMaker Pro changed two masked-out slots in that
+case. Other formulas, and the default style for added text, are inferred.
+Direct edits, held edits committed through the record session or Commit
+Transaction, and imports keep runs this way, inside a transaction too:
+the import holds the formatted cells it computed, and the edits after it
+read them at Commit Transaction.
+
+These return error 3 and write nothing:
+
+- a calculated value with a style the formula sets itself (`TextColor`,
+  `TextStyleAdd`), on a new record too. OpenMaker writes no style it did
+  not read from the cell, so such a value, saved as plain text before
+  #1429, is refused until OpenMaker can store new styles. OpenMaker
+  Server's own script writes use the same rules: they refuse it too;
+- a function that changes the attributes of stored formatting
+  (`TextFontRemove`, `TextColorRemove`, `TextStyleAdd`, ...; not
+  `TextFormatRemove`), or a replacement whose style is laid over a
+  different stored style (`Substitute`, `Replace`), since the result's
+  attributes are not known;
+- `GetAsCSS` or `GetAsSVG` of stored formatting, wherever it occurs in the
+  formula, its custom functions or the unstored calculations it reads.
+  `EvaluationError` and `IsValid` do not hide it;
+- a result that keeps text whose stored formatting OpenMaker cannot read,
+  a change to the formatting of unchanged text, or more character runs
+  than one stored stream holds;
+- a calculation that reads or replaces a formatted cell whose text
+  OpenMaker cannot read exactly, such as a header that does not match its
+  text chunks: it is not read as empty;
+- a lookup that would replace formatted text, since the copied value's
+  formatting is not read.
+
+OpenMaker reads the stream forms the
+[local history rule](#local-history-on-an-edit) accepts. That rule writes
+its own styles. A result that reads no formatted text replaces formatted
+text with plain text. That FileMaker Pro does the same is inferred.
+OpenMaker Server's own writes supply no stored formatting, so they write
+calculated values as plain text; how they read formatted cells is
+[#1428](https://github.com/OpenMaker-Dev/openmaker/issues/1428). For a
+styled Text global from another table, the client has no stored record
+cell to keep. That separate rule still requires plain session text.
 
 Local scripted Text auto-entry supports concatenating a plain Text trigger,
 a literal separator, and a one-argument helper consisting of

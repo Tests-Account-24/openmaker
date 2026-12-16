@@ -76,18 +76,19 @@ fn wrapped(v: &Value, bits: u32, cx: &Ctx) -> u32 {
 
 /// The first argument's text with `f` applied to every character's style,
 /// neighbouring runs that end up equal merged (the setting functions, and
-/// the removing ones called without a value to remove).
-fn restyle(args: &[Value], cx: &Ctx, f: impl FnMut(&CharStyle) -> CharStyle) -> Value {
-    Value::Text(args[0].to_text(cx).map_styles(f))
+/// the removing ones called without a value to remove). An opaque style's
+/// attributes are not known: it becomes unknown ([`CharStyle::changed`]).
+fn restyle(args: &[Value], cx: &Ctx, mut f: impl FnMut(&CharStyle) -> CharStyle) -> Value {
+    Value::Text(args[0].to_text(cx).map_styles(|s| s.changed(&mut f)))
 }
 
 /// The removing functions: given a value to remove they change the runs
 /// that have it in place and keep every run boundary (calc-values.md 13,
 /// value-core answers); without one they remove it from every run and
 /// merge equal neighbours.
-fn remove(args: &[Value], cx: &Ctx, f: impl FnMut(&CharStyle) -> CharStyle) -> Value {
+fn remove(args: &[Value], cx: &Ctx, mut f: impl FnMut(&CharStyle) -> CharStyle) -> Value {
     if args.len() > 1 {
-        Value::Text(args[0].to_text(cx).restyle(f))
+        Value::Text(args[0].to_text(cx).restyle(|s| s.changed(&mut f)))
     } else {
         restyle(args, cx, f)
     }
