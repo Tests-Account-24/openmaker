@@ -1203,13 +1203,12 @@ fn listing_files(ui: &mut Ui) {
     });
 }
 
-/// The keyboard focus ring just outside `rect`: `FOCUS`, opaque, which
-/// keeps 3:1 on Home's white.
+/// The keyboard focus ring just outside `rect`.
 fn focus_ring(painter: &egui::Painter, rect: Rect, radius: f32) {
     painter.rect_stroke(
         rect.expand(2.0),
         CornerRadius::same((radius + 2.0) as u8),
-        Stroke::new(2.0, theme::FOCUS),
+        Stroke::new(2.0, theme::FOCUS_RING),
         StrokeKind::Outside,
     );
 }

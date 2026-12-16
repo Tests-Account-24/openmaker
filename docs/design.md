@@ -75,7 +75,8 @@ unmeasured.
 | `ACCENT` | The one blue: selected controls and rows, the default button, the highlighted menu row, the text cursor, links | `#1E6EF4` | `#1E6EF4` fills, `#5CB8FF` text |
 | `SELECTED`, `HIGHLIGHT`, `DEFAULT_BUTTON` | Role names for `ACCENT`: a selected control or row, the hovered or open menu row, the default button | = `ACCENT` | = `ACCENT` |
 | `ON_ACCENT` | Text and glyphs on an `ACCENT` or `RED` fill | `#FFFFFF` | `#FFFFFF` |
-| `FOCUS` | The keyboard focus ring: the accent at three quarters, the palest that keeps 3:1 against a white field | `#5692F7` | `#5CB8FF` |
+| `FOCUS_RING` | The keyboard focus ring around a focused control: the accent itself | `#1E6EF4` | `#5CB8FF` |
+| `FOCUS` | A focused text field's outline, against the field's own white: the accent at three quarters, the palest that keeps 3:1 against a white field | `#5692F7` | `#5CB8FF` |
 | `CURRENT_ROW` | The current row of a list: the accent at a tenth | `#E8F0FE` | `#1E2A3E` |
 | `SELECTED_TEXT_BG` | Selected text | `#B4D5FE` | `#3F638B` |
 | `RING` | The found-set ring in the status toolbar (measured) | `#7AAFE6` | `#3D6C9E` |
@@ -85,6 +86,12 @@ Apple's default Blue (`#0088FF`) leaves white labels at 3.5:1, below the
 4.5:1 that a 13 pt button label needs; the increased-contrast variant gives
 4.57:1. OpenMaker uses that one blue everywhere rather than two blues for
 fills and lines.
+
+The focus ring is the accent too, not `FOCUS`. A ring sits on whatever
+surface is around its control, and `FOCUS` keeps 3:1 only on white (2.7:1
+on `DIALOG_BG`); the accent keeps 4.0:1 on `DIALOG_BG` and at least 3.3:1
+on every light surface, without a third blue. `FOCUS` stays for the 1 pt
+outline of a focused text field, which borders the field's own white.
 
 ### Status
 
@@ -166,6 +173,8 @@ Measured with the WCAG formula over the light surfaces:
 | `TEXT` | 11.0:1 | `HOVER_FILL` |
 | `CAPTION` | 4.7:1 | `HOVER_FILL` |
 | `ON_ACCENT` | 4.6:1 | `ACCENT` |
+| `FOCUS_RING` | 3.3:1 | `HOVER_FILL` |
+| `FOCUS_RING` | 4.0:1 | `DIALOG_BG` |
 | `ACCENT`, `RED`, `YELLOW` as text | 4.6:1 | `CONTROL_BG` |
 | `ACCENT`, `RED`, `YELLOW` as text | 4.0:1 | `DIALOG_BG` |
 | `RED_INK` | 5.9:1 | `DIALOG_BG` |
@@ -177,7 +186,8 @@ So: red text is always `RED_INK`, which an error message in a dialog
 needs. Put other colored text (`ACCENT`, `YELLOW`) on `CONTROL_BG`, or make it
 13 pt semibold or 18 pt on darker surfaces, where 3:1 is enough. On a tint,
 text takes the tint's ink (`RED_INK`, `YELLOW_INK`). Keep
-`WEAK_TEXT` to hints that repeat what the control already says.
+`WEAK_TEXT` to hints that repeat what the control already says. A focus
+ring is always `FOCUS_RING`, opaque: `FOCUS` has 2.7:1 on `DIALOG_BG`.
 
 ### Exceptions
 
@@ -249,12 +259,15 @@ popovers a smaller one (offset 4, blur 14, black at 18%).
 
 - **Push button.** `CONTROL_BG` face, `BUTTON_BORDER` outline, `TEXT`
   label, `CONTROL_RADIUS`. Hover lightens nothing but the outline; pressed
-  fills `HOVER_FILL`.
+  fills `HOVER_FILL`. Keyboard focus adds a 2 pt `FOCUS_RING` ring 2 pt
+  outside the button.
 - **Default button.** `DEFAULT_BUTTON` fill with an `ON_ACCENT` label and no
   outline, flat as macOS draws it since macOS 11. One per dialog, the
   Return-key action, at the trailing end.
-- **Text field.** `CONTROL_BG`, `BORDER`, `FOCUS` ring when focused,
-  `SELECTED_TEXT_BG` behind selected text, `WEAK_TEXT` placeholder.
+- **Text field.** `CONTROL_BG`, `BORDER`, a `FOCUS` outline when focused
+  (a `FOCUS_RING` ring outside it where the field is drawn as macOS's, in
+  the script step dialogs), `SELECTED_TEXT_BG` behind selected text,
+  `WEAK_TEXT` placeholder.
 - **List and table.** `CONTROL_BG` with `ALTERNATE_ROW` stripes inside a
   `HAIRLINE` frame; `CAPTION` column headers in `SMALL` semibold; a selected
   row is `SELECTED` with `ON_ACCENT` text, or `HOVER_FILL` when the list does
@@ -309,6 +322,9 @@ popovers a smaller one (offset 4, blur 14, black at 18%).
   ([#267](https://github.com/OpenMaker-Dev/openmaker/issues/267)).
 - **Fixed accent.** The accent does not follow the accent color or the
   Increase Contrast setting chosen in macOS's System Settings.
+- **Focus ring unmeasured.** FileMaker Pro draws AppKit's focus ring; its
+  color, width and contrast were not measured. `FOCUS_RING`, its 2 pt
+  width and the 3:1 target are OpenMaker's own.
 - **Not Liquid Glass.** FileMaker Pro 26.1.1 supports macOS 27's Liquid
   Glass look (`docs/re/client-ui.md`); OpenMaker draws opaque surfaces.
 - **Blues differ from the captures.** The captures show

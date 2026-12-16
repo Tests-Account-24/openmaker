@@ -122,9 +122,11 @@ as Open is chosen, in Home or the File menu, asks for an account
 ([local-files](re/local-files.md) 3.1); so do those keys held as the
 panel's own Open is clicked, which OpenMaker reads as the panel answers
 (on Linux from the X server, so not on a Wayland session). While a panel is up, Open, Create and the other commands
-that start from no file do nothing, Home takes no keys and, without
-Home, Open Network File steps aside, as for OpenMaker's own choosers; an answer that comes
-once a file is opening anyway is dropped. Both panels start in the user's
+that start from no file are unavailable, the File menu showing them
+disabled, Home takes no keys and, without Home, Open Network File steps
+aside, as for the Create an App sheet and OpenMaker's own choosers, so no
+two of these are up together; an answer that comes once a file is opening
+anyway is dropped. Both panels start in the user's
 Documents folder (or home without one), as OpenMaker's own chooser does,
 so macOS's open panel does not return to the folder last used. GTK's
 chooser also offers "Open files read-only", which an unsandboxed app is
@@ -704,6 +706,23 @@ Browse shows no authoring part tabs or object kind captions.
   symbols.
   In OpenMaker an object-level uppercase style continues to apply to the
   whole object. Its precedence in FileMaker is unmeasured.
+- A text object's layout calculation (`<<ƒ:formula>>`, calc-values.md
+  "Layout calculations") shows its result in Browse, Preview and printed
+  output, in the run's style, and Layout mode shows the marker. Find mode
+  shows the text as written, marker and formula included, as it shows a
+  merge variable or symbol [I: FileMaker's Find mode is unmeasured]. On a
+  layout whose records the account's set gives no access each shows
+  `<No Access>` in Browse, as a merge field there does [I]. OpenMaker
+  compiles the formula from its text in the window's occurrence, as
+  `Evaluate` does, on the object's record or portal row: the compiled form
+  FileMaker stores beside it is not decoded, so a renamed field or
+  occurrence breaks it. The formula ends at the first `>>` outside quoted
+  text and `/* */` comments that closes each `<<` in it
+  (`om_layout::layout_calculation`); an unclosed one, or one over 64 KiB,
+  shows as written with the rest of its text, as an unclosed merge
+  variable does. One that does not compile shows `?` in Browse [I], and
+  nothing shows while its value waits for data. A date or time result
+  takes the object's date or time format, as a date symbol does [I].
 - Date fields, merge fields and date symbols in Browse can show the
   fixed named month and weekday presets in month-first English (see
   data-format.md). OpenMaker takes names from the file's locale for
@@ -735,6 +754,15 @@ Browse shows no authoring part tabs or object kind captions.
 - For a Text equality between two Text fields, one nonempty line
   on each side must match. CR, LF, U+2028 and U+2029 separate lines.
   Each related record appears once even if several lines match.
+  Two lines match when the calculation's collation and the form the
+  target field's value index keys text in both find them equal
+  (query-program.md 7.2): a target indexed in Unicode raw (2) keeps
+  case, and one in System (1) or Unicode standard (3) keeps accents
+  ([#2044](https://github.com/OpenMaker-Dev/openmaker/issues/2044)).
+  A target in a tailored language, whose keys OpenMaker does not build,
+  compares in the collation alone, so in a Swedish file `Vall` relates
+  `Wall`. That FileMaker relates through the target's index in its form
+  is inferred; raw and Unicode standard targets are unmeasured.
   The same test applies to scans and index candidates. The
   [FileMaker Pro trials](re/auto-entry.md#calculations-over-related-fields)
   used local unsorted relationships. Applying the rule to repetitions,
@@ -751,9 +779,16 @@ Browse shows no authoring part tabs or object kind captions.
   second pair are a non-global calculation with a decoded formula
   (`0x80000000`) and an unvalidated global data field that auto-enters
   a constant (`0x00010004`). Other relationships keep all predicates.
+  OpenMaker Server's scripts read such a relationship the same way,
+  Go to Related Record included
+  ([#1445](https://github.com/OpenMaker-Dev/openmaker/issues/1445)).
+  They still scan the related table for it, as for both equalities:
+  keys that share only their first 219 index bytes do not relate, and
+  a target indexed in a language the server cannot key is still read.
   FileMaker Pro returned the first matching Number in local files.
   Applying this to the full set, other returned fields, edits to the
-  global, hosted reads and OpenMaker Go is inferred.
+  global, hosted reads, server scripts and OpenMaker Go is inferred;
+  FileMaker Server is unmeasured.
 - Related sets (related fields, portal rows, calculations over related
   records) of a hosted file are resolved hop by hop over each hop's
   applied predicates. Each hop uses the host's value index when it can:
@@ -795,7 +830,9 @@ Browse shows no authoring part tabs or object kind captions.
   are read so; dates, an index the host does not have yet and a refused
   join leave each record to its own read. A text key is looked up by its
   own index key (query-program.md 7.2), on its own and in a join, not read
-  as find text: characters a find reads as operators (`#`, `.`, `=`,
+  as find text, in the form of the field's index language (in a Unicode
+  raw index `B` finds `B`, not `b`): characters a find reads as
+  operators (`#`, `.`, `=`,
   quotes, as in a paper's `50#` weight or a decimal width) are its own
   (#1068). A source key with several lines, edge spaces or other control
   characters still scans. A multiline target can be found by any of
@@ -3825,7 +3862,8 @@ Limits:
   there. Cut puts the selection on the clipboard before it is refused.
 - **Records without access through a layout** the set shows (#707):
   the account opens, and on that layout every record-bound field object,
-  related field, portal cell and merge field shows `<No Access>`, with no
+  related field, portal cell and merge field shows `<No Access>` (a text
+  object's layout calculation too [I]), with no
   editor and no Tab stop, while the layout's labels and shapes draw and
   the found set's count shows, as FileMaker Pro 26.0.3 draws it. No hide
   condition, conditional format, calculated label or tooltip is evaluated
