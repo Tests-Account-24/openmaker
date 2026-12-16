@@ -1435,6 +1435,7 @@ impl<'a> WorkerHost<'a> {
         if let Some(draft) = draft {
             let value = draft.cells.get(&saving.cell).cloned().flatten();
             draft.saved.insert(saving.cell, value);
+            draft.field_saved();
         }
     }
 

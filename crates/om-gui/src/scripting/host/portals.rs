@@ -352,7 +352,8 @@ impl WorkerHost<'_> {
             // entry in that editor, with the same pending match and key.
             // So is another insert into the field an insert began a line
             // with on the creation row (script-runtime.md 13.24, #2017),
-            // whether or not the window has shown that line yet.
+            // whether or not the window has shown that line yet. Only that
+            // field: the window marks every cell the user edits as typed.
             Row::New(id)
                 if access.can_create_in_table(key.table)
                     && access.modifies_field_id(key.table, key.field) =>
@@ -371,7 +372,10 @@ impl WorkerHost<'_> {
                     || draft.occurrence != field.occurrence
                     || !key.matches(draft)
                     || !draft.typed.contains(&field.field)
-                    || !(assigned || draft.inserted_line)
+                    || !(assigned
+                        || draft
+                            .inserted_line
+                            .is_some_and(|line| line.field == field.field))
                 {
                     return None;
                 }
@@ -1750,7 +1754,7 @@ impl WorkerHost<'_> {
                     begun: None,
                     matched: false,
                     initial_number: None,
-                    inserted_line: false,
+                    inserted_line: None,
                     creation_parent: None,
                     first_related_key: None,
                     related_self: None,
@@ -2096,7 +2100,7 @@ impl WorkerHost<'_> {
                         begun: None,
                         matched: false,
                         initial_number: None,
-                        inserted_line: false,
+                        inserted_line: None,
                         creation_parent: None,
                         first_related_key: None,
                         related_self,
@@ -2156,7 +2160,7 @@ impl WorkerHost<'_> {
                         begun: None,
                         matched: true,
                         initial_number,
-                        inserted_line: false,
+                        inserted_line: None,
                         creation_parent: parent,
                         first_related_key: first_related.map(|(key, _)| key),
                         related_self: None,

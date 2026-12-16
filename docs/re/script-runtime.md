@@ -2775,8 +2775,10 @@ creating Attachments; its option word is 257.
   its field is left. Selecting row 3 again left the price before the
   second insert, and only the readings after each insert were taken.
   [U] When an entered new line starts contributing to the count,
-  the trigger sequence for inserts, and counts across windows,
-  transactions and hosted files.
+  whether Set Field on it after its field was left keeps it counted,
+  what an insert into another field of it does, the trigger sequence
+  for inserts, and counts across windows, transactions and hosted
+  files.
 - [O] In FileMaker Pro 26.1.1 on macOS, a local Browse layout had a
   popover holding two saved rows. Go to Field entered the related
   Number, Go to Portal Row [2] without Select chose row 2, and Go to

@@ -2518,11 +2518,15 @@ first insert there gives 2/1. Selecting the new line again leaves
 the price, and a second insert into it gives 2/2. Count and Sum
 keep the saved prices, and Revert returns to 0/0 with the stored
 records unchanged. OpenMaker counts such a line once its field is left, when
-a step or the user saves its value. FileMaker was read only before
-and after that point, so this rule is inferred. Insert Calculated
-Result begins lines through the same draft and follows the same
-rule, but its count was not compared with FileMaker. A later insert
-into the line must name the field the line began with.
+a step or the user saves its value, and keeps counting it until it is
+committed or discarded, even after a later Set Field replaces the
+saved value. FileMaker was read only before and after that point, and
+not for Set Field on such a line, so this rule is inferred. Insert
+Calculated Result begins lines through the same draft and follows the
+same rule, but its count was not compared with FileMaker. A later
+insert into the line must name the field the line began with. Into
+another field of the line, even one the user typed into, it returns 3
+and keeps what was typed.
 Insert Text into a line begun by Set Field follows Insert Calculated
 Result's rule for that case, which is inferred for Insert Text. Empty
 text on a portal row is refused (3). Commit after these inserts, the

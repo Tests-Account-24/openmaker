@@ -4778,7 +4778,7 @@ mod tests {
             begun: None,
             matched: false,
             initial_number: None,
-            inserted_line: false,
+            inserted_line: None,
             creation_parent: None,
             first_related_key: None,
             related_self: None,

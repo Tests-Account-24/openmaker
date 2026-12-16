@@ -131,10 +131,8 @@ pub(crate) struct RelatedDraft {
     /// Its defaults can contribute before the first field save (13.24).
     pub initial_number: Option<u64>,
     /// Insert Text or Insert Calculated Result with Select began this
-    /// record on its portal's creation row. A later insert into the same
-    /// field is another entry in its editor, and the record counts as
-    /// open only once a cell of it is saved ([`Self::entering`]).
-    pub inserted_line: bool,
+    /// record on its portal's creation row ([`InsertedLine`]).
+    pub inserted_line: Option<InsertedLine>,
     /// The stored parent (base table and record) of a script-created
     /// draft reached through an intermediate occurrence.
     pub creation_parent: Option<(u64, u64)>,
@@ -154,6 +152,22 @@ pub(crate) struct RelatedDraft {
     /// For a record to create: what its own file's rules enter, computed
     /// before its commit (#1047, [`PreparedDraft`]).
     pub prepared: Option<PreparedDraft>,
+}
+
+/// A line an insert began on a portal's creation row
+/// ([`RelatedDraft::inserted_line`],
+/// [#2017](https://github.com/OpenMaker-Dev/openmaker/issues/2017)).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct InsertedLine {
+    /// The field the insert entered. A later insert into that field is
+    /// another entry in its editor; one into another field of the line,
+    /// even one the user typed into, is not.
+    pub field: u64,
+    /// A field save of the line passed (its OnObjectSave stage, in a step
+    /// or in the window). The line then counts as open until it is
+    /// committed or discarded, even after a Set Field supersedes that save
+    /// and `saved` forgets it ([`RelatedDraft::entering`]).
+    pub left: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -242,7 +256,15 @@ impl RelatedDraft {
     /// field is left is inferred
     /// ([#2017](https://github.com/OpenMaker-Dev/openmaker/issues/2017)).
     pub fn entering(&self) -> bool {
-        self.inserted_line && self.record.is_none() && self.saved.is_empty()
+        self.record.is_none() && self.inserted_line.is_some_and(|line| !line.left)
+    }
+
+    /// A field save of this record passed: an inserted line counts as
+    /// open from now on ([`InsertedLine::left`]).
+    pub fn field_saved(&mut self) {
+        if let Some(line) = &mut self.inserted_line {
+            line.left = true;
+        }
     }
 
     /// A refused save exposes the entry to List and numeric totals

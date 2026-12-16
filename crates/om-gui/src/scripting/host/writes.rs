@@ -26,7 +26,7 @@ use om_data::runtime::{ErrorCode, FieldRef, HostError, HostResult, Mode};
 
 use super::portals::{InsertEditor, Target};
 use super::{data_error, WorkerHost, FIELD_LOCKED};
-use crate::scripting::{DraftKey, InsertedEntry};
+use crate::scripting::{DraftKey, InsertedEntry, InsertedLine};
 
 /// "Repetition number is invalid" (Set Field past the field's
 /// repetitions, as on FileMaker Server).
@@ -173,7 +173,10 @@ impl WorkerHost<'_> {
             draft.first_totals.remove(&field.field);
         }
         if matches!(target, Target::Create) {
-            draft.inserted_line = true;
+            draft.inserted_line = Some(InsertedLine {
+                field: field.field,
+                left: false,
+            });
             row.identity = Some(crate::scripting::PortalIdentity::New(draft.key));
         }
         row.field = Some(object);
