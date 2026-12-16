@@ -1142,8 +1142,12 @@ Browse shows no authoring part tabs or object kind captions.
     ([#2143](https://github.com/OpenMaker-Dev/openmaker/issues/2143)).
     While the primary mouse button is down, wherever the press began, a
     button draws its plain state, Normal or Checked, and it hovers again
-    once the button is released over it. FileMaker Pro's transitions are
-    unmeasured, so this is OpenMaker's choice.
+    once the button is released over it. If the window loses focus during
+    a press and the release never arrives, egui still counts the button
+    down, so it stays in its plain state until the next primary release.
+    Only the primary button is held back on purpose; egui itself can drop
+    Hover during a long secondary-button hold. FileMaker Pro's transitions
+    are unmeasured, so this is OpenMaker's choice.
   - A bar segment that performs nothing hovers like the others, and still
     takes no click or keyboard focus.
   - **Not covered**, drawn Normal as before: buttons that perform nothing
@@ -1155,8 +1159,9 @@ Browse shows no authoring part tabs or object kind captions.
   - OpenMaker Go has no pointer that rests over a button. A tap reaches the
     window only once the touch gesture is recognized: it moves the pointer
     and presses and releases in one pass, and the pointer leaves in the
-    next (`mobile/core/src/surface.rs`). So a tapped button draws Hover in
-    that one frame at most, and a finger held on it changes nothing.
+    next (`mobile/core/src/surface.rs`). So a tapped button can draw Hover
+    briefly, until the pass after the pointer leaves (egui keeps the last
+    position for that pass), and a finger held on it changes nothing.
 - The occurrence mapping accepts only the catalog encoding verified in real
   files; other encodings report an error.
 
