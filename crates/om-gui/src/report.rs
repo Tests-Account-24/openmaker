@@ -5278,11 +5278,18 @@ pub(crate) fn prepare_page(
             objects: Vec::new(),
         };
         if let Some(offset) = placement.body_offset {
-            // A page break is not a border of the body.
+            // A page break is not a border of the body. The plan puts each
+            // later piece on the next page.
             if offset > 0.0 {
                 prepared.style.border_width[0] = Some(0.0);
             }
-            if offset + placement.height < part.height - SLIDE_EPSILON {
+            let continues = plan.pages.get(page + 1).is_some_and(|next| {
+                next.iter().any(|p| {
+                    (p.part, p.record) == (placement.part, placement.record)
+                        && p.body_offset.is_some_and(|later| later > offset)
+                })
+            });
+            if continues {
                 prepared.style.border_width[2] = Some(0.0);
             }
         }

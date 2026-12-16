@@ -147,9 +147,12 @@ with `0x80` ([layout model 4.3](re/layout-model.md#43-parts)).
 
 Error 3 refuses such a body with content that needs more than page one,
 another part flag (`0x400` included), several records or other parts.
-Any other part that would shrink from a saved height taller than that
-space is refused too unless it has `0x80` ([portable PDF](portable-pdf.md)
-describes that case). Parts that fit on a page print at their height
+Any other part is refused too when it has no `0x80`, was saved taller
+than the space between the header and footer of the page it prints on
+(on page one, its title header and footer where the layout has them),
+and shrinks there as measured on that page ([portable PDF](portable-pdf.md) describes the `0x80` case). A
+short row after a title cover is checked against the ordinary page it
+moves to, not the cover. Parts that fit on a page print at their height
 after sliding with or without the bit. Whether FileMaker Pro does the
 same with several records is unmeasured. The header, the space each page
 holds and the 1,000-page bound are inferred or OpenMaker's choice.

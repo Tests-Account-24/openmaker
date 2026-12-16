@@ -2694,11 +2694,37 @@ fn desktop_pdf_continues_a_fixed_body_only_at_a_clear_break_and_checks_overflow(
         assert_eq!(hidden.pages[1][0].body_offset, Some(720.0));
         tall.objects.objects[0].flags &= !om_layout::sliding::NON_PRINTING;
     }
+    // A break 1/128 pt above the body's end still has no border: the plan
+    // continues the body on page two.
+    let mut edge = tall.clone();
+    edge.parts[0].height = 720.0078125;
+    edge.objects.root = vec![1];
+    edge.objects.objects.truncate(1);
+    edge.objects.objects[0].bounds = Some(rect(12.0, 20.0, 100.0, 20.0));
+    let mut framed = style(12.0, false, None);
+    rounded(&mut framed, 0.0, 6, 2.0, Color::default());
+    edge.parts[0].style = Some(framed);
+    let plan = om_layout::pagination::paginate(&edge, 1, paper.clone(), &[]).unwrap();
+    let edges: Vec<_> = (0..2)
+        .map(|page| {
+            let mut content =
+                |o: &LayoutObject, _: crate::report::ContentContext| Ok(o.text.clone().unwrap());
+            let pictures = Default::default();
+            let page =
+                crate::report::prepare_page(&edge, &plan, page, &pictures, &mut content).unwrap();
+            let body = (page.parts.iter())
+                .find(|part| part.style.border_width[1] == Some(2.0))
+                .unwrap();
+            (body.style.border_width[0], body.style.border_width[2])
+        })
+        .collect();
+    assert_eq!(edges, [(Some(2.0), Some(0.0)), (Some(0.0), Some(2.0))]);
 
     // #1385: one record's 3,348 pt sliding body with a footer, on US
     // Letter landscape at 90%. FileMaker Pro printed one page with part
     // flag 0x80 and six without it. Page one's text was the same in both
-    // and each later page held only the footer (layout-model.md 4.3).
+    // and each later page's text was probably the footer's
+    // (layout-model.md 4.3).
     let mut sliding = tall.clone();
     sliding.parts = vec![
         Part {
