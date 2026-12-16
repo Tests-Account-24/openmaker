@@ -232,9 +232,12 @@ impl Line<'_> {
 
     /// The script of `mReserved`, with the file it is in when it is in
     /// another file: a file reference under `20` with `kFileReference`, as
-    /// the runtime reads it.
+    /// the runtime reads it for the steps that perform a script (1, 164,
+    /// 210). Install OnTimer Script (148) schedules a script of this file
+    /// whatever `20` holds.
     fn script(&self) -> String {
-        if self.has(flag::FILE_REFERENCE)
+        if matches!(self.step.id(), 1 | 164 | 210)
+            && self.has(flag::FILE_REFERENCE)
             && self.step.data_leaf(StepData::FILE_REFERENCES).is_some()
         {
             return other_files_script(self.data_source());
@@ -249,8 +252,13 @@ impl Line<'_> {
     fn data_source(&self) -> Option<String> {
         let node = self.step.data_leaf(StepData::FILE_REFERENCES)?;
         let bytes = node_bytes(node)?;
+        // As the runtime reads it (`specs::data_source`): the count must
+        // match the bytes, so a reference with trailing bytes names nothing.
         let (&len, segment) = bytes.split_first()?;
-        let id = om_hbam::serial::decode(segment.get(..usize::from(len))?)?;
+        if segment.len() != usize::from(len) {
+            return None;
+        }
+        let id = om_hbam::serial::decode(segment)?;
         Some(
             self.names
                 .data_source_name(id)

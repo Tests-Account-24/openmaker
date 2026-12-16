@@ -23,6 +23,10 @@ use crate::meta::{self, SummaryDef};
 
 /// Option bits of the field definition (schema-path.md 5.5).
 /// A serial number generated on creation (`0x2`) or on commit (`0x200`).
+/// The longest data source name, in stored bytes, that step text shows: far
+/// above the names FileMaker makes, small enough that a script naming one
+/// source in many steps stays within the text limits.
+const MAX_SOURCE_NAME_BYTES: usize = 1024;
 const AUTO_ENTER_SERIAL: u32 = 0x202;
 const AUTO_ENTER_CALCULATION: u32 = 0x8;
 const GLOBAL: u32 = 0x1_0000;
@@ -279,7 +283,16 @@ pub fn calc_schema(tree: &KeyTree<'_>, catalog: &Catalog, file_name: &str) -> Ca
             let Some(id) = om_hbam::serial::decode(source.segment.0).filter(|id| *id != 0) else {
                 continue;
             };
-            if let Some(name) = source.get(0x10).and_then(Node::text).and_then(Result::ok) {
+            // Steps copy the name into their text, so a long one from a
+            // hostile catalog would grow every step that names its source:
+            // it is bounded before it is decoded, and a longer one stays
+            // unnamed (`<unknown>`, the stored ids kept).
+            let name = source
+                .get(0x10)
+                .filter(|name| name.assembled_at_most(MAX_SOURCE_NAME_BYTES).is_some())
+                .and_then(Node::text)
+                .and_then(Result::ok);
+            if let Some(name) = name {
                 schema.add_data_source(id, name);
             }
         }
@@ -823,7 +836,12 @@ mod tests {
                 [DATA_SOURCES as u8],
                 vec![OwnedNode::list(
                     [5],
-                    vec![source(&[1], "First"), source(&[0x80, 0x00], "Second")],
+                    vec![
+                        source(&[1], "First"),
+                        // Past the bound steps copy: left unnamed.
+                        source(&[2], &"x".repeat(MAX_SOURCE_NAME_BYTES + 1)),
+                        source(&[0x80, 0x00], "Second"),
+                    ],
                 )],
             )],
         )

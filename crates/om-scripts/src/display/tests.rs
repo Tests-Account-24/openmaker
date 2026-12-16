@@ -401,6 +401,31 @@ fn another_files_script_shows_its_file_and_not_this_files_script() {
         shown(&step),
         "Perform Script [ Specified: From list ; “Go to Entry Field” ; Parameter: ]"
     );
+    // A reference with bytes past its count names no file, as at run time.
+    step.flags |= flag::FILE_REFERENCE;
+    step.set_data_leaf(
+        StepData::FILE_REFERENCES,
+        Some(OwnedNode::leaf([0x20], [1, 1, 0x63])),
+    );
+    assert!(
+        shown(&step).contains("; <unknown> from file: <unknown> ;"),
+        "{}",
+        shown(&step)
+    );
+    // Install OnTimer Script schedules this file's script whatever `20`
+    // holds.
+    let mut timer = ScriptStep::new(148);
+    timer.flags |= flag::FILE_REFERENCE;
+    timer.set_script_key(StoredKey::from_serial_id(2));
+    timer.set_data_leaf(
+        StepData::FILE_REFERENCES,
+        Some(OwnedNode::leaf([0x20], [1, 1])),
+    );
+    assert!(
+        shown(&timer).contains("“Go to Entry Field”"),
+        "{}",
+        shown(&timer)
+    );
 }
 
 /// Send Mail through the email client shows as FileMaker Pro 26.0.3 shows
