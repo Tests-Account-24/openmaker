@@ -68,6 +68,8 @@ signal-hook = "0.4"
 [target.'cfg(windows)'.dependencies]
 # File identity and link count on open handles.
 winapi-util = "0.1.11"
+# Query the access granted to an open export file (Apache-2.0 WITH LLVM-exception).
+winx = "0.36.5"
 
 [dev-dependencies]
 # Trees written page by page, out of order across their pages, for the

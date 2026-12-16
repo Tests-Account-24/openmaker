@@ -721,13 +721,12 @@ pub enum Kind {
 /// `crate::staged`), or a file the caller made, which it then publishes
 /// itself (the desktop's unnamed copy).
 ///
-/// A caller's file must be empty, open for reading and writing at any
-/// position, not for appending (refused before anything is written: a walk
-/// writes its pages at offsets; on systems other than Unix this is not
-/// checked), and the caller's alone while the export fills it: what
-/// another holder of the same file writes meanwhile cannot be seen, and can
-/// be overwritten or make the export wrong. It is written from its first
-/// byte and checked to be as long as the export.
+/// A caller's file must be empty and open for reading and writing at any
+/// position. A walk writes its pages at offsets, so Unix and Windows refuse
+/// an append-only handle before writing. The caller must keep the file to
+/// itself while the export fills it. Concurrent writes can be overwritten
+/// or make the export wrong. The export starts at the first byte and checks
+/// the final length.
 pub enum Target<'t, 'd> {
     #[allow(
         dead_code,
@@ -815,7 +814,18 @@ fn appends(file: &File) -> Result<bool, ExportError> {
         let flags = rustix::fs::fcntl_getfl(file).map_err(|e| ExportError::Io(e.into()))?;
         Ok(flags.contains(rustix::fs::OFlags::APPEND))
     }
-    #[cfg(not(unix))]
+    #[cfg(windows)]
+    {
+        use std::os::windows::io::AsHandle;
+        use winx::file::{query_access_information, AccessMode};
+
+        // An ordinary writable handle can also append. Only a handle
+        // without FILE_WRITE_DATA forces writes to the end after a seek.
+        let access = query_access_information(file.as_handle()).map_err(ExportError::Io)?;
+        Ok(access.contains(AccessMode::FILE_APPEND_DATA)
+            && !access.contains(AccessMode::FILE_WRITE_DATA))
+    }
+    #[cfg(not(any(unix, windows)))]
     {
         let _ = file;
         Ok(false)
