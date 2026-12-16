@@ -35,8 +35,12 @@ own chrome uses are in [design.md](design.md). Related notes:
   its window is in front, since the system menu says nothing before it
   opens; after a read that failed it asks again when the window next comes
   to the front. Elsewhere, and in the GUI tests, which run without a native
-  window, the menu bar is drawn inside each window. The window title is the
-  platform's own.
+  window, the menu bar is drawn inside each window. There a Scripts menu
+  with more scripts than the window has room for keeps Script Workspace
+  below the menu bar and scrolls its scripts, as File > Favorites and
+  Window > Show Window scroll theirs. FileMaker Pro's menus are the
+  platform's, which show scroll arrows; how FileMaker Pro 26 lays out a
+  long Scripts menu is unmeasured. The window title is the platform's own.
 - Show/Hide Toolbars changes the status toolbar and layout bar together.
   Lock disables View > Status Toolbar and its shortcut in the current
   window until a script changes the lock. `Get ( StatusAreaState )` returns
