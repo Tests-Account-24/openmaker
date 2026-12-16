@@ -30,7 +30,7 @@
 
 use std::sync::Arc;
 
-use om_calc::eval::{CalcHost, Context, FieldId, FieldInfo, Repetition, Storage, Variables};
+use om_calc::eval::{CalcHost, Context, FieldId, FieldInfo, Storage, Variables};
 use om_calc::{CalcError, Locale, Value, ValueType};
 use om_hbam::OwnedNode;
 
@@ -572,7 +572,7 @@ pub struct UrlRequest {
     /// [`crate::runtime::curl::key`] (case-folded name, repetition): empty
     /// for a variable that is not set. A reference that does not name a
     /// variable has none, and the request is refused (3).
-    pub variables: Vec<((String, Repetition), Value)>,
+    pub variables: Vec<((String, om_calc::eval::Repetition), Value)>,
     /// The file's formats: a variable holding a number, date, time or
     /// timestamp is sent as its text in them, as `GetAsText` gives it.
     pub locale: Locale,
