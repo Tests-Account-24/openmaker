@@ -809,6 +809,12 @@ Each of these cost a debugging round:
   invisible and absent from the AccessKit tree, so kittest needs two extra
   `run_steps` before querying or rendering them. `Modal::should_close()`
   fires on kittest's synthesized click that opened it.
+- egui keeps a popup on screen by its size in the frame before. A menu
+  that grows taller than the room below its button (its rows arriving,
+  as the Scripts menu's do once the catalog is read) is drawn in its old
+  place the frame it grows and moved up the frame after, so a kittest
+  click aimed from that frame lands on another row. Make the harness tall
+  enough for the whole menu (`client_portals.rs`'s `run_script` checks).
 - `Popup::from_response` makes the popup an AccessKit child of its
   widget. For a widget in the document's zoom layer, whose AccessKit node
   carries the zoom transform, the popup's items (already in window points)
