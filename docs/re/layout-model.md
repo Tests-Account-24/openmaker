@@ -2330,10 +2330,11 @@ Meetings' Meeting Details; reading equal x and y as one circular radius is
 inferred]. [O] In a third-party file, rounded rectangles (type 6, 5.3)
 also have equal horizontal and vertical radii in the four `coordVal`
 properties of their normal self component (`om-layout`, `Layout::object_property`).
-[I] In print, the radii of rounded rectangles and other frames determine
-both the fill and the border outline. A shared circular radius larger than
-half the frame's smaller side is reduced to it, as in CSS. FileMaker Pro's
-printed and PDF output for rounded frames is unmeasured.
+[I] In Browse and print, a uniform solid border follows the rounded fill
+inside the frame's bounds. A shared circular radius larger than half the
+frame's smaller side is reduced to it, as in CSS. [U] FileMaker Pro's
+exact stroke placement in Browse and its printed and PDF output for
+rounded frames are unmeasured.
 
 #### Numeric style values checked against file-contained themes
 

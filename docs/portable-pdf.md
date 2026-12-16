@@ -1217,8 +1217,8 @@ Refused (error 3, before any output file or print job):
 
 This print geometry is inferred from the layout model. FileMaker Pro's
 printed and PDF output for rounded frames is unmeasured. OpenMaker's
-Browse mode rounds the fill but draws straight borders
-([#1273](https://github.com/OpenMaker-Dev/openmaker/issues/1273)).
+[Browse mode](desktop-client.md#browse-mode) also draws uniform solid
+borders inside rounded frames. It uses the top-left radius throughout.
 
 ## Translucent colors
 
