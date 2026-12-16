@@ -8,7 +8,7 @@ use std::collections::HashMap;
 
 /// The Contacts names of the reference captures: occurrence `Contacts`
 /// (0xd00002) on table 0x8002 (base table `Contacts`), layout 3 `Contact
-/// Details`, script 2 `Go to Entry Field`.
+/// Details`, script 2 `Go to Entry Field`; and data source 1 `Invoices`.
 struct Contacts {
     names: NameTable,
     layouts: HashMap<u64, (&'static str, &'static str)>,
@@ -61,6 +61,9 @@ impl StepNames for Contacts {
     }
     fn find_table(&self, name: &str) -> Lookup {
         Lookup::by_name([(0x8002, "Contacts")], name)
+    }
+    fn data_source_name(&self, id: u64) -> Option<&str> {
+        (id == 1).then_some("Invoices")
     }
 }
 
@@ -365,6 +368,64 @@ fn file_paths_and_data_sources_show_quoted() {
         Some(OwnedNode::leaf([0x20], [1, 2])),
     );
     assert_eq!(shown(&close), "Close File [ <unknown> ]");
+    close.set_data_leaf(
+        StepData::FILE_REFERENCES,
+        Some(OwnedNode::leaf([0x20], [1, 1])),
+    );
+    assert_eq!(shown(&close), "Close File [ “Invoices” ]");
+}
+
+/// A script of another file is that file's id: this file's script with the
+/// same id is not it, and its name is not in this file.
+#[test]
+fn another_files_script_shows_its_file_and_not_this_files_script() {
+    let names = Contacts::new();
+    // Script 2 of data source 1; this file's script 2 is Go to Entry Field.
+    let mut step = ScriptStep::new(1);
+    step.set_script_key(StoredKey::from_serial_id(2));
+    step.set_data_leaf(
+        StepData::FILE_REFERENCES,
+        Some(OwnedNode::leaf([0x20], [1, 1])),
+    );
+    assert_eq!(
+        shown(&step),
+        "Perform Script [ Specified: From list ; <unknown> from file: “Invoices” ; Parameter: ]"
+    );
+    // The text form carries both ids and reads back.
+    let text = step_text(&step, &names);
+    let back = parse_record(&text, &names, Origin::ThisFile).unwrap();
+    assert_eq!(canonical(&back), canonical(&step), "{text}");
+    // Without `kFileReference` the runtime performs this file's script 2.
+    step.flags &= !flag::FILE_REFERENCE;
+    assert_eq!(
+        shown(&step),
+        "Perform Script [ Specified: From list ; “Go to Entry Field” ; Parameter: ]"
+    );
+    // A reference with bytes past its count names no file, as at run time.
+    step.flags |= flag::FILE_REFERENCE;
+    step.set_data_leaf(
+        StepData::FILE_REFERENCES,
+        Some(OwnedNode::leaf([0x20], [1, 1, 0x63])),
+    );
+    assert!(
+        shown(&step).contains("; <unknown> from file: <unknown> ;"),
+        "{}",
+        shown(&step)
+    );
+    // Install OnTimer Script schedules this file's script whatever `20`
+    // holds.
+    let mut timer = ScriptStep::new(148);
+    timer.flags |= flag::FILE_REFERENCE;
+    timer.set_script_key(StoredKey::from_serial_id(2));
+    timer.set_data_leaf(
+        StepData::FILE_REFERENCES,
+        Some(OwnedNode::leaf([0x20], [1, 1])),
+    );
+    assert!(
+        shown(&timer).contains("“Go to Entry Field”"),
+        "{}",
+        shown(&timer)
+    );
 }
 
 /// Send Mail through the email client shows as FileMaker Pro 26.0.3 shows
@@ -480,6 +541,19 @@ fn psos_callback_reads_and_writes_the_slots_filemaker_stores() {
          State: Resume ]"
     );
     assert_eq!(canonical(&pasted(&text)), canonical(&step), "{text}");
+
+    // A callback of another file (`0x400`, its data source in slot 5) is
+    // not this file's script 2.
+    let mut other = step.clone();
+    other.flags |= flag::OPTION3;
+    other.set_calculation(5, Some(&calc(&names, "\"01\"")));
+    let text = step_text(&other, &names);
+    assert!(
+        text.contains("From list ; <unknown> from file: “Invoices” ;"),
+        "{text}"
+    );
+    let back = parse_record(&text, &names, Origin::ThisFile).unwrap();
+    assert_eq!(canonical(&back), canonical(&other), "{text}");
 
     step.set_list_value(6, Some(1));
     step.set_calculation(7, Some(&calc(&names, "\"Other\"")));

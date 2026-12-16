@@ -374,6 +374,17 @@ Steps must nest (If/End If, Loop/End Loop, transactions). Problems come
 back as `diagnostics` with the line each is on. Step XML is not read in
 this version. Limits: 8 MiB of text and 20,000 steps, as for a paste.
 
+A step that performs a script of another file shows the data source by
+this file's name for it and the script as `<unknown>`: `Perform Script [
+Specified: From list ; <unknown> from file: “Invoices” ; … ]`. The step
+stores the other file's script id, and `get_script` does not open that
+file to name it. Its `Stored …` options keep both ids, so the line
+unchanged keeps the step. An edited Perform Script line, which may only
+name objects, is refused. A Perform Script on Server callback is not
+checked yet: changing only its data source's name keeps the stored
+callback as it was
+([#1937](https://github.com/OpenMaker-Dev/openmaker/issues/1937)).
+
 ### New fields
 
 `create_field` adds a **normal field with stored values** of a scalar
