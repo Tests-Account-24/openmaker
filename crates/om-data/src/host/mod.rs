@@ -1195,6 +1195,10 @@ impl CalcHost for FileHost<'_> {
             })
     }
 
+    fn unavailable_input(&self) -> Option<&std::cell::Cell<bool>> {
+        self.file.source.unavailable_input()
+    }
+
     fn variables(&mut self, scope: VarScope) -> &mut Variables {
         self.vars.scope(scope)
     }

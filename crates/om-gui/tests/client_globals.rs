@@ -208,6 +208,16 @@ fn a_step_cannot_write_the_empty_substitute_for_an_unreadable_text_cell() {
                 r#"If ( IsValid ( Tasks::Name ) ; "empty" ; "invalid" )"#,
             ),
             set_variable("$replace", "Get ( LastError )"),
+            set_variable("$bad", r#"Tasks::Name & "suffix""#),
+            set_variable("$$saved", "$BAD"),
+            set_field(SETTING, "$bad"),
+            set_variable("$direct", "Get ( LastError )"),
+            // Reassigning the original leaves the copy unsafe. The same
+            // text from a literal can be written.
+            set_variable("$bad", r#""?suffix""#),
+            set_field(SETTING, "$$saved"),
+            set_variable("$later", r#"Get ( LastError ) & "/" & Tasks::Setting"#),
+            set_field(SETTING, "$bad"),
             // An absent cell is empty. Skipping the branch that reads
             // Name lets the next edit and its commit go ahead.
             set_field(
@@ -215,7 +225,10 @@ fn a_step_cannot_write_the_empty_substitute_for_an_unreadable_text_cell() {
                 "If ( IsEmpty ( Tasks::Code ) ; Tasks::Count + 1 ; Length ( Tasks::Name ) )",
             ),
             ScriptStep::new(75),
-            show(r#"$copy & "/" & $replace & "/" & Get ( LastError ) & "/" & Tasks::Setting"#),
+            show(
+                r#"$copy & "/" & $replace & "/" & $direct & "/" & $later & "/" &
+                   Get ( LastError ) & "/" & Tasks::Setting"#,
+            ),
         ],
     );
     let mut root = fixture::tree(&[script], true);
@@ -226,7 +239,7 @@ fn a_step_cannot_write_the_empty_substitute_for_an_unreadable_text_cell() {
         assert!(app.state().error().is_none(), "{:?}", app.state().error());
         app.state().is_settled()
     });
-    expect(&mut app, "Read stored text", "3/3/0/kept");
+    expect(&mut app, "Read stored text", "3/3/3/3/kept/0/?suffix");
     let file = HbamFile::open(hosted.file()).unwrap();
     let rows = records(&file.key_tree().unwrap(), TABLE);
     assert_eq!(rows[0].text(fixture::COUNT).unwrap().unwrap(), "4");

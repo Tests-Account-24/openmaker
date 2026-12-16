@@ -314,8 +314,20 @@ impl Runtime {
         } else {
             Value::empty_text()
         };
-        self.variables(host, &name).set(&name, repetition, value);
+        self.assign_result(host, &name, repetition, value);
         Exec::ok()
+    }
+
+    fn assign_result(
+        &mut self,
+        host: &mut dyn ScriptHost,
+        name: &str,
+        repetition: Repetition,
+        value: Value,
+    ) {
+        let unavailable = host.unavailable_input().is_some_and(|flag| flag.get());
+        self.variables(host, name)
+            .set_calculated(name, repetition, value, unavailable);
     }
 
     /// The map a variable name selects for the current frame.
@@ -415,7 +427,7 @@ impl Runtime {
             } else {
                 value
             };
-            self.variables(host, &name).set(&name, repetition, value);
+            self.assign_result(host, &name, repetition, value);
             return Exec::ok();
         }
         if step.field_spec().is_some_and(|s| s.is_variable()) {
@@ -443,8 +455,13 @@ impl Runtime {
     ) -> Value {
         let cx_locale = host.locale().clone();
         let today = host.today();
-        let current = self.variables(host, name).get(name, repetition).cloned();
-        match current {
+        let (current, unavailable) = self.variables(host, name).read(name, repetition);
+        if unavailable {
+            if let Some(input) = host.unavailable_input() {
+                input.set(true);
+            }
+        }
+        match current.cloned() {
             Some(old) if old.value_type() != ValueType::Container => {
                 let cx = Ctx::new(&cx_locale, today);
                 let mut text = old.to_text(&cx).into_string();

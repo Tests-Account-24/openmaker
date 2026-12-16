@@ -349,6 +349,10 @@ impl CalcHost for ScriptCalc<'_> {
         }
     }
 
+    fn unavailable_input(&self) -> Option<&std::cell::Cell<bool>> {
+        self.host.unavailable_input()
+    }
+
     fn variables(&mut self, scope: VarScope) -> &mut Variables {
         match scope {
             VarScope::Local => self.locals,

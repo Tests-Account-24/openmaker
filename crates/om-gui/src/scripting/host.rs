@@ -5160,6 +5160,10 @@ impl CalcHost for WorkerHost<'_> {
         })
     }
 
+    fn unavailable_input(&self) -> Option<&std::cell::Cell<bool>> {
+        Some(&self.unavailable_read)
+    }
+
     /// The script's variables ([`Self::lend`]) while a report row is
     /// evaluated (`report_record`). Everything else the step evaluates, a
     /// Browse portal filter in Print's checks before the report say, keeps
