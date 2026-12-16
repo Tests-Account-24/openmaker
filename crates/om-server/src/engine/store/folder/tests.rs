@@ -454,7 +454,7 @@ fn a_part_the_system_refuses_to_read_is_named_with_its_owner_and_mode() {
     ] {
         let path = dir.join(part);
         let mode = std::fs::metadata(&path).unwrap().permissions().mode();
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0)).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o000)).unwrap();
         let said = open().map(drop).unwrap_err().to_string();
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(mode)).unwrap();
         eprintln!("{part}: {said}");
@@ -1306,7 +1306,7 @@ fn a_compaction_that_fails_at_an_open_refuses_the_start() {
             sim.place(sim.steps() + k, fault);
             let opened = try_open(&sim);
             // Past the compaction's last call the fault applies to.
-            if sim.fired().get(&fault).is_none() {
+            if !sim.fired().contains_key(&fault) {
                 assert!(opened.is_ok(), "{fault:?} at call {k}: {:?}", opened.err());
                 continue;
             }
@@ -1462,7 +1462,7 @@ fn a_disk_that_fills_during_an_import_says_so() {
         let folder = open(&sim);
         sim.place(sim.steps() + k, Fault::NoSpace);
         let held = folder.hold(NAME, Cursor::new(&source));
-        if sim.fired().get(&Fault::NoSpace).is_none() {
+        if !sim.fired().contains_key(&Fault::NoSpace) {
             continue;
         }
         match held {
