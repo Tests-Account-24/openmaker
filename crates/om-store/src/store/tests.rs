@@ -7885,6 +7885,141 @@ fn a_latched_failure_of_the_page_file_during_a_copy_stops_the_store() {
         .is_err());
 }
 
+/// A failure the page file latches while a copy takes an answer's pages
+/// stops the store at that call (the fourth review by experiment of #1896,
+/// finding 2). The leader's state and the member's own hold values that
+/// spill to overflow pages, none in common, so the copy takes more pages
+/// than it set aside as it began, the rest a chunk at a time; it is walked
+/// one page an answer, and the growth of the member's page file for the
+/// first answer whose chunk needs one fails to write. (A copy's page write
+/// that fails latches nothing: nothing names the page, and the copy is
+/// dropped.) The next open works, on the member's own state. With
+/// `take_state`'s stop left out, the copy was dropped and the member went
+/// on with a page file that refuses every later write.
+#[test]
+fn a_latched_failure_of_the_page_file_as_a_copy_takes_its_pages_stops_the_store() {
+    // A file named `name`, then changes of six values of `byte` that spill
+    // to overflow pages each, through entry `n`.
+    let spilled = |n: u64, name: &[u8], byte: u8| {
+        let mut out = vec![(
+            1,
+            Payload::File(FileEvent::Added {
+                name: name.to_vec(),
+                flags: 0,
+                page0: vec![7; 16],
+            }),
+        )];
+        for i in 2..=n {
+            let edits = (0..6u64)
+                .map(|k| {
+                    let key = (i * 6 + k).to_be_bytes().to_vec();
+                    Edit::leaf(vec![b"v".to_vec(), key], vec![byte; 7_000])
+                })
+                .collect();
+            let change = Change {
+                edits,
+                ..Change::default()
+            };
+            out.push((1, Payload::Change(change)));
+        }
+        out
+    };
+    let payloads = spilled(40, b"copied", 0x11);
+    let mine = spilled(20, b"mine", 0x22);
+    let (_, _, mut leader) = copy_member(75, &payloads);
+    let begin = |leader: &mut Store| {
+        let (sim, fs, mut member) = copy_member(76, &mine);
+        let to = member.server();
+        leader.unpin(Some(to));
+        let offered = leader.offer_state(to, 1, 1).unwrap().unwrap();
+        assert!(member
+            .begin_state_copy(offered.at, offered.trees, offered.pages, offered.digest)
+            .unwrap());
+        (sim, fs, member)
+    };
+    // One page an answer.
+    let answer = |leader: &Store, member: &Store| {
+        let want = member.state_want().unwrap();
+        leader.give_state(member.server(), 1, &want, 1).unwrap()
+    };
+    // The first answer whose pages grow the member's page file.
+    let grows = {
+        let (_, _, mut member) = begin(&mut leader);
+        (0..)
+            .find(|_| {
+                let end = member.space().end;
+                let give = answer(&leader, &member);
+                let (_, complete) = member.take_state(&give).unwrap().unwrap();
+                assert!(!complete, "the copy completed with its page file as it was");
+                member.space().end > end
+            })
+            .unwrap()
+    };
+    let (sim, fs, mut member) = begin(&mut leader);
+    for _ in 0..grows {
+        let give = answer(&leader, &member);
+        member.take_state(&give).unwrap().unwrap();
+    }
+    let give = answer(&leader, &member);
+    sim.place(sim.steps() + 1, Fault::FailWrite);
+    let taken = member.take_state(&give);
+    assert_eq!(sim.fired().get(&Fault::FailWrite).copied(), Some(1));
+    assert!(taken.is_err(), "{taken:?}");
+    assert!(
+        member
+            .stopped()
+            .is_some_and(|why| why.contains("a copy's page file failed")),
+        "{:?}",
+        member.stopped()
+    );
+    assert!(member.take_state(&give).is_err());
+    drop(member);
+    sim.restart();
+    let (again, _) = Store::open_member(fs, CONFIG, Fencing::Kept).unwrap();
+    assert_eq!(again.published().index, 20);
+}
+
+/// A failure the page file latches during an install's checks stops the
+/// store there (the fourth review by experiment of #1896, finding 2). The
+/// leader's state has a group open whose row holds four times the pages of
+/// the member's file, and the member's own row of that group none, so
+/// `PageFile::hold_install` grows the member's page file before the
+/// install's record, and the growth fails to write. The member's log holds
+/// the state's entry and is kept, so the install makes no segment before
+/// its room. The refusal (`copy_refused`) stops the store with no record
+/// written, and the next open works, on the member's own state. With that
+/// stop left out, the copy was refused and the member went on with a page
+/// file that refuses every later write.
+#[test]
+fn a_latched_failure_of_the_page_file_during_an_install_s_checks_stops_the_store() {
+    let payloads = kept_log_payloads();
+    let (sim, fs, mut member) = kept_log_store(85, &payloads, 0, (12, 60, 12));
+    let held = 4 * member.space().end;
+    let (_, _, mut leader) = kept_log_store(84, &payloads, held, (40, 40, 40));
+    let to = member.server();
+    let offered = leader.offer_state(to, 1, 1).unwrap().unwrap();
+    assert!(member
+        .begin_state_copy(offered.at, offered.trees, offered.pages, offered.digest)
+        .unwrap());
+    assert!(walk_copy(&leader, &mut member, 1, 1 << 20, &mut |_| ()));
+    sim.place(sim.steps() + 1, Fault::FailWrite);
+    let installed = member.install_state();
+    assert_eq!(sim.fired().get(&Fault::FailWrite).copied(), Some(1));
+    assert!(installed.is_err(), "{installed:?}");
+    assert!(
+        member.stopped().is_some_and(|why| why
+            .contains("a copy's install: the room the installed state and its next open need")),
+        "{:?}",
+        member.stopped()
+    );
+    assert!(member.install_state().is_err());
+    assert_eq!(install_recorded(&sim), None);
+    drop(member);
+    sim.restart();
+    let (again, _) = Store::open_member(fs, CONFIG, Fencing::Kept).unwrap();
+    assert_eq!(again.published().index, 12);
+}
+
 /// A leader for the tests of an install's room: `files` small files (ids
 /// 1 to `files`), or the few large trees of `copy_payloads(60)` when
 /// `files` is 0; with `held`, an open group on file 1 whose opening
