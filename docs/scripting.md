@@ -1335,6 +1335,31 @@ Open items:
   Insert Text with Select can enter a portal row's Number (see
   [portal focus](#portal-focus-between-desktop-scripts)). Other inserts
   fail with error 3.
+  The exception is a field entered on a saved portal row, in any
+  table. Insert Text or Insert Calculated Result with no target, or
+  naming that field, writes it through the same related editor
+  ([#2150](https://github.com/OpenMaker-Dev/openmaker/issues/2150)).
+  With Select it replaces the field's contents. Without Select the
+  text goes in at the field's selection, or at the end when there is
+  none. A saved Number 7 became 79 in FileMaker Pro 26.1.1, and the
+  same is inferred for other types. An empty value, such as Insert
+  Calculated Result with no calculation, is refused as on the
+  selected row's editor: OpenMaker stops the script with error 3
+  rather than erase the saved value or a selection in it. So is the
+  invalid result of a calculation OpenMaker cannot read (one with no
+  formula stream, or one that does not decode), whose text is `?`;
+  literal text `?` is inserted as usual. On a row
+  being created or the creation row, an insert with no target fails
+  with error 3, and a named field follows the rules above. Other steps
+  that take the active field when they have no target fail in a
+  portal row's field with error 3, not 102 (field missing). Set Field,
+  Insert Current Date, Time and User Name, the data file steps'
+  results, the clipboard steps, Insert from Index, Relookup Field
+  Contents and Sort Records by Field are among them. They leave the
+  field unchanged, and error capture catches the 3 so the script goes
+  on. A data file step still does its own work first, as for an index
+  error above: Open Data File leaves the file open and Read from Data
+  File advances the position before its result fails.
   Shared globals still address the session's value. The related insertion
   limits are OpenMaker's. FileMaker Pro 26.1.1 has not been compared for
   these cases ([#531](https://github.com/OpenMaker-Dev/openmaker/issues/531)).

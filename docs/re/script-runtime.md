@@ -2774,6 +2774,19 @@ creating Attachments; its option word is 257.
   [U] When an entered new line starts contributing to the count,
   the trigger sequence for inserts, and counts across windows,
   transactions and hosted files.
+- [O] In FileMaker Pro 26.1.1 on macOS, a local Browse layout had a
+  popover holding two saved rows. Go to Field entered the related
+  Number, Go to Portal Row [2] without Select chose row 2, and Go to
+  Field entered the Number again. The active row read 2 and the field
+  held 7. [Insert Text with no target](https://github.com/OpenMaker-Dev/openmaker/issues/2150),
+  Select off and 9 in text slot 0 returned 0 and left 79 in row 2.
+  Closing the popover then ran validation, save and field exit, and
+  Revert returned 0. [I] With no caret the insert goes at the end of
+  the row's text, as for a field of the layout's own table. [U] A Text
+  field, a caret or selection inside the text, rows being created,
+  hosted files, an empty value (Insert Calculated Result with no
+  calculation), and other steps with no target there, such as Set
+  Field.
 - Delete Portal Row without an active row is 3; with one it deletes the
   row's record (the creation row: nothing) and no row is active
   afterwards; the deletion is the parent's: Revert Record brings it back.
