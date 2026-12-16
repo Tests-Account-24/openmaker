@@ -1449,7 +1449,7 @@ impl OpenMakerApp {
         if let Err(err) = &result {
             self.fail(err);
         }
-        if layout_change_done(&result) {
+        if layout_needs_refresh(&result) {
             self.reread_file_layouts(ctx);
         }
     }
@@ -6895,33 +6895,21 @@ impl OpenMakerApp {
         }
     }
 
-    /// The host's answer to Save Layout's moved objects. Saved: they are
-    /// dropped from the canvas, the deletions and a new field or button made
-    /// meanwhile are sent next on the layout as now stored, and every window
-    /// of the file reads the layout again. The layout changed since it was
-    /// shown (306): nothing was written; the moves and the deletions made on
-    /// the same layout are dropped and the layout read again. Another
-    /// refusal keeps them, to be changed.
+    /// Only a successful reply consumes the moves and sends the next
+    /// change. A refusal keeps even the deletions not yet sent.
     fn objects_framed(
         &mut self,
         ctx: &egui::Context,
         result: Result<om_data::layout_objects::FramedObjects, DataError>,
     ) {
         self.w.layout_workspace.saving = false;
-        // The revision the moves were sent at, before they are dropped.
         let sent = self.w.layout_workspace.moved().revision;
-        let done = layout_change_done(&result);
-        if done {
-            self.w.layout_workspace.drop_moves();
-            if result.is_err() {
-                self.w.layout_workspace.drop_deletions();
-            }
+        let refresh = layout_needs_refresh(&result);
+        match &result {
+            Ok(_) => self.w.layout_workspace.drop_moves(),
+            Err(err) => self.object_edit_refused(err, sent),
         }
-        if let Err(err) = &result {
-            self.fail(err);
-            self.note_kept_drafts(err);
-        }
-        if done {
+        if refresh {
             self.reread_file_layouts(ctx);
         }
         if let Ok(framed) = result {
@@ -6940,14 +6928,14 @@ impl OpenMakerApp {
     ) {
         self.w.layout_workspace.saving = false;
         let sent = self.w.layout_workspace.new_width().and_then(|w| w.revision);
-        let done = layout_change_done(&result);
-        if done {
+        let refresh = layout_needs_refresh(&result);
+        if refresh {
             self.w.layout_workspace.drop_width();
         }
         if let Err(err) = &result {
             self.fail(err);
         }
-        if done {
+        if refresh {
             self.reread_file_layouts(ctx);
         }
         if let Ok(set) = result {
@@ -6970,7 +6958,7 @@ impl OpenMakerApp {
         let controls = self.w.layout_workspace.controls();
         let sent = controls.revision;
         let object = controls.objects.keys().next().copied();
-        let done = layout_change_done(&result);
+        let refresh = layout_needs_refresh(&result);
         if let (Ok(_), Some(object)) = (&result, object) {
             self.w.layout_workspace.control_sent(object);
         }
@@ -6978,7 +6966,7 @@ impl OpenMakerApp {
             self.fail(err);
             self.note_kept_drafts(err);
         }
-        if done {
+        if refresh {
             self.reread_file_layouts(ctx);
         }
         if let Ok(set) = result {
@@ -7000,7 +6988,7 @@ impl OpenMakerApp {
         let words = self.w.layout_workspace.words();
         let sent = words.revision;
         let object = words.objects.keys().next().copied();
-        let done = layout_change_done(&result);
+        let refresh = layout_needs_refresh(&result);
         if let (Ok(_), Some(object)) = (&result, object) {
             self.w.layout_workspace.words_sent(object);
         }
@@ -7008,7 +6996,7 @@ impl OpenMakerApp {
             self.fail(err);
             self.note_kept_drafts(err);
         }
-        if done {
+        if refresh {
             self.reread_file_layouts(ctx);
         }
         if let Ok(set) = result {
@@ -7016,10 +7004,7 @@ impl OpenMakerApp {
         }
     }
 
-    /// The host's answer to Save Layout's deleted objects, as
-    /// [`Self::objects_framed`]: saved, a new field is sent next; refused
-    /// because the layout changed (306), the deletions are dropped; either
-    /// way every window of the file reads the layout again.
+    /// Deletions stay on the canvas until acknowledged, like moves.
     fn objects_deleted(
         &mut self,
         ctx: &egui::Context,
@@ -7027,15 +7012,12 @@ impl OpenMakerApp {
     ) {
         self.w.layout_workspace.saving = false;
         let sent = self.w.layout_workspace.deleted().revision;
-        let done = layout_change_done(&result);
-        if done {
-            self.w.layout_workspace.drop_deletions();
+        let refresh = layout_needs_refresh(&result);
+        match &result {
+            Ok(_) => self.w.layout_workspace.drop_deletions(),
+            Err(err) => self.object_edit_refused(err, sent),
         }
-        if let Err(err) = &result {
-            self.fail(err);
-            self.note_kept_drafts(err);
-        }
-        if done {
+        if refresh {
             self.reread_file_layouts(ctx);
         }
         if let Ok(deleted) = result {
@@ -7324,25 +7306,37 @@ impl OpenMakerApp {
         }
     }
 
-    /// Show an error and stop waiting on whatever the Hosts dialog was doing.
-    /// A lost connection shows as the banner instead.
-    /// After Save Layout's refusal: text and control changes are never what
-    /// a refused save drops. They stay unsaved (closing waits for Save or
-    /// Revert Layout), and the alert says so.
+    fn object_edit_refused(
+        &mut self,
+        err: &DataError,
+        sent: Option<om_data::layout_placement::Revision>,
+    ) {
+        self.fail(err);
+        if !err.lost && err.code == Some(om_data::layout_placement::CONFLICT) {
+            self.w.layout_workspace.object_conflict = sent;
+            self.error = Some(
+                "The layout changed since it was shown. Your unsaved layout changes are kept. \
+                 If the objects are unchanged, choose Save Layout again. Revert Layout discards \
+                 unsaved changes."
+                    .into(),
+            );
+        } else {
+            self.note_kept_drafts(err);
+        }
+    }
+
     fn note_kept_drafts(&mut self, err: &DataError) {
-        let workspace = &self.w.layout_workspace;
-        let kept =
-            !workspace.words().objects.is_empty() || !workspace.controls().objects.is_empty();
-        if kept && !err.lost {
+        if !err.lost && self.w.layout_workspace.has_changes() {
             if let Some(error) = self.error.as_mut() {
                 error.push_str(
-                    " Your unsaved text and control changes are kept; Revert Layout discards \
-                     them.",
+                    " Your unsaved layout changes are kept. Revert Layout discards them.",
                 );
             }
         }
     }
 
+    /// Show an error and stop waiting on whatever the Hosts dialog was doing.
+    /// A lost connection shows as the banner instead.
     fn fail(&mut self, err: &DataError) {
         if err.lost && self.w.session.is_some() {
             self.lose_connection(err);
@@ -7886,6 +7880,12 @@ impl OpenMakerApp {
                 let Some(session) = self.w.session.as_mut() else {
                     return;
                 };
+                if session.layout == Some(layout_id) {
+                    self.w.layout_workspace.objects_read(
+                        &session.geometry,
+                        result.as_ref().ok().and_then(Option::as_ref),
+                    );
+                }
                 let read = session.accept_geometry(layout_id, result);
                 let shows = session.layout;
                 // The read a parts change's answer asked for has come.
@@ -8488,11 +8488,6 @@ impl eframe::App for OpenMakerApp {
     }
 }
 
-/// Whether Save Layout's answer `result` ends a change: saved, not written
-/// because the layout changed since it was shown (306), or sent without an
-/// answer (no code): the change is dropped and the layout read again,
-/// showing what the host stores. Another refusal keeps the change, to be
-/// changed.
 /// Whether the layout may have changed with a layout change's answer:
 /// saved, or refused because it changed meanwhile (306). Any other refusal
 /// wrote nothing (the host saves a change whole or not at all), so the
@@ -8504,7 +8499,9 @@ fn layout_may_have_changed<T>(result: &Result<T, DataError>) -> bool {
     }
 }
 
-fn layout_change_done<T>(result: &Result<T, DataError>) -> bool {
+/// Refresh on success, conflict or a missing status. Only an acknowledgement
+/// confirms that a move or deletion was saved.
+fn layout_needs_refresh<T>(result: &Result<T, DataError>) -> bool {
     match result {
         Ok(_) => true,
         Err(err) => {

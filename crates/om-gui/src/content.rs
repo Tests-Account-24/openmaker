@@ -1258,6 +1258,8 @@ pub(crate) struct LayoutWorkspace {
     /// A change of the layout's parts sent from this window, held until the
     /// layout as the host then stores it is read (`saving` is set).
     parts_hold: Option<PartsHold>,
+    /// The refused move or deletion's revision, until the requested read.
+    pub(crate) object_conflict: Option<om_data::layout_placement::Revision>,
 }
 
 /// A change of the layout's parts sent from a window: by Part Setup
@@ -1316,6 +1318,7 @@ impl LayoutWorkspace {
     }
 
     pub(crate) fn revert(&mut self) {
+        self.object_conflict = None;
         self.clear_history();
         self.drop_width();
         self.drop_new_object();
@@ -1626,6 +1629,28 @@ impl LayoutWorkspace {
                     button.action = action;
                     self.canvas.record_command(before);
                 }
+            }
+        }
+    }
+
+    /// Only a reported conflict allows a later Save to use a new revision.
+    /// A read in a different window, or an uncertain save, does not.
+    pub(crate) fn objects_read(
+        &mut self,
+        old: &crate::session::Geometry,
+        new: Option<&om_data::LayoutGeometry>,
+    ) {
+        let (Some(sent), crate::session::Geometry::Loaded(old), Some(new)) =
+            (self.object_conflict.take(), old, new)
+        else {
+            return;
+        };
+        if old.revision == Some(sent)
+            && old.objects_revision.is_some()
+            && old.objects_revision == new.objects_revision
+        {
+            if let Some(revision) = new.revision {
+                self.canvas.rebase_object_edits(sent, revision);
             }
         }
     }
