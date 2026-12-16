@@ -1930,9 +1930,30 @@ fn a_write_where_the_store_holds_otherwise_is_stored_or_refused_alike() {
             ],
         ),
     ];
-    for (what, steps) in cases {
-        stored_alike(what, &start, &steps);
+    for (what, steps) in &cases {
+        stored_alike(what, &start, steps);
     }
+    // Round 4's two are stored, not refused alike: the file engine's save
+    // of each succeeds with the put beside the repeated key in its tree,
+    // and the store's tree writes the same bytes (`stored_alike`), so both
+    // engines keep the put.
+    let kept = |steps: &[Hostile]| {
+        let mut file = store_of(start.clone());
+        let refused = {
+            let mut tx = Transaction::new(&mut file);
+            run_hostile(&mut tx, steps, &mut Vec::new(), None);
+            let Transaction { backing, .. } = tx;
+            backing.into_journal().refusal().map(str::to_owned)
+        };
+        assert_eq!(refused, None);
+        let root = file.node(&[]).cloned().expect("a root");
+        om_hbam::writer::rebuild(&root, &page_zero()).expect("the file engine's save");
+        root.at(&[&[1u8][..], &[2u8][..]])
+            .and_then(|node| node.value.clone())
+    };
+    let [.., (_, at_the_key), (_, beneath_the_key)] = &cases;
+    assert_eq!(kept(at_the_key), Some(b"p".to_vec()));
+    assert_eq!(kept(beneath_the_key), Some(b"s".to_vec()));
 }
 
 /// Check 5, the index bound, counts a node as the writer writes it (review
