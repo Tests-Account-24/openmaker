@@ -97,6 +97,9 @@ pub(super) enum Unwritable {
     /// A looked-up value over formatted text: the copied value's own
     /// formatting is not read.
     Copied,
+    /// A looked-up value over stored text the host could not read
+    /// ([`StoredCell::Unknown`]).
+    CopiedOverUnknown,
 }
 
 impl Unwritable {
@@ -109,6 +112,7 @@ impl Unwritable {
             Self::TooManyRuns => "its calculated value has more character formatting runs than OpenMaker can store",
             Self::ReadsStyles => "its calculation reads the character formatting of its inputs, which OpenMaker cannot evaluate yet",
             Self::Copied => "its lookup would replace formatted text, and OpenMaker does not read the formatting of the copied value",
+            Self::CopiedOverUnknown => "its lookup would replace stored text that OpenMaker cannot read exactly",
         };
         format!("Field {field}: {reason}. No values were changed.")
     }
@@ -215,6 +219,16 @@ impl Marks {
     /// The cells whose text the host could not read.
     pub(super) fn unknown(&self) -> &BTreeSet<u64> {
         &self.unknown
+    }
+
+    /// These marks without their styles: every text reads plain, and the
+    /// cells whose text the host could not read stay unread.
+    pub(super) fn plain(&self) -> Self {
+        Self {
+            unknown: self.unknown.clone(),
+            run_limit: self.run_limit,
+            ..Self::default()
+        }
     }
 
     /// The opaque style id of `origin`.

@@ -1038,6 +1038,28 @@ fn a_commit_reads_the_script_local_and_keeps_the_previous_history_runs() {
     let rows = om_hbam::record::records(&tree, TABLE);
     assert_eq!(rows[0].cells[&40], om_hbam::Cell::from_owned(&old));
     assert!(!rows[0].cells.contains_key(&42));
+
+    // Nor is an input it cannot read logged as blank (#2012): record 2's
+    // Rate holds a lone surrogate, which is not masked SCSU text.
+    let rate = OwnedNode::leaf([43], [0x0e, 0xd8, 0].map(|b| b ^ 0x5a));
+    let path = folder.file("Unread.fmp12", PASSWORD, |root| {
+        configure(root, HELPER);
+        root.put(
+            &[&om_hbam::slot::uint_segment(TABLE), &[5], &[2], &[43]],
+            rate.clone(),
+        );
+    });
+    let mut provider = opened(&path);
+    let error = provider
+        .update_record(layout, 2, [("Units".into(), Some("4".into()))].into())
+        .unwrap_err();
+    assert_eq!(error.code, Some(3));
+    assert!(error.message.contains("cannot read"), "{error:?}");
+    provider.close();
+    let file = om_hbam::HbamFile::open(path).unwrap();
+    let rows = om_hbam::record::records(&file.key_tree().unwrap(), TABLE);
+    assert_eq!(rows[1].cells[&43], om_hbam::Cell::from_owned(&rate));
+    assert!(!rows[1].cells.contains_key(&40));
 }
 
 #[test]
