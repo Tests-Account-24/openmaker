@@ -53,6 +53,7 @@
 use std::borrow::Cow;
 use std::collections::HashMap;
 use std::ops::Bound;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, RwLock};
 
 use log::warn;
@@ -369,6 +370,13 @@ impl super::FileEngine {
         self.copies().map(|switch| switch.compared())
     }
 
+    /// Restart every store copy to replay its log before its second read
+    /// compared (`Server::replaying_store_copies`), not one copy on the
+    /// servers of one test in [`REPLAY_ONE_IN`].
+    pub(crate) fn replay_store_copies(&self) {
+        self.switch().replay_always.store(true, Ordering::Relaxed);
+    }
+
     /// Fail every read of `path` (and below it) in the file named `file`,
     /// answering reads through the test view alone
     /// (`ServerHandle::failing_reads`).
@@ -405,6 +413,29 @@ pub(crate) struct Switch {
     test: Option<String>,
     /// The reads compared on a store copy, and those that were not, by why.
     counts: Mutex<Compared>,
+    /// Whether a copy's restart that replays its log is still to be made
+    /// on this server: one, for the first copy read twice ([`Held::next`]),
+    /// on the servers of one test in [`REPLAY_ONE_IN`] (by its name).
+    replay: AtomicBool,
+    /// Every copy's store replays its log at a restart
+    /// (`Server::replaying_store_copies`).
+    replay_always: AtomicBool,
+}
+
+/// One test in this many, by its name, has the first store copy its
+/// server reads twice restarted to replay its log ([`Held::next`]): such
+/// a restart costs about the import again.
+const REPLAY_ONE_IN: u64 = 8;
+
+/// Whether the test named `test` has its servers' store copies replay
+/// ([`REPLAY_ONE_IN`]): by an FNV-1a hash of its name, so that the same
+/// tests do at every run.
+fn replays(test: Option<&str>) -> bool {
+    let Some(test) = test else { return false };
+    let hash = test.bytes().fold(0xcbf2_9ce4_8422_2325_u64, |hash, byte| {
+        (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3)
+    });
+    hash % REPLAY_ONE_IN == 0
 }
 
 /// How many reads a switched server answered a third time through a store
@@ -432,12 +463,15 @@ pub struct Compared {
 
 impl Default for Switch {
     fn default() -> Self {
+        let test = std::thread::current().name().map(str::to_owned);
         Switch {
             failing: Default::default(),
             derived: Default::default(),
             stores: Default::default(),
             prepared: Default::default(),
-            test: std::thread::current().name().map(str::to_owned),
+            replay: AtomicBool::new(replays(test.as_deref())),
+            replay_always: AtomicBool::new(false),
+            test,
             counts: Default::default(),
         }
     }
@@ -451,8 +485,9 @@ type Copied = Option<Arc<StoreCopy>>;
 /// a simulated disk as the store engine imports a file it hosts (a group
 /// of its log's entries, `StoreFolder::hold`), read through the store's
 /// view, and the state derived from that view as the store engine derives
-/// it. Its compared reads stop the store and open it again, which replays
-/// its log, and take checkpoints, in the middle of a test ([`Held::next`]).
+/// it. Its compared reads stop the store and open it again in the middle of
+/// a test, after a clean stop's checkpoint and, for one copy a server,
+/// first without one, its open replaying its log ([`Held::next`]).
 pub(crate) struct StoreCopy {
     held: RwLock<Held>,
     derived: Derived,
@@ -468,6 +503,8 @@ struct Held {
     open: Option<(StoreFolder, super::store::Held)>,
     /// The `.fmp12` the copy was imported from, held again by each open.
     bytes: Vec<u8>,
+    /// Whether its store was restarted to replay its log ([`Held::next`]).
+    replays: bool,
     /// The reads compared so far.
     reads: u64,
 }
@@ -501,22 +538,13 @@ impl Held {
             sim,
             open: Some((folder, file)),
             bytes,
+            replays: false,
             reads: 0,
         })
     }
 
     fn open(sim: &om_store::sim::Sim) -> Option<StoreFolder> {
         Self::opened(StoreFolder::open_with(
-            Arc::new(sim.fs()),
-            &sim.random(),
-            Self::config(),
-        ))
-    }
-
-    /// [`Self::open`] without the compaction after the open, so that what
-    /// the log holds stays for the next open to replay.
-    fn open_uncompacted(sim: &om_store::sim::Sim) -> Option<StoreFolder> {
-        Self::opened(StoreFolder::open_uncompacted(
             Arc::new(sim.fs()),
             &sim.random(),
             Self::config(),
@@ -539,23 +567,29 @@ impl Held {
         &self.open.as_ref().expect("a copy's store is open").1
     }
 
-    /// Before the next read compared, the second and the third of every
-    /// four: the store stopped and opened again, first without a
-    /// checkpoint and without the
-    /// open's compaction, so that its open replays what its log holds after
-    /// its last checkpoint (the import's entries), and after the compaction
-    /// a clean stop takes, after which the open must replay nothing (review
-    /// of #1872, P2-2: with the clean stop's checkpoint left out, it
-    /// replays the import's entries). Once a clean stop compacted, nothing
-    /// is left to replay, and a restart without one that replays nothing is
-    /// counted as neither. The file is then held again by its name, and
-    /// must be the same file, not imported again. Returns what it did, for
-    /// the counts.
-    fn next(&mut self) -> Option<&'static str> {
+    /// Before a copy's second read compared, its store stopped after the
+    /// compaction a clean stop takes and opened again, which must replay
+    /// nothing (review of #1872, P2-2: with the clean stop's checkpoint left
+    /// out, it replays the import's entries); every later read is answered
+    /// by the store as that stop and open left it. For the first copy a
+    /// server reads twice (`replay`, asked then), the store is first stopped
+    /// without a checkpoint before that read, so that its open replays what
+    /// its log holds after its last checkpoint (the import's entries: an
+    /// open that discarded no group takes none), and stopped cleanly before
+    /// the third. A restart that replays costs about the import again, one
+    /// after a clean stop a little; before two reads of every four of every
+    /// copy, they took half again the processor time of `om-server`'s debug
+    /// suite (round 3, P2-2). A restart that replays nothing is counted as
+    /// neither. The file is then held again by its name, and must be the
+    /// same file, not imported again. Returns what it did, for the counts.
+    fn next(&mut self, replay: impl FnOnce() -> bool) -> Option<&'static str> {
         self.reads += 1;
-        let what = match self.reads % 4 {
-            2 => "replayed",
-            3 => "checkpointed",
+        let what = match (self.reads, self.replays) {
+            (2, _) if replay() => {
+                self.replays = true;
+                "replayed"
+            }
+            (2, _) | (3, true) => "checkpointed",
             _ => return None,
         };
         let (folder, file) = self.open.take().expect("a copy's store is open");
@@ -565,11 +599,7 @@ impl Held {
         let id = file.id;
         drop((file, folder));
         self.sim.restart();
-        let folder = match what {
-            "replayed" => Self::open_uncompacted(&self.sim),
-            _ => Self::open(&self.sim),
-        }
-        .expect("a copy's store opens again");
+        let folder = Self::open(&self.sim).expect("a copy's store opens again");
         let replayed = folder.replayed();
         if what == "checkpointed" {
             assert_eq!(
@@ -715,7 +745,10 @@ impl Switch {
                 .held
                 .write()
                 .unwrap_or_else(PoisonError::into_inner)
-                .next();
+                .next(|| {
+                    self.replay_always.load(Ordering::Relaxed)
+                        || self.replay.swap(false, Ordering::Relaxed)
+                });
             if let Some(what) = restarted {
                 match what {
                     "replayed" => self.count(|c| &mut c.replayed, what),

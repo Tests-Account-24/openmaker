@@ -729,16 +729,25 @@ own is dropped. A load's copies, read or not, go when its close completes.
 Every read at that version is then answered a
 third time, through a `PagedView` of the copy, and must give the same
 answer, byte for byte where the answer is a reply. In the middle of those
-reads the copy's store is stopped and opened again before the second and
-the third of every four compared reads: first without a checkpoint and
-without the open's compaction, so that its open replays the import's
-entries, then after the compaction a clean stop takes, after which the
-open must replay nothing (a stop that took no checkpoint fails it); the
-file is then held again by its name and never imported anew
-(`ServerHandle::store_comparisons` counts the reads after each, `replayed`
-for an open that replayed entries and `checkpointed`): a restart, a
-checkpoint and a replay change no answer of any suite that runs through
-the switch. The third read takes
+reads the copy's store is stopped and opened again: before its second
+compared read after the compaction a clean stop takes, after which the
+open must replay nothing (a stop that took no checkpoint fails it), and
+every later read is answered by the store as that stop and open left it.
+On the servers of one test in eight (by an FNV-1a hash of the test's
+name, so the same tests at every run) and on a server that asks for it
+(`Server::replaying_store_copies`, which `tests/store_engine.rs` does),
+the first copy read twice is first stopped without a checkpoint before
+its second read, so that its open replays the import's entries, and
+stopped cleanly before its third. The file is then held again by its name
+and never imported anew (`ServerHandle::store_comparisons` counts the
+reads after each, `replayed` for an open that replayed entries and
+`checkpointed`): a restart, a clean stop's checkpoint and a replay change
+no answer. A restart that replays costs about the import again, and one
+after a clean stop little; before every copy's second and third of every
+four compared reads they took half again the processor time of
+`om-server`'s debug suite (review of
+[#1872](https://github.com/OpenMaker-Dev/openmaker/pull/1872), round 3,
+P2-2). The third read takes
 the file engine's state of the file that is not a version's (read-only,
 the work reads leave waiting), not the store engine's.
 
@@ -6341,10 +6350,10 @@ commit's error, not 0.
   - across starts killed again and again during an import: at each kill
     the segments of the last two attempts, after each open those of the
     last one, however many kills there were. In the simulator's test (an
-    import whose log spans 5 segments of 256 KiB, each start killed half
-    way through it): 3 segments after each open and 5 at each kill from
+    import whose log spans 3 segments of 256 KiB, each start killed half
+    way through it): 2 segments after each open and 3 at each kill from
     the second, for 2 kills and for 10; after the clean start that imports
-    it and its clean stop, 5, still 5 after the next start, and one after
+    it and its clean stop, 3, still 3 after the next start, and one after
     that start's clean stop
     (`a_start_killed_during_an_import_again_and_again_replays_one_attempt_at_most`).
     On a real disk: [store-folder.md](performance/store-folder.md).

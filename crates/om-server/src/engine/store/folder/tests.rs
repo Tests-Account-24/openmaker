@@ -114,9 +114,13 @@ fn imported(bytes: &[u8]) -> [u8; 32] {
 /// the file as the source holds it.
 #[test]
 fn an_import_stopped_at_any_step_leaves_the_file_whole_or_as_it_was() {
-    let first = file("store-stop-first", 1000);
-    let second = file("store-stop-second", 1150);
+    let first = file("store-stop-first", 400);
+    let second = file("store-stop-second", 460);
     let (whole, replaced) = (imported(&first), imported(&second));
+    // After a creation cut short the next hold imports a file of its own,
+    // small: the creation is what is stopped there.
+    let tiny = file("store-stop-tiny", 20);
+    let small_whole = imported(&tiny);
     assert_ne!(whole, replaced);
     // A run that is not stopped: the steps of each phase.
     let sim = Sim::new(7);
@@ -125,12 +129,20 @@ fn an_import_stopped_at_any_step_leaves_the_file_whole_or_as_it_was() {
     let created = sim.steps() - at_start;
     let at_import = sim.steps();
     let entries = folder.view().position().index;
+    let newest = |folder: &StoreFolder| {
+        let kept = folder.lock().store.checkpoints();
+        kept.iter().map(|kept| kept.number).max().unwrap_or(0)
+    };
+    let before = newest(&folder);
     folder.hold(NAME, Cursor::new(&first)).unwrap();
     let import = sim.steps() - at_import;
     let entries = folder.view().position().index - entries;
-    let checkpoints = folder.lock().store.checkpoints().len();
+    // The import takes checkpoints of its own (the page budget is 8), so
+    // the stops fall around them too.
+    let checkpoints = newest(&folder) - before;
+    assert!(checkpoints > 0);
     eprintln!(
-        "the import: {entries} entries, {} bytes, checkpoints kept {checkpoints}",
+        "the import: {entries} entries, {} bytes, {checkpoints} checkpoints of its own",
         first.len()
     );
     drop(folder);
@@ -198,20 +210,15 @@ fn an_import_stopped_at_any_step_leaves_the_file_whole_or_as_it_was() {
                 Some(_) => 2,
             }] += 1;
             // The next hold serves the source as it is.
-            let source = if phase == "replacement" {
-                &second
-            } else {
-                &first
+            let (source, expected) = match phase {
+                "creation" => (&tiny, small_whole),
+                "replacement" => (&second, replaced),
+                _ => (&first, whole),
             };
             let held = folder.hold(NAME, Cursor::new(source)).unwrap();
             // The store knows what its copy was imported from, whatever
             // the stop: a record written before its publication.
             assert_eq!(held.notice, None, "{phase}, stopped at step {k}");
-            let expected = if phase == "replacement" {
-                replaced
-            } else {
-                whole
-            };
             assert_eq!(
                 content(&folder, NAME).map(|(_, digest)| digest),
                 Some(expected),
@@ -1001,6 +1008,7 @@ fn a_source_that_changes_while_it_is_imported_is_not_published() {
 #[test]
 fn a_store_that_stopped_holds_nothing_until_a_restart() {
     let source = file("store-stopped", 30);
+    let whole = imported(&source);
     let steps = {
         let sim = Sim::new(61);
         let folder = open(&sim);
@@ -1035,11 +1043,7 @@ fn a_store_that_stopped_holds_nothing_until_a_restart() {
         sim.restart();
         let folder = open(&sim);
         folder.hold(NAME, Cursor::new(&source)).unwrap();
-        assert_eq!(
-            content(&folder, NAME).unwrap().1,
-            imported(&source),
-            "step {k}"
-        );
+        assert_eq!(content(&folder, NAME).unwrap().1, whole, "step {k}");
     }
     assert!(stopped > 0);
 }
@@ -1110,7 +1114,7 @@ fn unhurried() -> om_store::store::Config {
 /// kills and with ten.
 #[test]
 fn a_start_killed_during_an_import_again_and_again_replays_one_attempt_at_most() {
-    let source = file("store-killed", 12_000);
+    let source = file("store-killed", 6_000);
     let open = |sim: &Sim| {
         StoreFolder::open_with(Arc::new(sim.fs()), &sim.random(), unhurried())
             .unwrap()
@@ -1453,6 +1457,7 @@ fn an_open_that_discarded_an_import_keeps_a_fallback_for_what_was_written_since_
         file("store-cover-b", 320),
         file("store-cover-c", 3_000),
     );
+    let (whole_a, whole_b) = (imported(&a), imported(&b));
     // C's import alone: its disk calls.
     let steps = {
         let sim = Sim::new(5);
@@ -1503,13 +1508,9 @@ fn an_open_that_discarded_an_import_keeps_a_fallback_for_what_was_written_since_
         );
         assert_eq!(folder.opened.checkpoint.entry.index, kept[1], "{damaged}");
         assert!(!folder.opened.incidents.is_empty(), "{damaged}");
-        for (name, bytes) in [("A.fmp12", &a), ("B.fmp12", &b)] {
+        for (name, bytes, whole) in [("A.fmp12", &a, whole_a), ("B.fmp12", &b, whole_b)] {
             assert!(!folder.hold(name, Cursor::new(bytes)).unwrap().imported);
-            assert_eq!(
-                content(&folder, name).unwrap().1,
-                imported(bytes),
-                "{damaged}"
-            );
+            assert_eq!(content(&folder, name).unwrap().1, whole, "{damaged}");
         }
         assert!(content(&folder, "C.fmp12").is_none(), "{damaged}");
     }
@@ -1613,7 +1614,7 @@ fn starts_killed_with_no_import_in_flight_replay_what_was_published_since_the_ne
 /// the copy its run replaced before its checkpoint, which replaces the
 /// checkpoint that reached the copy replaced in the run before, and frees
 /// that one (all but a few pages of the store's own tree), which the next
-/// import reuses: the page file stops growing from the fifth start. Ten
+/// import reuses: the page file stops growing from the fifth start. Seven
 /// starts on a store whose budget no import reaches, as a server's, the
 /// source alternating between two versions of 20,000 and 20,100 tasks,
 /// each stopped cleanly: a tree whose leaves a second pass reads. Settled
@@ -1634,7 +1635,7 @@ fn a_file_imported_again_at_every_start_keeps_its_page_file_level() {
     // those in use by the newest version (the live copy and the store's own
     // tree), and the page file's pages.
     let mut stops = Vec::new();
-    for start in 0..10 {
+    for start in 0..7 {
         let folder = open(&sim);
         folder.kept_apart();
         assert_eq!(folder.compacted, Compacted::default(), "start {start}");
@@ -1686,6 +1687,7 @@ fn a_file_imported_again_at_every_start_keeps_its_page_file_level() {
 #[test]
 fn a_compaction_that_fails_at_an_open_refuses_the_start() {
     let source = file("store-compaction", 300);
+    let whole = imported(&source);
     let other = file("store-compaction-cut", 1_000);
     let run = |sim: &Sim| {
         let folder = open(sim).with_flush_parts(4 << 10);
@@ -1760,7 +1762,7 @@ fn a_compaction_that_fails_at_an_open_refuses_the_start() {
             sim.restart();
             let folder = open(&sim);
             assert!(!folder.hold(NAME, Cursor::new(&source)).unwrap().imported);
-            assert_eq!(content(&folder, NAME).unwrap().1, imported(&source));
+            assert_eq!(content(&folder, NAME).unwrap().1, whole);
         }
     }
     eprintln!(
@@ -1833,7 +1835,8 @@ fn damage_newest_state(sim: &Sim) {
 /// no test (round 2, P2-3).
 #[test]
 fn a_disk_that_fills_during_an_import_says_so() {
-    let source = file("store-full", 4_000);
+    let source = file("store-full", 2_000);
+    let whole = imported(&source);
     let used = |sim: &Sim| -> u64 {
         sim.image()
             .iter()
@@ -1872,12 +1875,13 @@ fn a_disk_that_fills_during_an_import_says_so() {
         sim.restart();
         let folder = open(&sim);
         folder.hold(NAME, Cursor::new(&source)).unwrap();
-        assert_eq!(content(&folder, NAME).unwrap().1, imported(&source), "{k}");
+        assert_eq!(content(&folder, NAME).unwrap().1, whole, "{k}");
     }
     assert!(in_parts > 0);
     // A full disk at each call of a smaller import, its checkpoints'
     // writes among them.
     let source = file("store-full-calls", 300);
+    let whole = imported(&source);
     let calls = {
         let sim = Sim::new(72);
         let folder = open(&sim);
@@ -1909,11 +1913,7 @@ fn a_disk_that_fills_during_an_import_says_so() {
         sim.restart();
         let folder = open(&sim);
         folder.hold(NAME, Cursor::new(&source)).unwrap();
-        assert_eq!(
-            content(&folder, NAME).unwrap().1,
-            imported(&source),
-            "call {k}"
-        );
+        assert_eq!(content(&folder, NAME).unwrap().1, whole, "call {k}");
     }
     eprintln!("a full disk at each of {calls} calls: {at_checkpoints} at a checkpoint");
     assert!(at_checkpoints > 0);

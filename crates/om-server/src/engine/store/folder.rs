@@ -758,11 +758,9 @@ impl StoreFolder {
         Self::open_compacting(fs, random, config, true)
     }
 
-    /// [`Self::open_with`] without the compaction after the open: for the
-    /// test view's restarts that keep what the log holds for the next open
-    /// to replay (`engine::copies`, compiled in debug builds alone), and
-    /// for tests that count the steps of an open before its compaction.
-    #[cfg(any(test, debug_assertions))]
+    /// [`Self::open_with`] without the compaction after the open: for
+    /// tests that count the steps of an open before its compaction.
+    #[cfg(test)]
     pub(crate) fn open_uncompacted(
         fs: Arc<dyn Fs>,
         random: &dyn Random,

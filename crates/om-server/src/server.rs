@@ -599,6 +599,18 @@ impl Server {
         self
     }
 
+    /// Restart the store copy of every file this server reads twice
+    /// through the test view of [`Self::checking_reads`] to replay its log,
+    /// not one copy on the servers of one test in eight
+    /// (`engine::copies`): for a test that counts those comparisons. Only
+    /// in debug builds.
+    #[cfg(debug_assertions)]
+    #[doc(hidden)]
+    pub fn replaying_store_copies(self) -> Self {
+        self.shared.engine.replay_store_copies();
+        self
+    }
+
     /// Answer a client's find on a field without the index it reads as
     /// FileMaker Server does: with no records, building the index
     /// afterwards for later finds (query-program.md 7.1). By default the
