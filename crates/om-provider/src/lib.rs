@@ -4524,7 +4524,12 @@ impl DataProvider for NativeProvider {
             ));
         }
         let (_, plan) = self.table_plan(table)?;
-        let cell = plan.relookup_target(field)?;
+        let cell = match plan.relookup_through(field)? {
+            om_data::rules::RelookupTarget::Field(cell) => cell,
+            om_data::rules::RelookupTarget::Calculation(key) => {
+                return self.relookup_calculation(layout_id, (table, key), ids, privilege_set);
+            }
+        };
         // Every record's own value first, so that a refusal writes none:
         // a plain value written back is no change to the record (the rules
         // fire the lookups through it, `RecordPlan::is_lookup_match`), but

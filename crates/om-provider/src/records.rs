@@ -2107,6 +2107,88 @@ impl NativeProvider {
         self.script_table_record(&table, &plan, write, cells, skip_validation, context)
     }
 
+    /// `DataProvider::relookup` through the stored calculation `key` of
+    /// `table` (`RecordPlan::relookup_through`), on layout `layout`'s
+    /// records `ids`. Each is written with no value and a script's rules,
+    /// [`Entry::relookup`] naming `key`, so that the lookups through it copy
+    /// again; the key itself is not written. A record whose copies stay as
+    /// they are is not written at all. Records already gone when the step
+    /// begins are skipped. One whose stored key is missing or not `1`
+    /// (`RecordPlan::relookup_key_stored`) refuses the step (3) before any
+    /// record is written; one refused later ends the step there, the
+    /// records before it written. A transaction holds a write as its cells,
+    /// which would drop the relookup: inside one the step is refused (3)
+    /// before any record is written. With no `ids` it checks that alone.
+    pub(crate) fn relookup_calculation(
+        &mut self,
+        layout: u32,
+        (table, key): (u64, u64),
+        ids: &[i64],
+        privilege_set: Option<String>,
+    ) -> Result<(), DataError> {
+        if self.in_transaction() {
+            return Err(DataError::with_code(
+                3,
+                "Relookup Field Contents through a calculation inside a transaction is not \
+                 supported.",
+            ));
+        }
+        // Each record's stored key first, so that a refusal writes none.
+        let (_, plan) = self.table_plan(table)?;
+        let mut present = Vec::with_capacity(ids.len());
+        for &id in ids {
+            let Ok(record) = u64::try_from(id) else {
+                continue;
+            };
+            let Some(node) = self.read_record(table, record)? else {
+                continue;
+            };
+            plan.relookup_key_stored(key, &text_values(&stored_record(record, &node)))
+                .map_err(|e| {
+                    DataError::with_code(
+                        3,
+                        format!("Record {id}: {} No record was relooked up.", e.message),
+                    )
+                })?;
+            present.push(record);
+        }
+        let entry = Entry {
+            relookup: Some(key),
+            ..script_entry(false, false)
+        };
+        for record in present {
+            let (table, plan) = self.table_plan(table)?;
+            let origin = Origin {
+                layout: Some(layout),
+                set: CurrentSet::Step(privilege_set.clone()),
+                record_number: None,
+                prepared: None,
+                creation: RecordCreation::Other,
+                single_field_step: false,
+                commit_locals: None,
+                assignments: None,
+                assigned_history: None,
+            };
+            let context = self.origin_context(&plan, origin)?;
+            let environment = self.rule_environment(table.id, &plan, context)?;
+            let (no_cells, typed) = (BTreeMap::new(), BTreeSet::new());
+            let txn = self.new_transaction();
+            let written = self.edit_with(
+                &table,
+                &plan,
+                record,
+                &no_cells,
+                &environment,
+                txn,
+                (entry, &typed),
+            );
+            self.end_transaction(txn);
+            written?;
+            self.calc.page.invalidate_record(table.id, record);
+        }
+        Ok(())
+    }
+
     /// Script entry rules over the same freshly planned owning context.
     /// `prepared`: the preview of the new record it creates (preview.rs),
     /// whose serial numbers, clock and UUID it takes, used up once op71 may

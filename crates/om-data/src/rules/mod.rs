@@ -329,6 +329,13 @@ pub struct Entry<'a> {
     /// Cells this import maps when `changes` also contains earlier staged
     /// values. By default all cells in `changes` are explicitly set.
     pub mapped_cells: Option<&'a BTreeSet<u64>>,
+    /// Relookup Field Contents through this stored calculation match field
+    /// ([`RecordPlan::relookup_through`]): the lookups matching through it
+    /// fire as a write of the field would fire them, with the stored value
+    /// ([`RecordPlan::relookup_key_stored`]). The write sets no value of
+    /// it; a calculation is still never written. A record whose copies stay
+    /// as they are is not changed.
+    pub relookup: Option<u64>,
 }
 
 impl Entry<'_> {
@@ -341,6 +348,7 @@ impl Entry<'_> {
             keep_written: false,
             imported: false,
             mapped_cells: None,
+            relookup: None,
         }
     }
 
@@ -357,6 +365,7 @@ impl Entry<'_> {
             keep_written: true,
             imported: true,
             mapped_cells: None,
+            relookup: None,
         }
     }
 
@@ -381,6 +390,17 @@ impl Entry<'_> {
             |cells| cells.contains(&cell),
         )
     }
+}
+
+/// How Relookup Field Contents fires the lookups through its target
+/// ([`RecordPlan::relookup_through`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RelookupTarget {
+    /// A field a script sets: each record's own value is written back.
+    Field(u64),
+    /// A stored calculation: each record is written with no value and
+    /// [`Entry::relookup`] naming it.
+    Calculation(u64),
 }
 
 /// The layout a write goes through, for `Get ( LayoutNumber )` in its
@@ -4600,7 +4620,7 @@ impl RecordPlan {
     ) -> bool {
         self.lookup_allowed(id, lookup, mode, changes, entry)
             && lookup.matches.iter().any(|m| {
-                if dirty.contains(m) || changes.contains_key(m) {
+                if dirty.contains(m) || changes.contains_key(m) || entry.relookup == Some(*m) {
                     return true;
                 }
                 // An auto-entered key can retain its old value even after
@@ -4684,6 +4704,8 @@ impl RecordPlan {
     /// 201 for one a script cannot set (a calculation, a summary, a
     /// global), 3 for one no lookup matches through or one with
     /// auto-entry (OpenMaker's codes; FileMaker's are unmeasured).
+    /// [`Self::relookup_through`] also takes the calculated key of a local
+    /// Text-to-Date lookup.
     pub fn relookup_target(&self, name: &str) -> Result<u64, DataError> {
         let (&id, field) = self
             .fields
@@ -4725,6 +4747,89 @@ impl RecordPlan {
             ));
         }
         Ok(id)
+    }
+
+    /// Relookup Field Contents' target as a local desktop file runs it:
+    /// [`Self::relookup_target`]'s field, whose own value each record
+    /// writes back, or a stored calculation that a Text-to-Date lookup
+    /// matches through. No write sets that calculation, so each record is
+    /// written with [`Entry::relookup`] naming it instead. FileMaker Pro
+    /// refreshed the copies through such a key (auto-entry.md, "Text-to-Date
+    /// lookup over stored Number calculations"). `lookup_matches` admits a
+    /// calculated key for that lookup only as the measured literal `1`, in a
+    /// local file's plan. Other calculated keys keep `relookup_target`'s
+    /// 201: FileMaker has not been measured with them.
+    pub fn relookup_through(&self, name: &str) -> Result<RelookupTarget, DataError> {
+        let calculated = self.fields.iter().find(|(id, field)| {
+            field.name == name
+                && field.stored_calculation()
+                && self
+                    .fields
+                    .values()
+                    .filter_map(|f| f.lookup.as_ref())
+                    .any(|lookup| lookup.text_to_date && lookup.matches.contains(id))
+        });
+        match calculated {
+            Some((&id, _)) => Ok(RelookupTarget::Calculation(id)),
+            None => self.relookup_target(name).map(RelookupTarget::Field),
+        }
+    }
+
+    /// Refuses (3) a record whose `stored` value of `key`, the calculation
+    /// [`Self::relookup_through`] names, is missing, unreadable or other
+    /// than the `1` of its literal. Nothing evaluates the key in a
+    /// relookup, so the lookups read the stored value: a missing one would
+    /// match nothing and keep stale copies as a success.
+    pub fn relookup_key_stored(
+        &self,
+        key: u64,
+        stored: &BTreeMap<u64, String>,
+    ) -> Result<(), DataError> {
+        // `lookup_matches` admits only the literal `1` as such a key.
+        if stored.get(&key).map(String::as_str) == Some("1") {
+            return Ok(());
+        }
+        let name = self.fields.get(&key).map_or("", |f| f.name.as_str());
+        Err(DataError::with_code(
+            error::UNAVAILABLE,
+            format!(
+                "Field {name} does not hold its calculated value 1, which Relookup Field \
+                 Contents matches through."
+            ),
+        ))
+    }
+
+    /// Whether Relookup Field Contents through a calculated key
+    /// ([`Entry::relookup`]) changes a copy of `row`: a lookup it fires
+    /// copies another value, or has not been read with the record's key
+    /// (the computation that follows asks for that read).
+    fn relookup_changes_copy(
+        &self,
+        mode: WriteMode,
+        (row, dirty): (&BTreeMap<u64, String>, &BTreeSet<u64>),
+        changes: &BTreeMap<u64, Option<String>>,
+        lookups: &Lookups,
+        entry: Entry,
+    ) -> bool {
+        self.fields.iter().any(|(id, field)| {
+            let Some(lookup) = &field.lookup else {
+                return false;
+            };
+            if !self.fires(*id, lookup, mode, dirty, changes, entry) {
+                return false;
+            }
+            match lookups.copied.get(id) {
+                Some((keys, found)) if *keys == Self::lookup_keys(lookup, row) => {
+                    // As `compute_inner` copies it.
+                    let value = match found {
+                        Some(value) => Some(value).filter(|v| lookup.copy_empty || !v.is_empty()),
+                        None => lookup.fallback.as_ref(),
+                    };
+                    value.is_some_and(|v| v != row.get(id).map_or("", String::as_str))
+                }
+                _ => true,
+            }
+        })
     }
 
     /// Whether `field` is a match field of a lookup the rules perform: a
@@ -6402,6 +6507,9 @@ impl RecordPlan {
         if mode == WriteMode::Create {
             self.check_creation_context(&environment.context, entry)?;
         }
+        if let Some(key) = entry.relookup {
+            self.relookup_key_stored(key, existing)?;
+        }
         let validate = preview.is_none();
         let mut deferred = BTreeSet::new();
         let mut evaluated = BTreeSet::new();
@@ -6442,12 +6550,23 @@ impl RecordPlan {
                 "Unsupported write to a record with a commit-time history calculation.",
             ));
         }
-        let fires_lookup = self.fields.iter().any(|(id, field)| {
-            field
-                .lookup
-                .as_ref()
-                .is_some_and(|lookup| self.fires(*id, lookup, mode, &dirty, changes, entry))
-        });
+        // A relookup through a calculated key writes nothing of its own: a
+        // record whose copies it leaves as they are is not changed, its
+        // modification values and count included. FileMaker Pro kept the
+        // copies for an empty source; whether it touched the record then is
+        // unmeasured (auto-entry.md, Text-to-Date lookup over stored Number
+        // calculations).
+        let fires_lookup = if entry.relookup.is_some() {
+            let lookups = &environment.lookups;
+            self.relookup_changes_copy(mode, (&row, &dirty), changes, lookups, entry)
+        } else {
+            self.fields.iter().any(|(id, field)| {
+                field
+                    .lookup
+                    .as_ref()
+                    .is_some_and(|lookup| self.fires(*id, lookup, mode, &dirty, changes, entry))
+            })
+        };
         let assigned_groups: BTreeSet<_> = self.replacing_groups_assigned(changes).collect();
         let ordered_entries: BTreeSet<_> = if entry.skip_auto_enter {
             BTreeSet::new()
@@ -15480,6 +15599,9 @@ mod tests {
                 field(1, Calculation, DataType::Number, 0, 0x8008_0000, 0),
                 field(2, FieldKind::Normal, DataType::Date, 0, 0x8000_0400, 0),
                 field(3, FieldKind::Normal, DataType::Date, 0, 0x400, 0),
+                // The modification account and timestamp of `table()`.
+                field(11, FieldKind::Normal, DataType::Text, 9, 0x101, 0xc),
+                field(13, FieldKind::Normal, DataType::Timestamp, 7, 0x101, 0x200c),
             ],
         };
         // The related calculation has a different option word in the trial.
@@ -15520,6 +15642,93 @@ mod tests {
         assert_eq!(decoded(&row, 1).as_deref(), Some("1"));
         for field in [2, 3] {
             assert_eq!(decoded(&row, field).as_deref(), Some("2/3/2024"));
+        }
+
+        // Relookup Field Contents with the calculated key as its target
+        // (#1315). A script still cannot write the key (201), and editing
+        // nothing keeps the old copies after the source changes. Through
+        // the key, a new date replaces them, with the modification values
+        // as an ordinary relookup writes them. An empty source or a miss
+        // keeps them and leaves the record as it was. A stored key missing
+        // or other than 1 is refused (3), not read as a miss.
+        assert_eq!(
+            plan.relookup_target("Field1").unwrap_err().code,
+            Some(error::FIELD_LOCKED)
+        );
+        let target = plan.relookup_through("Field1").unwrap();
+        assert_eq!(target, RelookupTarget::Calculation(1));
+        let mut stored: BTreeMap<u64, String> =
+            (1..=3).map(|f| (f, decoded(&row, f).unwrap())).collect();
+        assert_eq!(stored[&2], "2/3/2024");
+        stored.extend([
+            (11, "previous-account".to_string()),
+            (13, "10/27/2026 12:00:00 PM".to_string()),
+        ]);
+        let script = Entry::script(false, false);
+        let rewrite = BTreeMap::from([(1, Some("1".to_string()))]);
+        let refused = plan.compute(WriteMode::Update, &stored, &rewrite, &environment, script);
+        assert_eq!(refused.unwrap_err().code, Some(error::FIELD_LOCKED));
+        let relookup = Entry {
+            relookup: Some(1),
+            ..script
+        };
+        let update = |environment: &mut RecordEnvironment,
+                      entry,
+                      stored: &BTreeMap<u64, String>,
+                      source: &MemorySource| {
+            let mut keyed = BTreeMap::new();
+            for _ in 0..2 {
+                environment.lookups = plan
+                    .read_lookups_with(
+                        WriteMode::Update,
+                        stored,
+                        &changes,
+                        entry,
+                        source,
+                        (&keyed, Written::Stored(1)),
+                    )
+                    .unwrap();
+                let result = plan.compute(WriteMode::Update, stored, &changes, environment, entry);
+                keyed = needs.take();
+                if keyed.is_empty() {
+                    return result.map_err(|e| e.code);
+                }
+            }
+            panic!("the lookup was not read with its key");
+        };
+        let new = |text: &str| Some(text.to_string());
+        let relooked = BTreeMap::from([
+            (2, new("4/15/2026")),
+            (3, new("4/15/2026")),
+            (11, new("session-account")),
+            (13, new("10/28/2026 1:20:29 PM")),
+        ]);
+        let unavailable = Err(Some(error::UNAVAILABLE));
+        for (key, date, expected) in [
+            (Some("1"), Some(""), Ok(BTreeMap::new())),
+            (Some("1"), None, Ok(BTreeMap::new())),
+            (Some("1"), Some("4/15/2026"), Ok(relooked)),
+            (None, Some("4/15/2026"), unavailable.clone()),
+            (Some("2"), Some("4/15/2026"), unavailable),
+        ] {
+            let mut periods = MemorySource::new();
+            if let Some(date) = date {
+                let mut values = RecordValues::default();
+                values.set(1, 1, Value::number(1));
+                values.set(3, 1, Value::text(date));
+                periods.put_record(0x8007, 1, values);
+            }
+            let mut stored = stored.clone();
+            match key {
+                Some(key) => stored.insert(1, key.to_string()),
+                None => stored.remove(&1),
+            };
+            if key == Some("1") {
+                let edit = update(&mut environment, script, &stored, &periods);
+                assert_eq!(edit, Ok(BTreeMap::new()), "{date:?}");
+            }
+            let row = update(&mut environment, relookup, &stored, &periods);
+            assert_eq!(row, expected, "{key:?} {date:?}");
         }
     }
 
