@@ -393,9 +393,12 @@ impl WorkerHost<'_> {
             }
             // A prior Set Field can supply a different Number on the
             // same line. Preserve its draft, key and accepted version.
-            // Set Field's assignment to this same plain Number is the
-            // editor's baseline for the insert, which FileMaker Pro
-            // 26.1.1 accepted (13.24). A default there is unmeasured
+            // Set Field's nonempty assignment to this same plain Number is
+            // the editor's baseline for the insert, which FileMaker Pro
+            // 26.1.1 accepted (13.24). A default there is unmeasured. So
+            // is a clear: Average could then need the clear's Sum reading
+            // with the entry's Count, which a saved row's single
+            // contribution cannot give
             // ([#1869](https://github.com/OpenMaker-Dev/openmaker/issues/1869)).
             Row::Record(id) if access.edits_every_record_id(key.table) => {
                 if let Some((i, draft)) = drafts
@@ -418,6 +421,7 @@ impl WorkerHost<'_> {
                     let prior = *draft.cells.keys().next()?;
                     let input = self.schema()?.field(field.occurrence, prior)?;
                     let same = prior == field.field;
+                    let assigned = draft.cells.get(&prior);
                     if input.class != FieldClass::Data
                         || input.global
                         || input.repetitions != 1
@@ -425,7 +429,11 @@ impl WorkerHost<'_> {
                         || input.validation_options != 0
                         || (input.auto_enter.is_some()
                             && (same || !om_data::rules::named_number_default(input)))
-                        || (same && draft.assigned_inputs.get(&prior) != draft.cells.get(&prior))
+                        || (same
+                            && (draft.assigned_inputs.get(&prior) != assigned
+                                || assigned
+                                    .and_then(Option::as_deref)
+                                    .is_none_or(str::is_empty)))
                         || !access.modifies_field_id(key.table, prior)
                     {
                         return None;

@@ -2969,12 +2969,18 @@ impl DocumentState {
         occurrence: u64,
         version: Option<u64>,
         original: &str,
+        scripted: Option<String>,
         value: &str,
     ) {
         let edit = self
             .related
             .entry(field)
             .or_insert_with(|| RelatedBuffer::new(occurrence, version, original, None));
+        // A script's value the edit replaced is its baseline: an edit back
+        // to the stored text is still a change from it.
+        if scripted.is_some() {
+            edit.scripted = scripted;
+        }
         edit.buffer.value = value.into();
         edit.buffer.ui_edited = true;
     }
