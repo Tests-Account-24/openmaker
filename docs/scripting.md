@@ -841,9 +841,17 @@ globals"). The owning file
 is reached through its data source's paths, on its own host
 (desktop-files.md); native FileMaker acceptance is unmeasured.
 
-Go to List of Records finds its record ids in calculation slot 7, and
-Show in new window (`0x20000`) opens a window with the step's name, bounds
-and style first, as Go to Related Record's does (script-steps.md 12.2).
+Go to List of Records reads record IDs from calculation slot 7
+(script-steps.md 12.2). On the desktop, a move in the same window waits
+for field and record triggers and commits pending edits before replacing
+the found set, even on the current layout. If a trigger vetoes the move
+or validation fails, the step returns the error and leaves the edits
+available for correction
+([#2305](https://github.com/OpenMaker-Dev/openmaker/issues/2305)).
+FileMaker Pro's handling of pending edits here is unmeasured. Show in
+new window (`0x20000`) opens a window with the step's name, bounds and
+style first, as Go to Related Record does.
+
 OpenMaker Server uses the step's name and opens the window once its
 layout and records have been resolved. When no listed IDs match, Go to
 List of Records returns 101. In the same window it applies the destination

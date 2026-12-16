@@ -1956,6 +1956,62 @@ fn portal_rows_move_and_write_their_records() {
     );
 }
 
+/// The first move is refused by OnRecordCommit. Keep the record open
+/// with both edits, then save them before moving on the second try.
+#[test]
+fn go_to_list_of_records_waits_for_the_edits_to_commit() {
+    let hosted = host_with("list-commit", |root| {
+        add_layout_trigger_script(root, TriggerEvent::RecordCommit, 92, "refuse once");
+        add_script(
+            root,
+            &hidden(fixture::script(
+                92,
+                "Refuse once",
+                vec![
+                    note("$$calls", "$$calls + 1"),
+                    fixture::exit_with("$$calls > 1"),
+                ],
+            )),
+        );
+        let mut list = ScriptStep::new(228);
+        list.set_calculation(7, Some(&calc("2")));
+        let state = r#"Get ( LastError ) & "/" & Get ( RecordID ) & "/" & Get ( FoundCount ) & "/" & $$calls"#;
+        add_script(
+            root,
+            &fixture::script(
+                91,
+                "List after edit",
+                vec![
+                    fixture::on(86, true),
+                    fixture::go_to_layout(PORTALS),
+                    fixture::go_to_record(1),
+                    note("$$calls", "0"),
+                    set_field(OCCURRENCE, STATUS, 0, r#""xyz""#),
+                    set_field(NOTES_OCCURRENCE, BODY, 0, r#""pending""#),
+                    list.clone(),
+                    note("$first", state),
+                    note("$value", "Tasks::Status"),
+                    list,
+                    note("$second", state),
+                    show(r#""moves " & $first & "/" & $value & " then " & $second"#),
+                ],
+            ),
+        );
+    });
+    let mut app = open(&hosted);
+    expect(
+        &mut app,
+        "List after edit",
+        "moves 20/1/2/1/xyz then 0/2/1/2",
+    );
+    let statuses = stored(&hosted, TABLE, &[(STATUS, 1)]);
+    assert_eq!(
+        statuses,
+        [(1, vec!["xyz".to_owned()]), (2, vec![String::new()])]
+    );
+    assert_eq!(left_values(&hosted).1, "pending");
+}
+
 #[test]
 fn a_found_set_portal_commits_only_when_moving_to_another_record() {
     let hosted = host_with("found-rows", |root| {

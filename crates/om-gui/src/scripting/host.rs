@@ -133,6 +133,12 @@ pub(crate) enum PortalTarget {
 #[derive(Clone, Debug)]
 pub(crate) enum Act {
     Layout(u32),
+    // Keep the destination and the ids together while an exit or commit
+    // trigger holds the move. The trigger can itself change layouts.
+    RecordList {
+        layout: u32,
+        ids: Vec<i64>,
+    },
     Record(u64),
     /// Go to Portal Row in a found-set portal. A different record
     /// needs a commit, but selecting the current row leaves it open.
@@ -1501,12 +1507,14 @@ impl<'a> WorkerHost<'a> {
         };
         let mut stages = Vec::new();
         match act {
-            Act::Layout(_) => {
+            Act::Layout(id) | Act::RecordList { layout: id, .. } => {
                 leaving_object(&mut stages, true);
                 if modified {
                     stages.push((TriggerEvent::RecordCommit, None));
                 }
-                stages.push((TriggerEvent::LayoutExit, None));
+                if matches!(act, Act::Layout(_)) || self.s.file.window.state.layout != Some(*id) {
+                    stages.push((TriggerEvent::LayoutExit, None));
+                }
             }
             Act::FoundRow { from, row, .. } => {
                 leaving_object(&mut stages, true);
@@ -1652,6 +1660,14 @@ impl<'a> WorkerHost<'a> {
                 self.commit_window()?;
                 self.show_layout(id);
                 self.after_layout_entered();
+            }
+            Act::RecordList { layout, ids } => {
+                self.commit_window()?;
+                if self.s.file.window.state.layout != Some(layout) {
+                    self.show_layout(layout);
+                    self.after_layout_entered();
+                }
+                self.change(FoundSetChange::Records(ids))?;
             }
             Act::Record(index) => {
                 self.commit_window()?;
@@ -5668,8 +5684,8 @@ impl ScriptHost for WorkerHost<'_> {
     }
 }
 
-impl Navigation for WorkerHost<'_> {
-    fn go_to_layout(&mut self, layout: &LayoutTarget, _animation: Option<u32>) -> HostResult {
+impl WorkerHost<'_> {
+    fn resolve_layout(&mut self, layout: &LayoutTarget) -> HostResult<u32> {
         let layouts = self.layouts();
         let id = match layout {
             LayoutTarget::Key(id) => layouts
@@ -5688,13 +5704,22 @@ impl Navigation for WorkerHost<'_> {
             LayoutTarget::Original => self.s.file.window.original_layout,
         }
         .ok_or(HostError::Error(ErrorCode::LAYOUT_MISSING))?;
+        // Explicitly targeting the current layout stops naming it if
+        // Go to Related Record revealed a hidden layout (#696).
+        if Some(id) == self.s.file.window.state.layout {
+            self.s.file.window.state.hidden_named = false;
+        }
+        Ok(id)
+    }
+}
+
+impl Navigation for WorkerHost<'_> {
+    fn go_to_layout(&mut self, layout: &LayoutTarget, _animation: Option<u32>) -> HostResult {
+        let id = self.resolve_layout(layout)?;
         // A layout the account may not see is entered, as FileMaker Pro
         // enters it, and shows `<No Access>`: the provider reads nothing
         // through it (#137's reading).
         if Some(id) == self.s.file.window.state.layout {
-            // Going there names it no more, as any way to a layout but Go
-            // to Related Record (#696).
-            self.s.file.window.state.hidden_named = false;
             return Ok(());
         }
         self.run_act(Act::Layout(id), 0)
@@ -5904,15 +5929,17 @@ impl Navigation for WorkerHost<'_> {
             // give theirs.
             self.move_resize_window(&WindowTarget::Current, window.bounds, false)?;
         }
-        if let Some(layout) = &request.layout {
-            self.go_to_layout(layout, request.animation)?;
-        }
-        let ids: Vec<i64> = request
+        let current = self.s.file.window.state.layout;
+        let layout = match &request.layout {
+            Some(target) => self.resolve_layout(target)?,
+            None => current.ok_or(ErrorCode::RECORD_MISSING)?,
+        };
+        let ids = request
             .ids
             .split(['\r', '\n'])
             .filter_map(|line| line.trim().parse().ok())
             .collect();
-        self.change(FoundSetChange::Records(ids))
+        self.run_act(Act::RecordList { layout, ids }, 0)
     }
 
     fn enter_mode(&mut self, mode: Mode, _pause: bool, requests: Option<&OwnedNode>) -> HostResult {
