@@ -645,7 +645,7 @@ pub(crate) fn dialog_button(ui: &mut Ui, label: &str, default: bool, enabled: bo
         painter.rect_stroke(
             rect.expand(2.0),
             CornerRadius::same(7),
-            Stroke::new(2.0, theme::FOCUS.gamma_multiply(0.6)),
+            Stroke::new(2.0, theme::FOCUS_RING),
             StrokeKind::Outside,
         );
     }
