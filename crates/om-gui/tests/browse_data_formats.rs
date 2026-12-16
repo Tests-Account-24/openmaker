@@ -1,5 +1,6 @@
 //! Field data formatting in Browse, using only a synthetic layout and record:
-//! field objects and a text object's merge field.
+//! field objects, a text object's merge field, and a text object's layout
+//! calculation.
 mod common;
 
 use egui::epaint::Shape;
@@ -180,6 +181,11 @@ fn document() -> RenderLayout {
         data_format: Some(format(currency.clone(), DateFormat::default())),
         ..object(4, 2, 300.0, 40.0)
     };
+    // Insert > Layout Calculation: Browse shows the formula's result.
+    let calculated = LayoutObject {
+        text: Some(r#"Record <<ƒ:Get ( RecordNumber ) & "/" & Get ( FoundCount )>>"#.into()),
+        ..object(5, 2, 300.0, 80.0)
+    };
     RenderLayout {
         layout: Layout {
             id: 7,
@@ -197,12 +203,13 @@ fn document() -> RenderLayout {
                 ..Default::default()
             }],
             objects: ObjectStore {
-                root: vec![1, 2, 3, 4],
+                root: vec![1, 2, 3, 4, 5],
                 objects: vec![
                     title,
                     field(2, 1, 40.0, format(currency, DateFormat::default())),
                     field(3, 2, 80.0, format(NumberFormat::default(), padded)),
                     merged,
+                    calculated,
                 ],
                 ..Default::default()
             },
@@ -252,6 +259,9 @@ fn fields_show_their_format_and_edit_their_value() {
     assert!(paints(&app, "04/01/2017"));
     assert!(!paints(&app, "12345.5"));
     assert!(paints(&app, "Total $12,345.50"));
+    common::wait_until(&mut app, "the layout calculation's result", |app| {
+        paints(app, "Record 1/1")
+    });
     assert_eq!(
         common::text_field(&app, "Amount").value().as_deref(),
         Some("$12,345.50")

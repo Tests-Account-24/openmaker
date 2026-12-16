@@ -199,22 +199,27 @@ fn symbol(inner: &str) -> Option<&'static (&'static str, u16, &'static str)> {
 }
 
 /// A piece of layout text as [`merge_text`] reads it: text, or a merge
-/// variable's or a symbol's inside (`raw`, the piece with its brackets).
+/// variable's, a symbol's or a layout calculation's inside (`raw`, the
+/// piece with its brackets).
 enum Piece<'t> {
     Text(&'t str),
     Merge { inner: &'t str, raw: &'t str },
     Symbol { inner: &'t str, raw: &'t str },
+    Calculation { formula: &'t str, raw: &'t str },
 }
 
-/// `text` in [`Piece`]s: each `<<$` or `{{`, whichever comes first, up to
-/// its closing `>>` or `}}`; an unclosed one is text. Read as they are
-/// taken, so a reader that refuses a piece reads no further.
+/// `text` in [`Piece`]s: each `<<$`, `{{` or `<<ƒ:`, whichever comes
+/// first, up to its closing `>>` or `}}` (a layout calculation's as
+/// [`om_layout::layout_calculation`] finds it); an unclosed one is text.
+/// Read as they are taken, so a reader that refuses a piece reads no
+/// further.
 fn pieces(text: &str) -> Pieces<'_> {
     Pieces {
         text,
         at: Some(0),
         merge: None,
         symbol: None,
+        calculation: None,
         held: None,
     }
 }
@@ -227,6 +232,7 @@ struct Pieces<'t> {
     /// many symbols and no merge variable is read once, not once a symbol.
     merge: Option<Option<usize>>,
     symbol: Option<Option<usize>>,
+    calculation: Option<Option<usize>>,
     /// The piece found after the text just given.
     held: Option<Piece<'t>>,
 }
@@ -245,12 +251,30 @@ impl<'t> Iterator for Pieces<'t> {
             }
             found.flatten()
         };
-        let openers = [next(&mut self.merge, "<<$"), next(&mut self.symbol, "{{")];
+        let openers = [
+            next(&mut self.merge, "<<$"),
+            next(&mut self.symbol, "{{"),
+            next(&mut self.calculation, om_layout::LAYOUT_CALCULATION),
+        ];
         let Some(start) = openers.into_iter().flatten().min() else {
             self.at = None;
             return Some(Piece::Text(&text[at..]));
         };
         let tail = &text[start..];
+        if tail.starts_with(om_layout::LAYOUT_CALCULATION) {
+            self.held = Some(match om_layout::layout_calculation(tail) {
+                None => {
+                    self.at = None;
+                    Piece::Text(tail)
+                }
+                Some((formula, length)) => {
+                    self.at = Some(start + length);
+                    let raw = &tail[..length];
+                    Piece::Calculation { formula, raw }
+                }
+            });
+            return Some(Piece::Text(&text[at..start]));
+        }
         let is_merge = tail.starts_with("<<");
         let close = if is_merge { ">>" } else { "}}" };
         self.held = Some(match tail[2..].find(close).map(|i| i + 2) {
@@ -286,6 +310,8 @@ pub enum Merged<'t> {
     /// variable reference it reads: a name with a space, say, which Set
     /// Variable accepts (script-runtime.md 13.6). Its inside.
     KeptVariable(&'t str),
+    /// A layout calculation, `<<ƒ:formula>>`: its formula.
+    Calculation(&'t str),
 }
 
 /// The merge variables and symbols of layout text, read as [`merge_text`]
@@ -301,6 +327,7 @@ pub fn merged(text: &str) -> impl Iterator<Item = Merged<'_>> {
         Piece::Symbol { inner, .. } => {
             Some(symbol_name(inner).map_or(Merged::Kept(inner), Merged::Symbol))
         }
+        Piece::Calculation { formula, .. } => Some(Merged::Calculation(formula)),
     })
 }
 
@@ -313,7 +340,7 @@ pub fn replace_symbols(text: &str, mut shown: impl FnMut(&str) -> Option<String>
     for piece in pieces(text) {
         let raw = match piece {
             Piece::Text(text) => text,
-            Piece::Merge { raw, .. } => raw,
+            Piece::Merge { raw, .. } | Piece::Calculation { raw, .. } => raw,
             Piece::Symbol { inner, raw } => match symbol_name(inner).and_then(&mut shown) {
                 Some(text) => {
                     out.push_str(&text);
@@ -323,6 +350,22 @@ pub fn replace_symbols(text: &str, mut shown: impl FnMut(&str) -> Option<String>
             },
         };
         out.push_str(raw);
+    }
+    out
+}
+
+/// `text` with its layout calculations left out, as it shows while their
+/// values wait for data: Browse never shows a formula. The rest is kept
+/// as written.
+pub fn without_calculations(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for piece in pieces(text) {
+        match piece {
+            Piece::Text(raw) | Piece::Merge { raw, .. } | Piece::Symbol { raw, .. } => {
+                out.push_str(raw)
+            }
+            Piece::Calculation { .. } => {}
+        }
     }
     out
 }
@@ -340,8 +383,15 @@ pub(super) fn has_page_symbol(text: &str) -> bool {
 }
 
 /// Layout text with its merge variables (`<<$$name>>`, `<<$name>>`, with
-/// an optional `[repetition]`) and `{{symbols}}` replaced by their values
-/// in `context`. Other text, including unresolved `<<...>>`, is kept.
+/// an optional `[repetition]`), `{{symbols}}` and layout calculations
+/// (`<<ƒ:formula>>`) replaced by their values in `context`. Other text,
+/// including unresolved `<<...>>`, is kept.
+///
+/// A layout calculation is compiled from its text in the context's
+/// occurrence, as `Evaluate` compiles: how FileMaker stores its compiled
+/// formula beside the text (`KLayoutCalcs`, layout-model.md) is not
+/// decoded. One that does not compile shows `?`, as one whose evaluation
+/// fails [I: FileMaker's dialog accepts only formulas that compile].
 pub fn merge_text(host: &mut dyn CalcHost, text: &str, context: &Context) -> String {
     merge_text_with_symbols(host, text, context, |_, text| text)
 }
@@ -400,22 +450,23 @@ fn merge(
     let mut out = String::with_capacity(text.len());
     let mut source = 0;
     for piece in pieces(text) {
+        // A symbol's or a calculation's value takes `format_symbol`'s
+        // presentation [I for a calculation: FileMaker's is unmeasured].
         let (formula, raw, symbol) = match piece {
             Piece::Text(text) => {
                 out.push_str(text);
                 source += text.len();
                 continue;
             }
-            Piece::Merge { inner, raw } => (
-                is_variable_reference(inner).then(|| inner.to_owned()),
-                raw,
-                false,
-            ),
-            Piece::Symbol { inner, raw } => (symbol_selector(inner).map(str::to_owned), raw, true),
+            Piece::Merge { inner, raw } => {
+                (is_variable_reference(inner).then_some(inner), raw, false)
+            }
+            Piece::Symbol { inner, raw } => (symbol_selector(inner), raw, true),
+            Piece::Calculation { formula, raw } => (Some(formula), raw, true),
         };
         match formula {
             Some(formula) => {
-                let evaluation = evaluate_text(&formula, host, context);
+                let evaluation = evaluate_text(formula, host, context);
                 if checked
                     && (evaluation.pending_execution
                         || evaluation.error.is_some()

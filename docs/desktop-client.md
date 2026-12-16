@@ -699,6 +699,20 @@ Browse shows no authoring part tabs or object kind captions.
   symbols.
   In OpenMaker an object-level uppercase style continues to apply to the
   whole object. Its precedence in FileMaker is unmeasured.
+- A text object's layout calculation (`<<ƒ:formula>>`, calc-values.md
+  "Layout calculations") shows its result in Browse, Preview and printed
+  output, in the run's style, and Layout mode shows the marker. What Find
+  mode shows is unchecked, in OpenMaker and in FileMaker. OpenMaker
+  compiles the formula from its text in the window's occurrence, as
+  `Evaluate` does, on the object's record or portal row: the compiled form
+  FileMaker stores beside it is not decoded, so a renamed field or
+  occurrence breaks it. The formula ends at the first `>>` outside quoted
+  text and `/* */` comments that closes each `<<` in it
+  (`om_layout::layout_calculation`); an unclosed one, or one over 64 KiB,
+  shows as written with the rest of its text, as an unclosed merge
+  variable does. One that does not compile shows `?` in Browse [I], and
+  nothing shows while its value waits for data. A date or time result
+  takes the object's date or time format, as a date symbol does [I].
 - Date fields, merge fields and date symbols in Browse can show the
   fixed named month and weekday presets in month-first English (see
   data-format.md). OpenMaker takes names from the file's locale for

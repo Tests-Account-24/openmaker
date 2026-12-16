@@ -4021,7 +4021,10 @@ impl<'a> Evaluator<'a> {
         format: Option<&om_layout::DataFormat>,
         track_substitutions: bool,
     ) -> Option<(String, Vec<layout::TextSubstitution>)> {
-        if !text.contains("<<$") && !text.contains("{{") {
+        if !text.contains("<<$")
+            && !text.contains("{{")
+            && !text.contains(om_layout::LAYOUT_CALCULATION)
+        {
             return Some((text.to_owned(), Vec::new()));
         }
         let context = match record {

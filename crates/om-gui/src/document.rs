@@ -9992,7 +9992,10 @@ fn object_text_with_substitutions(
                 track_substitutions,
             )
         })
-        .unwrap_or_else(|| (text.to_owned(), Vec::new()))
+        .unwrap_or_else(|| {
+            let text = om_data::host::layout::without_calculations(text);
+            (text, Vec::new())
+        })
     };
     if object.text_runs.is_empty() {
         return merged(
