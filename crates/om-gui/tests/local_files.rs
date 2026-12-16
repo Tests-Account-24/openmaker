@@ -2569,6 +2569,19 @@ fn tab_to_name(app: &mut App) {
     });
 }
 
+/// Wait until the text typed into the closed record is the record's edit.
+/// Typing asks the worker to prepare the edit (lock the record), and until
+/// it answers the record counts nothing unsaved. Tab moves the focus
+/// meanwhile and only holds the field's exit, so `Name` having the focus
+/// says nothing of the answer
+/// ([#2092](https://github.com/OpenMaker-Dev/openmaker/issues/2092)).
+fn wait_for_typed_edit(app: &mut App) {
+    common::wait_until(app, "the typed edit's preparation", |app| {
+        assert!(app.state().error().is_none(), "{:?}", app.state().error());
+        common::unsaved(app) && app.state().is_settled()
+    });
+}
+
 /// Type a character and delete it in one frame (the harness's queued
 /// events would each take a frame): the record stays closed.
 fn type_and_delete_in_memo(app: &mut App) {
@@ -2653,8 +2666,8 @@ fn clearing_typed_text_back_to_blank_takes_the_self_default_on_exit() {
     app.event(egui::Event::Text("proof".into()));
     app.run_steps(2);
     tab_to_name(&mut app);
+    wait_for_typed_edit(&mut app);
     assert_eq!(memo(&app), "proof");
-    assert!(common::unsaved(&app));
     common::replace(&mut app, "Memo", "");
     assert_eq!(memo(&app), "");
     tab_to_name(&mut app);
@@ -2671,7 +2684,7 @@ fn clearing_typed_text_back_to_blank_takes_the_self_default_on_exit() {
     app.event(egui::Event::Text("proof".into()));
     app.run_steps(2);
     tab_to_name(&mut app);
-    assert!(common::unsaved(&app));
+    wait_for_typed_edit(&mut app);
     common::replace(&mut app, "Memo", "");
     let name = common::text_field(&app, "Name").rect();
     let background = egui::pos2(name.center().x, name.max.y + 50.0);
