@@ -202,7 +202,7 @@ impl Marks {
 
     /// The runs of `value`, written as `text`, by origin.
     fn origins(&self, value: &Value, text: &str) -> Result<Runs, Unwritable> {
-        let Value::Text(styled) = value else {
+        let Some(styled) = value.as_text() else {
             return Ok(Vec::new());
         };
         let runs = styled.styled_runs();

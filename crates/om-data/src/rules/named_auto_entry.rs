@@ -192,8 +192,8 @@ impl RecordPlan {
             let (value, text) = self
                 .evaluate_repetition_value(id, 1, expression, prefix, session, &mut remaining)
                 .map_err(super::RunError::into_error)?;
-            match value {
-                om_calc::Value::Text(styled) if session.marks.is_some() && !styled.is_plain() => {
+            match value.as_text() {
+                Some(styled) if session.marks.is_some() && !styled.is_plain() => {
                     Err(DataError::with_code(
                         error::UNAVAILABLE,
                         super::formatting::Unwritable::Formatted.message(&field.name),
