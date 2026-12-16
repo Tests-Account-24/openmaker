@@ -3947,6 +3947,7 @@ fn duplicate_keeps_a_time_only_stamp_and_set_field_supplies_the_date() {
     use om_scripts::ScriptStep;
 
     const STAMP: u64 = 40;
+    const AT: u64 = 41;
     let folder = Folder::new("timestamp-copy");
     let read = r#"GetAsText ( GetField ( "Tasks::Stamp" ) )"#;
     let mut commit = ScriptStep::new(75);
@@ -3965,8 +3966,16 @@ fn duplicate_keeps_a_time_only_stamp_and_set_field_supplies_the_date() {
             ),
             fixture::set_field(STAMP, r#""09:41:43""#),
             fixture::set_variable("$draft", read),
+            commit.clone(),
+            fixture::set_variable("$saved", read),
+            // A Time field holding `13` (an hour alone), which reads as
+            // its stored text, is written into the Timestamp as its time,
+            // not as text the Timestamp cannot read.
+            fixture::set_field(STAMP, r#"GetField ( "Tasks::At" )"#),
             commit,
-            show(&format!(r#"$copy & "|" & $draft & "|" & {read}"#)),
+            show(&format!(
+                r#"$copy & "|" & $draft & "|" & $saved & "|" & {read} & "|" & GetField ( "Tasks::At" )"#
+            )),
         ],
     );
     let mut root = fixture::tree(&[script], true);
@@ -3982,15 +3991,18 @@ fn duplicate_keeps_a_time_only_stamp_and_set_field_supplies_the_date() {
         5,
         r#""""#,
     );
-    root.put(
-        &[
-            &uint_segment(TABLE),
-            &[5],
-            &om_hbam::serial::encode(1),
-            &uint_segment(STAMP),
-        ],
-        om_scripts::text_node(&[], "3:44:33 AM"),
-    );
+    fixture::add_field(&mut root, TABLE, AT, "At", 1, 4, 0, 0, 0);
+    for (field, text) in [(STAMP, "3:44:33 AM"), (AT, "13")] {
+        root.put(
+            &[
+                &uint_segment(TABLE),
+                &[5],
+                &om_hbam::serial::encode(1),
+                &uint_segment(field),
+            ],
+            om_scripts::text_node(&[], text),
+        );
+    }
     fixture::write_tree(&folder.file(), &root);
     let mut app = app();
     common::open_menu(&mut app, "File");
@@ -4002,7 +4014,7 @@ fn duplicate_keeps_a_time_only_stamp_and_set_field_supplies_the_date() {
     common::click(&mut app, "Check stamp");
     common::wait_for_label(
         &mut app,
-        "3:44:33 AM|1/1/0001 9:41:43 AM|1/1/0001 9:41:43 AM",
+        "3:44:33 AM|1/1/0001 9:41:43 AM|1/1/0001 9:41:43 AM|1/1/0001 1:00 PM|13",
     );
     common::click(&mut app, "OK");
 }

@@ -327,7 +327,7 @@ fn grouped_self_join_reads_other_records_after_setting_the_group() {
         let values = read(&mut provider, record);
         let elapsed = match values.get(ELAPSED, 1) {
             None => None,
-            Some(Value::Time(time)) => Some(time.micros() / 1_000_000),
+            Some(Value::Time(time) | Value::TimeText(time, _)) => Some(time.micros() / 1_000_000),
             value => panic!("unexpected elapsed value {value:?}"),
         };
         assert_eq!(elapsed, seconds);

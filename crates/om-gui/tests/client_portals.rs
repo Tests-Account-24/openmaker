@@ -6986,8 +6986,10 @@ fn saving_only_a_typed_global_runs_no_window_transaction() {
             (1, "typed", "typed"),
             (2, "1234.5", "1234.5"),
             (3, "01/02/2003", "01/02/2003"),
-            (4, "13:30", "13:30:00"),
-            (5, "1/2/2003 13:30", "1/2/2003 1:30 PM"),
+            // Times and timestamps keep their text too (calc-values.md,
+            // "Stored time and timestamp text").
+            (4, "13:30", "13:30"),
+            (5, "1/2/2003 13:30", "1/2/2003 13:30"),
         ] {
             let hosted = host_with(&format!("global-only-{data_type}"), |root| {
                 fixture::add_field(

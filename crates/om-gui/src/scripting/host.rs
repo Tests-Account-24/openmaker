@@ -6382,7 +6382,7 @@ impl Fields for WorkerHost<'_> {
         if self.s.file.window.state.mode == Mode::Browse && self.is_container_field(&name) {
             return Err(ErrorCode::UNAVAILABLE.into());
         }
-        let inserted = self.text(&value);
+        let inserted = self.written_text(target.field, &name, &value);
         let focused = self.s.file.window.state.focus.as_deref() == Some(name.as_str());
         let current = {
             let (window, provider) = self.wp();
@@ -6652,7 +6652,7 @@ impl Fields for WorkerHost<'_> {
                     .ok_or(HostError::Error(ErrorCode::UNAVAILABLE))?,
                 Replacement::Calculation(evaluate) => {
                     let value = evaluate(self);
-                    self.text(&value)
+                    self.written_text(field, &name, &value)
                 }
             };
             self.write_named(&name, text)?;
