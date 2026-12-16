@@ -665,10 +665,27 @@ impl Connection {
     /// in `limits`, or a write fails. A stream with a read timeout lets the
     /// connection send its back-channel calls while the client is quiet,
     /// and notice the administrator's disconnect and the idle limit.
-    pub fn serve(mut self, stream: &mut (impl Read + Write), limits: &ConnectionLimits) {
+    pub fn serve(self, stream: &mut (impl Read + Write), limits: &ConnectionLimits) {
+        self.serve_timed(stream, limits, Instant::now);
+    }
+
+    /// [`Connection::serve`], measuring the client's silence on the clock
+    /// `now` reads: a test's own clock (`connection::idle`), so that the
+    /// idle limit is tested without depending on how promptly threads run.
+    fn serve_timed(
+        mut self,
+        stream: &mut (impl Read + Write),
+        limits: &ConnectionLimits,
+        now: impl Fn() -> Instant,
+    ) {
         let mut reader = MessageReader::new(MAX_REQUEST_LEN);
-        let mut heard = Instant::now();
+        let mut heard = now();
         loop {
+            // A read that finds nothing shows the client silent until it
+            // started, not until this thread next looks at the clock: on a
+            // busy machine that can be long after, with the client's
+            // message waiting to be read.
+            let reading = now();
             let read = reader.read_logical(stream);
             // What the client sent after the administrator's disconnect is
             // not answered.
@@ -698,7 +715,8 @@ impl Connection {
                     ) =>
                 {
                     let limit = self.idle_limit(limits);
-                    if let Some(limit) = limit.filter(|limit| heard.elapsed() >= *limit) {
+                    let silent = reading.saturating_duration_since(heard);
+                    if let Some(limit) = limit.filter(|limit| silent >= *limit) {
                         // As FileMaker Server closes a silent connection
                         // (network-protocol.md 6.2).
                         self.stop_reads();
@@ -819,7 +837,7 @@ impl Connection {
             // The client's allowance starts again once its request is
             // answered: the time spent answering it is not the client's
             // silence.
-            heard = Instant::now();
+            heard = now();
         }
         // Dropping the connection here ends its session (its `Drop`).
     }
@@ -4951,6 +4969,8 @@ fn exception(request_id: u32, name: &str) -> Vec<u8> {
     )
 }
 
+#[cfg(test)]
+mod idle;
 #[cfg(test)]
 mod join_orders;
 

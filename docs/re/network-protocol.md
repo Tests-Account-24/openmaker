@@ -2815,7 +2815,10 @@ CloseConnection and ends the session once a connection has received
 nothing for its limit. The time counts from the end of the last exchange,
 when the server's reply went out, so a request the server takes long to
 answer (a Perform Script on Server that waits for its script) does not use
-up the client's allowance. The limits are OpenMaker's choice
+up the client's allowance. The silence counted ends where a read that found
+nothing started, not when the connection's thread next looks at the clock:
+a message that arrives while that thread waits to run on a busy machine is
+read, not counted against the client. The limits are OpenMaker's choice
 (`ConnectionLimits` in om-server):
 
 - Without a session (before `Connect`, or after `Disconnect`): 145 s,
