@@ -24,8 +24,8 @@
 //! caller hears that the flush failed ([`Named::NotFlushed`]): whether the
 //! name survives a crash is then not established.
 //!
-//! Systems without folder descriptors here (Windows) make no file: the
-//! call fails as unsupported.
+//! On Windows only backup folders support handle-relative creation. They
+//! write under the final name inside an unpublished backup directory.
 
 #[cfg(not(unix))]
 pub(crate) use other::{is_stopped, Staged};
@@ -35,8 +35,8 @@ pub(crate) use unix::{is_stopped, Staged};
 /// How a published file's folder flush went.
 #[derive(Debug)]
 #[cfg_attr(
-    not(unix),
-    expect(dead_code, reason = "only Unix can publish a staged file")
+    not(any(unix, windows)),
+    expect(dead_code, reason = "no staged files on this platform")
 )]
 pub(crate) enum Named {
     Flushed,
@@ -440,7 +440,7 @@ mod unix {
     }
 }
 
-/// On systems without folder descriptors here, no file is made.
+/// Windows backups write under the name inside an unfinished folder.
 #[cfg(not(unix))]
 mod other {
     use std::fs::File;
@@ -450,13 +450,20 @@ mod other {
 
     pub(crate) struct Staged {
         file: File,
+        #[cfg(windows)]
+        directory: File,
     }
 
     impl Staged {
+        #[cfg(windows)]
+        pub(crate) fn backup(file: File, directory: File) -> Self {
+            Self { file, directory }
+        }
+
         pub(crate) fn unsupported() -> io::Error {
             io::Error::new(
                 io::ErrorKind::Unsupported,
-                "a copy is made only where folders have descriptors (not on Windows)",
+                "a copy requires an open destination folder handle",
             )
         }
 
@@ -470,6 +477,17 @@ mod other {
             &mut self.file
         }
 
+        #[cfg(windows)]
+        pub(crate) fn publish(self, _stop: &dyn Fn() -> bool) -> io::Result<(File, Named)> {
+            self.file.sync_all()?;
+            let named = match self.directory.sync_all() {
+                Ok(()) => Named::Flushed,
+                Err(e) => Named::NotFlushed(e),
+            };
+            Ok((self.file, named))
+        }
+
+        #[cfg(not(windows))]
         pub(crate) fn publish(self, _stop: &dyn Fn() -> bool) -> io::Result<(File, Named)> {
             Err(Self::unsupported())
         }
