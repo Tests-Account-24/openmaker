@@ -44,10 +44,12 @@
 //! What it leaves out: nothing is compared with FileMaker ("FileMaker lets
 //! the user change it" is read from the object's Browse entry option, the
 //! field's class and auto-entry, and whether the account's set gives the
-//! field access, as Browse reads it for `<No Access>`, #695's reading).
-//! Browse's gate is checked on the first record page. A step that reaches
-//! a capability the desktop host has may still refuse particular options,
-//! modes or targets with error 3; those refusals are not measured. Reports
+//! field, the layout's records and the record access, as Browse reads it
+//! for `<No Access>`, #695's and #707's readings). Browse's gate is checked
+//! on the first record page; a portal row's own record is not read. A step
+//! that reaches a capability the desktop host has may still refuse
+//! particular options, modes or targets with error 3; those refusals are
+//! not measured. Reports
 //! are measured without values: text overflow, sub-summary groups and
 //! value-dependent refusals are not.
 //! Functions are checked on the desktop's Browse host, not on FileMaker
@@ -565,11 +567,17 @@ fn layout_card(
             card.error = Some(format!("Record capabilities: {}", error.message));
             RecordCapabilities::default()
         });
-    let fields = match provider.records(info.id, 0, 1) {
-        Ok(page) => page.fields,
+    // The first record page and what of it the account's set gives no
+    // access, as Browse's worker reads them (`Request::Records`).
+    let page = match provider.records(info.id, 0, 1) {
+        Ok(page) => FirstPage {
+            no_access: provider.no_access(info.id, &page),
+            record: page.records.first().map(|record| record.id),
+            fields: page.fields,
+        },
         Err(error) => {
             card.error = Some(format!("Records: {}", error.message));
-            Vec::new()
+            FirstPage::default()
         }
     };
     let layout = &render.layout;
@@ -613,7 +621,7 @@ fn layout_card(
             if let Some(field) = field_card(
                 &render,
                 object,
-                &fields,
+                &page,
                 &capabilities,
                 schema,
                 read_only,
@@ -652,12 +660,36 @@ fn control(display_type: u32) -> &'static str {
     }
 }
 
+/// What Browse reads of a layout's first record page (`session::Page`):
+/// its fields, its first record, and what of the page the account's set
+/// gives no access (`DataProvider::no_access`).
+#[derive(Default)]
+struct FirstPage {
+    fields: Vec<om_data::Field>,
+    record: Option<i64>,
+    no_access: om_data::NoAccess,
+}
+
+impl FirstPage {
+    /// Whether layout field `name` of the first record shows `<No Access>`
+    /// with no editor that changes it, as Browse decides for a field of
+    /// the layout's own record outside portals: the layout gives its
+    /// records no access (`Session::layout_masked`, #707), or the record
+    /// or the field is one the set gives none (`Session::no_access`).
+    fn hides(&self, name: &str) -> bool {
+        self.no_access.layout
+            || self
+                .record
+                .is_some_and(|record| self.no_access.hides(record, name))
+    }
+}
+
 /// Whether FileMaker and OpenMaker let the user change the field object
 /// in Browse, and why not.
 fn field_card(
     render: &RenderLayout,
     object: &LayoutObject,
-    fields: &[om_data::Field],
+    page: &FirstPage,
     capabilities: &RecordCapabilities,
     schema: &CalcSchema,
     read_only: &BTreeSet<&str>,
@@ -683,7 +715,7 @@ fn field_card(
     let portal_occurrence = in_portal.and_then(|p| om_layout::occurrence_id(p.table_alias_key));
     let layout_occurrence = om_layout::occurrence_id(alias);
     // The gates `paint_object` and `option_set_refusal` apply.
-    let may_change = crate::document::browse_edits(render, fields, capabilities, object.id);
+    let may_change = crate::document::browse_edits(render, &page.fields, capabilities, object.id);
     let option_set = matches!(field_obj.display_type, 2..=4);
     // `drop_down::offers_list`: a drop-down list.
     let list_control = field_obj.display_type == 1;
@@ -692,12 +724,24 @@ fn field_card(
     // The cell Browse's related editors take: a repetition the field
     // defines (`Evaluator::related_record`, `new_related_field`).
     let cell = crate::calc::field_cell(schema, spec);
-    // Browse's `<No Access>` (#695), which takes no input anywhere: the
-    // account's set gives the field no access (`related_no_access`,
-    // `creation_field_denied`). A portal row of a record the set may not
+    // Browse's `<No Access>` (`denied` in `paint_object`), which takes no
+    // input anywhere: the account's set gives the layout's records no
+    // access (`Evaluator::layout_masked`, #707), in a portal row and the
+    // creation row too (`paint_new_row`); it gives the field no access
+    // (`related_no_access`, `creation_field_denied`, #695); or, for a
+    // field of the layout's own record outside portals, the first record
+    // page marks it ([`FirstPage::hides`]). Browse enters a field of a
+    // record the set may not view, but its guarded editor refuses what is
+    // typed (`browse_refusal`). A portal row of a record the set may not
     // view needs a live row, which there is not here.
-    let no_access = (!portal || portal_occurrence.is_some())
-        && crate::calc::field_denied(schema, spec, portal_occurrence);
+    let no_access = crate::calc::layout_masked(schema, layout.id)
+        || (!portal || portal_occurrence.is_some())
+            && crate::calc::field_denied(schema, spec, portal_occurrence)
+        || !portal
+            && render
+                .field_bindings
+                .get(&object.id)
+                .is_some_and(|name| page.hides(name));
     // `paint_object`'s `related` target (#538, #571) through
     // `related_record`: a field of a related occurrence, in a portal row
     // only of the portal's own occurrence, no container, any repetition
@@ -823,7 +867,11 @@ fn field_card(
         // `<No Access>` and gives it no insertion point, outside portals, in
         // saved rows and in the creation row (#695's reading [O],
         // session-identity.md). For a field of the layout's own occurrence
-        // that is inferred.
+        // that is inferred. It draws every record-bound field of a layout
+        // whose records the set gives no access as `<No Access>` (#707's
+        // reading [O]; entry there, and its portals, unmeasured), and
+        // refuses typing in a record the set may not view
+        // (`RecordCapabilities::typing_refusal`, #137's reading).
         Some("no access")
     } else {
         match def.map(|d| d.class) {
@@ -1017,7 +1065,7 @@ fn later_repetitions_score_as_browse_edits_them() {
         let card = field_card(
             &render,
             &field,
-            &[],
+            &FirstPage::default(),
             capabilities,
             &schema,
             &read_only,
@@ -1071,6 +1119,181 @@ fn later_repetitions_score_as_browse_edits_them() {
     assert_eq!(
         card(DUE, true, 2, &refused),
         (false, Some("portal field"), Some((false, Some("other"))))
+    );
+}
+
+/// Browse draws `<No Access>` with no editor that changes the field on a
+/// layout whose records the account's set gives no access (#707) and in a
+/// record the set may not view. For a field of the layout's own record
+/// outside portals it reads that from the first record page's marks
+/// (`Session::layout_masked`, `Session::no_access`), and from the set
+/// itself everywhere, a portal row and its creation row included
+/// (`Evaluator::layout_masked`). The scorecard refuses the field there, as
+/// FileMaker does.
+#[test]
+fn fields_without_access_on_the_page_score_as_no_access() {
+    use om_data::host::privilege_set::{
+        AccessLevel, Actions, Allow, CustomRules, ItemAccess, MenuCommands, Quad, TableRules,
+    };
+    use om_data::NoAccess;
+    const TASKS: u64 = 0x8001;
+    const NOTES: u64 = 0x8002;
+    const NAME: u64 = 1;
+    const TEXT: u64 = 2;
+    // The occurrences as a layout stores them.
+    const TASKS_ALIAS: u64 = 1065089;
+    const NOTES_ALIAS: u64 = 1065090;
+    const PORTAL: u64 = 10;
+    const RECORD: i64 = 7;
+    let tasks = om_layout::occurrence_id(TASKS_ALIAS).expect("an occurrence");
+    let notes = om_layout::occurrence_id(NOTES_ALIAS).expect("an occurrence");
+    let mut schema = CalcSchema::new("Masked", om_data::calc::Locale::en_us());
+    schema.add_table(TASKS, "Tasks");
+    schema.add_table(NOTES, "Notes");
+    schema.add_occurrence(tasks, "Tasks", TASKS);
+    schema.add_occurrence(notes, "Notes", NOTES);
+    let def = om_data::host::FieldDef::data;
+    schema.add_field(TASKS, def(NAME, "Name", ValueType::Text));
+    schema.add_field(NOTES, def(TEXT, "Text", ValueType::Text));
+    // Records of Notes may be created from Tasks: the portal shows a
+    // creation row.
+    schema.add_relationship(om_data::host::RelationshipDef {
+        options: 0x10,
+        ..om_data::host::RelationshipDef::new(1, tasks, notes, Vec::new())
+    });
+    let field = |id: u64, parent: Option<u64>, table_key: u64, field_key: u64| LayoutObject {
+        id,
+        object_type: 1,
+        parent,
+        field_obj: Some(om_layout::FieldObject {
+            num_of_reps: 1,
+            field_spec: Some(om_layout::FieldSpec {
+                table_key,
+                field_key,
+                repetition: 1,
+                ..Default::default()
+            }),
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    // A Tasks layout, 1, with Tasks::Name, bound to the page's Name, and
+    // Notes::Text in a Notes portal.
+    let name = field(11, None, TASKS_ALIAS, NAME);
+    let text = field(12, Some(PORTAL), NOTES_ALIAS, TEXT);
+    let portal = LayoutObject {
+        id: PORTAL,
+        object_type: 9,
+        portal: Some(om_layout::PortalObject {
+            table_alias_key: NOTES_ALIAS,
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    let render = RenderLayout {
+        layout: Layout {
+            id: 1,
+            def: Some(om_layout::LayoutDef {
+                table_alias_key: TASKS_ALIAS,
+                ..Default::default()
+            }),
+            objects: om_layout::ObjectStore {
+                objects: vec![portal, name.clone(), text.clone()],
+                ..Default::default()
+            },
+            ..Default::default()
+        },
+        field_bindings: [(name.id, "Name".to_owned())].into(),
+    };
+    // The tables' rules let the user change both fields.
+    let capabilities = RecordCapabilities {
+        update: true,
+        related: [(notes, [TEXT].into())].into(),
+        ..Default::default()
+    };
+    let card = |object: &LayoutObject, schema: &CalcSchema, no_access: NoAccess| {
+        let page = FirstPage {
+            fields: vec![om_data::Field {
+                name: "Name".into(),
+                kind: om_data::FieldKind::Text,
+            }],
+            record: Some(RECORD),
+            no_access,
+        };
+        let (read_only, prohibited) = (BTreeSet::new(), Prohibited::new());
+        let card = field_card(
+            &render,
+            object,
+            &page,
+            &capabilities,
+            schema,
+            &read_only,
+            &prohibited,
+        )
+        .expect("a field object");
+        let row = card.creation_row.map(|row| (row.editable, row.why));
+        (card.editable, card.class, row)
+    };
+    let open_row = (true, None, Some((true, None)));
+    assert_eq!(
+        card(&name, &schema, NoAccess::default()),
+        (true, None, None)
+    );
+    assert_eq!(card(&text, &schema, NoAccess::default()), open_row);
+    // The page marks its record one the set may not view, or its layout
+    // masked: the layout's own field shows `<No Access>`. A portal row is
+    // judged by its own record, which the page does not hold.
+    let withheld = NoAccess {
+        records: [RECORD].into(),
+        judged: true,
+        ..Default::default()
+    };
+    let masked = NoAccess {
+        layout: true,
+        judged: true,
+        ..Default::default()
+    };
+    assert_eq!(card(&text, &schema, withheld.clone()), open_row);
+    for no_access in [withheld, masked] {
+        assert_eq!(
+            card(&name, &schema, no_access),
+            (false, Some("no access"), None)
+        );
+    }
+    // The set shows layout 1 but gives its records no access (the quad of
+    // `calc::tests::a_layout_whose_records_have_no_access_is_masked`), and
+    // every table and field full access.
+    schema.authenticated_account.set_access = Some(om_data::host::security::SetAccess::Custom(
+        Box::new(CustomRules {
+            default: TableRules {
+                actions: Actions {
+                    create: Allow::Yes,
+                    view: Allow::Yes,
+                    edit: Allow::Yes,
+                    delete: Allow::Yes,
+                },
+                fields: AccessLevel::Modifiable,
+                field_levels: Default::default(),
+            },
+            tables: Default::default(),
+            layouts: ItemAccess {
+                default: None,
+                items: [(vec![1], Quad(0xd7))].into(),
+            },
+            scripts: ItemAccess::default(),
+            value_lists: ItemAccess::default(),
+            prints: true,
+            exports: true,
+            menus: MenuCommands::All,
+        }),
+    ));
+    assert_eq!(
+        card(&name, &schema, NoAccess::default()),
+        (false, Some("no access"), None)
+    );
+    assert_eq!(
+        card(&text, &schema, NoAccess::default()),
+        (false, Some("no access"), Some((false, Some("no access"))))
     );
 }
 
