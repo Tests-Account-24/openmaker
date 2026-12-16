@@ -1424,7 +1424,8 @@ second at 2. Only repetition 5 contained the test word.
   words respectively, and when the ordinary global Number holding 1
   was compared with 2 and 1 respectively. Save Records as PDF on
   those three copies also showed only the first row. The six populated
-  words had the same positions in all three PDFs.
+  words had the same positions in all three PDFs
+  ([#1388](https://github.com/OpenMaker-Dev/openmaker/issues/1388)).
 
 [I] A hide condition uses the first displayed repetition for the
 whole field. Browse evaluates a field's conditional formats in each visible

@@ -1,6 +1,7 @@
 //! Hide object when in a printed part (layout-model.md 5.5.2). Both
 //! report hosts use FileHost so a fallback answer can be distinguished
 //! from a real FileMaker result, including a '?' that hides the object.
+//! A field decides once for all of its cells, before any cell is read.
 
 use om_data::calc::eval::{display, evaluate, CalcHost, Context};
 use om_data::calc::Value;
@@ -73,7 +74,11 @@ pub(crate) fn hidden(
         .uuid
         .as_ref()
         .map(om_data::host::layout_objects::uuid_text);
-    let hidden = layout::holds(host, formula, &context);
+    // As in Browse, one answer covers every cell of a field. Its repetition
+    // number and unsubscripted reads of a repeating field are the first
+    // displayed repetition's; other fields keep their values
+    // (layout-model.md 5.4).
+    let hidden = layout::holds(host, formula, &layout::condition_context(object, &context));
     if host.read_provenance().unknown {
         return Err(unresolved());
     }

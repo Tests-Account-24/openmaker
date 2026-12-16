@@ -198,7 +198,8 @@ and text insets are approximations and can change wrapping.
 For multiple cells, Preview, PDF and Print support repetitions 1 through
 255 within the field's declared count, with at most 4,096 repeated cells
 per part. They refuse containers, summaries, other control styles, portal
-rows, hide conditions, sliding left and vertical stacks that slide up.
+rows, sliding left and vertical stacks that slide up. A hide condition
+covers the whole field ([Hide object when](#hide-object-when)).
 A horizontal row can [shrink as a unit](report-sliding.md) and keep a 1 pt overlap
 with another aligned row under the conditions described there.
 An unsupported combination makes Preview unavailable and returns error 3
@@ -1048,6 +1049,19 @@ the field value in its repetition or the text with its merges resolved.
 A true condition (including a FileMaker `?` result) leaves the object
 out of the page entirely, including its frame, text and container data.
 Its space remains. Hide when printing still takes precedence.
+
+A field evaluates its condition once, in its first displayed
+repetition, before any of its cells is read. There
+`Get ( CalculationRepetitionNumber )` is that repetition (1 for an
+ordinary field), `Self` and an unsubscripted reference to the repeating
+field read it, and other fields keep their values. A true condition
+leaves out every cell. In FileMaker Pro's saved PDFs, two horizontal
+rows starting at repetition 2 compared the repetition number, the
+unsubscripted field and a non-repeating global, and only the row whose
+condition was false printed
+([layout model 5.4](re/layout-model.md#54-field-control-styles-fieldlayoutobjectdisplaytype)).
+Single fields bound to a later repetition, vertical stacks and `Self`
+follow Browse's rule, unmeasured in print.
 
 Inside a portal, the condition runs separately in each populated row.
 It sees that row's related record and row number. Hiding an object

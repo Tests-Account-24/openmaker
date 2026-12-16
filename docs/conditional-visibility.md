@@ -63,6 +63,8 @@ An object's `Self` is its content. In Browse, a repeating field has
 one hide condition for the whole field. Its `Self` and an unsubscripted
 reference to the field read the first displayed repetition. If the range
 starts at 2, `Get ( CalculationRepetitionNumber )` returns 2 for hiding.
+Preview, PDF and Print hide the same way
+([portable PDF](portable-pdf.md#hide-object-when)).
 
 Each cell evaluates its own conditional formats. In the fourth cell of
 that range, the repetition number is 5, and both `Self` and the field
