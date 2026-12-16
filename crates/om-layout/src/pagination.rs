@@ -2,8 +2,9 @@
 //!
 //! One column with repeated headers and footers, first-page title
 //! replacements, once-only grand summaries and sorted sub-summary groups.
-//! Only a single fixed body can continue on a second page. Navigation
-//! parts never print. Placements retain source part and
+//! Only a single fixed body can continue on a second page, and a single
+//! sliding body without part flag `0x80` on the pages its saved height
+//! needs. Navigation parts never print. Placements retain source part and
 //! record indexes so Preview and printing can reuse exactly the same plan.
 //! A part whose sliding objects resize it ([`paginate_with`]) is measured
 //! for each record, on the physical page it is placed on.
@@ -71,8 +72,13 @@ impl PageSize {
 pub const DETAILS_BODY_FLAG: u64 = 0x400;
 
 // Its meaning is unknown. The paired PDFs in layout-model.md 4.3 agree
-// for whole parts, but differ for a body taller than the printable page.
+// for whole parts, but differ for a sliding body taller than the page:
+// FileMaker Pro paginated it by its shrunk height with the bit and by its
+// saved height without it.
 const PART_FLAG_80: u64 = 0x80;
+// OpenMaker's bound on the pages one body continues over, so that a
+// hostile part height or a tiny page cannot plan without end.
+const MAX_CONTINUED_PAGES: f64 = 1000.0;
 // Also observed alone on a body, with and without a visible group
 // heading. Neither bit changed the page breaks there (layout-model.md 4.3).
 const BODY_FLAG_8: u64 = 0x8;
@@ -286,6 +292,46 @@ pub fn paginate_with<E: From<String>>(
                 }]
             };
             let pages = vec![piece(0.0, cut), piece(cut, part_height - cut)];
+            return Ok(ReportPlan { paper, pages });
+        }
+        // Without 0x80, FileMaker Pro paginated one record's sliding body
+        // by its saved height. Its objects slid up as with the bit and all
+        // printed on page one. Blank continuation pages with the footer
+        // followed until the saved height was used (layout-model.md 4.3).
+        // Where its content or other parts would print is unmeasured.
+        let source = &layout.parts[part];
+        if source.flags & PART_FLAG_80 == 0
+            && source.height > available + 0.001
+            && part_height < source.height - 0.001
+        {
+            if !(single_body && flow.items.len() == 1 && source.flags == 0) {
+                return Err(String::from(
+                    "A part without flag 0x80 that shrinks from a saved height taller than the space between the header and footer is unsupported",
+                )
+                .into());
+            }
+            if part_height > available + 0.001 {
+                return Err(String::from(
+                    "A sliding body without flag 0x80 whose content needs more than one page is unsupported",
+                )
+                .into());
+            }
+            let pieces = ((source.height - 0.001) / available).ceil();
+            if !(1.0..=MAX_CONTINUED_PAGES).contains(&pieces) {
+                return Err(too_tall());
+            }
+            let (header, _) = page_parts(false);
+            for piece in 0..pieces as usize {
+                let offset = piece as f64 * available;
+                let mut placed = vec![Placement {
+                    part,
+                    record,
+                    top: paper.margins.top + stored(header),
+                    body_offset: Some(offset),
+                    height: available.min(source.height - offset),
+                }];
+                finish_page(&mut pages, &mut placed);
+            }
             return Ok(ReportPlan { paper, pages });
         }
         // A leading sub-summary prints on the page of the first record it
@@ -1208,5 +1254,46 @@ mod tests {
         assert_eq!(page.pages[0][1].height, 171.0);
         assert!(plan(1, 641.0).is_err());
         assert!(plan(2, 171.0).is_err());
+
+        // #1385: one record, a footer and no header, on US Letter landscape
+        // at 90%. FileMaker Pro printed one page with 0x80 and six without
+        // it: the slid content on page one, then blank continuation pages,
+        // each with the footer (layout-model.md 4.3).
+        let mut calendar = sheet.clone();
+        calendar.parts.remove(0);
+        calendar.parts[0].top = 0.0;
+        calendar.parts[1].top = 3348.0;
+        calendar.parts[1].height = 18.0;
+        let landscape = crate::paper::PaperSettings {
+            orientation: crate::paper::Orientation::Landscape,
+            scale: 0.9,
+            ..Default::default()
+        }
+        .for_layout(&calendar)
+        .unwrap();
+        let room = landscape.printable_height() - 18.0;
+        let pages = |layout: &Layout, records| {
+            paginate_with::<String>(layout, records, landscape.clone(), &[], |_, _, _| {
+                Ok(170.896)
+            })
+            .map(|plan| plan.pages)
+        };
+        assert_eq!(pages(&calendar, 1).unwrap().len(), 1);
+        calendar.parts[0].flags = 0;
+        let continued = pages(&calendar, 1).unwrap();
+        assert_eq!(continued.len(), 6);
+        for (i, page) in continued.iter().enumerate() {
+            let offset = i as f64 * room;
+            assert_eq!(page[0].body_offset, Some(offset));
+            assert_eq!(page[0].height, room.min(3348.0 - offset));
+            assert_eq!((page[1].part, page[1].height), (1, 18.0));
+        }
+        // Several records, or content that needs more than page one, are
+        // unmeasured without the bit.
+        assert!(pages(&calendar, 2).is_err());
+        assert!(
+            paginate_with::<String>(&calendar, 1, landscape, &[], |_, _, _| Ok(room + 1.0))
+                .is_err()
+        );
     }
 }

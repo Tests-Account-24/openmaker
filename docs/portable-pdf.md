@@ -73,7 +73,9 @@ read.
   anchors, group summaries, costs and limits.
   Summary parts and ordinary bodies move to a fresh page when needed.
   One [fixed body](report-sections.md#fixed-body-continuation) can span
-  two pages when the break falls between objects.
+  two pages when the break falls between objects. One sliding body
+  without part flag `0x80` keeps its saved height on blank
+  [continuation pages](report-sections.md#sliding-body-continuation).
   Objects that slide up and parts they resize print at their measured heights
   ([report sliding](report-sliding.md)).
 - An object may extend below the part that holds its top. It prints at
@@ -177,7 +179,9 @@ of one such report on a single page ([layout model 4.3](re/layout-model.md#43-pa
 A combined desktop build printed the same text at 90% on landscape
 Letter paper. The last row started about 5.4 pt higher in OpenMaker
 after normalizing the pages to the same width. Support for other layouts,
-including ones with a header, is inferred.
+including ones with a header, is inferred. Without the bit, FileMaker Pro
+printed the same body on six pages and OpenMaker
+[continues it](report-sections.md#sliding-body-continuation) in the same way.
 
 In a grouped report, clearing the leading sub-summary's `0x80` or the
 body's `0x8` left the pages unchanged. Treating the flags as having no
@@ -212,7 +216,7 @@ print in one column, #925),
 other part flags and combinations,
 malformed or unsupported sub-summary breaks and sorts, break
 keys on other parts, unknown part options or explicit part breaks,
-oversized parts outside the fixed-body case, objects inside any
+oversized parts outside the fixed and sliding body cases, objects inside any
 container but a group, a portal or a tab control's front panel,
 the tab controls [Tab controls](#tab-controls) lists,
 the portals [Portals](#portals) lists, dynamic pictures, the button icons

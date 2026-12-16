@@ -495,10 +495,28 @@ from the top and the sixth at 167.38 pt. The row spacings were 11.7,
 30.6, 30.6, 11.7 and 11.7 pt. Without the setup step the same
 inputs gave one portrait page with only five columns visible.
 
-[I] A single body that fits after sliding can print whole with `0x80`.
-[U] The final part height, whether the bit affects sliding, clipping or
-continuation, and the effect on tall bodies with several records,
-other part types or combinations of bits.
+[O] The same run on a disposable copy with `0x80` cleared on this body
+alone saved six pages. The 403 characters PDFKit extracted from page
+one matched the one-page PDF byte for byte. Each later page had 48
+characters, probably the footer's. Their images were not compared
+([#1385](https://github.com/OpenMaker-Dev/openmaker/issues/1385)).
+
+[I] Part height: without `0x80` Pro paginates this body by its saved
+height, with `0x80` by its height after sliding. Six pages of a 3,348 pt
+body means each held between 558 and 669.6 pt of it (3,348 / 6 and
+3,348 / 5). The space OpenMaker computes between the top margin and
+the footer for this page, 597.556 pt, is in that range. So is the
+whole printable height, so the evidence does not show whether the
+footer's height is taken off each page. The five-page copy above fits
+the same rule on a portrait page. Sliding: page one was the same, so
+the objects slid as with the bit and all printed there. Continuation:
+the part went on over pages that showed nothing of it, only the
+footer. Clipping: nothing on page one was cut or left out.
+[U] What the bit means in general. Whether a part that fits on a page
+also keeps its saved height without the bit, which one record cannot
+show. Saved heights just above and below a page boundary, several
+records, a header, other part types, other combinations of bits, and
+where objects that land on a break or past page one print.
 
 **Group headings stay with their first record.** [O] FileMaker Pro 26.0.3's PDF
 of the Tasks starter's Task List (#263, 2026-11-13) shows this. The 60 records

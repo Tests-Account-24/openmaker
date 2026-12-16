@@ -2650,6 +2650,7 @@ fn conditional_formatting_and_hide_conditions_follow_the_printed_record() {
 
 #[test]
 fn desktop_pdf_continues_a_fixed_body_only_at_a_clear_break_and_checks_overflow() {
+    use om_layout::sliding::{RESIZE_PART, UP};
     let mut layout = document().layout;
     // A single fixed body can continue on the next sheet. Each label
     // must be read only on its own page, with the same record context.
@@ -2693,6 +2694,69 @@ fn desktop_pdf_continues_a_fixed_body_only_at_a_clear_break_and_checks_overflow(
         assert_eq!(hidden.pages[1][0].body_offset, Some(720.0));
         tall.objects.objects[0].flags &= !om_layout::sliding::NON_PRINTING;
     }
+
+    // #1385: one record's 3,348 pt sliding body with a footer, on US
+    // Letter landscape at 90%. FileMaker Pro printed one page with part
+    // flag 0x80 and six without it. Page one's text was the same in both
+    // and each later page held only the footer (layout-model.md 4.3).
+    let mut sliding = tall.clone();
+    sliding.parts = vec![
+        Part {
+            part_type: 4,
+            flags: 0x80,
+            height: 3348.0,
+            ..Default::default()
+        },
+        Part {
+            part_type: 7,
+            top: 3348.0,
+            height: 18.0,
+            ..Default::default()
+        },
+    ];
+    let mut empty = field(1, 1, rect(12.0, 20.0, 300.0, 3000.0));
+    empty.flags |= UP | RESIZE_PART;
+    let mut last = label(2, "Last", rect(12.0, 3100.0, 100.0, 20.0), 11.0, false);
+    last.flags |= UP | RESIZE_PART;
+    let footer = label(3, "Footer", rect(12.0, 3348.0, 100.0, 18.0), 11.0, false);
+    sliding.objects = ObjectStore {
+        root: vec![1, 2, 3],
+        objects: vec![empty, last, footer],
+        ..Default::default()
+    };
+    let landscape = om_layout::paper::PaperSettings {
+        orientation: om_layout::paper::Orientation::Landscape,
+        scale: 0.9,
+        ..Default::default()
+    }
+    .for_layout(&sliding)
+    .unwrap();
+    let print = |layout: &Layout| {
+        let report = crate::report::render_pdf(layout, 1, landscape.clone(), &[], |o, c| {
+            // The body's objects are read on page one only.
+            assert!(o.id == 3 || c.page == 0);
+            Ok(o.text.clone().unwrap_or_default())
+        })
+        .unwrap();
+        let pages = hayro::hayro_interpret::hayro_syntax::Pdf::new(Arc::new(report.bytes.clone()))
+            .unwrap()
+            .pages()
+            .len();
+        (pages, String::from_utf8_lossy(&report.bytes).into_owned())
+    };
+    let (one, shrunk) = print(&sliding);
+    sliding.parts[0].flags = 0;
+    let (six, kept) = print(&sliding);
+    assert_eq!((one, six), (1, 6));
+    let last = text_origins(&shrunk, 1, "Last");
+    assert_eq!(last.len(), 1);
+    assert_eq!(text_origins(&kept, 6, "Last"), last);
+    let footer = text_origins(&shrunk, 1, "Footer");
+    let [(0, x, y)] = footer[..] else {
+        panic!("one footer")
+    };
+    let every_page: Vec<_> = (0..6).map(|page| (page, x, y)).collect();
+    assert_eq!(text_origins(&kept, 6, "Footer"), every_page);
 
     let long = "A long title that cannot fit inside the deliberately tiny text box";
     layout.objects.objects[0].text = Some(long.into());
