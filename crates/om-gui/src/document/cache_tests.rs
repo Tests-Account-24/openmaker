@@ -633,6 +633,14 @@ fn document(schema: &CalcSchema) -> RenderLayout {
 }
 
 fn session_and_calculations(document: RenderLayout) -> (Session, Calculations) {
+    session_with_page(document, |_| {})
+}
+
+/// [`session_and_calculations`] with its page of records changed by `edit`.
+fn session_with_page(
+    document: RenderLayout,
+    edit: impl FnOnce(&mut RecordPage),
+) -> (Session, Calculations) {
     let schema = schema();
     let mut calcs = Calculations::default();
     calcs.set_schema(Some(Arc::new(schema)));
@@ -677,27 +685,24 @@ fn session_and_calculations(document: RenderLayout) -> (Session, Calculations) {
             name: "Cache fixture".into(),
         }])
         .unwrap();
-    session
-        .accept_page(
-            key,
-            Ok(RecordPage {
-                versions: Default::default(),
-                fields: FIELDS
-                    .map(|(_, name, kind)| Field {
-                        name: name.into(),
-                        kind,
-                    })
-                    .into(),
-                records: RECORDS
-                    .map(|(id, values)| Record {
-                        id,
-                        values: values.map(|value| Some(value.into())).into(),
-                    })
-                    .into(),
-                total: 2,
-            }),
-        )
-        .unwrap();
+    let mut page = RecordPage {
+        versions: Default::default(),
+        fields: FIELDS
+            .map(|(_, name, kind)| Field {
+                name: name.into(),
+                kind,
+            })
+            .into(),
+        records: RECORDS
+            .map(|(id, values)| Record {
+                id,
+                values: values.map(|value| Some(value.into())).into(),
+            })
+            .into(),
+        total: 2,
+    };
+    edit(&mut page);
+    session.accept_page(key, Ok(page)).unwrap();
     session.render = RenderState::Loaded(Box::new(document));
     (session, calcs)
 }
@@ -709,6 +714,19 @@ fn frame(
     calcs: &Calculations,
     state: &mut DocumentState,
     view: ViewMode,
+) -> Vec<ClippedShape> {
+    frame_with(ctx, size, session, calcs, state, view, Vec::new())
+}
+
+/// [`frame`] with input `events`.
+fn frame_with(
+    ctx: &egui::Context,
+    size: Vec2,
+    session: &Session,
+    calcs: &Calculations,
+    state: &mut DocumentState,
+    view: ViewMode,
+    events: Vec<egui::Event>,
 ) -> Vec<ClippedShape> {
     let RenderState::Loaded(document) = &session.render else {
         panic!("no layout");
@@ -723,6 +741,7 @@ fn frame(
     .unwrap();
     let input = egui::RawInput {
         screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
+        events,
         ..Default::default()
     };
     let mut output = ctx.run_ui(input, |ui| {
@@ -947,7 +966,14 @@ fn cached_browse_paints_what_uncached_browse_paints() {
 /// normal one. Its frame is painted before its control takes the focus
 /// (Go to Field, New Record), so the next frame shows it, which egui asks
 /// for when the focus changes. An edit box, and a checkbox set, which has
-/// no blinking cursor to ask for frames of its own.
+/// no blinking cursor to ask for frames of its own; a field of the
+/// portal's first row and a related field on the layout, whose editors
+/// have other ids (#231); and a Find request's criterion. With the pointer
+/// on it, a focused field takes focus+hover (9). Then: a criterion on an
+/// empty found set; two repetitions of a field and of a container, whose
+/// first cell's editor or selection lights that cell only; and a portal
+/// row's field whose record a re-read moves to the next row, where its
+/// editor, which had the focus under the first row's id, loses it.
 #[test]
 fn a_focused_field_draws_its_in_focus_state() {
     let (gray, blue) = (color(0.78, 0.78, 0.8), color(0.0, 0.44, 0.81));
@@ -972,11 +998,41 @@ fn a_focused_field_draws_its_in_focus_state() {
     };
     let (gray32, blue32) = (super::color(gray), super::color(blue));
     let (orange32, green32) = (super::color(orange), super::color(green));
-    for (id, name) in [(6, "Name"), (8, "Colors")] {
+    let purple = color(0.5, 0.2, 0.7);
+    let purple32 = super::color(purple);
+    // The middle of a field at (10, 130) in the layout, 200 by 24.
+    let middle = egui::pos2(110.0, 150.0);
+    for (id, name, case) in [
+        (6, "Name", ""),
+        (8, "Colors", ""),
+        (28, "Items::Label", ""),
+        (43, "Items::Label", ""),
+        (6, "Find", ""),
+        (6, "Find", "no records"),
+        (6, "Name", "repeated"),
+        (6, "Name", "repeated container"),
+        (28, "Items::Label", "moved"),
+    ] {
+        let finding = name == "Find";
+        let repeated = case.starts_with("repeated");
         let mut doc = document(&schema());
-        doc.layout.objects.objects.retain(|object| object.id == id);
-        let field = &mut doc.layout.objects.objects[0];
+        doc.layout.objects.objects.push(field(
+            object(43, 1, None, 10.0, 130.0, 200.0, 24.0),
+            ITEMS_KEY,
+            1,
+            0,
+        ));
+        let shown = if id == 28 { 27 } else { id };
+        doc.layout
+            .objects
+            .objects
+            .retain(|object| object.id == id || object.id == shown);
+        let field = doc.layout.objects.objects.iter_mut().find(|o| o.id == id);
+        let field = field.unwrap();
         field.calcs = Default::default();
+        if repeated {
+            field.field_obj.as_mut().unwrap().num_of_reps = 2;
+        }
         let mut components = vec![
             (1, 1, solid(gray)),
             (1, 4, (0..4).map(|side| paint(20 + side, blue)).collect()),
@@ -987,53 +1043,160 @@ fn a_focused_field_draws_its_in_focus_state() {
             components.push((4, 7, vec![paint(514, orange)]));
             components.push((4, 16, vec![paint(514, green)]));
         }
+        // focus+hover gives the related field a purple border.
+        if id == 43 {
+            components.push((1, 9, (0..4).map(|side| paint(20 + side, purple)).collect()));
+        }
         field.style = Some(local(components));
-        doc.layout.objects.root = vec![id];
+        doc.layout.objects.root = vec![shown];
         doc.field_bindings.retain(|object, _| *object == id);
-        let (session, calcs) = session_and_calculations(doc);
+        let (session, mut calcs) = session_with_page(doc, |page| match case {
+            "no records" => {
+                page.records.clear();
+                page.total = 0;
+            }
+            "repeated container" => page.fields[0].kind = FieldKind::Container,
+            _ => {}
+        });
         let ctx = context();
         let mut state = DocumentState::default();
         state.capabilities.update = true;
+        state
+            .capabilities
+            .related
+            .insert(ITEMS_OCCURRENCE, [1].into());
+        if finding {
+            state.find = Some(super::FindEntry {
+                request: Default::default(),
+                names: BTreeMap::from([(6, "Name".into())]),
+                focus: None,
+                focused: None,
+                perform: false,
+                drawn: Vec::new(),
+                stops: Vec::new(),
+                choices: BTreeMap::new(),
+                lists: false,
+                wanted: Default::default(),
+                dates: None,
+            });
+        }
         let size = vec2(800.0, 600.0);
-        let unfocused = painted(frame(
-            &ctx,
-            size,
-            &session,
-            &calcs,
-            &mut state,
-            ViewMode::Form,
-        ));
+        let frame = |state: &mut DocumentState, events: Vec<egui::Event>| {
+            // Each frame's Tab stops are the next one's (`field_shows_focus`).
+            state.begin_frame();
+            painted(frame_with(
+                &ctx,
+                size,
+                &session,
+                &calcs,
+                state,
+                ViewMode::Form,
+                events,
+            ))
+        };
+        let unfocused = frame(&mut state, Vec::new());
         assert!(
             unfocused.contains(&gray32) && !unfocused.contains(&blue32),
-            "{name}: {unfocused:?}"
+            "{name} {id} {case}: {unfocused:?}"
         );
         if id == 8 {
             assert!(unfocused.contains(&orange32) && !unfocused.contains(&green32));
         }
         // Go to Field: the control takes the focus as it paints, after
-        // its frame.
-        state.focus = Some(name.into());
-        frame(&ctx, size, &session, &calcs, &mut state, ViewMode::Form);
+        // its frame. A click on the related field (43) takes it there.
+        match (id, finding) {
+            (_, true) => state.find.as_mut().unwrap().focus = Some(6),
+            (28, _) => {
+                state.portal_focus = Some(super::PortalFocus {
+                    layout: 1,
+                    parent: 1,
+                    row: 1,
+                    field: 28,
+                    repetition: 1,
+                    select: false,
+                })
+            }
+            (43, _) => {
+                let button = |pressed| egui::Event::PointerButton {
+                    pos: middle,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                };
+                frame(&mut state, vec![egui::Event::PointerMoved(middle)]);
+                frame(&mut state, vec![button(true)]);
+            }
+            _ => state.focus = Some(name.into()),
+        }
+        let events = match id {
+            43 => vec![egui::Event::PointerButton {
+                pos: middle,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+            _ => Vec::new(),
+        };
+        frame(&mut state, events);
         assert!(
             ctx.has_requested_repaint(),
-            "{name}: one more frame shows the focus"
+            "{name} {id} {case}: one more frame shows the focus"
         );
-        let focused = painted(frame(
-            &ctx,
-            size,
-            &session,
-            &calcs,
-            &mut state,
-            ViewMode::Form,
-        ));
+        let focused = frame(&mut state, Vec::new());
+        // The related field has the pointer on it still: focus+hover.
+        let (shows, not) = match id {
+            43 => (purple32, blue32),
+            _ => (blue32, purple32),
+        };
+        // The portal's other rows (its second and its creation row), and a
+        // second repetition, stay Normal: one field's four sides change.
+        let grays = |strokes: &[Color32]| strokes.iter().filter(|&&c| c == gray32).count();
+        let others = match id == 28 || repeated {
+            true => grays(&unfocused) - 4,
+            false => 0,
+        };
         assert!(
-            focused.contains(&blue32) && !focused.contains(&gray32),
-            "{name}: {focused:?}"
+            focused.contains(&shows) && grays(&focused) == others && !focused.contains(&not),
+            "{name} {id} {case}: {focused:?}"
         );
         if id == 8 {
             assert!(
                 focused.contains(&green32) && !focused.contains(&orange32),
                 "checked marks take checked+focus: {focused:?}"
+            );
+        }
+        // Away from it, In Focus.
+        if id == 43 {
+            let away = frame(
+                &mut state,
+                vec![egui::Event::PointerMoved(egui::pos2(700.0, 20.0))],
+            );
+            assert!(
+                away.contains(&blue32) && !away.contains(&purple32),
+                "{name} {id} {case}: {away:?}"
+            );
+        }
+        if case == "moved" {
+            let mut fresh = calcs.cache.borrow().clone();
+            fresh.generation = Some(2);
+            let key = (OCCURRENCE, 1, ITEMS_OCCURRENCE);
+            fresh.related.insert(key, Arc::from([20, 10]));
+            let (from, record, to) = key;
+            let need = om_data::host::CalcNeed::Related { from, record, to };
+            calcs.accept_data(&[need], Ok(fresh));
+            state.begin_frame();
+            let moved = painted(frame_with(
+                &ctx,
+                size,
+                &session,
+                &calcs,
+                &mut state,
+                ViewMode::Form,
+                Vec::new(),
+            ));
+            assert!(
+                !moved.contains(&blue32) && grays(&moved) == grays(&unfocused),
+                "{name} {id} {case}: {moved:?}"
             );
         }
     }

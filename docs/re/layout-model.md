@@ -2285,7 +2285,12 @@ normal.
   to opaque white. The "fill-inverted-*" styles change the border to white
   and its styles. A checkbox set changes its icon component's (4) border.
 
-How FileMaker Pro draws these is unmeasured.
+[O, [#231](https://github.com/OpenMaker-Dev/openmaker/issues/231)]
+FileMaker Pro 26.0.3 draws a focused field of the layout's own table on
+the Contacts starter in that style. How it draws a focused field in a
+portal row, a related field, a selected container, a Find request's
+criterion or a Table view cell, and a focused field under the pointer
+(focus+hover), is unmeasured.
 
 Theme CSS uses the pseudo-classes `normal`, `hover`, `pressed`, `focus`,
 `placeholder`, `checked`, `active`, `activefocus`, `checkedfocus`, `disabled`,
