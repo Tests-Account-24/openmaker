@@ -1238,7 +1238,9 @@ pub enum ErrorKind {
     /// The object was not found. For the design analysis commands: not
     /// among the objects read, in a file read cleanly, which is a finding,
     /// not proof that the file lacks it (`details.coverage` says how far
-    /// to trust it).
+    /// to trust it). For any command, also the file itself: the host has
+    /// no open file of that name, as it answered the Open
+    /// (`details.status`).
     NotFound,
     /// Whether the object is there is not known: the file was not read
     /// cleanly (`details.reason` says what made it not clean,

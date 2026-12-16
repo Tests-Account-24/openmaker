@@ -253,6 +253,15 @@ fn refused_edits_leave_the_file_as_it_was() {
     assert_eq!(twins["kind"], "ambiguous_reference");
     assert_eq!(twins["details"]["candidates"].as_array().unwrap().len(), 2);
 
+    // A file the host has none open of: its Open is refused with
+    // `kFileNotFound`, which is not_found, not a connection error.
+    let mut unhosted = target(&host, ACCOUNT, PASSWORD);
+    unhosted.file = "Missing.fmp12".into();
+    let missing = error(Service::new(unhosted).handle(&Command::Inspect(InspectParams::default())));
+    assert_eq!(missing["kind"], "not_found", "{missing:#}");
+    assert!(text(&missing["message"]).contains("has no open file of that name"));
+    assert_eq!(missing["details"]["status"], 0x4fb5);
+
     // Another user has the script open, as FileMaker Pro's Script
     // Workspace holds it.
     let (mut other, _) = session(&host, "Other desk", ACCOUNT, PASSWORD);
