@@ -2695,7 +2695,9 @@ fn a_return_follows_the_draft_started_by_its_exit_trigger() {
         expect(&mut app, "Show portals", "on Portals");
         let mut before = stored(&hosted, NOTES, &[(BODY, 1)]);
         if reverted {
-            expect(&mut app, "Return to notes", "kept 101/3//101/0");
+            // The row still names the reverted draft: neither the read
+            // nor the write passes for the blank row's.
+            expect(&mut app, "Return to notes", "kept 101/3/?/101/0");
         } else {
             expect(&mut app, "Return to notes", "kept 0/3/from exit/0/0");
             before.push((4, vec!["updated".into()]));
@@ -3097,7 +3099,8 @@ fn go_to_related_record_starts_from_the_active_row() {
 }
 
 /// A peer can take the blank row's position or remove the last saved
-/// row. Reading and following the old position must not pick a new note.
+/// row. Reading and following the old position must not pick a new note,
+/// nor read empty as if it were still the blank row: the read fails.
 #[test]
 fn a_stale_portal_position_cannot_redirect_go_to_related_record() {
     for (tag, insert, number) in [("peer-insert", true, "3"), ("peer-delete", false, "2")] {
@@ -3154,7 +3157,7 @@ fn a_stale_portal_position_cannot_redirect_go_to_related_record() {
         }
         other.close();
         common::click(&mut app, "Continue");
-        expect_shown(&mut app, &format!("target {number}//101/Portals/1"));
+        expect_shown(&mut app, &format!("target {number}/?/101/Portals/1"));
     }
 }
 
@@ -3258,28 +3261,59 @@ fn follow_the_active_portal_row_to_its_related_item() {
 
 /// The row button targets the second note. A sort that cannot be read
 /// must not turn its related item into the first note's item on refresh.
+/// Nor may a read through a row the window cannot identify pass for the
+/// creation row's: its note and items fail (3), while the creation row,
+/// clicked or chosen by Go to Portal Row [Last], reads empty with no
+/// items, as the sort cannot move it. A write there is still refused,
+/// also when the step runs from the OnObjectEnter of the user's focus in
+/// that row's field.
 #[test]
 fn refreshing_a_portal_never_redirects_a_write_to_the_first_item() {
     let mut refresh = ScriptStep::new(180);
     refresh.set_calculation(0, Some(&calc(r#""Notes portal""#)));
+    let mut names = fixture::calculated_names();
+    names.add_occurrence(BARE_NOTE_TASKS, "Bare note tasks", TABLE);
+    let mut context = om_formula::Context::new(&names);
+    context.occurrence = Some(OCCURRENCE);
+    let row = om_formula::compile(
+        r#"Get ( ActivePortalRowNumber ) & "/" & Notes::Body & "/" &
+           Count ( Bare note tasks::Name ) & "/" & EvaluationError ( Notes::Body )"#,
+        &context,
+    )
+    .unwrap();
+    let read = |name: &str| {
+        let mut step = note(name, "1");
+        step.set_calculation(
+            1,
+            Some(&om_data::Calculation::new(
+                None,
+                om_formula::polish::encode(&row.expr),
+            )),
+        );
+        step
+    };
     for (tag, readable, by_position) in [
         ("item-sort", true, false),
         ("item-broken-sort", false, false),
         ("item-broken-position", false, true),
     ] {
-        let mut steps = vec![fixture::on(86, true)];
+        let mut steps = vec![
+            fixture::on(86, true),
+            fixture::with_calc(68, "Get ( ActivePortalRowNumber ) = 3"),
+            read("$blank"),
+            show(r#""blank " & $blank"#),
+            fixture::exit_with("0"),
+            ScriptStep::new(70),
+        ];
         if by_position {
             // Go to Object keeps the number but releases the clicked record.
             steps.push(go_to_object(r#""Notes portal""#));
         }
         steps.extend([
-            note("$before", "Get ( ActivePortalRowNumber )"),
+            read("$before"),
             refresh.clone(),
             note("$refresh", "Get ( LastError )"),
-            note(
-                "$after",
-                r#"Get ( ActivePortalRowNumber ) & "/" & Notes::Body"#,
-            ),
+            read("$after"),
             set_field(BARE_NOTE_TASKS, fixture::COUNT, 0, "202"),
             note("$write", "Get ( LastError )"),
         ]);
@@ -3293,8 +3327,45 @@ fn refreshing_a_portal_never_redirects_a_write_to_the_first_item() {
         }
         steps.extend([
             without_dialog(75),
-            show(r#""refreshed " & $before & "/" & $refresh & "/" & $after & "/" & $write & "/" & Get ( LastError )"#),
+            show(r#""refreshed " & $before & " " & $refresh & " " & $after & " " & $write & " " & Get ( LastError )"#),
         ]);
+        // The creation row is the only row of "Ship", then the third of
+        // "Write tests", after its two notes.
+        let blank = vec![
+            fixture::on(86, true),
+            fixture::go_to_layout(PORTALS),
+            fixture::go_to_record(1),
+            fixture::go_to_record(4),
+            go_to_portal_row(2),
+            note("$step", "Get ( LastError )"),
+            read("$only"),
+            fixture::go_to_record(3),
+            go_to_portal_row(2),
+            note("$step", r#"$step & "/" & Get ( LastError )"#),
+            read("$third"),
+            set_field(NOTES_OCCURRENCE, BODY, 0, r#""blank""#),
+            note("$write", "Get ( LastError )"),
+            without_dialog(75),
+            // Arm the creation row field's OnObjectEnter for the user's focus.
+            note("$$oops", "1"),
+            show(r#""selected " & $step & " " & $only & " " & $third & " " & $write"#),
+        ];
+        // With the user's focus in the creation row's field, Go to Portal
+        // Row [Last] without Select keeps the field there but takes the row
+        // by its number, as with Select: a write is still refused.
+        let enter = vec![
+            fixture::on(86, true),
+            fixture::with_calc(68, "$$oops"),
+            note("$$oops", r#""""#),
+            go_to_portal_row(2),
+            note("$step", "Get ( LastError )"),
+            read("$read"),
+            set_field(NOTES_OCCURRENCE, BODY, 0, r#""oops""#),
+            note("$write", "Get ( LastError )"),
+            without_dialog(75),
+            show(r#""entered " & $step & " " & $read & " " & $write & " " & Get ( LastError )"#),
+            ScriptStep::new(70),
+        ];
         let scripts = [
             fixture::script(
                 1,
@@ -3306,9 +3377,17 @@ fn refreshing_a_portal_never_redirects_a_write_to_the_first_item() {
                 ],
             ),
             fixture::script(ROW_BUTTON_SCRIPT, "Refresh and write", steps),
+            fixture::script(ROW_BUTTON_SCRIPT + 1, "Select blank rows", blank),
+            fixture::script(ROW_BUTTON_SCRIPT + 2, "Enter blank row", enter),
         ];
         let hosted = host_note_tasks(tag, &scripts, |root| {
             add_portal_layout(root);
+            add_object_triggers(
+                root,
+                PORTAL_BODY,
+                &[(TriggerEvent::ObjectEnter, ROW_BUTTON_SCRIPT + 2)],
+            );
+            allow_creation(root);
             append_notes(root, &[(2, "Write tests"), (3, "Ship")]);
             display_sorted(root);
             if !readable {
@@ -3333,12 +3412,36 @@ fn refreshing_a_portal_never_redirects_a_write_to_the_first_item() {
         click_row_button(&mut app, 2);
         if readable {
             expected[1].1[0] = "202".into();
-            expect_shown(&mut app, "refreshed 2/0/2/Ship/0/0");
+            expect_shown(&mut app, "refreshed 2/Ship/1/0 0 2/Ship/1/0 0 0");
+        } else if by_position {
+            expect_shown(&mut app, "refreshed 2/?/?/3 0 2/?/?/3 3/3/3 0");
         } else {
-            expect_shown(&mut app, "refreshed 2/0/2//3/3/3/0");
+            // The clicked note is known until the refresh forgets it.
+            expect_shown(&mut app, "refreshed 2/Ship/1/0 0 2/?/?/3 3/3/3 0");
+        }
+        if !readable {
             assert_eq!(stored(&hosted, NOTES, &[(BODY, 1)]), notes, "{tag}");
         }
         assert_eq!(stored(&hosted, TABLE, fields), expected, "{tag}");
+        click_row_button(&mut app, 3);
+        expect_shown(&mut app, "blank 3//0/0");
+        // Set Field creates a note there only where the sort reads.
+        let write = if readable { "0" } else { "3" };
+        expect(
+            &mut app,
+            "Select blank rows",
+            &format!("selected 0/0 1//0/0 3//0/0 {write}"),
+        );
+        if !readable {
+            // The user's focus in the creation row's Notes::Body, after
+            // "Write tests"'s two notes.
+            common::wait_until(&mut app, "the creation row's editor", |app| {
+                app.state().is_settled() && app.query_all(body_editor()).count() == 3
+            });
+            app.query_all(body_editor()).nth(2).unwrap().focus();
+            expect_shown(&mut app, "entered 0 3//0/0 3 0");
+            assert_eq!(stored(&hosted, NOTES, &[(BODY, 1)]), notes, "{tag}");
+        }
     }
 }
 
