@@ -1057,13 +1057,14 @@ impl OpenMakerApp {
                         // A related file signed in to: the file's windows
                         // take the schema with its tables.
                         | Reply::RelatedSignIn { .. }
-                        // Its answer makes every window of the file read its
-                        // layouts again, also after the sender closed.
+                        // Refresh the file's layouts even if the sender closed.
+                        | Reply::LayoutCreated(_)
+                        | Reply::LayoutDeleted(_)
                         | Reply::LayoutSetUp(_)
                         | Reply::PartOptionsSet(..)
                         | Reply::LayoutPartsSet(..)
                 );
-                let window = if file_dialog && !self.has_window(window) {
+                let target = if file_dialog && !self.has_window(window) {
                     let file = self.window_files.get(&window);
                     std::iter::once(&self.w)
                         .chain(&self.windows)
@@ -1072,7 +1073,7 @@ impl OpenMakerApp {
                 } else {
                     window
                 };
-                self.with_window(window, |app| app.on_reply(ctx, reply));
+                self.with_window(target, |app| app.on_reply_from(ctx, window, reply));
             }
         }
     }
