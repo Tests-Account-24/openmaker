@@ -878,7 +878,11 @@ saved or [typed into a blank field and left uncommitted](https://github.com/Open
 Tabbing through the blank field without typing leaves it blank.
 Typing and deleting text in one visit to a blank field also counts
 as a clear, and a default that changes the field runs
-OnObjectValidate and OnObjectSave as an edit does; both are inferred.
+OnObjectValidate and OnObjectSave as an edit does, even when it puts
+back the stored text; both are inferred. When it puts back the stored
+text, the record has no draft left, so `Get ( RecordOpenState )` reads
+0 in those triggers and Commit has nothing to save, whether Tab came
+with the clear or later (FileMaker unmeasured).
 The default is an edit like typing: the record is locked for it
 before those triggers read it or a Commit saves it, and a click on
 the layout's background commits it. Only typing in the visit that

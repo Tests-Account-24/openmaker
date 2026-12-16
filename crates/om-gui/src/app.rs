@@ -2678,8 +2678,14 @@ impl OpenMakerApp {
         // like typing: prepared and held for here, then retained, before
         // the field's triggers or a Commit read it (#1475).
         let background_click = self.w.document.take_background_click();
+        // The default changed what the field was left with: an edit for
+        // the exit's validate and save triggers even when it put back the
+        // stored value, as a clear and Tab in one frame has. It stays with
+        // the exit while a preparation holds it.
+        let mut defaulted = false;
         if let Some((field, _)) = &left {
             if self.apply_auto_entry_on_field_exit(&ctx, field) {
+                defaulted = true;
                 // A click on the background commits what the record now
                 // has, as for a change made before the click.
                 if background_click && !actions.contains(&Action::CommitRecord) {
@@ -2702,6 +2708,7 @@ impl OpenMakerApp {
             &mut left,
             &mut entered,
             &mut modified,
+            &mut defaulted,
             &mut actions,
         );
         // Related records the user edited belong to the record before any
@@ -2712,7 +2719,8 @@ impl OpenMakerApp {
         self.retain_drafts(&ctx);
         if left.is_some() || entered.is_some() {
             let was_modified = left.as_ref().is_some_and(|(f, _)| {
-                modified.iter().any(|(m, _)| m == f)
+                defaulted
+                    || modified.iter().any(|(m, _)| m == f)
                     || match self.w.document.left_related {
                         // Edited, and not saved since (#1040).
                         Some(related) => {

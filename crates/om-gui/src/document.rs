@@ -182,7 +182,7 @@ pub(crate) struct DocumentState {
     edit_preparations: BTreeMap<(u64, i64, String), CandidatePreparation>,
     next_edit_preparation: u64,
     held_edit_actions: Vec<Action>,
-    held_edit_focus: Option<(Option<Focused>, Option<Focused>, Vec<Focused>)>,
+    held_edit_focus: Option<HeldEditFocus>,
 
     /// The field auto-complete last completed the typing in (#870): the
     /// field shows the typed letters in their own case, and when its editor
@@ -591,6 +591,11 @@ struct FieldClickWait {
 /// A field with the focus or edited, and the layout object showing it
 /// (`None` in the generic views, which show no layout).
 pub(crate) type Focused = (String, Option<u64>);
+
+/// A field exit held for an edit's preparation: the field left, the one
+/// entered, the fields edited, and whether the left field's exit default
+/// changed its editor (so the exit validates and saves it, #1475).
+type HeldEditFocus = (Option<Focused>, Option<Focused>, Vec<Focused>, bool);
 
 /// A change the user made to a checkbox or radio button set
 /// (`options.rs`) that waits for the set to be entered: the exit triggers
@@ -1120,6 +1125,7 @@ impl DocumentState {
         left: &mut Option<Focused>,
         entered: &mut Option<Focused>,
         modified: &mut Vec<Focused>,
+        defaulted: &mut bool,
         actions: &mut Vec<Action>,
     ) {
         let waiting = self.edit_preparations.iter().any(|(key, state)| {
@@ -1158,9 +1164,10 @@ impl DocumentState {
             self.held_edit_actions.append(&mut retained);
             let held = self
                 .held_edit_focus
-                .get_or_insert_with(|| (left.clone(), entered.clone(), Vec::new()));
+                .get_or_insert_with(|| (None, entered.clone(), Vec::new(), false));
             if held.0.is_none() {
                 held.0 = left.clone();
+                held.3 = *defaulted;
             }
             if entered.is_some() {
                 held.1 = entered.clone();
@@ -1172,10 +1179,12 @@ impl DocumentState {
             }
             *left = None;
             *entered = None;
+            *defaulted = false;
         } else {
-            if let Some((l, e, mut m)) = self.held_edit_focus.take() {
+            if let Some((l, e, mut m, d)) = self.held_edit_focus.take() {
                 if left.is_none() {
                     *left = l;
+                    *defaulted = d;
                 }
                 if entered.is_none() {
                     *entered = e;
@@ -10826,6 +10835,8 @@ mod tests {
         let mut left = Some(("Name".into(), Some(5)));
         let mut entered = None;
         let mut modified = Vec::new();
+        // The exit's field took its default on the way out (#1475).
+        let mut defaulted = true;
         let find = Action::SetMode(crate::Mode::Find);
         let command = Action::MenuFieldExit(Box::new(find.clone()));
         let mut actions = vec![find];
@@ -10835,14 +10846,27 @@ mod tests {
             let mut close = vec![Action::CloseFile];
             state.menu_leaves_field(ui, &mut close);
             assert_eq!(close, [Action::CloseFile]);
-            state.hold_candidate_actions(&mut None, &mut None, &mut Vec::new(), &mut close);
+            state.hold_candidate_actions(
+                &mut None,
+                &mut None,
+                &mut Vec::new(),
+                &mut false,
+                &mut close,
+            );
             assert_eq!(close, [Action::CloseFile]);
 
             state.menu_leaves_field(ui, &mut actions);
             assert_eq!(actions.as_slice(), std::slice::from_ref(&command));
-            state.hold_candidate_actions(&mut left, &mut entered, &mut modified, &mut actions);
+            state.hold_candidate_actions(
+                &mut left,
+                &mut entered,
+                &mut modified,
+                &mut defaulted,
+                &mut actions,
+            );
             assert!(actions.is_empty());
             assert!(left.is_none());
+            assert!(!defaulted);
 
             state.active = None;
             let mut second = vec![Action::Quit];
@@ -10861,8 +10885,15 @@ mod tests {
             .push_str(" paste IME");
         assert!(state.accept_edit_preparation(token, &request, true));
         assert_eq!(state.drafts()[&(3, 1)][0].value, "typed paste IME");
-        state.hold_candidate_actions(&mut left, &mut entered, &mut modified, &mut actions);
+        state.hold_candidate_actions(
+            &mut left,
+            &mut entered,
+            &mut modified,
+            &mut defaulted,
+            &mut actions,
+        );
         assert_eq!(left, Some(("Name".into(), Some(5))));
+        assert!(defaulted, "the held exit keeps its default's edit");
         assert_eq!(actions, [command]);
         state.clear_record(3, 1);
         let mut next = FieldBuffer::new("stored");
@@ -10893,10 +10924,22 @@ mod tests {
         );
         state.capabilities.prepare_edit = true;
         let mut actions = vec![Action::DismissAlert, Action::CommitRecord];
-        state.hold_candidate_actions(&mut None, &mut None, &mut Vec::new(), &mut actions);
+        state.hold_candidate_actions(
+            &mut None,
+            &mut None,
+            &mut Vec::new(),
+            &mut false,
+            &mut actions,
+        );
         assert!(matches!(actions.as_slice(), [Action::DismissAlert]));
         let mut actions = vec![Action::DiscardEntryCandidates];
-        state.hold_candidate_actions(&mut None, &mut None, &mut Vec::new(), &mut actions);
+        state.hold_candidate_actions(
+            &mut None,
+            &mut None,
+            &mut Vec::new(),
+            &mut false,
+            &mut actions,
+        );
         assert!(matches!(
             actions.as_slice(),
             [Action::DiscardEntryCandidates]
