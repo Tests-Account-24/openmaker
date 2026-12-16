@@ -875,11 +875,17 @@ impl StoreFolder {
             );
         }
         let compacted = self.compacted;
-        if compacted.checkpoints > 0 || compacted.freed > 0 {
+        if compacted.checkpoints > 0 {
             info!(
                 "the store: after the open, {} checkpoint(s) of entry {}: {} log segment(s) \
                  retired and {} pages freed",
                 compacted.checkpoints, compacted.entry, compacted.retired, compacted.freed
+            );
+        } else if compacted.freed > 0 {
+            info!(
+                "the store: after the open, {} pages freed that no kept checkpoint reaches \
+                 (no checkpoint taken)",
+                compacted.freed
             );
         }
         let mut incidents = Vec::new();
