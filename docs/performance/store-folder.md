@@ -174,91 +174,94 @@ duration in its log line), one run each, load 6 to 12:
 
 Measured for the review rounds of
 [#1872](https://github.com/OpenMaker-Dev/openmaker/pull/1872) (round 1's
-P1-1 and P2-3, round 2's P0-1 and P2-1, and a live test that found
-192 MiB of log after a clean stop), with three release builds, each the
-server binary of `engines` (`OM_TIMING_SERVER`):
+P1-1 and P2-3, round 2's P0-1 and P2-1, round 3's P0-1 and P3-1, and a
+live test that found 192 MiB of log after a clean stop), with four
+release builds, each the server binary of `engines`
+(`OM_TIMING_SERVER`):
 
 - *before*, `198862c4a`: an open takes no checkpoint, a clean stop one;
 - *round 1*, `0c948be5b` (its release server code is `b6c335844`'s, whose
   binary was used): the compaction after every open and at a clean stop
   takes two checkpoints of the published entry, then frees what they let
   go;
-- *round 2*, `cab64e79b`: the compaction takes at most one checkpoint, of
-  the published entry, when the newest kept one is older, and settles the
-  pages waiting to die before it as well as after it
-  (docs/server-storage.md 11, "Checkpoints", "The log's size", "Moving to
-  the store engine").
+- *round 2*, `b042f62f7` (the binary of `cab64e79b`, whose store code is
+  the same): the compaction after every open and at a clean stop takes at
+  most one checkpoint, of the published entry, when the newest kept one is
+  older, and settles the pages waiting to die before it as well as after
+  it;
+- *round 3*, `f0bcbc865`: only an open that discarded a group compacts;
+  any other open takes no checkpoint and frees what no kept checkpoint
+  reaches; an import's own checkpoint is settled before as the
+  compaction's is (docs/server-storage.md 11, "Checkpoints", "The log's
+  size", "Moving to the store engine"). The head after it changes one log
+  line.
 
 The files are `engines`'s `generate` step's (no stored indexes): 200,000
 and 200,500 records (98,947,072 and 99,196,928 bytes); 20,000 and 20,500
 records (9,900,032 and 10,145,792 bytes). Each step was a process under
-an 8 GB cap, one at a time, the three builds one after the other in one
-run, the load under 32 before each step (one-minute load 2.8 to 19.0
-during the run). "The log" is the segment files in the store folder's
-`log/` after the step, counted and summed with `ls` and `du`, the spare
-segment the log makes ahead of need included. One run each.
+an 8 GB cap, one at a time, the four builds one after the other in one
+run, the load under 32 before each step (one-minute load 4 to 18 during
+the run). "The log" is the segment files in the store folder's `log/`
+after the step, counted and summed with `ls` and `du`, the spare segment
+the log makes ahead of need included. One run each.
 
 **A.** One store folder: the 200,000-record file's start killed 6 s after
 it began (SIGKILL), twelve times, then start 13 stopped cleanly (SIGTERM)
 once its import was done, then start 14 stopped cleanly. Another folder:
-one start, stopped cleanly once its import was done.
+one start, stopped cleanly once its import was done. Round 3's column is
+a run at load 5 to 7; in a first run at load 10 to 17 three of its starts
+were killed during their open, before replaying anything.
 
-| | before | round 1 | round 2 |
-|---|---|---|---|
-| One clean import: the log after its stop | 2 segments, 134,217,728 bytes | 1 segment, 67,108,864 bytes | 2 segments, 134,217,728 bytes |
-| Starts 2 to 12, each killed: entries replayed | 287, 433, 508, three killed during their open, 510, 511, 512, 513, 514 | 357, 144, 286, 215, 215, 215, 215, 215, 215, 215, 215 | 357, 144, 286, 215, 286, 144, 286, 215, 286, 215, 286 |
-| Their opens, replay included | 3.13 to 5.69 s | 1.48 to 3.42 s | 1.44 to 3.60 s |
-| The log at each of the twelve kills | 2 segments, then 3 (201,326,592 bytes) from the third | 2 segments, 3 at the last three | 2 segments at the first, then 3 (201,326,592 bytes) at every one |
-| Start 13: entries replayed; hosted after | 515 in 5.31 s; 20.91 s | 215 in 2.36 s; 9.36 s | 144 in 1.55 s; 8.00 s |
-| The log after its clean stop | 5 segments, 335,544,320 bytes | 1 segment, 67,108,864 bytes | 3 segments, 201,326,592 bytes |
-| Start 14: entries replayed; the log after its stop | 0; 1 segment | 0; 1 segment | 0; 1 segment |
+| | before | round 1 | round 2 | round 3 |
+|---|---|---|---|---|
+| One clean import: the log after its stop | 2 segments, 134,217,728 bytes | 1 segment, 67,108,864 bytes | 2 segments, 134,217,728 bytes | 2 segments, 134,217,728 bytes |
+| Starts 2 to 12, each killed: entries replayed | 287, 433, one killed during its open, 435, 436, 510, 512, 513, 514, 515, 516 | 357, 73, 215, 215, 144, 215, 215, 185, 144, 286, 144 | 357, 73, 215, 0, 215, 215, 73, 73, 286, 0, 286 | 358, 144, 286, 215, 215, 215, 286, 215, 215, 215, 215 |
+| Their opens, replay included | 3.38 to 5.25 s | 0.91 to 4.45 s | 0.26 to 4.80 s | 1.47 to 3.61 s |
+| The log at each of the twelve kills | 2, 2, then 2 or 3 segments | 2, 1, 3, then 2 | 2, 2, then 2 or 3 | 2, then 3 (201,326,592 bytes) at every one |
+| Start 13: entries replayed | 590 in 5.85 s | 215 in 2.18 s | 58 in 6.43 s | 215 in 2.15 s |
+| The log after its clean stop | 5 segments, 335,544,320 bytes | 1 segment | 3 segments, 201,326,592 bytes | 3 segments, 201,326,592 bytes |
+| Start 14: entries replayed; the log after its open / its stop | 0; 5 / 1 segment | 0; 1 / 1 | 0; 1 / 1 | 0; 3 / 1 |
 
 - **The replay.** Before, every start replayed every earlier attempt from
-  the store's creation: 287 entries growing to 515, and three opens took
-  longer than the 6 s before the kill. Since round 1 the compaction after
-  each open checkpoints what the open replayed and discarded, so each
-  start replays the one attempt killed since: 144 to 357 entries, as far
-  as that attempt got in 6 s.
+  the store's creation: 287 entries growing to 590. Since round 1 the
+  compaction of an open that discarded a group checkpoints what it
+  replayed and discarded, so each start replays the one attempt killed
+  since, as far as that attempt got in 6 s (0 where the start before was
+  killed before its import began).
 - **The log.** A checkpoint retires the segments whose entries all come
   before the entry after the older of the two checkpoints kept on disk,
   never the last (section 3.10 of the format). Before, the clean stop's
   one checkpoint made a pair with the creation's, which needed every
   entry: five segments stayed. Round 1 took two checkpoints of the same
-  entry at every open and clean stop, so the log was its last segment
-  after each, at the price of the fallback (round 2, P0-1). Round 2 keeps
-  the older checkpoint at the entry of the one before: the log holds what
-  was published since it. At each kill that is the last two attempts and
-  the open between them, 3 segments here, the same at the second kill
-  and the twelfth; after start 13's clean stop, its import, published
-  after its open's checkpoint (3 segments); after start 14, whose open's
-  checkpoint replaced the one before the stop's, one segment.
+  entry, so the log was its last segment after each open and stop, at the
+  price of the fallback (round 2, P0-1). Since round 2 the older kept
+  checkpoint stays at the entry of the one before: the log holds what was
+  published since it, at each kill the last two attempts (3 segments
+  here). Round 3's start 14 takes no checkpoint, so the log keeps what
+  start 13 published (3 segments) until start 14's clean stop, where
+  round 2's start 14 let it go at its open.
 
 **B.** One store folder, thirty starts, each stopped cleanly, the hosted
 `.fmp12` replaced before each by the other of the 20,000- and
 20,500-record files, so that each start imports it again in place of the
 store's copy.
 
-| | before | round 1 | round 2 |
-|---|---|---|---|
-| The page file after each stop | 29.5, 42.6, 60.7, 68.3, 86.4, 97.2, then 109.4 MB from start 11 to 30 | 29.5, 42.7, then 60.75 MB from start 3 to 30 | 29.5, then 42.68 MB from start 2 to 30 |
-| Pages waiting to die after each open | 164 to 4,113 | 778 to 802 from start 3 | 6 or 7 from start 3 |
-| Freed by each open's compaction | (no compaction) | 791 or 813 | 783 to 810 |
-| The log after each stop | 1 segment, 2 at five of the thirty | 1 segment | 1 segment, 2 at five of the thirty |
-| A start's time to hosted (the import) | 0.94 to 8.14 s | 0.96 to 1.78 s | 0.88 to 1.30 s |
+| | before | round 1 | round 2 | round 3 |
+|---|---|---|---|---|
+| The page file after each stop | 29.5, 42.65, 60.7, 68.3, 86.4, 97.2, then 109.4 MB from start 11 to 30 | 29.5, 42.7, then 60.75 MB from start 3 to 30 | 29.5, then 42.68 MB from start 2 to 30 | 29.5, 42.65, then 60.7 MB from start 3 to 30 |
+| Pages waiting to die after each open | 164 to 4,113 | 778 to 802 from start 3 | 6 or 7 from start 3 | 781 to 809 from start 3 |
+| The log after each stop | 1 segment, 2 at five of the thirty | 1 segment | 1 segment, 2 at five of the thirty | 1 segment, 2 at five of the thirty |
 
 **C.** The review's shape: one store folder, the hosted `.fmp12`
 replaced before each of ten starts by the other of the 200,000- and
 200,500-record files, then thirty plain starts, each stopped cleanly.
 
-| | before | round 1 | round 2 |
-|---|---|---|---|
-| The page file after each stop | 155.7, 280.5, 449.3, 568.6 (starts 4 to 6), 719.7, then 809.6 MB from start 8 to 40 | 155.8, 280.7, 449.6 (starts 3 to 6), then 505.8 MB from start 7 to 40 | 155.8, then 280.7 MB from start 2 to 40 |
-| Pages waiting to die after each open, the ten imports | up to 31,547 | 7,830 to 13,025 from start 3 | 41 or 42 from start 3 |
-| The same, the thirty plain starts | 14,219, growing by about 75 a start to 16,500 | 7,880 to 7,838 (starts 11 to 14), 3,822 and 3,802, 22, then 3 from start 18 | 42 (starts 11 and 12), then 3 from start 13 |
-| Freed by each open's compaction, the ten imports | (no compaction) | 3,215 to 12,336 from start 4 | 7,835 to 7,932 from start 3 |
-| The log after each stop, the ten imports | 3 segments (2 after the first) | 1 segment | 3 segments (2 after the first) |
-| The log after each plain start's stop | 1 segment | 1 segment | 1 segment |
-| A start's time to hosted, an import (starts 2 to 10) / a plain start | 7.09 to 9.35 s / 0.35 to 0.70 s | 7.40 to 9.19 s / 0.40 to 0.94 s | 6.91 to 8.97 s / 0.46 to 2.36 s (24 of the 30 under 0.81 s) |
+| | before | round 1 | round 2 | round 3 |
+|---|---|---|---|---|
+| The page file after each stop | 155.7, 280.5, 449.3, 568.6 (starts 4 to 6), 719.7, then 809.6 MB from start 8 to 40 | 155.8, 280.7, 449.6 (starts 3 to 6), then 505.8 MB from start 7 to 40 | 155.8, then 280.7 MB from start 2 to 40 | 155.7, 280.5, then 449.3 MB from start 3 to 40 |
+| Pages waiting to die after each open, the ten imports | up to 31,547 | 7,830 to 13,025 from start 3 | 41 or 42 from start 3 | 7,833 to 7,930 from start 3 |
+| The same, the thirty plain starts | 14,219, growing by about 75 a start to 16,500 | 7,880 down to 3 at start 18 | 42 (starts 11 and 12), then 3 from start 13 | 7,911 at start 11, 82, 43, then 4 from start 14 |
+| The log after each stop, the ten imports / the plain starts | 3 segments (2 after the first) / 1 | 1 / 1 | 3 (2 after the first) / 1 | 3 (2 after the first) / 1 |
 
 - **Before**, a replaced copy's pages were freed only as checkpoints let
   them go, 4,096 dying pages examined at each, and the page file grew
@@ -267,24 +270,24 @@ replaced before each of ten starts by the other of the 200,000- and
 - **Round 1** froze the page file sooner, but its compaction settled
   dying pages only after its checkpoints. A page a map on disk records
   unsettled, settled afterwards, keeps its bytes until every checkpoint on
-  disk was taken after the settling (format 4.5, "Holds"), and a stop that
-  took no checkpoint after the settling left the next open to settle the
-  same pages again: the copy replaced in C's tenth start still waited
-  after the next six opens, and the page file held a third copy (505.8 MB).
-- **Round 2** settles them before the stop's checkpoint, which records
-  them settled; the older kept checkpoint still reaches them, and the next
-  open's checkpoint, which replaces it, frees them before that start's
-  import, which reuses them. The page file holds two copies: 42.68 MB in
-  B, 280.7 MB in C. What still waits after an open is what the older kept
-  checkpoint keeps of the store's own pages. The pages an open frees after
-  its checkpoint are free for that run at once, but a map on disk records
-  them free only at the next checkpoint: after a run that took none (C's
-  eleventh, a plain start), the next open frees them again, and counts
-  them again (7,913 at starts 11 and 12).
-- **The log after a clean stop** now holds what the run published since
-  its open's checkpoint, until the next start's compaction retires it:
-  3 segments after each import of the 99 MB file in C, where round 1
-  held one; one segment after every plain start.
+  disk was taken after the settling (format 4.5, "Holds"), and the page
+  file held a third copy (505.8 MB in C).
+- **Round 2** settled them before the stop's checkpoint, and every open's
+  checkpoint replaced the one that reached them, so they were freed before
+  that start's import: two copies, 42.68 MB in B, 280.7 MB in C. That
+  open checkpoint is what round 3's review found gave up the fallback for
+  every file's root page.
+- **Round 3** takes no checkpoint at such an open, so during a run the
+  older kept checkpoint still reaches the copy the run before replaced:
+  three copies at the import's peak, 60.7 MB in B and 449.3 MB in C, and
+  one copy waiting after each open (the run before's). That is what the
+  fallback costs. The open still frees the copy two runs back, which the
+  stop's checkpoint let go but the map on disk records as waiting, and an
+  import's own checkpoint is settled before it: with neither, C's page
+  file grew to 809.6 MB, as before round 1, and with the open's freeing
+  alone to 568.6 MB (release builds of this round's `867cf9589` and
+  `a46866b0f`, 809.6 MB each, and of `f0bcbc865`'s code without its
+  settling before an import's checkpoint).
 
 **D.** What a start after a clean stop writes and takes: one store
 folder per build, seven hosted copies of the 200,000-record file imported
@@ -294,19 +297,21 @@ listened, for their time; then three more under
 `strace -f -y -e trace=write,pwrite64,pwritev,pwritev2`, the bytes the
 calls wrote to files of the store folder summed, split at the moment the
 stop was asked for. The server run directly, under the same cap; the
-load 5.8 to 13.4.
+load 3.4 to 4.5 for the first three builds and 12.4 to 14.5 for round
+3's.
 
-| | before | round 1 | round 2 |
-|---|---|---|---|
-| Checkpoints at the start / at its stop | 0 / 1 | 2 / 0 | 1 / 0 |
-| Bytes written by the start: `pages`, `state`, the log | 1,614: 608, 780, 226 | 84,142: 83,136, 780, 226 | 51,070: 50,064, 780, 226 |
-| Bytes written by its clean stop | 82,224 | 0 | 0 |
-| From the start to listening, untraced | 2.02 to 2.11 s | 2.01 to 2.27 s | 2.01 to 2.06 s |
+| | before | round 1 | round 2 | round 3 |
+|---|---|---|---|---|
+| Checkpoints at the start / at its stop | 0 / 1 | 2 / 0 | 1 / 0 | 0 / 1 |
+| Bytes written by the start: `pages`, `state`, the log | 1,614: 608, 780, 226 | 84,142: 83,136, 780, 226 | 51,070: 50,064, 780, 226 | 1,614: 608, 780, 226 |
+| Bytes written by its clean stop | 82,224 | 0 | 0 | 49,456 |
+| From the start to listening, untraced | 1.97 to 2.06 s | 2.06 to 2.31 s | 2.16 to 2.37 s | 2.22 to 2.47 s (at a load three times the others') |
 
 Before, the start wrote little and its clean stop took the checkpoint of
 the start's own `session` entry; round 1 took two at the start; round 2
-takes that one checkpoint at the start, and the stop, with nothing
-published since, takes none.
+took one at the start, and the stop, with nothing published since, took
+none. Round 3 writes at the start what before round 1 wrote, and its stop
+takes the one checkpoint.
 
 ## Reproduce
 

@@ -5963,7 +5963,10 @@ commit's error, not 0.
      import), the store folder's compaction then takes a checkpoint of the
      open's last entry, before any file is held, and frees what it lets go
      ("Checkpoints", below), and the log says what it did. An open that
-     discarded nothing takes no checkpoint.
+     discarded nothing takes no checkpoint; it frees, writing nothing, the
+     pages waiting to die that no kept checkpoint reaches (a map on disk
+     records pages free only as of its checkpoint, so what the last stop's
+     compaction freed after its checkpoint comes back as waiting).
   2. **An open that fails** (`om_store::store::OpenError`: a damaged log,
      an end it cannot read, no valid `state`, a page file it cannot open,
      a full disk; section 6.12): the server does not start (exit status
@@ -6173,22 +6176,31 @@ commit's error, not 0.
   the pages whose references are not known yet, a level of the dropped
   tree at a time, server-storage-format.md 4.5), and that checkpoint,
   which replaces the one that reached the copy the run before replaced,
-  lets that one go, for the next import to reuse: the checkpoint frees
-  what it lets go among the 4,096 dying pages it examines, and the
-  compaction's passes after it free the rest. Without those passes the
-  rest waited, and the next checkpoint, which takes free pages for what it
-  writes and grows the page file when they fall short without reclaiming
-  first, grew it (review of
+  lets that one go. A map on disk records pages free only as of its
+  checkpoint, so the next open finds that copy waiting again and frees it,
+  writing nothing, before the import, which reuses it. An import that
+  passes half the page budget checkpoints at its publication; the store
+  folder settles the pages waiting to die before that checkpoint too, as
+  the compaction does, or the copy the import replaced is recorded
+  unsettled and held one checkpoint longer (server-storage-format.md 4.5,
+  "Holds"). Without either, a 99 MB file imported again at every start
+  grew the page file to 809.6 MB, as before round 1, and with the open's
+  freeing alone to 568.6 MB, four copies (review of
   [#1872](https://github.com/OpenMaker-Dev/openmaker/pull/1872), round 3,
-  P3-1: a 99 MB file imported again at every start, 809.6 MB;
-  `a_compaction_frees_every_page_its_checkpoint_lets_go`). In the
-  simulator's test,
+  release builds of this round's intermediate heads). In the simulator's test,
   `a_file_imported_again_at_every_start_keeps_its_page_file_level`, a copy
-  is 111 pages, all freed by the second stop after its replacement, and
-  the page file holds 1,216 pages from the fifth start, where round 2,
-  whose every open took a checkpoint that freed it before the import,
-  kept it at 961; on a real disk,
-  [store-folder.md](performance/store-folder.md). A start
+  is 111 pages, each open from the fourth frees the copy two runs back
+  and only the run before's waits after it, and the page file holds 1,216
+  pages from the fifth start, also on a budget each import passes half of
+  (where without the settling before the import's checkpoint it grew to
+  1,368), where round 2, whose every open took a checkpoint that freed it
+  before the import, kept it at 961. On a real disk a 99 MB file levels at
+  449.3 MB from the third start, and a 10 MB file at 60.7 MB, where round 2
+  kept 280.7 and 42.68 MB ([store-folder.md](performance/store-folder.md)).
+  A compaction's checkpoint frees what it lets go among the 4,096 dying
+  pages it examines, and the compaction's passes after it free the rest
+  for the rest of the run, which matters after an open that discarded a
+  group (`a_compaction_frees_every_page_its_checkpoint_lets_go`). A start
   killed during an import leaves them to the open that discards its
   group, whose checkpoint lets them go. Round 1's compaction settled them
   only after its checkpoints, and a page that a map on disk records
@@ -6280,7 +6292,9 @@ commit's error, not 0.
   replaces the older kept one, and it is always of an entry later than
   the newest kept one (a compaction takes at most one, of the published
   entry, and only when the newest is older; an import's own follow
-  entries it published), so the two are never at one entry.
+  entries it published), so the two are never at one entry. Before an
+  import's own checkpoint, as before the compaction's, the pages waiting
+  to die are settled, and what it lets go is freed after it.
 
   **What the fallback covers, and when.** What an open checks falls back
   to the older kept checkpoint, the log from it replayed, only where the
@@ -6333,7 +6347,9 @@ commit's error, not 0.
   ten such starts replay 0 to 10 entries; with an import of 43 entries
   published by the eleventh start, the next three replay 54 to 56; on a
   budget that import passes, its own checkpoint ends it, and they replay 0
-  to 2). A start after a clean stop takes no checkpoint, as before round 1
+  to 2). A start after a clean stop takes no checkpoint, as before round 1:
+  with a page file of 1.02 GB it writes 1,614 bytes to the store folder,
+  and its clean stop takes the one checkpoint, 49,456 bytes
   ([store-folder.md](performance/store-folder.md)).
 - **The log's size.** Its segments are files of 64 MiB, made whole when
   begun (`om_store::log::Config::segment_size`). A checkpoint retires the
@@ -6363,7 +6379,12 @@ commit's error, not 0.
     it and its clean stop, 3, still 3 after the next start, and one after
     that start's clean stop
     (`a_start_killed_during_an_import_again_and_again_replays_one_attempt_at_most`).
-    On a real disk: [store-folder.md](performance/store-folder.md).
+    On a real disk (a 99 MB file's import, each start killed 6 s after it
+    began, twelve times): 2 to 4 segment files in `log/` at the kills, 3
+    at most of them (64 MiB each, a spare made ahead of need counted);
+    after the clean start that imported it and its clean stop, 3 or 4, and
+    one after the next start's clean stop
+    ([store-folder.md](performance/store-folder.md)).
 
   Before round 1, a clean stop's one checkpoint made a pair with the
   checkpoint before it, at a first stop the creation's, which still
