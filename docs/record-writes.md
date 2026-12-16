@@ -2223,15 +2223,19 @@ years before the current year to 30 after, counted from the day the
 script's calculations use. The entry checks read the value as given, so
 a four-digit-year rule still refuses `1/2/26` (script-runtime.md 13.21).
 They then read the new spelling, which Commit checks again. When they
-refuse it, as a six-character limit refuses `1/2/2026`, the field keeps
-the text as given, which they accepted. That is OpenMaker's choice;
-FileMaker's answer is unmeasured. Kept as given, a two-digit year or a
-missing one is read in the window of the day the value is read, so the
-value can name another day later: `1/2/57` kept under a six-character
-limit is in 1957 in 2026 and in 2057 in 2027, and a yearless `2/29` read
-in 2028 is no date in 2029. When checking the new spelling fails for
-another reason, such as a failed read of a value list's source field,
-the step fails and the field keeps its value. Text that is not a date, such as
+refuse only the new one, the field keeps the text as given if it reads
+as the same date and has the same value-index keys
+(`rules::same_typed_value`), so that Find sees it: `01/02/2026`, checked
+against a value list of a Text field's values that holds only that
+spelling, is kept, and a find for `1/2/2026` finds it. Otherwise Set
+Field fails with the new spelling's error and the field keeps its value:
+`1/2/26` under a six-character limit fails with 511, since the value
+index keys no two-digit or missing year, which a find would miss
+([#2278](https://github.com/OpenMaker-Dev/openmaker/issues/2278)). A
+kept date therefore always has its four-digit year. That is OpenMaker's
+choice; FileMaker's answer is unmeasured. When checking the new spelling
+fails for another reason, such as a failed read of a value list's source
+field, the step fails and the field keeps its value. Text that is not a date, such as
 `02/30/2024`, keeps its spelling, as do a date followed by a time and
 any value in a file whose locale OpenMaker cannot read. A date read
 from a Date field, such as `01/02/2026` copied with `GetField`, keeps its
