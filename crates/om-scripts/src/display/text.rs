@@ -811,6 +811,13 @@ pub fn parse_record(
     origin: Origin,
 ) -> Result<ScriptStep, String> {
     let read = read_record(record, names)?;
+    // Even a whole stored step cannot supply a callback the text failed
+    // to name in this file. A failed lookup leaves the callback unchosen.
+    if origin == Origin::Unknown && read.step.id() == 210 {
+        if let Some(issue) = read.issues.iter().find(|i| i.part == Some(Part::Slot(3))) {
+            return Err(issue.message.clone());
+        }
+    }
     let resolved = read.step.clone();
     let mut step = match read.extras.step {
         Some(step) => step,
@@ -854,6 +861,9 @@ pub fn parse_record(
 /// ambiguous name already failed), so the part is taken as the names give
 /// it. Ids the text names nothing for fail the step.
 fn from_elsewhere(step: &mut ScriptStep, resolved: &ScriptStep) -> Result<(), String> {
+    if step.id() == 210 {
+        resolve_callback(step, resolved)?;
+    }
     // Add Account's privilege set is a key in `mReserved` that no flag
     // marks (local-files.md 2.4), a file-local id its text does not name:
     // from another file it cannot be checked, and dropping it would add the
@@ -929,6 +939,33 @@ fn from_elsewhere(step: &mut ScriptStep, resolved: &ScriptStep) -> Result<(), St
          (the text may come from another file)",
         foreign.join(", ")
     ))
+}
+
+/// A list callback's script and data source are keys written as text
+/// literals (script-steps.md 12.2), invisible to calculation_ids.
+fn resolve_callback(step: &mut ScriptStep, resolved: &ScriptStep) -> Result<(), String> {
+    let by_name = step.list_value(6) == Some(1);
+    if by_name != (resolved.list_value(6) == Some(1)) {
+        return Err("The stored callback choice differs from its text".into());
+    }
+    if by_name {
+        // FileMaker keeps the old list key when the name calculation takes over.
+        return Ok(());
+    }
+    if step.has_flag(flag::OPTION3)
+        || (step.calculation(5).is_some() && step.argument_text(5).as_deref() != Some(""))
+    {
+        return Err("The stored callback refers to another file".into());
+    }
+    let named = resolved.positioned_id(3);
+    let stored = step.positioned_id(3);
+    if step.has_flag(flag::OPTION) != named.is_some() || stored.is_some() != named.is_some() {
+        return Err("The stored callback does not match the choice in its text".into());
+    }
+    if stored != named {
+        step.set_calculation(3, resolved.calculation(3).as_ref());
+    }
+    Ok(())
 }
 
 /// The flags that make `mReserved` a reference.

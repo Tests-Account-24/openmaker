@@ -397,11 +397,16 @@ this file's name for it and the script as `<unknown>`: `Perform Script [
 Specified: From list ; <unknown> from file: “Invoices” ; … ]`. The step
 stores the other file's script id, and `get_script` does not open that
 file to name it. Its `Stored …` options keep both ids, so the line
-unchanged keeps the step. An edited Perform Script line, which may only
-name objects, is refused. A Perform Script on Server callback is not
-checked yet: changing only its data source's name keeps the stored
-callback as it was
+unchanged keeps the step. An edit that still refers to the other file's
+script is refused
 ([#1937](https://github.com/OpenMaker-Dev/openmaker/issues/1937)).
+
+For a Perform Script on Server with Callback line that you edit or paste,
+the callback chosen from the list must have a unique name in the open
+file. That name determines the script even if a `Stored …` option holds
+a different script id. An unknown callback or a stored reference to
+another file stops the edit
+([#2116](https://github.com/OpenMaker-Dev/openmaker/issues/2116)).
 
 ### New fields
 

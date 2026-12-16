@@ -2576,7 +2576,11 @@ round). Stored code that differs from what its text compiles to, or whose
 ids do not stand one for one for the named ones, fails the step: its text
 and code disagree. Ids the text names nothing for, including Add Account's
 flagless privilege-set key, fail the step, as does a reference whose name
-the file lacks. Unused inline reference bytes are dropped. Only the text
+the file lacks. This includes the callback chosen from the list in step
+210 (12.2). Its script and data source keys are text literals. OpenMaker
+resolves the script by name in the open file and refuses another file's
+callback. By name leaves the inactive list key alone.
+Unused inline reference bytes are dropped. Only the text
 form's own round trip reads with `Origin::ThisFile`, taking every option
 as written.
 
