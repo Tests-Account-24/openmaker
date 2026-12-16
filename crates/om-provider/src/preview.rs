@@ -817,6 +817,7 @@ impl NativeProvider {
                 single_field_step: is_own && operation.single_field_step,
                 assigned_history: is_own.then(|| operation.assigned_history.clone()).flatten(),
                 assignments: is_own.then(|| operation.assignments.clone()).flatten(),
+                styled: BTreeMap::new(),
             };
             provider.origin_context(&plan, origin)
         };
@@ -1007,6 +1008,7 @@ impl NativeProvider {
             single_field_step: false,
             assignments: None,
             assigned_history: None,
+            styled: BTreeMap::new(),
         };
         let context = self.origin_context(&plan, origin)?;
         plan.check_creation_context(&context, entry)?;

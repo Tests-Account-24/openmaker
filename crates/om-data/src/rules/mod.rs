@@ -21,7 +21,9 @@
 //! ([`DataError::code`]).
 mod date_self;
 mod formatting;
-pub use formatting::{StoredCell, StoredFormatting, StoredRuns, WrittenRuns, WrittenStyle};
+pub use formatting::{
+    new_style, StoredCell, StoredFormatting, StoredRuns, WrittenRuns, WrittenStyle,
+};
 mod global_evaluate;
 mod global_text_input;
 mod global_text_self;
@@ -849,6 +851,10 @@ pub struct WriteContext {
     pub other_globals: Option<OtherGlobalValues>,
     /// The character runs of the written record's stored text cells.
     pub stored_formatting: Option<StoredFormatting>,
+    /// Cells this write sets that a script step gave text with character
+    /// styles, by cell (#1990): the write stores their runs as it stores a
+    /// calculation's new styles, under the same rules, or refuses.
+    pub styled: BTreeMap<u64, om_calc::Text>,
 }
 
 impl WriteContext {
@@ -6859,8 +6865,11 @@ impl RecordPlan {
         } else {
             self.ordered_auto_entries(changes).collect()
         };
+        // Styled text the same as the stored text still has its runs
+        // compared with the stored ones below.
         if mode == WriteMode::Update
             && dirty.is_empty()
+            && environment.context.styled.is_empty()
             && !self.counts_plain_assignment(changes, entry)
             && !self.clears_named_number(changes, entry)
             && !history_edit
@@ -6962,6 +6971,33 @@ impl RecordPlan {
             session.marks = Some(marks.unwrap_or_default());
         }
         let mut formatting = BTreeMap::new();
+        // A script step's text with character styles (#1990) keeps the
+        // runs a calculation's result could keep, and later formulas read
+        // the cell with them. A formula or lookup that replaces the cell
+        // replaces its runs.
+        if let Some(marks) = session.marks.as_mut() {
+            for (cell, styled) in &environment.context.styled {
+                let field = self.cell_field(*cell).map(|(id, _)| &self.fields[&id]);
+                let (Some(field), Some(Some(text))) = (field, changes.get(cell)) else {
+                    return Err(DataError::with_code(
+                        error::UNAVAILABLE,
+                        "Character formatting was given for a field this write does not set. \
+                         No values were changed.",
+                    ));
+                };
+                let before = existing.get(cell).map_or("", String::as_str);
+                let value = Value::Text(styled.clone());
+                let text_field = field.data_type == DataType::Text;
+                let runs = marks
+                    .written(stored_formatting, *cell, (&value, text), before, text_field)
+                    .map_err(|e| {
+                        DataError::with_code(error::UNAVAILABLE, e.message(&field.name))
+                    })?;
+                if let Some(runs) = runs {
+                    formatting.insert(*cell, runs);
+                }
+            }
+        }
         let mut dates = if preview
             .is_some_and(|needed| !self.date_limits().any(|(id, _)| needed.contains(&id)))
         {
@@ -7073,6 +7109,7 @@ impl RecordPlan {
                                 ));
                             }
                             assign(&mut row, &mut dirty, *id, value.clone());
+                            formatting.remove(id);
                         }
                     }
                     _ => {
@@ -7224,6 +7261,7 @@ impl RecordPlan {
                                 })?;
                         }
                         assign(&mut row, &mut dirty, *id, value);
+                        formatting.remove(id);
                     }
                     Ok(None) => {}
                     Err(_) if !validate => {
@@ -7266,6 +7304,7 @@ impl RecordPlan {
                         }
                         for (cell, value) in updates {
                             assign(&mut row, &mut dirty, cell, value);
+                            formatting.remove(&cell);
                             if dirty.contains(&cell) {
                                 dirty.insert(*id);
                             }
@@ -7445,9 +7484,10 @@ impl RecordPlan {
                             .map_err(|e| {
                                 DataError::with_code(error::UNAVAILABLE, e.message(&field.name))
                             })?;
-                        if let Some(runs) = runs {
-                            formatting.insert(*id, runs);
-                        }
+                        match runs {
+                            Some(runs) => formatting.insert(*id, runs),
+                            None => formatting.remove(id),
+                        };
                     }
                     value
                 }
@@ -7462,6 +7502,7 @@ impl RecordPlan {
                     {
                         continue;
                     }
+                    formatting.remove(id);
                     String::new()
                 }
                 Err(_) if !validate => {
@@ -12128,6 +12169,7 @@ mod tests {
             file_variables: None,
             other_globals: None,
             stored_formatting: None,
+            styled: BTreeMap::new(),
         };
         let created = write(known.clone(), WriteMode::Create).unwrap();
         assert_eq!(

@@ -104,6 +104,7 @@ fn script(
         single_field_step: false,
         assignments: None,
         assigned_history: None,
+        styled: Default::default(),
     })
 }
 #[test]

@@ -4580,3 +4580,88 @@ fn field_steps_rewrite_dates_and_stamps_and_duplicate_keeps_a_time_only_stamp() 
     assert!(stored(SHORT).is_empty());
     assert_eq!(stored(CODE), ["01/02/2026"]);
 }
+
+/// Set Field keeps a color or a size it gives a Text field's new text,
+/// stored as a calculation's are (record-writes.md), and refuses a face
+/// and a style on a Number field with 3, leaving the field as it was
+/// ([#1990](https://github.com/OpenMaker-Dev/openmaker/issues/1990)).
+/// Plain text stays an unformatted cell.
+#[test]
+fn set_field_saves_a_color_or_size_and_refuses_other_styles() {
+    use fixture::{COUNT, NAME, TABLE};
+
+    const NOTE: u64 = 40;
+    const BIG: u64 = 41;
+    const LOUD: u64 = 42;
+    let folder = Folder::new("styled-set-field");
+    let mut commit = om_scripts::ScriptStep::new(75);
+    commit.flags |= om_scripts::flag::NO_INTERACT;
+    let error = |name: &str| fixture::set_variable(name, "Get ( LastError )");
+    let script = fixture::script(
+        1,
+        "Style",
+        vec![
+            fixture::on(86, true),
+            fixture::set_field(NOTE, r#"TextColor ( "Overdue" ; RGB ( 255 ; 0 ; 0 ) )"#),
+            error("$red"),
+            fixture::set_field(BIG, r#"TextSize ( "Big" ; 24 )"#),
+            error("$big"),
+            fixture::set_field(LOUD, r#"TextStyleAdd ( "Loud" ; Bold )"#),
+            error("$bold"),
+            fixture::set_field(COUNT, "TextColor ( 5 ; RGB ( 255 ; 0 ; 0 ) )"),
+            error("$number"),
+            fixture::set_field(NAME, r#""Plain""#),
+            commit.clone(),
+            error("$saved"),
+            // A new record is held in the window's record session.
+            om_scripts::ScriptStep::new(7), // New Record/Request
+            fixture::set_field(NOTE, r#"TextColor ( "New" ; RGB ( 255 ; 0 ; 0 ) )"#),
+            commit,
+            show(
+                r#"$red & "|" & $big & "|" & $bold & "|" & $number & "|" & $saved & "|" & Get ( LastError )"#,
+            ),
+        ],
+    );
+    let mut root = fixture::tree(&[script], true);
+    fixture::add_local_accounts(&mut root);
+    add_name_field(&mut root);
+    for (id, name) in [(NOTE, "Note"), (BIG, "Big"), (LOUD, "Loud")] {
+        fixture::add_field(&mut root, TABLE, id, name, 1, 1, 0, 0, 0);
+    }
+    fixture::write_tree(&folder.file(), &root);
+    let mut app = app();
+    common::open_menu(&mut app, "File");
+    common::click(&mut app, "Open...");
+    choose(&mut app, &folder.file());
+    sign_in(&mut app, fixture::PASSWORD);
+    wait_open(&mut app);
+    common::open_menu(&mut app, "Scripts");
+    common::click(&mut app, "Style");
+    common::wait_for_label(&mut app, "0|0|3|3|0|0");
+    common::click(&mut app, "OK");
+    let rows = om_hbam::HbamFile::open(folder.file())
+        .unwrap()
+        .records(TABLE)
+        .unwrap();
+    // The text and each character run's 13-byte style.
+    let styled = |row: usize, field| {
+        let text = om_layout::StyledText::from_cell(&rows[row].cells[&field]).unwrap();
+        let runs: Vec<_> = text
+            .character_runs
+            .iter()
+            .map(|run| (run.range.clone(), run.style.raw.clone()))
+            .collect();
+        (text.text, runs)
+    };
+    let red = vec![0, 4, 0, 0, 0, 0, 0, 12, 255, 0, 0, 255, 0];
+    let size = vec![0, 2, 0, 0, 0, 0, 0, 24, 0, 0, 0, 255, 0];
+    assert_eq!(
+        styled(0, NOTE),
+        ("Overdue".into(), vec![(0..7, red.clone())])
+    );
+    assert_eq!(styled(0, BIG), ("Big".into(), vec![(0..3, size)]));
+    assert_eq!(styled(0, NAME), ("Plain".into(), Vec::new()));
+    assert_eq!(styled(2, NOTE), ("New".into(), vec![(0..3, red)]));
+    assert!(!rows[0].cells.contains_key(&LOUD));
+    assert_eq!(rows[0].text(COUNT).unwrap().unwrap(), "3");
+}

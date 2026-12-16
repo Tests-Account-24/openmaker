@@ -3108,6 +3108,7 @@ fn a_windows_record_session_holds_its_new_record_apart_until_commit_or_revert() 
         single_field_step: false,
         assignments: None,
         assigned_history: None,
+        styled: Default::default(),
     };
     let before = ids_of(&all_records(&mut b, notes));
     all_records(&mut a, notes);
@@ -4271,6 +4272,7 @@ fn missing_index_validation_preserves_script_import_and_skip_options() {
                             single_field_step: false,
                             assignments: None,
                             assigned_history: None,
+                            styled: Default::default(),
                         })
                         .map(|_| ()),
                     "import" => provider
@@ -4556,6 +4558,7 @@ fn imports_write_every_field_type_with_the_imports_rules() {
         single_field_step: false,
         assignments: None,
         assigned_history: None,
+        styled: Default::default(),
     };
     provider.write_record(&script_typed("3/4/26")).unwrap();
     let page = all_records(&mut provider, tasks);
@@ -4627,6 +4630,7 @@ fn script_writes_take_a_scripts_rules_in_and_out_of_transactions() {
         single_field_step: false,
         assignments: None,
         assigned_history: None,
+        styled: Default::default(),
     };
     // A user may not type into Count or Creator.
     let typed = provider

@@ -675,6 +675,13 @@ and OnWindowTransaction, as FileMaker Server's engine answered them
   OpenMaker skips both formulas and applies the same refusal if an inline
   field is present. These two details are unverified. Editing the target
   formula sets or clears the flag. Editing only the value leaves it alone.
+- Set Field keeps a color alone or a point size alone on new text of the
+  current record's Text field, and the commit stores it as a
+  calculation's result is stored. Other styles, and styled text into a
+  global, a related or non-Text field or inside a script's transaction,
+  return 3 with the field unchanged ([record-writes.md](record-writes.md),
+  [#1990](https://github.com/OpenMaker-Dev/openmaker/issues/1990);
+  inferred, FileMaker is unmeasured).
 - New Window opens an OS window with its own layout, found set, mode and
   record; Select Window and Close Window work by name.
 - If a script leaves an edit before the desktop loads the record's page,
@@ -974,6 +981,9 @@ codes and timing (script-runtime.md 13.21, 291 engine runs):
   ([#2002](https://github.com/OpenMaker-Dev/openmaker/issues/2002);
   OpenMaker's choice, FileMaker is unmeasured).
 - Existing value is Commit's 505.
+- Text with character styles set into a record's field is 3, since the
+  server's writes store text alone; a global keeps the styled value for
+  the session ([#1990](https://github.com/OpenMaker-Dev/openmaker/issues/1990)).
 
 Replace Field Contents (91) visits the found records in order and applies
 Set Field's checks to each replacement (script-runtime.md, "Steps"). The

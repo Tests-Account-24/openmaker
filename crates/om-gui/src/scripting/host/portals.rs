@@ -4012,6 +4012,7 @@ impl WorkerHost<'_> {
             single_field_step: false,
             assignments: None,
             assigned_history: None,
+            styled: Default::default(),
         };
         let preview_over = |host: &mut Self, write: &om_data::ScriptWrite| match &context {
             Some(pending) => host.p().preview_new_record_over(write, pending),

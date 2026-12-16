@@ -4614,6 +4614,7 @@ impl DataProvider for NativeProvider {
                     commit_locals: None,
                     assignments: None,
                     assigned_history: None,
+                    styled: BTreeMap::new(),
                 },
             )?;
             if let Ok(record) = u64::try_from(id) {
@@ -4730,6 +4731,18 @@ impl DataProvider for NativeProvider {
         let layout_table = layout_table.id;
         let table = write.table.unwrap_or(layout_table);
         self.check_asset_write(write, table)?;
+        // Another file's table writes no character formatting, and a
+        // script's transaction holds each record with its latest write's
+        // context only, which would drop an earlier write's runs (#1990).
+        if !write.styled.is_empty()
+            && (self.external.route(table).is_some()
+                || self.transaction_kind() == Some(transaction::TransactionKind::Script))
+        {
+            return Err(DataError::with_code(
+                3,
+                "OpenMaker cannot write character formatting here yet. No values were changed.",
+            ));
+        }
         if self.external.route(table).is_some() {
             // A related record of another file's table, on a layout of this
             // file's table or of another file's table (#43): that file
@@ -4806,6 +4819,7 @@ impl DataProvider for NativeProvider {
                         commit_locals: None,
                         assignments: None,
                         assigned_history: None,
+                        styled: BTreeMap::new(),
                     },
                 )?;
                 owner.script_table_record(
@@ -4874,6 +4888,7 @@ impl DataProvider for NativeProvider {
                     .assignments
                     .clone()
                     .filter(|_| write.table.is_none() && write.typed.is_empty()),
+                styled: write.styled.clone(),
             },
         )?;
         if let Ok(id) = u64::try_from(record.id) {

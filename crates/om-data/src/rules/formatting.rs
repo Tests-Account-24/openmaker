@@ -41,6 +41,24 @@ pub enum WrittenStyle {
 /// with a style, or `None` for text written unformatted.
 pub type WrittenRuns = Vec<(Range<usize>, Option<WrittenStyle>)>;
 
+/// The style of new text a host can write on a Text field: a color
+/// alone, or a point size alone that inherits the faces or resets them to
+/// Plain. `None` for any other style: a font, a face, a color and a size
+/// together, or an opaque stored style.
+pub fn new_style(style: &CharStyle) -> Option<WrittenStyle> {
+    if style.font.is_some() || style.opaque.is_some() {
+        return None;
+    }
+    match (style.color, style.size, style.flags) {
+        (Some(rgb @ 0..=0xff_ffff), None, 0) => Some(WrittenStyle::Color(rgb)),
+        (None, Some(points @ 1..), 0 | 0xffff_0000) => Some(WrittenStyle::Size {
+            points,
+            plain: style.flags != 0,
+        }),
+        _ => None,
+    }
+}
+
 /// What the host read of a formatted text cell, or of a cell whose text
 /// it could not read.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -327,17 +345,7 @@ impl Marks {
                 Some(id) if style == CharStyle::opaque(id) => {
                     *self.origins.get(id as usize).ok_or(Unwritable::Formatted)?
                 }
-                None if allow_new && style.font.is_none() => {
-                    let new = match (style.color, style.size, style.flags) {
-                        (Some(rgb @ 0..=0xff_ffff), None, 0) => WrittenStyle::Color(rgb),
-                        (None, Some(points @ 1..), 0 | 0xffff_0000) => WrittenStyle::Size {
-                            points,
-                            plain: style.flags != 0,
-                        },
-                        _ => return Err(Unwritable::Formatted),
-                    };
-                    Origin::Style(new)
-                }
+                None if allow_new => Origin::Style(new_style(&style).ok_or(Unwritable::Formatted)?),
                 _ => return Err(Unwritable::Formatted),
             };
             origins.push((range, origin));

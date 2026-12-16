@@ -369,6 +369,7 @@ impl Held {
         if self.preview.is_some() {
             return WriteContext {
                 record_number: context.record_number.or(self.context.record_number),
+                styled: context.styled,
                 ..self.context.clone()
             };
         }

@@ -18,11 +18,16 @@
 //! - a related field writes the active portal row's record, else the
 //!   first related record, else creates one when the relationship allows
 //!   it ([`super::portals`]); the related records are committed with the
-//!   current record.
+//!   current record;
+//! - text with character styles keeps them in the current record's Text
+//!   field when the record writer can store them on new text (a color
+//!   alone or a size alone, `rules::new_style`); any other style, and
+//!   styled text into another field, is 3 at the step (#1990).
 
-use om_data::calc::Value;
+use om_data::calc::eval::CalcHost;
+use om_data::calc::{Ctx, Text, Value};
 use om_data::host::FieldClass;
-use om_data::runtime::{ErrorCode, FieldRef, HostError, HostResult, Mode};
+use om_data::runtime::{ErrorCode, FieldRef, Fields, HostError, HostResult, Mode};
 
 use super::portals::{InsertEditor, Target};
 use super::{data_error, WorkerHost, FIELD_LOCKED};
@@ -247,7 +252,10 @@ impl WorkerHost<'_> {
         let direct_set_field = assignment == Assignment::SetField;
         let Some(mut schema) = self.schema().cloned() else {
             // Without a calculation schema only the layout's own fields
-            // are known, by name.
+            // are known, by name, and written as text.
+            if self.s.file.window.state.mode != Mode::Find && !self.styled_text(value).is_plain() {
+                return Err(ErrorCode::UNAVAILABLE.into());
+            }
             let name = self.field_name(field)?;
             let text = self.text(value);
             return self.set_named(&name, text);
@@ -282,10 +290,9 @@ impl WorkerHost<'_> {
         }
         // A stored time or timestamp keeps its spelling only in a field of
         // its own type or text (`Value::parsed_for_field`).
-        let mut text = match value.parsed_for_field(def.value_type) {
-            Some(parsed) => self.text(&parsed),
-            None => self.text(value),
-        };
+        let parsed = value.parsed_for_field(def.value_type);
+        let written = parsed.as_ref().unwrap_or(value);
+        let mut text = self.text(written);
         if def.global {
             // A global field holds this session's value, in Browse and
             // Find mode alike (it takes no criterion, script-runtime.md
@@ -294,6 +301,10 @@ impl WorkerHost<'_> {
             // fields").
             if def.value_type == om_data::calc::ValueType::Container {
                 return Err(ErrorCode(FIELD_LOCKED).into());
+            }
+            // The session's global values are text.
+            if self.new_styles(field, written)?.is_some() {
+                return Err(ErrorCode::UNAVAILABLE.into());
             }
             self.p()
                 .set_global(table, def.id, repetition, &text)
@@ -337,6 +348,19 @@ impl WorkerHost<'_> {
                 return self.set_related_container(field, table, data);
             }
             return self.set_container(&def.name, value.clone());
+        }
+        // The record writer stores styles on the current record's Text
+        // fields only, and a script's transaction would hold them with its
+        // latest write alone (`DataProvider::write_record`). A history
+        // assignment below writes its own style.
+        let styled = self.new_styles(field, written);
+        if !matches!(styled, Ok(None))
+            && (def.value_type != om_data::calc::ValueType::Text
+                || related
+                || target.is_some()
+                || self.s.file.transaction.is_some())
+        {
+            return Err(ErrorCode::UNAVAILABLE.into());
         }
         let cell = cell_of(def.id, repetition);
         if !cfg!(any(target_os = "ios", target_os = "android"))
@@ -491,6 +515,16 @@ impl WorkerHost<'_> {
         if let Some(assignment) = &assigned {
             text = assignment.text().to_owned();
         }
+        let styled = match assigned {
+            Some(_) => None,
+            None => styled?,
+        };
+        if styled
+            .as_ref()
+            .is_some_and(|styled| styled.as_str() != text)
+        {
+            return Err(HostError::Unsupported);
+        }
         window
             .set_cell(
                 provider,
@@ -503,7 +537,47 @@ impl WorkerHost<'_> {
         if assigned.is_some() {
             window.state.uncommitted.assigned_history = assigned;
         }
+        if let Some(styled) = styled {
+            window.state.uncommitted.styled.insert(cell, styled);
+        }
         Ok(())
+    }
+
+    /// `value`'s text with its character styles, as [`Self::text`] gives
+    /// its text.
+    fn styled_text(&self, value: &Value) -> Text {
+        value.to_text(&Ctx::new(CalcHost::locale(self), CalcHost::today(self)))
+    }
+
+    /// The styled text `value` gives `field` for its commit to write
+    /// (`ScriptWrite::styled`, #1990): `None` for text with no styles, or
+    /// text and styles the field already reads as, which a write leaves as
+    /// stored. Refused (3): the field's own text in other styles, as a
+    /// calculation that changes only the formatting of its text is
+    /// (record-writes.md), and a style the record writer cannot store on
+    /// new text (`rules::new_style`).
+    fn new_styles(&mut self, field: FieldRef, value: &Value) -> HostResult<Option<Text>> {
+        let styled = self.styled_text(value);
+        if styled.is_plain() {
+            return Ok(None);
+        }
+        if let Ok(current) = self.field_value_of(field) {
+            let current = self.styled_text(&current);
+            if current == styled {
+                return Ok(None);
+            }
+            if current.as_str() == styled.as_str() {
+                return Err(ErrorCode::UNAVAILABLE.into());
+            }
+        }
+        let writable = styled
+            .styled_runs()
+            .iter()
+            .all(|(_, style)| om_data::rules::new_style(style).is_some());
+        if !writable {
+            return Err(ErrorCode::UNAVAILABLE.into());
+        }
+        Ok(Some(styled))
     }
 
     /// Write `text` into field `name` of the layout's table (the insert,

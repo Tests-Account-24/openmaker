@@ -1996,6 +1996,7 @@ fn routed_write(
         commit_locals: None,
         assignments: None,
         assigned_history: None,
+        styled: BTreeMap::new(),
     };
     match plan {
         Some(plan) => {

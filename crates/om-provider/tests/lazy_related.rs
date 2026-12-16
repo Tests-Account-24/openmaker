@@ -408,6 +408,7 @@ fn a_lookup_through_a_tailored_index_does_not_clear_the_stored_value() {
         single_field_step: false,
         assignments: None,
         assigned_history: None,
+        styled: Default::default(),
     };
     refused("Set Field", p.write_record(&write).map(drop));
     refused(

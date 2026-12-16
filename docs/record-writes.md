@@ -1449,11 +1449,25 @@ leaves the stored bytes untouched. The masks follow
 [observed record cells](re/auto-entry.md#a-styled-previous-value).
 FileMaker Pro's handling of these client writes is unmeasured.
 
+Set Field, and the desktop steps that write a calculated value the same
+way, keep such a color or size on the current record's Text field
+([#1990](https://github.com/OpenMaker-Dev/openmaker/issues/1990)). The
+commit stores the value's runs as it stores a calculation's result,
+under the same rules, and later formulas read the cell with them. The
+step returns 3 and leaves the field as it was for a style these rules
+refuse, for the field's own text in other styles, and for styled text
+into a global, a related field or a non-Text field, or inside a
+script's transaction. The commit refuses it in a record of another
+file's table. Writing back the text and styles the field holds leaves
+the stored cell as it is. Claris documents that a field stores
+formatted text; that Set Field stores these runs as the calculations
+above do is inferred.
+
 These return error 3 and write nothing:
 
 - any other new style, including a font, bold, or a color and size on
   the same run. Non-Text fields and OpenMaker Server's own script
-  writes still refuse all new styles.
+  writes, its Set Field among them, still refuse all new styles.
 - a function that changes the attributes of stored formatting
   (`TextFontRemove`, `TextColorRemove`, `TextStyleAdd`, ...; not
   `TextFormatRemove`), or a replacement whose style is laid over a

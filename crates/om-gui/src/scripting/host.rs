@@ -3003,6 +3003,7 @@ impl<'a> WorkerHost<'a> {
             single_field_step,
             assignments: open.assignments.clone(),
             assigned_history: open.assigned_history.clone(),
+            styled: Default::default(),
         };
         let others: Vec<om_data::PendingRecord> = open
             .related

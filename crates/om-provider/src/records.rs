@@ -957,9 +957,14 @@ impl NativeProvider {
         origin: Origin,
     ) -> Result<WriteContext, DataError> {
         if let Some(id) = origin.prepared {
-            return self.preview_context(id, plan.table(), &origin);
+            let context = self.preview_context(id, plan.table(), &origin)?;
+            return Ok(WriteContext {
+                styled: origin.styled,
+                ..context
+            });
         }
         let mut context = self.write_context(plan, origin.layout, origin.set)?;
+        context.styled = origin.styled;
         context.record_number = origin.record_number;
         context.assignments = origin.assignments;
         context.assigned_history = origin.assigned_history;
@@ -2161,6 +2166,7 @@ impl NativeProvider {
                 commit_locals: None,
                 assignments: None,
                 assigned_history: None,
+                styled: BTreeMap::new(),
             };
             let context = self.origin_context(&plan, origin)?;
             let environment = self.rule_environment(table.id, &plan, context)?;
@@ -2803,6 +2809,9 @@ pub(crate) struct Origin {
     pub assigned_history: Option<om_data::rules::HistoryAssignment>,
     /// The local script step creating or committing this record.
     pub commit_locals: Option<om_data::rules::WriteFileVariables>,
+    /// The styled text script steps gave its cells
+    /// (`ScriptWrite::styled`, `WriteContext::styled`).
+    pub styled: BTreeMap<u64, om_data::calc::Text>,
 }
 
 /// Whose privilege set a write's formulas read as current

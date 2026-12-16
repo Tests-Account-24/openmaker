@@ -211,6 +211,11 @@ pub struct ScriptWrite {
     pub assignments: Option<ScriptAssignments>,
     /// The styled draft returned by Set Field for this record's history.
     pub assigned_history: Option<rules::HistoryAssignment>,
+    /// Cells of `cells` that a script step set to text with character
+    /// styles, by cell: that text with its runs (#1990,
+    /// [`rules::WriteContext::styled`]). A provider that cannot write
+    /// them refuses the write (3).
+    pub styled: std::collections::BTreeMap<u64, calc::Text>,
 }
 
 /// A record of the window's that the host does not have as the window
@@ -1553,6 +1558,12 @@ pub trait DataProvider: Send {
             return Err(DataError::with_code(
                 found::code::UNSUPPORTED,
                 "This provider cannot write related records or repetitions.",
+            ));
+        }
+        if !write.styled.is_empty() {
+            return Err(DataError::with_code(
+                found::code::UNSUPPORTED,
+                "This provider cannot write character formatting.",
             ));
         }
         match write.record {
