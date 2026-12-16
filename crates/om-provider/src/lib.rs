@@ -5562,7 +5562,7 @@ impl DataProvider for NativeProvider {
         &mut self,
         change: om_data::layout_placement::PartsChange,
     ) -> Result<om_data::layout_objects::FramedObjects, DataError> {
-        use om_data::layout_placement::PartChange;
+        use om_data::layout_placement::{self, PartChange};
         self.require_writable()?;
         let (action, part, part_type, size) = match change.change {
             PartChange::Add { part_type, size } => {
@@ -5597,6 +5597,31 @@ impl DataProvider for NativeProvider {
         let refreshed = self.refresh_layout_downloads();
         let set = set?;
         refreshed?;
+        // The host recognizes an addition by kind and height. Another
+        // client could have added that same part after moving its top.
+        // Check the refreshed member, without another network request.
+        if let (false, PartChange::Add { part_type, size }, Some(top)) =
+            (set.changed, change.change, change.added_top)
+        {
+            let matches = download_tree(&self.layout_downloads)?
+                .at(&[4, 5, u64::from(change.layout)])
+                .is_some_and(|member| {
+                    let member = member.to_owned_node();
+                    om_protocol::authoring::layout_revision(&member) == set.revision
+                        && layout_placement::parts(&member).is_ok_and(|parts| {
+                            parts.iter().any(|p| {
+                                p.part_type == part_type && p.top == top && p.height == size
+                            })
+                        })
+                });
+            if !matches {
+                return Err(DataError::with_code(
+                    layout_placement::CONFLICT,
+                    "The layout changed. OpenMaker couldn't verify the part's position. \
+                     Check the layout before trying again.",
+                ));
+            }
+        }
         Ok(set)
     }
 

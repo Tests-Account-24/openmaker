@@ -3367,9 +3367,16 @@ host has answered a change and, when the layout may have changed (saved, or
 refused because it changed meanwhile), the layout is read again, the
 window's canvas takes no edit and Part Setup cannot be opened anew; the dialog
 itself waits without closing, unless another window comes forward, which
-closes it as it closes Layout Setup. A change refused because the layout
-changed meanwhile closes it; opened again, it shows the layout as it is
-now.
+closes it as it closes Layout Setup. A conflict closes the dialog. Open
+it again to see the current layout.
+
+For Create, Insert > Part and the Part tool, the desktop remembers where
+the new part should start. If the host reports a part of the same kind and
+height already there, the desktop checks its top edge at the revision the
+host returned. A different position or an unverifiable result gives a
+conflict ([#1184](https://github.com/OpenMaker-Dev/openmaker/issues/1184)).
+A retry at the same position succeeds without another write. This check
+is OpenMaker's choice. FileMaker Pro locks the layout during editing.
 
 **The Part tool and Insert > Part.** Dragging the status toolbar's Part
 Tool button onto the layout, as Claris documents it (re/client-ui.md, "Part

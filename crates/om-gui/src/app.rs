@@ -3122,6 +3122,7 @@ impl OpenMakerApp {
                     let change = om_data::layout_placement::PartsChange {
                         layout,
                         expected,
+                        added_top: None,
                         change: om_data::layout_placement::PartChange::Resize {
                             part: resize.part,
                             part_type: resize.part_type,
@@ -8641,6 +8642,7 @@ mod tests {
         let sent = PartsSent::Parts(PartsChange {
             layout: 1,
             expected: [1; 32],
+            added_top: None,
             change: PartChange::Add {
                 part_type: 1,
                 size: 110.0,
