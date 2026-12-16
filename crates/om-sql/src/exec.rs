@@ -1461,7 +1461,7 @@ fn param(v: &Value, mode: PMode, cx: &Ctx) -> Val {
                 _ => Val::Null,
             },
             Ty::Time => match v {
-                Value::Time(t) => Val::Time(*t),
+                Value::Time(t) | Value::TimeText(t, _) => Val::Time(*t),
                 Value::Text(t) | Value::InvalidDate(t) => temporal_of(
                     t.as_str(),
                     &Val::Time(Time::from_micros(0, TimeStyle::Elapsed)),
@@ -1471,7 +1471,7 @@ fn param(v: &Value, mode: PMode, cx: &Ctx) -> Val {
                 _ => Val::Null,
             },
             Ty::Timestamp => match v {
-                Value::Timestamp(t) => Val::Timestamp(*t),
+                Value::Timestamp(t) | Value::TimestampText(t, _) => Val::Timestamp(*t),
                 Value::Text(t) | Value::InvalidDate(t) => {
                     temporal_of(t.as_str(), &Val::Timestamp(d0().to_timestamp()), cx)
                         .unwrap_or(Val::Null)

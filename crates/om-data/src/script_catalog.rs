@@ -550,7 +550,12 @@ pub fn plan(
     // The members that stay must be listed under the keys OpenMaker
     // computes for them: one FileMaker listed under another key means the
     // two disagree, and a new key could then land where FileMaker would
-    // list another name (scripts.md, "The catalog index").
+    // list another name (scripts.md, "The catalog index"). A separator or
+    // folder end may instead be listed under that key followed by its own
+    // key segment, as FileMaker lists a name several members hold
+    // (schema-path.md 5.6). Its entry is left as it is, so its key need
+    // not be rebuilt; any other form is still refused, and so is the form
+    // for two scripts or folders of one name, which is not established.
     if !keys.is_empty() {
         let mut listed: BTreeMap<&[u8], Vec<&[u8]>> = BTreeMap::new();
         for entry in index
@@ -562,18 +567,33 @@ pub fn plan(
                 listed.entry(value).or_default().push(&entry.segment);
             }
         }
-        for script in stored
+        let staying: Vec<&Script> = stored
             .scripts
             .iter()
             .filter(|s| after.contains(&s.id) && !going.contains(&s.id))
-        {
-            let value = key_string(&serial::encode(script.id));
+            .collect();
+        for script in &staying {
+            let segment = serial::encode(script.id);
+            let value = key_string(&segment);
             let (Some(segments), Some(expected)) =
                 (listed.get(value.as_slice()), listed_key(&script.name))
             else {
                 continue;
             };
-            if !segments.contains(&expected.as_slice()) {
+            // The shared form: this member's only listing, its own segment
+            // after the name's key, and another staying member of that name
+            // listed under the key alone.
+            let shared = matches!(script.kind, ScriptKind::Separator | ScriptKind::FolderEnd)
+                && segments.len() == 1
+                && segments[0] == [expected.as_slice(), &segment].concat().as_slice()
+                && staying.iter().any(|other| {
+                    other.id != script.id
+                        && other.name == script.name
+                        && listed
+                            .get(key_string(&serial::encode(other.id)).as_slice())
+                            .is_some_and(|keys| keys.contains(&expected.as_slice()))
+                });
+            if !shared && !segments.contains(&expected.as_slice()) {
                 return Err(unsupported(format!(
                     "The script catalog lists “{}” under a name key OpenMaker does not compute \
                      for it, so OpenMaker does not save a new or renamed script beside it; \
@@ -993,6 +1013,123 @@ mod tests {
         assert_eq!(at(&[&[0x20]]), Some(vec![4]));
     }
 
+    /// Two separators `-` (3 and 4) after the starter's members, listed as
+    /// FileMaker lists a name several members hold (schema-path.md 5.6):
+    /// the first under the key of `-`, the second under that key and its
+    /// own key segment, which is not the key OpenMaker computes for `-`.
+    #[test]
+    fn a_new_script_leaves_a_shared_separator_entry_as_it_is() {
+        let (mut index, mut definitions, mut stored) = starter();
+        for id in [3u8, 4] {
+            let member = OwnedNode::list(
+                vec![id],
+                vec![
+                    om_scripts::text_node(&[NAME], "-"),
+                    OwnedNode::leaf([0x13], [0; 4]),
+                    OwnedNode::leaf([0xd8], [id; 16]),
+                    OwnedNode::leaf([0xf0], [0; 8]),
+                    OwnedNode::leaf([0xfc], [1, 1]),
+                ],
+            );
+            stored.scripts.push(Script::decode(&view(&member)).unwrap());
+            definitions.insert(u64::from(id), member);
+            index
+                .ensure(&[&[ORDER]])
+                .set_child(OwnedNode::leaf(vec![0, 0, 0, id], vec![1, id]));
+            index.ensure(&[&[CACHE]]).set_child(OwnedNode::list(
+                vec![id],
+                vec![
+                    om_scripts::text_node(&[NAME], "-"),
+                    OwnedNode::leaf([MEMBER_FLAGS], [0; 8]),
+                ],
+            ));
+        }
+        assert!(stored.scripts[2..]
+            .iter()
+            .all(|s| s.kind == ScriptKind::Separator));
+        let names = index.ensure(&[&[NAMES]]);
+        names.set_child(OwnedNode::leaf(vec![0x02, 0x23, 0, 0, 0], vec![1, 3]));
+        names.set_child(OwnedNode::leaf(vec![0x02, 0x23, 0, 0, 0, 4], vec![1, 4]));
+        index.set_child(OwnedNode::leaf(vec![LAST_ID], vec![1, 4]));
+        index.set_child(OwnedNode::leaf(vec![COUNT], vec![0, 0, 0, 4]));
+        let digest = catalog_digest(&index).unwrap();
+        index.set_child(OwnedNode::leaf(vec![DIGEST], digest.to_vec()));
+
+        // A new script at the top, outside any folder.
+        let mut requested = stored.clone();
+        requested.scripts.insert(
+            0,
+            Script {
+                id: 9,
+                name: "Fresh".into(),
+                kind: ScriptKind::Script,
+                ..Script::default()
+            },
+        );
+        let planned = |index: &OwnedNode| {
+            plan(
+                Some(index),
+                &stored,
+                &definitions,
+                &requested,
+                &by(),
+                &mut || [5; 16],
+            )
+        };
+        let save = planned(&index).unwrap().unwrap();
+        assert_eq!(save.assigned, BTreeMap::from([(9, 5)]));
+        // Every name list and cache entry stays byte for byte; the new
+        // script's are the only ones added.
+        for key in [NAMES, CACHE] {
+            let (before, after) = (
+                index.child(&[key]).unwrap(),
+                save.index.child(&[key]).unwrap(),
+            );
+            assert_eq!(after.children.len(), before.children.len() + 1);
+            for entry in &before.children {
+                assert_eq!(after.child(&entry.segment), Some(entry));
+            }
+        }
+        assert_eq!(
+            save.index.at(&[&[NAMES], &listed(&name_key("Fresh"))]),
+            Some(&OwnedNode::leaf(listed(&name_key("Fresh")), vec![1, 5]))
+        );
+        assert_eq!(
+            save.index
+                .at(&[&[CACHE], &[5], &[NAME]])
+                .and_then(om_scripts::node_text),
+            Some("Fresh".into())
+        );
+        assert_eq!(
+            save.index.child(&[DIGEST]).unwrap().value.as_deref(),
+            Some(&catalog_digest(&save.index).unwrap()[..])
+        );
+
+        // Under another member's segment, the entry is not the form
+        // FileMaker gives a shared name: still refused.
+        let mut foreign = index.clone();
+        let names = foreign.ensure(&[&[NAMES]]);
+        names.children.retain(|e| e.value != Some(vec![1, 4]));
+        names.set_child(OwnedNode::leaf(vec![0x02, 0x23, 0, 0, 0, 7], vec![1, 4]));
+        let error = planned(&foreign).unwrap_err();
+        assert!(error.message.contains("does not compute"), "{error:?}");
+        // A second, foreign listing beside the shared one: refused.
+        let mut doubled = index.clone();
+        doubled
+            .ensure(&[&[NAMES]])
+            .set_child(OwnedNode::leaf(vec![0x02, 0x23, 0, 0, 0, 7], vec![1, 4]));
+        let error = planned(&doubled).unwrap_err();
+        assert!(error.message.contains("does not compute"), "{error:?}");
+        // Both separators in the shared form, none under the name's key
+        // alone: refused.
+        let mut unowned = index.clone();
+        let names = unowned.ensure(&[&[NAMES]]);
+        names.children.retain(|e| e.value != Some(vec![1, 3]));
+        names.set_child(OwnedNode::leaf(vec![0x02, 0x23, 0, 0, 0, 3], vec![1, 3]));
+        let error = planned(&unowned).unwrap_err();
+        assert!(error.message.contains("does not compute"), "{error:?}");
+    }
+
     #[test]
     fn a_rename_keeps_every_key_but_the_name_and_moves_its_name_entry() {
         let (index, definitions, stored) = starter();
@@ -1363,6 +1500,14 @@ mod tests {
             key_string(&[1]),
         ));
         let error = refused(&moved, &stored, &definitions, &with_new(&stored));
+        assert!(error.contains("does not compute"), "{error}");
+        // A script listed under its key and its own segment: how the list
+        // holds two scripts of one name is not established.
+        let mut suffixed = index.clone();
+        let names = suffixed.ensure(&[&[NAMES]]);
+        names.children.retain(|e| e.segment != key);
+        names.set_child(OwnedNode::leaf([key.as_slice(), &[2]].concat(), vec![1, 2]));
+        let error = refused(&suffixed, &stored, &definitions, &with_new(&stored));
         assert!(error.contains("does not compute"), "{error}");
         // No member decoded, no last issued id, and a cache entry left for
         // id 1: not an empty catalog, so the first script does not take 1.

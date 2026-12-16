@@ -25,6 +25,7 @@
 
 mod analysis;
 pub mod api;
+mod button_action;
 pub mod catalog;
 pub mod config;
 pub mod designs;

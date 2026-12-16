@@ -28,7 +28,7 @@ use om_data::formula::Names;
 use om_data::found::{code, FindRequest, FoundSetChange, SortField, SortOrder};
 use om_data::host::{
     stored_value, CachedSource, CalcData, CalcNeed, CalcSchema, FieldClass, FileCalc, SessionInfo,
-    Vars, WindowMode, NO_RECORD,
+    VariableSnapshot, Vars, WindowMode, NO_RECORD,
 };
 use om_data::runtime::*;
 use om_data::{Calculation, DataError, DataProvider, FieldChanges, Script};
@@ -345,14 +345,36 @@ impl<'a> WorkerHost<'a> {
     /// A copy of the variables this host's own calculations read
     /// (`variables`), for what `FileCalc` evaluates itself: a summary's
     /// inputs and a sort's keys (#615). `None` without any.
-    pub(super) fn variable_snapshot(
-        &self,
-        report: bool,
-    ) -> Option<om_data::host::VariableSnapshot> {
-        if let (true, Some((locals, globals))) = (report, &self.lent) {
-            return om_data::host::VariableSnapshot::of(locals, globals);
+    pub(super) fn variable_snapshot(&self, report: bool) -> Option<VariableSnapshot> {
+        let (locals, globals) = self.own_variables(report);
+        VariableSnapshot::of(locals, globals)
+    }
+
+    /// The variables this host's own calculations read (`variables`): the
+    /// script's lent ones while a report row is evaluated (`report`), else
+    /// the worker's scratch store.
+    fn own_variables(&self, report: bool) -> (&Variables, &Variables) {
+        match (report, &self.lent) {
+            (true, Some((locals, globals))) => (locals, globals),
+            _ => (&self.s.file.variables, &self.s.file.variables),
         }
-        om_data::host::VariableSnapshot::of(&self.s.file.variables, &self.s.file.variables)
+    }
+
+    /// `read` over the file ([`Self::file`]) with a copy of `variables`,
+    /// which what `FileCalc` evaluates itself reads (#615); `None` copies
+    /// none. Each attempt copies them afresh, so a read retried over a
+    /// schema that grew starts from the caller's variables, not from what
+    /// the first attempt's inputs assigned.
+    fn file_with_variables<R>(
+        &self,
+        variables: Option<(&Variables, &Variables)>,
+        read: impl Fn(FileCalc<'_>) -> R,
+    ) -> Option<R> {
+        self.file(|file| {
+            let snapshot =
+                variables.and_then(|(locals, globals)| VariableSnapshot::of(locals, globals));
+            read(file.with_variables(snapshot.as_ref()))
+        })
     }
 
     /// The open file window `window` belongs to.
@@ -609,7 +631,6 @@ impl<'a> WorkerHost<'a> {
                         continue;
                     };
                     self.files.select(target, self.provider.get_mut(), self.s);
-                    self.s.observe(&request);
                     let current = self.s.file.window.id();
                     let provider = self.provider.get_mut().as_mut();
                     let reply = match request {
@@ -620,7 +641,7 @@ impl<'a> WorkerHost<'a> {
                         Request::CalcData { needs, cancel } if wait_for.is_none() => {
                             worker::calc_data_between_steps(provider, job.window, needs, &cancel)
                         }
-                        request => worker::handle_in(provider, self.store, job.window, request),
+                        request => self.s.handle_in(provider, self.store, job.window, request),
                     };
                     // Asked of the provider that answered, before the switch
                     // back may make another file's current.
@@ -1783,6 +1804,7 @@ impl<'a> WorkerHost<'a> {
                 self.focus_field_object(field, object, range);
             }
             Act::NewRecord | Act::Duplicate => {
+                self.check_record_edit()?;
                 self.commit_window()?;
                 if matches!(act, Act::Duplicate) {
                     self.create_duplicate()?;
@@ -1845,6 +1867,10 @@ impl<'a> WorkerHost<'a> {
         state.views.insert(id, view);
     }
 
+    fn check_record_edit(&self) -> HostResult {
+        self.s.file.window.check_record_edit().map_err(data_error)
+    }
+
     /// Commit the current record and its related records (no triggers;
     /// the caller passed them), as a script's writes.
     fn commit_window(&mut self) -> HostResult {
@@ -1855,6 +1881,15 @@ impl<'a> WorkerHost<'a> {
     /// validation". The records written go to OnWindowTransaction, at
     /// Commit Transaction when a transaction is open.
     fn commit_window_with(&mut self, skip_validation: bool) -> HostResult {
+        // Moving off an unedited row is fine. The provider's open session
+        // belongs to the omitted edit, so even an empty commit must not
+        // claim it. Refuse any pending input on the visible row.
+        if self.s.file.window.state.omitted_edit.is_some() {
+            if self.s.file.window.is_modified() {
+                self.check_record_edit()?;
+            }
+            return Ok(());
+        }
         let locals = self
             .commit_scope
             .as_ref()
@@ -2220,12 +2255,49 @@ impl<'a> WorkerHost<'a> {
         self.discard_record().map_err(|e| e.message)
     }
 
+    /// Revert only the identified edit. The visible record may have its
+    /// own field buffers, and must remain the worker's current record.
+    pub(crate) fn discard_hidden(
+        &mut self,
+        key: (u32, i64, u64),
+        open: super::Uncommitted,
+        drafts: om_data::FieldChanges,
+    ) -> Result<(), String> {
+        if self.s.file.window.state.omitted_edit != Some(key)
+            || self.s.file.transaction.is_some()
+            || self.p().unsettled_save().is_some()
+        {
+            return Err("The pending edit cannot be discarded now.".into());
+        }
+        let mut visible = std::mem::take(&mut self.s.file.window);
+        self.s.file.window.adopt(super::WindowState {
+            id: visible.id(),
+            layout: Some(key.0),
+            record: Some(key.1),
+            uncommitted: open,
+            drafts,
+            ..Default::default()
+        });
+        self.sync_layout(true);
+        let result = self.revert_record();
+        // A failed refresh after a confirmed deletion still settles the edit.
+        let state = &self.s.file.window.state;
+        if state.uncommitted.is_empty() && state.drafts.is_empty() {
+            visible.state.omitted_edit = None;
+            self.send(ScriptEvent::HiddenEditDiscarded(key));
+        }
+        self.s.file.window = visible;
+        self.sync_layout(true);
+        result
+    }
+
     /// Revert the window's record, for the user (`Start::Revert`) and for
     /// Revert Record/Request (51), which Records > Revert Record... runs:
     /// its drafts and what scripts left on it go, and a record New Record
     /// made is deleted. The references its container values took, its
     /// related records' included, go with them (containers.md 5.1).
     fn discard_record(&mut self) -> Result<(), DataError> {
+        self.s.file.window.check_record_edit()?;
         let mut taken = self.container_drafts();
         let mut related = self.related_container_drafts(|_| true);
         self.leave_provider_owned(&mut taken, &mut related);
@@ -2533,6 +2605,7 @@ impl<'a> WorkerHost<'a> {
     /// its reference, anything else its text. A reference the same edit set
     /// before is released.
     fn set_container(&mut self, name: &str, value: Value) -> HostResult {
+        self.check_record_edit()?;
         let layout = self.s.file.window.state.layout.unwrap_or_default();
         let mut taken = None;
         let text = match &value {
@@ -3446,6 +3519,53 @@ impl<'a> WorkerHost<'a> {
                 .is_some_and(|def| !def.global)
     }
 
+    /// Insert Calculated Result or Insert Text with Select into a named
+    /// field: a related Number on the selected portal row is entered as
+    /// the step's editor (script-runtime.md 13.24). Only Insert
+    /// Calculated Result may begin a line on the creation row. FileMaker
+    /// left the line Insert Text began there out of RecordOpenCount while
+    /// the field stayed entered, but a draft here counts once it exists
+    /// ([#2017](https://github.com/OpenMaker-Dev/openmaker/issues/2017)).
+    fn insert_selecting(&mut self, field: FieldRef, value: Value, creates: bool) -> HostResult {
+        // A related field in another table has no name on the layout's
+        // own record. Resolve its editor before asking for that name.
+        if !matches!(value, Value::Container(_)) {
+            if let Some(editor) = self.insert_editor(field) {
+                if !creates && matches!(editor.target, portals::Target::Create) {
+                    return Err(HostError::Unsupported);
+                }
+                let window = &self.s.file.window;
+                if let Some(row) = window
+                    .state
+                    .portal
+                    .filter(|row| row.field.is_some_and(|object| object != editor.object))
+                {
+                    if self.text(&value).is_empty() {
+                        return Err(HostError::Unsupported);
+                    }
+                    return self.run_act(
+                        Act::InsertAssigned {
+                            window: window.id(),
+                            layout: window.state.layout.ok_or(HostError::Unsupported)?,
+                            row,
+                            field,
+                            value,
+                        },
+                        0,
+                    );
+                }
+                return self.insert_portal_value(field, editor, &value);
+            }
+        }
+        self.insert(
+            InsertTarget {
+                field: Some(field),
+                select_all: true,
+            },
+            value,
+        )
+    }
+
     fn named_insert_target(&mut self, field: Option<FieldRef>) -> HostResult<String> {
         if field.is_some_and(|field| self.related_insert(field)) {
             return Err(HostError::Unsupported);
@@ -3971,6 +4091,76 @@ pub(crate) fn data_error(error: DataError) -> HostError {
     HostError::Error(code)
 }
 
+impl WorkerHost<'_> {
+    /// [`CalcHost::field_value_in_context`], where a summary field's
+    /// unstored inputs read `variables`, a calculation's the runtime
+    /// evaluates (`ScriptHost::field_value_with_variables`), or with `None`
+    /// this host's own (#615).
+    fn field_value_reading(
+        &self,
+        context: &Context,
+        occurrence: u64,
+        record: u64,
+        field: u64,
+        repetition: u32,
+        variables: Option<(&Variables, &Variables)>,
+    ) -> Result<Value, CalcError> {
+        if let Some(value) = self.begun_value(occurrence, record, field, repetition) {
+            return value;
+        }
+        // Find mode's criterion, as `field_value` reads it.
+        if record == NO_RECORD {
+            if let Some(criterion) = self.criterion(occurrence, field, repetition) {
+                return Ok(Value::text(criterion));
+            }
+        }
+        if repetition == 1 {
+            if let Some((_, text)) = self.line_calculation(context, occurrence, record, field) {
+                let cx = Ctx::new(
+                    &self.schema().ok_or(CalcError::FIELD_MISSING)?.locale,
+                    self.today,
+                );
+                return Ok(stored_value(&text, ValueType::Number, &cx));
+            }
+        }
+        // Only a summary reads unstored calculations itself. Each attempt
+        // asks its own schema: a read retried once a related file opened
+        // knows that file's occurrences, the first one does not.
+        let (locals, globals) =
+            variables.unwrap_or_else(|| self.own_variables(self.report_record.is_some()));
+        self.file(|file| {
+            let summary = file
+                .schema
+                .field(occurrence, field)
+                .is_some_and(|def| def.class == FieldClass::Summary);
+            let snapshot = summary
+                .then(|| VariableSnapshot::of(locals, globals))
+                .flatten();
+            file.with_variables(snapshot.as_ref())
+                .field_value_in_context(context, occurrence, record, field, repetition)
+        })
+        .unwrap_or_else(|| self.field_value(occurrence, record, field, repetition))
+    }
+
+    /// [`CalcHost::summary`], whose unstored inputs read `variables` as for
+    /// [`Self::field_value_reading`].
+    fn summary_reading(
+        &self,
+        context: &Context,
+        summary: FieldId,
+        break_field: FieldId,
+        variables: Option<(&Variables, &Variables)>,
+    ) -> Result<Value, CalcError> {
+        let context = without_begun(context);
+        let variables =
+            variables.unwrap_or_else(|| self.own_variables(self.report_record.is_some()));
+        self.file_with_variables(Some(variables), |file| {
+            file.summary(&context, summary, break_field)
+        })
+        .unwrap_or(Err(CalcError::NOT_SUPPORTED))
+    }
+}
+
 impl CalcHost for WorkerHost<'_> {
     fn locale(&self) -> &Locale {
         match self.schema() {
@@ -4100,35 +4290,7 @@ impl CalcHost for WorkerHost<'_> {
         field: u64,
         repetition: u32,
     ) -> Result<Value, CalcError> {
-        if let Some(value) = self.begun_value(occurrence, record, field, repetition) {
-            return value;
-        }
-        // Find mode's criterion, as `field_value` reads it.
-        if record == NO_RECORD {
-            if let Some(criterion) = self.criterion(occurrence, field, repetition) {
-                return Ok(Value::text(criterion));
-            }
-        }
-        if repetition == 1 {
-            if let Some((_, text)) = self.line_calculation(context, occurrence, record, field) {
-                let cx = Ctx::new(
-                    &self.schema().ok_or(CalcError::FIELD_MISSING)?.locale,
-                    self.today,
-                );
-                return Ok(stored_value(&text, ValueType::Number, &cx));
-            }
-        }
-        // Only a summary reads unstored calculations itself (#615).
-        let summary = (self.schema().and_then(|s| s.field(occurrence, field)))
-            .is_some_and(|def| def.class == om_data::host::FieldClass::Summary);
-        let snapshot = summary
-            .then(|| self.variable_snapshot(self.report_record.is_some()))
-            .flatten();
-        self.file(|file| {
-            file.with_variables(snapshot.as_ref())
-                .field_value_in_context(context, occurrence, record, field, repetition)
-        })
-        .unwrap_or_else(|| self.field_value(occurrence, record, field, repetition))
+        self.field_value_reading(context, occurrence, record, field, repetition, None)
     }
 
     fn relationship_origin(&self, context: &Context, related: u64) -> Option<(u64, u64)> {
@@ -4588,13 +4750,7 @@ impl CalcHost for WorkerHost<'_> {
         summary: FieldId,
         break_field: FieldId,
     ) -> Result<Value, CalcError> {
-        let context = without_begun(context);
-        let snapshot = self.variable_snapshot(self.report_record.is_some());
-        self.file(|f| {
-            f.with_variables(snapshot.as_ref())
-                .summary(&context, summary, break_field)
-        })
-        .unwrap_or(Err(CalcError::NOT_SUPPORTED))
+        self.summary_reading(context, summary, break_field, None)
     }
 
     fn base_table_name(&self, occurrence: u64) -> Option<&str> {
@@ -4927,6 +5083,35 @@ impl ScriptHost for WorkerHost<'_> {
         variables: om_data::runtime::StepVariables<'_>,
     ) -> HostResult<Option<Value>> {
         self.lend(variables, |host| host.other_step(call))
+    }
+
+    fn field_value_with_variables(
+        &self,
+        context: &Context,
+        occurrence: u64,
+        record: u64,
+        field: u64,
+        repetition: u32,
+        variables: (&Variables, &Variables),
+    ) -> Result<Value, CalcError> {
+        self.field_value_reading(
+            context,
+            occurrence,
+            record,
+            field,
+            repetition,
+            Some(variables),
+        )
+    }
+
+    fn summary_with_variables(
+        &self,
+        context: &Context,
+        summary: FieldId,
+        break_field: FieldId,
+        variables: (&Variables, &Variables),
+    ) -> Result<Value, CalcError> {
+        self.summary_reading(context, summary, break_field, Some(variables))
     }
 
     /// Print held for a trigger prints here, with the script's variables
@@ -5656,6 +5841,7 @@ impl Records for WorkerHost<'_> {
             self.s.file.window.touch();
             return Ok(());
         }
+        self.check_record_edit()?;
         if with_dialog {
             // FileMaker Pro's alert has no title of its own.
             self.confirm("", crate::app::DELETE_RECORD_MESSAGE.into(), "Delete")?;
@@ -5676,6 +5862,7 @@ impl Records for WorkerHost<'_> {
     }
 
     fn delete_all_records(&mut self, with_dialog: bool) -> HostResult {
+        self.check_record_edit()?;
         let ids = {
             let (window, provider) = self.wp();
             window.found_ids(provider).map_err(data_error)?
@@ -6175,40 +6362,11 @@ impl Fields for WorkerHost<'_> {
     }
 
     fn insert_calculated(&mut self, field: FieldRef, value: Value) -> HostResult {
-        // A related field in another table has no name on the layout's
-        // own record. Resolve its editor before asking for that name.
-        if !matches!(value, Value::Container(_)) {
-            if let Some(editor) = self.insert_editor(field) {
-                let window = &self.s.file.window;
-                if let Some(row) = window
-                    .state
-                    .portal
-                    .filter(|row| row.field.is_some_and(|object| object != editor.object))
-                {
-                    if self.text(&value).is_empty() {
-                        return Err(HostError::Unsupported);
-                    }
-                    return self.run_act(
-                        Act::InsertAssigned {
-                            window: window.id(),
-                            layout: window.state.layout.ok_or(HostError::Unsupported)?,
-                            row,
-                            field,
-                            value,
-                        },
-                        0,
-                    );
-                }
-                return self.insert_portal_value(field, editor, &value);
-            }
-        }
-        self.insert(
-            InsertTarget {
-                field: Some(field),
-                select_all: true,
-            },
-            value,
-        )
+        self.insert_selecting(field, value, true)
+    }
+
+    fn insert_text(&mut self, field: FieldRef, value: Value) -> HostResult {
+        self.insert_selecting(field, value, false)
     }
 
     /// Insert Text and the other insert steps: into the focused field the
@@ -6242,7 +6400,7 @@ impl Fields for WorkerHost<'_> {
         if self.s.file.window.state.mode == Mode::Browse && self.is_container_field(&name) {
             return Err(ErrorCode::UNAVAILABLE.into());
         }
-        let inserted = self.text(&value);
+        let inserted = self.written_text(target.field, &name, &value);
         let focused = self.s.file.window.state.focus.as_deref() == Some(name.as_str());
         let current = {
             let (window, provider) = self.wp();
@@ -6406,6 +6564,7 @@ impl Fields for WorkerHost<'_> {
     /// words and Find mode's 3 are OpenMaker's, unmeasured
     /// (script-runtime.md, the desktop notes).
     fn relookup(&mut self, field: Option<FieldRef>, with_dialog: bool) -> HostResult {
+        self.check_record_edit()?;
         if field.is_some_and(|f| self.is_related(f.occurrence)) {
             return Err(HostError::Unsupported);
         }
@@ -6455,6 +6614,7 @@ impl Fields for WorkerHost<'_> {
         with: &mut Replacement<'_>,
         with_dialog: bool,
     ) -> HostResult {
+        self.check_record_edit()?;
         // A field reached through a relationship, a self-join's too, is
         // the related records' (as Set Field writes it): not replaced in
         // the found set's own records.
@@ -6510,7 +6670,7 @@ impl Fields for WorkerHost<'_> {
                     .ok_or(HostError::Error(ErrorCode::UNAVAILABLE))?,
                 Replacement::Calculation(evaluate) => {
                     let value = evaluate(self);
-                    self.text(&value)
+                    self.written_text(field, &name, &value)
                 }
             };
             self.write_named(&name, text)?;
@@ -7128,6 +7288,7 @@ impl WorkerHost<'_> {
 
 impl Files for WorkerHost<'_> {
     fn import_records(&mut self, call: &om_data::runtime::TransferCall<'_>) -> HostResult {
+        self.check_record_edit()?;
         self.import_step(call)
     }
 

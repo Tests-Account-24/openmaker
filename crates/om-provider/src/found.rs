@@ -1016,11 +1016,11 @@ impl NativeProvider {
             candidates,
             &all,
             DateOrder::MonthDayYear,
-            |record, i| -> Result<String, DataError> {
-                let value = file
+            &cx,
+            |record, i| -> Result<om_data::calc::Value, DataError> {
+                Ok(file
                     .read_field(occurrence, record, evaluated[i].0, 1)
-                    .unwrap_or_else(|_| om_data::calc::Value::invalid());
-                Ok(value.to_text(&cx).into_string())
+                    .unwrap_or_else(|_| om_data::calc::Value::invalid()))
             },
         )?;
         // A record or table that could not be read fails the find rather
@@ -1640,51 +1640,15 @@ const RELATED_SORT_IDS: usize = 8 << 20;
 /// `value` as text the desktop's sort reads back as the same value
 /// (`found::sort_rows_with_rank_text`), whatever the file's formats: a
 /// number written out in full with `.` (its reader stops at an exponent
-/// and takes only `.`), a time, and a timestamp's time, with `:` and its
-/// fraction, and a date, and a timestamp's date, with `/` in the file's
-/// date order.
+/// and takes only `.`), and dates, times and timestamps as the find and
+/// sort readers take them in the file's date order
+/// ([`found::reader_text`]).
 fn sort_text(value: &om_data::calc::Value, cx: &Ctx) -> String {
     use om_data::calc::Value;
     match value {
         Value::Number(n) | Value::NumberText(n, _) => plain_number(&n.to_text_with('.')),
-        Value::Time(t) => clock(t.micros()),
-        Value::Date(d) | Value::DateText(d, _) => date_text(*d, cx.locale.date_order),
-        Value::Timestamp(t) => format!(
-            "{} {}",
-            date_text(t.date(), cx.locale.date_order),
-            clock(t.time_of_day().micros())
-        ),
-        other => other.to_text(cx).into_string(),
+        other => found::reader_text(other, cx.locale.date_order, cx),
     }
-}
-
-/// A date in the file's date order, with `/` and a four-digit year, as the
-/// sort's date reader takes it whatever separator the file's locale uses.
-fn date_text(date: om_data::calc::Date, order: DateOrder) -> String {
-    let (year, month, day) = date.ymd();
-    match order {
-        DateOrder::MonthDayYear => format!("{month}/{day}/{year:04}"),
-        DateOrder::DayMonthYear => format!("{day}/{month}/{year:04}"),
-        DateOrder::YearMonthDay => format!("{year:04}/{month}/{day}"),
-    }
-}
-
-/// A time of `micros`: `h:mm:ss`, then its fraction of a second.
-fn clock(micros: i128) -> String {
-    let sign = if micros < 0 { "-" } else { "" };
-    let micros = micros.unsigned_abs();
-    let seconds = micros / 1_000_000;
-    let mut text = format!(
-        "{sign}{}:{:02}:{:02}",
-        seconds / 3600,
-        seconds / 60 % 60,
-        seconds % 60
-    );
-    let fraction = micros % 1_000_000;
-    if fraction != 0 {
-        text.push_str(format!(".{fraction:06}").trim_end_matches('0'));
-    }
-    text
 }
 
 /// FileMaker's number text written out in full: `1.0E+9` is `1000000000`,
@@ -2219,16 +2183,6 @@ mod tests {
         ] {
             assert_eq!(plain_number(text), plain, "{text}");
         }
-        assert_eq!(
-            clock(9 * 3600 * 1_000_000 + 5 * 60 * 1_000_000 + 250_000),
-            "9:05:00.25"
-        );
-        assert_eq!(clock(-3600 * 1_000_000), "-1:00:00");
-        assert_eq!(clock(26 * 3600 * 1_000_000), "26:00:00");
-        // Dates with `/` in the file's order, whatever its separator.
-        let date = om_data::calc::Date::from_ymd(2025, 12, 1).unwrap();
-        assert_eq!(date_text(date, DateOrder::DayMonthYear), "1/12/2025");
-        assert_eq!(date_text(date, DateOrder::YearMonthDay), "2025/12/1");
     }
 
     /// Date and timestamp keys agree at midnight and distinguish later

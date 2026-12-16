@@ -275,11 +275,24 @@ fn portal_object(occurrence: u64, flags: u64, bounds: Vec<u8>) -> Vec<u8> {
 }
 
 /// The portal with the given number of visible rows and initial row.
-fn portal_object_rows(
+fn portal_object_rows(occurrence: u64, flags: u64, rows: (u32, u64), bounds: Vec<u8>) -> Vec<u8> {
+    portal_with_children(
+        PORTAL,
+        occurrence,
+        flags,
+        rows,
+        bounds,
+        &[PORTAL_BODY, PORTAL_EXTRA, ROW_BUTTON],
+    )
+}
+
+fn portal_with_children(
+    id: u64,
     occurrence: u64,
     flags: u64,
     (rows, initial): (u32, u64),
     bounds: Vec<u8>,
+    children: &[u64],
 ) -> Vec<u8> {
     let mut portal_obj = Vec::new();
     uint(2, alias(occurrence), &mut portal_obj);
@@ -290,11 +303,11 @@ fn portal_object_rows(
     double(6, f64::from(rows), &mut portal_obj);
     let mut portal = Vec::new();
     uint(1, 9, &mut portal);
-    uint(2, PORTAL, &mut portal);
+    uint(2, id, &mut portal);
     bytes(4, &bounds, &mut portal);
-    uint(6, PORTAL_BODY, &mut portal);
-    uint(6, PORTAL_EXTRA, &mut portal);
-    uint(6, ROW_BUTTON, &mut portal);
+    for &child in children {
+        uint(6, child, &mut portal);
+    }
     bytes(15, &portal_obj, &mut portal);
     portal
 }
@@ -1986,6 +1999,70 @@ fn a_found_set_portal_commits_only_when_moving_to_another_record() {
         "found 0/1/1/2/0 101/1/1/2/0 20/1/0/2/1 0/2/2/0/1 0/1/1/0/1 Name 2/Ship/Ship 0/1/1/0/1 0/2/2/0/2 0/1/1/0/2",
     );
     assert_eq!(stored(&hosted, TABLE, &[(NAME, 1)]), expected);
+}
+
+#[test]
+fn a_paused_script_edits_the_current_record_in_a_found_set_portal() {
+    let hosted = host_with("found-editor", |root| {
+        root.put(
+            &[&[4], &[5], &uint_segment(PORTALS), &[7]],
+            OwnedNode::leaf(Vec::new(), portal_only_store(OCCURRENCE, NAME)),
+        );
+        for (id, script, step) in [(91, "Discard entry", 51), (92, "Keep entry", 75)] {
+            add_script(
+                root,
+                &fixture::script(
+                    id,
+                    script,
+                    vec![
+                        fixture::on(86, true),
+                        fixture::go_to_layout(PORTALS),
+                        fixture::go_to_record(1),
+                        go_to_portal_row_number("2"),
+                        ScriptStep::new(62),
+                        note(
+                            "$entered",
+                            r#"Get ( RecordNumber ) & "/" & Get ( ActivePortalRowNumber ) &
+                               "/" & Get ( ActiveFieldName ) & "/" & Get ( ActiveFieldContents ) &
+                               "/" & Tasks::Name"#,
+                        ),
+                        without_dialog(step),
+                        show(
+                            r#""entered " & $entered & "/" & Get ( LastError ) & "/" & Tasks::Name"#,
+                        ),
+                    ],
+                ),
+            );
+        }
+    });
+    let mut app = open(&hosted);
+    let mut expected = stored(&hosted, TABLE, &[(NAME, 1)]);
+    for (script, saved) in [("Discard entry", "Ship"), ("Keep entry", "edited")] {
+        run_to_pause(&mut app, script);
+        let name = || {
+            By::new()
+                .role(egui::accesskit::Role::TextInput)
+                .label("Name")
+        };
+        common::wait_until(&mut app, "row 2's Name editor", |app| {
+            app.query_all(name())
+                .any(|node| node.is_focused() && node.value().as_deref() == Some("Ship"))
+        });
+        assert_eq!(app.query_all(name()).count(), 1);
+        app.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+        app.event(egui::Event::Text("edited".into()));
+        common::wait_until(&mut app, "the edited name", |app| {
+            app.query_all(name())
+                .any(|node| node.is_focused() && node.value().as_deref() == Some("edited"))
+        });
+        common::click(&mut app, "Continue");
+        expect_shown(
+            &mut app,
+            &format!("entered 2/2/Name/edited/edited/0/{saved}"),
+        );
+        expected[1].1[0] = saved.into();
+        assert_eq!(stored(&hosted, TABLE, &[(NAME, 1)]), expected);
+    }
 }
 
 #[test]
@@ -4030,7 +4107,13 @@ fn deleting_a_scripts_new_record_leaves_the_next_records_portal_edit_to_save() {
     let hosted = host("worker-new-delete");
     let mut app = open(&hosted);
     run_without_dialog(&mut app, "Leave new");
-    common::wait_until(&mut app, "unsaved record changes", common::unsaved);
+    // The script's edits count as unsaved as soon as it ends, while the
+    // window may still be reading the new record (`script_edits` counts
+    // them on a record not loaded yet). Delete Record before the record
+    // is in asks about no record and does nothing.
+    common::wait_until(&mut app, "the script's new record", |app| {
+        common::unsaved(app) && app.state().is_settled()
+    });
     let new = common::record_number(&app);
     common::click(&mut app, "Delete Record");
     common::wait_for_label(&mut app, "Permanently delete this ENTIRE record?");
@@ -4867,48 +4950,99 @@ fn a_tab_right_after_entering_a_row_starts_from_that_row() {
     assert!(typed[2..].iter().any(|v| v == "X"), "{typed:?}");
 }
 
-/// An exit can read the portal again before the next column's enter
-/// script starts. The key sent with Tab belongs to that column.
-#[test]
-fn typing_through_a_portal_exit_reaches_the_next_column() {
-    let hosted = host_with("tab-columns", |root| {
-        add_object_triggers(root, PORTAL_BODY, &[(TriggerEvent::ObjectExit, BODY_ENTER)]);
-        add_object_triggers(
-            root,
-            PORTAL_EXTRA,
-            &[(TriggerEvent::ObjectEnter, BODY_ENTER)],
-        );
-        tab_places(root, &[(PORTAL_BODY, 1), (PORTAL_EXTRA, 2)]);
-    });
-    let mut app = open(&hosted);
-    expect(&mut app, "Show portals", "on Portals");
-    let column = |label: &'static str| {
-        By::new()
-            .role(egui::accesskit::Role::TextInput)
-            .label(label)
-    };
-    app.query_all(column("Notes::Body")).next().unwrap().focus();
-    app.run_steps(2);
-    app.input_mut().events.extend([
-        egui::Event::Key {
-            key: egui::Key::Tab,
-            physical_key: None,
-            pressed: true,
-            repeat: false,
-            modifiers: egui::Modifiers::NONE,
-        },
-        egui::Event::Text("X".into()),
-    ]);
-    common::wait_until(&mut app, "typing in Extra", |app| {
-        app.query_all(column("Notes::Extra"))
-            .next()
-            .is_some_and(|node| node.is_focused() && node.value().as_deref() == Some("X"))
-    });
-    expect(
-        &mut app,
-        "Object triggers",
-        "objects [Body:1:first][Extra:1:]||",
+/// Put Body and Extra in separate one-row portals. Tab leaves the
+/// second record of the first portal for the first record of the next.
+fn separate_portals(root: &mut OwnedNode) {
+    let mut store = Vec::new();
+    for (id, child, field, top, initial) in [
+        (PORTAL, PORTAL_BODY, BODY, 20., 2),
+        (8, PORTAL_EXTRA, EXTRA, 90., 1),
+    ] {
+        let bounds = rect(top, 10., top + 30., 410.);
+        let portal = portal_with_children(id, NOTES_OCCURRENCE, 0, (1, initial), bounds, &[child]);
+        uint(1, id, &mut store);
+        bytes(2, &portal, &mut store);
+        let editor = field_object(child, NOTES_OCCURRENCE, field, rect(0., 0., 20., 300.));
+        bytes(2, &editor, &mut store);
+    }
+    root.put(
+        &[&[4], &[5], &uint_segment(PORTALS), &[7]],
+        OwnedNode::leaf(Vec::new(), store),
     );
+}
+
+/// An exit can read the portal again before the next editor's enter
+/// script starts. The key sent with Tab belongs to that next editor.
+#[test]
+fn typing_through_a_portal_exit_reaches_the_next_editor() {
+    for (separate, approve) in [(false, true), (true, true), (true, false)] {
+        let hosted = host_with("tab-columns", |root| {
+            if separate {
+                separate_portals(root);
+            }
+            let exit = if approve { BODY_ENTER } else { COMMIT_VETO };
+            add_object_triggers(root, PORTAL_BODY, &[(TriggerEvent::ObjectExit, exit)]);
+            add_object_triggers(
+                root,
+                PORTAL_EXTRA,
+                &[
+                    (TriggerEvent::ObjectEnter, BODY_ENTER),
+                    (TriggerEvent::ObjectExit, BODY_ENTER),
+                ],
+            );
+            tab_places(root, &[(PORTAL_BODY, 1), (PORTAL_EXTRA, 2)]);
+        });
+        let mut app = open(&hosted);
+        expect(&mut app, "Show portals", "on Portals");
+        let body = if separate { "second" } else { "first" };
+        select_first_body(&mut app, body);
+        app.run_steps(2);
+        let started = app.state().scripts_started().len();
+        let extra = By::new()
+            .role(egui::accesskit::Role::TextInput)
+            .label("Notes::Extra");
+        app.input_mut().events.extend([
+            egui::Event::Key {
+                key: egui::Key::Tab,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            },
+            egui::Event::Text("X".into()),
+        ]);
+        let target = if approve { extra } else { body_editor() };
+        common::wait_until(&mut app, "typing after Tab", |app| {
+            app.state().is_settled()
+                && app
+                    .query_all(target.clone())
+                    .next()
+                    .is_some_and(|node| node.is_focused() && node.value().as_deref() == Some("X"))
+        });
+        if !approve {
+            // Extra never took focus. Neither of its triggers should run.
+            assert_eq!(
+                &app.state().scripts_started()[started..],
+                [format!("ObjectExit {COMMIT_VETO}")]
+            );
+            continue;
+        }
+        assert_eq!(
+            app.query_all(body_editor())
+                .next()
+                .unwrap()
+                .value()
+                .as_deref(),
+            Some(body)
+        );
+        // Opening the Scripts menu leaves Extra with the typed value.
+        let trace = if separate {
+            "objects [Body:2:second][Extra:1:][Extra:1:X]||"
+        } else {
+            "objects [Body:1:first][Extra:1:][Extra:1:X]||"
+        };
+        expect(&mut app, "Object triggers", trace);
+    }
 }
 
 /// Type through two more rows while the first one's OnObjectEnter runs.
@@ -5917,8 +6051,13 @@ fn root_and_portal_attachment_inserts_reconnect_before_the_first_save() {
     host.handle.close_connections();
     common::open_menu(&mut app, "Records");
     common::click(&mut app, "Refresh Window");
+    // Refresh Window saves the record first: what the scripts left goes to
+    // the worker as a commit, which finds the connection gone. The lost
+    // banner can show before that job ends, and its Reconnect… stays
+    // disabled (a click on it does nothing) until it does.
     common::wait_until(&mut app, "the lost connection", |a| {
-        a.query_by_label("Reconnect…").is_some()
+        a.query_by_role_and_label(egui::Role::Button, "Reconnect…")
+            .is_some_and(|button| !button.accesskit_node().is_disabled())
     });
     common::click(&mut app, "Reconnect…");
     common::wait_until(&mut app, "reconnect password", |a| {
@@ -6980,8 +7119,10 @@ fn saving_only_a_typed_global_runs_no_window_transaction() {
             (1, "typed", "typed"),
             (2, "1234.5", "1234.5"),
             (3, "01/02/2003", "01/02/2003"),
-            (4, "13:30", "13:30:00"),
-            (5, "1/2/2003 13:30", "1/2/2003 1:30 PM"),
+            // Times and timestamps keep their text too (calc-values.md,
+            // "Stored time and timestamp text").
+            (4, "13:30", "13:30"),
+            (5, "1/2/2003 13:30", "1/2/2003 13:30"),
         ] {
             let hosted = host_with(&format!("global-only-{data_type}"), |root| {
                 fixture::add_field(

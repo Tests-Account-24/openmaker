@@ -1718,8 +1718,11 @@ Inferred, unmeasured in Pro:
   events wait behind it. The macOS Edit menu targets a particular
   editor, so its field commands are unavailable during the move.
 
-  Between editors in the same portal, OnObjectEnter waits until the
-  previous field's exit triggers approve the move. In the
+  When Tab moves between portal editors, OnObjectEnter waits for
+  the previous field's exit triggers to approve the move. If the exit
+  refreshes the window, queued typing still reaches the destination,
+  even in [another portal](https://github.com/OpenMaker-Dev/openmaker/issues/1733).
+  In the
   [invoice comparison](https://github.com/OpenMaker-Dev/openmaker/issues/1680),
   pressing Tab in cost and typing 4 appended it to the price in both
   Pro and OpenMaker, even when both triggers refreshed the window.
@@ -1746,8 +1749,6 @@ Inferred, unmeasured in Pro:
   [redirects Tab to a third field](https://github.com/OpenMaker-Dev/openmaker/issues/1736),
   the intermediate field may run its exit without its enter whether
   the script approves or refuses the move.
-  An exit can interrupt the hold on a move to
-  [another portal](https://github.com/OpenMaker-Dev/openmaker/issues/1733).
   Redirects, moves between rows or portals, refusal during validation
   or save and OnObjectModify are unverified in Pro.
 - **Not handled:** a field whose "Go to next object using" has Tab turned
@@ -2764,12 +2765,11 @@ stored tab order.
   moves, deletions and edits. Completing a drawing or choosing a binding
   never writes the file.
 
-Save Layout remains a sequence of checked operations, not an atomic
-whole-layout transaction. After a partially successful Save, acknowledged
-objects are stored and unfinished work remains staged; Revert discards only
-that remaining work. An unknown outcome keeps the draft for the existing
-idempotent/revision checks rather than assuming it was saved. The checked
-revision/table identity is rebased only after a known successful reply.
+Save Layout sends a sequence of checked operations. After a partially
+successful Save, acknowledged objects are stored. Revert discards only
+the remaining work. A new field keeps its original table identity. If
+the host's answer is lost, the draft stays for the next Save to check.
+Its revision advances only after a confirmed change by this window.
 
 **Undo and Redo.** Edit > Undo and Redo (Ctrl/Cmd-Z and Shift-Ctrl/Cmd-Z)
 step through this window's unsaved changes. Each drag or arrow-key nudge
@@ -2960,12 +2960,23 @@ which sends every change in one request with the operation `om-author`'s
 `om_data::layout_objects`; [authoring](authoring.md), "Moving objects"),
 at the revision of the layout the window showed when the first object was
 changed. The host refuses a frame outside the part that lists the object
-or the layout's width, or over a container, and a layout changed since
-(306, the changes dropped and the layout read again); another refusal keeps
-the changes. A new field drawn meanwhile is placed after them, on the
-layout they made. Revert Layout drops them. While a layout has unsaved
-changes (moved or deleted objects or a new field), another layout, another mode and
-New Layout/Report are refused with an alert asking for Save Layout or
+or the layout's width, or over a container. A refusal keeps the moves,
+resizes and pending deletions, including any that have yet to be sent.
+Revert Layout discards them. A new field is placed after them on the layout
+they made.
+
+If another client changed the layout (306), OpenMaker reads it again.
+When the stored objects, their attributes and indexes are unchanged (for
+example, the other client added a Footer), a second Save Layout can apply
+the moves and deletions made on the refused revision. The host checks the
+new revision and the frames again. A change to even one unrelated object
+keeps the old revision check in place. An uncertain reply also keeps the
+original check, so retry can recognize an edit the host already applied.
+This is OpenMaker's choice. FileMaker Pro locks the layout during editing
+([#1158](https://github.com/OpenMaker-Dev/openmaker/issues/1158)).
+
+While a layout has unsaved changes, switching layouts, changing modes or
+choosing New Layout/Report brings up an alert asking for Save Layout or
 Revert Layout. The desktop close controls check the affected drafts. A
 document window's close button checks that window, File > Close checks the
 file's windows, and Quit checks every open file. A layout save awaiting
@@ -3015,9 +3026,8 @@ any moves, on the layout the moves made, with the operation `om-author`'s
 "Deleting objects"), and a new field after them. Revert Layout brings the
 objects back. A selected object that cannot be deleted yet (a group,
 portal, tab or slide control, popover or button bar, or an object inside
-one) answers with an alert saying which objects can. A layout changed since
-it was shown is refused (306): the deletions are dropped and the layout
-read again.
+one) answers with an alert saying which objects can. A conflict keeps the
+deletions pending under the same retry rules as a move.
 
 **A field's control style.** With a field object selected, the
 Inspector's Data tab offers Control style, FileMaker Pro's seven items in
@@ -3444,7 +3454,11 @@ script's steps:
   ([#274](https://github.com/OpenMaker-Dev/openmaker/issues/274)). A
   file whose script index lacks a part every file FileMaker made has is
   refused too, and so is one whose stored digest is not the one OpenMaker
-  computes for its scripts.
+  computes for its scripts. A new or renamed script is refused when the
+  index lists another member under a key OpenMaker does not compute for
+  its name; a second separator or folder end, listed under its key and
+  its own key segment, does not count, and its entry is kept as it is
+  ([#1465](https://github.com/OpenMaker-Dev/openmaker/issues/1465)).
 - **Elsewhere the catalog is read-only, with the host's reason:** FileMaker
   Server, a host without the extension, an account that may not author,
   a file opened read-only. Nothing is written there.

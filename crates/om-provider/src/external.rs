@@ -1453,6 +1453,25 @@ impl ExternalFiles {
         &self.warnings
     }
 
+    /// The warnings the opened file's own catalogs give, whatever has been
+    /// opened or read: each data source an occurrence of `catalog` uses
+    /// whose definition in `tree` (`[32]`) names no file this client opens.
+    /// Unlike [`Self::warnings`], it does not wait for a read of one of its
+    /// occurrences, and opens nothing: whether a file a data source names is
+    /// hosted, reachable or admits the account is not known here.
+    pub(crate) fn source_warnings(
+        &self,
+        catalog: &Catalog,
+        tree: &KeyTree<'_>,
+        from: &str,
+    ) -> Vec<String> {
+        let endpoint = self
+            .endpoint
+            .as_ref()
+            .map(|(host, port)| (host.as_str(), *port));
+        unavailable_sources(catalog, tree, endpoint, from, None).finish()
+    }
+
     /// A related file whose connection was lost, and why.
     pub fn connection_lost(&self) -> Option<(&str, String)> {
         self.files.iter().find_map(|file| {

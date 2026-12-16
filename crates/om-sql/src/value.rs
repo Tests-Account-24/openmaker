@@ -82,8 +82,8 @@ impl Val {
                 }
             }
             Value::Date(d) | Value::DateText(d, _) => Val::Date(d),
-            Value::Time(t) => Val::Time(t),
-            Value::Timestamp(t) => Val::Timestamp(t),
+            Value::Time(t) | Value::TimeText(t, _) => Val::Time(t),
+            Value::Timestamp(t) | Value::TimestampText(t, _) => Val::Timestamp(t),
             Value::Container(c) => Val::Container(c.text.into_string()),
             Value::Empty(_) => Val::Null,
         }

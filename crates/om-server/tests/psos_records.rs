@@ -45,6 +45,15 @@ const NUMBER: u64 = 41;
 /// where a test adds them.
 const GROUP_KEY: u64 = 42;
 const SEEN: u64 = 43;
+/// Tasks::At (time), and Notes::Spelled (text) and Digits (number), the
+/// match fields of `a_stored_time_matches_text_and_numbers_by_its_value`,
+/// with its occurrences of Notes.
+const AT: u64 = 44;
+const SPELLED: u64 = 3;
+const DIGITS: u64 = 4;
+const BY_TEXT: u64 = 0xd0_0044;
+const BY_NUMBER: u64 = 0xd0_0045;
+const NOT_TEXT: u64 = 0xd0_0046;
 
 fn names() -> NameTable {
     let mut names = fixture::names();
@@ -55,6 +64,16 @@ fn names() -> NameTable {
     names.add_field(TABLE, NUMBER, "Number");
     names.add_field(TABLE, GROUP_KEY, "Group");
     names.add_field(TABLE, SEEN, "Seen");
+    names.add_field(TABLE, AT, "At");
+    names.add_field(NOTES, SPELLED, "Spelled");
+    names.add_field(NOTES, DIGITS, "Digits");
+    for (occurrence, name) in [
+        (BY_TEXT, "ByText"),
+        (BY_NUMBER, "ByNumber"),
+        (NOT_TEXT, "NotText"),
+    ] {
+        names.add_occurrence(occurrence, name, NOTES);
+    }
     names
 }
 
@@ -692,6 +711,67 @@ fn server_scripts_follow_relationships() {
         "{result}"
     );
     assert_eq!(run(&mut client, 10), (101, "101".to_string()));
+}
+
+/// A time stored as `13:30` relates through a text or number match field
+/// by its formatted value, `13:30:00` (`133000`), as it did before stored
+/// times kept their text. Task 1 (`13:30`) and task 2 (`13:30:00`) both
+/// relate through `=` to a-note, whose keys are `13:30:00` and `133000`,
+/// not to b-note, whose keys are `13:30` and `1330`; through `≠` on the
+/// text both relate to b-note. `=` reads the value indexes, `≠` scans.
+/// FileMaker's own matching across these types is unmeasured.
+#[test]
+fn a_stored_time_matches_text_and_numbers_by_its_value() {
+    let mut root = tree();
+    fixture::add_field(&mut root, TABLE, AT, "At", 1, 4, 0, 0, 0);
+    fixture::add_field(&mut root, NOTES, SPELLED, "Spelled", 1, 1, 0, 0, 0);
+    fixture::add_field(&mut root, NOTES, DIGITS, "Digits", 1, 2, 0, 0, 0);
+    let (tasks, notes) = (uint_segment(TABLE), uint_segment(NOTES));
+    let cells: [(&[u8], u64, u64, &str); 6] = [
+        (&tasks, 1, AT, "13:30"),
+        (&tasks, 2, AT, "13:30:00"),
+        (&notes, 2, SPELLED, "13:30"),
+        (&notes, 2, DIGITS, "1330"),
+        (&notes, 3, SPELLED, "13:30:00"),
+        (&notes, 3, DIGITS, "133000"),
+    ];
+    for (table, record, field, text) in cells {
+        root.put(
+            &[table, &[5], &serial::encode(record), &uint_segment(field)],
+            text_node(&[], text),
+        );
+    }
+    for (id, occurrence, name, op, field) in [
+        (44, BY_TEXT, "ByText", 0, SPELLED),
+        (45, BY_NUMBER, "ByNumber", 0, DIGITS),
+        (46, NOT_TEXT, "NotText", 1, SPELLED),
+    ] {
+        fixture::add_occurrence(&mut root, occurrence, name, NOTES);
+        fixture::add_relationship(&mut root, id, (OCCURRENCE, AT), op, (occurrence, field));
+    }
+    let related = "List ( ByText::Body ) & \",\" & List ( ByNumber::Body ) & \",\" & \
+                   List ( NotText::Body )";
+    root.put(
+        &[&[17], &[5], &uint_segment(14)],
+        script(
+            14,
+            "Times",
+            vec![
+                fixture::go_to_record(1),
+                set_var("$r", related),
+                fixture::go_to_record(4),
+                exit_with(&format!("$r & \"/\" & {related}")),
+            ],
+        )
+        .encode(),
+    );
+    let file = TempFile::from_tree("psos-related-times", &root);
+    let port = server::start(&file);
+    let (mut client, _) = server::logged_in(port, "client");
+    assert_eq!(
+        run(&mut client, 14),
+        (0, "a-note,a-note,b-note/a-note,a-note,b-note".to_string())
+    );
 }
 
 #[test]

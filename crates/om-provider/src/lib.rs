@@ -850,6 +850,28 @@ impl NativeProvider {
         self.external.warnings()
     }
 
+    /// The related-file warnings the open file's own catalogs give: each
+    /// data source one of its occurrences uses whose definition names no
+    /// file OpenMaker opens, so its tables are unavailable (external.rs).
+    /// The same for the same file whatever this provider opened or read
+    /// before: it reads the data source catalog `[32]` again and opens no
+    /// related file, so it does not say whether a file a data source names
+    /// is hosted, reachable or admits the account; only opening the file
+    /// tells that ([`Self::related_file_warnings`]).
+    pub fn data_source_warnings(&mut self) -> Result<Vec<String>, DataError> {
+        self.require_open()?;
+        let session = self.session.as_mut().expect("open");
+        // A file that never had a data source has no catalog for them; its
+        // occurrences of another file's tables then name a source it lacks.
+        let downloads: Vec<Download> = download_node(session, vec![key_bytes(32)])?
+            .into_iter()
+            .collect();
+        let tree = download_tree(&downloads)?;
+        Ok(self
+            .external
+            .source_warnings(&self.catalog, &tree, &self.calc.file_name))
+    }
+
     fn require_open(&self) -> Result<(), DataError> {
         self.session
             .as_ref()
@@ -6299,11 +6321,30 @@ impl DataProvider for NativeProvider {
         }
         // The revision of the member this geometry was decoded from (the
         // layouts read when the file opened, or since a placement).
-        let revision = download_tree(&self.layout_downloads)?
+        let (revision, objects_revision) = download_tree(&self.layout_downloads)?
             .at(&[4, 5, u64::from(layout_id)])
-            .map(|member| om_protocol::authoring::layout_revision(&member.to_owned_node()));
+            .map(|member| {
+                let mut member = member.to_owned_node();
+                let revision = om_protocol::authoring::layout_revision(&member);
+                // Geometry alone misses another client's change to the text,
+                // script or other attributes of an object about to be deleted.
+                // Compare the store, attributes and indexes, including bytes
+                // the renderer does not interpret (layout-model.md 5).
+                member.children.retain(|node| {
+                    matches!(
+                        node.segment.as_slice(),
+                        [1] | [5] | [7] | [8] | [0x0a] | [0x0d] | [0x15]
+                    )
+                });
+                (
+                    Some(revision),
+                    Some(om_protocol::authoring::catalog_revision(&member)),
+                )
+            })
+            .unwrap_or_default();
         Ok(Some(LayoutGeometry {
             revision,
+            objects_revision,
             width: layout.width(),
             height: layout.height(),
             objects,

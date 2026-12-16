@@ -454,6 +454,9 @@ pub struct LayoutGeometry {
     /// Objects in stacking order, back-most first; a container comes before
     /// the objects inside it.
     pub objects: Vec<ObjectGeom>,
+    /// Comparison of the stored objects and their attributes across layout
+    /// reads. Never sent as a layout revision. Absent if not available.
+    pub objects_revision: Option<layout_placement::Revision>,
     /// The revision of the layout as this geometry was read from it
     /// ([`layout_placement::Revision`]), when the provider can place fields
     /// on it: a placement made on this geometry names it, and the host
