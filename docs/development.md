@@ -859,13 +859,15 @@ Each of these cost a debugging round:
   `common::saving`: check the state before the input and wait for the
   end state.
 - A script that puts a window on another layout (Go to Layout, New Window)
-  can end before the window has that layout's definition, which it asks
-  for as the script's update arrives. Until the definition arrives the
-  window knows none of the layout's triggers, and a command goes on
-  without them: File > Close closes the window without its OnWindowClose
-  ([#2237](https://github.com/OpenMaker-Dev/openmaker/issues/2237)).
-  Before a command whose layout trigger the test relies on, wait for that
-  window to be in front and `is_settled()`.
+  can end before the window has that layout's definition. Until the
+  definition arrives the window knows none of that layout's own triggers:
+  on a clean record, File > Close can skip an OnWindowClose stored on the
+  still-loading layout
+  ([#2237](https://github.com/OpenMaker-Dev/openmaker/issues/2237)). A
+  pending script edit makes the close wait for the layout, and the file's
+  own OnWindowClose does not depend on it. Before a command whose layout
+  trigger the test relies on, wait for that window to be in front and
+  `is_settled()`.
 
 ## Debugging
 
