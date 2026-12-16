@@ -825,6 +825,14 @@ stored-calculation options keep the table read-only.
 [Number comparison](https://github.com/OpenMaker-Dev/openmaker/issues/1133#issuecomment-7204266349),
 [Text comparison](https://github.com/OpenMaker-Dev/openmaker/issues/1133#issuecomment-7204722695)
 
+A script step that writes a table the planner refuses gets error 3,
+OpenMaker's code for an unsupported operation, unless the refusal names
+a code of its own. That holds for a rule OpenMaker cannot evaluate for a
+write and for a definition it cannot read, on the desktop as on
+OpenMaker Server ([#1939](https://github.com/OpenMaker-Dev/openmaker/issues/1939)).
+FileMaker evaluates these definitions natively, so what it returns
+for them is not compared; error 3 is OpenMaker's choice.
+
 A global calculation without the unstored bit can also be present
 during a record write. The planner accepts Text, Number and Date results
 with 1 to 255 repetitions, no validation and only the global, bookkeeping
