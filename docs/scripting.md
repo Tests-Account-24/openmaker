@@ -645,8 +645,13 @@ and OnWindowTransaction, as FileMaker Server's engine answered them
   the first two characters where Pro placed the caret at 3
   ([#1695](https://github.com/OpenMaker-Dev/openmaker/issues/1695)).
   In Browse, Go to Next Field and Go to Previous Field follow the
-  layout's stored field order on the front tabs. A parent field can
-  sit between two columns of a portal. Moving past the portal's last
+  layout's stored field order on the visible panels. For tab and slide
+  controls, both steps use the window's selection. Without a valid
+  selection they use the default panel, then the saved current panel,
+  then the first panel in child order, as Browse does. This
+  [initial choice](https://github.com/OpenMaker-Dev/openmaker/issues/2348)
+  is inferred.
+  A parent field can sit between two columns of a portal. Moving past the portal's last
   column goes to its first column on the next row, including the
   creation row. Previous reverses the route. At the end of the rows,
   the step resumes the layout's order. These moves leave the selected
