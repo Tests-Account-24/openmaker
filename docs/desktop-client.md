@@ -4001,12 +4001,18 @@ before `(` unless it takes no arguments), so `Left ( Last Name ; 1 )` colors
 as LF, character for character, and OK turns them back. `L: n C: m` follows
 the cursor (the selection's start), lines and columns from 1.
 
-**OK and errors.** OK compiles with `om_formula::compile` (the file's
-decimal separator, the context popup's occurrence) and stores the formatted
-and Polish streams. Unchanged text compiles the source exactly as it was
-printed, so a formula opened and okayed unchanged keeps its streams (unit
-test with comments, tabs, returns, escaped quotes, `¶`, a variable and
-unqualified fields). A formula that does not compile shows an alert with
+**OK and errors.** For an existing script step calculation, OK with
+[unchanged text and context](https://github.com/OpenMaker-Dev/openmaker/issues/2399)
+leaves the step intact. This also applies when opened from Step Options.
+A printed number can lose stored precision if compiled again. Preserving
+the original is OpenMaker's choice here. FileMaker Pro's behavior is
+unmeasured.
+
+For a new or edited calculation, OK compiles with `om_formula::compile`
+using the file's decimal separator and the context popup's occurrence.
+Changing the context alone recompiles unqualified field names against
+the selected occurrence. Field definitions still apply their options
+when the text is unchanged. A formula that does not compile shows an alert with
 the error code's text from `error-codes.csv` (`Abs ( 1 ; 2 )`: "Too many
 parameters in the function") and keeps the dialog; dismissing it selects
 the error's range (the engine's UTF-16 span as characters), so typing
