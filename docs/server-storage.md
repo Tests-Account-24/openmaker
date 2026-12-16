@@ -6069,13 +6069,20 @@ commit's error, not 0.
   ([#853](https://github.com/OpenMaker-Dev/openmaker/issues/853)); a file
   imported again replaces the one it was imported over. A file imported
   again needs room for both copies while it is imported, the old one
-  serving until the new one's publication; the next open's compaction
-  frees the old one's pages, so the import after it reuses them, and over
-  repeated imports of a changed `.fmp12` the page file levels off (review
-  of [#1872](https://github.com/OpenMaker-Dev/openmaker/pull/1872), P2-3:
-  without the compaction, the freeing lagged the imports by a few
-  checkpoints, and the page file grew with them before it levelled; both
-  measured in [store-folder.md](performance/store-folder.md)).
+  serving until the new one's publication. The compaction of the clean
+  stop and of the next open frees the old one's pages, so the import
+  after it reuses them, and over repeated imports of a changed `.fmp12`
+  the page file levels off (review of
+  [#1872](https://github.com/OpenMaker-Dev/openmaker/pull/1872), P2-3;
+  measured in [store-folder.md](performance/store-folder.md): before the
+  compaction the freeing lagged the imports by a few checkpoints, and the
+  page file grew with them before it levelled). Not every page goes at
+  the first compaction: a dying page that a checkpoint on disk records in
+  use, or not yet settled, keeps its bytes until both checkpoints on disk
+  record it settled, so a page the compaction's passes settle after its
+  checkpoints is freed by the next compaction (in the server's
+  measurement about 800 pages after each open, as many as that open
+  freed; a few dozen in the simulator's test).
 - **The import** is a group that makes a new file (sections 6.9 and
   6.10): a `group` entry *new file*, whose index is the file's id; the
   walk's batches as the group's parts (`paged::import_parts`, at most
@@ -6146,7 +6153,8 @@ commit's error, not 0.
   compaction (`Folder::compact`) after every open, before the first file
   is held, and at a clean stop: a checkpoint of the published entry, a
   second one at the same entry while the older of the two kept checkpoints
-  is earlier, then every page waiting to die freed. So a start replays
+  is earlier, then passes that free what those let go (not all of it:
+  "Moving to the store engine"). So a start replays
   what the stop before it cut, the entries published since the last
   start's compaction (at most what one run published before its next
   checkpoint, about one budget of pages), and never an earlier start's
@@ -6164,16 +6172,24 @@ commit's error, not 0.
   last segment alone, 64 MiB on disk; while the server runs it grows by
   what is published, and the next compaction gives it back. Before the
   second checkpoint, a clean stop left every segment since the checkpoint
-  before it (a maintainer's test: 192 MiB, three segments, for a few small
-  files), until a later checkpoint. The start's and the stop's space lines
-  say the log's segments and their size on disk. The page file keeps what
-  it frees for reuse and does not shrink; after a compaction no page waits
-  to die. Measured: [store-folder.md](performance/store-folder.md).
+  before it (a maintainer's live test: 192 MiB, three segments), until a
+  later checkpoint. The start's and the stop's space lines say the log's
+  segments and their size on disk. The page file keeps what it frees for
+  reuse and does not shrink; what still waits to die after a compaction
+  goes at the next ("Moving to the store engine"). Measured:
+  [store-folder.md](performance/store-folder.md).
 - **A file the import refuses** (`engine::paged::ImportError`, section 5,
   "The store engine's file") is not hosted: the log names the file and the
   typed reason, an alert is raised, and the other files are hosted, as for
   a file the file engine cannot open. The file engine hosts some files the
   import refuses ([#792](https://github.com/OpenMaker-Dev/openmaker/issues/792)).
+  A disk that fills during an import is not the file's fault and is not
+  reported as a refusal: whatever write of the store's it fills, the hold
+  fails with `StoreError::DiskFull`, "the disk that holds the store folder
+  is full (...): nothing of the file was published; make room on that
+  disk and start the server again" (or, when the store stopped for it,
+  that no file is held until then), and the source file's own write says
+  "the disk is full" in its error.
   A file with deferred field work pending is hosted with the work pending,
   logged ([#794](https://github.com/OpenMaker-Dev/openmaker/issues/794)).
 - **Reads.** Each file is read through a `PagedView` of the store's view

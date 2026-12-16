@@ -70,7 +70,10 @@ Every later start found the store's copy and served it: the source's
 digest the one recorded, no import. Every open replayed nothing: the
 import's own checkpoint (taken after its publication when the pages
 waiting pass half the budget) and the clean stop's left no entry after
-the newest checkpoint but the start's own.
+the newest checkpoint but the start's own. These builds came before
+round 1 of [#1872](https://github.com/OpenMaker-Dev/openmaker/pull/1872),
+which takes two checkpoints after each open and at a clean stop (below,
+"Starts killed again and again"); the table was not measured again.
 
 ## What the numbers say
 
@@ -100,8 +103,10 @@ the newest checkpoint but the start's own.
   and 1.8 to 2.0 s. Most of it is the source's digest, read whole as
   before (1.7 s at 655.8 MB).
 - **The store folder** holds the log beside the page file until a
-  checkpoint lets the log go: 201 MB and 268 MB of segments here, kept for
-  the two checkpoints on disk (server-storage-format.md 6.7).
+  checkpoint lets the log go: 201 MB and 268 MB of segments here, at the
+  first start's kill, kept for the two checkpoints on disk
+  (server-storage-format.md 6.7). Since round 1 of #1872 an open and a
+  clean stop leave one segment (below).
 
 ## A start killed part way through its import
 
@@ -119,13 +124,15 @@ duration in its log line), one run each, load 6 to 12:
 | 1,000,000 records | 40 s | 10 (1,216) | 0.71 s | 71.77 s | 808 MB |
 | 1,000,000 records | 65 s | 511 (2,135) | 5.77 s | 76.30 s | 814 MB |
 
-- **The replay** is bounded by the checkpoints an import takes when the
-  pages waiting reach their budget (16,384 pages): the 200,000-record
-  import reached none in 8 or 12 s, so its open replayed every part from
-  the store's creation (289 and 502 entries, 4.9 and 7.8 s); the
-  1,000,000-record one replayed what followed its last checkpoint (10 and
-  511 entries). At most about one budget of pages, 256 MiB, is replayed:
-  about 6 s here for 511 entries.
+- **The replay** at these heads was bounded by the checkpoints an import
+  takes when the pages waiting reach their budget (16,384 pages): the
+  200,000-record import reached none in 8 or 12 s, so its open replayed
+  every part from the store's creation (289 and 502 entries, 4.9 and
+  7.8 s); the 1,000,000-record one replayed what followed its last
+  checkpoint (10 and 511 entries). An open took no checkpoint, so each
+  start killed again replayed every earlier attempt too; since round 1 of
+  #1872 the open's own checkpoints bound it to the one attempt killed
+  (below).
 - **The start after it** takes the replay and a whole import: 19.8 to
   21.5 s against 14.3 to 17.0 s for a first start of the 200,000-record
   file, 71.8 to 76.3 s against 78.4 to 100.5 s of the 1,000,000-record one
@@ -148,15 +155,97 @@ duration in its log line), one run each, load 6 to 12:
 
   The pages in use are the clean import's, within 129 pages at 1,000,000
   records (the store's own tree, with its discard and the starts' entries):
-  no page of the discarded import is kept. Its pages are given back to the
-  free pages as checkpoints let them go, each examining 4,096 dying pages
-  (`RECLAIM_AFTER_CHECKPOINT`), and each start says how many wait. At
-  200,000 records they were free before the import ran again and were
-  reused; at 1,000,000 records the discarded part, about 2,400 parts, was
-  larger than what the import's checkpoints freed while it ran, the page
-  file grew by 434 MB for the new import, and 26,446 pages still wait to be
-  freed by later checkpoints. The page file does not shrink: what it frees
-  it reuses.
+  no page of the discarded import is kept. At this head its pages were
+  given back to the free pages as checkpoints let them go, each examining
+  4,096 dying pages (`RECLAIM_AFTER_CHECKPOINT`), and each start says how
+  many wait. At 200,000 records they were free before the import ran
+  again and were reused; at 1,000,000 records the discarded part, about
+  2,400 parts, was larger than what the import's checkpoints freed while
+  it ran, the page file grew by 434 MB for the new import, and 26,446
+  pages still waited to be freed by later checkpoints. Since round 1 of
+  #1872 the open frees them before the import runs (below; not measured
+  again at 1,000,000 records). The page file does not shrink: what it
+  frees it reuses.
+
+## Starts killed again and again, and a file imported again at every start
+
+Measured for round 1 of
+[#1872](https://github.com/OpenMaker-Dev/openmaker/pull/1872) (its
+review's P1-1 and P2-3, and a live test that found 192 MiB of log after a
+clean stop), with two release builds: *before*, `198862c4a`, whose open
+takes no checkpoint and whose clean stop takes one; *after*, `b6c335844`,
+which takes two checkpoints of the last entry after each open and at a
+clean stop, and frees what they let go (docs/server-storage.md 11,
+"Checkpoints", "The log's size"). The files are `engines`'s `generate`
+step's (no stored indexes): 200,000 records, 98,947,072 bytes; 20,000 and
+20,500 records, 9,900,032 and 10,145,792 bytes. Each step was a process
+under the same cap, one at a time. The *before* run's load was 8.2 at its
+start (each step waiting for one under 16); the *after* run's was 9.6 to
+17.8 (each step waiting for one under 32). One run each.
+
+**A.** One store folder: the 200,000-record file's start killed 6 s after
+it began (SIGKILL), twelve times, then a start stopped cleanly (SIGTERM),
+then one more start stopped cleanly. Another folder: one start, stopped
+cleanly once its import was done.
+
+| | before | after |
+|---|---|---|
+| One clean import: the log after its stop | 2 segments, 134,217,728 bytes | 1 segment, 67,108,864 bytes |
+| Starts 2 to 12, each killed: entries replayed | 358, 504, 506, 507, 581, 583, 584, 585, 586, 587, 588 | 357, 144, 215, 144, 215, 215, 215, 215, 215, 215, 144 |
+| Their opens, replay included | 3.48 to 5.77 s | 1.47 to 3.68 s |
+| The log when each of the twelve was killed | 2 segments, then 3 (201,326,592 bytes) from the second | 1 or 2 segments |
+| Start 13, stopped cleanly: replayed | 589 entries in 5.46 s | 215 in 2.70 s |
+| The log after its stop | 5 segments, 335,544,320 bytes | 1 segment, 67,108,864 bytes |
+| Start 14, stopped cleanly: replayed; the log after its stop | 0 (0.15 s); 1 segment | 0 (0.21 s); 1 segment |
+
+- **The replay.** Before, the open discarded the killed import's group
+  but took no checkpoint, and no attempt reached the import's own first
+  checkpoint (when the pages waiting pass half the budget), so every start
+  replayed every earlier attempt from the store's creation: 358 entries
+  growing to 589. After, each open's checkpoints put the next start's
+  replay after them, so it replays the one attempt killed since: 144 to
+  357 entries, as far as that attempt got in 6 s.
+- **The log's size.** A checkpoint retires only the segments whose
+  entries all come before the older of the two checkpoints kept on disk
+  (plus one), and the last segment is always kept (section 6.7). Before,
+  the only checkpoint the clean stop of start 13 took made a pair with
+  the creation's, of entry 0, which still needed every entry: nothing went,
+  and five segments stayed until start 14's stop took the second. After,
+  the open and the clean stop each take two checkpoints of the same entry,
+  so neither kept checkpoint needs an earlier segment and all go but the
+  last: the log is one preallocated segment (64 MiB) after every open and
+  every clean stop, the abandoned imports' segments gone at the open that
+  discarded them. Between those points it grows by what is published,
+  until the import's own checkpoints: at most two segments at a kill here.
+
+**B.** One store folder, thirty starts, each stopped cleanly, the hosted
+`.fmp12` replaced before each by the other of the 20,000- and
+20,500-record files, so that each start imports it again in place of the
+store's copy.
+
+| Start | The page file after its stop, before | after |
+|---|---|---|
+| 1 | 29,507,584 bytes | 29,540,352 bytes |
+| 2 | 42,647,552 | 42,680,320 |
+| 3 | 60,702,720 | 60,751,872 |
+| 4, 5 | 68,288,512 | 60,751,872 |
+| 6 to 9 | 86,425,600 | 60,751,872 |
+| 10 | 97,222,656 | 60,751,872 |
+| 11 to 30 | 109,363,200 | 60,751,872 |
+
+- **Before**, the replaced copy's pages were freed only as checkpoints let
+  them go, 4,096 dying pages examined at each: at each open 2,554 to
+  4,113 pages still waited from start 11 on, and the page file grew to
+  109.4 MB before it levelled at start 11. The log after a stop held one
+  segment, two at five of the thirty.
+- **After**, the open's compaction freed 791 or 813 pages, and 782 or 802
+  still waited: pages a checkpoint on disk records in use, which its
+  passes settle after its checkpoints, keep their bytes until both
+  checkpoints on disk record them settled, and go at the next compaction
+  (docs/server-storage.md 11, "Moving to the store engine"). The import
+  then reuses what was freed: the page file levels at 60.75 MB from the
+  third start, 3,707 pages of which 2,121 are free at each open. The log
+  after every stop held one segment.
 
 ## Reproduce
 

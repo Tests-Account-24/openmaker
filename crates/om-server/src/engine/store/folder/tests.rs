@@ -1000,8 +1000,11 @@ fn a_start_killed_during_an_import_again_and_again_replays_one_attempt_at_most()
 /// and the page file stops growing. Twelve starts on a store whose budget
 /// no import reaches, as a server's, the source alternating between two
 /// versions, each stopped cleanly. After each open a few dozen pages at
-/// most wait to die (here 24 or 25, what those passes cannot free yet; not
-/// examined further), where without the compaction a copy's do (about 320).
+/// most wait to die (here 24 or 25: pages a checkpoint on disk records in
+/// use, which the passes settle after the compaction's checkpoints, are
+/// held until both checkpoints on disk record them settled, and go at the
+/// next compaction), where passes that stopped at the first to free
+/// nothing left a copy's (244 to 328).
 #[test]
 fn a_file_imported_again_at_every_start_keeps_its_page_file_level() {
     let sources = [file("store-again-a", 4_000), file("store-again-b", 4_100)];

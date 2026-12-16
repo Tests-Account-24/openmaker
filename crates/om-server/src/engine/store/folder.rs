@@ -912,8 +912,12 @@ impl Folder {
         }
         // A pass learns a dying page's birth or expands it into what it
         // refers to before it can free it: passes until one frees nothing
-        // and leaves as many pages dying, or none dies (a version a hosted
-        // file still reads keeps its pages dying until it is let go).
+        // and leaves as many pages dying, or none dies. What stays dying is
+        // what a version a hosted file still reads keeps until it is let
+        // go, and pages a checkpoint on disk records in use or unsettled,
+        // which these passes settle after the checkpoints above: their
+        // bytes are kept until both checkpoints on disk record them
+        // settled, so the next compaction frees them.
         for _ in 0..64 {
             let before = self.store.space().dying;
             if before == 0 {
