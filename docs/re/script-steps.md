@@ -817,7 +817,14 @@ occurrences; the host accepts an occurrence key in a sort spec
 empty spec or an entry whose order is `kCustomOrder` (4, an in-memory
 explicit value order); value-list, summary and language entries can be
 sorted by the host [O code]. Sort fields in a related occurrence sort by
-the first related value (Claris) [I].
+the first related value (Claris) [I]. An entry that cannot be evaluated
+when the step runs is ignored and the rest of the order applies: Claris's
+Sort Records reference says "Items in the sort order that aren't valid
+when the script step is performed are ignored", and gives the case of a
+`Contacts::Last Name` entry run while another table is active [I, Claris;
+the error then reported is unmeasured]. FileMaker Pro left a portal's rows
+in relationship order for an order on a disconnected occurrence
+(layout-model.md 5.3.2) [O].
 
 ### 11.2 Find requests (`06`, `KRequests`)
 
@@ -1315,7 +1322,11 @@ container. The step builders could join `tools/fms-script-harness`.
 
 - Sort: the meaning of an order byte other than 0/1 when stored (never
   written); the summary reorder was not executed; whether the host's
-  SortList accepts `02 01 00` empty keys as well as `00` (not sent yet).
+  SortList accepts `02 01 00` empty keys as well as `00` (not sent yet);
+  the error Sort Records reports when it ignores an entry it cannot
+  evaluate (11.1.4), the order when it ignores every entry, and whether
+  summaries, a grouped export and a later layout whose occurrence can
+  evaluate the entry treat the found set as sorted by it.
 - Find: the exact instruction sequence FileMaker Pro sends for several
   requests (11.2.5); the unpacked criterion key for a `KUnknown` table never
   observed.
@@ -2414,12 +2425,15 @@ Rules:
 - A script of another file (a file reference `20` with `kFileReference`,
   or a callback's `0x400` with slot 5) shows as `“Script” from file:
   “Data source”`, the data source named by this file's catalog `[32, 5]`.
-  The step stores the other file's script id; OpenMaker does not read
-  that file's script catalog, so it shows `<unknown> from file: “Data
-  source”`, never this file's script with the same id
-  ([#1937](https://github.com/OpenMaker-Dev/openmaker/issues/1937)). What
-  FileMaker Pro shows when the other file cannot be opened is not
-  measured.
+  The step stores the other file's script id, named by that file's script
+  catalog, never by this file's script with the same id. OpenMaker's
+  names (`StepNames::other_script_name`) know it once something opened
+  that file: `om-author` opens it to show the text; the desktop Script
+  Workspace does not, and shows `<unknown> from file: “Data source”`
+  ([#1937](https://github.com/OpenMaker-Dev/openmaker/issues/1937),
+  [#2118](https://github.com/OpenMaker-Dev/openmaker/issues/2118)).
+  Whether FileMaker Pro opens the file to name the script, and what it
+  shows when the file cannot be opened, is not measured.
 - Disabled steps start with `// `, comments with `# ` (an empty comment
   is a blank line); the enabled steps of If, Loop and Open Transaction
   blocks are indented one level per block (Else and Else If at their If's

@@ -579,6 +579,9 @@ pub(crate) enum Action {
     ContinueCloseCommit(u64),
     SelectLayout(u32),
     GoToRecord(u64),
+    /// Records > Go to Record from an entered field. Carry the field
+    /// through the exit triggers and save, restoring it only on success.
+    GoToRecordInField(u64, String),
     GoToPage(u64),
     NewRecord,
     DuplicateRecord,
@@ -903,6 +906,8 @@ const HOST_DISCONNECTED: &str =
 /// asks whether to save the layout).
 const LAYOUT_UNSAVED: &str =
     "This layout's changes are not saved. Choose Layouts > Save Layout or Revert Layout first.";
+const LAYOUT_OFFLINE: &str = "This layout has unsaved changes. Reconnect to save them, or choose \
+     Layouts > Revert Layout to discard them.";
 
 /// The alert for a launch command while the front file, its connection
 /// lost, holds unsaved changes: closing it for the command would lose them
@@ -1515,6 +1520,9 @@ impl OpenMakerApp {
             self.apply(&ctx, Action::Connect);
         }
         self.poll_worker(&ctx);
+        // A reply may have settled the preparation an answer to a pause
+        // waited for.
+        self.send_pause_answers(&ctx);
         self.web_viewer_outcomes(&ctx);
         self.tick_timer(&ctx);
         self.abort_keys(&ctx);
@@ -1704,6 +1712,11 @@ impl OpenMakerApp {
                 .session
                 .as_ref()
                 .is_none_or(|session| self.w.document.selected_container(session).is_none())
+    }
+
+    // Management commands need the host. Undo, Redo and Revert work on the local draft.
+    fn can_manage_design(&self) -> bool {
+        self.w.connection_lost.is_none() && self.design_allowed()
     }
 
     fn layout_history_has_focus(&self, ctx: &egui::Context) -> bool {
@@ -1961,7 +1974,7 @@ impl OpenMakerApp {
                     },
                     self.w.document.pending,
                 ),
-            design: self.design_allowed(),
+            design: self.can_manage_design(),
             export_records: input
                 && !self.script.busy()
                 && self.script.prompt.is_none()
@@ -2006,6 +2019,7 @@ impl OpenMakerApp {
                 && self.current_layout_record().is_some(),
             client_license: self.client_license,
             layout_edit: self.w.mode == Mode::Layout
+                && self.w.connection_lost.is_none()
                 && self.w.layout_workspace.has_changes()
                 && !self.w.layout_workspace.saving,
             layout_revert: self.w.mode == Mode::Layout
@@ -2310,9 +2324,7 @@ impl OpenMakerApp {
                 true
             }
         });
-        if front {
-            self.pause_bar(ui);
-        }
+        let pause_holds_field = front && self.pause_bar(ui);
 
         if self.sample_data {
             egui::Panel::top("sample_data_notice")
@@ -2394,6 +2406,7 @@ impl OpenMakerApp {
                             },
                             mode: self.w.mode,
                             session,
+                            document: &self.w.document,
                             find: &self.w.find,
                             tool: self.w.tool,
                             inspector: self.w.inspector,
@@ -2402,6 +2415,7 @@ impl OpenMakerApp {
                             save_records: &save_records,
                             print: self.prints() && self.full_menus(),
                             usable: self.bars_usable(),
+                            design: self.can_manage_design(),
                             commands: self.full_menus(),
                             found_set: self.w.found_set,
                         },
@@ -2417,7 +2431,7 @@ impl OpenMakerApp {
                             schema: self.w.calcs.schema().map(|schema| schema.as_ref()),
                             find: &self.w.find,
                             formatting: self.w.formatting_allowed.then_some(self.w.show_formatting),
-                            design: self.design_allowed(),
+                            design: self.can_manage_design(),
                             layouts: self.bars_usable(),
                             modes: self.full_menus(),
                         },
@@ -2503,8 +2517,11 @@ impl OpenMakerApp {
                 // entered, with its selection, as FileMaker Pro leaves it:
                 // the Insert commands act on it. egui gives a text editor's
                 // focus up on a click anywhere else, as the editor draws.
+                // A click on the pause bar whose answer waits for the
+                // field's edit to be prepared leaves it entered too
+                // (`pause_bar`).
                 let surrender = ctx.options(|o| o.input_options.surrender_focus_on);
-                if on_menus {
+                if on_menus || pause_holds_field {
                     ctx.options_mut(|o| {
                         o.input_options.surrender_focus_on = egui::SurrenderFocusOn::Never;
                     });
@@ -2696,7 +2713,7 @@ impl OpenMakerApp {
         // follow what Browse painted, hidden where something covers them.
         self.reconcile_web_viewers(&ctx, parent);
 
-        self.w.document.renumber_clicked_row(&mut self.w.portal);
+        self.w.document.sync_clicked_row(&mut self.w.portal);
 
         // Field focus and edits, for object triggers.
         let existing = self.w.session.is_some().then(|| {
@@ -2741,7 +2758,7 @@ impl OpenMakerApp {
             .filter(|_| self.w.mode == Mode::Browse)
             .and_then(|session| Some((session.layout?, session.current_record()?.1.id)));
         self.w.document.track_visit(visit);
-        self.sync_portal_selection();
+        self.sync_portal_selection(left.is_some());
         self.w.document.hold_candidate_actions(
             &mut left,
             &mut entered,
@@ -3696,7 +3713,7 @@ impl OpenMakerApp {
 
     /// Check every window the close can discard. A continued close checks
     /// again because another window can acquire a draft while it waits.
-    fn close_has_unsaved_layouts(&self, action: &Action) -> bool {
+    fn layout_close_refusal(&self, action: &Action) -> Option<&'static str> {
         let file = match action {
             Action::Quit => None,
             Action::CloseFile => Some(self.w.file_id),
@@ -3704,19 +3721,17 @@ impl OpenMakerApp {
             {
                 Some(closing) if closing.quit => None,
                 Some(closing) => Some(closing.file),
-                None => return self.w.layout_unsaved(),
+                None => return self.w.layout_close_refusal(),
             },
-            _ => return false,
+            _ => return None,
         };
-        self.has_unsaved_layouts(file)
+        self.unsaved_layout_message(file)
     }
 
-    fn has_unsaved_layouts(&self, file: Option<u64>) -> bool {
-        self.docs().any(|doc| {
-            doc.session.is_some()
-                && file.is_none_or(|file| doc.file_id == file)
-                && doc.layout_unsaved()
-        })
+    fn unsaved_layout_message(&self, file: Option<u64>) -> Option<&'static str> {
+        self.docs()
+            .filter(|doc| doc.session.is_some() && file.is_none_or(|file| doc.file_id == file))
+            .find_map(windows::Doc::layout_close_refusal)
     }
 
     fn close_is_current(&self, id: u64) -> bool {
@@ -3865,8 +3880,8 @@ impl OpenMakerApp {
             return;
         }
         if front.is_some() {
-            if open().any(windows::Doc::layout_unsaved) {
-                self.error = Some(LAYOUT_UNSAVED.into());
+            if let Some(message) = self.unsaved_layout_message(None) {
+                self.error = Some(message.into());
                 return;
             }
             // Offline the close cannot save, and would drop what the
@@ -4095,6 +4110,7 @@ impl OpenMakerApp {
         let layout_keys = !egui::Popup::is_any_open(ui.ctx())
             && self.layout_selection_session(ui.ctx()).is_some();
         let mut commit = false;
+        let mut record_move = Vec::new();
         // Insert's shortcuts, into the field entered (the menu's own
         // availability: Editing only keeps them too).
         let inserts = self.text_field_entered()
@@ -4131,7 +4147,7 @@ impl OpenMakerApp {
                 || (enter_goes_next && crate::keypad::is_enter_press(event))
                 || (return_goes_next && crate::keypad::is_return_press(event))
         };
-        // A commit key that came after typing in the same frame waited for
+        // A commit or record key after typing in the same frame waited for
         // this one: the editor has applied the typing (below). It goes back
         // only in the next frame, and only to the file, mode, layout, record
         // and field it was typed in. Otherwise (a script ran or moved, a
@@ -4174,8 +4190,12 @@ impl OpenMakerApp {
             {
                 actions.push(Action::Step(43, 0));
             }
+            let design = self.can_manage_design();
             for mode in Mode::ALL {
-                if input.consume_shortcut(&mode.shortcut()) && mode != self.w.mode {
+                if input.consume_shortcut(&mode.shortcut())
+                    && mode != self.w.mode
+                    && (mode != Mode::Layout || design)
+                {
                     actions.push(Action::SetMode(mode));
                 }
             }
@@ -4185,23 +4205,25 @@ impl OpenMakerApp {
             if input.consume_shortcut(&KeyboardShortcut::new(
                 Modifiers::COMMAND.plus(Modifiers::SHIFT),
                 Key::D,
-            )) {
+            )) && design
+            {
                 actions.push(Action::ManageDatabase);
             }
             if input.consume_shortcut(&KeyboardShortcut::new(
                 Modifiers::COMMAND.plus(Modifiers::SHIFT),
                 Key::S,
-            )) {
+            )) && design
+            {
                 actions.push(Action::ScriptWorkspace);
             }
-            if self.w.mode == Mode::Layout
-                && input.consume_shortcut(&KeyboardShortcut::new(Modifiers::COMMAND, Key::N))
-            {
-                actions.push(Action::NewLayout);
-            }
-            if let Some(layout) = shown_layout.filter(|_| self.w.mode == Mode::Layout) {
-                if input.consume_shortcut(&KeyboardShortcut::new(Modifiers::COMMAND, Key::E)) {
-                    actions.push(Action::DeleteLayout(layout));
+            if self.w.mode == Mode::Layout && design {
+                if input.consume_shortcut(&KeyboardShortcut::new(Modifiers::COMMAND, Key::N)) {
+                    actions.push(Action::NewLayout);
+                }
+                if let Some(layout) = shown_layout {
+                    if input.consume_shortcut(&KeyboardShortcut::new(Modifiers::COMMAND, Key::E)) {
+                        actions.push(Action::DeleteLayout(layout));
+                    }
                 }
             }
             if self.w.mode == Mode::Layout {
@@ -4222,7 +4244,12 @@ impl OpenMakerApp {
                         return true;
                     };
                     let action = match key {
-                        Key::S if modifiers.matches_exact(Modifiers::COMMAND) => Action::SaveLayout,
+                        Key::S
+                            if self.w.connection_lost.is_none()
+                                && modifiers.matches_exact(Modifiers::COMMAND) =>
+                        {
+                            Action::SaveLayout
+                        }
                         _ if layout_keys
                             && self.w.tool.select_all_filter().is_some()
                             && *key == shortcuts::SELECT_ALL.logical_key
@@ -4336,24 +4363,30 @@ impl OpenMakerApp {
                 }
             }
             if self.w.mode == Mode::Browse {
-                // A field editor applies its keys as it draws, after this,
-                // and only while it has the focus, which a keyboard commit
-                // takes from it before it draws (below). So a commit key
-                // after typing in the same frame waits for the next frame,
-                // with the keys after it, and the editor applies the typing
-                // first.
-                let commit_key = |event: &egui::Event| {
-                    matches!(
-                        event,
-                        egui::Event::Key {
-                            key: Key::Enter,
-                            pressed: true,
-                            modifiers,
-                            ..
-                        } if modifiers.command || modifiers.mac_cmd
-                    ) || (enter_keys && !enter_goes_next && crate::keypad::is_enter_press(event))
+                // The editor applies typing when it draws. A commit or
+                // record move takes focus before then, so defer it and
+                // the following keys if there is still typing to apply.
+                let exit_key = |event: &egui::Event| match event {
+                    egui::Event::Key {
+                        key,
+                        pressed: true,
+                        modifiers,
+                        ..
+                    } => {
+                        (*key == Key::Enter && (modifiers.command || modifiers.mac_cmd))
+                            || (enter_keys
+                                && !enter_goes_next
+                                && crate::keypad::is_enter_press(event))
+                            || [shortcuts::PREVIOUS, shortcuts::NEXT]
+                                .iter()
+                                .any(|shortcut| {
+                                    *key == shortcut.logical_key
+                                        && modifiers.matches_logically(shortcut.modifiers)
+                                })
+                    }
+                    _ => false,
                 };
-                if let Some(at) = input.events.iter().position(commit_key) {
+                if let Some(at) = input.events.iter().position(exit_key) {
                     if typing && input.events[..at].iter().any(edits_text) {
                         hold = Some(input.events.split_off(at));
                     }
@@ -4461,13 +4494,22 @@ impl OpenMakerApp {
                 }
             } else if let Some(session) = &self.w.session {
                 if previous && session.current > 0 {
-                    actions.push(Action::GoToRecord(session.current - 1));
-                }
-                if next {
-                    actions.push(Action::GoToRecord(session.current + 1));
+                    record_move.push(Action::GoToRecord(session.current - 1));
+                } else if next
+                    && session
+                        .total()
+                        .is_some_and(|total| session.current + 1 < total)
+                {
+                    record_move.push(Action::GoToRecord(session.current + 1));
                 }
             }
         });
+        // Surrender focus outside the input lock, exactly as for the
+        // Records menu. A veto must drop the move along with the exit.
+        if browse {
+            self.w.document.menu_leaves_field(ui, &mut record_move);
+        }
+        actions.extend(record_move);
         if let Some(hold) = hold {
             ui.ctx()
                 .data_mut(|data| data.insert_temp(held_id, (frame, typed_in, hold)));
@@ -5008,6 +5050,7 @@ impl OpenMakerApp {
             Action::SelectLayout(_)
                 | Action::OpenNewLayout(_)
                 | Action::GoToRecord(_)
+                | Action::GoToRecordInField(..)
                 | Action::NewRecord
                 | Action::DuplicateRecord
                 | Action::RunButton { .. }
@@ -5085,8 +5128,8 @@ impl OpenMakerApp {
                 return;
             }
         }
-        if self.close_has_unsaved_layouts(&action) {
-            self.error = Some(LAYOUT_UNSAVED.into());
+        if let Some(message) = self.layout_close_refusal(&action) {
+            self.error = Some(message.into());
             // A new close request must not turn an earlier deferred file
             // close into a standalone window close. Keep the closing scope
             // until its saved or trigger-approved action reaches this check.
@@ -5646,7 +5689,7 @@ impl OpenMakerApp {
                     ctx.request_repaint();
                 }
             }
-            Action::GoToRecord(index) => {
+            Action::GoToRecord(index) | Action::GoToRecordInField(index, _) => {
                 let moved = self.w.session.as_ref().is_some_and(|s| s.current != index);
                 let key = self
                     .w
@@ -5655,6 +5698,9 @@ impl OpenMakerApp {
                     .and_then(|session| session.go_to(index));
                 self.request_page(ctx, key);
                 if moved {
+                    if let Action::GoToRecordInField(_, field) = &action {
+                        self.w.document.focus = Some(field.clone());
+                    }
                     self.after_action(ctx, &action);
                 }
             }
@@ -7223,11 +7269,8 @@ impl OpenMakerApp {
                 .any(|kind| !document.layout.parts.iter().any(|p| p.part_type == *kind))
     }
 
-    /// Whether Insert > Field... can add an edit box now: Layout mode with
-    /// design access, the layout read with its revision, nothing being
-    /// saved, and no button, text or portal being placed, as for a field
-    /// dragged from the Fields pane. `InsertField` checks again when it
-    /// runs.
+    /// Insert > Field... needs design access, a known layout revision and
+    /// a canvas ready for a field. `InsertField` checks again when it runs.
     fn can_insert_field(&self) -> bool {
         let Some(session) = self.w.session.as_ref() else {
             return false;
@@ -10040,6 +10083,11 @@ mod tests {
         app.apply(&ctx, Action::Quit);
         assert_eq!(app.error.as_deref(), Some(LAYOUT_UNSAVED));
         assert_eq!(app.docs().filter(|doc| doc.session.is_some()).count(), 2);
+        app.windows[0].connection_lost = Some("offline".into());
+        app.error = None;
+        app.apply(&ctx, Action::Quit);
+        assert_eq!(app.error.as_deref(), Some(LAYOUT_OFFLINE));
+        app.windows[0].connection_lost = None;
         app.error = None;
         app.apply(&ctx, Action::CloseFile);
         assert!(app.error.is_none());
@@ -10070,10 +10118,17 @@ mod tests {
                 revision: None,
             },
         );
+        let commands = |app: &OpenMakerApp| {
+            app.with_menu_context(&ctx, true, false, None, |menu| {
+                (menu.layout_edit, menu.layout_revert)
+            })
+        };
+        assert_eq!(commands(&app), (true, true));
         app.lose_connection(&DataError::new("Connection lost"));
         assert!(app.w.connection_lost.is_some());
+        assert_eq!(commands(&app), (false, true));
         app.apply(&ctx, Action::CloseWindow);
-        assert_eq!(app.error.as_deref(), Some(LAYOUT_UNSAVED));
+        assert_eq!(app.error.as_deref(), Some(LAYOUT_OFFLINE));
         assert!(app.w.session.is_some() && app.layout_unsaved());
 
         app.apply(&ctx, Action::DismissAlert);
@@ -10475,6 +10530,18 @@ mod tests {
         let session = app.w.session.as_ref().unwrap();
         assert_eq!(app.w.tool, LayoutTool::Selection);
         assert_eq!(app.w.layout_workspace.selection_count(session), 1);
+
+        app.lose_connection(&DataError::new("Connection lost"));
+        let offline = egui::RawInput {
+            events: vec![key(Key::S, Modifiers::COMMAND)],
+            ..Default::default()
+        };
+        ctx.run_ui(offline, |ui| {
+            let mut actions = Vec::new();
+            app.shortcuts(ui, &mut actions);
+            assert!(!actions.contains(&Action::SaveLayout));
+        })
+        .drop_without_applying_deltas();
     }
 
     #[test]
@@ -10520,7 +10587,14 @@ mod tests {
         app.apply(&ctx, Action::DismissAlert);
         assert_eq!(app.layout_history_commands(&ctx), (true, false));
 
+        let management = |app: &OpenMakerApp| {
+            app.with_menu_context(&ctx, true, false, None, |menu| {
+                (menu.design, menu.layout_revert)
+            })
+        };
+        assert_eq!(management(&app), (true, true));
         app.lose_connection(&DataError::new("Connection lost"));
+        assert_eq!(management(&app), (false, true));
         assert_eq!(app.layout_history_commands(&ctx), (true, false));
         app.apply(&ctx, Action::EditLayoutDraft(DraftEdit::Undo));
         assert_eq!(app.w.layout_workspace.new_field().unwrap().left, 21.0);
@@ -10718,7 +10792,14 @@ mod tests {
         app.resume_held(
             &ctx,
             2,
-            scripts::Held::Exit(("Name".into(), None), false, 1, None, owner, None),
+            scripts::Held::Exit(
+                ("Name".into(), None),
+                false,
+                1,
+                None,
+                owner,
+                Default::default(),
+            ),
             false,
             None,
         );

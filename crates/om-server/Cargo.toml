@@ -65,6 +65,10 @@ rustix = { version = "1.1", features = ["fs", "process", "system"] }
 # om-server stops as an administrator's stop does at SIGTERM and SIGINT.
 signal-hook = "0.4"
 
+[target.'cfg(windows)'.dependencies]
+# File identity and link count on open handles.
+winapi-util = "0.1.11"
+
 [dev-dependencies]
 # Trees written page by page, out of order across their pages, for the
 # paged view's tests (`om_store::tree::built`).

@@ -211,6 +211,9 @@ pub(crate) struct DocumentState {
     /// This frame's highlight for a click that entered no editor. Unlike
     /// selected_row, it has no bearing on Delete Record.
     clicked_row: Option<(u64, i64, u64, RelatedRow)>,
+    /// A click outside the portal can leave its row without entering an
+    /// editor or committing a record.
+    left_portal: bool,
     /// Position of the saved record behind that highlight on a fresh read.
     clicked_row_number: Option<usize>,
     /// The related records the current record deletes with its next commit
@@ -283,6 +286,10 @@ pub(crate) struct DocumentState {
     /// keeps active while its portal's rows are read again and its editor
     /// is not drawn (`hold_related_focus`).
     held_related: Option<HeldRelated>,
+    /// The related record a field object outside portals edits while its
+    /// editor has the focus: the one it showed as it was entered
+    /// (`bound_related`).
+    bound_related: Option<BoundRelated>,
     /// The portals whose records this frame read rather than showed as
     /// last read, by layout, portal and parent record.
     read_portals: BTreeSet<(u64, u64, u64)>,
@@ -465,6 +472,16 @@ struct HeldRelated {
     released: bool,
     /// An editor showing it was drawn this frame.
     seen: bool,
+}
+
+/// [`DocumentState::bound_related`]: field object `object` showing
+/// `field` (its layout, parent record, related record and cell) as its
+/// editor last had the focus, and that record as last read.
+#[derive(Clone, Debug)]
+struct BoundRelated {
+    object: u64,
+    field: RelatedField,
+    target: crate::calc::RelatedRecord,
 }
 
 /// The related field object whose editor has the user's focus on the
@@ -1040,8 +1057,18 @@ impl DocumentState {
         self.edit_preparations
             .retain(|_, p| *p != CandidatePreparation::Failed);
         self.held_edit_actions.clear();
+        if self.holding_field_exit() {
+            self.selected_row = None;
+        }
         self.held_edit_focus = None;
         self.cancel_pending_focus();
+    }
+
+    /// Further clicks can arrive while the first edit waits for the provider.
+    pub(crate) fn holding_field_exit(&self) -> bool {
+        self.held_edit_focus
+            .as_ref()
+            .is_some_and(|held| held.0.is_some())
     }
 
     pub(crate) fn preparing_edit(&self) -> bool {
@@ -1064,7 +1091,7 @@ impl DocumentState {
     /// Relookup Field Contents as its target (Claris's help: select the
     /// match field, then choose the command). Other menu commands
     /// surrender focus and wait for the exit triggers.
-    pub(crate) fn menu_leaves_field(&mut self, ui: &Ui, chosen: &mut Vec<Action>) {
+    pub(crate) fn menu_leaves_field(&self, ui: &Ui, chosen: &mut Vec<Action>) {
         // A catalog read is background work, even when opening a menu
         // requested it. It does not own a field exit or wait for one.
         if chosen.iter().all(|action| *action == Action::ReadScripts) {
@@ -1102,15 +1129,23 @@ impl DocumentState {
         }) else {
             return;
         };
-        if self.active.is_none() {
+        let Some(field) = &self.active else {
             return;
-        }
+        };
         ui.memory_mut(|memory| {
             if let Some(editor) = memory.focused() {
                 memory.surrender_focus(editor);
             }
         });
-        *action = Action::MenuFieldExit(Box::new(action.clone()));
+        let command = match action {
+            Action::GoToRecord(index)
+                if self.active_related.is_none() && self.container.is_none() =>
+            {
+                Action::GoToRecordInField(*index, field.clone())
+            }
+            _ => action.clone(),
+        };
+        *action = Action::MenuFieldExit(Box::new(command));
     }
 
     pub(crate) fn hold_candidate_actions(
@@ -1291,12 +1326,14 @@ impl DocumentState {
         });
     }
 
-    /// A relative Go to Portal Row uses the number even for a click
-    /// bound to a record. Only renumber the click we actually painted.
-    pub fn renumber_clicked_row(
-        &self,
-        portal: &mut Option<(u32, i64, crate::scripting::PortalRow)>,
-    ) {
+    /// Finish the protected click before the next script reads the row.
+    pub fn sync_clicked_row(&self, portal: &mut Option<(u32, i64, crate::scripting::PortalRow)>) {
+        if self.left_portal && portal.is_some_and(|(_, _, row)| row.protected_click()) {
+            *portal = None;
+            return;
+        }
+        // A relative Go to Portal Row uses the number even for a click
+        // bound to a record. Only renumber the click we actually painted.
         let (Some(number), Some((layout, parent, row))) = (self.clicked_row_number, portal) else {
             return;
         };
@@ -1999,6 +2036,36 @@ impl DocumentState {
         self.portal_click.is_some() || self.field_click.is_some()
     }
 
+    /// The related record field object `object` of `layout` edits on
+    /// parent record `parent`, outside portals, while its editor has had
+    /// the focus since the last frame: the record it showed as it was
+    /// entered, not the one the field would show now. An edit can change
+    /// that one (a match field on the path, the last relationship's sort
+    /// field), and under a sorted last relationship a draft makes the
+    /// window read the related set again, so that for a frame there is
+    /// none. The editor, named by its record, would lose the focus, and
+    /// later typing go nowhere. Once the field is left the field
+    /// shows the related record again as read over the edits.
+    fn bound_related(
+        &self,
+        (layout, object): (u64, u64),
+        parent: i64,
+        spec: &om_layout::FieldSpec,
+    ) -> Option<&crate::calc::RelatedRecord> {
+        let bound = self.bound_related.as_ref()?;
+        let active = self.active_related?;
+        (bound.object == object
+            && bound.field.layout == layout
+            && bound.field.parent == parent
+            && active.portal.is_none()
+            && active.object == object
+            && active.field == bound.field
+            && active.repetition == u32::try_from(spec.repetition.max(1)).ok()?
+            && om_layout::occurrence_id(spec.table_key) == Some(bound.target.occurrence)
+            && spec.field_id() == Some(bound.target.field))
+        .then_some(&bound.target)
+    }
+
     fn clear_seen_focus(&mut self) {
         self.seen_active = None;
         self.seen_object = None;
@@ -2029,6 +2096,7 @@ impl DocumentState {
     /// A frame starts: focus and edits are seen again.
     pub fn begin_frame(&mut self) {
         self.row_clicked = false;
+        self.left_portal = false;
         self.background_click = false;
         self.selected_record_gone = false;
         self.edit_preparations
@@ -3723,11 +3791,13 @@ fn show_document(
             );
             show_list(ui, session, document, state, calc, actions);
             if background.clicked() && !state.pending {
+                state.left_portal = true;
                 if state.changes(session).is_empty() {
                     state.background_click = true;
                 } else {
                     actions.push(Action::CommitRecord);
                 }
+                state.drop_portal_click();
             }
         });
         return;
@@ -3858,7 +3928,9 @@ fn show_document(
                 }
                 state.empty_field_click = None;
                 if background.clicked() {
+                    state.drop_portal_click();
                     state.selected_row = None;
+                    state.left_portal = true;
                 }
                 if background.clicked() && state.find.is_none() && !state.pending {
                     if !state.changes(session).is_empty() || state.related_edited(session) {
@@ -4171,11 +4243,14 @@ fn show_list(
                     )
                 });
                 if response.clicked() {
+                    state.left_portal = true;
                     actions.push(Action::GoToRecord(index as u64));
                 }
                 if session.record_at(index as u64).is_none() {
                     actions.push(Action::LoadRecordRange(index as u64));
-                    ui.painter().text(
+                    paint_layer_text(
+                        ui,
+                        ui.painter(),
                         record.left_center() + vec2(12.0, 0.0),
                         egui::Align2::LEFT_CENTER,
                         "Loading…",
@@ -4380,7 +4455,9 @@ fn list_notice(ui: &mut Ui, width: f32, text: &str) {
         rect.bottom() - 0.5,
         Stroke::new(1.0, theme::HAIRLINE),
     );
-    painter.with_clip_rect(rect.intersect(ui.clip_rect())).text(
+    paint_layer_text(
+        ui,
+        &painter.with_clip_rect(rect.intersect(ui.clip_rect())),
         rect.left_center() + vec2(12.0, 0.0),
         egui::Align2::LEFT_CENTER,
         text,
@@ -5704,6 +5781,9 @@ fn paint_object_repetition(
                     },
                 );
                 state.painting_stale = outer_stale;
+                if shown.clicked {
+                    state.drop_portal_click();
+                }
                 if shown.pending {
                     state.visibility_undecided();
                 }
@@ -5766,7 +5846,7 @@ fn paint_object_repetition(
                     state.next_new = next + 1;
                 }
                 // A List view row's own click sensor lies under the portal.
-                if shown.clicked && record_index != session.current {
+                if shown.clicked && !shown.pending && record_index != session.current {
                     actions.push(Action::GoToRecord(record_index));
                 }
             }
@@ -6103,7 +6183,22 @@ fn paint_object_repetition(
                     if calc.field_type(spec)? == om_data::calc::ValueType::Container {
                         return None;
                     }
-                    let target = calc.related_record(spec, parent, portal)?;
+                    // An editor that has the focus keeps its record
+                    // (`DocumentState::bound_related`), as read again
+                    // when that read is in.
+                    let bound = portal
+                        .is_none()
+                        .then(|| {
+                            let (_, record) = session.record_at(record_index)?;
+                            state.bound_related((layout.id, object.id), record.id, spec)
+                        })
+                        .flatten();
+                    let target = match bound {
+                        Some(bound) => calc
+                            .related_record_at(spec, bound.record)
+                            .unwrap_or_else(|| bound.clone()),
+                        None => calc.related_record(spec, parent, portal)?,
+                    };
                     if Some(target.occurrence) == crate::calc::layout_occurrence(session) {
                         let name = target.name.split_once("::")?.1;
                         if session.no_access(record_index, name)
@@ -6550,7 +6645,11 @@ fn paint_object_repetition(
                         Some(object.id),
                     );
                 } else if response.clicked() {
+                    // A protected field takes no keyboard focus, so end_frame
+                    // cannot tell that the user chose it over a waiting row.
+                    state.drop_portal_click();
                     state.selected_row = None;
+                    state.left_portal |= portal.is_none();
                     // This placement took the click over the List row's
                     // body. It still makes that record current.
                     if record_index != session.current {
@@ -7369,7 +7468,9 @@ fn related_field(
         });
         if !enters {
             if response.clicked() {
+                state.drop_portal_click();
                 state.selected_row = None;
+                state.left_portal |= number.is_none();
             }
             if let Some(click) = state.protected_click(
                 (layout, object.id),
@@ -7507,6 +7608,16 @@ fn related_field(
             state.seen_active = Some(target.name.clone());
             state.seen_object = Some(object.id);
             state.related_editor = Some(id);
+            // Outside portals the editor keeps this record until the
+            // field is left (`DocumentState::bound_related`); a portal
+            // row's editor is its row's record's already.
+            if portals::enclosing(layout, object.id).is_none() {
+                state.bound_related = Some(BoundRelated {
+                    object: object.id,
+                    field,
+                    target: target.clone(),
+                });
+            }
             state.seen_related = Some(RelatedFocus {
                 object: object.id,
                 field,
@@ -8917,10 +9028,32 @@ pub(crate) fn layer_galley(ui: &Ui, job: egui::text::LayoutJob) -> std::sync::Ar
     ui.fonts_mut(|fonts| scaled_text::layout_galley(fonts, job, scale))
 }
 
+/// `Painter::text` for the texts OpenMaker draws itself in `ui`'s layer:
+/// `text` placed at `pos` by `anchor`, its glyphs rasterized at the layer's
+/// scale (`layer_galley`), so that in the document's zoom layer it is as
+/// sharp as the layout's own text. At 100% it is `Painter::text`'s galley.
+fn paint_layer_text(
+    ui: &Ui,
+    painter: &egui::Painter,
+    pos: egui::Pos2,
+    anchor: egui::Align2,
+    text: &str,
+    font: FontId,
+    color: Color32,
+) -> Rect {
+    let job = egui::text::LayoutJob::simple(text.to_owned(), font, color, f32::INFINITY);
+    let galley = layer_galley(ui, job);
+    let rect = anchor.anchor_size(pos, galley.size());
+    painter.galley(rect.min, galley, color);
+    rect
+}
+
 /// A short caption centered in a part that shows none of its content.
 fn paint_note(ui: &Ui, rect: Rect, note: &str) {
     let painter = ui.painter().with_clip_rect(rect.intersect(ui.clip_rect()));
-    painter.text(
+    paint_layer_text(
+        ui,
+        &painter,
         rect.center(),
         egui::Align2::CENTER_CENTER,
         note,
@@ -9361,7 +9494,9 @@ fn paint_calculated_icon(ui: &Ui, svg: &str, rect: Rect, tint: Option<Color32>) 
         return;
     }
     let warning = || {
-        ui.painter().text(
+        paint_layer_text(
+            ui,
+            ui.painter(),
             rect.center(),
             egui::Align2::CENTER_CENTER,
             "\u{26a0}",
@@ -10788,6 +10923,76 @@ mod tests {
             );
         })
         .drop_without_applying_deltas();
+    }
+
+    /// The notes OpenMaker draws itself in the document's zoom layer are
+    /// rasterized at the zoom, as the layout's own text is
+    /// ([#913](https://github.com/OpenMaker-Dev/openmaker/issues/913)): at
+    /// 200% their glyphs take twice the atlas pixels of 100%, at twice the
+    /// size.
+    #[test]
+    fn own_notes_in_the_zoom_layer_are_rasterized_at_the_zoom() {
+        // Each text's first glyph's atlas width and its painted rect, from
+        // the zoom layer's origin.
+        let paint = |factor: f32| {
+            let ctx = egui::Context::default();
+            let mut origin = egui::Pos2::ZERO;
+            let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+                origin = zoom::show(ui, vec2(300.0, 120.0), factor, |ui| {
+                    let part = Rect::from_min_size(egui::Pos2::ZERO, vec2(300.0, 24.0));
+                    paint_note(ui, part, "Sub-summary part not shown");
+                    let mut band =
+                        ui.new_child(UiBuilder::new().max_rect(part.translate(vec2(0.0, 30.0))));
+                    list_notice(&mut band, 300.0, "No sub-summary parts");
+                    let band = part.translate(vec2(0.0, 60.0));
+                    container::paint_note(ui, band, "Media note");
+                    let icon = Rect::from_min_size(pos2(4.0, 90.0), vec2(20.0, 20.0));
+                    paint_calculated_icon(ui, "", icon, None);
+                })
+                .response
+                .rect
+                .min;
+            });
+            let shapes = std::mem::take(&mut output.shapes);
+            output.drop_without_applying_deltas();
+            shapes
+                .into_iter()
+                .filter_map(|clipped| match clipped.shape {
+                    egui::Shape::Text(text) => {
+                        let glyph = &text.galley.rows[0].glyphs[0];
+                        let rect = text.visual_bounding_rect().translate(-origin.to_vec2());
+                        Some((
+                            text.galley.text().to_owned(),
+                            (glyph.uv_rect.max[0] - glyph.uv_rect.min[0], rect),
+                        ))
+                    }
+                    _ => None,
+                })
+                .collect::<std::collections::BTreeMap<_, _>>()
+        };
+        let (actual, zoomed) = (paint(1.0), paint(2.0));
+        assert_eq!(
+            zoomed.keys().collect::<Vec<_>>(),
+            [
+                "Media note",
+                "No sub-summary parts",
+                "Sub-summary part not shown",
+                "\u{26a0}"
+            ]
+        );
+        for (text, (texels, rect)) in &zoomed {
+            let (unzoomed, at_100) = actual[text];
+            assert!(
+                f32::from(*texels) >= 1.8 * f32::from(unzoomed),
+                "{text}: {texels} texels at 200%, {unzoomed} at 100%"
+            );
+            let expected = Rect::from_min_max(at_100.min * 2.0, at_100.max * 2.0);
+            assert!(
+                (rect.min - expected.min).length() < 2.0
+                    && (rect.max - expected.max).length() < 2.0,
+                "{text}: {rect:?} at 200%, {at_100:?} at 100%"
+            );
+        }
     }
 
     #[test]

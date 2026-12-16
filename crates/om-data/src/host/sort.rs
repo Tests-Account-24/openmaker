@@ -10,7 +10,8 @@
 //! language override, else of the field's index language, else of the
 //! file's; numbers, dates and times by value; ties fall to the next sort
 //! field and finally to the record id. A sort field of an occurrence of
-//! another table sorts by its first related record's value.
+//! another table sorts by its first related record's value; one that no
+//! relationship reaches is left out ([`unreachable_sort_field`]).
 
 use std::cmp::Ordering;
 
@@ -21,6 +22,7 @@ use om_scripts::specs::{SortEntry, SortSpec};
 
 use super::data::CalcSource;
 use super::schema::{CalcSchema, FieldClass, TableDef};
+use crate::found::SortField;
 use crate::meta::ValueSource;
 
 /// How many sorts may run inside one another on one thread. A sort field
@@ -61,9 +63,60 @@ impl Drop for SortNesting {
     }
 }
 
+/// Whether a sort field of `field_occurrence` cannot be read from records
+/// of `occurrence`: an occurrence of another table that no relationship
+/// path reaches, as a sort order kept from a layout of another table
+/// names. Every host leaves such an entry out and sorts by the rest, as
+/// Claris documents for Sort Records ("Items in the sort order that aren't
+/// valid when the script step is performed are ignored") and as FileMaker
+/// Pro left a portal's rows in relationship order (script-steps.md 11.1.4,
+/// layout-model.md 5.3.2). Not when the relationships did not all decode,
+/// where a missing path does not show the tables are unrelated, nor for an
+/// occurrence waiting for its catalogs, nor for one the schema does not
+/// have: those keep failing as they did.
+pub fn unreachable_sort_field(schema: &CalcSchema, occurrence: u64, field_occurrence: u64) -> bool {
+    let (Some(table), Some(field_table)) = (
+        schema.table_of(occurrence),
+        schema.table_of(field_occurrence),
+    ) else {
+        return false;
+    };
+    field_table.id != table.id
+        && !schema.relationships_unreadable
+        && !schema.is_pending(occurrence)
+        && !schema.is_pending(field_occurrence)
+        && schema.path(occurrence, field_occurrence).is_none()
+}
+
+/// `sort`, a found set's order by field name as the desktop's found sets
+/// keep it (a bare name for the sorted table's own field,
+/// `Occurrence::Field` for another occurrence's), without the entries a
+/// sort of `occurrence` leaves out ([`unreachable_sort_field`]): the order
+/// the records were sorted by. The desktop's found set and window keep it,
+/// as OpenMaker Server's window keeps its own, so that summaries' break
+/// fields and grouped exports follow the sort (#2120). The entries are
+/// judged here once, when the records are sorted, and not again on another
+/// layout.
+pub fn kept_sort_order(schema: &CalcSchema, occurrence: u64, sort: &[SortField]) -> Vec<SortField> {
+    sort.iter()
+        .filter(|entry| {
+            let field_occurrence = entry
+                .field
+                .split_once("::")
+                .and_then(|(name, _)| schema.occurrence_named(name));
+            !field_occurrence.is_some_and(|field_occurrence| {
+                unreachable_sort_field(schema, occurrence, field_occurrence.id)
+            })
+        })
+        .cloned()
+        .collect()
+}
+
 /// `records` of `occurrence`'s table ordered by `spec`. Sort fields are
 /// read from the stored record (or the table's globals); calculations a
-/// record does not store and summaries sort as empty.
+/// record does not store and summaries sort as empty. An entry whose
+/// occurrence `occurrence` cannot reach ([`unreachable_sort_field`]) is
+/// left out; with no entry left the records keep their order.
 pub fn sort_records<S: CalcSource + ?Sized>(
     source: &S,
     schema: &CalcSchema,
@@ -159,7 +212,8 @@ struct LevelKey {
 }
 
 impl<'s> Level<'s> {
-    /// `None` for a field the schema does not have, which does not order.
+    /// `None` for a field the schema does not have, or one `occurrence`
+    /// cannot reach ([`unreachable_sort_field`]), which does not order.
     fn new(
         entry: &SortEntry,
         schema: &'s CalcSchema,
@@ -168,6 +222,9 @@ impl<'s> Level<'s> {
         cx: &Ctx,
     ) -> Option<Level<'s>> {
         let field_occurrence = entry.field.occurrence.unwrap_or(occurrence);
+        if unreachable_sort_field(schema, occurrence, field_occurrence) {
+            return None;
+        }
         let field_table = schema.table_of(field_occurrence).unwrap_or(table);
         let related = field_table.id != table.id;
         let def = field_table.fields.get(&entry.field.field)?;
