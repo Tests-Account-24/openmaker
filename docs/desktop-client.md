@@ -1416,8 +1416,10 @@ epaint's 1024-pixel limit, past which epaint draws no glyph. The notes
 OpenMaker draws itself in a zoomed Browse layout are rasterized at the
 final size too: a sub-summary part's note, List view's notice and
 "Loading…", the warning sign for a calculated icon, the note under a media
-file that does not play and a web viewer's note. A PDF's page bar
-([#2128](https://github.com/OpenMaker-Dev/openmaker/issues/2128)) and the
+file that does not play and a web viewer's note. So are the texts of a
+PDF's page bar (previous, which page shows, next): zoomed, each egui
+widget there gets the galley egui would lay out for it, rasterized at the
+final size; at 100% it gets its plain text, which egui lays out. The
 Layout mode canvas's own captions
 ([#2129](https://github.com/OpenMaker-Dev/openmaker/issues/2129)) keep the
 unzoomed raster.
@@ -1444,7 +1446,11 @@ way; the wheel and the scroll bars still scroll them.
 A field being typed in lays its text out at the zoom as well, in Form, List
 and Find (`field_galley`, and the single-line editor's layouter), so its text
 stays as sharp as the field's text at rest; an empty editor's placeholder is
-egui's ([#2128](https://github.com/OpenMaker-Dev/openmaker/issues/2128)).
+egui's ([#2128](https://github.com/OpenMaker-Dev/openmaker/issues/2128)). It
+waits for a budget on the font atlas the zoomed rasters fill
+([#2223](https://github.com/OpenMaker-Dev/openmaker/issues/2223)): a long
+placeholder rasterized at 400% overflows the atlas, even while the field's
+text hides it.
 Text `scaled_text` cannot rebuild (justified, elided or with leading space)
 keeps the unzoomed raster in the editor too, as do lines that a small zoom
 and font would put on one pixel row. A new zoom brings a scrolling
