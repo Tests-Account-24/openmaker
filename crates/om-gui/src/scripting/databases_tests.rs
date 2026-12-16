@@ -1590,29 +1590,54 @@ fn perform_script_in_a_file_on_another_host_asks_for_an_account_first() {
     }
 }
 
-fn run_closing_peer(c: &mut Client) {
+fn run_closing_peer(c: &mut Client, interrupt: bool) -> u64 {
     let events = std::mem::replace(&mut c.events, mpsc::channel().1);
     let jobs = std::mem::replace(&mut c._keep_jobs, mpsc::channel().0);
     let preflight = std::thread::spawn(move || loop {
         let response = events
             .recv_timeout(std::time::Duration::from_secs(30))
             .unwrap();
-        if let worker::Reply::Script(ScriptEvent::CheckCloseFile { id, .. }) = response.reply {
-            jobs.send(Job {
-                epoch: response.epoch,
-                window: response.window,
-                ctx: Default::default(),
-                request: Request::Answer {
-                    prompt: id,
-                    answer: crate::scripting::Answer::CloseFile(Ok(())),
-                },
-            })
-            .unwrap();
-            break;
+        if let worker::Reply::Script(ScriptEvent::CheckCloseFile { id, file, .. }) = response.reply
+        {
+            let send = |request| {
+                jobs.send(Job {
+                    epoch: response.epoch,
+                    window: response.window,
+                    ctx: Default::default(),
+                    request,
+                })
+                .unwrap();
+            };
+            if interrupt {
+                // A close of the caller reaches the worker before the approval.
+                send(Request::Close);
+            }
+            send(Request::Answer {
+                prompt: id,
+                answer: crate::scripting::Answer::CloseFile(Ok(())),
+            });
+            break (file, events);
         }
     });
     c.run();
-    preflight.join().unwrap();
+    let (file, events) = preflight.join().unwrap();
+    c.events = events;
+    file
+}
+
+#[test]
+fn interrupted_close_releases_the_peer_layout_before_the_script_finishes() {
+    let mut c = Client::new(vec![open("Peer", false), close("Peer")], vec![]);
+    let peer = run_closing_peer(&mut c, true);
+    assert_eq!(c.session.s.file.id, peer);
+    let events = c.events();
+    let end = events
+        .iter()
+        .position(|event| matches!(event, ScriptEvent::Finished { .. }))
+        .expect("interrupted script finished");
+    assert!(events[..end]
+        .iter()
+        .any(|event| matches!(event, ScriptEvent::FileCloseRefused(id) if *id == peer)));
 }
 
 #[test]
@@ -1650,7 +1675,7 @@ fn closing_a_peer_does_not_write_a_settled_save_again() {
         assert!(c.provider.unsettled_save().is_none());
         // A script in Root receives no fresh snapshot of Peer.
         assert!(c.files.select(0, &mut c.provider, &mut c.session.s));
-        run_closing_peer(&mut c);
+        run_closing_peer(&mut c, false);
         assert_eq!(c.result(), "0");
         let server = c.server.lock().unwrap();
         assert_eq!(server.rows["Peer.fmp12"], expected, "{settle:?}");
@@ -1678,7 +1703,7 @@ fn desktop_open_file_close_peer_leaves_caller_and_reopen_has_fresh_variables() {
         ],
         vec![var("$$mark", "\"old\""), exit("$$mark")],
     );
-    run_closing_peer(&mut c);
+    run_closing_peer(&mut c, false);
     assert_eq!(c.result(), "Root|0");
     assert_eq!(c.files.peers.len(), 1);
     let id = *c.files.peers.keys().next().unwrap();
