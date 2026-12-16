@@ -311,6 +311,10 @@ pub enum OpenError {
     Unreadable(String),
     /// No space to apply an entry the log holds (section 6.11).
     NoSpace(SpaceError),
+    /// Another process holds the store folder's lock (`sys::Fs::lock`,
+    /// [`ErrorKind::Locked`]): one store folder is opened by one process at
+    /// a time. Nothing was read or written.
+    Locked,
     /// The disk failed, or the process stopped, during the open.
     Disk(String),
     /// This start's own `session` entry could not be written.
@@ -378,6 +382,9 @@ impl OpenError {
                 "restore the store from a backup: the server does not know what it confirmed"
             }
             OpenError::Exists => "open the store",
+            OpenError::Locked => {
+                "stop the process that holds the store folder, or open another store folder"
+            }
             OpenError::State(StateError::Disk(_)) | OpenError::Disk(_) => "open the store again",
             OpenError::State(_) => {
                 "restore the store from a backup: the server does not know what it confirmed"
@@ -460,6 +467,7 @@ impl fmt::Display for OpenError {
                 "the folder holds a store ({found}) whose `state` is gone"
             ),
             OpenError::Exists => f.write_str("the folder holds a store already"),
+            OpenError::Locked => f.write_str("another process holds the store folder's lock"),
             OpenError::State(e) => write!(f, "{e}"),
             OpenError::Pages(e) => write!(f, "{e}"),
             OpenError::LogDamaged(d) => write!(f, "{}", LogError::Damaged(*d)),
@@ -1122,6 +1130,15 @@ fn check_config(config: &Config) -> Result<(), OpenError> {
     Ok(())
 }
 
+/// The store folder's lock not taken: [`OpenError::Locked`] when another
+/// process holds it, the disk's error otherwise.
+fn lock_error(e: sys::Error) -> OpenError {
+    match e.kind() {
+        ErrorKind::Locked => OpenError::Locked,
+        _ => OpenError::Disk(e.to_string()),
+    }
+}
+
 impl Store {
     /// Makes a new store in a folder that holds none, and opens it: `state`
     /// with a new server id drawn from `random`, the page file's first
@@ -1150,7 +1167,7 @@ impl Store {
     ) -> Result<(Store, Opened), OpenError> {
         check_config(&config)?;
         let disk = |e: sys::Error| OpenError::Disk(e.to_string());
-        let lock = fs.lock().map_err(disk)?;
+        let lock = fs.lock().map_err(lock_error)?;
         if exists(&*fs, crate::state::FILE)? {
             return Err(OpenError::Exists);
         }
@@ -1273,7 +1290,7 @@ impl Store {
     /// [`Store::incidents`]). It needs nothing but the journal: a store whose
     /// log or page file cannot be read says what it gave up.
     pub fn read_incidents(fs: &Arc<dyn Fs>) -> Result<incident::Reading, OpenError> {
-        let _lock = fs.lock().map_err(|e| OpenError::Disk(e.to_string()))?;
+        let _lock = fs.lock().map_err(lock_error)?;
         incident::look(&**fs).map_err(OpenError::Journal)
     }
 
@@ -1291,7 +1308,7 @@ impl Store {
         fs: &Arc<dyn Fs>,
         shown: &incident::Shown,
     ) -> Result<usize, OpenError> {
-        let _lock = fs.lock().map_err(|e| OpenError::Disk(e.to_string()))?;
+        let _lock = fs.lock().map_err(lock_error)?;
         incident::acknowledge_closed(&**fs, shown).map_err(OpenError::Journal)
     }
 
@@ -1311,10 +1328,9 @@ impl Store {
     ) -> Result<FirstSteps, OpenError> {
         check_config(&config)?;
         // 1. The lock and `state`.
-        let disk = |e: sys::Error| OpenError::Disk(e.to_string());
         let mut looks = 0;
         let state = loop {
-            let lock = fs.lock().map_err(disk)?;
+            let lock = fs.lock().map_err(lock_error)?;
             match State::open(&**fs, lock) {
                 Ok(state) => break state,
                 Err(StateError::Missing) => {
@@ -1322,7 +1338,7 @@ impl Store {
                     // store whose `state` is gone, looked at under the lock
                     // again. `State::open` let it go: another process may
                     // have made `state` meanwhile, and it is opened then.
-                    let _lock = fs.lock().map_err(disk)?;
+                    let _lock = fs.lock().map_err(lock_error)?;
                     looks += 1;
                     if exists(&**fs, crate::state::FILE)? && looks < 3 {
                         continue;

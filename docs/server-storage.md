@@ -5961,7 +5961,20 @@ commit's error, not 0.
      ([#1957](https://github.com/OpenMaker-Dev/openmaker/issues/1957)).
      Nothing the open could not do is worked around: accepting a loss
      is the administrator's explicit call (section 6.12), not yet a
-     command of the server's.
+     command of the server's. A store folder whose lock another process
+     holds (`OpenError::Locked`: most likely another server started with
+     it) is not the folder's fault, and its words send the operator to
+     that process, never to move or remove a folder another server is
+     using (review of
+     [#1872](https://github.com/OpenMaker-Dev/openmaker/pull/1872), round
+     2, P2-2):
+
+     ```text
+     the store folder <folder> is in use by another process, most likely
+     another OpenMaker Server started with it as its store folder; nothing
+     in it was changed. Stop that server first, or start this one with
+     another store folder (--store-dir)
+     ```
   3. **Incidents.** An open that reports incidents no administrator has
      acknowledged (`Opened::incidents`; section 6.12, "Recorded first,
      reported until acknowledged"), or that the last batch confirmed

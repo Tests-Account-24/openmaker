@@ -175,6 +175,20 @@ impl std::fmt::Display for StoreError {
             StoreError::Folder { error, folder } => {
                 write!(f, "{}: {error}", named(folder.as_deref()))
             }
+            // Not the folder's fault: another server's, whose folder must
+            // not be moved or removed under it.
+            StoreError::Open { error, folder }
+                if matches!(**error, om_store::store::OpenError::Locked) =>
+            {
+                write!(
+                    f,
+                    "{} is in use by another process, most likely another OpenMaker Server \
+                     started with it as its store folder; nothing in it was changed. \
+                     Stop that server first, or start this one with another store folder \
+                     (--store-dir)",
+                    named(folder.as_deref())
+                )
+            }
             StoreError::Open { error, folder } => {
                 let (what, first) = open_words(error);
                 write!(
@@ -289,6 +303,8 @@ fn open_words(error: &om_store::store::OpenError) -> (&'static str, &'static str
             "the disk has no room to open it",
             "make room on that disk and start the server again, or ",
         ),
+        // Said in its own words by `StoreError::Open`'s display.
+        OpenError::Locked => ("another process holds it", ""),
         OpenError::Disk(_) | OpenError::Start(_) => (
             "the disk failed, or the server was stopped, while it opened",
             "start the server again; if it fails the same way, ",

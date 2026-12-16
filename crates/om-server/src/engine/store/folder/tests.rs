@@ -396,6 +396,40 @@ fn a_store_folder_missing_a_part_does_not_open() {
     }
 }
 
+/// A store folder another process holds (here its lock taken as another
+/// server's open takes it) is refused, untouched, in words that name that
+/// process and send the operator to it or to another folder, never to move
+/// or remove the folder another server is using (review of #1872, round 2,
+/// P2-2: it said "the disk failed ... move that folder aside or remove it").
+#[test]
+fn a_store_folder_another_process_holds_is_left_to_it() {
+    let sim = Sim::new(23);
+    let folder = open(&sim);
+    folder.close();
+    drop(folder);
+    let other = sim.fs().lock().unwrap();
+    let before = sim.image();
+    let said = match try_open(&sim) {
+        Err(error @ StoreError::Open { .. }) => error.at(Path::new("/srv/store")).to_string(),
+        other => panic!("{:?}", other.err()),
+    };
+    eprintln!("{said}");
+    for wanted in [
+        "another process",
+        "--store-dir",
+        "/srv/store",
+        "nothing in it was changed",
+    ] {
+        assert!(said.contains(wanted), "{wanted:?} not in {said}");
+    }
+    for not in ["move", "remove", "disk", "backup"] {
+        assert!(!said.contains(not), "{not:?} in {said}");
+    }
+    assert_eq!(sim.image(), before);
+    drop(other);
+    drop(open(&sim));
+}
+
 /// What a start does with an `.fmp12`, by what the store holds under its
 /// name and what the source file says (docs/server-storage.md 11, "Moving
 /// to the store engine"): the same bytes are served, not imported; other

@@ -2751,6 +2751,8 @@ store whose `state` is gone, reported for a restore (server-storage.md
    counted;
 1. the lock, and `state` opened (1.3), which raises the start count in
    both slots; a creation's marker left by step 5 of 6.1 is removed. A
+   lock another process holds refuses the open (`OpenError::Locked`)
+   before anything is read. A
    folder without `state` is looked at under the lock taken again: when
    `state` has appeared (another process created the store meanwhile), it
    is opened; otherwise the folder is told apart as 6.1 says. When `state`
