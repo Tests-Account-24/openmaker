@@ -9,6 +9,7 @@ mod choice;
 mod containers;
 mod desktop;
 mod external;
+pub use external::ScriptFile;
 mod found;
 mod library;
 mod local;
