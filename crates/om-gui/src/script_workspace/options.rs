@@ -370,14 +370,18 @@ pub(super) fn companion_flags(p: &ParamSchema) -> u32 {
 fn field_target(step: &ScriptStep, slot: u16) -> Option<FieldTarget> {
     let spec = step.slot_field_spec(slot)?;
     if spec.is_variable() {
-        return Some(FieldTarget::Variable(
-            step.text(VARIABLE_NAME_SLOT + slot).unwrap_or_default(),
-        ));
+        return Some(FieldTarget::Variable {
+            name: step.text(VARIABLE_NAME_SLOT + slot).unwrap_or_default(),
+            repetition: (step.id() == 131 && slot == 0).then(|| spec.repetition()),
+        });
     }
     Some(FieldTarget::Field {
         occurrence: spec.table().id()?,
         field: spec.field().id()?,
-        repetition: spec.repetition(),
+        repetition: match spec.repetition() {
+            0 if step.id() == 131 && step.calculation(10).is_none() => 1,
+            n => n,
+        },
     })
 }
 
@@ -696,11 +700,16 @@ impl StepOptions {
                         return Err("This field cannot be stored in a step.".into());
                     };
                     step.set_field_spec(*slot, Some(FieldSpec::new(table, field, *repetition)));
-                    if matches!(was, Some(FieldTarget::Variable(_))) {
+                    if matches!(was, Some(FieldTarget::Variable { .. })) {
                         step.set_text(VARIABLE_NAME_SLOT + slot, None);
                     }
                 }
-                FieldTarget::Variable(name) => step.set_variable_target(*slot, name),
+                FieldTarget::Variable { name, repetition } => {
+                    step.set_variable_target(*slot, name);
+                    if let Some(n) = repetition {
+                        step.set_field_spec(*slot, Some(FieldSpec::variable(*n)));
+                    }
+                }
             },
             Edit::Layout {
                 value: Some(id),
@@ -918,6 +927,26 @@ impl StepOptions {
 
     /// Whether row `i` is shown (its condition holds).
     fn visible(&self, i: usize) -> bool {
+        // Set Field also exposes the old formula as a separate row. A
+        // fixed choice in Specify Field supersedes that row on OK.
+        if self.original.id() == 76
+            && matches!(self.rows[i].edit, Edit::Calculation { slot: 10, .. })
+            && self.rows.iter().any(|r| {
+                matches!(
+                    r.edit,
+                    Edit::Field {
+                        was: Some(FieldTarget::Field { repetition: 0, .. }),
+                        value: Some(FieldTarget::Field {
+                            repetition: 1..,
+                            ..
+                        }),
+                        ..
+                    }
+                )
+            })
+        {
+            return false;
+        }
         match self.rows[i].when {
             Some((row, values)) => self.rows[row]
                 .edit
@@ -991,7 +1020,14 @@ impl StepOptions {
         let names = step_names(&self.names);
         match edit {
             Edit::Field { value, .. } => match value {
-                Some(FieldTarget::Variable(name)) => name.clone(),
+                Some(FieldTarget::Variable { name, repetition }) => match repetition {
+                    Some(n) if *n > 1 => format!("{name}[{n}]"),
+                    Some(0) => self.original.calculation(10).map_or_else(
+                        || name.clone(),
+                        |c| format!("{name}[{}]", self.calc_text(&c)),
+                    ),
+                    _ => name.clone(),
+                },
                 Some(FieldTarget::Field {
                     occurrence,
                     field,
@@ -1047,10 +1083,24 @@ impl StepOptions {
                     )),
                 })
             }
-            Edit::Field { target, value, .. } => Some(Nested::Field {
-                row,
-                dialog: Box::new(SpecifyField::new(names, value.clone(), *target)),
-            }),
+            Edit::Field {
+                target,
+                value,
+                slot,
+                ..
+            } => {
+                let mut dialog = SpecifyField::new(names, value.clone(), *target);
+                if *slot == 0 && matches!(self.original.id(), 17 | 76 | 131) {
+                    dialog.inline_repetition(
+                        self.original.id() == 131,
+                        self.original.calculation(10).map(|c| self.calc_text(&c)),
+                    );
+                }
+                Some(Nested::Field {
+                    row,
+                    dialog: Box::new(dialog),
+                })
+            }
             Edit::Layout { value, .. } => Some(Nested::List {
                 row,
                 dialog: Box::new(if self.original.id() == 74 {

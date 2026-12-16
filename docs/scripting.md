@@ -154,8 +154,19 @@ For Insert File (131), the Target parameter includes the inline field's
 [repetition calculation](re/script-steps.md#10-corpus-answers-implementation)
 in slot 10. Design analysis reads its references and button placement
 checks its calculation streams. OpenMaker still refuses a button step
-with unreadable calculations or unexplained data. Calculated field
-repetitions remain unverified in Pro. Variable targets are covered below.
+with unreadable calculations or unexplained data.
+
+In Insert File, Go to Field and Set Field, Specify Field or Specify Target
+shows the stored repetition formula. Enter a positive whole number to
+[replace it with a fixed repetition](https://github.com/OpenMaker-Dev/openmaker/issues/1826).
+In Insert File, switching between Field and Variable keeps the repetition.
+For example, switching to `$out` with `$i` as the repetition gives
+`$out[$i]`. The picker can keep a formula or replace it with a number.
+It cannot write a new formula. Saving without a change preserves the
+step, including any inactive calculation. Unknown data inside a formula
+is kept even when the new fixed repetition makes that formula inactive.
+The comparison with FileMaker Pro covered editing local scripts. Running
+Insert File on a calculated field repetition remains unverified.
 
 Perform Script on Server with Callback reads the slots FileMaker Pro
 writes (script-steps.md 12.2): the callback by name (`[00 6]` = 1, slot 7)
