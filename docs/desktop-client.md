@@ -1075,7 +1075,8 @@ Browse shows no authoring part tabs or object kind captions.
   narrower than the icon and that inset (after padding), the inset
   shrinks to the width the icon leaves, so the icon stays inside the frame
   and no label shows beside it; Preview and PDF cap a type 4 icon's 6 pt
-  inset the same way ([#2372](https://github.com/OpenMaker-Dev/openmaker/issues/2372)). That
+  inset the same way, but still refuse such a button when it stores a
+  label ([portable PDF](portable-pdf.md), [#2372](https://github.com/OpenMaker-Dev/openmaker/issues/2372)). That
   is OpenMaker's choice: whether FileMaker Pro shrinks the inset or the
   icon, clips the icon, or lets it cross the frame is unmeasured. The 4 pt gap
   beside the icon is an approximation. Applying the padding to label-only
