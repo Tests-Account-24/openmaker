@@ -6465,7 +6465,7 @@ impl Fields for WorkerHost<'_> {
     fn set_field_by_name(&mut self, name: &str, value: Value) -> HostResult {
         if self.schema().is_none() {
             let field = name.rsplit_once("::").map_or(name, |(_, f)| f).to_owned();
-            let text = self.text(&value);
+            let text = self.schemaless_text(&value)?;
             return self.write_named(&field, text);
         }
         let field = self.field_by_name(name)?;

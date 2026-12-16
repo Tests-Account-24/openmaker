@@ -678,8 +678,9 @@ and OnWindowTransaction, as FileMaker Server's engine answered them
 - Set Field keeps a color alone or a point size alone on new text of the
   current record's Text field, and the commit stores it as a
   calculation's result is stored. Other styles, and styled text into a
-  global, a related or non-Text field or inside a script's transaction,
-  return 3 with the field unchanged ([record-writes.md](record-writes.md),
+  global (even its own value), a related or non-Text field (a container
+  among them) or inside a script's transaction, return 3 with the field
+  unchanged ([record-writes.md](record-writes.md),
   [#1990](https://github.com/OpenMaker-Dev/openmaker/issues/1990),
   [#2390](https://github.com/OpenMaker-Dev/openmaker/issues/2390);
   inferred, FileMaker is unmeasured).
@@ -982,9 +983,10 @@ codes and timing (script-runtime.md 13.21, 291 engine runs):
   ([#2002](https://github.com/OpenMaker-Dev/openmaker/issues/2002);
   OpenMaker's choice, FileMaker is unmeasured).
 - Existing value is Commit's 505.
-- Text with character styles set into a record's field is 3, since the
-  server's writes store text alone; a global keeps the styled value for
-  the session ([#1990](https://github.com/OpenMaker-Dev/openmaker/issues/1990)).
+- Text with character styles set into a record's field, a container
+  field included, is 3, since the server's writes store text alone; a
+  global keeps the styled value for the session
+  ([#1990](https://github.com/OpenMaker-Dev/openmaker/issues/1990)).
 
 Replace Field Contents (91) visits the found records in order and applies
 Set Field's checks to each replacement (script-runtime.md, "Steps"). The

@@ -253,11 +253,8 @@ impl WorkerHost<'_> {
         let Some(mut schema) = self.schema().cloned() else {
             // Without a calculation schema only the layout's own fields
             // are known, by name, and written as text.
-            if self.s.file.window.state.mode != Mode::Find && !self.styled_text(value).is_plain() {
-                return Err(ErrorCode::UNAVAILABLE.into());
-            }
+            let text = self.schemaless_text(value)?;
             let name = self.field_name(field)?;
-            let text = self.text(value);
             return self.set_named(&name, text);
         };
         if schema.field(field.occurrence, field.field).is_none() {
@@ -302,9 +299,10 @@ impl WorkerHost<'_> {
             if def.value_type == om_data::calc::ValueType::Container {
                 return Err(ErrorCode(FIELD_LOCKED).into());
             }
-            // The session's global values are text.
-            let current = self.field_value_of(field).ok();
-            if self.new_styles(written, current.as_ref())?.is_some() {
+            // The session's global values are text alone (#2390), so text
+            // with character styles is refused, even the global's own,
+            // whose styles a plain session value would drop.
+            if !self.styled_text(written).is_plain() {
                 return Err(ErrorCode::UNAVAILABLE.into());
             }
             self.p()
@@ -334,6 +332,12 @@ impl WorkerHost<'_> {
         }
         let related = self.is_related(field.occurrence);
         if def.value_type == om_data::calc::ValueType::Container {
+            // Text with character styles is no container data and would
+            // replace the field's data as plain text: refused before the
+            // field changes (#1990).
+            if !matches!(value, Value::Container(_)) && !self.styled_text(value).is_plain() {
+                return Err(ErrorCode::UNAVAILABLE.into());
+            }
             // Container data is written through the field's library, not
             // as text (containers.md).
             if repetition > 1 {
@@ -358,15 +362,16 @@ impl WorkerHost<'_> {
         // with none; elsewhere only the value the field holds is written.
         let state = &self.s.file.window.state;
         let saved = state.record.filter(|_| !state.uncommitted.new);
-        let compared = if related || target.is_some() {
-            self.field_value_of(field).ok()
-        } else {
+        let elsewhere = related || target.is_some();
+        let styled = self.new_styles(written, |host| {
+            if elsewhere {
+                return host.field_value_of(field).ok();
+            }
             saved
                 .and_then(|record| u64::try_from(record).ok())
-                .and_then(|record| self.stored_values(table, record))
+                .and_then(|record| host.stored_values(table, record))
                 .and_then(|stored| stored.get(def.id, repetition).cloned())
-        };
-        let styled = self.new_styles(written, compared.as_ref());
+        });
         if !matches!(styled, Ok(None))
             && (def.value_type != om_data::calc::ValueType::Text
                 || related
@@ -562,20 +567,36 @@ impl WorkerHost<'_> {
         value.to_text(&Ctx::new(CalcHost::locale(self), CalcHost::today(self)))
     }
 
+    /// The text `value` gives a layout field written by name with no
+    /// calculation schema, which takes text alone: text with character
+    /// styles is refused (3) rather than saved plain (#1990). A Find
+    /// criterion takes the text.
+    pub(super) fn schemaless_text(&self, value: &Value) -> HostResult<String> {
+        if self.s.file.window.state.mode != Mode::Find && !self.styled_text(value).is_plain() {
+            return Err(ErrorCode::UNAVAILABLE.into());
+        }
+        Ok(self.text(value))
+    }
+
     /// The styled text `value` gives a field for its commit to write
-    /// (`ScriptWrite::styled`, #1990), compared with `held`, what the field
-    /// holds: `None` for text with no styles, or the text and styles it
-    /// holds, which a write leaves as they are. Refused (3): the held text
-    /// in other styles, as a calculation that changes only the formatting
-    /// of its text is (record-writes.md), and a style the record writer
-    /// cannot store on new text (`rules::new_style`).
-    fn new_styles(&self, value: &Value, held: Option<&Value>) -> HostResult<Option<Text>> {
+    /// (`ScriptWrite::styled`, #1990), compared with what the field holds,
+    /// read by `held` only for styled text: `None` for text with no styles,
+    /// or the text and styles it holds, which a write leaves as they are.
+    /// Refused (3): the held text in other styles, as a calculation that
+    /// changes only the formatting of its text is (record-writes.md), and
+    /// a style the record writer cannot store on new text
+    /// (`rules::new_style`).
+    fn new_styles(
+        &mut self,
+        value: &Value,
+        held: impl FnOnce(&mut Self) -> Option<Value>,
+    ) -> HostResult<Option<Text>> {
         let styled = self.styled_text(value);
         if styled.is_plain() {
             return Ok(None);
         }
-        if let Some(held) = held {
-            let held = self.styled_text(held);
+        if let Some(held) = held(self) {
+            let held = self.styled_text(&held);
             if held == styled {
                 return Ok(None);
             }

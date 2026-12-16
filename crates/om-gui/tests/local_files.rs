@@ -4586,14 +4586,19 @@ fn field_steps_rewrite_dates_and_stamps_and_duplicate_keeps_a_time_only_stamp() 
 /// a style on a Number field and the stored text in a new style alone
 /// with 3, leaving the field as it was
 /// ([#1990](https://github.com/OpenMaker-Dev/openmaker/issues/1990)).
-/// Plain text stays an unformatted cell.
+/// Plain text stays an unformatted cell, and so does an auto-entered
+/// account name that replaces styled text of its length. A styled global
+/// is refused too, even set to itself, keeping its stored color.
 #[test]
 fn set_field_saves_a_color_or_size_and_refuses_other_styles() {
-    use fixture::{COUNT, NAME, TABLE};
+    use fixture::{COUNT, NAME, SETTING, TABLE};
+    use om_hbam::slot::uint_segment;
+    use om_hbam::OwnedNode;
 
     const NOTE: u64 = 40;
     const BIG: u64 = 41;
     const LOUD: u64 = 42;
+    const WHO: u64 = 43;
     let folder = Folder::new("styled-set-field");
     let mut commit = om_scripts::ScriptStep::new(75);
     commit.flags |= om_scripts::flag::NO_INTERACT;
@@ -4617,6 +4622,10 @@ fn set_field_saves_a_color_or_size_and_refuses_other_styles() {
             fixture::set_field(NAME, "TextColor ( Tasks::Name ; RGB ( 255 ; 0 ; 0 ) )"),
             error("$restyled"),
             fixture::set_field(NAME, r#""Plain""#),
+            // Replaced by the account name, "Admin", on commit.
+            fixture::set_field(WHO, r#"TextColor ( "Hello" ; RGB ( 255 ; 0 ; 0 ) )"#),
+            fixture::set_field(SETTING, "Tasks::Setting"),
+            error("$global"),
             commit.clone(),
             error("$saved"),
             // A new record is held in the window's record session.
@@ -4624,7 +4633,7 @@ fn set_field_saves_a_color_or_size_and_refuses_other_styles() {
             fixture::set_field(NOTE, r#"TextColor ( "New" ; RGB ( 255 ; 0 ; 0 ) )"#),
             commit,
             show(
-                r#"$red & "|" & $big & "|" & $bold & "|" & $number & "|" & $restyled & "|" & $saved & "|" & Get ( LastError )"#,
+                r#"$red & "|" & $big & "|" & $bold & "|" & $number & "|" & $restyled & "|" & $global & "|" & PatternCount ( GetAsCSS ( Tasks::Setting ) ; "FF0000" ) & "|" & $saved & "|" & Get ( LastError )"#,
             ),
         ],
     );
@@ -4634,6 +4643,25 @@ fn set_field_saves_a_color_or_size_and_refuses_other_styles() {
     for (id, name) in [(NOTE, "Note"), (BIG, "Big"), (LOUD, "Loud")] {
         fixture::add_field(&mut root, TABLE, id, name, 1, 1, 0, 0, 0);
     }
+    // Modification account name (variable 9).
+    fixture::add_field(&mut root, TABLE, WHO, "Who", 1, 1, 9, 0x1, 0);
+    let red = vec![0, 4, 0, 0, 0, 0, 0, 12, 255, 0, 0, 255, 0];
+    // Setting stored as "Red" in red: the text's byte and character
+    // counts, its SCSU bytes (ASCII) and one run of the style.
+    let mut runs = Vec::new();
+    for word in [1u32, 0, 0, 1, 1, red.len() as u32] {
+        runs.extend(word.to_be_bytes());
+    }
+    runs.extend(&red);
+    let mut setting = OwnedNode::default();
+    let header = [3u32.to_be_bytes(), 3u32.to_be_bytes()].concat();
+    setting.put(&[&[0]], OwnedNode::leaf(Vec::new(), header));
+    setting.put(&[&[1]], OwnedNode::leaf(Vec::new(), b"Red".to_vec()));
+    setting.put(&[&[0xff], &[1]], OwnedNode::leaf(Vec::new(), runs));
+    root.put(
+        &[&uint_segment(TABLE), &[8], &uint_segment(SETTING)],
+        setting,
+    );
     fixture::write_tree(&folder.file(), &root);
     let mut app = app();
     common::open_menu(&mut app, "File");
@@ -4643,7 +4671,7 @@ fn set_field_saves_a_color_or_size_and_refuses_other_styles() {
     wait_open(&mut app);
     common::open_menu(&mut app, "Scripts");
     common::click(&mut app, "Style");
-    common::wait_for_label(&mut app, "0|0|3|3|3|0|0");
+    common::wait_for_label(&mut app, "0|0|3|3|3|3|1|0|0");
     common::click(&mut app, "OK");
     let rows = om_hbam::HbamFile::open(folder.file())
         .unwrap()
@@ -4659,7 +4687,6 @@ fn set_field_saves_a_color_or_size_and_refuses_other_styles() {
             .collect();
         (text.text, runs)
     };
-    let red = vec![0, 4, 0, 0, 0, 0, 0, 12, 255, 0, 0, 255, 0];
     let size = vec![0, 2, 0, 0, 0, 0, 0, 24, 0, 0, 0, 255, 0];
     assert_eq!(
         styled(0, NOTE),
@@ -4667,6 +4694,7 @@ fn set_field_saves_a_color_or_size_and_refuses_other_styles() {
     );
     assert_eq!(styled(0, BIG), ("Big".into(), vec![(0..3, size)]));
     assert_eq!(styled(0, NAME), ("Plain".into(), Vec::new()));
+    assert_eq!(styled(0, WHO), (fixture::ACCOUNT.into(), Vec::new()));
     assert_eq!(styled(2, NOTE), ("New".into(), vec![(0..3, red)]));
     assert!(!rows[0].cells.contains_key(&LOUD));
     assert_eq!(rows[0].text(COUNT).unwrap().unwrap(), "3");

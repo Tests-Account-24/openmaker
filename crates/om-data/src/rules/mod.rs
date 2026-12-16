@@ -6887,6 +6887,9 @@ impl RecordPlan {
                 probed,
             });
         }
+        // Cells an auto-entered variable replaced, whose plain value drops
+        // the runs a script step gave the text it replaced (#1990).
+        let mut entered = BTreeSet::new();
         for (id, field) in &self.fields {
             if entry.skip_auto_enter {
                 break;
@@ -6925,6 +6928,7 @@ impl RecordPlan {
                             }
                         };
                     evaluated.insert(*id);
+                    entered.insert(*id);
                     assign(&mut row, &mut dirty, *id, value.clone());
                 }
             }
@@ -6973,10 +6977,13 @@ impl RecordPlan {
         let mut formatting = BTreeMap::new();
         // A script step's text with character styles (#1990) keeps the
         // runs a calculation's result could keep, and later formulas read
-        // the cell with them. A formula or lookup that replaces the cell
-        // replaces its runs.
+        // the cell with them. An auto-entered variable, formula or lookup
+        // that replaces the cell replaces its runs.
         if let Some(marks) = session.marks.as_mut() {
             for (cell, styled) in &environment.context.styled {
+                if entered.contains(cell) {
+                    continue;
+                }
                 let field = self.cell_field(*cell).map(|(id, _)| &self.fields[&id]);
                 let (Some(field), Some(Some(text))) = (field, changes.get(cell)) else {
                     return Err(DataError::with_code(
