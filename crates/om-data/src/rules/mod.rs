@@ -9634,14 +9634,16 @@ fn sort_fields(hop: &crate::host::Hop) -> impl Iterator<Item = u64> + '_ {
 }
 
 /// The text of a formula made of quoted text joined by `&` and nothing
-/// else: a calculated custom message whose text needs no record.
+/// else: a calculated custom message whose text needs no record. A run of
+/// joins too deep for its binary shape decodes as one join of all its
+/// operands (calc-encoding.md 3.2). The decoder's depth, node and size
+/// limits bound the recursion and the text.
 fn literal_text(expr: &Expr) -> Option<String> {
     match expr {
         Expr::Text(text) => Some(text.value.clone()),
-        Expr::Call { op, args } if op.name() == Some("&") => match args.as_slice() {
-            [left, right] => Some(literal_text(left)? + &literal_text(right)?),
-            _ => None,
-        },
+        Expr::Call { op, args } if *op == om_formula::Opcode::CONCAT && args.len() >= 2 => {
+            args.iter().map(literal_text).collect()
+        }
         _ => None,
     }
 }
@@ -13406,6 +13408,23 @@ mod tests {
         assert_eq!(error.to_string(), "Pick another");
         let typed = plan.check_entry(2, "four", Entry::default()).unwrap_err();
         assert_eq!(typed.to_string(), "Pick another");
+        // 151 `50` bytes, then 152 digits: too deep for binary joins (and
+        // for the source compiler), so the decoder makes one join (#1543).
+        let digits: String = (0..152).map(|i| char::from(b'0' + i % 10)).collect();
+        let mut code = vec![0x50; 151];
+        for digit in digits.chars() {
+            code.extend(polish(&table, &format!("\"{digit}\"")));
+        }
+        let path = |part: u64| {
+            [table.id, 3, 5, 2, 0x20, part]
+                .map(om_hbam::slot::uint_segment)
+                .to_vec()
+        };
+        let stored = vec![(path(4), CONTEXT.to_vec()), (path(6), code)];
+        let others = &formulas[..formulas.len() - 1];
+        let long = plan_with(&table, others, &leaves, stored, true).unwrap();
+        let typed = long.check_entry(2, "four", Entry::default()).unwrap_err();
+        assert_eq!(typed.to_string(), digits);
         // A message reading the record, with no record: OpenMaker's wording.
         assert_eq!(
             plan.refusal(1, error::NOT_UNIQUE).to_string(),
@@ -17004,6 +17023,8 @@ mod tests {
             (ValueType::Date, "1/2/26", "1/2/2026", false),
             (ValueType::Date, "1/2", "1/2/2026", false),
             (ValueType::Date, "1/3/2026", "1/2/2026", false),
+            // Read as the same date, but the index keys neither spelling.
+            (ValueType::Date, "02,01,2026", "2,1,2026", false),
             (ValueType::Time, "13:30", "13:30:00", true),
             (
                 ValueType::Timestamp,

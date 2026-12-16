@@ -46,7 +46,14 @@ FileMaker Pro's order:
   ([#921](https://github.com/OpenMaker-Dev/openmaker/issues/921)). The
   lock is held until the record is saved or reverted, so
   another client's change of it is refused (301, naming the holder)
-  meanwhile. Delete Record of the record being edited deletes it under
+  meanwhile. When the first edit of an existing record is a
+  [container insert](https://github.com/OpenMaker-Dev/openmaker/issues/2244)
+  into the first repetition, the desktop takes the lock before uploading
+  data or counting a stored reference, even when it cannot prepare the
+  attachment for reconnect. A refused insert or a copy of the stored value
+  that leaves nothing to save releases its new lock. FileMaker Pro's lock
+  timing for these cases is unmeasured.
+  Delete Record of the record being edited deletes it under
   that lock, its edits going with the session, as FileMaker Pro deletes the
   record being edited; a refusal before anything is sent (privileges, a
   file opened read-only) keeps the edits. A session that also holds a
@@ -1378,7 +1385,9 @@ or gives no text. A message reading a global field has the write carry the
 session's globals, as a validation calculation's does. Member `18`, which then holds the text older versions
 show, is never shown. That FileMaker evaluates the message in the record
 as it does the validation calculation is inferred; what it shows when the
-message fails or is empty is unmeasured.
+message fails or is empty is unmeasured, as is its wording for a message
+of quoted text with many joins (152 characters,
+[#1543](https://github.com/OpenMaker-Dev/openmaker/issues/1543)).
 
 An auto-entered calculation may read its own current value by field name
 (#1156). Changing the field still triggers the formula. Only the ordering
@@ -2285,23 +2294,24 @@ any value in a file whose locale OpenMaker cannot read. A date read
 from a Date field, such as `01/02/2026` copied with `GetField`, keeps its
 stored spelling, and a date a calculation returns is written in the
 file's format.
-OpenMaker Server's scripts store a date given as text in the file's
-format and keep a Date field's stored spelling too
-(`scripts::values::to_stored`). Their Set Field checks the given text,
-then the new spelling. When the entry rules refuse only the new one,
-the server keeps the given text only if it reads back as the same
-value and has the same value-index keys, so that Find sees it:
-`01/02/2026` checked against a field-based value list that holds only
-that spelling is stored as `01/02/2026`, and `13:30`, stored as
-`13:30:00`, is kept as `13:30` under a five-character limit. Otherwise
-Set Field fails with the new spelling's error and the field keeps its
-value. `1/2/26` under a six-character limit fails with 511, since the
-value index keys no two-digit year, as does a number set into a Date,
-Time or Timestamp field whose stored spelling is too long (`60` into a
-Time field is 60 seconds, but its text would be 60 hours). The desktop,
-which respells only a date given as text, keeps the given text whenever
-the rules refuse only the new spelling, a two-digit year included,
-which the value index does not key
+OpenMaker Server's scripts respell more than the desktop, which
+decides whether to keep the given spelling only for text set into a
+Date field (a bare time set into a Timestamp field is completed on the
+desktop too, as described above, without that check): a date, time or
+timestamp given as text, and a number, set into a field of one of those
+types is stored in the file's format, and a Date field's stored
+spelling is kept (`scripts::values::to_stored`). Their Set Field checks the given text,
+then the new spelling, and when the entry rules refuse only the new one
+it applies the desktop's check (`rules::same_typed_value`), in the
+file's locale on the day its calculations use: `01/02/2026` checked
+against a field-based value list that holds only that spelling is
+stored as `01/02/2026`, and `13:30`, stored as `13:30:00`, is kept as
+`13:30` under a five-character limit. Otherwise Set Field fails with
+the new spelling's error and the field keeps its value: `1/2/26` under
+a six-character limit fails with 511, as on the desktop, and so does a
+number set into a Date, Time or Timestamp field whose stored spelling
+is too long (`60` into a Time field is 60 seconds, but its text would
+be 60 hours)
 ([#2278](https://github.com/OpenMaker-Dev/openmaker/issues/2278);
 [#2002](https://github.com/OpenMaker-Dev/openmaker/issues/2002)).
 FileMaker Server read `1/2/26` back as
@@ -2939,11 +2949,23 @@ application creation plan.
   either path, in a tailored language too
   ([#2204](https://github.com/OpenMaker-Dev/openmaker/issues/2204)).
   That is OpenMaker's reading of file-metadata.md 4.3; a FileMaker
-  lookup with such a key has not been measured. The scan does not
-  reproduce the index's collisions, so the index can still relate more: in English
-  `ß¶B` finds `ss`, whose flattened weights are the same, and lines
-  that share their first 219 key bytes (109 ASCII characters) match.
-  A hosted FileMaker Server script has not been measured.
+  lookup with such a key has not been measured. When the value index
+  answers a server script's read, each Text candidate it returns is
+  compared again as the scan compares, so keys equal in the index alone
+  relate on neither path: in English `ß¶B` does not find `ss`, whose
+  flattened weights are the same, lines that differ after their first
+  219 key bytes (109 ASCII characters) do not match, and a line of
+  characters with no primary weight, such as U+0000, does not find the
+  records whose key is empty
+  ([#2045](https://github.com/OpenMaker-Dev/openmaker/issues/2045)).
+  The check reads that field of every candidate, so a large related set
+  read through the index costs a read of each of its records, which the
+  index alone answered before. This is OpenMaker's choice, for one
+  answer on every path. What
+  FileMaker relates for such keys is unmeasured, on FileMaker Pro and
+  in a hosted FileMaker Server script. That FileMaker lists a record
+  whose key it cut under `ff 80` as well (query-program.md 7.1)
+  suggests that it checks such records again.
 - **A second equality to a global on the related side.** On the local
   desktop, a single, unvalidated Number field with auto-entry
   `0x00000008` can directly read another table's stored Number data

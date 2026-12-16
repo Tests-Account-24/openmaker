@@ -152,6 +152,7 @@ pub(crate) enum Request {
     },
     LayoutGeometry {
         layout_id: u32,
+        refresh: Option<u64>,
     },
     RecordCapabilities {
         layout_id: u32,
@@ -496,6 +497,7 @@ pub(crate) enum Reply {
     },
     LayoutGeometry {
         layout_id: u32,
+        refresh: Option<u64>,
         result: Result<Option<LayoutGeometry>, DataError>,
     },
     RecordCapabilities {
@@ -1413,8 +1415,9 @@ fn answer(
                 }
             })),
         },
-        Request::LayoutGeometry { layout_id } => Reply::LayoutGeometry {
+        Request::LayoutGeometry { layout_id, refresh } => Reply::LayoutGeometry {
             layout_id,
+            refresh,
             result: contain(provider, |p| p.layout_geometry(layout_id)),
         },
         Request::RecordCapabilities {

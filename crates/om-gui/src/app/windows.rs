@@ -67,6 +67,7 @@ pub(crate) struct Doc {
     pub show_toolbar: bool,
     pub toolbar_locked: bool,
     pub formatting_allowed: bool,
+    pub touch_keyboard: bool,
     pub show_formatting: bool,
     pub tool: LayoutTool,
     pub inspector: bool,
@@ -251,6 +252,7 @@ impl Doc {
             show_toolbar: true,
             toolbar_locked: false,
             formatting_allowed: true,
+            touch_keyboard: false,
             show_formatting: false,
             tool: LayoutTool::default(),
             inspector: true,
@@ -539,6 +541,7 @@ impl OpenMakerApp {
         doc.show_toolbar = self.w.show_toolbar;
         doc.toolbar_locked = self.w.toolbar_locked;
         doc.formatting_allowed = self.w.formatting_allowed;
+        doc.touch_keyboard = self.w.touch_keyboard;
         doc.calcs.share_schema(&self.w.calcs);
         doc.calcs.share_reports(&self.w.calcs);
         doc.calcs.account.clone_from(&self.w.calcs.account);
@@ -1057,13 +1060,14 @@ impl OpenMakerApp {
                         // A related file signed in to: the file's windows
                         // take the schema with its tables.
                         | Reply::RelatedSignIn { .. }
-                        // Its answer makes every window of the file read its
-                        // layouts again, also after the sender closed.
+                        // Refresh the file's layouts even if the sender closed.
+                        | Reply::LayoutCreated(_)
+                        | Reply::LayoutDeleted(_)
                         | Reply::LayoutSetUp(_)
                         | Reply::PartOptionsSet(..)
                         | Reply::LayoutPartsSet(..)
                 );
-                let window = if file_dialog && !self.has_window(window) {
+                let target = if file_dialog && !self.has_window(window) {
                     let file = self.window_files.get(&window);
                     std::iter::once(&self.w)
                         .chain(&self.windows)
@@ -1072,7 +1076,7 @@ impl OpenMakerApp {
                 } else {
                     window
                 };
-                self.with_window(window, |app| app.on_reply(ctx, reply));
+                self.with_window(target, |app| app.on_reply_from(ctx, window, reply));
             }
         }
     }

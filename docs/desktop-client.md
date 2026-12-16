@@ -687,6 +687,12 @@ Browse shows no authoring part tabs or object kind captions.
   an earlier matching rule supplies the value. Browse follows the flags
   observed in [FileMaker PDF output](re/layout-model.md#67-cascade-how-local-overrides-combine-with-theme-styles).
   Their effect in FileMaker Browse mode is inferred.
+- Browse and the Layout canvas draw a uniform solid border inside a
+  rounded frame, following the same corners as the fill. A width without
+  a line style counts as solid where the object draws such edges.
+  Partial, mixed and non-solid borders still use straight segments.
+  Both modes use the top-left radius for all four corners, in whole
+  points up to 255. FileMaker Pro's exact stroke placement is unmeasured.
 - Browse draws a single opaque outer shadow behind the fill and border of
   an opaque, square, unrotated top-level rectangle. The offset and spread
   come from the stored style, with egui edge feathering approximating the
@@ -1096,8 +1102,15 @@ Browse shows no authoring part tabs or object kind captions.
   stays its arrow's 20 points, not the icon component's 30. With none stored, an edit box,
   drop-down list or calendar puts its text at the top and a pop-up menu
   centers it, so a field its anchors make tall keeps its text at the top.
-  The focused editor puts the text in the same place. Drop-down lists and
-  calendars at the top is inferred. That Pro uses the file's stored margins,
+  The focused editor puts the text in the same place, and an empty
+  field's placeholder in the placeholder style's (state 18) font and
+  color, as at rest [I, OpenMaker: how FileMaker Pro colors the
+  placeholder while an empty field has the keyboard is unmeasured,
+  layout-model.md 6.4]. The placeholder's color and the focused fill
+  (In Focus, state 4) are each taken from the file as they are, so a
+  theme whose In Focus fill matches its placeholder color hides the
+  placeholder while the field has the keyboard. Drop-down lists and calendars at the top is
+  inferred. That Pro uses the file's stored margins,
   not its application copy of the theme, is inferred too: Meetings stores
   margins its theme's application copy does not have.
 - **The focused field.** In Form and List view and in Find mode, a field
@@ -1519,8 +1532,9 @@ way; the wheel and the scroll bars still scroll them.
 
 A field being typed in lays its text out at the zoom as well, in Form, List
 and Find (`field_galley`, and the single-line editor's layouter), so its text
-stays as sharp as the field's text at rest; an empty editor's placeholder is
-egui's ([#2374](https://github.com/OpenMaker-Dev/openmaker/issues/2374)).
+stays as sharp as the field's text at rest; an empty editor's placeholder
+keeps egui's unzoomed raster
+([#2374](https://github.com/OpenMaker-Dev/openmaker/issues/2374)).
 Text `scaled_text` cannot rebuild (justified, elided or with leading space)
 keeps the unzoomed raster in the editor too, as do lines that a small zoom
 and font would put on one pixel row. A new zoom brings a scrolling
@@ -3029,11 +3043,20 @@ stored tab order.
   (`LayoutGeometry::revision`) and the field's table. The provider plans it
   as the host does, and the host checks the account, the layout's lock, the
   revision and the occurrence's table, and saves it whole or not at all.
-  Until the host answers, the field is what was sent: the canvas takes no
-  drag or click, the Inspector's controls take no input, and Revert Layout
-  waits.
+  While the host saves, the canvas and Inspector take no edits and Revert
+  Layout waits. When Save Layout requests fresh geometry, each window on
+  that layout waits for its own reply before accepting new edits, including
+  Insert > Field, Insert > Part and Part Setup. This keeps a new draft from
+  using the previous revision ([#1197](https://github.com/OpenMaker-Dev/openmaker/issues/1197)).
+  Changes already in the same save can continue with the revision the host
+  returned. This timing is OpenMaker's choice.
   - Placed: every window of the file reads the layout again, and the edit
     box shows in Layout mode and in Browse.
+    If another client deletes the field before that read, OpenMaker
+    keeps any unsaved control change and warns that it cannot be saved,
+    even if the field never appeared on the canvas
+    ([#1146](https://github.com/OpenMaker-Dev/openmaker/issues/1146)).
+    FileMaker Pro locks the layout during editing.
   - If the layout changed since it was shown (306), the host refuses the
     field placement. OpenMaker reads the layout again and keeps the new
     fields with their original revisions. Revert Layout discards them.
@@ -3430,6 +3453,12 @@ Edit Layout and Script Workspace also require a connection. Undo, Redo and
 Revert Layout remain available for local changes. FileMaker Pro's behavior
 during a disconnect is unmeasured.
 
+If the window that asked to create, duplicate or delete a layout closes
+before the host replies, the other windows of the file still refresh their
+layout lists, including hidden windows. A refusal still shows an error.
+A window keeps its current layout if it still exists. This timing has
+not been measured in FileMaker Pro.
+
 Manage Layouts opens from File > Manage > Layouts, Layouts > Manage Layouts
 and the Layout mode Manage button. Search, row selection, double-click,
 Open, Close, Enter and Escape work; Open goes to the chosen layout through
@@ -3460,8 +3489,9 @@ shows with the operation `om-author`'s `delete_layout` uses
 (`DataProvider::delete_layout`; [authoring](authoring.md), "Deleting
 layouts"). The window then shows the layout after it in the list (the one
 before, for the last) in Layout mode, as FileMaker Pro shows Contact
-Details after deleting Contact List; other windows of the file that showed
-it go to the first layout. A record's edits are kept by the layout they
+Details after deleting Contact List. Other windows showing the deleted
+layout switch to the File Options layout if available, otherwise the first
+layout they can show. A record's edits are kept by the layout they
 were made on, so before it asks, Delete Layout saves the window's record
 as leaving the record does, and the deletion is refused while the layout
 has unsaved changes in Layout mode or another window of the file holds
@@ -3550,9 +3580,16 @@ host has answered a change and, when the layout may have changed (saved, or
 refused because it changed meanwhile), the layout is read again, the
 window's canvas takes no edit and Part Setup cannot be opened anew; the dialog
 itself waits without closing, unless another window comes forward, which
-closes it as it closes Layout Setup. A change refused because the layout
-changed meanwhile closes it; opened again, it shows the layout as it is
-now.
+closes it as it closes Layout Setup. A conflict closes the dialog. Open
+it again to see the current layout.
+
+For Create, Insert > Part and the Part tool, the desktop remembers where
+the new part should start. If the host reports a part of the same kind and
+height already there, the desktop checks its top edge at the revision the
+host returned. A different position or an unverifiable result gives a
+conflict ([#1184](https://github.com/OpenMaker-Dev/openmaker/issues/1184)).
+A retry at the same position succeeds without another write. This check
+is OpenMaker's choice. FileMaker Pro locks the layout during editing.
 
 **The Part tool and Insert > Part.** Dragging the status toolbar's Part
 Tool button onto the layout, as Claris documents it (re/client-ui.md, "Part

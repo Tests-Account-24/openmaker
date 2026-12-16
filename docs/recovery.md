@@ -298,9 +298,11 @@ when the record session begins, and its original own principal, static rules,
 schema and file identity are captured before the new record is reserved.
 For an existing record, `prepare_container_edit` takes the exact accepted page's
 RID/version and attachment field before acquisition. It checks own static
-View/Edit, layout/field and library permissions, reads the original stored row
-and its container identities without advancing the accepted version, then locks
-the same RID at that version. Existing pending acquisitions or a later observed
+View/Edit, layout/field and library permissions and reads the original stored row
+and its container identities without advancing the accepted version. The desktop
+locks the record at that version before preparing a first-repetition insert.
+When preparation starts the record session itself, it takes the same lock
+after those checks. Existing pending acquisitions or a later observed
 version cannot supply this baseline. Libraries whose existing header lacks its native identity remain unsupported:
 normal library creation supplies that identity, but extending an unidentified
 library does not repair it. No identity is invented for recovery.

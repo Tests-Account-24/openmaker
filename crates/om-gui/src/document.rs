@@ -8060,8 +8060,10 @@ fn show_field_editor(
             _ => 0.0,
         };
     // The placeholder looks as it does in a read-only field: the field's
-    // font in its placeholder style (state 18).
+    // font in its placeholder style (state 18), black without a color, as
+    // `paint_rich_text` draws it.
     let placeholder = cache.text_style(layout, object, &[], 18);
+    let hint_color = placeholder.color.map(color).unwrap_or(Color32::BLACK);
     let hint = RichText::new(placeholder_text.unwrap_or(""))
         .font(FontId::new(
             placeholder.font_size.map_or(size, |size| size as f32),
@@ -8073,9 +8075,13 @@ fn show_field_editor(
                 matches!(placeholder.font_style, Some(2 | 3)),
             ),
         ))
-        .color(placeholder.color.map(color).unwrap_or(theme::CAPTION));
+        .color(hint_color);
     let mut child = ui.new_child(UiBuilder::new().max_rect(inner));
     child.set_clip_rect(ui.clip_rect().intersect(rect));
+    // egui gives every placeholder an editor shows its Ui's weak text
+    // color ([#2199](https://github.com/OpenMaker-Dev/openmaker/issues/2199)):
+    // here, the placeholder's own.
+    child.visuals_mut().weak_text_color = Some(hint_color);
     // A custom frame replaces the editor's own margin, so the text's
     // insets are the frame's.
     let frame = egui::Frame::new().inner_margin(egui::Margin {
@@ -10638,6 +10644,32 @@ fn paint_box(ui: &Ui, rect: Rect, style: &ResolvedStyle, kind: ObjectKind) {
             painter.rect_filled(rect, CornerRadius::same(radius), fill);
         }
     }
+    let border = |side| {
+        let width = border_width(style, side)?;
+        let tint = style.border_color[side]
+            .map(color)
+            .unwrap_or(Color32::BLACK);
+        Some(Stroke::new(width, tint))
+    };
+    // One solid stroke follows the fill around the corners, inside the
+    // frame as in reports. Keep partial and differing edges independent.
+    if radius > 0
+        && kind != ObjectKind::Oval
+        && style
+            .border_style
+            .iter()
+            .all(|s| matches!(s, None | Some(5)))
+    {
+        if let Some(stroke) = border(0).filter(|s| (1..4).all(|i| border(i) == Some(*s))) {
+            painter.rect_stroke(
+                rect,
+                CornerRadius::same(radius),
+                stroke,
+                egui::StrokeKind::Inside,
+            );
+            return;
+        }
+    }
     let segments = [
         [rect.left_top(), rect.right_top()],
         [rect.right_top(), rect.right_bottom()],
@@ -10645,16 +10677,8 @@ fn paint_box(ui: &Ui, rect: Rect, style: &ResolvedStyle, kind: ObjectKind) {
         [rect.left_top(), rect.left_bottom()],
     ];
     for (side, points) in segments.into_iter().enumerate() {
-        if let Some(width) = border_width(style, side) {
-            painter.line_segment(
-                points,
-                Stroke::new(
-                    width,
-                    style.border_color[side]
-                        .map(color)
-                        .unwrap_or(Color32::BLACK),
-                ),
-            );
+        if let Some(stroke) = border(side) {
+            painter.line_segment(points, stroke);
         }
     }
 }

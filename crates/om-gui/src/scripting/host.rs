@@ -71,14 +71,17 @@ pub(crate) const OPENED_MENU_ITEMS: [u16; 2] = [OPEN_MANAGE_DATABASE, OPEN_SCRIP
 const OPEN_MANAGE_DATABASE: u16 = 38;
 const OPEN_SCRIPT_WORKSPACE: u16 = 88;
 
-/// The window's flag a Show/Hide step changes for `bar`. The desktop has
-/// no text ruler and no touch keyboard: `None`, error 3; the alpha
-/// scorecard counts those steps from here.
+/// The window flag a Show/Hide step changes. The alpha scorecard also
+/// uses this lookup to identify unsupported steps (error 3).
 pub(crate) fn bar_flag(state: &mut super::WindowState, bar: Bar) -> Option<&mut bool> {
     match bar {
         Bar::Toolbars { .. } => Some(&mut state.toolbar),
         Bar::Menubar => Some(&mut state.menubar),
-        Bar::TextRuler | Bar::TouchKeyboard => None,
+        #[cfg(target_os = "windows")]
+        Bar::TouchKeyboard => Some(&mut state.touch_keyboard),
+        #[cfg(not(target_os = "windows"))]
+        Bar::TouchKeyboard => None,
+        Bar::TextRuler => None,
     }
 }
 
@@ -2568,6 +2571,22 @@ impl<'a> WorkerHost<'a> {
     /// before is released.
     fn set_container(&mut self, name: &str, value: Value) -> HostResult {
         self.check_record_edit()?;
+        let state = &self.s.file.window.state;
+        let clean = state.uncommitted.is_empty() && state.drafts.is_empty();
+        let result = self.assign_container(name, value);
+        // A refused insert or a copy of the stored value can leave a
+        // newly locked record with nothing to save. Release only the
+        // session this assignment opened, never an earlier edit.
+        let (window, provider) = self.wp();
+        if clean && window.state.uncommitted.session && !window.is_modified() {
+            provider.revert_record_session().map_err(data_error)?;
+            window.state.uncommitted.session = false;
+            window.state.uncommitted.attachment_field = None;
+        }
+        result
+    }
+
+    fn assign_container(&mut self, name: &str, value: Value) -> HostResult {
         let layout = self.s.file.window.state.layout.unwrap_or_default();
         let mut taken = None;
         let text = match &value {
@@ -2584,6 +2603,18 @@ impl<'a> WorkerHost<'a> {
                             .ok_or(ErrorCode::RECORD_MISSING)?
                             .1
                             .id;
+                        // Take the ordinary record lock before extending it
+                        // with attachment recovery. The library may have no
+                        // identity for recovery, and after upload set_named
+                        // can no longer open the record session.
+                        if !window.state.uncommitted.session
+                            && window.state.record_version.is_some()
+                            && !provider.transaction_open()
+                        {
+                            window
+                                .prepare_named_edit(provider, name)
+                                .map_err(data_error)?;
+                        }
                         (record, window.state.record_version)
                     };
                     let field = self.layout_field_ids().get(name).copied();
@@ -3328,6 +3359,7 @@ impl<'a> WorkerHost<'a> {
                 let mut info = p.window_info(state.toolbar, state.menubar, state.zoom, &state.uuid);
                 info.toolbar_locked = state.toolbar_locked;
                 info.formatting_allowed = state.formatting_allowed;
+                info.touch_keyboard = state.touch_keyboard;
                 info.style = state.style.number();
                 info
             }),
@@ -4943,6 +4975,12 @@ impl CalcHost for WorkerHost<'_> {
 
     fn get(&mut self, selector: u8, context: &Context) -> Result<Value, CalcError> {
         // A newly opened window can be queried before its first paint.
+        #[cfg(target_os = "windows")]
+        if selector == om_data::host::session::selector::TOUCH_KEYBOARD_STATE {
+            return Ok(Value::number(i64::from(
+                self.s.file.window.state.touch_keyboard,
+            )));
+        }
         if selector == om_data::host::session::selector::ALLOW_FORMATTING_BAR_STATE {
             return Ok(Value::number(i64::from(
                 self.s.file.window.state.formatting_allowed,
