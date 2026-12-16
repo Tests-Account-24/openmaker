@@ -5232,9 +5232,13 @@ is marked as OpenMaker's decision, with its reason.
   the open clears the record, in both slots, before it touches the log or
   takes any checkpoint, and comes up on the old state. A record is
   cleared when an install fails before its checkpoint, but one left in
-  place would still never be obeyed: no other checkpoint of the same
-  process carries its number, and after a restart the open's clearing
-  comes before any checkpoint that could take it. A record that keeps the
+  place would still never be obeyed: no checkpoint but the install's
+  carries the number of a record that a copy of `state` an open can still
+  read holds. No other checkpoint of the same process carries it; after
+  a restart, the open clears a record it reads before any checkpoint, and
+  has written over a copy it did not read before that (`State::open`),
+  after which the member's own next checkpoint may carry the number,
+  which nothing names any more. A record that keeps the
   log raises the committed position to the entry and is cleared before
   the open judges the log; neither a plan nor an acceptance of damage
   refuses it, which is what lets a log damaged after the crash be planned

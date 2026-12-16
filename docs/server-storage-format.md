@@ -107,8 +107,9 @@ about to write its checkpoint (6.8); back to 0 in the install's last
 update of `state` (with the new run and the marker, when it discards the
 log), or when the install never took effect: an error before its
 checkpoint, or an open that finds another checkpoint the newest. A record
-that is not cleared is never obeyed but by its own checkpoint: it names a
-number that only that checkpoint carries (6.8).
+that is not cleared is never obeyed but by its own checkpoint: no other
+checkpoint carries the number of a record that a copy of `state` an open
+can still read holds (6.8).
 
 **The segments in use** are a contiguous run of numbered files: the log
 retires segments from its front and cuts them from its back
@@ -3337,11 +3338,18 @@ whose checkpoint is not the newest clears it, in both slots, before it
 touches the log or takes any checkpoint, and a clearing that fails fails
 the open; a record whose checkpoint is the newest names a number the
 page file never gives again, since an open's sequence starts past every
-number on disk. So no checkpoint but the install's own ever carries it. A checkpoint the member takes itself later, at the
-state's entry or any other, carries a higher number, and an index, term
-and hash cannot tell it from the install's (it is the same entry), but
-its number can. A record that was not cleared, for any reason, is
-therefore never obeyed but by the checkpoint it names.
+number on disk. A record the open does not read, because only the copy
+it passes over holds it (that copy damaged, or the older one after a
+crash between the two copies of an update), is not cleared but gone:
+`State::open` writes over that slot before it returns (1.3), before
+anything else is written, and the member's own next checkpoint may then
+carry the number, which no copy of `state` names any more. So no
+checkpoint but the install's own carries the number of a record that a
+copy of `state` an open can still read holds. A checkpoint the member
+takes itself at the state's entry has the same index, term and hash as
+the install's, so those cannot tell the two apart; the number does, for
+every record an open can read. A record that was not cleared, for any
+reason, is therefore never obeyed but by the checkpoint it names.
 
 **An open that finishes an install** acts on the record alone, never on
 the shape of the disk. With the newest checkpoint of the recorded number
@@ -3391,7 +3399,7 @@ open clears the record and goes on as usual.
   publishing passed): no record is written;
 - an error writing the record: the store stops; whatever copy of `state`
   holds the record names a number no checkpoint carries, and the next
-  open clears it;
+  open clears it, or, reading the other copy, writes over it;
 - a root that does not read back or a page file out of room (step 1):
   the record is cleared, the copy dropped, and the store goes on; if that
   clearing fails, the store stops and the next open clears it; if it were
