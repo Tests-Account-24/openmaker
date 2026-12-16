@@ -961,9 +961,13 @@ fn reused_reader_sees_concurrent_script_and_field_changes() {
 }
 
 /// External data sources open on demand in `om-author` (#1255): a local script
-/// opens no related file (and reports no warning for an unhosted data source),
-/// while a script or edit referencing an external occurrence opens only that
-/// occurrence's file and resolves its field names.
+/// opens no related file, while a script or edit referencing an external
+/// occurrence opens only that occurrence's file and resolves its field names.
+/// `inspect`'s `related_file_warnings` say what the file's own data sources
+/// say, the same on a cold and on a reused connection, whatever the reads
+/// before it opened or failed to open, and after another client changed
+/// the occurrences
+/// ([#1813](https://github.com/OpenMaker-Dev/openmaker/issues/1813)).
 #[test]
 fn scripts_resolve_only_referenced_external_occurrences_on_demand() {
     use om_author::Target;
@@ -988,8 +992,20 @@ fn scripts_resolve_only_referenced_external_occurrences_on_demand() {
     }
 
     fn add_ds(root: &mut OwnedNode, source: u64, name: &str, occ: u64, occ_name: &str) {
+        add_ds_at(root, source, name, ["file", "", name], occ, occ_name);
+    }
+
+    // A data source whose one path is `path` (scheme, location, name).
+    fn add_ds_at(
+        root: &mut OwnedNode,
+        source: u64,
+        name: &str,
+        path: [&str; 3],
+        occ: u64,
+        occ_name: &str,
+    ) {
         let mut paths = 1u32.to_be_bytes().to_vec();
-        for part in ["file", "", name] {
+        for part in path {
             paths.extend(encode_ascii_counted(part));
         }
         let sk = uint_segment(source);
@@ -1011,6 +1027,51 @@ fn scripts_resolve_only_referenced_external_occurrences_on_demand() {
         );
     }
 
+    // The server's recordings of its connections, removed when dropped.
+    struct Records(std::path::PathBuf);
+
+    impl Drop for Records {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    // How many Opens of `file` the clients have sent, on any connection.
+    fn opens_of(records: &Records, file: &str) -> usize {
+        let mut opens = 0;
+        for connection in std::fs::read_dir(&records.0).unwrap() {
+            let Ok(bytes) = std::fs::read(connection.unwrap().path().join("c2s.bin")) else {
+                continue;
+            };
+            let mut rest = bytes.as_slice();
+            while let Ok((_, length)) = om_giop::parse_header(rest) {
+                let Some((message, after)) = rest.split_at_checked(length) else {
+                    break;
+                };
+                rest = after;
+                let Ok(request) = om_giop::Request::parse(message) else {
+                    continue;
+                };
+                let Some(perform) = (request.operation == b"Perform")
+                    .then(|| om_protocol::parse_perform_request(request.body))
+                    .flatten()
+                else {
+                    continue;
+                };
+                let transaction = perform.transaction;
+                if transaction.first() == Some(&(om_protocol::Opcode::OpenFile as u8))
+                    && om_protocol::parse_open_request(transaction)
+                        .unwrap()
+                        .filename
+                        == file
+                {
+                    opens += 1;
+                }
+            }
+        }
+        opens
+    }
+
     // A custom value list `[21, 5, id]` with no values.
     fn add_value_list(tree: &mut OwnedNode, id: u64, name: &str) {
         tree.put(
@@ -1022,6 +1083,8 @@ fn scripts_resolve_only_referenced_external_occurrences_on_demand() {
     const OCC1: u64 = 0xd1_0001;
     const OCC2: u64 = 0xd1_0002;
     const OCC_MISSING: u64 = 0xd1_0003;
+    const OCC_ARCHIVE: u64 = 0xd1_0004;
+    const MISSING: &str = "MissingThree.fmp12";
 
     let mut names = fixture::names();
     names.add_occurrence(OCC1, "RelOneTasks", fixture::TABLE);
@@ -1059,6 +1122,15 @@ fn scripts_resolve_only_referenced_external_occurrences_on_demand() {
         fixture::script(12, "CallsMissingThree", vec![calls_step]),
     ];
     let mut root = fixture::tree(&root_scripts, true);
+    // A path on a Windows volume: a form OpenMaker does not follow.
+    add_ds_at(
+        &mut root,
+        4,
+        "Archive",
+        ["filewin", "/C:/Data/", "Archive"],
+        OCC_ARCHIVE,
+        "ArchiveTasks",
+    );
     add_ds(&mut root, 1, "RelOne", OCC1, "RelOneTasks");
     add_ds(&mut root, 2, "RelTwo", OCC2, "RelTwoTasks");
     add_ds(
@@ -1072,12 +1144,27 @@ fn scripts_resolve_only_referenced_external_occurrences_on_demand() {
     fixture::index_layouts(&mut root);
     fixture::index_layout_definitions(&mut root);
     fixture::index_scripts(&mut root);
+    // The occurrence catalog's member count, which a peer's deletion below
+    // lowers (schema-path.md 5.1).
+    let occurrences = root
+        .at(&[&[3], &[17], &[5]])
+        .map_or(0, |members| members.children.len() as u32);
+    root.put(
+        &[&[3], &[17], &[1], &[4]],
+        OwnedNode::leaf(Vec::new(), occurrences.to_be_bytes().to_vec()),
+    );
 
     let mut rel_tree = fixture::tree(&[], true);
     add_value_list(&mut rel_tree, 1, "Statuses");
     let root_file = TempFile::from_tree("author-ext-root", &root);
     let rel1_file = TempFile::from_tree("author-ext-rel1", &rel_tree);
     let rel2_file = TempFile::from_tree("author-ext-rel2", &rel_tree);
+    let records = Records(std::env::temp_dir().join(format!(
+        "om-author-ext-records-{}-{:?}",
+        std::process::id(),
+        std::thread::current().id()
+    )));
+    let _ = std::fs::remove_dir_all(&records.0);
 
     let generated = rcgen::generate_simple_self_signed(vec!["127.0.0.1".into()]).unwrap();
     let ca_pem = generated.cert.pem().into_bytes();
@@ -1105,7 +1192,7 @@ fn scripts_resolve_only_referenced_external_occurrences_on_demand() {
             },
         ],
         insecure_files: false,
-        record_dir: None,
+        record_dir: Some(records.0.clone()),
     };
     let server = Server::bind("127.0.0.1:0", config, identity).unwrap();
     let port = server.local_addr().unwrap().port();
@@ -1126,8 +1213,21 @@ fn scripts_resolve_only_referenced_external_occurrences_on_demand() {
         "RootExt.fmp12",
         ACCOUNT,
         Zeroizing::new(PASSWORD.into()),
-        tls,
+        tls.clone(),
     ));
+
+    // A cold inspect gives the warning Archive's definition gives. That the
+    // host does not have MissingThree only an Open would tell, which
+    // inspect does not send.
+    let cold = ok(svc.handle(&Command::Inspect(InspectParams::default())));
+    let warnings = cold["related_file_warnings"]
+        .as_array()
+        .unwrap_or_else(|| panic!("no related_file_warnings: {cold:#}"));
+    assert_eq!(warnings.len(), 1, "{cold:#}");
+    assert!(
+        text(&warnings[0]).starts_with("Data source “Archive” of “RootExt” names no file"),
+        "{cold:#}"
+    );
 
     // Local script resolves cleanly without opening MissingThree.
     let local = ok(svc.handle(&Command::GetScript(ScriptParams {
@@ -1186,13 +1286,59 @@ fn scripts_resolve_only_referenced_external_occurrences_on_demand() {
         expected_revision: Some(text(&calls["revision"]).to_owned()),
     })));
     assert_eq!(valid["steps"]["kept"], 1, "{valid:#}");
+    assert_eq!(opens_of(&records, MISSING), 0, "MissingThree was opened");
 
-    // Inspect reports no warnings because MissingThree was never opened:
-    // showing a step that names it does not open it.
+    // A field of MissingThreeTasks makes this connection try MissingThree,
+    // which the host does not have. Validate answers either way, so the
+    // connection is kept for the next read.
+    let three = format!(
+        "{}Set Variable [ $three ; Value: MissingThreeTasks::Name ]\n",
+        text(&local["source"])
+    );
+    ok(svc.handle(&Command::Validate(EditParams {
+        script: None,
+        script_name: Some("LocalOnly".into()),
+        source: three,
+        expected_revision: None,
+    })));
+    assert_eq!(opens_of(&records, MISSING), 1);
+
+    // On that connection, inspect still gives what the file's data sources
+    // say, not what the reads before it met opening related files, and
+    // opens none of them.
     let inspected = ok(svc.handle(&Command::Inspect(InspectParams::default())));
+    assert_eq!(
+        inspected.get("related_file_warnings"),
+        cold.get("related_file_warnings"),
+        "{inspected:#}"
+    );
+    assert_eq!(opens_of(&records, MISSING), 1);
+
+    // Another client deletes ArchiveTasks, the one occurrence using
+    // Archive. The first inspect after it that reads the data sources but
+    // not the occurrences no longer warns about Archive either.
+    let mut peer = om_provider::NativeProvider::new(tls).with_related_on_demand(true);
+    peer.open(&om_data::Connection {
+        host: "127.0.0.1".into(),
+        port,
+        file: "RootExt.fmp12".into(),
+        account: ACCOUNT.into(),
+        password: PASSWORD.into(),
+    })
+    .unwrap();
+    peer.begin_schema_edit().unwrap();
+    peer.apply_schema_change(om_data::SchemaChange::DeleteOccurrence {
+        occurrence_id: OCC_ARCHIVE,
+    })
+    .unwrap();
+    peer.commit_schema_changes().unwrap();
+    peer.close();
+    let sources = ok(svc.handle(&Command::Inspect(InspectParams {
+        include: Some(vec![om_author::api::Part::DataSources]),
+    })));
     assert!(
-        inspected.get("related_file_warnings").is_none(),
-        "unreferenced missing data source should not have been opened: {inspected:#}"
+        sources.get("related_file_warnings").is_none(),
+        "{sources:#}"
     );
     // RootExt's occurrences of the files the reads above opened still name
     // their data sources.

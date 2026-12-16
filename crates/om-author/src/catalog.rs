@@ -282,8 +282,9 @@ pub static INSPECT: CommandSpec = CommandSpec {
     tool: "openmaker_inspect",
     title: "Inspect solution metadata",
     description: "The file's scripts, tables and fields, table occurrences, layouts, value \
-                  lists and data sources, each with a file-qualified reference. Reads metadata \
-                  only, never records.",
+                  lists and data sources, each with a file-qualified reference, and warnings \
+                  about data sources whose definitions leave tables unavailable. Reads metadata \
+                  only, never records, and opens no related file.",
     effect: Effect::Reads,
     needs: Needs::File,
     operation: Some("inspect"),

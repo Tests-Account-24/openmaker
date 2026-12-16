@@ -2053,15 +2053,31 @@ impl Service {
             out["data_sources"] = json!(sources);
             probed = true;
         }
+        if wanted(Part::Occurrences) || wanted(Part::DataSources) {
+            // From the file's own data source definitions, never from what
+            // this connection's earlier reads met opening related files (it
+            // opens them on demand), so the same file gives the same
+            // warnings whatever was asked before. No related file is opened
+            // to find out whether it is hosted or admits the account.
+            let warnings = opened.data_source_warnings().map_err(Self::read_error)?;
+            probed = true;
+            // They check the data sources of the occurrences this connection
+            // last read, at its open when only data sources are asked for.
+            // Another client's change since then, or between the reads
+            // above, has notified the connection by now: a new connection
+            // answers instead, as for the schema above.
+            if reused && opened.take_host_changes() {
+                return Err(ReadRetry::Stale);
+            }
+            if !warnings.is_empty() {
+                out["related_file_warnings"] = json!(warnings);
+            }
+        }
         if !probed && reused {
             opened.probe_host().map_err(Self::read_error)?;
             if opened.take_host_changes() {
                 return Err(ReadRetry::Stale);
             }
-        }
-        let warnings = opened.related_file_warnings().to_vec();
-        if !warnings.is_empty() {
-            out["related_file_warnings"] = json!(warnings);
         }
         Ok(out)
     }
