@@ -1558,18 +1558,24 @@ in Browse, the Records menu disables New Record, Duplicate Record,
 Delete Record, Delete All Records (Delete Found Records for a partial
 found set), Show All Records, Show Omitted Only, Omit Record, Omit
 Multiple, Sort Records and Unsort. The toolbar disables the corresponding
-buttons and Share. The desktop checks shortcuts before starting a save.
+buttons and Share. The File menu disables Import Records > File, Export
+Records and Save/Send Records As > Excel, and keeps Print, Save/Send
+Records As > PDF and both submenus' headings. The desktop checks
+shortcuts and deferred menu commands before starting a save.
 Navigation, Refresh Window and Modify Last Find keep their usual
 availability. Next can still save the record the script left open.
 These limits apply to user commands. A script started during the pause
 can run its own steps.
 
-The comparison covered a local file with full menus on macOS.
+The comparison covered a local file with full menus on macOS, and the
+File menu only at an indefinite pause.
 Applying the same limits to other shortcuts beyond Command-N and
 Command-D, selected portal rows, other windows and files, hosted files
-and OpenMaker Go is inferred. The File menu can still offer Excel,
-import and export during a pause
-([#1488](https://github.com/OpenMaker-Dev/openmaker/issues/1488)).
+and OpenMaker Go is inferred, as is applying the File menu's limits in
+Preview mode, where the Preview toolbar's Save as Excel follows the menu.
+FileMaker also disables Save a Copy As and Save/Send Records As >
+Snapshot Link during a pause; OpenMaker has neither, and shows them
+disabled at all times.
 Outside a pause the Records menu can still
 offer Show All Records and Unsort on a full, unsorted set
 ([#1487](https://github.com/OpenMaker-Dev/openmaker/issues/1487)).
@@ -2504,8 +2510,10 @@ result. The records choice is stored as FileMaker stores it: in
 ([script-steps.md](re/script-steps.md) 11.7); `Records::of` reads it back
 for every host. The menus and toolbars run the command with the records
 being browsed and the step's dialog; the window adds only its own state:
-connected, not saving, and not waiting for a script or dialog. Export
-Records has the same window rule. Save Records as Excel of the current
+connected, not saving, not waiting for a script or dialog, and, except
+for PDF, no script paused
+([Browse commands during a script pause](#browse-commands-during-a-script-pause)).
+Export Records has the same window rule. Save Records as Excel of the current
 record writes the field-name row and that record alone; summary values
 are based on the window's found set. Local FileMaker Pro 26.0.3 checks
 confirm a total, running total and count (including restart), List,

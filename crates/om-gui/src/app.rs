@@ -4859,14 +4859,16 @@ impl OpenMakerApp {
 
     /// The Save Records as commands the menus and toolbars offer: those
     /// that can run, while the window takes `input` and no script or dialog
-    /// is in the way.
+    /// is in the way. A paused script leaves PDF alone (script-runtime.md
+    /// 6.2).
     fn save_records_enabled(&self, input: bool) -> Vec<SaveFormat> {
         if !input || self.script.busy() || self.script.prompt.is_some() {
             return Vec::new();
         }
+        let commands = self.browse_commands();
         SaveFormat::ALL
             .into_iter()
-            .filter(|format| self.can_save_records(*format))
+            .filter(|format| commands.allows(format.step_id()) && self.can_save_records(*format))
             .collect()
     }
 
@@ -4942,6 +4944,9 @@ impl OpenMakerApp {
                 Action::NewRecord => Some(steps::NEW_RECORD),
                 Action::DuplicateRecord => Some(steps::DUPLICATE_RECORD),
                 Action::DeleteRecord => Some(steps::DELETE_RECORD),
+                Action::ImportRecords => Some(steps::IMPORT_RECORDS),
+                Action::ExportRecords => Some(steps::EXPORT_RECORDS),
+                Action::SaveRecordsAs(format) => Some(format.step_id()),
                 Action::Step(id, _) => Some(*id),
                 _ => None,
             };

@@ -547,9 +547,16 @@ fn file_menu(rows: &mut dyn MenuRows, context: &MenuContext<'_>, actions: &mut V
     }
     rows.separator();
     // The submenu follows whether the window can import (not in Find
-    // mode, for one); its command follows the menu level.
+    // mode, for one); its command follows the menu level. A script's
+    // pause turns off the command, Export Records and Save as Excel, not
+    // the submenus (script-runtime.md 6.2).
     rows.submenu("Import Records", context.import_records, &mut |rows| {
-        if rows.item("File...", None, false, context.full_menus()) {
+        if rows.item(
+            "File...",
+            None,
+            false,
+            context.full_menus() && context.records.allows(steps::IMPORT_RECORDS),
+        ) {
             actions.push(Action::ImportRecords);
         }
         pending(rows, "Folder...", None);
@@ -559,7 +566,9 @@ fn file_menu(rows: &mut dyn MenuRows, context: &MenuContext<'_>, actions: &mut V
         "Export Records...",
         None,
         false,
-        context.export_records && context.full_menus(),
+        context.export_records
+            && context.full_menus()
+            && context.records.allows(steps::EXPORT_RECORDS),
     ) {
         actions.push(Action::ExportRecords);
     }
