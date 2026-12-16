@@ -803,9 +803,10 @@ pub struct CreationDefaults {
 #[derive(Clone, PartialEq, Eq)]
 struct Entered {
     text: String,
-    /// Its calculated value had character formatting, which OpenMaker
-    /// cannot write yet: the record's write refuses it, as a direct create
-    /// does, unless the write sets the field itself.
+    /// Its calculated value had character formatting, its formula's own
+    /// or runs kept from another field's result. The text alone is kept,
+    /// so the record's write refuses it unless the write sets the field
+    /// itself, even a color or size a direct create stores.
     formatted: bool,
 }
 
@@ -1237,6 +1238,11 @@ pub(crate) struct Evaluation {
     /// The stored formatting a write's formulas read
     /// ([`WriteContext::stored_formatting`]).
     marks: Option<formatting::Marks>,
+    /// A creation preview's Text results with character formatting, by
+    /// cell. It reads no stored formatting, but later formulas read these
+    /// with their runs, so a value that keeps them has formatting too
+    /// ([`Computed::formatted`]).
+    styled: BTreeMap<u64, om_calc::Text>,
 }
 
 impl Evaluation {
@@ -1344,6 +1350,7 @@ impl RecordEnvironment {
             unanswered,
             file_context: false,
             marks: None,
+            styled: BTreeMap::new(),
         }
     }
 }
@@ -2601,8 +2608,9 @@ struct Computed {
     history_styles: BTreeMap<u64, HistoryStyle>,
     formatting: BTreeMap<u64, WrittenRuns>,
     /// The fields whose calculated value a preview, which reads no stored
-    /// formatting, gave character formatting: the formula's own, which a
-    /// write refuses ([`formatting::Unwritable::Formatted`]).
+    /// formatting, gave character formatting: the formula's own, or in a
+    /// creation preview runs kept from another field's result
+    /// ([`Evaluation::styled`]).
     formatted: BTreeSet<u64>,
     row: BTreeMap<u64, String>,
     dirty: BTreeSet<u64>,
@@ -5557,8 +5565,8 @@ impl RecordPlan {
     /// (auto-entry.md, "A changed input before the first commit"). A later
     /// write of the field itself still sets it. An empty one is computed
     /// again, which is unmeasured. Those among `formatted` had character
-    /// formatting ([`Self::preview_entry_formatted`]), which the record's
-    /// write refuses.
+    /// formatting ([`Self::preview_entry_formatted`]); only their text is
+    /// kept, so the record's write refuses them.
     pub fn keep_entered_at_creation(
         &self,
         context: &mut WriteContext,
@@ -6303,8 +6311,8 @@ impl RecordPlan {
     }
 
     /// [`Self::preview_entry`], and the fields whose calculated value had
-    /// character formatting. The preview shows their text alone; a write
-    /// refuses them (formatting.rs).
+    /// character formatting ([`Computed::formatted`]). The preview shows
+    /// their text alone.
     #[allow(clippy::type_complexity)]
     pub fn preview_entry_formatted(
         &self,
@@ -7347,7 +7355,8 @@ impl RecordPlan {
             }
             // A held new record keeps what New Record entered here through
             // its later edits, unless one sets the field itself. Its write
-            // refuses formatting New Record gave it, as a direct create does.
+            // refuses formatting New Record gave it, whose runs are not
+            // kept, even a color or size a direct create stores.
             if let Some(kept) = environment
                 .context
                 .creation_defaults
@@ -7570,8 +7579,11 @@ impl RecordPlan {
                         if let Some(runs) = runs {
                             formatting.insert(*id, runs);
                         }
-                    } else if typed.as_text().is_some_and(|text| !text.is_plain()) {
+                    } else if let Some(text) = typed.as_text().filter(|text| !text.is_plain()) {
                         formatted.insert(*id);
+                        if mode == WriteMode::Create {
+                            session.styled.insert(*id, text.clone());
+                        }
                     }
                     value
                 }
@@ -8073,7 +8085,8 @@ impl RecordPlan {
     }
 
     /// Read the Text cells that still hold their stored text with their
-    /// formatting's opaque styles ([`formatting::Marks`]). The fields
+    /// formatting's opaque styles ([`formatting::Marks`]), and a creation
+    /// preview's styled results ([`Evaluation::styled`]). The fields
     /// `unknown`, with a stored cell whose text the host could not read,
     /// are unavailable: a read of one the formula's own fields do not show
     /// fails (error 3).
@@ -8084,9 +8097,6 @@ impl RecordPlan {
         session: &Evaluation,
         unknown: BTreeSet<u64>,
     ) {
-        let Some(marks) = &session.marks else {
-            return;
-        };
         if !unknown.is_empty() {
             let mut unavailable = values
                 .unavailable_fields
@@ -8099,7 +8109,14 @@ impl RecordPlan {
         let Some(defs) = self.schema.table(self.table).map(|t| &t.fields) else {
             return;
         };
-        for (cell, value) in marks.values(row) {
+        let marked = session.marks.iter().flat_map(|marks| marks.values(row));
+        // A preview's own styled results, while the row holds their text.
+        let styled = session
+            .styled
+            .iter()
+            .filter(|(cell, text)| row.get(cell).is_some_and(|t| t == text.as_str()))
+            .map(|(cell, text)| (*cell, Value::Text(text.clone())));
+        for (cell, value) in marked.chain(styled) {
             // As `row_values` reads repetition n of field F, `F ++ [n]`.
             let (field, repetition) = match defs.contains_key(&cell) {
                 true => (cell, 1),

@@ -155,8 +155,10 @@ OpenMaker does the same with the window's record session
   user's typing and a change to a related file's portal row take the same
   path; that FileMaker keeps the value there too is inferred, as is that
   a change of the field itself still sets it. A kept value with character
-  formatting still refuses the commit (3), as a direct create does
-  (Limits), unless the field was set itself. Computed again, unmeasured:
+  formatting, its formula's own or runs it keeps from another field's
+  result, refuses the commit (3) unless the field was set itself, also
+  with no change before the commit and where a direct create would store
+  a color or size (Limits). Computed again, unmeasured:
   such a value that was empty after New Record, one New Record leaves to
   the commit (below,
   [#278](https://github.com/OpenMaker-Dev/openmaker/issues/278)), and
@@ -1465,9 +1467,12 @@ These return error 3 and write nothing:
   the same run. Non-Text fields and OpenMaker Server's own script
   writes still refuse all new styles;
 - a style of any kind, a color or size included, on a value New Record
-  gave a non-replacing auto-entry that a held new record keeps through a
-  changed input (above): the held record keeps the value without its
-  runs, so its commit refuses unless the field was set itself;
+  gave a non-replacing auto-entry that a held new record keeps (above),
+  whether its formula set it or kept it from another field's result: the
+  held record keeps the value without its runs, so its commit refuses
+  unless the field was set itself. No change of an input is needed: New
+  Record then Commit Records refuses, where a direct create stores the
+  color or size;
 - a function that changes the attributes of stored formatting
   (`TextFontRemove`, `TextColorRemove`, `TextStyleAdd`, ...; not
   `TextFormatRemove`), or a replacement whose style is laid over a

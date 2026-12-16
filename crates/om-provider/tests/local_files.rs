@@ -5125,6 +5125,53 @@ fn a_held_new_record_keeps_a_non_replacing_auto_entry_when_its_input_changes() {
         row.text(COLORED).transpose().unwrap().as_deref(),
         Some("Blue")
     );
+
+    // A kept value can also inherit a color or size that another field's
+    // formula set, which OpenMaker writes: Kept (0x8) reads Tinted (0x88).
+    // A direct create stores the runs on both. The held commit cannot keep
+    // Kept's runs, so it refuses (3) with no edit between and saves no row,
+    // rather than store Kept as plain text.
+    const TINTED: u64 = 44;
+    const KEPT: u64 = 45;
+    let styled = |row: &om_hbam::record::Record, field| {
+        matches!(&row.cells[&field], om_hbam::Cell::Nested(nodes)
+            if nodes.iter().any(|(path, _)| path[0] == [0xff]))
+    };
+    for (n, style) in [
+        r#"TextColor ( "Red" ; RGB ( 255 ; 0 ; 0 ) )"#,
+        r#"TextSize ( "Red" ; 24 )"#,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let path = folder.file(&format!("Inherited{n}.fmp12"), PASSWORD, |root| {
+            let mut names = fixture::names();
+            names.add_field(TABLE, TINTED, "Tinted");
+            let occurrence = (TABLE, OCCURRENCE);
+            for (field, name, options, formula) in [
+                (TINTED, "Tinted", 0x88, style),
+                (KEPT, "Kept", 8, r#"Tinted & "!""#),
+            ] {
+                fixture::add_field(root, TABLE, field, name, 1, 1, 0, options, 0);
+                fixture::add_formula(root, &names, occurrence, field, 5, formula);
+            }
+        });
+        let mut provider = opened(&path);
+        let direct = provider.create_record(layout, FieldChanges::new()).unwrap();
+        let direct = direct.id as u64;
+        provider.begin_record_commit().unwrap();
+        let refused = provider.write_record(&new).unwrap().id as u64;
+        let error = provider.commit_record_session(false).unwrap_err();
+        assert_eq!(error.code, Some(3), "{style}: {error:?}");
+        assert!(error.message.contains("Kept"), "{style}: {error:?}");
+        provider.revert_record_session().unwrap();
+        provider.close();
+        let file = om_hbam::HbamFile::open(&path).unwrap();
+        let rows = file.records(TABLE).unwrap();
+        assert!(rows.iter().all(|row| row.id != refused), "{style}");
+        let row = rows.iter().find(|row| row.id == direct).unwrap();
+        assert!(styled(row, TINTED) && styled(row, KEPT), "{style}: {row:?}");
+    }
 }
 
 #[test]
