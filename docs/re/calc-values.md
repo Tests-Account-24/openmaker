@@ -1814,9 +1814,13 @@ templates).
   each result by the copy's `Variables::revision` pair (every assignment
   takes a new one), so a total read again after an assignment in the same
   evaluation is read again. A `FileCalc` used without a host reads with no
-  variables, as ExecuteSQL's summary columns do. Export Records' unstored
-  values and summaries, and OpenMaker Server scripts' summaries, do not read
-  the running script's variables. Nested reads the host starts itself
+  variables, as ExecuteSQL's summary columns do
+  ([#1997](https://github.com/OpenMaker-Dev/openmaker/issues/1997)). Export
+  Records' unstored values and summaries
+  ([#1998](https://github.com/OpenMaker-Dev/openmaker/issues/1998)), and
+  OpenMaker Server scripts' summaries
+  ([#1999](https://github.com/OpenMaker-Dev/openmaker/issues/1999)), do not
+  read the running script's variables. Nested reads the host starts itself
   (a summary of an unstored calculation that reads a summary) stop at 32
   levels with `?`, as only a circular, broken file gets there.
 - **Summaries [O-run, I].** `om_data::summary` computes them for the
