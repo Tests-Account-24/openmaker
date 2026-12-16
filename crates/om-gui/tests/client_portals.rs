@@ -3168,8 +3168,9 @@ fn follow_the_active_portal_row_to_its_related_item() {
 /// The row button targets the second note. A sort that cannot be read
 /// must not turn its related item into the first note's item on refresh.
 /// Nor may a read through a row the window cannot identify pass for the
-/// creation row's: its note and items fail (3), while the clicked
-/// creation row reads empty with no items.
+/// creation row's: its note and items fail (3), while the creation row,
+/// clicked or chosen by Go to Portal Row [Last], reads empty with no
+/// items, as the sort cannot move it. A write there is still refused.
 #[test]
 fn refreshing_a_portal_never_redirects_a_write_to_the_first_item() {
     let mut refresh = ScriptStep::new(180);
@@ -3232,6 +3233,25 @@ fn refreshing_a_portal_never_redirects_a_write_to_the_first_item() {
             without_dialog(75),
             show(r#""refreshed " & $before & " " & $refresh & " " & $after & " " & $write & " " & Get ( LastError )"#),
         ]);
+        // The creation row is the only row of "Ship", then the third of
+        // "Write tests", after its two notes.
+        let blank = vec![
+            fixture::on(86, true),
+            fixture::go_to_layout(PORTALS),
+            fixture::go_to_record(1),
+            fixture::go_to_record(4),
+            go_to_portal_row(2),
+            note("$step", "Get ( LastError )"),
+            read("$only"),
+            fixture::go_to_record(3),
+            go_to_portal_row(2),
+            note("$step", r#"$step & "/" & Get ( LastError )"#),
+            read("$third"),
+            set_field(NOTES_OCCURRENCE, BODY, 0, r#""blank""#),
+            note("$write", "Get ( LastError )"),
+            without_dialog(75),
+            show(r#""selected " & $step & " " & $only & " " & $third & " " & $write"#),
+        ];
         let scripts = [
             fixture::script(
                 1,
@@ -3243,6 +3263,7 @@ fn refreshing_a_portal_never_redirects_a_write_to_the_first_item() {
                 ],
             ),
             fixture::script(ROW_BUTTON_SCRIPT, "Refresh and write", steps),
+            fixture::script(ROW_BUTTON_SCRIPT + 1, "Select blank rows", blank),
         ];
         let hosted = host_note_tasks(tag, &scripts, |root| {
             add_portal_layout(root);
@@ -3284,6 +3305,13 @@ fn refreshing_a_portal_never_redirects_a_write_to_the_first_item() {
         assert_eq!(stored(&hosted, TABLE, fields), expected, "{tag}");
         click_row_button(&mut app, 3);
         expect_shown(&mut app, "blank 3//0/0");
+        // Set Field creates a note there only where the sort reads.
+        let write = if readable { "0" } else { "3" };
+        expect(
+            &mut app,
+            "Select blank rows",
+            &format!("selected 0/0 1//0/0 3//0/0 {write}"),
+        );
     }
 }
 

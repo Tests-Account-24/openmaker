@@ -556,8 +556,10 @@ and OnWindowTransaction, as FileMaker Server's engine answered them
 - If a numbered row in a related portal
   [disappears](https://github.com/OpenMaker-Dev/openmaker/issues/1753)
   or [now shows a different record](https://github.com/OpenMaker-Dev/openmaker/issues/1782),
-  a direct field reference reads empty. Go to Related Record from
-  the current record returns 101 and stays on the source layout.
+  a direct field reference gives `?` with calculation error 3, not
+  empty (see [Desktop buttons in portal rows](#desktop-buttons-in-portal-rows)).
+  Go to Related Record from the current record reports the stale
+  position with its own error, 101, and stays on the source layout.
   Explicitly choosing the position again selects its new occupant.
   A focused editor follows its record or the blank creation row by
   identity. With no active row or a valid blank creation row, the
@@ -1688,10 +1690,13 @@ the layout's own occurrence still drops a missing position. These are
 OpenMaker safety choices, unmeasured in FileMaker Pro.
 
 If OpenMaker cannot decode the [portal sort](https://github.com/OpenMaker-Dev/openmaker/issues/1748),
-Refresh Portal keeps the last active row number but clears its target.
-The number may be stale. A field on that row reads empty. Set Field and
-Go to Related Record return error 3 for the line and for an item reached
-through it. A portal with no active row still has row number zero.
+Refresh Portal keeps the last active row number but clears its target,
+even the creation row's. The number may be stale. A field on that row,
+or on an item reached through it, gives `?` with calculation error 3
+(see [Desktop buttons in portal rows](#desktop-buttons-in-portal-rows)).
+Set Field and Go to Related Record return error 3 for the line and for
+an item reached through it. A portal with no active row still has row
+number zero.
 An undecodable filter prevents the refresh itself. These are OpenMaker
 safety choices, unmeasured in FileMaker Pro.
 
@@ -2536,9 +2541,20 @@ peer's change made stale, is not the blank creation row. Reads of its
 own fields and of the items reached through it (direct reads and Last,
 and on items Count, List, GetNthRecord and Lookup) give `?` with error
 3 rather than empty or zero, so a script cannot take a failed read for
-an empty line. A clicked row keeps its record until Refresh Object
-forgets it. The blank creation row still reads empty and counts zero.
-What FileMaker reads in this case is unmeasured.
+an empty line. At a stale position Set Field and Go to Related Record
+give their own error, 101. A clicked row keeps its record until Refresh
+Object forgets it. The blank creation row still reads empty and counts
+zero, whether a click or Go to Portal Row chose it. In a portal whose
+order does not decode, the row Go to Portal Row chose counts as the
+creation row only where that order cannot move it. In a scrolling portal
+it follows the saved rows: a sort that does not decode leaves its number
+known, but a filter can change how many saved rows come before it (even
+a filter that decodes can read the row number, which follows the sort).
+There it counts only when no related record is left past the initial
+row. In a portal that does not scroll it comes before the saved rows.
+Each read checks that it is still at that number and fails (3) if not.
+Set Field and Go to Related Record still refuse that row (3). What
+FileMaker reads in these cases is unmeasured.
 
 [FileMaker Pro trials](re/script-runtime.md#a-related-item-beyond-the-portal-row)
 covered one item per line, two relationships in a local file and "Show

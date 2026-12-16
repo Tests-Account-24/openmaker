@@ -1735,11 +1735,29 @@ impl<'a> WorkerHost<'a> {
                             (Some(portal), _) if !portal.ordered && row.row > 0 => {
                                 self.row_of(&portal, row.row)?
                             }
+                            // In an order that does not read, only the
+                            // creation row is found again, and only where
+                            // that order cannot move it.
+                            (Some(portal), Some(PortalIdentity::Creation))
+                                if portal.ordered && row.row > 0 =>
+                            {
+                                match self.fixed_creation_row(&portal)? {
+                                    Some(number) => {
+                                        row.row = number;
+                                        Some(PortalIdentity::Creation)
+                                    }
+                                    None => None,
+                                }
+                            }
                             _ => None,
                         };
                         // In a portal with an order of its own the row keeps
-                        // its record (#192, `Portal::own_order`).
-                        row.bind_after_move(portal.is_some_and(|portal| portal.own_order));
+                        // its record (#192, `Portal::own_order`). One whose
+                        // order does not read stays at its number: a write
+                        // there is refused (3) even on the creation row.
+                        row.bind_after_move(
+                            portal.is_some_and(|portal| portal.own_order && !portal.ordered),
+                        );
                         // Reveal the editor only after the exit triggers
                         // and the row check above (13.24).
                         if portal.is_some() {
