@@ -1756,8 +1756,18 @@ impl OpenMakerApp {
             return false;
         }
         self.error = Some(self.unsaved_record_message(&self.w, (*layout).into(), *record));
-        // A standalone Close Window has no close id to invalidate. Don't
-        // let a later layout reply revive it after the user returns.
+        // A standalone Close Window has no close id to invalidate. A trigger
+        // can still hold it or have returned it for the end of the job.
+        // Neither it nor a layout reply may revive the refused close.
+        let keep = |origin: u32, held: &Held| {
+            origin != self.w.id || !matches!(held, Held::Action(Action::CloseWindow, _))
+        };
+        self.script
+            .held
+            .retain(|_, (origin, held)| keep(*origin, held));
+        self.script
+            .resumes
+            .retain(|(origin, held, ..)| keep(*origin, held));
         if self
             .w
             .after_layout
@@ -5198,6 +5208,80 @@ mod queued_window_tests {
                 app.quit_ready || app.quit_waiting.is_some(),
                 "{exit_application}"
             );
+        }
+    }
+
+    #[test]
+    fn refusing_a_repeated_close_stops_the_first_close_after_its_trigger() {
+        let ctx = egui::Context::default();
+        for approved in [false, true] {
+            let mut app = a_dirty_window_of_two();
+            let (worker, _jobs) = crate::worker::Worker::capture_jobs();
+            app.worker = worker;
+            let mut schema =
+                om_data::host::CalcSchema::new("Tasks", om_data::calc::Locale::en_us());
+            schema.file_options = Some(om_data::meta::FileOptions {
+                window_close: Some(7),
+                ..Default::default()
+            });
+            app.w.calcs.set_schema(Some(std::sync::Arc::new(schema)));
+            app.on_reply(
+                &ctx,
+                crate::worker::Reply::RenderLayout {
+                    layout_id: 1,
+                    result: Box::new(Ok(None)),
+                },
+            );
+            let mut edit = Uncommitted::default();
+            edit.cells.insert(1, Some("keep".into()));
+            app.w.uncommitted = Some((1, 1, edit));
+            app.apply(&ctx, Action::CloseWindow);
+            let token = *app.script.held.keys().next().unwrap();
+            let mut window = crate::scripting::window::Window::default();
+            window.adopt(app.window_state());
+            app.on_script_event(
+                &ctx,
+                ScriptEvent::Paused {
+                    seconds: None,
+                    allow_abort: true,
+                    message: None,
+                },
+            );
+            let approval = || ScriptEvent::Action {
+                token,
+                proceed: true,
+                record: None,
+            };
+            if approved {
+                app.on_script_event(&ctx, approval());
+            }
+            // The page moves off the edited record while OnWindowClose waits.
+            app.w.session.as_mut().unwrap().current = 1;
+            app.apply(&ctx, Action::CloseWindow);
+            assert!(app.error().is_some_and(|s| s.contains("record ID 1")));
+            app.error = None;
+            app.w.session.as_mut().unwrap().current = 0;
+            app.script.paused = None;
+            if !approved {
+                app.on_script_event(&ctx, approval());
+            }
+            app.on_script_event(
+                &ctx,
+                ScriptEvent::Finished {
+                    window: Box::new(window.take_update(true).unwrap()),
+                    globals: Box::default(),
+                    message: None,
+                },
+            );
+            assert!(app.script.saving_record.is_none(), "approved: {approved}");
+            assert!(app.w.deferred_action.is_none());
+            assert_eq!(
+                app.script_edits().unwrap().1.cells[&1].as_deref(),
+                Some("keep")
+            );
+            assert_eq!(app.window_ids(), [FIRST, 2]);
+            app.apply(&ctx, Action::CloseWindow);
+            assert_eq!(app.script.held.len(), 1, "a new close runs its own trigger");
         }
     }
 
