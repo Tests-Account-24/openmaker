@@ -204,7 +204,43 @@ fn a_step_cannot_write_the_empty_substitute_for_an_unreadable_text_cell() {
             ),
         ],
     );
-    let mut root = fixture::tree(&[script], true);
+    // Write through each Get selector, then repeat with identical
+    // literal text. The second result must replace the failed one.
+    let call = |arg: &str| {
+        let mut step = fixture::perform_script(3);
+        step.set_calculation(0, Some(&calc(arg)));
+        step
+    };
+    let report = r#"$$parameter & "/" & Get ( LastError ) & "/" & Tasks::Setting"#;
+    let caller = fixture::script(
+        2,
+        "Call with stored text",
+        vec![
+            fixture::on(86, true),
+            set_field(SETTING, r#""safe""#),
+            call(r#"Tasks::Name & "arg""#),
+            set_field(SETTING, "Get ( ScriptResult )"),
+            set_variable("$failed", report),
+            set_variable("$$literal", "1"),
+            call(r#""?arg""#),
+            set_field(SETTING, "Get ( ScriptResult )"),
+            show(&format!(r#"$failed & " then " & {report}"#)),
+        ],
+    );
+    let callee = fixture::script(
+        3,
+        "Use parameter",
+        vec![
+            fixture::on(86, true),
+            set_field(SETTING, "Get ( ScriptParameter )"),
+            set_variable("$$parameter", r#"Get ( LastError ) & "/" & Tasks::Setting"#),
+            fixture::with_calc(
+                103,
+                r#"If ( $$literal ; "?result" ; Tasks::Name & "result" )"#,
+            ),
+        ],
+    );
+    let mut root = fixture::tree(&[script, caller, callee], true);
     // A lone surrogate in the stored bytes, as in the record rules test.
     let bytes = [0x0e, 0xd8, 0].map(|b| b ^ 0x5a).to_vec();
     root.put(
@@ -231,6 +267,11 @@ fn a_step_cannot_write_the_empty_substitute_for_an_unreadable_text_cell() {
         app.state().is_settled()
     });
     expect(&mut app, "Read stored text", "3/3/3/3/kept/0/?suffix");
+    expect(
+        &mut app,
+        "Call with stored text",
+        "3/safe/3/safe then 0/?arg/0/?result",
+    );
     let file = HbamFile::open(hosted.file()).unwrap();
     let rows = records(&file.key_tree().unwrap(), TABLE);
     assert_eq!(rows[0].text(fixture::COUNT).unwrap().unwrap(), "4");

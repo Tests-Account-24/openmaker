@@ -688,8 +688,16 @@ and OnWindowTransaction, as FileMaker Server's engine answered them
   that reads it, directly or through a copy, gets the same protection.
   A fresh assignment without a failed read clears it for that repetition
   alone ([#2332](https://github.com/OpenMaker-Dev/openmaker/issues/2332)).
-  Script parameters and results do not carry this information
+  A desktop script also remembers the failure with a calculated
+  parameter or an Exit Script result. The protection applies when a
+  step reads Get ( ScriptParameter ) or Get ( ScriptResult ). If the
+  script exits without a result, the caller keeps its previous result
+  and any failure that went with it. A new result replaces both
   ([#2342](https://github.com/OpenMaker-Dev/openmaker/issues/2342)).
+  Perform Script on Server, with or without a callback, refuses a
+  parameter from a failed read with error 3 before sending it. The
+  client cannot tell whether a result received from the server came
+  from a failed read there.
   This is OpenMaker's safeguard
   ([#2291](https://github.com/OpenMaker-Dev/openmaker/issues/2291)).
   FileMaker Pro's behavior on these bytes is unmeasured.
