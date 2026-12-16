@@ -1413,8 +1413,8 @@ final size too: a sub-summary part's note, List view's notice and
 file that does not play and a web viewer's note. So are the texts of a
 PDF's page bar (previous, which page shows, next): zoomed, each egui
 widget there gets the galley egui would lay out for it, rasterized at the
-final size; at 100% it gets its plain text, as before. The Layout mode
-canvas's own captions
+final size; at 100% it gets its plain text, which egui lays out. The
+Layout mode canvas's own captions
 ([#2129](https://github.com/OpenMaker-Dev/openmaker/issues/2129)) keep the
 unzoomed raster.
 
@@ -1439,17 +1439,16 @@ way; the wheel and the scroll bars still scroll them.
 
 A field being typed in lays its text out at the zoom as well, in Form, List
 and Find (`field_galley`, and the single-line editor's layouter), so its text
-stays as sharp as the field's text at rest. An empty editor's placeholder
-is rasterized at the zoom too (`editor_hint`): it is laid out as egui lays
-it out in the editor, cut short at the editor's inner width in a one-line
-editor and wrapped there in a multi-line one, in egui's placeholder gray,
-which egui gives an editor's placeholder at every zoom
-([#2199](https://github.com/OpenMaker-Dev/openmaker/issues/2199)); a
-placeholder cut short keeps the unzoomed raster. At 100% the editor gets
-the placeholder as before. Text `scaled_text` cannot rebuild (justified,
-elided or with leading space) keeps the unzoomed raster in the editor too,
-as do lines that a small zoom and font would put on one pixel row. A new
-zoom brings a scrolling field's insertion point back into view.
+stays as sharp as the field's text at rest; an empty editor's placeholder is
+egui's ([#2128](https://github.com/OpenMaker-Dev/openmaker/issues/2128)). It
+waits for a budget on the font atlas the zoomed rasters fill
+([#2223](https://github.com/OpenMaker-Dev/openmaker/issues/2223)): a long
+placeholder rasterized at 400% overflows the atlas, even while the field's
+text hides it.
+Text `scaled_text` cannot rebuild (justified, elided or with leading space)
+keeps the unzoomed raster in the editor too, as do lines that a small zoom
+and font would put on one pixel row. A new zoom brings a scrolling
+field's insertion point back into view.
 
 Set Zoom Level with Lock on disables View > Actual Size, Zoom In and
 Zoom Out and their shortcuts for that window. A script can still set the
