@@ -4519,6 +4519,30 @@ fn new_record_and_script_assignment_default_a_global_date() {
     for field in [40, 41] {
         assert!(file.cell(TABLE, first.id as u64, field).unwrap().is_none());
     }
+
+    // Without the `?` test the rule is unmeasured. Naming the field must
+    // refuse an assignment as the Self form does, not store it (#1461).
+    let path = folder.file("Unmeasured.fmp12", PASSWORD, |root| {
+        let mut names = fixture::names();
+        for (field, name, input) in [(40, "DayInput", "DayInput"), (41, "OtherDay", "Self")] {
+            fixture::add_field(root, TABLE, field, name, 1, 3, 0, 0x1_0088, 0);
+            names.add_field(TABLE, field, name);
+            let formula = format!("If ( IsEmpty ( {input} ) ; Get ( CurrentDate ) ; {input} )");
+            fixture::add_formula(root, &names, (TABLE, OCCURRENCE), field, 5, &formula);
+        }
+    });
+    let mut provider = opened(&path);
+    for field in [40, 41] {
+        for text in ["", "2/28/2024"] {
+            let error = provider.set_global(TABLE, field, 1, text).unwrap_err();
+            assert_eq!(error.code, Some(3), "field {field}, {text:?}");
+        }
+    }
+    let data = provider
+        .calc_data(&[CalcNeed::Globals { table: TABLE }])
+        .unwrap();
+    assert!(data.globals[&TABLE].get(40, 1).is_none());
+    assert!(data.globals[&TABLE].get(41, 1).is_none());
 }
 
 #[test]
@@ -4561,7 +4585,9 @@ fn global_text_auto_entry_reads_current_or_assigned_self() {
     use om_data::calc::Value;
     use om_data::host::CalcNeed;
 
-    const FIELDS: [(u64, &str, u32, &str); 3] = [
+    // The last two name their own field, plainly and through another
+    // occurrence of the table, and must act as the Self forms do (#1461).
+    const FIELDS: [(u64, &str, u32, &str); 5] = [
         (
             40,
             "Replacing",
@@ -4580,19 +4606,31 @@ fn global_text_auto_entry_reads_current_or_assigned_self() {
             0x1_0088,
             r#"If ( IsEmpty ( Self ) ; "Initial" ; Self )"#,
         ),
+        (
+            43,
+            "Named",
+            0x1_0088,
+            r#"If ( IsEmpty ( Named ) ; "Initial" ; Named )"#,
+        ),
+        (
+            44,
+            "Qualified",
+            0x1_0088,
+            r#"If ( IsEmpty ( Other::Qualified ) ; "Initial" ; Other::Qualified & "!" )"#,
+        ),
     ];
+    const OTHER: u64 = 0xd0_0009;
     let folder = Folder::new("global-text-self");
     let path = folder.file(FILE, PASSWORD, |root| {
+        fixture::add_occurrence(root, OTHER, "Other", TABLE);
+        let mut names = fixture::names();
+        names.add_occurrence(OTHER, "Other", TABLE);
+        for (field, name, ..) in FIELDS {
+            names.add_field(TABLE, field, name);
+        }
         for (field, name, options, formula) in FIELDS {
             fixture::add_field(root, TABLE, field, name, 1, 1, 0, options, 0);
-            fixture::add_formula(
-                root,
-                &fixture::names(),
-                (TABLE, OCCURRENCE),
-                field,
-                5,
-                formula,
-            );
+            fixture::add_formula(root, &names, (TABLE, OCCURRENCE), field, 5, formula);
         }
     });
     let mut provider = opened(&path);
@@ -4613,7 +4651,7 @@ fn global_text_auto_entry_reads_current_or_assigned_self() {
     provider.begin_record_commit().unwrap();
     assert_eq!(provider.write_record(&new).unwrap_err().code, Some(3));
     provider.revert_transaction().unwrap();
-    assert_eq!(values(&mut provider), ["", "", ""]);
+    assert_eq!(values(&mut provider), ["", "", "", "", ""]);
     let create = |provider: &mut NativeProvider| {
         provider.begin_record_commit().unwrap();
         let id = provider
@@ -4623,7 +4661,7 @@ fn global_text_auto_entry_reads_current_or_assigned_self() {
         u64::try_from(id).unwrap()
     };
     let first = create(&mut provider);
-    assert_eq!(values(&mut provider), ["Initial", "Initial", "Initial"]);
+    assert_eq!(values(&mut provider), ["Initial"; 5]);
     provider
         .write_record(&om_data::ScriptWrite {
             record: Some(i64::try_from(first).unwrap()),
@@ -4631,19 +4669,25 @@ fn global_text_auto_entry_reads_current_or_assigned_self() {
             ..new.clone()
         })
         .unwrap();
-    assert_eq!(values(&mut provider), ["Initial", "Initial", "Initial"]);
+    assert_eq!(values(&mut provider), ["Initial"; 5]);
     provider.commit_record_session(false).unwrap();
     for (field, ..) in FIELDS {
         provider.set_global(TABLE, field, 1, "Manual").unwrap();
     }
-    assert_eq!(values(&mut provider), ["Manual!", "Manual", "Manual"]);
+    assert_eq!(
+        values(&mut provider),
+        ["Manual!", "Manual", "Manual", "Manual", "Manual!"]
+    );
     let second = create(&mut provider);
-    assert_eq!(values(&mut provider), ["Manual!!", "Manual", "Manual"]);
+    assert_eq!(
+        values(&mut provider),
+        ["Manual!!", "Manual", "Manual", "Manual", "Manual!!"]
+    );
     provider.commit_record_session(false).unwrap();
     for (field, ..) in FIELDS {
         provider.set_global(TABLE, field, 1, "").unwrap();
     }
-    assert_eq!(values(&mut provider), ["Initial", "Initial", "Initial"]);
+    assert_eq!(values(&mut provider), ["Initial"; 5]);
     provider.close();
     let file = om_hbam::HbamFile::open(&path).unwrap();
     for record in [first, second] {

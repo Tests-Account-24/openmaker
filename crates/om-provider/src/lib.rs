@@ -2269,9 +2269,10 @@ impl NativeProvider {
         let value = match date {
             Some(date) => date,
             None => om_data::rules::global_text_assignment(
+                &schema,
+                table,
                 definition,
                 options.as_ref(),
-                &schema.locale,
                 local,
                 text,
             )?

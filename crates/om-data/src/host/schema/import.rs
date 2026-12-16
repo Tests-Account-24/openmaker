@@ -658,7 +658,7 @@ impl CalcSchema {
 }
 
 /// Call `f` on each direct operand of `expr`.
-fn for_each_child(expr: &mut Expr, mut f: impl FnMut(&mut Expr)) {
+pub(crate) fn for_each_child(expr: &mut Expr, mut f: impl FnMut(&mut Expr)) {
     match expr {
         Expr::List(args)
         | Expr::Call { args, .. }
