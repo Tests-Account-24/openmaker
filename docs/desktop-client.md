@@ -1818,7 +1818,12 @@ offer Show All Records and Unsort on a full, unsorted set
 [Pausing releases Freeze Window](re/script-runtime.md#63-freeze-window-animation)
 so the user sees the script's changes. OpenMaker also releases other
 windows the script froze, since Continue can resume in the window
-where the user clicks it.
+where the user clicks it. When the script resumes, it takes the
+[current state of the other windows in that file](https://github.com/OpenMaker-Dev/openmaker/issues/245)
+too. If the user moved to another record or layout in one of them,
+Select Window sees that change. Continue and the timer wait for
+pending record locks in those windows so the script can read their
+edits. FileMaker Pro's behavior across windows here is unmeasured.
 
 With Allow User Abort on, [Cancel, Esc or Command-period](https://github.com/OpenMaker-Dev/openmaker/issues/1570)
 stops a paused script. Outside a transaction the paused window keeps
