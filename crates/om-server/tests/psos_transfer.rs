@@ -968,10 +968,18 @@ fn sort_by(entries: &[(u64, u64)]) -> ScriptStep {
 /// a field of an occurrence of Notes that no relationship reaches from
 /// Tasks, stays out of the export's groups: the same rows, with 0 (#628).
 /// Before, the export read that entry's key and failed with 103.
+///
+/// Sorted by that entry on "Linked tasks", whose occurrence reaches Stray,
+/// and exported from Tasks, the export reads the entry through Linked
+/// tasks, the occurrence sorted on (#2149): Ship's note "b" and Task 6's
+/// "c" put each in a group of its own, after the records without a note,
+/// as the order has them. Before, reading it from Tasks failed with 103.
 #[test]
 fn grouped_exports_summarize_each_group() {
-    use fixture::{RUNNING, SHARE, STATUS, TOTAL};
+    use fixture::{RUNNING, SHARE, STATUS, TASK, TOTAL};
     const STRAY: u64 = 0xd0_0032;
+    const LINKED: u64 = 0xd0_0033;
+    const LINKED_LAYOUT: u64 = 3;
     use om_transfer::spec::{ExportField, ExportOptions, FieldSpec};
     let at = |field| FieldSpec::new(fixture::OCCURRENCE, field);
     let column = |field, by: Option<u64>| ExportField {
@@ -1016,6 +1024,23 @@ fn grouped_exports_summarize_each_group() {
                     (fixture::OCCURRENCE, NAME),
                 ]),
                 set_variable("$p", "Get ( DocumentsPath ) & \"left-out.tab\""),
+                transfer::export_with(&["$p"], options.clone(), FileType::TabSeparated),
+                fixture::exit_with("Get ( LastError )"),
+            ],
+        ),
+        script(
+            3,
+            "Export after a layout change",
+            vec![
+                fixture::on(86, true),
+                fixture::go_to_layout(LINKED_LAYOUT),
+                sort_by(&[
+                    (STRAY, fixture::BODY),
+                    (fixture::OCCURRENCE, STATUS),
+                    (fixture::OCCURRENCE, NAME),
+                ]),
+                fixture::go_to_layout(fixture::LAYOUT),
+                set_variable("$p", "Get ( DocumentsPath ) & \"linked.tab\""),
                 transfer::export_with(&["$p"], options, FileType::TabSeparated),
                 fixture::exit_with("Get ( LastError )"),
             ],
@@ -1026,6 +1051,33 @@ fn grouped_exports_summarize_each_group() {
     fixture::add_tasks(&mut root, 3..=6);
     fixture::add_calculated(&mut root);
     fixture::add_occurrence(&mut root, STRAY, "Stray", fixture::NOTES);
+    fixture::add_occurrence(&mut root, LINKED, "Linked tasks", fixture::TABLE);
+    fixture::add_relationship(&mut root, 4, (LINKED, NAME), 0, (STRAY, TASK));
+    let linked = om_hbam::slot::uint_segment(LINKED_LAYOUT);
+    root.put(
+        &[&[4], &[5], &linked, &[16]],
+        om_scripts::text_node(&[], "Linked tasks"),
+    );
+    root.put(
+        &[&[4], &[5], &linked, &[2]],
+        OwnedNode::leaf(Vec::new(), fixture::layout_def(LINKED)),
+    );
+    let notes = om_hbam::slot::uint_segment(fixture::NOTES);
+    for (id, body, task) in [(2u64, "b", "Ship"), (3, "c", "Task 6")] {
+        for (field, text) in [(fixture::BODY, body), (TASK, task)] {
+            root.put(
+                &[
+                    &notes,
+                    &[5],
+                    &om_hbam::serial::encode(id),
+                    &om_hbam::slot::uint_segment(field),
+                ],
+                om_scripts::text_node(&[], text),
+            );
+        }
+    }
+    let ids: om_hbam::RidList = (1..=3).collect();
+    root.put(&[&notes, &[0x0d]], ids.to_node(Vec::new()));
     let t = om_hbam::slot::uint_segment(fixture::TABLE);
     for id in 1..=6u64 {
         let status = if id % 2 == 1 { "Open" } else { "Done" };
@@ -1055,6 +1107,12 @@ fn grouped_exports_summarize_each_group() {
     assert_eq!(
         std::fs::read_to_string(layout.0.join("Documents").join("left-out.tab")).unwrap(),
         grouped
+    );
+    assert_eq!(run(&mut client, 3), (0, "0".into()));
+    assert_eq!(
+        std::fs::read_to_string(layout.0.join("Documents").join("linked.tab")).unwrap(),
+        "Done\tTask 4\t4\t4\t1\t26\rOpen\tTask 3\t11\t11\t1\t\r\
+         Done\tShip\t5\t5\t1\t\rDone\tTask 6\t6\t6\t1\t\r"
     );
 
     // The native case: values 10, 20, 30 in groups A, A, B, sorted by the

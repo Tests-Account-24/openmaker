@@ -1369,10 +1369,26 @@ Open items:
   entries left out, and summaries' break fields, a grouped export and
   the layouts the found set is carried to use it: an entry left out stays
   out on a layout whose occurrence reaches its field, so that the found
-  set is never grouped by a key that did not order it [I]. An entry the
-  sort used is not left out later on a layout whose occurrence cannot
-  reach it; reading it there fails with 103
-  ([#2149](https://github.com/OpenMaker-Dev/openmaker/issues/2149)). With
+  set is never grouped by a key that did not order it [I]. The window
+  also keeps the occurrence it was sorted on, and summaries' break fields
+  and a grouped export's group keys read the order's entries through it,
+  on any layout the found set is carried to: an entry the sort used is not
+  left out later on a layout whose occurrence cannot reach it, and a
+  related entry is read from the related record the sort read, even where
+  the new layout's occurrence reaches that table differently. The groups
+  then follow the order the records are in. Leaving such an entry out of
+  the groups instead would group the records by fewer keys than ordered
+  them, so one group could gather records the order keeps apart. This is
+  OpenMaker's choice, following the rule that an entry is judged once;
+  what FileMaker does is unmeasured (script-steps.md 11.10)
+  ([#2149](https://github.com/OpenMaker-Dev/openmaker/issues/2149)). An
+  export reads the sort fields up to the last one it groups by this way,
+  as group keys and as columns; its other columns read from the current
+  layout's occurrence. The export matches a sort field to a group-by
+  field only when both name the same occurrence, so after a layout change
+  it does not group by an entry named through the earlier layout's
+  occurrence, although summaries do
+  ([#2196](https://github.com/OpenMaker-Dev/openmaker/issues/2196)). With
   every entry left out the records keep their order and the window counts
   as sorted, by no field [I]. On the desktop the window's sort still
   names the entry, so summaries and a grouped export do not follow the

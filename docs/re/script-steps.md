@@ -1326,7 +1326,11 @@ container. The step builders could join `tools/fms-script-harness`.
   the error Sort Records reports when it ignores an entry it cannot
   evaluate (11.1.4), the order when it ignores every entry, and whether
   summaries, a grouped export and a later layout whose occurrence can
-  evaluate the entry treat the found set as sorted by it.
+  evaluate the entry treat the found set as sorted by it. After Go to
+  Layout to another occurrence of the table, whether summaries and a
+  grouped export read a related entry the sort used through the
+  occurrence sorted on, through the new layout's occurrence (failing
+  where it has no path), or leave it out.
 - Find: the exact instruction sequence FileMaker Pro sends for several
   requests (11.2.5); the unpacked criterion key for a `KUnknown` table never
   observed.

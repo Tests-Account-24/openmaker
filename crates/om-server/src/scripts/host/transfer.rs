@@ -74,6 +74,30 @@ fn calc_error(e: CalcError) -> TransferError {
     TransferError::new(e.code(), "a value could not be read")
 }
 
+/// The (occurrence, field) of each entry of `window`'s sort, in priority
+/// order ([`ExportSource::sort_fields`]).
+fn sort_fields(window: &Window) -> Vec<(u64, u64)> {
+    window.sort.as_ref().map_or_else(Vec::new, |sort| {
+        sort.spec
+            .fields
+            .iter()
+            .filter_map(|e| Some((e.field.occurrence?, e.field.field)))
+            .collect()
+    })
+}
+
+/// The sort fields an export reads as its group keys: those up to the last
+/// one it groups by, as `om_transfer`'s export takes its group levels
+/// (`export::build`). `ServerExport::values` reads them through the
+/// occurrence the found set was sorted on.
+fn group_keys(window: &Window, options: &ExportOptions) -> Vec<(u64, u64)> {
+    let mut keys = sort_fields(window);
+    let grouped = |key: &(u64, u64)| options.group_by.iter().any(|(f, _)| f.ids() == Some(*key));
+    let depth = keys.iter().rposition(grouped).map_or(0, |last| last + 1);
+    keys.truncate(depth);
+    keys
+}
+
 impl ServerHost {
     /// Export Records (module docs).
     pub(super) fn export_step(&mut self, call: &TransferCall<'_>) -> HostResult {
@@ -101,10 +125,12 @@ impl ServerHost {
         let destination = self
             .destination(&call.paths, call.create_folders)
             .ok_or(ErrorCode(CANNOT_CREATE))?;
+        let group_keys = group_keys(&window, &options);
         let request = ExportRequest::new(options, profile);
         let mut source = ServerExport {
             host: self,
             window,
+            group_keys,
             groups: HashMap::new(),
             positions: HashMap::new(),
         };
@@ -273,6 +299,8 @@ impl ServerHost {
 struct ServerExport<'h> {
     host: &'h mut ServerHost,
     window: Window,
+    /// The sort fields the export groups by ([`group_keys`]).
+    group_keys: Vec<(u64, u64)>,
     /// Group rows' summaries, computed once per (summary, break field)
     /// over the found set: each record's group value
     /// ([`ServerHost::group_summaries`]).
@@ -379,17 +407,7 @@ impl ExportSource for ServerExport<'_> {
     }
 
     fn sort_fields(&mut self) -> om_transfer::Result<Vec<(u64, u64)>> {
-        Ok(self
-            .window
-            .sort
-            .as_ref()
-            .map(|spec| {
-                spec.fields
-                    .iter()
-                    .filter_map(|e| Some((e.field.occurrence?, e.field.field)))
-                    .collect()
-            })
-            .unwrap_or_default())
+        Ok(sort_fields(&self.window))
     }
 
     fn values(
@@ -404,11 +422,27 @@ impl ExportSource for ServerExport<'_> {
             .field(occurrence, field)
             .ok_or_else(|| TransferError::new(102, "The field is missing."))?;
         let reps = ServerHost::repetitions(def);
-        let records = if occurrence == self.window.occurrence {
+        // A group key is read as the sort read it, through the occurrence
+        // the found set was sorted on: the record's own field for any
+        // occurrence of its table, else the field's related records from
+        // there. After a layout change the groups then follow the records'
+        // order, as summaries' do (#2149).
+        let sorted_on = self
+            .window
+            .sort
+            .as_ref()
+            .filter(|_| self.group_keys.contains(&(occurrence, field)))
+            .map(|sort| sort.occurrence);
+        let from = sorted_on.unwrap_or(self.window.occurrence);
+        let own = match sorted_on {
+            Some(_) => table == self.window.table,
+            None => occurrence == from,
+        };
+        let records = if own {
             vec![record]
         } else {
             self.host
-                .related_set(self.window.occurrence, record, occurrence)
+                .related_set(from, record, occurrence)
                 .map_err(calc_error)?
         };
         records
