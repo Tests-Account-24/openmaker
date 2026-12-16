@@ -87,6 +87,35 @@ fn a_file_hosted_from_the_store_reads_as_from_the_file_engine() {
     }
 }
 
+/// A store-engine server stopped as an administrator stops it (its event
+/// log closed, `ServerHandle::close_event_log`, after which the store is
+/// compacted) leaves nothing for the next start on its store folder to
+/// replay (review of #1872, P1-2: with the server's stop taking no
+/// checkpoint, nothing failed). The first start imports the file after its
+/// open's compaction, so only the stop's leaves nothing.
+#[test]
+fn a_server_stopped_cleanly_leaves_nothing_for_the_next_start_to_replay() {
+    let file = TempFile::new("store-engine-stop", &[], true);
+    let store = StoreDir::new("stop");
+    let (_, handle) = start_on_store(&[(FILE, &file)], &store.0, |s| s);
+    assert!(handle.shutdown(Duration::from_secs(10)));
+    handle.close_connections();
+    assert!(handle.close_event_log(Duration::from_secs(10)));
+    drop(handle);
+    // Its serving thread lets go of the store folder's lock as it ends.
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let again = loop {
+        match server::try_start_on_store(&[(FILE, &file)], &store.0) {
+            Ok((_, again)) => break again,
+            Err(why) if why.contains("lock") && Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            Err(why) => panic!("the second start: {why}"),
+        }
+    };
+    assert_eq!(again.store_replayed(), Some(0));
+}
+
 /// The Tasks file with field work deferred for a field whose definition is
 /// gone, which no server can do: the file engine hosts it read-only
 /// (`ReadOnlyCause::DeferredWork`), and so the store engine's answers can

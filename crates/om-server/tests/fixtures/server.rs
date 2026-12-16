@@ -91,6 +91,29 @@ fn bind_files(files: &[(&str, &TempFile)]) -> Server {
 
 /// [`bind_files`] on the engine `settings` name.
 fn bind_files_on(files: &[(&str, &TempFile)], settings: &EngineSettings) -> Server {
+    try_bind_files_on(files, settings).unwrap()
+}
+
+/// [`start_on_store`], or why the server did not start (another server
+/// still holding the store folder's lock among the reasons): for a test
+/// that starts a server again on a store folder another one held.
+pub fn try_start_on_store(
+    files: &[(&str, &TempFile)],
+    store: &std::path::Path,
+) -> Result<(u16, ServerHandle), String> {
+    let settings = EngineSettings::Store {
+        dir: store.to_path_buf(),
+        cache_bytes: 8 << 20,
+        database_folders: Vec::new(),
+    };
+    try_bind_files_on(files, &settings).map(serve)
+}
+
+/// [`bind_files_on`], or why the server did not start.
+fn try_bind_files_on(
+    files: &[(&str, &TempFile)],
+    settings: &EngineSettings,
+) -> Result<Server, String> {
     let config = ServerConfig {
         identity: ServerIdentity {
             name: "openmaker-test".into(),
@@ -109,14 +132,15 @@ fn bind_files_on(files: &[(&str, &TempFile)], settings: &EngineSettings) -> Serv
         record_dir: None,
     };
     let identity = Identity::self_signed(vec!["localhost".into()]).unwrap();
-    let server = Server::bind_on("127.0.0.1:0", config, identity, settings).unwrap();
+    let server =
+        Server::bind_on("127.0.0.1:0", config, identity, settings).map_err(|e| e.to_string())?;
     // Every download and find is answered through the test view too, and
     // checked against the file engine's view, and every operation's writes
     // are checked (docs/server-storage.md 5, "Views", "The operations'
     // transaction").
     #[cfg(debug_assertions)]
     let server = server.checking_reads();
-    server
+    Ok(server)
 }
 
 /// Serve `server` on its own thread.

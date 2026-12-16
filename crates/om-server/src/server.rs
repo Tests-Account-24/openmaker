@@ -1112,6 +1112,16 @@ impl ServerHandle {
         self.schedules.backups().wait_idle(left) && scripts
     }
 
+    /// The entries the store engine's open replayed at the start: `None`
+    /// on the file engine. A clean stop leaves none for the next start
+    /// ([`ServerHandle::close_event_log`]).
+    pub fn store_replayed(&self) -> Option<u64> {
+        match &*self.shared.engine {
+            crate::engine::Engine::Store(engine) => Some(engine.folder().replayed()),
+            crate::engine::Engine::File(_) => None,
+        }
+    }
+
     /// End the event log of a server that has stopped
     /// ([`ServerHandle::shutdown`]) and whose connections have ended
     /// ([`ServerHandle::close_connections`]): wait up to `timeout` for the

@@ -603,6 +603,11 @@ impl StoreFolder {
         }
     }
 
+    /// The entries the open replayed.
+    pub fn replayed(&self) -> u64 {
+        self.opened.replayed
+    }
+
     /// The files the store holds, by name, each with its id: for tests.
     #[cfg(test)]
     pub(crate) fn files(&self) -> Vec<(String, u64)> {
