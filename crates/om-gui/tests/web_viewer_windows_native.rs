@@ -18,7 +18,10 @@
 //! - Then, in another (`card`), the New Window is a card (Dim parent window,
 //!   a close box) over the app's window: its rows' pages are views of the
 //!   app's window where the card shows them, and the app's own page, under
-//!   the card, hides.
+//!   the card, hides. The card is narrow enough for the close box to lie
+//!   over the first row's viewer, whose page starts below the button: on
+//!   Linux a real click (XTest) on the button closes the card, and the
+//!   app's own page is mapped again.
 //!
 //! `tools/xvfb-run.sh -s "-screen 0 1920x1200x24" cargo test -p om-gui --features
 //! web-viewer --test web_viewer_windows_native` on Linux (the windows lie
@@ -57,6 +60,9 @@ const PASS: &str = "OM_WEB_VIEWER_WINDOWS_PASS";
 /// The Tasks starter solution's card word (Dim parent window), with a
 /// close box.
 const CARD: u32 = 0xC010_0010 | 0x0200;
+/// The card's width in points: its close box, at its top right corner,
+/// lies over the first row's viewer (at left 20, `SIZE` wide).
+const CARD_WIDTH: u16 = 220;
 
 /// How the New Window shows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -128,7 +134,8 @@ fn scripts(pass: Pass) -> ScriptCatalog {
     mark.set_text(0, Some("$$second"));
     // Height, width, top and left.
     let new_window = if pass == Pass::Card {
-        let mut card = step(122, &[(1, "400"), (2, "300"), (3, "100"), (4, "100")]);
+        let width = CARD_WIDTH.to_string();
+        let mut card = step(122, &[(1, "400"), (2, &width), (3, "100"), (4, "100")]);
         card.set_number(0, Some(CARD as i32));
         card
     } else {
@@ -318,8 +325,11 @@ fn fail(message: String) -> ! {
 /// What the test asks of the window system: a window and a page are ids.
 #[cfg(target_os = "linux")]
 mod native {
+    use std::time::Duration;
+
     use x11rb::connection::Connection as _;
     use x11rb::protocol::xproto::{self, ConnectionExt as _};
+    use x11rb::protocol::xtest::ConnectionExt as _;
     use x11rb::rust_connection::RustConnection;
 
     use super::{fail, SIZE};
@@ -355,7 +365,7 @@ mod native {
 
         /// The mapped child windows of `parent` the web viewer's size, top
         /// to bottom: one per List row. `None` when they do not share one
-        /// column.
+        /// column. A page under a card's close box starts below it, shorter.
         pub fn pages(&self, parent: u64) -> Option<Vec<u64>> {
             let tree = self.x11.query_tree(parent as u32).ok()?.reply().ok()?;
             let mut pages: Vec<(i16, i16, u32)> = tree
@@ -371,8 +381,8 @@ mod native {
                         .ok()?
                         .map_state
                         == xproto::MapState::VIEWABLE;
-                    (mapped && (geometry.width, geometry.height) == SIZE)
-                        .then_some((geometry.y, geometry.x, child))
+                    let size = geometry.width == SIZE.0 && (1..=SIZE.1).contains(&geometry.height);
+                    (mapped && size).then_some((geometry.y, geometry.x, child))
                 })
                 .collect();
             pages.sort_unstable();
@@ -388,13 +398,14 @@ mod native {
         }
 
         fn color(&self, window: u32) -> Option<[u8; 3]> {
+            let geometry = self.x11.get_geometry(window).ok()?.reply().ok()?;
             let image = self
                 .x11
                 .get_image(
                     xproto::ImageFormat::Z_PIXMAP,
                     window,
-                    (SIZE.0 / 2) as i16,
-                    (SIZE.1 / 2) as i16,
+                    (geometry.width / 2) as i16,
+                    (geometry.height / 2) as i16,
                     1,
                     1,
                     !0,
@@ -437,6 +448,43 @@ mod native {
                 [] => None,
                 _ => fail(format!("more than one other eframe window: {found:x?}")),
             }
+        }
+
+        /// A real click (XTest) at `x`, `y` pixels in `window`. The pointer
+        /// moves, presses and releases from a thread of its own, so that
+        /// the app draws frames in between; `false` when it cannot.
+        pub fn click(&self, window: u64, x: i16, y: i16) -> bool {
+            let Ok(Ok(at)) = self
+                .x11
+                .translate_coordinates(window as u32, self.root, x, y)
+                .map(|c| c.reply())
+            else {
+                return false;
+            };
+            let root = self.root;
+            std::thread::spawn(move || {
+                let (x11, _) = x11rb::connect(None).expect("X display");
+                for (kind, detail) in [
+                    (xproto::MOTION_NOTIFY_EVENT, 0),
+                    (xproto::BUTTON_PRESS_EVENT, 1),
+                    (xproto::BUTTON_RELEASE_EVENT, 1),
+                ] {
+                    x11.xtest_fake_input(
+                        kind,
+                        detail,
+                        x11rb::CURRENT_TIME,
+                        root,
+                        at.dst_x,
+                        at.dst_y,
+                        0,
+                    )
+                    .and_then(|_| x11.flush())
+                    .unwrap_or_else(|e| fail(format!("no XTest click: {e}")));
+                    std::thread::sleep(Duration::from_millis(200));
+                }
+            });
+            println!("clicking at root ({}, {})", at.dst_x, at.dst_y);
+            true
         }
 
         /// Print `window`'s child windows: geometry, mapped, middle color.
@@ -610,13 +658,15 @@ mod native {
         }
 
         /// The containers in `window` the web viewer's size, top to bottom:
-        /// one per List row. `None` when they do not share one column.
+        /// one per List row. `None` when they do not share one column. A
+        /// page under a card's close box starts below it, shorter.
         pub fn pages(&self, window: u64) -> Option<Vec<u64>> {
             let window = self::window(window)?;
-            let size = (f64::from(SIZE.0), f64::from(SIZE.1));
             let mut pages: Vec<(i64, i64, u64)> = containers(&window)
                 .into_iter()
-                .filter(|(_, _, _, w, h)| (w.round(), h.round()) == size)
+                .filter(|(_, _, _, w, h)| {
+                    w.round() == f64::from(SIZE.0) && (1.0..=f64::from(SIZE.1)).contains(&h.round())
+                })
                 .map(|(view, x, y, _, _)| {
                     (
                         y.round() as i64,
@@ -710,6 +760,11 @@ mod native {
                 [] => None,
                 _ => fail(format!("more than one other window: {others:?}")),
             }
+        }
+
+        /// No real click here: the card pass does not click its close box.
+        pub fn click(&self, _window: u64, _x: i16, _y: i16) -> bool {
+            false
         }
 
         /// Print `window`'s containers: frame and whether they show.
@@ -846,6 +901,11 @@ mod native {
                 .collect()
         }
 
+        /// No real click here: the card pass does not click its close box.
+        pub fn click(&self, _window: u64, _x: i16, _y: i16) -> bool {
+            false
+        }
+
         pub fn describe(&mut self, window: u64) {
             eprintln!("WebView2 pages of {window:#x}: {:?}", self.pages(window));
         }
@@ -860,6 +920,9 @@ struct Driver {
     native: native::Native,
     deadline: Instant,
     pass: Pass,
+    pixels_per_point: f32,
+    /// The card's rows' pages, once the card pass clicked its close box.
+    clicked: Option<Vec<u64>>,
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos", windows))]
@@ -936,6 +999,9 @@ impl Driver {
     /// app's own window, once the New Window covers its Form page, which
     /// hides (a page of it still shown would be another column).
     fn step_one_window(&mut self, first: u64) {
+        if let Some(card_pages) = self.clicked.clone() {
+            return self.card_closed(first, &card_pages);
+        }
         let pass = self.pass.name();
         let rows = ROWS.map(|(_, _, color)| color).to_vec();
         let colors = self.page_colors(first);
@@ -967,12 +1033,52 @@ impl Driver {
                  ({rows:?})"
             ));
         }
-        let shot = match self.pass {
-            Pass::Card => "4-card-list",
-            _ => "3-embedded-window-list",
+        if self.pass != Pass::Card {
+            self.native.shot(first, "3-embedded-window-list");
+            println!("PASS ({pass})");
+            std::process::exit(0);
+        }
+        self.native.shot(first, "4-card-list");
+        // The first row's page is shown, below the close box: a click at
+        // the button's middle reaches the card, not the page.
+        let Some(button) = self.app.cards().first().and_then(|c| c.close_box) else {
+            fail("the card has no close box".into());
         };
-        self.native.shot(first, shot);
-        println!("PASS ({pass})");
+        let at = button.center() * self.pixels_per_point;
+        if !self
+            .native
+            .click(first, at.x.round() as i16, at.y.round() as i16)
+        {
+            println!("{pass}: no real click on this platform; the close box is not clicked");
+            println!("PASS ({pass})");
+            std::process::exit(0);
+        }
+        self.clicked = Some(self.native.pages(first).unwrap_or_default());
+    }
+
+    /// After the click on the card's close box: the card closes, its pages
+    /// go, and the app's own page (Form view's) is mapped again. Not its
+    /// color: on X11 a page shown again after it hid stays blank
+    /// ([#2409](https://github.com/OpenMaker-Dev/openmaker/issues/2409)).
+    fn card_closed(&mut self, first: u64, card_pages: &[u64]) {
+        let cards = self.app.cards();
+        let pages = self.native.pages(first);
+        if Instant::now() > self.deadline {
+            self.native.shot(first, "timeout-card-close");
+            self.native.describe(first);
+            fail(format!(
+                "the card's close box did not close it: cards {cards:?}, window {first:#x} \
+                 pages {pages:?}; error {:?}",
+                self.app.error(),
+            ));
+        }
+        let own = matches!(pages.as_deref(), Some([page]) if !card_pages.contains(page));
+        if !cards.is_empty() || !own {
+            return;
+        }
+        println!("card: closed by its close box; window {first:#x}: pages {pages:?}");
+        self.native.shot(first, "5-card-closed");
+        println!("PASS (card)");
         std::process::exit(0);
     }
 }
@@ -981,6 +1087,7 @@ impl Driver {
 impl eframe::App for Driver {
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         eframe::App::ui(&mut self.app, ui, frame);
+        self.pixels_per_point = ui.ctx().pixels_per_point();
         self.step(native::Native::first(frame));
         ui.ctx().request_repaint_after(Duration::from_millis(50));
     }
@@ -1063,6 +1170,8 @@ fn main() {
                 native,
                 deadline: Instant::now() + Duration::from_secs(120),
                 pass,
+                pixels_per_point: 1.0,
+                clicked: None,
             }))
         }),
     );

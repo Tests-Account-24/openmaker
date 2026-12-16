@@ -1145,6 +1145,9 @@ pub struct OpenMakerApp {
     /// in), or a card's own layer (`window_styles.rs`). Web viewers hide
     /// under what egui paints above it (`web_viewers.rs`).
     window_layer: egui::LayerId,
+    /// The close box of the card being drawn, in window points: native web
+    /// views are kept out of it (`web_viewers.rs`).
+    card_close_box: Option<egui::Rect>,
     /// Open the form's file when the app first draws (`open_on_launch`).
     open_on_launch: bool,
     /// The reconnect of a file whose connection was lost (recovery.rs).
@@ -1268,6 +1271,7 @@ impl OpenMakerApp {
             open_file_asking: false,
             viewport_windows: Default::default(),
             window_layer: egui::LayerId::background(),
+            card_close_box: None,
             open_on_launch: false,
             reconnect: None,
             open_file: None,

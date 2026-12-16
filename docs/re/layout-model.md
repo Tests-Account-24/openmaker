@@ -3504,18 +3504,22 @@ OpenMaker's runtime (`om-gui` `web_viewer`, the `web-viewer` feature):
   viewport's native window at the objects' places on the card, clipped to
   the card, and they hide under what egui paints above the card's layer,
   not under that layer itself or its own sublayers (the card's layout and
-  its close box). A viewer under the close box keeps its page: a native
-  view (the X11 backend, macOS, Windows) lies over the close box then, as
-  over a layout's objects stacked above it. The parent's views, and a
-  card's under another card, hide while the card is over them.
+  its close box). A native view (the X11 backend, macOS, Windows) lies
+  over everything egui paints and takes the pointer there, so one under
+  the close box starts below the button: only its shown part is cut, and
+  the page keeps its place. A painted page (the Wayland backend) stays
+  whole under the close box, which paints above it. This is OpenMaker's
+  choice. The parent's views, and a card's under another card, hide while
+  the card is over them.
   [Documented] Claris's "About window styles" describes a card as showing
   the active layout, with scroll bars when the layout is larger, and names
   no object a card leaves out; FileMaker's pages on a card are
   unmeasured. A test checks the native windows in eframe's real event
   loop under Xvfb, and another, on all three desktops, renders a page in a
   second window's List rows, each row its own record's, with native and
-  with embedded viewports, and on a card over the app's window
-  (`tests/web_viewer_windows_native.rs`).
+  with embedded viewports, and on a card over the app's window, whose
+  close box lies over a row's viewer; on Linux a real click on that close
+  box then closes the card (`tests/web_viewer_windows_native.rs`).
 - [Documented] [Claris, Working with web viewers on layouts](https://help.claris.com/en/pro-help/content/web-viewers.html)
   describes pages in Form and List; in Table view only in the header,
   footer and top or bottom navigation parts. On portals: "You can't place a

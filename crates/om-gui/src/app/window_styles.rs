@@ -70,6 +70,8 @@ pub struct CardFrame {
     /// Its parent's layout area, which it dims when `dims`.
     pub parent_area: Rect,
     pub dims: bool,
+    /// Its close box, when it has one.
+    pub close_box: Option<Rect>,
 }
 
 impl OpenMakerApp {
@@ -84,11 +86,13 @@ impl OpenMakerApp {
             .filter_map(|doc| {
                 let card = doc.style.card()?;
                 let parent = self.docs().find(|p| p.id == card.parent)?;
+                let frame = doc.content_rect?;
                 Some(CardFrame {
                     name: doc.title.clone().unwrap_or_default(),
-                    frame: doc.content_rect?,
+                    frame,
                     parent_area: parent.content_rect?,
                     dims: card.dim,
+                    close_box: card.close.then(|| close_box_rect(frame)),
                 })
             })
             .collect()
@@ -468,8 +472,15 @@ impl OpenMakerApp {
             .id_salt(("openmaker-card", card));
         // The card's window paints on the card's layer: its web viewers
         // hide under what egui paints above that layer, not under the layer
-        // itself, which spans the parent's whole layout area.
+        // itself, which spans the parent's whole layout area. Native views
+        // are kept out of its close box.
+        let button = close_layer.map(|_| {
+            let rect = close_box_rect(rect);
+            ctx.layer_transform_to_global(layer)
+                .map_or(rect, |transform| transform * rect)
+        });
         let viewport_layer = std::mem::replace(&mut self.window_layer, layer);
+        let viewport_close_box = std::mem::replace(&mut self.card_close_box, button);
         ui.scope_builder(builder, |ui| {
             ui.set_clip_rect(rect);
             if blocked {
@@ -481,6 +492,7 @@ impl OpenMakerApp {
             });
         });
         self.window_layer = viewport_layer;
+        self.card_close_box = viewport_close_box;
         let mut close = false;
         if let Some(top) = close_layer {
             let ui = &mut ui.new_child(egui::UiBuilder::new().layer_id(top).max_rect(rect));

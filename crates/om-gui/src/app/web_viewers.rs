@@ -40,7 +40,12 @@ impl OpenMakerApp {
             .as_ref()
             .and_then(|s| s.layout)
             .filter(|_| browse);
-        let placements = std::mem::take(&mut self.w.document.web_viewers);
+        let mut placements = std::mem::take(&mut self.w.document.web_viewers);
+        if let Some(button) = self.card_close_box.filter(|_| !web_viewer::composited()) {
+            for placement in &mut placements {
+                keep_clear(placement, button);
+            }
+        }
         // The pages' pop-ups over everything the window drew.
         self.web.paint_popups(ctx, self.w.id);
         let covered = covered_areas(ctx, self.window_layer, &self.w.document.overlays);
@@ -125,6 +130,24 @@ impl OpenMakerApp {
         if self.web.is_waiting() {
             ctx.request_repaint_after(std::time::Duration::from_millis(250));
         }
+    }
+}
+
+/// A native view lies over everything egui draws and takes the pointer
+/// there, so one under a card's close box would hide the button and take
+/// its click ([#2400](https://github.com/OpenMaker-Dev/openmaker/issues/2400)).
+/// Such a view starts below the button instead: only its shown part is
+/// cut, and its page keeps its place. A page Browse paints itself
+/// (`web_viewer::composited`) stays whole, under the close box's layer.
+fn keep_clear(placement: &mut web_viewer::Placement, button: egui::Rect) {
+    // With the button's outline.
+    let button = button.expand(1.0);
+    if placement
+        .rect
+        .intersect(placement.visible)
+        .intersects(button)
+    {
+        placement.visible.min.y = placement.visible.min.y.max(button.max.y);
     }
 }
 
