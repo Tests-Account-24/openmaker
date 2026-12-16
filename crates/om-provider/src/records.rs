@@ -161,14 +161,14 @@ pub(super) fn text_values(record: &om_hbam::Record) -> BTreeMap<u64, String> {
         .cells
         .iter()
         .filter(|(id, _)| **id != MOD_COUNT)
-        .filter_map(|(id, cell)| Some((*id, rule_text(cell)?)))
+        .filter_map(|(id, cell)| Some((*id, stored_cell_text(cell)?)))
         .collect()
 }
 
 /// A styled cell is nested because the formatting subtree follows its
-/// text chunks. Give the ordinary chunk decoder just the text, so a rule
-/// that keeps its previous value leaves the entire stored cell intact.
-fn rule_text(cell: &Cell) -> Option<String> {
+/// text chunks. Give the ordinary chunk decoder just the text for field
+/// rules and finds, leaving the stored cell intact.
+pub(super) fn stored_cell_text(cell: &Cell) -> Option<String> {
     let Cell::Nested(entries) = cell else {
         return cell.text()?.ok();
     };

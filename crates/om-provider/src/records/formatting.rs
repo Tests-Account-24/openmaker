@@ -12,7 +12,8 @@ use std::collections::BTreeMap;
 use std::ops::Range;
 
 use super::{
-    apply_values, error, history, key_bytes, rule_text, Cell, DataError, OwnedNode, MOD_COUNT,
+    apply_values, error, history, key_bytes, stored_cell_text, Cell, DataError, OwnedNode,
+    MOD_COUNT,
 };
 use om_data::rules::{
     PreparedRecord, RecordEnvironment, StoredCell, StoredFormatting, WriteContext, WrittenRuns,
@@ -53,7 +54,7 @@ pub(crate) fn read(node: &OwnedNode) -> (Option<StoredFormatting>, Styles) {
             // Bytes that are not masked SCSU, or chunks that disagree with
             // their header (#2012): unknown, as formatted text is below,
             // so that no calculation reads the cell as empty.
-            if id != MOD_COUNT && rule_text(&Cell::from_owned(child)).is_none() {
+            if id != MOD_COUNT && stored_cell_text(&Cell::from_owned(child)).is_none() {
                 cells.insert(id, StoredCell::Unknown);
             }
             continue;
@@ -70,7 +71,7 @@ pub(crate) fn read(node: &OwnedNode) -> (Option<StoredFormatting>, Styles) {
             }
             // The rules read this text (`text_values`) beside formatting
             // they may not keep.
-            None if rule_text(&Cell::from_owned(child)).is_some() => StoredCell::Unreadable,
+            None if stored_cell_text(&Cell::from_owned(child)).is_some() => StoredCell::Unreadable,
             // Text chunks that disagree with their header: the rules have
             // no text for the cell, and must not read it as empty.
             None => StoredCell::Unknown,
@@ -183,7 +184,7 @@ pub(super) struct Stored {
 /// counts and the order of the styles as [`encode`] gives them.
 pub(super) fn stored(old: &OwnedNode) -> Option<Stored> {
     let cell = Cell::from_owned(old);
-    let text = rule_text(&cell)?;
+    let text = stored_cell_text(&cell)?;
     let units = u32::try_from(text.encode_utf16().count()).ok()?;
     let format = old.child(&[0xff])?;
     let [stream] = format.children.as_slice() else {

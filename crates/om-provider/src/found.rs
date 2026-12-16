@@ -776,22 +776,21 @@ impl NativeProvider {
         let mut keep: Vec<(FieldIndex, Vec<u8>)> = Vec::new();
         let mut remove: Vec<(FieldIndex, Vec<u8>)> = Vec::new();
         // Criteria the client evaluates on the host's candidates.
-        let mut filters: Vec<(usize, Criterion)> = Vec::new();
+        let mut filters: Vec<(&om_hbam::Field, Criterion)> = Vec::new();
         // Criteria on unstored calculations, by field id.
         let mut evaluated: Vec<(u64, Criterion)> = Vec::new();
         let file_language = self.file_language()?;
         for (name, text) in criteria {
-            let index = table
+            let field = table
                 .fields
                 .iter()
-                .position(|f| f.name == *name)
+                .find(|f| f.name == *name)
                 .ok_or_else(|| {
                     DataError::with_code(
                         code::FIELD_MISSING,
                         format!("The table has no field named {name:?}."),
                     )
                 })?;
-            let field = &table.fields[index];
             // Text keyed as the field's index keys it (query-program.md 7.2).
             let context = context.with_text_keys(read_text_keys(field, file_language));
             let criterion = Criterion::parse(text, field.data_type, &context)
@@ -813,7 +812,7 @@ impl NativeProvider {
                 }
             }
             if !plan.exact {
-                filters.push((index, criterion));
+                filters.push((field, criterion));
             }
         }
         // One SimpleFind of the finders that keep records, then one of each
@@ -1305,13 +1304,13 @@ impl NativeProvider {
     }
 
     /// The `candidates` whose stored values every criterion of `filters`
-    /// accepts (by field position), read in batches. A duplicates criterion
+    /// accepts, read in batches. A duplicates criterion
     /// among them already has the host's FindDuplicates finder applied.
     fn filter(
         &mut self,
         table: &Table,
         candidates: &RidList,
-        filters: &[(usize, Criterion)],
+        filters: &[(&om_hbam::Field, Criterion)],
     ) -> Result<RidList, DataError> {
         let order = self.calc_schema_cached()?.locale.date_order;
         let session = self
@@ -1324,10 +1323,16 @@ impl NativeProvider {
             let data = download_records(session, table.id, batch)?;
             let tree = download_tree(std::slice::from_ref(&data))?;
             for row in om_hbam::record::records(&tree, table.id) {
-                let values = row.values_for(table);
-                let accepted = filters.iter().all(|(index, criterion)| {
-                    let value = values.get(*index).cloned().flatten().unwrap_or_default();
-                    criterion.matches(&value, order, &|_| true)
+                let accepted = filters.iter().all(|(field, criterion)| {
+                    // As in the value index, an unused repetition does not
+                    // make a populated field count as empty.
+                    let mut filled = repetition_texts(&row, field)
+                        .filter(|s| !s.is_empty())
+                        .peekable();
+                    if filled.peek().is_none() {
+                        return criterion.matches("", order, &|_| true);
+                    }
+                    filled.any(|value| criterion.matches(&value, order, &|_| true))
                 });
                 if accepted {
                     kept.insert(row.id);
@@ -2037,17 +2042,22 @@ fn client_find_error(table: &Table, error: ClientFindError) -> DataError {
 /// host's indexes read them. A repetition whose key would pass `u64::MAX`
 /// cannot have a cell and is empty ([`om_data::rules::cell_of`]).
 fn field_texts(row: &om_hbam::record::Record, field: &om_hbam::Field) -> Vec<String> {
+    repetition_texts(row, field).collect()
+}
+
+fn repetition_texts<'a>(
+    row: &'a om_hbam::record::Record,
+    field: &'a om_hbam::Field,
+) -> impl Iterator<Item = String> + 'a {
     let repetitions = field
         .decoded_options()
         .map_or(1, |o| o.max_repetitions.max(1));
-    let text = |id: Option<u64>| {
-        id.and_then(|id| row.text(id))
-            .and_then(Result::ok)
+    (1..=repetitions).map(move |n| {
+        om_data::rules::cell_of(field.id, u32::from(n))
+            .and_then(|id| row.cells.get(&id))
+            .and_then(crate::records::stored_cell_text)
             .unwrap_or_default()
-    };
-    (1..=repetitions)
-        .map(|n| text(om_data::rules::cell_of(field.id, u32::from(n))))
-        .collect()
+    })
 }
 
 /// English (21), whose keys a cartesian predicate's values are given in.

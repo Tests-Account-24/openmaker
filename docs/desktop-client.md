@@ -1568,6 +1568,14 @@ finder (a leading wildcard, as in `==*pfel*`) is still tested against the
 stored values in English in those languages
 ([#588](https://github.com/OpenMaker-Dev/openmaker/issues/588)).
 
+When the client builds word or value keys, matches related records or
+checks a wildcard against the records themselves, it reads the text of
+each repetition without its character styles. An unused repetition does
+not make the field empty. FileMaker Pro's handling of styled text in
+these finds is unmeasured. When the host supplies the index, the client
+uses its results. An index built by OpenMaker Server can still miss
+styled text ([#1428](https://github.com/OpenMaker-Dev/openmaker/issues/1428)).
+
 A find on a related field walks each relationship back from the related
 records (query-program.md 6.5): their match values, every stored
 repetition and each nonempty line as stored, are projected for the near
