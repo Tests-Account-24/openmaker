@@ -2992,6 +2992,12 @@ impl RecordPlan {
                         )
                     });
                 }
+                let mut polish = polish;
+                // A global's own name reads its session value, not a row
+                // dependency. Other mentions remain dependencies and refuse.
+                if key == FIELD_FORMULA && auto_enters_global {
+                    global_text_self::read_name_as_self(&schema, table.id, field.id, &mut polish);
+                }
                 analyze_rule(polish, &context, usage).map_err(|e| error(&e))
             };
             let mut global_text_input = None;

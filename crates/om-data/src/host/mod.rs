@@ -73,6 +73,7 @@ pub use data::{
 pub use design::{layout_object_names, ValueListEntry};
 pub use match_keys::{source_match_values, WindowMatch};
 pub use om_query::keys::VALUE_SEPARATORS;
+pub(crate) use schema::for_each_child;
 pub use schema::{
     CalcSchema, ExternalOccurrence, FieldClass, FieldDef, FileSchemaContext, Hop, ImportedFileMap,
     JoinOp, JoinPredicate, LayoutEntry, LayoutField, LayoutKind, OccurrenceDef, RelationshipDef,

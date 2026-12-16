@@ -1070,6 +1070,15 @@ re-enters the default. These formulas require an ordinary local desktop
 file and one repetition. Browse typing and persistence across reopen
 remain separate. See [the native comparison](https://github.com/OpenMaker-Dev/openmaker/issues/1095).
 
+These formulas may name the field instead of using `Self`, plainly or
+through any occurrence of its table, with the same results. The two
+forms were compared in FileMaker Pro only for the global Date default
+below, so this is inferred for Text. When a scripted assignment would run any
+other formula that reads the global's own value, by name or with
+`Self`, the step stops with error 3 rather than storing the assigned
+value. This includes a global Date default without the `?` test
+([#1461](https://github.com/OpenMaker-Dev/openmaker/issues/1461)).
+
 A local desktop global Date can use the replacing rule
 `If ( D = "?" or IsEmpty ( D ) ; Get ( CurrentDate ) ; D )`.
 All three references must name this field in the same occurrence or

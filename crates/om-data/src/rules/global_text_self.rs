@@ -1,11 +1,11 @@
 //! The measured local global Text auto-entry forms that read Self.
 
 use om_calc::eval::{evaluate_formula, Context, MemoryHost};
-use om_calc::{Date, Locale, Value, ValueType};
-use om_formula::{Expr, Opcode};
+use om_calc::{Date, Value, ValueType};
+use om_formula::{Expr, Formula, Opcode};
 use om_hbam::FieldOptions;
 
-use crate::host::{FieldClass, FieldDef};
+use crate::host::{for_each_child, CalcSchema, FieldClass, FieldDef};
 use crate::DataError;
 
 use super::{error, walk, BOOKKEEPING_OPTIONS, INDEX_OPTIONS, VALIDATE_ALWAYS};
@@ -20,6 +20,52 @@ pub(super) enum GlobalTextSelf {
 
 fn self_value(expr: &Expr) -> bool {
     matches!(expr, Expr::Call { op: Opcode::SELF, args } if args.is_empty())
+}
+
+/// Replace each read of global `field` of `table` by name, through any
+/// occurrence of that table, with `Self`. Both read the session value
+/// being assigned or the current one at New Record. FileMaker Pro treated
+/// them alike in a global Date default (auto-entry.md, "A global Date
+/// defaulting to today"); the same for other formulas is inferred. False
+/// when the formula also names the field in another way (a field
+/// reference, a repetition, or an occurrence or key that does not
+/// resolve), which is left unchanged.
+pub(super) fn read_name_as_self(
+    schema: &CalcSchema,
+    table: u64,
+    field: u64,
+    expr: &mut Expr,
+) -> bool {
+    let mut understood = true;
+    rewrite(expr, &mut |node| {
+        let (reference, value) = match &*node {
+            Expr::Field(reference) => (reference, true),
+            Expr::FieldRef(reference) => (reference, false),
+            _ => return,
+        };
+        let id = reference.field.id();
+        if id.is_some_and(|id| id != field) {
+            return;
+        }
+        let read =
+            value && id.is_some() && reference.repetition == 1 && matches!(reference.flags, 0 | 4);
+        match reference.occurrence.id().and_then(|o| schema.table_of(o)) {
+            Some(other) if other.id != table => {}
+            Some(_) if read => {
+                *node = Expr::Call {
+                    op: Opcode::SELF,
+                    args: Vec::new(),
+                }
+            }
+            _ => understood = false,
+        }
+    });
+    understood
+}
+
+fn rewrite(expr: &mut Expr, f: &mut dyn FnMut(&mut Expr)) {
+    f(expr);
+    for_each_child(expr, |child| rewrite(child, f));
 }
 
 fn text_self_branches(expr: &Expr) -> Option<(&str, &Expr)> {
@@ -109,17 +155,18 @@ pub(super) fn classify(
 pub(super) fn unavailable(field: &str) -> DataError {
     DataError::with_code(
         error::UNAVAILABLE,
-        format!("Field {field}: unsupported global Text auto-entry using Self."),
+        format!("Field {field}: unsupported global auto-entry reading its own value."),
     )
 }
 
-/// The session global that a local scripted Set Field proposes. `None`
-/// leaves the supplied value alone, including when replacement is off
-/// and the supplied text is nonempty.
+/// The session global that a local scripted Set Field proposes for
+/// `field` of `table`. `None` leaves the supplied value alone, including
+/// when replacement is off and the supplied text is nonempty.
 pub fn global_text_assignment(
+    schema: &CalcSchema,
+    table: u64,
     field: &FieldDef,
     options: Option<&FieldOptions>,
-    locale: &Locale,
     local: bool,
     proposed: &str,
 ) -> Result<Option<String>, DataError> {
@@ -129,6 +176,11 @@ pub fn global_text_assignment(
     if !proposed.is_empty() && !options.is_some_and(FieldOptions::calculation_replaces_existing) {
         return Ok(None);
     }
+    // Naming the field must not bypass the rule its Self form has (#1461).
+    let mut formula = Formula::clone(formula);
+    if !read_name_as_self(schema, table, field.id, &mut formula.polish) {
+        return Err(unavailable(&field.name));
+    }
     match classify(field, options, &formula.polish, local) {
         GlobalTextSelf::Unused => return Ok(None),
         GlobalTextSelf::Unsupported => return Err(unavailable(&field.name)),
@@ -136,13 +188,13 @@ pub fn global_text_assignment(
     }
     // The admitted expression reads only Self and literals. It does not
     // need a record, clock, or the session's other variables.
-    let mut host = MemoryHost::new(locale.clone(), Date::from_ymd(1, 1, 1).unwrap());
+    let mut host = MemoryHost::new(schema.locale.clone(), Date::from_ymd(1, 1, 1).unwrap());
     let context = Context {
         self_value: Some(Value::text(proposed)),
         result_type: Some(ValueType::Text),
         ..Context::default()
     };
-    let result = evaluate_formula(formula, &mut host, &context);
+    let result = evaluate_formula(&formula, &mut host, &context);
     match result.value {
         Value::Text(text) if result.error.is_none() => Ok(Some(text.as_str().to_owned())),
         _ => Err(DataError::with_code(
