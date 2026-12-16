@@ -52,14 +52,21 @@ fn set_field(field: u64, text: &str) -> ScriptStep {
 
 /// Sort Records [Restore; No dialog] by Tasks fields, ascending.
 fn sort(fields: &[u64]) -> ScriptStep {
+    let entries: Vec<_> = fields.iter().map(|&field| (OCCURRENCE, field)).collect();
+    sort_by(&entries)
+}
+
+/// Sort Records [Restore; No dialog] by (occurrence, field) entries,
+/// ascending.
+fn sort_by(entries: &[(u64, u64)]) -> ScriptStep {
     let spec = SortSpec {
         keep_sorted: true,
         blanks_last: false,
-        fields: fields
+        fields: entries
             .iter()
-            .map(|&field| SortEntry {
+            .map(|&(occurrence, field)| SortEntry {
                 field: SpecField {
-                    occurrence: Some(OCCURRENCE),
+                    occurrence: Some(occurrence),
                     field,
                     repetition: 1,
                 },
@@ -328,6 +335,87 @@ fn server_scripts_compute_summaries_over_the_found_set() {
     for field in [TOTAL, RUNNING, AVERAGE, SHARE, TALLY, LABELS] {
         assert_eq!(server::cell(&records, 1, field), None);
     }
+}
+
+/// A sort entry left out, a field of an occurrence of Notes that no
+/// relationship reaches from Tasks, stays out of the order the window
+/// keeps (#628). GetSummary by it is empty on the first record (Done), as
+/// by any field the found set is not sorted by; the Status subtotal is 6.
+/// With the entry first, a Tasks layout whose occurrence reaches that
+/// occurrence does not group by it either: the subtotal stays 6. Before,
+/// the window kept the whole order, so GetSummary by the left-out field
+/// gave the Status subtotal before it, 6, and on the other layout the
+/// Status subtotal fell to 1 without another sort.
+#[test]
+fn a_left_out_sort_entry_stays_out_of_summaries_and_other_layouts() {
+    const STRAY: u64 = 0xd0_0032;
+    const LINKED: u64 = 0xd0_0033;
+    const LINKED_LAYOUT: u64 = 3;
+    let mut names = fixture::calculated_names();
+    names.add_occurrence(STRAY, "Stray", NOTES);
+    let calc = |text: &str| {
+        let mut ctx = om_formula::Context::new(&names);
+        ctx.occurrence = Some(OCCURRENCE);
+        let compiled = om_formula::compile(text, &ctx).unwrap_or_else(|e| panic!("{text}: {e:?}"));
+        om_scripts::Calculation::new(
+            Some(om_formula::formatted::encode(&compiled.tokens)),
+            om_formula::polish::encode(&compiled.expr),
+        )
+    };
+    let set_var = |name: &str, text: &str| {
+        let mut step = ScriptStep::new(141);
+        step.set_text(0, Some(name));
+        step.set_calculation(1, Some(&calc(text)));
+        step
+    };
+    let by_status = "GetSummary ( Tasks::Total ; Tasks::Status )";
+    let mut exit = ScriptStep::new(103);
+    let last = format!("$r & \" / \" & Get ( LayoutName ) & \" \" & {by_status}");
+    exit.set_calculation(0, Some(&calc(&last)));
+    let body = (STRAY, fixture::BODY);
+    let (status, count) = ((OCCURRENCE, STATUS), (OCCURRENCE, COUNT));
+    let steps = vec![
+        fixture::on(86, true),
+        sort_by(&[status, body, count]),
+        set_var(
+            "$r",
+            &format!(
+                "Get ( LastError ) & \" [\" & GetSummary ( Tasks::Total ; Stray::Body ) & \
+                 \"] \" & {by_status}"
+            ),
+        ),
+        sort_by(&[body, status, count]),
+        set_var(
+            "$r",
+            &format!("$r & \" / \" & Get ( LastError ) & \" \" & {by_status}"),
+        ),
+        fixture::go_to_layout(LINKED_LAYOUT),
+        exit,
+    ];
+    let mut root = tree();
+    root.put(
+        &[&[17], &[5], &uint_segment(6)],
+        script(6, "Left out", steps).encode(),
+    );
+    fixture::add_occurrence(&mut root, STRAY, "Stray", NOTES);
+    fixture::add_occurrence(&mut root, LINKED, "Linked tasks", TABLE);
+    fixture::add_relationship(&mut root, 4, (LINKED, NAME), 0, (STRAY, TASK));
+    let layout = uint_segment(LINKED_LAYOUT);
+    root.put(
+        &[&[4], &[5], &layout, &[16]],
+        text_node(&[], "Linked tasks"),
+    );
+    root.put(
+        &[&[4], &[5], &layout, &[2]],
+        OwnedNode::leaf(Vec::new(), fixture::layout_def(LINKED)),
+    );
+    let file = TempFile::from_tree("psos-left-out", &root);
+    let port = server::start(&file);
+    let (mut client, _) = server::logged_in(port, "client");
+    assert_eq!(
+        run(&mut client, 6),
+        (0, "0 [] 6 / 0 6 / Linked tasks 6".to_string())
+    );
 }
 
 #[test]

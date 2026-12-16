@@ -419,19 +419,9 @@ pub(super) fn pdf(ui: &mut egui::Ui, d: &mut crate::scripting::PdfDialog) -> Opt
             answer = Some(Answer::Pdf(None));
         }
         let save = widgets::dialog_button(ui, "Save", true, chosen.is_some()).clicked();
-        if let (true, Some(path)) = (save || enter, &chosen) {
-            // The PDF is written to this path as text (#2114): one that is
-            // not UTF-8 would name its lookalike, so it is refused.
-            match path.to_str() {
-                Some(text) => {
-                    d.path = text.to_owned();
-                    answer = Some(Answer::Pdf(Some(d.clone())));
-                }
-                None => d.chooser.show_error(format!(
-                    "“{}” cannot be saved to: its path is not valid UTF-8.",
-                    path.display()
-                )),
-            }
+        if let (true, Some(path)) = (save || enter, chosen) {
+            d.path = path;
+            answer = Some(Answer::Pdf(Some(d.clone())));
         }
     });
     answer
@@ -441,14 +431,14 @@ pub(super) fn pdf(ui: &mut egui::Ui, d: &mut crate::scripting::PdfDialog) -> Opt
 mod tests {
     use super::*;
 
-    /// Save Records as PDF refuses a chosen file whose path is not UTF-8:
-    /// as text it would name its lookalike, which would be replaced (review
-    /// of #670, until #2114 carries the native path to the writer).
+    /// Save Records as PDF answers with the chosen file's native path
+    /// (#2114), so a name the chooser shows that is not UTF-8 (#670) is
+    /// saved to as itself, not as its lookalike.
     #[cfg(target_os = "linux")]
     #[test]
-    fn a_pdf_path_that_is_not_utf8_is_refused() {
+    fn a_pdf_path_that_is_not_utf8_is_saved_to_as_itself() {
         use crate::scripting::PdfDialog;
-        use egui_kittest::kittest::{By, Queryable};
+        use egui_kittest::kittest::Queryable;
         use egui_kittest::Harness;
         use std::ffi::OsStr;
         use std::os::unix::ffi::OsStrExt;
@@ -464,7 +454,7 @@ mod tests {
         }
         let dialog = PdfDialog {
             chooser: crate::open_file::SaveChooser::new(dir.clone(), String::new(), "pdf"),
-            path: String::new(),
+            path: std::path::PathBuf::new(),
             current_record: false,
         };
         // The bundled fonts have no U+FFFD: it is drawn as a box.
@@ -491,17 +481,16 @@ mod tests {
             app.run_steps(2);
         };
         save_row(&mut app, 1);
-        assert!(app.state().1.is_none());
-        app.get(
-            By::new()
-                .label_contains("is not valid UTF-8")
-                .include_labels(),
-        );
+        let Some(Answer::Pdf(Some(saved))) = &app.state().1 else {
+            panic!("the row that is not UTF-8 was not saved to");
+        };
+        assert_eq!(saved.path, dir.join(OsStr::from_bytes(b"Bad\xff.pdf")));
+        app.state_mut().1 = None;
         save_row(&mut app, 0);
         let Some(Answer::Pdf(Some(saved))) = &app.state().1 else {
             panic!("the lookalike row was not saved to");
         };
-        assert_eq!(std::path::Path::new(&saved.path), lookalike);
+        assert_eq!(saved.path, lookalike);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

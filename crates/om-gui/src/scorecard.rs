@@ -917,11 +917,13 @@ fn report_card(layout: &Layout, schema: &CalcSchema) -> ReportCard {
         report::object_text(object, occurrence, schema, |piece| {
             let field = match piece {
                 report::Piece::Field(field) => field,
-                // Refused as Save Records as PDF refuses it. A symbol
-                // prints empty here, as a field does: its value needs data.
+                // Refused as Save Records as PDF refuses it. A symbol or
+                // a layout calculation prints empty here, as a field does:
+                // its value needs data.
                 report::Piece::Literal(text) => {
                     report::script_printed(text)?;
-                    return Ok(om_data::host::layout::replace_symbols(text, |_| {
+                    let text = om_data::host::layout::without_calculations(text);
+                    return Ok(om_data::host::layout::replace_symbols(&text, |_| {
                         Some(String::new())
                     }));
                 }

@@ -64,9 +64,9 @@ pub(super) enum Held {
     Key(Box<keystrokes::HeldKey>),
 }
 
-/// OnObjectEnter in the next portal editor depends on the exit being
-/// approved. Keep it with that exit through every stage, including a
-/// pause, instead of starting it with the next queued job.
+/// The next portal editor and any queued typing wait for the exit
+/// decision through every stage, including a pause. A refusal must
+/// undo the move even when the destination has no OnObjectEnter.
 #[derive(Clone, Debug)]
 pub(super) struct RelatedExit {
     left: crate::document::RelatedFocus,
@@ -347,7 +347,7 @@ impl OpenMakerApp {
                 .w
                 .session
                 .as_ref()
-                .and_then(crate::session::Session::preview_position)
+                .and_then(crate::session::Session::planned_preview_position)
                 .map_or(0, |p| p.0),
             mode: self.w.mode.runtime(),
             view: match self.w.view {
@@ -463,9 +463,8 @@ impl OpenMakerApp {
             popovers: self.w.document.popovers().clone(),
             panels: self.w.document.panels.clone(),
             index: session.map_or(0, |s| s.current),
-            preview_page: session
-                .and_then(crate::session::Session::preview_position)
-                .map_or(0, |p| p.0),
+            // The page shown, also while no page of the report draws.
+            preview_page: context.preview_page,
             mode: context.mode,
             view: context.view,
             views: self
@@ -2054,6 +2053,7 @@ impl OpenMakerApp {
             Action::CommitRecord
             | Action::ContinueCloseCommit(_)
             | Action::GoToRecord(_)
+            | Action::GoToRecordInField(..)
             | Action::ExportRecords
             | Action::SaveRecordsAs(_)
             | Action::ImportRecords
@@ -2099,6 +2099,7 @@ impl OpenMakerApp {
             action,
             Action::SelectLayout(_)
                 | Action::GoToRecord(_)
+                | Action::GoToRecordInField(..)
                 | Action::SetMode(_)
                 | Action::ExportRecords
                 | Action::SaveRecordsAs(_)
@@ -2111,7 +2112,7 @@ impl OpenMakerApp {
     /// OnWindowTransaction) does not drop them: they wait for it.
     pub(super) fn after_action(&mut self, ctx: &egui::Context, action: &Action) {
         match action {
-            Action::GoToRecord(_) => {
+            Action::GoToRecord(_) | Action::GoToRecordInField(..) => {
                 self.fire(
                     ctx,
                     TriggerEvent::RecordLoad,
@@ -2264,9 +2265,6 @@ impl OpenMakerApp {
                         && next.portal.is_some()
                         && !left.same_editor(next)
                         && target == Some(next.object)
-                        && self
-                            .trigger_record(TriggerEvent::ObjectEnter, target)
-                            .is_some_and(|trigger| trigger.script.is_some())
                 });
                 let keys = enter.and_then(|_| self.portal_navigation(ctx, left.object));
                 let selected = self

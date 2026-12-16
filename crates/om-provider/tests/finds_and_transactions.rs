@@ -2505,6 +2505,7 @@ fn a_related_sort_orders_by_the_first_related_records_value() {
         let cartesian = 0xd0_0005;
         fixture::add_occurrence(root, cartesian, "All notes", NOTES);
         fixture::add_relationship(root, 4, (OCCURRENCE, NAME), 6, (cartesian, TASK));
+        fixture::add_occurrence(root, 0xd0_0006, "Loose notes", NOTES);
         let notes = uint_segment(NOTES);
         for (id, task, body, due) in [
             (2, "Ship", "z", "12/01/2025"),
@@ -2560,6 +2561,18 @@ fn a_related_sort_orders_by_the_first_related_records_value() {
         assert_eq!(error.code, Some(3), "{field}");
         assert_eq!(ids_of(&all_records(&mut provider, tasks)), before);
     }
+    // No relationship leads from Tasks to Loose notes: that entry is left
+    // out and Name orders the tasks (Claris; #628).
+    provider
+        .change_found_set(
+            tasks,
+            FoundSetChange::Sort(vec![
+                SortField::new("Loose notes::Body", SortOrder::Ascending),
+                SortField::new("Name", SortOrder::Ascending),
+            ]),
+        )
+        .unwrap();
+    assert_eq!(ids_of(&all_records(&mut provider, tasks)), [3, 4, 2, 1]);
     // From the Notes layout, by its related task's unstored number
     // calculation Tasks::Notes (`Count ( Notes::Body )`): note 1 has no
     // task (empty), notes 4 and 5 count 1, notes 2 and 3 count 2.

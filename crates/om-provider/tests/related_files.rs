@@ -396,10 +396,14 @@ fn indexed_date_relationships_find_in_the_related_files_formats() {
 /// A relationship of Related's graph compares text in Related's language,
 /// as its own calculations do (`FileCalc::cx_for`): in a Swedish file
 /// "Wall" is "Vall" (Swedish keys `w` as `v`), in Root's English it is not.
+/// The target, Root's Name, is indexed in Swedish, whose keys OpenMaker
+/// does not build, so the collation alone decides; an English index would
+/// key the two apart (#2044).
 #[test]
 fn a_related_files_relationships_compare_in_its_own_language() {
     let mut root = fixture::tree(&[], true);
     let mut child = fixture::tree(&[], true);
+    fixture::set_field_language(&mut root, TABLE, NAME, 41);
     reference(&mut root, (REMOTE, "Remote Tasks"), 1, "Related");
     reference(&mut child, (BACK, "Back Tasks"), 1, "Root");
     fixture::add_relationship(&mut child, 9, (OCCURRENCE, NAME), 0, (BACK, NAME));
@@ -1883,10 +1887,12 @@ fn imported_layout_creation_uses_the_owner_engine_and_caller_found_set() {
 /// Set Field into it from a layout of Root's own table, and the user's
 /// typing into it on a layout of the related file's table, set it for this
 /// session only. Root's calculations, the related file's own rules (the
-/// auto-entry of a record made there) and its desktop window read it;
-/// Root's global of the same ids keeps its own value, nothing is locked or
-/// committed, and a new session reads the stored value. That FileMaker Pro
-/// keeps it so is inferred (Claris "Global fields"), not measured.
+/// auto-entry of a record made there) and its desktop window under the same
+/// account read it, and its window under another account keeps that
+/// account's (#874); Root's global of the same ids keeps its own value,
+/// nothing is locked or committed, and a new session reads the stored
+/// value. That FileMaker Pro keeps it so is inferred (Claris "Global
+/// fields"), not measured; the account rule is OpenMaker's own.
 #[test]
 fn a_related_files_globals_are_its_session_values() {
     use om_protocol::Opcode;
@@ -1980,17 +1986,54 @@ fn a_related_files_globals_are_its_session_values() {
     assert_eq!(effects(), before);
     let created = provider.create_record(layout, Default::default()).unwrap();
     assert_eq!(value(&created, "Entered"), "typed|Related");
-    // So does its own window; Root's global of the same ids is its own.
+    // Related's window under another account keeps that account's values:
+    // what it sets is not what Related's rules read when Root writes, also
+    // once that window has closed.
+    let mut clerk = provider
+        .open_peer_as(RELATED, fixture::CLERK, fixture::CLERK_PASSWORD)
+        .unwrap();
+    assert_eq!(host.captures.connections(), 2);
+    clerk.set_global(TABLE, SETTING, 1, "clerk-window").unwrap();
+    assert_eq!(
+        shown(clerk.records(own, 0, 1).unwrap(), "Setting"),
+        "clerk-window"
+    );
+    let created = provider.create_record(layout, Default::default()).unwrap();
+    assert_eq!(value(&created, "Entered"), "typed|Related");
+    assert_eq!(
+        Window::new(&mut provider).read(&["Remote Tasks::Setting"]),
+        [(0, "typed".to_string())]
+    );
+    clerk.close();
+    let created = provider.create_record(layout, Default::default()).unwrap();
+    assert_eq!(value(&created, "Entered"), "typed|Related");
+    // Its own window under the same account shares them; Root's global of
+    // the same ids is its own.
     let mut window = provider.open_peer(RELATED).unwrap();
     assert_eq!(
         shown(window.records(own, 0, 1).unwrap(), "Setting"),
         "typed"
     );
+    // What the window sets, the related file's rules read when Root writes
+    // its records (#874), also once that window has closed.
+    window.set_global(TABLE, SETTING, 1, "window").unwrap();
+    let created = provider.create_record(layout, Default::default()).unwrap();
+    assert_eq!(value(&created, "Entered"), "window|Related");
     window.close();
+    let created = provider.create_record(layout, Default::default()).unwrap();
+    assert_eq!(value(&created, "Entered"), "window|Related");
     assert_eq!(
         shown(provider.records(own, 0, 1).unwrap(), "Setting"),
         "root-global"
     );
+    // Closing Root, and its owner of Related, leaves another window's.
+    let mut window = provider.open_peer(RELATED).unwrap();
+    provider.close();
+    assert_eq!(
+        shown(window.records(own, 0, 1).unwrap(), "Setting"),
+        "window"
+    );
+    window.close();
     // Never sent to the host.
     assert_eq!(
         shown(host.open(RELATED).records(own, 0, 1).unwrap(), "Setting"),

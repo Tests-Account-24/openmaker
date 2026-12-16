@@ -559,6 +559,12 @@ fn host(
     for name in &args.listed {
         server = server.listing_file(name);
     }
+    // A debug build runs the store engine's backing as a shadow of every
+    // write when `OM_STORE_SHADOW` asks for it (`om_server::Server`).
+    #[cfg(debug_assertions)]
+    {
+        server = server.shadowing_writes_when_asked()?;
+    }
     let handle = server.handle()?;
     #[cfg(unix)]
     let stopped = stop_on_signals(handle.clone())?;

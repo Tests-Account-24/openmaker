@@ -30,7 +30,15 @@ use om_server::{
 };
 use om_session::Session;
 
-const WAIT: Duration = Duration::from_secs(20);
+/// How long a test waits for the scheduler and its runs, and for a file to
+/// close. A backup flushes every file and folder it writes, and the
+/// flushes wait for the disk when the test's temporary folder is on one:
+/// with other processes writing to the same disk, a run that takes a
+/// fraction of a second took up to 71 s, its thread waiting in the file
+/// system's flush
+/// ([#205](https://github.com/OpenMaker-Dev/openmaker/issues/205)). The
+/// bound only ends a wait for a run that would never end.
+const WAIT: Duration = Duration::from_secs(300);
 
 /// The marker a run of this server writes in an unfinished backup, as
 /// process `pid` started at `started`.
@@ -136,23 +144,42 @@ fn start(
             .with_schedules(schedules)
             .unwrap()
     });
-    assert!(
-        handle.wait_for_schedules(WAIT),
-        "the scheduler did not start"
-    );
+    wait_for_runs(&handle, "the scheduler did not start");
     (port, handle)
 }
 
+/// Wait until the scheduler has started what is due and every run has
+/// ended. Otherwise fail with `what` and the schedules' state: a run still
+/// under way did not end in time, while none under way means the scheduler
+/// never said it had caught up with its clock.
+#[track_caller]
+fn wait_for_runs(handle: &ServerHandle, what: &str) {
+    if !handle.wait_for_schedules(WAIT) {
+        let schedules: Vec<_> = handle
+            .schedules()
+            .into_iter()
+            .map(|s| (s.schedule.name, s.running_since, s.last_run))
+            .collect();
+        panic!(
+            "{what} within {WAIT:?}; (schedule, running since, last run): {schedules:?}; \
+             backups under way: {:?}",
+            handle.running_backups()
+        );
+    }
+}
+
 /// Move `clock` and let the scheduler start and finish what is due.
+#[track_caller]
 fn move_to(handle: &ServerHandle, clock: &ManualClock, now: Zoned) {
     clock.set(now);
-    assert!(handle.wait_for_schedules(WAIT), "runs did not end");
+    wait_for_runs(handle, "runs did not end");
 }
 
 /// Back up now with `schedule` and wait for the run; its folder name.
+#[track_caller]
 fn back_up_now(handle: &ServerHandle, schedule: &str) -> String {
     handle.back_up_now(schedule).unwrap();
-    assert!(handle.wait_for_schedules(WAIT), "the backup did not end");
+    wait_for_runs(handle, "the backup did not end");
     let last = last_run(handle, schedule);
     assert!(last.succeeded() && last.manual, "{last:?}");
     last.result
@@ -305,7 +332,7 @@ fn a_backup_is_filemakers_folder_of_copies_that_open_on_a_server() {
     commit_name(&mut client, "Changed");
     clock.set(at(9, 0) + Duration::from_secs(30));
     handle.back_up_now("Nightly").unwrap();
-    assert!(handle.wait_for_schedules(WAIT));
+    wait_for_runs(&handle, "the backup did not end");
     // The minute's folder exists: the run fails and leaves nothing.
     let failed = last_run(&handle, "Nightly");
     assert!(!failed.succeeded() && failed.error == 800, "{failed:?}");
@@ -571,7 +598,7 @@ fn a_backup_after_a_file_was_replaced_and_opened_again_copies_the_new_file() {
             "file" => server::start_configured_with_handle(&file, configure),
             _ => server::start_on_store(&[(fixture::FILE, &file)], &store, configure),
         };
-        assert!(handle.wait_for_schedules(WAIT), "{engine}");
+        wait_for_runs(&handle, &format!("{engine}: the scheduler did not start"));
         clock.set(at(8, 1));
         let first = back_up_now(&handle, "Copies");
         close_file(&handle, 1);
@@ -746,10 +773,7 @@ fn retention_keeps_the_last_backup_of_a_closed_file() {
                 .with_schedules(vec![backup_schedule("Every", 1)])
                 .unwrap()
         });
-    assert!(
-        handle.wait_for_schedules(WAIT),
-        "the scheduler did not start"
-    );
+    wait_for_runs(&handle, "the scheduler did not start");
     let other_id = handle
         .files()
         .iter()
@@ -816,10 +840,7 @@ fn a_folder_backup_that_leaves_a_file_out_keeps_its_last_backup() {
                 .with_schedules(vec![schedule])
                 .unwrap()
         });
-    assert!(
-        handle.wait_for_schedules(WAIT),
-        "the scheduler did not start"
-    );
+    wait_for_runs(&handle, "the scheduler did not start");
     let other_id = handle
         .files()
         .iter()
@@ -934,10 +955,7 @@ fn a_run_whose_common_folder_changed_deletes_no_old_backup() {
                 .with_schedules(vec![backup_schedule("Every", 1)])
                 .unwrap()
         });
-    assert!(
-        handle.wait_for_schedules(WAIT),
-        "the scheduler did not start"
-    );
+    wait_for_runs(&handle, "the scheduler did not start");
     let other_id = handle
         .files()
         .iter()
@@ -1155,10 +1173,7 @@ fn an_unresolved_save_location_blocks_retention_but_not_an_unrelated_backup() {
                 .with_schedules(vec![schedule])
                 .unwrap()
         });
-    assert!(
-        handle.wait_for_schedules(WAIT),
-        "the scheduler did not start"
-    );
+    wait_for_runs(&handle, "the scheduler did not start");
     // A symlink loop gives the secondary container lookup an I/O error
     // even when the test runner can bypass file permissions.
     std::os::unix::fs::symlink("RC_Data_FMS", real.join("RC_Data_FMS")).unwrap();
@@ -1201,10 +1216,7 @@ fn a_folder_backup_copies_the_files_in_its_folder_alone() {
                 .with_schedules(vec![schedule])
                 .unwrap()
         });
-    assert!(
-        handle.wait_for_schedules(WAIT),
-        "the scheduler did not start"
-    );
+    wait_for_runs(&handle, "the scheduler did not start");
     let databases = backups
         .join(back_up_now(&handle, "Folder"))
         .join("Databases");

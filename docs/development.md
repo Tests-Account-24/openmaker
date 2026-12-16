@@ -844,6 +844,20 @@ Each of these cost a debugging round:
 - Decide "a text field has the keyboard" at the start of the frame: the
   Return that closes a `TextEdit` is still `key_pressed` for handlers drawn
   later in the same frame.
+- A running script owns the window, which drops the user's commands and
+  keys until it ends. After a test clicks OK in a script's dialog, the
+  script still has to end on the worker: wait for `is_settled()` before
+  the next key or click.
+- Where the provider prepares edits (`RecordCapabilities::prepare_edit`,
+  local files too), typing into a closed record first asks the worker to
+  lock it. The text shows and a Tab moves the focus at once, but until the
+  answer the record counts nothing unsaved and `is_settled()` is false:
+  wait for both before checking the edit or acting on it.
+- A frame takes the worker's answers until none is left, so a request one
+  answer sends (a save after a trigger approves) can be answered in the
+  same frame. A test can then never see the state in between, such as
+  `common::saving`: check the state before the input and wait for the
+  end state.
 
 ## Debugging
 

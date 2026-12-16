@@ -6,10 +6,15 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 
 use om_data::calc::eval::{FieldId, NumericAggregate};
+use om_data::calc::ValueType;
 use om_data::found::{code, FindRequest, FoundSet, FoundSetChange, SortField};
+use om_data::host::{FieldClass, FieldDef, TableDef};
 use om_data::rules::RecordNumber;
 use om_data::runtime::Mode;
-use om_data::{DataError, DataProvider, Field, FieldChanges, Record, RecordCreation, ScriptWrite};
+use om_data::{
+    DataError, DataProvider, Field, FieldChanges, FieldKind, Record, RecordCapabilities,
+    RecordCreation, ScriptWrite,
+};
 
 use super::host::transaction::{missing_related_parent, Staged};
 use super::{ScrollRequest, WindowState, WindowUpdate};
@@ -413,7 +418,7 @@ impl Pending {
 /// A new record [`Window::make_new_record`] made, for
 /// [`Window::adopt_new_record`].
 pub(crate) struct NewRecord {
-    record: Record,
+    pub record: Record,
     /// Held in the window's record session.
     session: bool,
     /// Made at once on the host.
@@ -421,6 +426,129 @@ pub(crate) struct NewRecord {
     /// Its place in the found set when it was made, if known
     /// ([`Uncommitted::record_number`]).
     record_number: Option<RecordNumber>,
+}
+
+/// What Duplicate Record (the Records menu's command and the script step)
+/// writes into the copy of a record, by name and by cell, and the container
+/// references the copy took (op87 +1, containers.md 5.1).
+pub(crate) struct DuplicateCopy {
+    pub values: FieldChanges,
+    pub cells: Cells,
+    pub taken: Vec<String>,
+}
+
+impl DuplicateCopy {
+    /// The copy of `record` (`fields` its layout's fields) of `layout`'s
+    /// table, `table` its definitions: the stored fields Browse may change
+    /// and every stored container holding a value, whose data the copy
+    /// references too. An auto-entered value is not copied: the copy's
+    /// own is entered as it is created, a serial number the next one, a
+    /// replacing calculation evaluated on the copy
+    /// (`FieldDef::duplicate_copies`, #473), so no direct write reaches a
+    /// field the provider refuses one into (#1313). In a transaction that
+    /// skips auto-entry (`skips_entry`) the copy enters none, and takes the
+    /// record's values, a serial number's aside, as before [I: FileMaker's
+    /// duplicate there is unmeasured]. Without `table` every field Browse
+    /// may change is copied, and a container field refuses the copy (3).
+    pub fn of(
+        provider: &mut dyn DataProvider,
+        layout: u32,
+        table: Option<&TableDef>,
+        capabilities: &RecordCapabilities,
+        (fields, record): (&[Field], &Record),
+        skips_entry: bool,
+    ) -> Result<Self, DataError> {
+        let container = |field: &Field| field.kind == FieldKind::Container;
+        let Some(table) = table else {
+            if fields.iter().any(container) {
+                return Err(DataError::with_code(
+                    code::UNSUPPORTED,
+                    "Duplicate Record cannot copy a container without the table's definitions.",
+                ));
+            }
+            let values = fields
+                .iter()
+                .zip(&record.values)
+                .filter(|(field, _)| capabilities.can_edit(field))
+                .map(|(field, value)| (field.name.clone(), value.clone()))
+                .collect();
+            return Ok(Self {
+                values,
+                cells: Cells::new(),
+                taken: Vec::new(),
+            });
+        };
+        let stored = |f: &&FieldDef| f.class == FieldClass::Data && f.stored && !f.global;
+        let containers: BTreeSet<&str> = table
+            .fields
+            .values()
+            .filter(stored)
+            .filter(|f| f.value_type == ValueType::Container)
+            .map(|f| f.name.as_str())
+            .collect();
+        let copied: BTreeSet<&str> = table
+            .fields
+            .values()
+            .filter(|f| {
+                if skips_entry {
+                    // A serial number is not copied: the copy takes none
+                    // there, as before #473.
+                    stored(f) && !f.auto_enters_serial()
+                } else {
+                    f.duplicate_copies()
+                }
+            })
+            .map(|f| f.name.as_str())
+            .collect();
+        let values: FieldChanges = fields
+            .iter()
+            .zip(&record.values)
+            .filter(|(field, value)| {
+                capabilities.can_edit(field) && copied.contains(field.name.as_str())
+                    || container(field)
+                        && containers.contains(field.name.as_str())
+                        && value.as_ref().is_some_and(|v| !v.is_empty())
+            })
+            .map(|(field, value)| (field.name.clone(), value.clone()))
+            .collect();
+        let ids: HashMap<&str, u64> = table
+            .fields
+            .values()
+            .map(|f| (f.name.as_str(), f.id))
+            .collect();
+        let cells = values
+            .iter()
+            .filter_map(|(name, value)| Some((*ids.get(name.as_str())?, value.clone())))
+            .collect();
+        let copied: Vec<String> = values
+            .iter()
+            .filter(|(name, _)| containers.contains(name.as_str()))
+            .filter_map(|(_, value)| value.as_ref())
+            .filter(|value| om_data::containers::reference(value).is_some())
+            .cloned()
+            .collect();
+        let mut taken = Vec::new();
+        for reference in copied {
+            if let Err(error) = provider.adjust_container(layout, &reference, 1) {
+                release_containers(provider, layout, &taken);
+                return Err(error);
+            }
+            taken.push(reference);
+        }
+        Ok(Self {
+            values,
+            cells,
+            taken,
+        })
+    }
+}
+
+/// Take back the references `references` name in `layout`'s table library
+/// (op87 -1); a failure only leaves a count off, never data lost.
+fn release_containers(provider: &mut dyn DataProvider, layout: u32, references: &[String]) {
+    for reference in references {
+        let _ = provider.adjust_container(layout, reference, -1);
+    }
 }
 
 /// What [`Window::commit`] writes with, as its caller gave it.
@@ -516,8 +644,10 @@ pub(crate) struct Window {
     pub early_line_totals: HashMap<(u64, u64, FieldId), Vec<NumericAggregate>>,
     /// The record of the active portal row, by its occurrence, as the
     /// step's calculations read it (`Rel::Field` is that row's value;
-    /// `None` on the creation row, where it reads empty).
-    pub row_record: Option<(u64, Option<u64>)>,
+    /// `None` on the creation row, where it reads empty). A row the host
+    /// could not identify is the error its reads fail with: it is not
+    /// the creation row, and an empty read would pass for a verified one.
+    pub row_record: Option<(u64, Result<Option<u64>, om_data::calc::CalcError>)>,
     /// Fallback for Go to Layout [original layout] outside the script's
     /// starting window or without a script frame.
     pub original_layout: Option<u32>,
@@ -1901,6 +2031,51 @@ impl Window {
             session,
             saved,
             record_number,
+        })
+    }
+
+    /// Duplicate Record's write of `copy` ([`DuplicateCopy::of`] the
+    /// current record), as [`Self::make_new_record`] writes a new record:
+    /// held in the session [`Self::open_new_record`] opened (`session`),
+    /// with the creation rules of `RecordCreation::DuplicateRecord`. The
+    /// copy's place in the found set, which a calculation it enters reads
+    /// as Get ( RecordNumber ), is after the records of an unsorted found
+    /// set (script oracle s46-record-number-ae: a duplicate of the first of
+    /// nine stores 10), from the provider's found set as it is now, not the
+    /// window's last read of it. A sorted found set's is unmeasured: the
+    /// copy has none, and such a calculation refuses the save (3).
+    pub fn make_duplicate(
+        &mut self,
+        provider: &mut dyn DataProvider,
+        session: bool,
+        copy: DuplicateCopy,
+        privilege_set: Option<String>,
+    ) -> Result<NewRecord, DataError> {
+        let record_number = self
+            .next_unsorted_record_number(provider)
+            .map(RecordNumber::Window);
+        let DuplicateCopy {
+            values,
+            cells,
+            taken,
+        } = copy;
+        self.make_new_record(
+            provider,
+            session,
+            (values, cells),
+            (privilege_set, record_number),
+            RecordCreation::DuplicateRecord,
+            None,
+        )
+        .inspect_err(|error| {
+            // A coded refusal did not create a record. A transport or
+            // verification failure may have committed: retain its
+            // references rather than risk deleting stored data. A
+            // session's own went with it.
+            if error.code.is_some() && !session {
+                let layout = self.state.layout.unwrap_or_default();
+                release_containers(provider, layout, &taken);
+            }
         })
     }
 

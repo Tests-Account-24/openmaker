@@ -2298,8 +2298,9 @@ It checks, over the change's net edits (`StoreBacking::net`):
    `MAX_INDEX_ENTRY`, 1,019 bytes): a value over 1,000 bytes is written as
    a list of its pieces, whose fences and piece keys under the node's path
    can begin a page, so it costs its path's keys and 7 bytes more (8 from
-   16,512 pieces on, whose last key takes three bytes), where a shorter
-   value costs them and 4. A value held in pieces is counted once, by its
+   16,512 pieces on, whose last key takes three bytes, and 10 from
+   2,113,664 pieces on, whose last key takes four bytes and a length
+   byte), where a shorter value costs them and 4. A value held in pieces is counted once, by its
    length, whenever the change puts a piece of it: also where a list stood
    at its path before the change, which is the same list after it, so that
    no net edit puts the node itself (round 4). That is what the import
@@ -2490,7 +2491,27 @@ shadow on when
 `OM_STORE_SHADOW` is set to anything but `0`; it is off otherwise, as it
 made om-server's suite take 1.9 times as long
 (docs/performance/transaction-backings.md). `OM_STORE_SHADOW_LOG` notes
-each operation's kind and what became of it in a file.
+each operation's kind, what became of it and the hosted file's name in a
+file, a line of tab-separated columns for each. A debug build of
+the server switches the shadow on at its start too when the variable is
+set, without a test server's read and write checks, so that what real
+clients send is run on both backings. There a difference is written to
+the log as an error and never panics: the operation answers as the file
+engine answered it, and what follows its answer (the staged records
+settled, the notices to other clients) happens as without the shadow.
+The notes go to a file the server makes new at its start and keeps open:
+a name that exists, a database's, the name a save makes a hosted
+file's new copy under (`<file>.omsave`), or one that is not plain ASCII
+(which a folder may fold onto one of those) is refused, and the server
+does not start, so that nothing it hosts is written to and no save is kept
+from its copy. A twin whose store has
+grown past twice the pages it was made with and 4,096 more is made
+again from the file engine's tree, since a twin's pages are held in
+memory and none is freed. The comparison runs while the operation holds
+the file for writing, so the file's other clients wait for it, longest
+while a twin is made; and the deferred work a file is opened with at the
+server's start runs before the shadow is on, so it is not compared (the
+same work after a file is closed and opened again is).
 
 Three more things the transaction offers, for op73's field work and the
 deferred work a file is opened with (`engine::field_work`), each what the
@@ -3259,6 +3280,11 @@ rule 4 (section 2), and `submit` reads it for every operation
   notices; the tree keeps the change, as the renamed file holds it, and so
   does everything that follows from it (a commit's records are released);
   and the file takes no more changes (below).
+
+On Windows the server opens the directory for writing with
+`FILE_FLAG_BACKUP_SEMANTICS` and calls `sync_all` on that handle. If the
+open or the flush fails, the outcome is unknown even when flushing the
+file itself succeeded.
 
 After the rename nothing takes the change back. The save records that it
 replaced the file, and that its outcome is unknown until the folder's

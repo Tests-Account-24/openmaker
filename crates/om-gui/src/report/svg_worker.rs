@@ -9,7 +9,7 @@
 //! `catch_unwind` cannot stop. So, as PDF data is read (`om_calc`
 //! `pdf_worker`, #566), om-gui hands each SVG to `om-gui-pdf-worker
 //! --svg`, whose allocator refuses to go [`MEMORY_BUDGET`] past its input
-//! (the worker then aborts), and:
+//! (the worker then aborts, on Linux without a core dump), and:
 //!
 //! - kills it at [`DEADLINE`], which bounds its CPU,
 //! - reads back at most the picture's pixels and a short header,

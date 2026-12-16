@@ -60,6 +60,15 @@ const NOT_TEXT: u64 = 0xd0_0046;
 const LINES: u64 = 45;
 const LINE: u64 = 5;
 const BY_LINE: u64 = 0xd0_0047;
+/// Tasks::Token (a stored Text calculation), Notes::Gate (a global Text
+/// constant), Matched (indexed Text) and Amount (number), and the
+/// occurrences of Notes of `a_global_second_key_relates_by_the_first_key`.
+const TOKEN: u64 = 46;
+const GATE: u64 = 6;
+const MATCHED: u64 = 7;
+const AMOUNT: u64 = 8;
+const BY_GLOBAL: u64 = 0xd0_0048;
+const BY_INDEXED: u64 = 0xd0_0049;
 
 fn names() -> NameTable {
     let mut names = fixture::names();
@@ -75,11 +84,17 @@ fn names() -> NameTable {
     names.add_field(NOTES, DIGITS, "Digits");
     names.add_field(TABLE, LINES, "Lines");
     names.add_field(NOTES, LINE, "Line");
+    names.add_field(TABLE, TOKEN, "Token");
+    names.add_field(NOTES, GATE, "Gate");
+    names.add_field(NOTES, MATCHED, "Matched");
+    names.add_field(NOTES, AMOUNT, "Amount");
     for (occurrence, name) in [
         (BY_TEXT, "ByText"),
         (BY_NUMBER, "ByNumber"),
         (NOT_TEXT, "NotText"),
         (BY_LINE, "ByLine"),
+        (BY_GLOBAL, "ByGlobal"),
+        (BY_INDEXED, "ByIndexed"),
     ] {
         names.add_occurrence(occurrence, name, NOTES);
     }
@@ -873,6 +888,136 @@ fn multiline_text_keys_relate_the_same_records_during_an_edit() {
     }
 }
 
+/// Two equalities, Tasks::Name = Task and Tasks::Token = a second key,
+/// relate task Ship, whose stored Token calculation is empty, to its notes
+/// b-note (Amount 316) and a-note (752) when the second key is a global
+/// Text constant holding Match: only the first equality applies, as in
+/// the client's read (#1438, #1445). The control, an indexed Text field
+/// holding Match in both notes, relates nothing: the related Number is
+/// empty and Go to Related Record gives 101.
+///
+/// FileMaker Pro 26.1.1's local trials (auto-entry.md, "Calculations over
+/// related fields") measured the related Number with an empty calculation:
+/// the global's relationship returned it and the control's did not. Each
+/// first key there matched one related record, and Go to Related Record
+/// was not run, so the two related notes, b-note first, and both steps'
+/// results are inferred. FileMaker Server is unmeasured.
+///
+/// The global's relationship is read by scanning Notes, as it was with
+/// both predicates. Each row changes one thing:
+///
+/// - Long keys: task Ship and a-note keyed by 109 `X`s and `a`, b-note by
+///   109 `X`s and `b`. Only a-note relates, though the value index, which
+///   keeps a key's first 219 bytes, would relate b-note too (#2045).
+/// - Notes::Task indexed in German, which this server cannot key, with no
+///   stored index: both notes still relate, where a read through that
+///   index gives 3 (`server_scripts_follow_relationships`).
+///
+/// What FileMaker relates in these two rows is unmeasured.
+#[test]
+fn a_global_second_key_relates_by_the_first_key() {
+    let mut base = tree();
+    fixture::add_field(&mut base, TABLE, TOKEN, "Token", 2, 1, 0, 0x8000_0000, 0);
+    fixture::add_formula(&mut base, &names(), (TABLE, OCCURRENCE), TOKEN, 5, "Code");
+    fixture::add_field(&mut base, NOTES, GATE, "Gate", 1, 1, 0, 0x0001_0004, 0);
+    fixture::add_field(
+        &mut base,
+        NOTES,
+        MATCHED,
+        "Matched",
+        1,
+        1,
+        0,
+        0x8000_0000,
+        0,
+    );
+    fixture::add_field(&mut base, NOTES, AMOUNT, "Amount", 1, 2, 0, 0, 0);
+    let (tasks, notes) = (uint_segment(TABLE), uint_segment(NOTES));
+    base.put(
+        &[&notes, &[8], &uint_segment(GATE)],
+        text_node(&[], "Match"),
+    );
+    for (record, amount) in [(2, "316"), (3, "752")] {
+        for (field, text) in [(MATCHED, "Match"), (AMOUNT, amount)] {
+            base.put(
+                &[&notes, &[5], &serial::encode(record), &uint_segment(field)],
+                text_node(&[], text),
+            );
+        }
+    }
+    for (id, occurrence, name, second) in [
+        (48, BY_GLOBAL, "ByGlobal", GATE),
+        (49, BY_INDEXED, "ByIndexed", MATCHED),
+    ] {
+        fixture::add_occurrence(&mut base, occurrence, name, NOTES);
+        fixture::add_relationship(&mut base, id, (OCCURRENCE, NAME), 0, (occurrence, TASK));
+        let mut predicate = vec![0];
+        predicate.extend(key(TOKEN));
+        predicate.extend(key(second));
+        base.put(
+            &[&[3], &[0xfb], &[5], &[id], &[3], &[2]],
+            OwnedNode::leaf(Vec::new(), predicate),
+        );
+    }
+    base.put(
+        &[&[17], &[5], &uint_segment(14)],
+        script(
+            14,
+            "Global key",
+            vec![
+                fixture::on(86, true),
+                fixture::go_to_record(1),
+                fixture::go_to_record(4),
+                set_var("$r", "ByGlobal::Amount & \",\" & ByIndexed::Amount"),
+                go_to_related(BY_INDEXED, NOTES_LAYOUT),
+                set_var(
+                    "$r",
+                    "$r & \"|\" & Get ( LastError ) & \",\" & Get ( LayoutTableName )",
+                ),
+                go_to_related(BY_GLOBAL, NOTES_LAYOUT),
+                exit_with(
+                    "$r & \"|\" & Get ( LastError ) & \",\" & Get ( FoundCount ) & \",\" & \
+                     Notes::Body",
+                ),
+            ],
+        )
+        .encode(),
+    );
+    // Notes::Task's index language; the keys of task Ship, b-note and
+    // a-note; the script's result.
+    let long = |last: char| format!("{}{last}", "X".repeat(109));
+    let ship = || ["Ship".to_string(), "Ship".to_string(), "Ship".to_string()];
+    let rows: [(u32, [String; 3], &str); 3] = [
+        (21, ship(), "316,|101,Tasks|0,2,b-note"),
+        (
+            21,
+            [long('a'), long('b'), long('a')],
+            "752,|101,Tasks|0,1,a-note",
+        ),
+        (25, ship(), "316,|101,Tasks|0,2,b-note"),
+    ];
+    for (n, (language, keys, expected)) in rows.into_iter().enumerate() {
+        let mut root = base.clone();
+        fixture::set_field_language(&mut root, NOTES, TASK, language);
+        let cells = [(&tasks, 2, NAME), (&notes, 2, TASK), (&notes, 3, TASK)];
+        for ((table, record, field), text) in cells.into_iter().zip(&keys) {
+            root.put(
+                &[table, &[5], &serial::encode(record), &uint_segment(field)],
+                text_node(&[], text),
+            );
+        }
+        let file = TempFile::from_tree(&format!("psos-related-global-key-{n}"), &root);
+        let port = server::start(&file);
+        let (mut client, _) = server::logged_in(port, "client");
+        assert_eq!(
+            run(&mut client, 14),
+            (0, expected.to_string()),
+            "row {n}: {language} {}",
+            keys[1]
+        );
+    }
+}
+
 #[test]
 fn server_scripts_sort_with_stored_orders() {
     let file = TempFile::from_tree("psos-sort", &tree());
@@ -902,13 +1047,36 @@ fn server_scripts_sort_with_stored_orders() {
     // sort by each task's first related task: refused with 3, the found set
     // left as it was, rather than sorted by each task's own Name (#610). An
     // occurrence of Tasks that no relationship leads to, as a sort kept from
-    // a layout of it names, sorts by the record's own Name.
+    // a layout of it names, sorts by the record's own Name. An occurrence
+    // of Notes that no relationship leads to cannot be evaluated from
+    // Tasks: its entry is left out and Name orders the tasks, with 0
+    // (Claris; #628).
     const MATES: u64 = 0xd0_0030;
     const ALIAS: u64 = 0xd0_0031;
+    const STRAY: u64 = 0xd0_0032;
     let mut joined = tree();
     fixture::add_occurrence(&mut joined, MATES, "Mates", TABLE);
     fixture::add_occurrence(&mut joined, ALIAS, "Alias", TABLE);
+    fixture::add_occurrence(&mut joined, STRAY, "Stray", NOTES);
     fixture::add_relationship(&mut joined, 30, (OCCURRENCE, COUNT), 1, (MATES, COUNT));
+    joined.put(
+        &[&[17], &[5], &uint_segment(21)],
+        script(
+            21,
+            "Stray",
+            vec![
+                sort(&spec(
+                    false,
+                    vec![
+                        entry(STRAY, BODY, false, None),
+                        entry(OCCURRENCE, NAME, false, None),
+                    ],
+                )),
+                exit_with(&format!("Get ( LastError ) & \"|\" & {COUNTS}")),
+            ],
+        )
+        .encode(),
+    );
     joined.put(
         &[&[17], &[5], &uint_segment(13)],
         script(
@@ -938,6 +1106,7 @@ fn server_scripts_sort_with_stored_orders() {
     let (mut client, _) = server::logged_in(port, "client");
     assert_eq!(run(&mut client, 12), (3, "3|3,5,7,1".to_string()));
     assert_eq!(run(&mut client, 13), (0, "0|1,7,5,3".to_string()));
+    assert_eq!(run(&mut client, 21), (0, "0|1,7,5,3".to_string()));
 }
 
 #[test]

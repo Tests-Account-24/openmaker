@@ -579,6 +579,9 @@ pub(crate) enum Action {
     ContinueCloseCommit(u64),
     SelectLayout(u32),
     GoToRecord(u64),
+    /// Records > Go to Record from an entered field. Carry the field
+    /// through the exit triggers and save, restoring it only on success.
+    GoToRecordInField(u64, String),
     GoToPage(u64),
     NewRecord,
     DuplicateRecord,
@@ -1386,7 +1389,7 @@ impl OpenMakerApp {
     /// records have loaded, the data its calculations, portals and their
     /// rows' records read is in (`Calculations::awaiting_data`), no portal
     /// row click waits for its row (`DocumentState::awaiting_portal`), and
-    /// no script runs or is about to (the layout's OnLayoutEnter).
+    /// no script runs or is about to (OnLayoutEnter or a queued Tab).
     pub fn is_settled(&self) -> bool {
         self.w.session.as_ref().is_some_and(|s| {
             // A layout the account may not see loads nothing: its gray
@@ -1397,6 +1400,7 @@ impl OpenMakerApp {
                     && s.pending.is_none()
         }) && !self.script.running
             && self.w.pending_enter.is_none()
+            && !self.navigation_key_pending()
             && !self.w.reconnected
             // A window whose connection is gone reads nothing: it waits
             // for no data.
@@ -2393,6 +2397,7 @@ impl OpenMakerApp {
                             },
                             mode: self.w.mode,
                             session,
+                            document: &self.w.document,
                             find: &self.w.find,
                             tool: self.w.tool,
                             inspector: self.w.inspector,
@@ -3654,9 +3659,17 @@ impl OpenMakerApp {
         self.open_local_with(ctx, file, false);
     }
 
+    /// Whether a launch command (Home's and the File menu's file commands)
+    /// can start, as the File menu's rows for them show. Create New's
+    /// sheet and chooser and File > Open's chooser are modal, as FileMaker
+    /// Pro's sheet and Open dialog are (not measured in detail): no launch
+    /// starts over them, the other one included, so two are never up
+    /// together ([#837](https://github.com/OpenMaker-Dev/openmaker/issues/837)).
     fn can_launch(&self) -> bool {
         self.status == ConnectStatus::Idle
             && self.file_panel.is_none()
+            && self.create_new.is_none()
+            && self.open_file.is_none()
             && self.local_login.is_none()
             && self.change_password.is_none()
             && self.closing.is_none()
@@ -3884,7 +3897,6 @@ impl OpenMakerApp {
         let license = self.use_saved_license;
         match launch {
             Launch::CreateNew => {
-                self.open_file = None;
                 self.create_new = Some(crate::create_new::CreateNewDialog::new());
             }
             Launch::OpenFile { asking } => {
@@ -4087,6 +4099,7 @@ impl OpenMakerApp {
         let layout_keys = !egui::Popup::is_any_open(ui.ctx())
             && self.layout_selection_session(ui.ctx()).is_some();
         let mut commit = false;
+        let mut record_move = Vec::new();
         // Insert's shortcuts, into the field entered (the menu's own
         // availability: Editing only keeps them too).
         let inserts = self.text_field_entered()
@@ -4123,7 +4136,7 @@ impl OpenMakerApp {
                 || (enter_goes_next && crate::keypad::is_enter_press(event))
                 || (return_goes_next && crate::keypad::is_return_press(event))
         };
-        // A commit key that came after typing in the same frame waited for
+        // A commit or record key after typing in the same frame waited for
         // this one: the editor has applied the typing (below). It goes back
         // only in the next frame, and only to the file, mode, layout, record
         // and field it was typed in. Otherwise (a script ran or moved, a
@@ -4328,24 +4341,30 @@ impl OpenMakerApp {
                 }
             }
             if self.w.mode == Mode::Browse {
-                // A field editor applies its keys as it draws, after this,
-                // and only while it has the focus, which a keyboard commit
-                // takes from it before it draws (below). So a commit key
-                // after typing in the same frame waits for the next frame,
-                // with the keys after it, and the editor applies the typing
-                // first.
-                let commit_key = |event: &egui::Event| {
-                    matches!(
-                        event,
-                        egui::Event::Key {
-                            key: Key::Enter,
-                            pressed: true,
-                            modifiers,
-                            ..
-                        } if modifiers.command || modifiers.mac_cmd
-                    ) || (enter_keys && !enter_goes_next && crate::keypad::is_enter_press(event))
+                // The editor applies typing when it draws. A commit or
+                // record move takes focus before then, so defer it and
+                // the following keys if there is still typing to apply.
+                let exit_key = |event: &egui::Event| match event {
+                    egui::Event::Key {
+                        key,
+                        pressed: true,
+                        modifiers,
+                        ..
+                    } => {
+                        (*key == Key::Enter && (modifiers.command || modifiers.mac_cmd))
+                            || (enter_keys
+                                && !enter_goes_next
+                                && crate::keypad::is_enter_press(event))
+                            || [shortcuts::PREVIOUS, shortcuts::NEXT]
+                                .iter()
+                                .any(|shortcut| {
+                                    *key == shortcut.logical_key
+                                        && modifiers.matches_logically(shortcut.modifiers)
+                                })
+                    }
+                    _ => false,
                 };
-                if let Some(at) = input.events.iter().position(commit_key) {
+                if let Some(at) = input.events.iter().position(exit_key) {
                     if typing && input.events[..at].iter().any(edits_text) {
                         hold = Some(input.events.split_off(at));
                     }
@@ -4453,13 +4472,22 @@ impl OpenMakerApp {
                 }
             } else if let Some(session) = &self.w.session {
                 if previous && session.current > 0 {
-                    actions.push(Action::GoToRecord(session.current - 1));
-                }
-                if next {
-                    actions.push(Action::GoToRecord(session.current + 1));
+                    record_move.push(Action::GoToRecord(session.current - 1));
+                } else if next
+                    && session
+                        .total()
+                        .is_some_and(|total| session.current + 1 < total)
+                {
+                    record_move.push(Action::GoToRecord(session.current + 1));
                 }
             }
         });
+        // Surrender focus outside the input lock, exactly as for the
+        // Records menu. A veto must drop the move along with the exit.
+        if browse {
+            self.w.document.menu_leaves_field(ui, &mut record_move);
+        }
+        actions.extend(record_move);
         if let Some(hold) = hold {
             ui.ctx()
                 .data_mut(|data| data.insert_temp(held_id, (frame, typed_in, hold)));
@@ -5000,6 +5028,7 @@ impl OpenMakerApp {
             Action::SelectLayout(_)
                 | Action::OpenNewLayout(_)
                 | Action::GoToRecord(_)
+                | Action::GoToRecordInField(..)
                 | Action::NewRecord
                 | Action::DuplicateRecord
                 | Action::RunButton { .. }
@@ -5638,7 +5667,7 @@ impl OpenMakerApp {
                     ctx.request_repaint();
                 }
             }
-            Action::GoToRecord(index) => {
+            Action::GoToRecord(index) | Action::GoToRecordInField(index, _) => {
                 let moved = self.w.session.as_ref().is_some_and(|s| s.current != index);
                 let key = self
                     .w
@@ -5647,6 +5676,9 @@ impl OpenMakerApp {
                     .and_then(|session| session.go_to(index));
                 self.request_page(ctx, key);
                 if moved {
+                    if let Action::GoToRecordInField(_, field) = &action {
+                        self.w.document.focus = Some(field.clone());
+                    }
                     self.after_action(ctx, &action);
                 }
             }
@@ -9555,9 +9587,6 @@ mod tests {
         }
     }
 
-    /// Home's and the File menu's file commands close the front file first,
-    /// and nothing while another file is open or a layout has unsaved
-    /// changes.
     /// File > Open's and Create New's system panels: a chosen file opens,
     /// or is made and opens, as from OpenMaker's own choosers; with no
     /// panel after all (no portal on the session bus) those choosers ask;
@@ -9646,6 +9675,10 @@ mod tests {
         assert_eq!(std::fs::read(&made).unwrap(), bytes);
     }
 
+    /// Home's and the File menu's file commands close the front file first,
+    /// and nothing while another file is open or a layout has unsaved
+    /// changes. With no file open, none starts over Create New's sheet or
+    /// File > Open's chooser, whose rows the File menu shows disabled.
     #[test]
     fn a_launch_command_closes_the_front_file_only_when_nothing_else_is_lost() {
         let ctx = egui::Context::default();
@@ -9715,6 +9748,47 @@ mod tests {
         assert!(app.w.session.is_none(), "{:?}", app.error);
         assert!(app.windows.is_empty());
         assert!(app.home.on_hosts());
+
+        // File > Create New... and Open... as the File menu shows them.
+        let launch_rows = |app: &OpenMakerApp| {
+            use crate::menu_record::{Recorder, Row};
+            let mut enabled = Vec::new();
+            app.with_menu_context(&ctx, true, true, None, |context| {
+                menubar::menus(context, &mut Vec::new(), &mut |title, rows| {
+                    if title != "File" {
+                        return;
+                    }
+                    let mut chosen = None;
+                    let mut file = Recorder::new(title.into(), &mut chosen, true, false);
+                    rows(&mut file);
+                    enabled.extend(file.rows.into_iter().filter_map(|row| match row {
+                        Row::Item { label, enabled, .. }
+                            if label == om_data::new_file::CREATE_FILE_LABEL
+                                || label == "Open..." =>
+                        {
+                            Some(enabled)
+                        }
+                        _ => None,
+                    }));
+                });
+            });
+            enabled
+        };
+        assert_eq!(launch_rows(&app), [true, true]);
+        // Over Create New's sheet, neither Open nor another launch starts a
+        // second dialog, and the other way round.
+        app.apply(&ctx, Action::ShowCreateNew);
+        assert!(app.create_new.is_some());
+        assert_eq!(launch_rows(&app), [false, false]);
+        app.apply(&ctx, Action::ShowOpenFile);
+        app.apply(&ctx, Action::OpenNetworkFile(String::new()));
+        assert!(app.open_file.is_none() && app.network.is_none());
+        app.create_new = None;
+        app.apply(&ctx, Action::ShowOpenFile);
+        assert!(app.open_file.is_some());
+        assert_eq!(launch_rows(&app), [false, false]);
+        app.apply(&ctx, Action::ShowCreateNew);
+        assert!(app.create_new.is_none() && app.open_file.is_some());
     }
 
     /// File > Close closes the windows its file had when it began, one at

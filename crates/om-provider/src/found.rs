@@ -1372,8 +1372,10 @@ impl NativeProvider {
                             ),
                         ));
                     }
+                    // A field `from` cannot reach adds no column, so its
+                    // entry orders nothing and the rest of the order applies.
                     Some(from) if field.field.contains("::") => {
-                        related.push(self.related_sort_field(from, field)?);
+                        related.extend(self.related_sort_field(from, field)?);
                     }
                     _ => return Err(missing(&field.field)),
                 }
@@ -1432,14 +1434,16 @@ impl NativeProvider {
     /// field of an occurrence of this file's tables that a relationship
     /// path reaches from `from`, a self join's included, sorted by each
     /// record's first related record's value (Claris documents "the value in
-    /// the first matching record"; client-ui.md, Sort Records). A related
-    /// file's table, an unrelated occurrence, a summary or a container
-    /// field is refused (3).
+    /// the first matching record"; client-ui.md, Sort Records). `None` for
+    /// an occurrence of another table that no relationship reaches, which
+    /// the sort leaves out (`om_data::host::unreachable_sort_field`). A
+    /// related file's table, another unrelated occurrence, a summary or a
+    /// container field is refused (3).
     fn related_sort_field(
         &mut self,
         from: u64,
         sort: &SortField,
-    ) -> Result<RelatedSort, DataError> {
+    ) -> Result<Option<RelatedSort>, DataError> {
         let name = sort.field.as_str();
         let missing = || {
             DataError::with_code(
@@ -1471,30 +1475,40 @@ impl NativeProvider {
             .table(table)
             .and_then(|t| t.field_by_name(field_name))
             .ok_or_else(missing)?;
-        if !matches!(
+        let sorts = matches!(
             field.kind,
             om_hbam::FieldKind::Normal | om_hbam::FieldKind::Calculation
-        ) || field.data_type == om_hbam::DataType::Container
+        ) && field.data_type != om_hbam::DataType::Container;
+        let (id, kind) = (field.id, sort_kind(field.data_type));
+        let schema = if occurrence == from {
+            None
+        } else {
+            Some(self.calc_schema_cached()?)
+        };
+        if schema
+            .as_ref()
+            .is_some_and(|schema| om_data::host::unreachable_sort_field(schema, from, occurrence))
         {
+            return Ok(None);
+        }
+        if !sorts {
             return Err(unsupported(
                 "only a related text, number, date or time field sorts.",
             ));
         }
-        let (id, kind) = (field.id, sort_kind(field.data_type));
-        if occurrence != from {
-            let schema = self.calc_schema_cached()?;
+        if let Some(schema) = schema {
             let path = schema
                 .path(from, occurrence)
                 .ok_or_else(|| unsupported("its occurrence is not related to the layout's."))?;
             check_sort_path(&schema, &path)?;
         }
-        Ok(RelatedSort {
+        Ok(Some(RelatedSort {
             name: name.to_owned(),
             occurrence,
             field: id,
             kind,
             custom_order: sort.value_list.is_some(),
-        })
+        }))
     }
 
     /// Each of `records`' value of each `related` sort field, as `Rel::field`

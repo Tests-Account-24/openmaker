@@ -6,7 +6,7 @@
 //! carries on.
 
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use egui::load::{ImagePoll, SizeHint};
@@ -16,6 +16,20 @@ fn worker() -> &'static Path {
     Path::new(env!("CARGO_BIN_EXE_om-gui-pdf-worker"))
 }
 
+/// How long past [`DEADLINE`] a picture may take to fail. The worker is
+/// killed at the deadline; its reaping (its memory freed, up to the
+/// budget) and the threads that wait for it follow, which took up to 2.5 s
+/// on 24 cores at a load average of about 110.
+const PAST_DEADLINE: Duration = Duration::from_secs(10);
+
+/// The worker draws one picture at a time in a process (`svg_worker`), so
+/// tests run side by side would wait for each other's pictures, and count
+/// that wait against [`DEADLINE`]. Each test holds this.
+fn one_at_a_time() -> MutexGuard<'static, ()> {
+    static ONE: Mutex<()> = Mutex::new(());
+    ONE.lock().unwrap_or_else(|e| e.into_inner())
+}
+
 fn svg(body: &str) -> Vec<u8> {
     format!(r#"<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256">{body}</svg>"#)
         .into_bytes()
@@ -23,6 +37,7 @@ fn svg(body: &str) -> Vec<u8> {
 
 #[test]
 fn the_worker_draws_ordinary_svg_and_contains_what_has_no_bound() {
+    let _one = one_at_a_time();
     // Red above blue, at the size asked for and at the SVG's own (288 dpi).
     let stripes = br#"<svg xmlns="http://www.w3.org/2000/svg" width="28" height="10"><rect width="28" height="5" fill="red"/><rect y="5" width="28" height="5" fill="blue"/></svg>"#;
     let (w, h, rgba) = draw_with(worker(), stripes, Some([56, 20]), Unsupported::Refuse).unwrap();
@@ -80,7 +95,7 @@ fn the_worker_draws_ordinary_svg_and_contains_what_has_no_bound() {
         let error =
             draw_with(worker(), &data, Some([1024, 1024]), Unsupported::Refuse).unwrap_err();
         assert!(
-            started.elapsed() < DEADLINE + Duration::from_secs(5),
+            started.elapsed() < DEADLINE + PAST_DEADLINE,
             "{name}: {:?}",
             started.elapsed()
         );
@@ -93,6 +108,7 @@ fn the_worker_draws_ordinary_svg_and_contains_what_has_no_bound() {
 /// there, while the window carries on.
 #[test]
 fn browse_draws_svg_in_the_worker() {
+    let _one = one_at_a_time();
     om_gui::report::svg_worker::set_default(worker().to_path_buf());
     let ctx = egui::Context::default();
     om_gui::svg_loader::install(&ctx);
@@ -109,10 +125,7 @@ fn browse_draws_svg_in_the_worker() {
             match ctx.try_load_image(&uri, hint) {
                 Ok(ImagePoll::Ready { image }) => break Ok(image),
                 Ok(ImagePoll::Pending { .. }) => {
-                    assert!(
-                        started.elapsed() < DEADLINE + Duration::from_secs(5),
-                        "{name}"
-                    );
+                    assert!(started.elapsed() < DEADLINE + PAST_DEADLINE, "{name}");
                     std::thread::sleep(Duration::from_millis(5));
                 }
                 Err(error) => break Err(error.to_string()),

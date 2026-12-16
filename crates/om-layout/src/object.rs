@@ -1006,21 +1006,13 @@ impl LayoutObject {
     /// token stores a BE u16 table-key length, table key, byte field-key length
     /// and field key.
     /// Unknown text remains unresolved rather than becoming a guessed field.
+    /// The tokens are those of [`Self::stored_merge_field_ranges`], in
+    /// order, so each name resolved for one is its token's.
     pub fn merge_field_specs(&self) -> Vec<FieldSpec> {
-        let Some(text) = self.merge_text() else {
-            return Vec::new();
-        };
-        let mut out = Vec::new();
-        for token in text
-            .split("<<")
-            .skip(1)
-            .filter_map(|s| s.split_once(">>").map(|p| p.0))
-        {
-            if let Some(spec) = merge_field_spec(token) {
-                out.push(spec);
-            }
-        }
-        out
+        let text = self.merge_text().unwrap_or_default();
+        crate::merge_field_ranges(text)
+            .filter_map(|range| merge_field_spec(&text[range.start + 2..range.end - 2]))
+            .collect()
     }
 
     pub fn script_step(&self) -> Option<&ScriptStep> {
