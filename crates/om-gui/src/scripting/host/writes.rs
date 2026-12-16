@@ -365,7 +365,7 @@ impl WorkerHost<'_> {
                     && direct_set_field
                     && Some(field.occurrence) == self.s.file.occurrence
                     && def.auto_enter.is_some()
-                    && matches!(value, Value::Text(t) if !t.is_plain())
+                    && value.as_text().is_some_and(|t| !t.is_plain())
                     && !state.uncommitted.new
                     && state.uncommitted.related.is_empty()
                     && self.s.file.transaction.is_none()

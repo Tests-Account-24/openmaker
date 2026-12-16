@@ -200,7 +200,7 @@ fn order(candidate: &Value, kept: &Value, cx: &Ctx) -> Comparison {
 /// compares unordered with a date, other text (`abc`, `9999999`) is
 /// incomparable [inference from the oracle answers].
 fn date_like(v: &Value) -> bool {
-    let Value::Text(t) = v else {
+    let (Value::Text(t) | Value::InvalidDate(t)) = v else {
         return false;
     };
     let mut runs = 0;
