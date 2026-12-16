@@ -853,9 +853,12 @@ impl SessionInfo {
                 self.now
                     .map_or_else(|| today(self.utc_offset), |t| t.date()),
             ))),
+            // The clock style survives `+ 1` and `- 1`, a timestamp's time
+            // of day does not (calc-functions.md 6.1.4).
             CURRENT_TIME => Some(Ok(Value::Time(
                 self.now
-                    .map_or_else(|| time_of_day(self.utc_offset), |t| t.time_of_day()),
+                    .map_or_else(|| time_of_day(self.utc_offset), |t| t.time_of_day())
+                    .with_style(TimeStyle::Clock),
             ))),
             CURRENT_TIMESTAMP => Some(match self.now {
                 Some(t) => Ok(Value::Timestamp(t)),

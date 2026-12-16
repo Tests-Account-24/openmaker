@@ -292,9 +292,16 @@ both file and system. Afternoon times included PM and omitted zero
 seconds. Other formats, client scripts on hosted files and mobile use
 are inferred. Scripts running on OpenMaker Server still use elapsed
 time ([#1517](https://github.com/OpenMaker-Dev/openmaker/issues/1517)).
-Arithmetic still produces elapsed time even with CurrentTime on the left
-([#1514](https://github.com/OpenMaker-Dev/openmaker/issues/1514),
-[FileMaker comparison](re/calc-functions.md#614-currenttime-as-text)).
+Adding a number to CurrentTime or subtracting one from it keeps the
+clock format, as measured for `+ 0`, `+ 1` and `- Seconds ( t )`.
+With the number on the left, or for the time of a timestamp, the sum
+is elapsed ([FileMaker comparison](re/calc-functions.md#614-currenttime-as-text)).
+OpenMaker gives the clock reading its own time style, which displays as
+a time of day. Not measured: the style also survives a chained sum
+(`t + 1 + 1`) and `GetAsTime ( t )`, while sums with text or another
+time and `Abs ( t )` stay elapsed, and so does a sum that leaves the
+day (`24:00:00`, `-0:00:01`), whose clock form would read back as
+another time.
 
 Insert Current Date, Insert Current Time, Insert Current User Name,
 Insert Text and Insert Calculated Result resolve a
