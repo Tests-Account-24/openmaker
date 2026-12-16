@@ -1432,7 +1432,10 @@ wins even if its key comes later in the list.
 [U] Duplicate first keys on the related side with a global second
 target, other predicate orders and types, a global as the only target,
 an edit to the second key alone, replacement, other formulas, sorted
-relationships and hosted files.
+relationships and hosted files. Also the relationship stored from the
+related table to the local one, and a local first key with option bits
+other than index and bookkeeping ones, such as the replacement bit without a formula
+([#1444](https://github.com/OpenMaker-Dev/openmaker/issues/1444)).
 
 **Lines on the related side
 ([#1437](https://github.com/OpenMaker-Dev/openmaker/issues/1437)).**

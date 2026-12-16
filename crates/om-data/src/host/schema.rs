@@ -970,9 +970,26 @@ impl CalcSchema {
         self.path_for(from, to, true)
     }
 
+    /// Whether an ordinary read from `from` relates `to`'s records over
+    /// one relationship by its first equality alone
+    /// ([#1438](https://github.com/OpenMaker-Dev/openmaker/issues/1438)).
+    /// A write that saves a value read over that relationship may select
+    /// it the same way only where this holds, so that the saved value is
+    /// the one later reads return. Other shapes, such as the relationship
+    /// stored from `to` to `from`, are unmeasured and keep both equalities
+    /// ([#1444](https://github.com/OpenMaker-Dev/openmaker/issues/1444)).
+    pub(crate) fn reads_by_first_key_only(&self, from: u64, to: u64) -> bool {
+        let predicates = |read| match self.path_for(from, to, read).as_deref() {
+            Some([hop]) => hop.predicates.len(),
+            _ => 0,
+        };
+        predicates(true) == 1 && predicates(false) == 2
+    }
+
     /// In the unsorted local trial Pro still returned the related
     /// Number with an empty calculation or global (file-metadata.md
-    /// 4.3). Limit that inference to the measured pair of equalities.
+    /// 4.3). Limit that inference to the measured pair of equalities,
+    /// read from the relationship's left side.
     fn reads_by_first_key(&self, relationship: &RelationshipDef) -> bool {
         let [first, second] = relationship.predicates.as_slice() else {
             return false;

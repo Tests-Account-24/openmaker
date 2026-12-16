@@ -10097,12 +10097,14 @@ fn related_hop(
     } else {
         None
     };
-    // Each formula reaches this check with the full path. A second
-    // reader outside this case still fails the global check below.
+    // Each formula reaches this check with the full path. The hop is
+    // shortened only where ordinary reads shorten it, so that they
+    // return the Number saved here
+    // ([#1444](https://github.com/OpenMaker-Dev/openmaker/issues/1444)).
+    // A second reader outside this case still fails the global check below.
     let first_key_only = direct_number
-        && schema.table_of(context).is_some_and(|t| t.id != to.table)
-        && schema.table_context(to.table).is_none()
-        && has_global_second_key(hop, fields, to_table, field);
+        && schema.reads_by_first_key_only(context, occurrence)
+        && writes_by_first_key(hop, fields, to_table, field);
     let mut matches = Vec::new();
     let predicates = if first_key_only {
         &hop.predicates[..1]
@@ -10149,9 +10151,13 @@ fn related_hop(
 
 /// Pro selected a related Number by the ordinary Text key alone, even
 /// with an empty calculated key or an empty global (auto-entry.md,
-/// Calculations over related fields). The first equality and the stored
-/// Number still pass the usual type, storage and repetition checks.
-fn has_global_second_key(
+/// Calculations over related fields). The relationship's shape is the
+/// one ordinary reads select by that key
+/// ([`CalcSchema::reads_by_first_key_only`]). This adds what the write
+/// itself needs: it reads a stored Number data field, gives the first
+/// key, and computes the second. The first equality and the Number still
+/// pass the usual type, storage and repetition checks.
+fn writes_by_first_key(
     hop: &crate::host::Hop,
     fields: &BTreeMap<u64, PlannedField>,
     target: &crate::host::TableDef,
@@ -10160,29 +10166,19 @@ fn has_global_second_key(
     let [first, second] = hop.predicates.as_slice() else {
         return false;
     };
-    !hop.sorted()
-        && target
-            .fields
-            .get(&read)
-            .is_some_and(|f| f.value_type == ValueType::Number && f.class == FieldClass::Data)
+    target
+        .fields
+        .get(&read)
+        .is_some_and(|f| f.value_type == ValueType::Number && f.class == FieldClass::Data)
         && fields
             .get(&first.left)
             .is_some_and(|f| f.given() && f.data_type == DataType::Text)
-        && target
-            .fields
-            .get(&first.right)
-            .is_some_and(|f| f.class == FieldClass::Data)
         && fields.get(&second.left).is_some_and(|f| {
             f.stored_calculation()
                 && f.data_type == DataType::Text
-                && f.options.options == 0x8000_0000
                 && f.options.max_repetitions == 1
                 && f.expression.is_some()
         })
-        && target
-            .fields
-            .get(&second.right)
-            .is_some_and(crate::host::FieldDef::is_constant_text_global)
 }
 
 fn single_line_key(value: &str) -> bool {
@@ -14426,6 +14422,7 @@ mod tests {
             left,
             right,
         };
+        let unrelated = file.clone();
         file.add_relationship(RelationshipDef::new(
             1,
             0xd0_0002,
@@ -14525,6 +14522,34 @@ mod tests {
             } else {
                 both.unwrap();
             }
+        }
+        // Ordinary reads keep both equalities for the relationship stored
+        // from the related side and for a first key with the replacement
+        // bit, neither of them measured, so the auto-entry is refused
+        // rather than saving a Number those reads do not return
+        // ([#1444](https://github.com/OpenMaker-Dev/openmaker/issues/1444)).
+        let mut reversed = unrelated;
+        reversed.add_field(0x8003, file.field(0xd0_0003, 2).unwrap().clone());
+        reversed.add_relationship(RelationshipDef::new(
+            1,
+            0xd0_0003,
+            0xd0_0002,
+            vec![equal(1, 1), equal(2, 3)],
+        ));
+        let mut replacing = table.clone();
+        replacing.fields[0] = field(1, FieldKind::Normal, DataType::Text, 0, 0x80, 0);
+        for (table, file) in [(&table, &reversed), (&replacing, &file)] {
+            let refused = RecordPlan::from_desktop_file_schema(table, &tree, file, true)
+                .err()
+                .unwrap();
+            assert_eq!(refused.code, Some(3), "{}", refused.message);
+            assert!(
+                refused.message.starts_with(
+                    "Field Field4: calculations over related fields need match fields"
+                ),
+                "{}",
+                refused.message
+            );
         }
         // Through a match field indexed in Swedish, whose keys OpenMaker
         // does not build, which samples relate is not known: the Price an
