@@ -2219,11 +2219,25 @@ impl NativeProvider {
     /// of the host's records.
     fn overlay_held_edits(&self, schema: &CalcSchema, data: &mut CalcData, today: Date) {
         let held = self.held_edits();
-        if held.is_empty() {
-            return;
+        // A table scan and an index lookup must both include new records,
+        // even before a page has supplied their ids. A window can see
+        // new records even when it sees no edits to existing ones.
+        let mut created = BTreeMap::new();
+        for (&table, ids) in &mut data.tables {
+            let new = held::new_ids(self, table);
+            held::include_ids(ids, new.iter());
+            created.insert(table, new);
         }
         for (&(table, field, _), found) in &mut data.lookups {
-            held::include_edited(&held, schema, table, field, None, found);
+            let new = created
+                .entry(table)
+                .or_insert_with(|| held::new_ids(self, table));
+            if !held.is_empty() || !new.is_empty() {
+                held::include_edited(&held, schema, table, field, Some(new), found);
+            }
+        }
+        if held.is_empty() {
+            return;
         }
         for (&key, row) in &mut data.records {
             if let Some(row) = row {

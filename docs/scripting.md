@@ -515,8 +515,8 @@ and OnWindowTransaction, as FileMaker Server's engine answered them
   including unstored calculations and summaries over the record, and so
   does a return to the record later in the transaction. Only the field
   reference was compared with FileMaker; the rest is inferred.
-  Another window's calculations read the saved values until Commit
-  Transaction, as FileMaker keeps a transaction to its window
+  For existing records, another window's calculations read the saved
+  values until Commit Transaction, as FileMaker keeps a transaction to its window
   (script-runtime.md 8.5; inferred). That holds for a change the other
   window itself made, which [joins the transaction](https://github.com/OpenMaker-Dev/openmaker/issues/282).
   Record pages differ: every window's Browse display shows
@@ -532,7 +532,12 @@ and OnWindowTransaction, as FileMaker Server's engine answered them
   For an existing record edited in that transaction, a script's
   [indexed `ExecuteSQL` query](https://github.com/OpenMaker-Dev/openmaker/issues/2382)
   checks the staged value in the window that opened the transaction,
-  just as a scan does. This is unmeasured in FileMaker Pro.
+  just as a scan does. Both queries also include
+  [new records](https://github.com/OpenMaker-Dev/openmaker/issues/2396)
+  from the script transaction in every window of the file, even before
+  the window reads a record page. A new record in an ordinary record
+  session stays in its own window. These query results are unmeasured
+  in FileMaker Pro.
   Until Commit Transaction, a staged record's
   [stored calculations](https://github.com/OpenMaker-Dev/openmaker/issues/2007)
   keep their stored values, and its related sets follow its stored match
