@@ -4938,6 +4938,12 @@ name 26.0.3.307a.
     hover first, ties U), what a press dragged off the button shows, and
     whether a press begun elsewhere hovers it
     ([#2143](https://github.com/OpenMaker-Dev/openmaker/issues/2143)).
+17. Whether FileMaker Pro draws a field without the keyboard focus in its
+    Hover state (2) in Browse and Find (6.4), whether a checkbox set's
+    items take it, whether an object over the field stops it, and which
+    of the six starters' field styles store a Hover state; 6.1 shows one
+    theme style that does
+    ([#2309](https://github.com/OpenMaker-Dev/openmaker/issues/2309)).
 
 ## 13. Implications for OpenMaker
 

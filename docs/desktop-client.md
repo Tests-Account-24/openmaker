@@ -1156,16 +1156,55 @@ Browse shows no authoring part tabs or object kind captions.
   **Not covered**:
   - Table view's cells, which another renderer draws without the field's
     theme styles ([#2308](https://github.com/OpenMaker-Dev/openmaker/issues/2308));
-  - Hover (2) on a field without the focus, which keeps Normal
-    ([#2309](https://github.com/OpenMaker-Dev/openmaker/issues/2309)), and a
-    button with the keyboard focus;
+  - a button with the keyboard focus;
   - the field's text, which keeps the Normal state's font and color (no
     starter theme changes them In Focus);
   - an object over a focused field in the same layer: the pointer on that
-    object still draws the field in focus+hover;
+    object still draws the field in focus+hover
+    ([#2364](https://github.com/OpenMaker-Dev/openmaker/issues/2364));
   - a container in a portal row of the layout's own found set, which a
     click does not select, so it draws neither the ring nor In Focus
     ([#2322](https://github.com/OpenMaker-Dev/openmaker/issues/2322)).
+- **Fields under the pointer.** In Form and List view and in Find mode, a
+  field without the keyboard focus draws its frame in its theme's
+  **Hover** state (state 2, layout-model.md 6.4) while the pointer rests
+  on its frame and the primary mouse button is up; each property Hover
+  does not save falls back to Normal (6.7). A theme with no Hover style
+  for fields draws them as before. Once the field has the focus it draws
+  In Focus, or focus+hover under the pointer (above).
+  - Every field object hovers: an edit box, pop-up menu, drop-down list,
+    calendar, checkbox or radio set, or container, of the layout's own
+    table, a related field on the layout or in a portal row (the creation
+    row too), each repetition, and a Find request's criterion, whether or
+    not the field can be entered. A related field showing several
+    repetitions in a portal's creation row is one editor, so it hovers as
+    a whole.
+  - The pointer test is focus+hover's: the field's frame, in its layer and
+    clip. In a portal or List view only the row under the pointer
+    changes, except on the one-pixel line two adjacent rows or repetitions
+    share, where both can draw Hover.
+    A menu, list or dialog over the field keeps it Normal, but an object
+    over it on the layout does not, an open popover included: a button
+    over a field draws both in Hover
+    ([#2364](https://github.com/OpenMaker-Dev/openmaker/issues/2364)). A
+    sub-summary band's copy of a field, which takes no clicks, stays
+    Normal.
+  - While the primary mouse button is down, wherever the press began, the
+    field draws Normal, as a button does. Choosing the state requests no
+    repaint of its own, since pointer input already draws a frame.
+
+  Whether FileMaker Pro 26 draws a field's Hover state in Browse or Find
+  is unmeasured, and so is which of the six starters' field styles store
+  one: the rule is inferred from the theme's states. At least one theme
+  does: Enlightened's "minimal_edit_box" edit box style, as the Tasks
+  template stores it, makes its border opaque on hover (layout-model.md
+  6.1).
+
+  **Not covered**: a checkbox or radio set's items and markers, which keep
+  Normal (or Checked) under the pointer; the field's text, which keeps
+  the Normal state's font and color, and its placeholder, which keeps the
+  Placeholder state's (18), not placeholderhover (19); Table view's cells
+  ([#2308](https://github.com/OpenMaker-Dev/openmaker/issues/2308)).
 - **Buttons under the pointer.** In Browse and Find mode, a button, a
   popover button or a button bar segment draws in its **Hover** state
   (state 2, layout-model.md 6.4) while the pointer rests over it and the
