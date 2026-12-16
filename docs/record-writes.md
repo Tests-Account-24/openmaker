@@ -147,11 +147,16 @@ OpenMaker does the same with the window's record session
   its own fields show on record pages and to calculations, a script's
   among them, before the commit. A later change computes them again,
   except that a calculated auto-entry that does not replace an existing
-  value keeps the nonempty value New Record gave it, as FileMaker Pro
-  keeps it (auto-entry.md, "A changed input before the first commit",
-  [#1451](https://github.com/OpenMaker-Dev/openmaker/issues/1451)); a
-  change of that field itself still sets it
-  (`RecordPlan::keep_entered_at_creation`). Computed again, unmeasured:
+  value keeps the nonempty value New Record gave it
+  (`RecordPlan::keep_entered_at_creation`). FileMaker Pro kept it when a
+  local script's Set Field by Name changed its input (auto-entry.md, "A
+  changed input before the first commit",
+  [#1451](https://github.com/OpenMaker-Dev/openmaker/issues/1451)). The
+  user's typing and a change to a related file's portal row take the same
+  path; that FileMaker keeps the value there too is inferred, as is that
+  a change of the field itself still sets it. A kept value with character
+  formatting still refuses the commit (3), as a direct create does
+  (Limits), unless the field was set itself. Computed again, unmeasured:
   such a value that was empty after New Record, one New Record leaves to
   the commit (below,
   [#278](https://github.com/OpenMaker-Dev/openmaker/issues/278)), and
@@ -1447,7 +1452,9 @@ read them at Commit Transaction.
 These return error 3 and write nothing:
 
 - a calculated value with a style the formula sets itself (`TextColor`,
-  `TextStyleAdd`), on a new record too. OpenMaker writes no style it did
+  `TextStyleAdd`), on a new record too, held ones included: a value New
+  Record gave one that its commit keeps refuses the commit unless the
+  field was set itself. OpenMaker writes no style it did
   not read from the cell, so such a value, saved as plain text before
   #1429, is refused until OpenMaker can store new styles. OpenMaker
   Server's own script writes use the same rules: they refuse it too;

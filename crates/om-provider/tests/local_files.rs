@@ -5030,6 +5030,42 @@ fn a_held_new_record_keeps_a_non_replacing_auto_entry_when_its_input_changes() {
         assert_eq!(row.text(ORIGINAL).transpose().unwrap(), original, "{id}");
         assert_eq!(row.text(LIVE).transpose().unwrap().as_deref(), live, "{id}");
     }
+
+    // A kept value with character formatting, which OpenMaker cannot
+    // write yet (record-writes.md): a direct create refuses it (3), and so
+    // does the commit of a held new record, with no edit between, which
+    // saves no row. Set Field of the field itself replaces it.
+    const COLORED: u64 = 43;
+    let path = folder.file("Colors.fmp12", PASSWORD, |root| {
+        fixture::add_field(root, TABLE, COLORED, "Colored", 1, 1, 0, 8, 0);
+        let formula = r#"TextColor ( "Red" ; RGB ( 255 ; 0 ; 0 ) )"#;
+        let names = fixture::names();
+        fixture::add_formula(root, &names, (TABLE, OCCURRENCE), COLORED, 5, formula);
+    });
+    let mut provider = opened(&path);
+    let direct = provider.create_record(layout, FieldChanges::new());
+    assert_eq!(direct.unwrap_err().code, Some(3));
+    provider.begin_record_commit().unwrap();
+    let refused = provider.write_record(&new).unwrap().id as u64;
+    let error = provider.commit_record_session(false).unwrap_err();
+    assert_eq!(error.code, Some(3), "{error:?}");
+    assert!(error.message.contains("formatting"), "{error:?}");
+    provider.revert_record_session().unwrap();
+    provider.begin_record_commit().unwrap();
+    let created = provider.write_record(&new).unwrap();
+    provider
+        .write_record(&set(created.id, COLORED, Some("Blue")))
+        .unwrap();
+    provider.commit_record_session(false).unwrap();
+    provider.close();
+    let file = om_hbam::HbamFile::open(&path).unwrap();
+    let rows = file.records(TABLE).unwrap();
+    assert!(rows.iter().all(|row| row.id != refused), "{refused}");
+    let row = rows.iter().find(|row| row.id == created.id as u64).unwrap();
+    assert_eq!(
+        row.text(COLORED).transpose().unwrap().as_deref(),
+        Some("Blue")
+    );
 }
 
 #[test]

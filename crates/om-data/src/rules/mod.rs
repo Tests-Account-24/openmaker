@@ -794,8 +794,19 @@ pub struct CreationDefaults {
     /// The nonempty values New Record entered in fields whose calculated
     /// auto-entry does not replace an existing value
     /// ([`RecordPlan::keep_entered_at_creation`]).
-    entered: Arc<BTreeMap<u64, String>>,
+    entered: Arc<BTreeMap<u64, Entered>>,
     pub history: Option<HistoryAtCreation>,
+}
+
+/// A value New Record entered that a held new record keeps
+/// ([`CreationDefaults::entered`]).
+#[derive(Clone, PartialEq, Eq)]
+struct Entered {
+    text: String,
+    /// Its calculated value had character formatting, which OpenMaker
+    /// cannot write yet: the record's write refuses it, as a direct create
+    /// does, unless the write sets the field itself.
+    formatted: bool,
 }
 
 /// A local New Record can carry an empty history through to its first
@@ -2589,6 +2600,10 @@ pub type UnknownValue<'a> = &'a dyn Fn(u64, Option<u64>, u64) -> bool;
 struct Computed {
     history_styles: BTreeMap<u64, HistoryStyle>,
     formatting: BTreeMap<u64, WrittenRuns>,
+    /// The fields whose calculated value a preview, which reads no stored
+    /// formatting, gave character formatting: the formula's own, which a
+    /// write refuses ([`formatting::Unwritable::Formatted`]).
+    formatted: BTreeSet<u64>,
     row: BTreeMap<u64, String>,
     dirty: BTreeSet<u64>,
     deferred: BTreeSet<u64>,
@@ -5495,18 +5510,24 @@ impl RecordPlan {
     /// changes an input before the first commit, as in FileMaker Pro
     /// (auto-entry.md, "A changed input before the first commit"). A later
     /// write of the field itself still sets it. An empty one is computed
-    /// again, which is unmeasured.
+    /// again, which is unmeasured. Those among `formatted` had character
+    /// formatting ([`Self::preview_entry_formatted`]), which the record's
+    /// write refuses.
     pub fn keep_entered_at_creation(
         &self,
         context: &mut WriteContext,
-        values: &BTreeMap<u64, Option<String>>,
+        (values, formatted): (&BTreeMap<u64, Option<String>>, &BTreeSet<u64>),
         given: &BTreeMap<u64, Option<String>>,
     ) {
-        let entered: BTreeMap<u64, String> = values
+        let entered: BTreeMap<u64, Entered> = values
             .iter()
             .filter(|(id, _)| !given.contains_key(id))
             .filter(|(id, _)| self.keeps_entered(**id))
-            .filter_map(|(id, value)| Some((*id, value.clone().filter(|v| !v.is_empty())?)))
+            .filter_map(|(id, value)| {
+                let text = value.clone().filter(|v| !v.is_empty())?;
+                let formatted = formatted.contains(id);
+                Some((*id, Entered { text, formatted }))
+            })
             .collect();
         if !entered.is_empty() {
             context.creation_defaults.get_or_insert_default().entered = Arc::new(entered);
@@ -6231,6 +6252,23 @@ impl RecordPlan {
         entry: Entry,
         fields: &BTreeSet<u64>,
     ) -> Result<BTreeMap<u64, Option<String>>, DataError> {
+        self.preview_entry_formatted(mode, existing, changes, environment, entry, fields)
+            .map(|(values, _)| values)
+    }
+
+    /// [`Self::preview_entry`], and the fields whose calculated value had
+    /// character formatting. The preview shows their text alone; a write
+    /// refuses them (formatting.rs).
+    #[allow(clippy::type_complexity)]
+    pub fn preview_entry_formatted(
+        &self,
+        mode: WriteMode,
+        existing: &BTreeMap<u64, String>,
+        changes: &BTreeMap<u64, Option<String>>,
+        environment: &RecordEnvironment,
+        entry: Entry,
+        fields: &BTreeSet<u64>,
+    ) -> Result<(BTreeMap<u64, Option<String>>, BTreeSet<u64>), DataError> {
         let mut needed = fields.clone();
         let mut pending: Vec<_> = fields.iter().copied().collect();
         while let Some(id) = pending.pop() {
@@ -6242,13 +6280,16 @@ impl RecordPlan {
                 }
             }
         }
-        let mut values =
-            self.compute_values(mode, existing, changes, environment, entry, Some(&needed))?;
+        let mut computed =
+            self.compute_inner(mode, existing, changes, environment, entry, Some(&needed))?;
+        let mut formatted = std::mem::take(&mut computed.formatted);
+        formatted.retain(|field| fields.contains(field));
+        let mut values = Self::changed_values(computed, existing, |_, _| false);
         values.retain(|cell, _| {
             self.cell_field(*cell)
                 .is_some_and(|(field, _)| fields.contains(&field))
         });
-        Ok(values)
+        Ok((values, formatted))
     }
 
     /// The record's cells once the write's own values are in, and the cells
@@ -6887,6 +6928,7 @@ impl RecordPlan {
             return Ok(Computed {
                 history_styles: BTreeMap::new(),
                 formatting: BTreeMap::new(),
+                formatted: BTreeSet::new(),
                 row,
                 dirty,
                 deferred,
@@ -6978,6 +7020,7 @@ impl RecordPlan {
             session.marks = Some(marks.unwrap_or_default());
         }
         let mut formatting = BTreeMap::new();
+        let mut formatted = BTreeSet::new();
         let mut dates = if preview
             .is_some_and(|needed| !self.date_limits().any(|(id, _)| needed.contains(&id)))
         {
@@ -7251,15 +7294,20 @@ impl RecordPlan {
                 continue;
             }
             // A held new record keeps what New Record entered here through
-            // its later edits, unless one sets the field itself.
-            if let Some(text) = environment
+            // its later edits, unless one sets the field itself. Its write
+            // refuses formatting New Record gave it, as a direct create does.
+            if let Some(kept) = environment
                 .context
                 .creation_defaults
                 .as_ref()
                 .and_then(|defaults| defaults.entered.get(id))
                 .filter(|_| mode == WriteMode::Create && !entry.sets(changes, *id))
             {
-                assign(&mut row, &mut dirty, *id, text.clone());
+                if kept.formatted && validate {
+                    let refusal = formatting::Unwritable::Formatted.message(&field.name);
+                    return Err(DataError::with_code(error::UNAVAILABLE, refusal));
+                }
+                assign(&mut row, &mut dirty, *id, kept.text.clone());
                 continue;
             }
             if field.creation_variable().is_some() {
@@ -7464,6 +7512,8 @@ impl RecordPlan {
                         if let Some(runs) = runs {
                             formatting.insert(*id, runs);
                         }
+                    } else if typed.as_text().is_some_and(|text| !text.is_plain()) {
+                        formatted.insert(*id);
                     }
                     value
                 }
@@ -7600,6 +7650,7 @@ impl RecordPlan {
         Ok(Computed {
             history_styles,
             formatting,
+            formatted,
             row,
             dirty,
             deferred,

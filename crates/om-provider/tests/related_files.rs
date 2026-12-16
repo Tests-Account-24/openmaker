@@ -8949,9 +8949,11 @@ fn a_previewed_portal_row_stores_the_values_its_preview_showed() {
     // Reverted, then committed: the same UUID and serial, reserved once.
     // A later write of the held row, giving no record number, keeps the
     // preview's. Doubled2, which does not replace an existing value, keeps
-    // the 14 it was created with when that write changes JobKey
-    // (auto-entry.md, "A changed input before the first commit"); Seen,
-    // left out at creation, is computed at the commit.
+    // the 14 it was created with when that write changes JobKey. Inferred:
+    // FileMaker Pro kept such a value when a local script changed its
+    // input (auto-entry.md, "A changed input before the first commit"); a
+    // portal row was not measured. Seen, left out at creation, is computed
+    // at the commit.
     provider.begin_record_commit().unwrap();
     provider.write_record(&named(preview.id, Some(3))).unwrap();
     provider.revert_transaction().unwrap();
