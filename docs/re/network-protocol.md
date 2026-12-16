@@ -77,6 +77,17 @@ Observations (High unless noted):
   (0x1d4e240) returns false for AppType 3, so one application type skips
   verification entirely (Inference Medium: a server/engine context, not the
   interactive client).
+- A certificate it does not accept, on the wire [O: FileMaker Pro 26.1.1
+  for macOS against OpenMaker Server's self-signed certificate, the
+  server's log, 2026-11-26 and 2026-12-16]. FileMaker Pro ends the
+  handshake with the fatal alert `certificate_expired`, though the
+  certificate was inside its validity period, or closes the connection
+  without an alert. Its dialog follows, and after "Always permit
+  connection to this host" the next handshake completes. That acceptance
+  did not reach the other connection FileMaker Pro opened later in the
+  same session (section 3, "When FileMaker Pro opens them"). A certificate
+  issued by a root trusted in the Mac's System keychain got no dialog, and
+  passed on the first connection and on the other one [O: 2026-12-16].
 - Client certificate. FileMaker Pro presents one on 5003: FileMaker Server
   requires it (F10), and OpenMaker Server receives an X.509 version 1
   certificate from FileMaker Pro 26, which `om-server`'s `tls.rs` accepts
@@ -89,10 +100,13 @@ Observations (High unless noted):
   key, keypw)`, 0x1542ff0, takes one) [U]. FileMaker Pro 26.1.1 has code
   both for a certificate tied to the machine's persistent id and for a
   universal one (5.2, "FileMaker Pro 26.1.1"). A copy presents the same
-  certificate from one launch to the next (section 3). Whether each copy's
-  certificate and key are its own or one every copy carries is not
-  measured; OpenMaker Server's rule for a session's other connections
-  rests on it (section 3).
+  certificate from one launch to the next and on each connection of a
+  session, and two copies on two Macs presented different ones, both X.509
+  version 1 with an RSA 2048-bit key (section 3). So it is not one
+  certificate every copy carries; whether it
+  follows the machine, the installation or the user is not measured.
+  OpenMaker Server's rule for a session's other connections rests on it
+  (section 3).
 - Trust store: `Draco::FMCertificateStore` (Support) builds a PEM store
   (`root.pem`, `server.pem`, `certifiedroot.pem`; strings at DBEngine 0x220120a)
   seeded from the bundled `FileMaker Root Authority` (2013) and `Claris Root
@@ -232,11 +246,15 @@ Observations (High):
 
 ## 3. Connection handshake sequence
 
-Order on every new connection (capture `conn-001`/`conn-002`, client side
-`RCNetworkStack::BindRemoteConnectionBlocking`):
+Order on a connection that starts a session (capture `conn-001`/`conn-002`,
+client side `RCNetworkStack::BindRemoteConnectionBlocking`). Another
+connection of the same session starts with a `Perform` instead ("A
+session's other connections", below):
 
 1. `_is_a("IDL:RCFMP12:1.0")`, request_id 2, with the BiDirIIOP service context
-   (id 5) advertising the client callback endpoints. Server reply: boolean TRUE.
+   (id 5) advertising the client callback endpoints, where FileMaker Pro
+   offers bidirectional GIOP (it does not always: "When FileMaker Pro opens
+   them", below). Server reply: boolean TRUE.
    This both type-checks the object and registers the back-channel.
 2. `Connect`, request_id 4. Request body: the marshalled client callback object
    reference (CORBA object ref = type-id `IDL:RCFMP12:1.0` + IIOP profile(s)
@@ -334,9 +352,12 @@ the id each call names, whatever the connection, as an unknown id is
 answered `BAD_PARAM` on a connection that stays open (6.2).
 
 **When FileMaker Pro opens them** [O: FileMaker Pro 26.1.1 for macOS; ten
-more relay captures, of 2026-11-25, 2026-11-26 and 2026-12-14, and runs
-straight to OpenMaker Server on 2026-12-11 and 2026-12-14]. Only when it
-has not offered bidirectional GIOP:
+more relay captures, of 2026-11-25, 2026-11-26 and 2026-12-14, runs
+straight to OpenMaker Server on 2026-12-11 and 2026-12-14, and runs
+through a plain TCP forward on FileMaker Pro's own Mac on 2026-12-16]. In
+every run that recorded the offer, only when it had not offered
+bidirectional GIOP. The runs of 2026-12-16 did not record it, so for them
+that is inferred (below):
 
 - In the ten captures FileMaker Pro addressed the relay's machine by its
   IP address, which the relay received as the TLS server name. The `_is_a`
@@ -357,29 +378,70 @@ has not offered bidirectional GIOP:
   even for an IP address, and reached OpenMaker Server with a certificate
   that is not FileMaker Pro's (section 1). Something on that Mac relayed
   it; how FileMaker Pro addressed that is not recorded.
+- Addressed as `127.0.0.1`, through a plain TCP forward on its own Mac to
+  OpenMaker Server on another machine (2026-12-16, the server's log; the
+  forward carried FileMaker Pro's own TLS, so the server saw FileMaker
+  Pro's certificate), FileMaker Pro opened another connection 7 s into its
+  session, right after an op96 on the first, as in the runs of 2026-11-26.
+  Whether its `_is_a` carried the BiDirIIOP context was not recorded. The
+  other connection did not get as far as a call. On it FileMaker Pro
+  refused the server's certificate with the fatal alert
+  `certificate_expired`: the certificate it had accepted for the first
+  connection 7 s earlier, by "Always permit connection to this host"
+  (section 1). Within a second it ended its session, started another on
+  the first connection and ended that too. The run's operator saw
+  "Reconnecting" and then a dialog, which was left unanswered. The server
+  had the reads below turned on; no read reached it on another connection,
+  so none was answered or refused. In the runs of 2026-11-26 both
+  connections had completed TLS with what relayed them on FileMaker Pro's
+  Mac; which certificate that presented, and how FileMaker Pro came to
+  accept it, is not recorded.
+- The same day, another copy of FileMaker Pro, again addressed as
+  `127.0.0.1` through a plain TCP forward on its own Mac, with a server
+  certificate it verified by its chain (issued by a root trusted in that
+  Mac's System keychain; no dialog). It opened another connection 7 s into
+  its session. There it completed a full TLS 1.3 handshake after a
+  HelloRetryRequest, as on the first connection and not a resumption of
+  it, with the same client certificate and the same TLS server name,
+  `127.0.0.1`. OpenMaker Server, with the reads below turned on, answered
+  14 reads on it within a second, op92 and op90 by turns, and refused
+  none. FileMaker Pro kept its one session and finished opening the file
+  [the server's log; the screen as its operator saw it].
+- Before that run the same copy had a session open on a connection made to
+  the server's IP address. Asked to open a file at `127.0.0.1` then, it
+  connected there, started and ended two sessions, and opened the file on
+  the connection it already had. Inferred: it took the two addresses for
+  one server, from what Connect answered, and kept its one session with
+  it (section 8).
 
 Inferred: the client transport rules of section 2 give `bidir` to every
 host but the local one (`localhost unix,ssl,tcp,http`). To a host on its
 own machine FileMaker Pro offers no bidirectional GIOP, and its ORB opens
 up to 10 connections for calls made at the same time. To any other host it
 offers it, and the ORB keeps one connection and sends concurrent calls on
-it. Not measured: FileMaker Pro addressed to its own machine, with the
-server seeing FileMaker Pro's own certificate on each connection.
+it. The runs of 2026-12-16 fit that: addressed as `127.0.0.1`, FileMaker
+Pro opened another connection in each. Also inferred, from the first of
+them: "Always permit connection to this host" covers the connection
+FileMaker Pro makes when it opens the host, and not the ones its ORB opens
+afterwards, which verify the server's certificate without it. Not
+recorded in either: whether the `_is_a` offered bidirectional GIOP.
 
 Unknowns:
-- whether FileMaker Pro presents the same client certificate on another
-  connection, or resumes the first connection's TLS session: the relay
-  presented its own certificate to the server and recorded neither, and
-  the runs straight to OpenMaker Server opened no other connection;
-- whether that certificate and its key are the copy's own or one every
-  copy carries. It is not made per launch: one copy of FileMaker Pro 26.1.1
-  presented the same certificate (X.509 version 1, RSA 2048-bit, one
-  SHA-256) on each of four connections, one per launch, over three days,
-  each a full TLS 1.3 handshake [O: OpenMaker Server's log, 2026-12-11 and
-  2026-12-14]. Two copies have not been compared. FileMaker Pro 26.1.1
-  holds `GenerateNewKeyAndClientCertRequest` and a persistent id check
-  beside `ReadUniversalClientPemFile` (5.2, "FileMaker Pro 26.1.1"), so
-  both kinds may exist;
+- whose FileMaker Pro's client certificate and its key are. It is not made
+  per launch: one
+  copy of FileMaker Pro 26.1.1 presented the same certificate (X.509
+  version 1, RSA 2048-bit, one SHA-256) on each of four connections, one
+  per launch, over three days, each a full TLS 1.3 handshake [O: OpenMaker
+  Server's log, 2026-12-11 and 2026-12-14]. Nor is it one certificate every
+  copy carries: a second copy, on another Mac, presented a different one of
+  the same kind [O: OpenMaker Server's log, 2026-12-16]. Whether it follows
+  the machine, the installation or the user is not measured. FileMaker Pro
+  26.1.1 holds `GenerateNewKeyAndClientCertRequest` and a persistent id
+  check beside `ReadUniversalClientPemFile` (5.2, "FileMaker Pro 26.1.1");
+  when it would present a universal one is not known;
+- why the alert for a certificate FileMaker Pro does not accept is
+  `certificate_expired` when the certificate is inside its validity
+  period;
 - which other calls go on another connection when the first is busy:
   locks, commits, scripts, Tickles
   ([#994](https://github.com/OpenMaker-Dev/openmaker/issues/994));
@@ -404,9 +466,11 @@ OpenMaker Server does with them, its own choices throughout (`om-server`'s
   own machine starts a new session at each refusal, as described above,
   until the operator turns the reads on. The log names such refusals and
   the option, within the limit on refusal lines given below. The default
-  is off because what the rule below proves depends on FileMaker Pro's
-  client certificate, which is not measured between two copies. The rest
-  of this list is the server with the reads turned on.
+  is off: only a FileMaker Pro that reaches the server as its own machine
+  needs these reads, and what the rule below proves depends on whose
+  FileMaker Pro's client certificate is, which is measured only so far as
+  two copies presenting different ones. The rest of this list is the
+  server with the reads turned on.
 - A connection with no session of its own has op90 and op92 answered from
   the session they name, when the rule below holds. Everything else it
   sends naming that session, and those two when the rule fails, is
@@ -490,10 +554,19 @@ OpenMaker Server does with them, its own choices throughout (`om-server`'s
 
 Limits. The reads are off by default, so a FileMaker Pro that reaches the
 server as its own machine starts new sessions, as described above, until
-the operator turns them on. Only the two operations FileMaker Pro was seen
+the operator turns them on. Turning them on was not enough in the one run
+where FileMaker Pro had accepted the server's certificate only by "Always
+permit connection to this host": it refused that certificate on its other
+connection before sending a call there, and started a new session all the
+same. In the one run with a certificate it verified by its chain, by
+another copy of FileMaker Pro on another Mac, its reads there were
+answered and it kept its session ("When FileMaker Pro opens them", above).
+So a certificate that verifies by its chain is the setup known to work;
+that the dialog's acceptance is what failed is inferred. Only
+the two operations FileMaker Pro was seen
 sending there are served; the same client certificate on both connections
-is OpenMaker's requirement, not yet measured of FileMaker Pro, and with a
-shared certificate the rule rests on the id, the address and the cost of
+is OpenMaker's requirement, which FileMaker Pro met in the one run that
+got that far, and with a shared certificate the rule rests on the id, the address and the cost of
 guessing (above). How long a refusal takes differs, for a connection with the
 session owner's certificate, by the tens of nanoseconds a live id's grant
 takes to read; the allowance limits such a connection to a few dozen
