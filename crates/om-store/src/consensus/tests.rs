@@ -5027,14 +5027,12 @@ const PLANTS: [Plant; 38] = [
 /// guards are the store's tests of those disks); and an offer past what its
 /// leader has shown, and a copy past the pages its offer declared, which
 /// only a lying leader sends (their guards are the core test of taking an
-/// offer and the store's test of a copy's declared pages); and a copy kept
-/// once the member's publishing reaches it, which needs a member that
-/// catches up by entries while it copies, rare in the seeds (its guard is
-/// the core test of taking an offer); and an install's record left on a
+/// offer and the store's test of a copy's declared pages); and an install's
+/// record left on a
 /// failed install, alone and with its checkpoint number shared, which
 /// needs a read that fails at a root's read-back and the member catching up
 /// by itself (their guard is the store's test of that history).
-const MEASURED: [Plant; 12] = [
+const MEASURED: [Plant; 11] = [
     Plant::CountPastSent,
     Plant::SizeRefusalAtMatched,
     Plant::FenceServes,
@@ -5044,7 +5042,6 @@ const MEASURED: [Plant; 12] = [
     Plant::KeptUnchecked,
     Plant::OfferUnbounded,
     Plant::CopyUncapped,
-    Plant::CopyKeptWhenOvertaken,
     Plant::RecordLeftOnFailure,
     Plant::InstallNumberShared,
 ];
@@ -5058,10 +5055,11 @@ const MEASURED: [Plant; 12] = [
 /// than an answer carries, a page damaged in flight, a member in repair
 /// whose leader's state lies before or at its required end, a copy dropped
 /// part way, a copy that outlasts its pin, a copy over the member's own log
-/// past the state, cut short or whole): each must be
+/// past the state, cut short or whole, a copy the member's own publishing
+/// passes part way): each must be
 /// found by a case of its fixed schedule ([`scheduled_case`]), whatever the
 /// seeds find, and the seeded runs only measure them.
-const SCHEDULED: [Plant; 18] = [
+const SCHEDULED: [Plant; 19] = [
     Plant::EndOfEarlierTerm,
     Plant::EndOfEarlierStart,
     Plant::EndNotReplaced,
@@ -5080,6 +5078,7 @@ const SCHEDULED: [Plant; 18] = [
     Plant::CopyPagesKept,
     Plant::PinAgeless,
     Plant::CopyNotContinued,
+    Plant::CopyKeptWhilePublishing,
 ];
 
 /// How many cases the fixed schedule that must find `plant` has.
@@ -5089,6 +5088,7 @@ fn scheduled_cases(plant: Plant) -> usize {
         Plant::UncomparedAnswerCounts | Plant::EndOfEarlierStart => 1,
         Plant::InstallUnrecorded => 61,
         Plant::LogKeptByIndex => 1,
+        Plant::CopyKeptWhilePublishing => OVERTAKEN_AT.len(),
         _ if copy_case(plant).is_some() => 1,
         _ => late_orders().len(),
     }
@@ -5120,6 +5120,7 @@ fn scheduled_case(plant: Plant, k: usize) -> Outcome<World> {
         // A crash at each of the last 61 disk calls of the copy over M's
         // own log.
         Plant::LogKeptByIndex => copy_over_own_tail(Some(plant), None).map(|(w, _)| w),
+        Plant::CopyKeptWhilePublishing => copy_overtaken(Some(plant), OVERTAKEN_AT[k]),
         Plant::InstallUnrecorded => {
             let (_, calls) = copy_over_own_tail(Some(plant), None)?;
             let at = (calls + k as u64).saturating_sub(60);
@@ -5284,7 +5285,9 @@ fn expected(plant: Plant) -> (&'static [Check], &'static [&'static str]) {
         // by the store's test of a copy's declared pages.
         Plant::CopyUncapped => (&[Check::Installed], &[]),
         // A copy kept once the member's publishing reaches it.
-        Plant::CopyKeptWhenOvertaken => (&[Check::StateTaken], &[]),
+        // A copy kept while the member publishes short of its state: its
+        // install refused by the store, which stops the member.
+        Plant::CopyKeptWhilePublishing => (&[Check::Refused], &[]),
         // Held by the store's test of a failed install: a stale record
         // finished at the open loses committed entries, which the record of
         // the run sees as a member that does not hold them.
@@ -9554,17 +9557,22 @@ fn a_member_takes_an_offer_only_from_its_leader_of_its_term_and_start() {
         required_end: Some(7),
     }));
     assert!(begins(&c.receive(offer(1, 2, 3, format, 9))));
-    // A copy its own publishing reaches is dropped: it can no longer be
-    // installed. Planted (`Plant::CopyKeptWhenOvertaken`), it is kept.
+    // A copy is dropped as soon as the member publishes past the entry it
+    // had published when the copy began (5): it can no longer be installed.
+    // A publish that moves nothing keeps it. Planted
+    // (`Plant::CopyKeptWhilePublishing`), it is kept until publishing
+    // reaches its state.
     let mut c = core(None);
     assert!(begins(&c.receive(offer(1, 2, 3, format, 9))));
-    assert!(c.published_to(8).is_empty());
-    assert_eq!(c.published_to(9), vec![Action::DropCopy]);
+    assert!(c.published_to(5).is_empty());
+    assert!(c.receiving().is_some());
+    assert_eq!(c.published_to(6), vec![Action::DropCopy]);
     assert!(c.receiving().is_none());
-    let mut planted = core_with(None, Some(Plant::CopyKeptWhenOvertaken));
+    let mut planted = core_with(None, Some(Plant::CopyKeptWhilePublishing));
     assert!(begins(&planted.receive(offer(1, 2, 3, format, 9))));
-    assert!(planted.published_to(9).is_empty());
+    assert!(planted.published_to(8).is_empty());
     assert!(planted.receiving().is_some());
+    assert_eq!(planted.published_to(9), vec![Action::DropCopy]);
 }
 
 /// A copy over a member's own log past the state (section 7.5, "State, as
@@ -9699,5 +9707,244 @@ fn a_member_whose_own_log_runs_past_the_state_copies_it_through_a_crash_at_every
     for k in calls.saturating_sub(60)..=calls {
         copy_over_own_tail(None, Some(k))
             .unwrap_or_else(|e| panic!("crash at {k} of {calls}: {e}"));
+    }
+}
+
+/// The entries through which [`copy_overtaken`]'s member catches up by
+/// entries before its copy's last answers: short of the copy's state (37),
+/// at it, and past it.
+const OVERTAKEN_AT: [u64; 5] = [30, 35, 36, 37, 40];
+
+/// A copy the member's own publishing passes part way (the second review by
+/// experiment's finding 3, its B4): of three, A leads term 1 with B and M,
+/// and entries through 27 are committed and published everywhere; M is cut
+/// off while A and B go on through 40, A checkpointing at 37. Then by hand:
+/// an append of A's that M refuses (its `prev` past M's log) shows
+/// committed 40; A's offer of its checkpoint at 37 reaches M, and M begins
+/// the copy and takes A's first answer; A answers M's next request, and
+/// that answer is held while A's entries 28 to `upto` reach M first. From
+/// its first publish past 27, M can no longer install the copy (its store
+/// installs only over the version the copy began on), so it must drop it
+/// at once, take the held answers as answers of no copy, and never ask its
+/// store to install: the store would refuse, and the member stop. Then the
+/// network heals and M catches up by A's entries.
+fn copy_overtaken(plant: Option<Plant>, upto: u64) -> Outcome<World> {
+    let (a, b, m) = (0, 1, 2);
+    let mut w = World::scripted_with(3, plant, 8, (40, 1));
+    let election = w.timing.0;
+    w.win(a, &[b, m])?;
+    w.exchange(a, &[b, m])?;
+    w.write(
+        a,
+        Payload::File(FileEvent::Added {
+            name: b"overtaken".to_vec(),
+            flags: 0,
+            page0: vec![7; 16],
+        }),
+    )?;
+    w.exchange(a, &[b, m])?;
+    let file = w.core_of(a).last().index;
+    let change = |w: &mut World, k: u64| -> Outcome {
+        assert!(w.nodes[a]
+            .member
+            .as_mut()
+            .unwrap()
+            .propose(file, copy_change(k)));
+        w.drain(a)
+    };
+    let mut k = 0;
+    while w.core_of(a).last().index < 27 {
+        change(&mut w, k)?;
+        k += 1;
+        w.exchange(a, &[b, m])?;
+    }
+    w.tick_member(a, 1)?;
+    w.exchange(a, &[b, m])?;
+    if w.core_of(m).published() != 27 {
+        let text = format!("M published {}, not 27", w.core_of(m).published());
+        return Err(w.fail(Check::Settle, text));
+    }
+    // M cut off; A and B go on through 40, A checkpointing at 37.
+    let cut = |w: &mut World| {
+        w.take(|_, f, t| f == m || t == m);
+    };
+    cut(&mut w);
+    let mut checkpointed = false;
+    while w.core_of(a).committed() < 40 {
+        if w.core_of(a).last().index < 40 {
+            change(&mut w, k)?;
+            k += 1;
+        }
+        w.exchange(a, &[b])?;
+        w.tick_member(a, 1)?;
+        w.exchange(a, &[b])?;
+        cut(&mut w);
+        if !checkpointed && w.core_of(a).published() >= 37 {
+            w.checkpoint(a)?;
+            checkpointed = true;
+        }
+    }
+    w.tick_member(a, 1)?;
+    w.exchange(a, &[b])?;
+    cut(&mut w);
+    let state_at = w.nodes[a]
+        .member
+        .as_ref()
+        .unwrap()
+        .store
+        .checkpoints()
+        .iter()
+        .map(|c| c.entry.index)
+        .max();
+    if state_at != Some(37) || w.core_of(a).published() < 40 {
+        let text = format!(
+            "A's checkpoint at {state_at:?}, published {}",
+            w.core_of(a).published()
+        );
+        return Err(w.fail(Check::Settle, text));
+    }
+    // By hand from here: A's core does not report M behind.
+    let (ida, idm) = (w.ids[a], w.ids[m]);
+    let (term, a_start) = (w.core_of(a).term(), w.core_of(a).start());
+    let m_start = w.core_of(m).start();
+    let from_a = move |body: Body| Message {
+        from: ida,
+        to: idm,
+        term,
+        start: a_start,
+        body,
+    };
+    // Through the network's own delivery, which the checks record.
+    let hand = |w: &mut World, msg: Message| -> Outcome {
+        w.seq += 1;
+        let seq = w.seq;
+        w.flight.push((w.now, seq, msg));
+        let k = w.flight.iter().position(|f| f.1 == seq).unwrap();
+        w.deliver(k)?;
+        w.drain(m)
+    };
+    hand(
+        &mut w,
+        from_a(Body::Append {
+            prev: Pos { index: 40, term },
+            entries: Vec::new(),
+            committed: 40,
+        }),
+    )?;
+    let offered = w.nodes[a]
+        .member
+        .as_mut()
+        .unwrap()
+        .store
+        .offer_state(idm, 1, m_start)
+        .map_err(|e| w.fail(Check::Settle, format!("A's offer: {e}")))?
+        .expect("a checkpoint to pin");
+    hand(
+        &mut w,
+        from_a(Body::StateOffer {
+            start: m_start,
+            copy: 1,
+            at: Pos {
+                index: offered.at.index,
+                term: offered.at.term,
+            },
+            hash: offered.at.hash.0,
+            format: crate::page::FORMAT_VERSION,
+            trees: offered.trees,
+            pages: offered.pages,
+        }),
+    )?;
+    if w.core_of(m).receiving().is_none() {
+        return Err(w.fail(Check::Settle, "M took no copy of A's state"));
+    }
+    // A's answers to what M asks, by hand.
+    let answers = |w: &mut World| -> Vec<Message> {
+        let wants = w.take(|msg, f, _| f == m && matches!(msg.body, Body::StateWant { .. }));
+        let store = &w.nodes[a].member.as_ref().unwrap().store;
+        wants
+            .into_iter()
+            .filter_map(|msg| match msg.body {
+                Body::StateWant { copy, want } => store
+                    .give_state(idm, copy, &want, 16 << 10)
+                    .map(|give| from_a(Body::StateGive { copy, give })),
+                _ => None,
+            })
+            .collect()
+    };
+    for msg in answers(&mut w) {
+        hand(&mut w, msg)?;
+    }
+    let held = answers(&mut w);
+    // A's entries 28 to `upto`, committed 40, reach M first.
+    let mut prev = 27;
+    while prev < upto {
+        let last = (prev + 8).min(upto);
+        let entries = w.nodes[a]
+            .member
+            .as_ref()
+            .unwrap()
+            .store
+            .read_wire(prev + 1, last, u64::MAX, u64::MAX)
+            .map_err(|e| w.fail(Check::Settle, format!("A's entries: {e}")))?;
+        let prev_term = w.core_of(a).term_at(prev).unwrap_or_default();
+        hand(
+            &mut w,
+            from_a(Body::Append {
+                prev: Pos {
+                    index: prev,
+                    term: prev_term,
+                },
+                entries,
+                committed: 40,
+            }),
+        )?;
+        prev = last;
+    }
+    if w.core_of(m).published() != upto {
+        let text = format!("M published {}, not {upto}", w.core_of(m).published());
+        return Err(w.fail(Check::Settle, text));
+    }
+    // The held answers, then whatever M asks.
+    for msg in held {
+        hand(&mut w, msg)?;
+    }
+    for _ in 0..40 {
+        let more = answers(&mut w);
+        if more.is_empty() {
+            break;
+        }
+        for msg in more {
+            hand(&mut w, msg)?;
+        }
+    }
+    if w.core_of(m).receiving().is_some() {
+        return Err(w.fail(Check::StateTaken, "M kept a copy it can no longer install"));
+    }
+    // The network heals: M catches up by A's entries. The pin made by hand
+    // goes first, since A's core holds no copy for M.
+    w.nodes[a].member.as_mut().unwrap().store.unpin(Some(idm));
+    cut(&mut w);
+    let caught_up = |w: &World| {
+        let l = w.core_of(a);
+        w.nodes[m]
+            .member
+            .as_ref()
+            .is_some_and(|x| x.core.published() >= l.committed() && x.core.receiving().is_none())
+    };
+    if !w.run_until(20 * election, caught_up)? {
+        let text = format!("M did not catch up: published {}", w.core_of(m).published());
+        return Err(w.fail(Check::Settle, text));
+    }
+    Ok(w)
+}
+
+/// A copy the member's own publishing passes part way is dropped at once,
+/// at each order of [`copy_overtaken`], and the member runs on and catches
+/// up; planted (`Plant::CopyKeptWhilePublishing`), the copy is kept short
+/// of its state, its install refused, and the member stops.
+#[test]
+fn a_copy_the_member_publishes_past_is_dropped_and_the_member_runs_on() {
+    for upto in OVERTAKEN_AT {
+        copy_overtaken(None, upto).unwrap_or_else(|e| panic!("upto {upto}: {e}"));
     }
 }

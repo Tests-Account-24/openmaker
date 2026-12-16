@@ -5223,11 +5223,15 @@ is marked as OpenMaker's decision, with its reason.
   decision). A member whose next entry is at or before the leader's base
   has published less than that base, and the page file's versions only
   move on. After an install, the member's marker is the installed entry,
-  or a later entry of its own that it kept. A copy that the member's own
-  publishing reaches is dropped at once: a member whose leader's probe
-  succeeds after all, as after the open that finishes an install cut
-  short, catches up by entries while a later offer's copy is still open,
-  and that copy can no longer be installed.
+  or a later entry of its own that it kept. A copy is dropped the moment
+  the member publishes anything past the entry it had published when the
+  copy began: the copy is compared with that version, and the store
+  installs it only over it, so from that publish on it can never be
+  installed (OpenMaker's decision: drop it at once rather than refuse
+  the install, which would stop the member). A member whose leader's
+  probe succeeds after all, as after the open that finishes an install
+  cut short, catches up by entries while a later offer's copy is still
+  open, whether or not they reach the copy's state.
 - **Blobs.** `om-store` holds no blobs yet: section 8's container data is
   not in the store engine. A state names no blobs, and a copy fetches
   none.
@@ -6428,6 +6432,17 @@ install discards its log while its marker lies past the state. Whole,
 and with M's power lost at each of the last 60 disk calls of its copy
 and install, M starts again and catches up.
 
+A third (`copy_overtaken`, the second review by experiment's) has the
+member's own publishing pass a copy part way: of three, A leads term 1,
+entries through 27 are committed everywhere, M is cut off while A and B
+go on through 40 and A checkpoints at 37. By hand, an append of A's that
+M refuses shows committed 40; A's offer of its checkpoint reaches M,
+which begins the copy and takes A's first answer; A's next answer is
+held while A's entries 28 to 30, 35, 36, 37 or 40 reach M first. At
+each, M drops the copy at its first publish past 27, takes the held
+answers as answers of no copy, asks its store to install nothing, and
+then catches up by A's entries.
+
 The store's own tests cover eight more things:
 - **A crash at every disk call** of a copy's pages, of an install and of
   the open that finishes one, under every fate of what was not flushed,
@@ -6741,10 +6756,10 @@ Only where more members are fenced than may go down, as their disks
 record, is the phase skipped, counted: whoever goes down, what is left
 cannot elect.
 
-Fifty-six planted defects (`consensus::Plant`) each name the checks they
+Fifty-seven planted defects (`consensus::Plant`) each name the checks they
 must break, and each must be found by one of them: thirty-eight by a seed
-of the default run, and eighteen by a case of a fixed schedule (below):
-seven of leaving repair and eleven of copies. A leader counting a success of an earlier term needs
+of the default run, and nineteen by a case of a fixed schedule (below):
+seven of leaving repair and twelve of copies. A leader counting a success of an earlier term needs
 the returning-leader history and then an acknowledgement past the new
 `empty`; since the count check bounds a leader's count by the
 acknowledgements of its own term and start, it sees the wrong count
@@ -6834,6 +6849,11 @@ that the seeds cut installs short and leave deposed leaders behind), and
 a log kept across an install because it reaches the state's index,
 though it holds another entry there (the install check; 6 seeds of 240,
 the first 32, five by the install check and one by the start check).
+One more is required of `copy_overtaken`: a copy kept while the member
+publishes short of its state, dropped only once publishing reaches it,
+whose install its store then refuses and the member stops (by the store
+check at 3 of its 5 orders: the member publishing through 30, 35 and 36
+before the copy's last answers; none of the seeds).
 
 The other five plants of copies are found by 41 to 50 seeds of 240, the
 first 10, and are required of the seeds. The plants:
@@ -6930,7 +6950,7 @@ first 10, and are required of the seeds. The plants:
   - the acknowledgement that follows the install sent before the clearing
     has run (the fenced answer check).
 
-Twelve are measured but not required, and a fixed test holds each: an
+Eleven are measured but not required, and a fixed test holds each: an
 open that finishes an install by the shape of the disk with no record
 of one, and a page a copy keeps of the member's own without reading it,
 which no seed reaches (none loses a batch past a checkpoint with the
@@ -6939,10 +6959,7 @@ before a copy keeps it) and a store test holds (above); an offer taken
 past the committed position its leader has sent, and a copy past the
 pages its offer declared, which only a lying leader makes, held by the
 core test of taking an offer and the store test of a copy's declared
-pages; a copy kept once the member's own publishing reaches it, which
-needs a member that catches up by entries while it copies (seed 8000886
-of a run beyond the default's found it, before the core dropped such a
-copy) and the core test of taking an offer holds; an install's record
+pages; an install's record
 left on a failed install, alone and with its checkpoint number shared,
 which needs a read that fails at a new root's read-back and the member
 catching up by itself, and the store test of that history holds (the

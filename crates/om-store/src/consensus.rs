@@ -346,8 +346,10 @@ pub enum Plant {
     OfferUnbounded,
     /// A member's copy takes pages past the count the offer declared.
     CopyUncapped,
-    /// A member keeps a copy that its own publishing has reached.
-    CopyKeptWhenOvertaken,
+    /// A member keeps a copy while it publishes short of the copy's state:
+    /// dropped only once its publishing reaches it (round 1's rule), though
+    /// its store installs a copy only over the version it began on.
+    CopyKeptWhilePublishing,
     /// The install's record left in `state` when the install fails before
     /// its checkpoint.
     RecordLeftOnFailure,
@@ -1398,14 +1400,25 @@ impl Core {
     }
 
     /// The publish the core asked for is done, through `published`. A copy
-    /// of a state at or before it is dropped: it can no longer be installed
-    /// (section 7.5), as when the member catches up by its leader's entries
-    /// after all while it copies.
+    /// open while the member publishes past the entry it had published is
+    /// dropped at once (section 7.5): it is compared with the version the
+    /// member had published when it began, and its store installs it only
+    /// over that version, so from that publish on it can never be
+    /// installed. So it goes when the member catches up by its leader's
+    /// entries after all while it copies, whether or not it has reached the
+    /// copy's state.
     pub fn published_to(&mut self, published: u64) -> Vec<Action> {
+        let before = self.published;
         self.published = self.published.max(published);
         let mut out = Vec::new();
-        let overtaken = self.receiving.is_some_and(|r| r.at.index <= self.published);
-        if overtaken && !planted!(self, CopyKeptWhenOvertaken) {
+        let passed = self.receiving.is_some_and(|r| {
+            if planted!(self, CopyKeptWhilePublishing) {
+                r.at.index <= self.published
+            } else {
+                self.published > before
+            }
+        });
+        if passed {
             self.receiving = None;
             out.push(Action::DropCopy);
         }
