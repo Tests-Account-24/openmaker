@@ -3419,12 +3419,15 @@ missing). It adds a Title Header to a layout with a top navigation part 22
 points high, right below that part, the parts below moving down 22 points,
 as Pro 26.1.1's did.
 
-Field... adds an edit box to the layout's draft and selects it, with Create
-label on, as a field dragged from the Fields pane is; the Inspector
-chooses its field, and Save Layout places it; Undo takes it back. It is
-enabled in Layout mode when the layout is read, has a body part, and
-nothing is being saved or placed with the Button, Text or Portal tool. The
-box is 253 points wide, as Pro 26.1.1's was, and centered where Pro
+Field... adds an edit box to the layout's draft and selects it with Create
+label on, just like dragging a field from the Fields pane. Choose the
+field in the Inspector. Save Layout places it and Undo can take back an
+unsaved insertion. The command needs a loaded layout with a body part
+and is unavailable during a save. You can place several fields together.
+If a new button, text object, portal or web viewer is pending, save or
+discard it before adding a field. This restriction is OpenMaker's own.
+
+The box is 253 points wide, as Pro 26.1.1's was, and centered where Pro
 centered its box (re/client-ui.md, "Layout mode's Insert menu"):
 - **After a press on the layout** that can be edited (a click, or the start
   of a drag) with any tool, it is centered on that point, its edges rounded

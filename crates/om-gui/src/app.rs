@@ -7247,11 +7247,8 @@ impl OpenMakerApp {
                 .any(|kind| !document.layout.parts.iter().any(|p| p.part_type == *kind))
     }
 
-    /// Whether Insert > Field... can add an edit box now: Layout mode with
-    /// design access, the layout read with its revision, nothing being
-    /// saved, and no button, text or portal being placed, as for a field
-    /// dragged from the Fields pane. `InsertField` checks again when it
-    /// runs.
+    /// Insert > Field... needs design access, a known layout revision and
+    /// a canvas ready for a field. `InsertField` checks again when it runs.
     fn can_insert_field(&self) -> bool {
         let Some(session) = self.w.session.as_ref() else {
             return false;
