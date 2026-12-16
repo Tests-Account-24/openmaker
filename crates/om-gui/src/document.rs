@@ -5192,13 +5192,13 @@ fn field_has_focus(
 ///   repetition only;
 /// - a related field's control, on the layout or in a portal row, or that
 ///   of a later repetition of the layout's own field (`related_field`,
-///   `paint_related_option_set`). It is drawn after the field's frame,
-///   under an id made from the record it shows and the row it is in, so
-///   the last frame's Tab stop for this object, cell and record names it
-///   (`note_related_stop`), as `focused_portal_row` finds the portal's
-///   row, if its id is the one this row would give it: a re-read that
-///   moved the record to another row leaves the focus on the old row's
-///   editor, which egui then drops.
+///   `paint_related_option_set`), on the current record only. It is drawn
+///   after the field's frame, under an id made from the record it shows
+///   and the row it is in, so the last frame's Tab stop for this object,
+///   cell and record names it (`note_related_stop`), as
+///   `focused_portal_row` finds the portal's row, if its id is the one
+///   this row would give it: a re-read that moved the record to another
+///   row leaves the focus on the old row's editor, which egui then drops.
 fn field_shows_focus(
     ui: &Ui,
     session: &Session,
@@ -5233,6 +5233,11 @@ fn field_shows_focus(
     }
     if own && first {
         return true;
+    }
+    // Only the current record has related editors: a List view record
+    // that just stopped being current keeps its old Tab stop for a frame.
+    if record_index != session.current {
+        return false;
     }
     let Some(focused) = ui.memory(|memory| memory.focused()) else {
         return false;
