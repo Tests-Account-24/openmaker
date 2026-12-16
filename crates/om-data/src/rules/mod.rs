@@ -585,7 +585,8 @@ impl CreationUtcClock {
     }
 
     /// A log of its own that starts with the samples drawn so far: what a
-    /// check draws stays with the check, never with the record (#2032).
+    /// write draws, its check included, stays with the write until
+    /// [`Self::adopt`] gives it to the record (#2032).
     pub fn private_copy(&self) -> Self {
         let samples = self
             .samples
@@ -596,6 +597,24 @@ impl CreationUtcClock {
             samples: Arc::new(Mutex::new(samples)),
             replay_only: self.replay_only,
         }
+    }
+
+    /// Takes the samples of `copy`, a [`Self::private_copy`] of this log
+    /// that a write drew into, once the write succeeded. Nothing draws into
+    /// this log meanwhile, so `copy` holds its samples and the new ones.
+    pub fn adopt(&self, copy: &Self) {
+        if Arc::ptr_eq(&self.samples, &copy.samples) {
+            return;
+        }
+        let samples = copy
+            .samples
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        *self
+            .samples
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = samples;
     }
 
     /// The single-pair Case draws once when its condition holds.
@@ -641,10 +660,50 @@ impl CreationUtcClock {
         if self.replay_only {
             return Ok(None);
         }
-        let value = crate::host::session::utc_milliseconds()?;
+        let value = match scripted_utc::next() {
+            Some(sample) => Value::number(sample),
+            None => crate::host::session::utc_milliseconds()?,
+        };
         by_field.entry(field).or_default().push(value.clone());
         Ok(Some(value))
     }
+}
+
+/// Samples a test gives the creation clock's next draws on its thread
+/// (feature `test-clock`), so that two draws decide a formula differently
+/// rather than by chance.
+#[cfg(feature = "test-clock")]
+mod scripted_utc {
+    use std::cell::RefCell;
+    use std::collections::VecDeque;
+
+    thread_local! {
+        static SAMPLES: RefCell<VecDeque<i64>> = const { RefCell::new(VecDeque::new()) };
+    }
+
+    pub(super) fn next() -> Option<i64> {
+        SAMPLES.with(|samples| samples.borrow_mut().pop_front())
+    }
+
+    pub(super) fn replace(next: Vec<i64>) -> Vec<i64> {
+        SAMPLES.with(|samples| samples.replace(next.into()).into())
+    }
+}
+
+#[cfg(not(feature = "test-clock"))]
+mod scripted_utc {
+    pub(super) fn next() -> Option<i64> {
+        None
+    }
+}
+
+/// Test builds only: the next `Get ( CurrentTimeUTCMilliseconds )` samples
+/// a [`CreationUtcClock`] draws on this thread are `next`, in order, before
+/// it reads the system clock again. Returns the samples left unused from
+/// the previous call.
+#[cfg(feature = "test-clock")]
+pub fn script_creation_utc_samples(next: impl IntoIterator<Item = i64>) -> Vec<i64> {
+    scripted_utc::replace(next.into_iter().collect())
 }
 
 /// How much the writer can establish about the order of local edits.

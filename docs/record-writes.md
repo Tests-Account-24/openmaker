@@ -1140,9 +1140,10 @@ custom function. Each field takes its own samples and replays them
 through later edits and commit of a held creation. Its pending values
 replay them too and draw none: a value that needs a sample not drawn
 yet, and every value computed from it, is unknown until a write draws
-it. The related-value-list check of a held record or a preview's record
-draws into a copy of the samples that it then drops, so a refused change
-leaves no sample for a later edit to save
+it. A write's related-value-list check and the values the write holds
+draw from one copy of the record's samples, which the record keeps only
+when the write succeeds: the check judges the samples the write holds,
+and a refused or failed change leaves no sample for a later edit to save
 ([#2032](https://github.com/OpenMaker-Dev/openmaker/issues/2032)). What
 FileMaker shows for such a field between edits of an uncommitted new
 record is unmeasured. Applying the same sampling to duplicate, import

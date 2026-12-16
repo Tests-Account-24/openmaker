@@ -4370,13 +4370,18 @@ fn local_new_record_keeps_utc_clock_samples_through_commit() {
     }
 
     // A sample a pending read or a refused check would draw is not the
-    // held record's (#2031's review). SourceTime, a creation Timestamp, is
-    // cleared at New Record, so Stamp, `Case ( SourceTime ; clock )`, has
-    // no sample; Code, `If ( IsEmpty ( Stamp ) ; "" ; "Ship" )`, is checked
-    // always against a value list of a related file's field, which refuses
-    // any value (error 3).
+    // held record's (#2031's review), and a check that passes judges the
+    // samples its write holds (#2166's review). SourceTime, a creation
+    // Timestamp, is cleared at New Record, so Stamp, `Case ( SourceTime ;
+    // clock )`, has no sample. Code is blank for an empty or even Stamp and
+    // "Ship" for an odd one, and is checked always against a value list of
+    // a related file's field, which refuses any value (error 3). The test
+    // gives the clock its samples, so a second draw decides otherwise.
     const SOURCE: u64 = 42;
     const STAMP: u64 = 43;
+    const EVEN: i64 = 63_933_015_796_508;
+    const ODD: i64 = EVEN + 1;
+    const SET: &str = "12/16/2026 10:00:00 AM";
     let path = folder.file("Stamps.fmp12", PASSWORD, |root| {
         related::reference(root, (PEER_ROWS, "Peer rows"), 0x8001, "Peer");
         let mut names = fixture::names();
@@ -4392,7 +4397,7 @@ fn local_new_record_keeps_utc_clock_samples_through_commit() {
         definition[5..8].copy_from_slice(&[0xd0, 0, 0x40]);
         root.put(&list, OwnedNode::leaf(Vec::new(), definition));
         fixture::set_field_options(root, TABLE, fixture::CODE, 0x88);
-        let code = "If ( IsEmpty ( Stamp ) ; \"\" ; \"Ship\" )";
+        let code = "If ( IsEmpty ( Stamp ) or Mod ( Stamp ; 2 ) = 0 ; \"\" ; \"Ship\" )";
         fixture::add_formula(root, &names, (TABLE, OCCURRENCE), fixture::CODE, 5, code);
     });
     folder.file("Peer.fmp12", PASSWORD, |_| {});
@@ -4403,49 +4408,80 @@ fn local_new_record_keeps_utc_clock_samples_through_commit() {
         typed: [field].into(),
         ..request.clone()
     };
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum Case {
+        /// A pending read sets SourceTime, and the window discards it.
+        Pending,
+        /// An edit sets SourceTime, and its check draws an odd Stamp.
+        Refused,
+        /// A write sets SourceTime: its check draws an even Stamp, and the
+        /// next sample is odd.
+        Passed,
+    }
     let mut saved = Vec::new();
     for previewed in [false, true] {
-        for refused in [false, true] {
+        for case in [Case::Pending, Case::Refused, Case::Passed] {
             provider.begin_record_commit().unwrap();
-            let mut create = write(None, SOURCE, "");
-            if previewed {
-                let preview = provider.preview_new_record(&create).unwrap().unwrap();
-                create.prepared = Some(preview.id);
-            }
+            let prepared = previewed.then(|| {
+                let cleared = write(None, SOURCE, "");
+                provider.preview_new_record(&cleared).unwrap().unwrap().id
+            });
+            // A preview's first write sets SourceTime itself; else an edit
+            // of the held record does.
+            let creates_set = previewed && case == Case::Passed;
+            let create = ScriptWrite {
+                prepared,
+                ..write(None, SOURCE, if creates_set { SET } else { "" })
+            };
+            om_data::rules::script_creation_utc_samples(match case {
+                Case::Pending => vec![],
+                Case::Refused => vec![ODD],
+                Case::Passed => vec![EVEN, ODD],
+            });
             let held = provider.write_record(&create).unwrap().id;
-            let set = write(Some(held), SOURCE, "12/16/2026 10:00:00 AM");
-            if refused {
-                let error = provider.write_record(&set).unwrap_err();
-                assert_eq!(error.code, Some(3), "{error:?}");
-            } else {
-                // Stamp needs a sample not drawn yet: unknown, as Code.
-                let pending = provider.compute_pending(&set, &[]).unwrap().unwrap();
-                assert!(pending.unknown.contains(&STAMP), "{pending:?}");
-                assert!(pending.unknown.contains(&fixture::CODE), "{pending:?}");
+            let set = write(Some(held), SOURCE, SET);
+            match case {
+                Case::Pending => {
+                    // Stamp needs a sample not drawn yet: unknown, as Code.
+                    let pending = provider.compute_pending(&set, &[]).unwrap().unwrap();
+                    assert!(pending.unknown.contains(&STAMP), "{pending:?}");
+                    assert!(pending.unknown.contains(&fixture::CODE), "{pending:?}");
+                }
+                Case::Refused => {
+                    let error = provider.write_record(&set).unwrap_err();
+                    assert_eq!(error.code, Some(3), "{error:?}");
+                }
+                Case::Passed if !creates_set => {
+                    provider.write_record(&set).unwrap();
+                }
+                Case::Passed => {}
             }
+            // The check drew the sample its write holds, and the write
+            // drew no other.
+            let unused = om_data::rules::script_creation_utc_samples([]);
+            let expected = match case {
+                Case::Passed => vec![ODD],
+                Case::Pending | Case::Refused => vec![],
+            };
+            assert_eq!(unused, expected, "previewed {previewed}, {case:?}");
             provider
                 .write_record(&write(Some(held), NAME, "Unrelated"))
-                .unwrap_or_else(|e| panic!("previewed {previewed}, refused {refused}: {e:?}"));
+                .unwrap_or_else(|e| panic!("previewed {previewed}, {case:?}: {e:?}"));
             provider.commit_record_session(false).unwrap();
-            saved.push(held);
+            saved.push((held, case));
         }
     }
     provider.close();
     let file = om_hbam::HbamFile::open(&path).unwrap();
     let records = file.records(TABLE).unwrap();
-    for held in saved {
+    for (held, case) in saved {
         let stored = records.iter().find(|r| r.id == held as u64).unwrap();
-        assert_eq!(
-            stored.text(NAME).transpose().unwrap().as_deref(),
-            Some("Unrelated")
-        );
-        for field in [SOURCE, STAMP, fixture::CODE] {
-            assert_eq!(
-                stored.text(field).transpose().unwrap(),
-                None,
-                "{held}: {field}"
-            );
-        }
+        let text = |field| stored.text(field).transpose().unwrap();
+        assert_eq!(text(NAME).as_deref(), Some("Unrelated"));
+        assert_eq!(text(SOURCE).is_some(), case == Case::Passed, "{held}");
+        let stamp = (case == Case::Passed).then(|| EVEN.to_string());
+        assert_eq!(text(STAMP), stamp, "{held}");
+        assert_eq!(text(fixture::CODE), None, "{held}");
     }
 }
 
