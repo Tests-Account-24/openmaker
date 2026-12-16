@@ -4914,14 +4914,16 @@ impl OpenMakerApp {
 
     /// The Save Records as commands the menus and toolbars offer: those
     /// that can run, while the window takes `input` and no script or dialog
-    /// is in the way.
+    /// is in the way. A paused script leaves PDF alone (script-runtime.md
+    /// 6.2).
     fn save_records_enabled(&self, input: bool) -> Vec<SaveFormat> {
         if !input || self.script.busy() || self.script.prompt.is_some() {
             return Vec::new();
         }
+        let commands = self.browse_commands();
         SaveFormat::ALL
             .into_iter()
-            .filter(|format| self.can_save_records(*format))
+            .filter(|format| commands.allows(format.step_id()) && self.can_save_records(*format))
             .collect()
     }
 
@@ -4991,12 +4993,19 @@ impl OpenMakerApp {
             action => action,
         };
         // A deferred menu command may already have run field-exit triggers.
-        // Stop it or a shortcut before a save or its commit triggers.
+        // Stop it or a shortcut before a save or its commit triggers. A
+        // transfer the user chose before the pause, resuming after its save
+        // (`bypass`, as when an OnWindowTransaction script paused during
+        // that save), still runs: only one chosen during the pause stops.
         if self.w.mode == Mode::Browse && self.script_paused() {
+            let transfer = !self.script.bypass;
             let step = match &action {
                 Action::NewRecord => Some(steps::NEW_RECORD),
                 Action::DuplicateRecord => Some(steps::DUPLICATE_RECORD),
                 Action::DeleteRecord => Some(steps::DELETE_RECORD),
+                Action::ImportRecords if transfer => Some(steps::IMPORT_RECORDS),
+                Action::ExportRecords if transfer => Some(steps::EXPORT_RECORDS),
+                Action::SaveRecordsAs(format) if transfer => Some(format.step_id()),
                 Action::Step(id, _) => Some(*id),
                 _ => None,
             };
