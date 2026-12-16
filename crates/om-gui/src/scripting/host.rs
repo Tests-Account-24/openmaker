@@ -609,7 +609,6 @@ impl<'a> WorkerHost<'a> {
                         continue;
                     };
                     self.files.select(target, self.provider.get_mut(), self.s);
-                    self.s.observe(&request);
                     let current = self.s.file.window.id();
                     let provider = self.provider.get_mut().as_mut();
                     let reply = match request {
@@ -620,7 +619,7 @@ impl<'a> WorkerHost<'a> {
                         Request::CalcData { needs, cancel } if wait_for.is_none() => {
                             worker::calc_data_between_steps(provider, job.window, needs, &cancel)
                         }
-                        request => worker::handle_in(provider, self.store, job.window, request),
+                        request => self.s.handle_in(provider, self.store, job.window, request),
                     };
                     // Asked of the provider that answered, before the switch
                     // back may make another file's current.

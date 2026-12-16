@@ -1979,8 +1979,13 @@ file's ([#957](https://github.com/OpenMaker-Dev/openmaker/issues/957)):
       asks for (Ctrl+Enter, a click on the layout) does nothing, and an
       action that saves the record first (another record, layout or mode,
       closing the window, a replaced found set) is refused with the bar's
-      reason, before any trigger. Once settled, every window still connected
-      reads its records again. FileMaker has no such report; it is OpenMaker's own.
+      reason, before any trigger. Once the save settles, the desktop and
+      the script worker clear that window's pending edits. A script in
+      another file can then close this one without resubmitting work the
+      user resumed or discarded
+      ([#1919](https://github.com/OpenMaker-Dev/openmaker/issues/1919)).
+      Every connected window reads its records again. The recovery bar
+      is OpenMaker's own. FileMaker Pro has no such report.
     - **Check Again** (`DataProvider::reconcile_save`) reads back each
       file whose outcome is unknown and compares it with the values its
       commit computed and with what was there before (`read_back`). Nothing

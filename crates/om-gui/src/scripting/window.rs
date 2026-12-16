@@ -1133,12 +1133,19 @@ impl Window {
                 return Err(error);
             }
         };
+        self.clear_saved_edits();
+        self.changed_data();
+        Ok(committed)
+    }
+
+    /// The save finished, including when the user discarded its unsaved
+    /// part. The recovery bar already refreshes the desktop in that case.
+    pub(super) fn clear_saved_edits(&mut self) {
         self.state.drafts.clear();
         self.state.typing = None;
         self.state.uncommitted = Uncommitted::default();
         self.early_line_totals.clear();
-        self.changed_data();
-        Ok(committed)
+        self.record = None;
     }
 
     /// [`Self::commit`]'s writes of record `id` through `layout` and of its
