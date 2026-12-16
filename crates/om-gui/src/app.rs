@@ -4451,13 +4451,17 @@ impl OpenMakerApp {
                 actions.push(Action::Step(steps::OMIT_MULTIPLE, 0));
             }
             if browse && !input.modifiers.alt && !input.modifiers.shift {
+                // The menu's availability: a disabled Show All does
+                // nothing, so it commits no edit either.
                 for (key, step) in [
                     (Key::J, steps::SHOW_ALL),
                     (Key::T, steps::OMIT_RECORD),
                     (Key::R, steps::MODIFY_LAST_FIND),
                     (Key::S, steps::SORT_RECORDS),
                 ] {
-                    if input.consume_shortcut(&KeyboardShortcut::new(Modifiers::COMMAND, key)) {
+                    if input.consume_shortcut(&KeyboardShortcut::new(Modifiers::COMMAND, key))
+                        && self.browse_commands().allows(step)
+                    {
                         actions.push(Action::Step(step, 0));
                     }
                 }
@@ -4912,6 +4916,8 @@ impl OpenMakerApp {
             create: self.w.record_capabilities.create && !self.w.document.pending,
             delete: self.delete_enabled(),
             current_record: self.delete_target().is_some(),
+            partial: self.w.found_set.map(|set| set.found < set.total),
+            sorted: self.w.found_set.map(|set| set.sorted),
         }
     }
 
@@ -9519,6 +9525,77 @@ mod tests {
         app.w = window_with_records(1, &["Ada"]);
         app.windows = vec![window_with_records(2, &["Bob", "Cy"])];
         app
+    }
+
+    /// Records > Show All Records and Unsort are on only when they would
+    /// change the found set, as in FileMaker Pro 26.1.1 (script-runtime.md
+    /// 6.2): Show All for a set that leaves records out, Unsort for a
+    /// sorted one, each whatever the other condition is. Command-J follows
+    /// the menu, so a disabled Show All commits nothing.
+    #[test]
+    fn show_all_and_unsort_need_a_found_set_they_would_change() {
+        use crate::menu_record::{Recorder, Row};
+        use om_data::found::FoundSet;
+        let ctx = egui::Context::default();
+        let mut app = two_record_windows();
+        let records_menu = |app: &OpenMakerApp| {
+            let mut states = (None, None);
+            app.with_menu_context(&ctx, true, false, None, |context| {
+                menubar::menus(context, &mut Vec::new(), &mut |title, rows| {
+                    if title != "Records" {
+                        return;
+                    }
+                    let mut chosen = None;
+                    let mut menu = Recorder::new(title.into(), &mut chosen, true, false);
+                    rows(&mut menu);
+                    for row in menu.rows {
+                        if let Row::Item { label, enabled, .. } = row {
+                            match label.as_str() {
+                                "Show All Records" => states.0 = Some(enabled),
+                                "Unsort" => states.1 = Some(enabled),
+                                _ => {}
+                            }
+                        }
+                    }
+                });
+            });
+            (states.0.unwrap(), states.1.unwrap())
+        };
+        let command_j = |app: &OpenMakerApp| {
+            let mut actions = Vec::new();
+            let input = egui::RawInput {
+                events: vec![egui::Event::Key {
+                    key: Key::J,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: Modifiers::COMMAND,
+                }],
+                ..Default::default()
+            };
+            ctx.run_ui(input, |ui| app.shortcuts(ui, &mut actions))
+                .drop_without_applying_deltas();
+            actions.contains(&Action::Step(steps::SHOW_ALL, 0))
+        };
+        let set = |found, sorted| {
+            Some(FoundSet {
+                found,
+                total: 2,
+                sorted,
+            })
+        };
+        // (found set, Show All, Unsort); None: its size not read yet.
+        for (found_set, show_all, unsort) in [
+            (set(2, false), false, false),
+            (set(1, false), true, false),
+            (set(2, true), false, true),
+            (set(1, true), true, true),
+            (None, true, true),
+        ] {
+            app.w.found_set = found_set;
+            assert_eq!(records_menu(&app), (show_all, unsort), "{found_set:?}");
+            assert_eq!(command_j(&app), show_all, "{found_set:?}");
+        }
     }
 
     #[test]

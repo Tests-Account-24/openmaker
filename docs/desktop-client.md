@@ -1671,9 +1671,17 @@ commands disabled; a script's Save a Copy As step (37) runs on local
 files. A transfer chosen before a pause that begins during its
 save (an OnWindowTransaction script that pauses) still runs once the save
 ends.
-Outside a pause the Records menu can still
-offer Show All Records and Unsort on a full, unsorted set
+
+Outside a pause, Records > Show All Records, the toolbar's Show All and
+Command-J are available only when the found set leaves out records of
+its table, and Records > Unsort only when the found set is sorted
 ([#1487](https://github.com/OpenMaker-Dev/openmaker/issues/1487)).
+FileMaker Pro 26.1.1 disabled both on a full, unsorted set and enabled
+both after a script left two of three records found and sorted. Each
+condition on its own is inferred from those readings, as is Command-J
+doing nothing, and so committing no edit, while Show All is disabled.
+Until the window has read the found set's size with a page, both stay
+available; FileMaker's menus in that state are unmeasured.
 
 [Pausing releases Freeze Window](re/script-runtime.md#63-freeze-window-animation)
 so the user sees the script's changes. OpenMaker also releases other

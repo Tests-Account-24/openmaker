@@ -160,7 +160,7 @@ fn browse(
         column(bar, 335.0, 76.0),
         Icon::ShowAll,
         "Show All",
-        context.partial() && context.records.allows(steps::SHOW_ALL),
+        context.records.allows(steps::SHOW_ALL),
         false,
     )
     .on_disabled_hover_text(disabled_reason("All records are already showing"))

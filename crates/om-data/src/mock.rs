@@ -329,6 +329,24 @@ impl DataProvider for MockProvider {
             .page(self.record_fields(), &self.records, offset, limit))
     }
 
+    /// The found set's size with the page, as a file's provider tells it:
+    /// the window knows whether Show All and Unsort have anything to do.
+    fn records_with_summary(
+        &mut self,
+        layout_id: u32,
+        offset: u64,
+        limit: u32,
+        fields: &[String],
+    ) -> Result<(RecordPage, Option<crate::found::FoundSet>), DataError> {
+        let page = self.records_with_calculations(layout_id, offset, limit, fields)?;
+        let found = crate::found::FoundSet {
+            found: page.total,
+            total: self.records.len() as u64,
+            sorted: self.found.is_sorted(),
+        };
+        Ok((page, Some(found)))
+    }
+
     fn change_found_set(
         &mut self,
         _layout_id: u32,
