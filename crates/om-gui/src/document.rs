@@ -4988,7 +4988,7 @@ fn paint_new_row(
     let editor = ui.scope_id().with(("related", field, object.id));
     let style_state = match ui.memory(|memory| memory.has_focus(editor)) {
         true => focus_state(ui, rect),
-        false => 1,
+        false => hover_state(ui, rect),
     };
     let style = state
         .layout_cache
@@ -5268,6 +5268,28 @@ fn focus_state(ui: &Ui, rect: Rect) -> i32 {
         9
     } else {
         4
+    }
+}
+
+/// A field without the keyboard focus: Hover (2) while the pointer rests
+/// on its frame `rect` and the primary button is up, as a button hovers
+/// (`button_state`), else Normal (1). The frame is tested as
+/// `focus_state` tests it, in its layer and clip, so in a portal or List
+/// view only the row under the pointer hovers, and an object over the
+/// field in the same layer is not checked. Not a control's response: each
+/// kind of control has its own id, and a related field has a control on
+/// the current record only. A disabled `ui` (a sub-summary band) hovers
+/// nothing. Pointer input already draws a frame: nothing asks for another.
+/// A property Hover does not save falls back to Normal (layout-model.md
+/// 6.7). Whether FileMaker Pro draws a field's Hover state is unmeasured.
+fn hover_state(ui: &Ui, rect: Rect) -> i32 {
+    let hovered = ui.is_enabled()
+        && !ui.input(|i| i.pointer.primary_down())
+        && ui.rect_contains_pointer(rect);
+    if hovered {
+        2
+    } else {
+        1
     }
 }
 
@@ -5555,6 +5577,8 @@ fn paint_object_repetition(
         focus_state(ui, rect)
     } else if object.script_step().is_some() || object.popover_button.is_some() || segment {
         button_state(ui, button_id, active)
+    } else if object.kind() == ObjectKind::Field {
+        hover_state(ui, rect)
     } else {
         1
     };
