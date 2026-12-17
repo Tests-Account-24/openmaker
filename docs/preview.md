@@ -117,7 +117,7 @@ get the same blend from a graphics state with the color's opacity, not a color
 flattened over an assumed backdrop
 ([translucent colors](portable-pdf.md#translucent-colors)).
 There is no exact-print field-list fallback. [Page Setup](page-setup.md) now supplies
-shared file-session paper/orientation for Preview and PDF; scale stays at 100%.
+shared file-session paper, orientation and scale for Preview and PDF.
 Preview's Print button runs desktop [Print](printing.md), which a privilege set that denies
 printing disables ([privilege sets](desktop-client.md#privilege-sets)); native printer settings
 remain outside this slice. Data exports

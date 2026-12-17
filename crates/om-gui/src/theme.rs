@@ -277,8 +277,8 @@ fn fonts() -> FontDefinitions {
     semibold.extend(fallbacks.iter().cloned());
     fonts.families.insert(self::semibold(), semibold);
     // Preview uses the same Liberation Sans faces as PDF for Arial,
-    // Helvetica and Optima. Browse also uses it for Arial where
-    // the system Arial is unavailable (below).
+    // Helvetica and Optima. Browse shares them for Arial and for the
+    // italic faces missing from the bundled Inter family.
     for (name, bytes) in [
         ("report-liberation-sans", crate::report::SANS),
         ("report-liberation-sans-bold", crate::report::SANS_BOLD),
@@ -295,6 +295,13 @@ fn fonts() -> FontDefinitions {
         family.extend(fallbacks.iter().cloned());
         fonts.families.insert(FontFamily::Name(name.into()), family);
     }
+    let italic_sans = |bold| {
+        if bold {
+            "report-liberation-sans-bold-italic"
+        } else {
+            "report-liberation-sans-italic"
+        }
+    };
     // Arial for document text: the system font where macOS ships it, else
     // Liberation Sans, which has Arial's metrics, so text takes the height
     // FileMaker Pro sizes its fields for (Inter's taller descenders cut
@@ -308,7 +315,9 @@ fn fonts() -> FontDefinitions {
     ] {
         let name = format!("document-arial-{}-{}", u8::from(bold), u8::from(italic));
         let inter = if bold { "Inter-SemiBold" } else { "Inter" };
-        let liberation = if bold {
+        let liberation = if italic {
+            italic_sans(bold)
+        } else if bold {
             "report-liberation-sans-bold"
         } else {
             "report-liberation-sans"
@@ -341,6 +350,9 @@ fn fonts() -> FontDefinitions {
                 data.index = index;
                 fonts.font_data.insert(name.clone(), Arc::new(data));
                 family.push(name.clone());
+            }
+            if italic {
+                family.push(italic_sans(bold).to_owned());
             }
             family.push(if bold { "Inter-SemiBold" } else { "Inter" }.to_owned());
             family.extend(fallbacks.iter().cloned());

@@ -84,9 +84,12 @@ own chrome uses are in [design.md](design.md). Related notes:
   and other shortcuts use the platform's command key: ⌘ on macOS, Ctrl on
   Linux and Windows.
 - The UI font is the bundled Inter (OFL), a cross-platform stand-in for the
-  system font with similar metrics. Layout text uses the fonts the host
-  sends. On macOS, a document's Arial or Helvetica Neue selection uses the
-  installed family when available, with a bundled open font as the fallback.
+  system font with similar metrics. For layout text, Browse uses the
+  installed Arial, Helvetica and Helvetica Neue faces on macOS when
+  available. On Windows and Linux, and as a fallback on macOS, it uses
+  Liberation Sans for Arial and for italic and bold italic text in both
+  Helvetica families. Upright Helvetica falls back to Inter. These are
+  OpenMaker's substitutions. Line breaks can differ from FileMaker Pro.
 
 ## Opening files
 
@@ -3077,20 +3080,27 @@ stored tab order.
   The front panel stays active. With another tool, Select All selects the
   objects of that tool's kind, including those on inactive panels, and
   returns to the Selection tool: Text Tools selects text objects, Field
-  Tools fields and field drafts, Button Tools buttons, and Portal portals.
+  Tools fields and field drafts, Button Tools buttons, Portal portals,
+  Chart charts and Web Viewer web viewers.
   OpenMaker maps its Shape Tools button to the Rectangle tool, since it has
   no sub-tools. Only the Selection and Rectangle tools were compared with
-  FileMaker; the others follow Claris's description. Panel Tools, Chart and
-  Web Viewer have no Select All
-  ([#1968](https://github.com/OpenMaker-Dev/openmaker/issues/1968)).
+  FileMaker; the others follow Claris's description. Charts, web viewers
+  and plug-in objects are all stored as external objects, told apart by
+  their external type (`CHRT`, `WEBV`). That the Chart tool selects no web
+  viewers, the Web Viewer tool no charts, and neither selects plug-in
+  objects is inferred from the help's "the same type". Panel Tools has no
+  Select All: whether FileMaker selects the tab and slide controls or their
+  panels is unmeasured, and OpenMaker's Select All represents a control by
+  its panels.
   Select Same (Cmd+Option+A on macOS, Ctrl+Shift+A elsewhere, or Edit >
   Select All chosen with Shift held, Option on macOS) works with the
   Selection tool. It selects the objects of each selected object's kind,
   in the same way a tool's Select All does, and leaves the tool alone.
   With a rectangle selected it matched FileMaker. Matching every selected
-  kind when several are selected is OpenMaker's choice. Panels, and
-  objects inside groups, portals and popovers, have no kind to match. The
-  macOS menu bar keeps the label Select All while Option is held
+  kind when several are selected is OpenMaker's choice. Panels, plug-in
+  objects, and objects inside groups, portals and popovers, have no kind
+  to match. The macOS menu bar keeps the label Select All while Option is
+  held
   ([#1969](https://github.com/OpenMaker-Dev/openmaker/issues/1969)).
   Selected shapes on inactive panels get outlines.
   The combined handles span the visible selection. Locked objects can be
@@ -3943,6 +3953,13 @@ script's steps:
     script with the same id.
   - The file's own reads of its scripts (on opening, on reconnecting)
     update its windows, not the workspace.
+
+Step targets and calculations can [show the table occurrence's name](https://github.com/OpenMaker-Dev/openmaker/issues/1946)
+before a related file opens. For example, a stored reference reads
+`Line Tasks::<Field Missing>` until the related file supplies its field
+names. The occurrence name comes from the current file. Typing it into
+a calculation still cannot resolve the reference until the table is
+available. FileMaker Pro's wording when the file cannot open is unmeasured.
 
 Manage Database has Tables, Fields and Relationships tabs
 ([schema-manager.md](schema-manager.md)).

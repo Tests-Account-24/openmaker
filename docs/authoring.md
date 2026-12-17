@@ -295,7 +295,12 @@ client and OpenMaker Server are released together, so this needs a mixed
 installation.
 
 **Errors** (`error.kind`): `invalid_request`, `connection`, `not_found`
-(for the design analysis: not among the objects read, in a file read
+(for any command, the file itself: the host refused the Open because it
+has no open file of that name, one it does not host or has closed, so no
+Login was sent; `details.status` is the Open's status, 20405, `0x4fb5`
+`kFileNotFound` in
+[network-protocol.md 5.5](re/network-protocol.md#55-open-op-78-and-record-transactions).
+For the design analysis: not among the objects read, in a file read
 cleanly, a finding with its `details.coverage`), `not_known` (the design
 analysis read the file but not cleanly, so whether the object is there is
 not known; `details.reason` says what made the read not clean and

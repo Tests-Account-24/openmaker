@@ -297,6 +297,9 @@ pub struct NativeProvider {
     /// The refusal of the Login [`Self::open_at`] last sent, for the
     /// provider that opened this one as a peer to remember.
     login_refusal: Option<DataError>,
+    /// The status the host refused the Open [`Self::open_at`] last sent
+    /// with ([`Self::refused_open`]).
+    refused_open: Option<u16>,
     /// Open a local file asking for an account, without File Options'
     /// "Log in using" ([`DataProvider::open_local_asking`]).
     ask_for_account: bool,
@@ -719,6 +722,7 @@ impl NativeProvider {
             desktop_owner: None,
             login_refusals: Default::default(),
             login_refusal: None,
+            refused_open: None,
             ask_for_account: false,
             password_change_due: None,
             privileges: privileges::CatalogPrivileges::default(),
@@ -2775,6 +2779,7 @@ impl NativeProvider {
         via: Via,
     ) -> Result<(), DataError> {
         self.login_refusal = None;
+        self.refused_open = None;
         let local = endpoint.local.is_some();
         // On demand, the layout and theme catalogs' indexes first, and each
         // member when a layout is first read or decoded, as FileMaker Pro 26
@@ -2846,19 +2851,19 @@ impl NativeProvider {
             let login = match joined.take() {
                 Some(login) => login,
                 None => {
-                    session
-                        .open_file(&connection.host, &connection.file)
-                        .map_err(|e| match session.refused_open().map(i32::from) {
-                            // Block New Users: FileMaker Pro's alert, with its
-                            // error (network-protocol.md 5.6.4, admin-console.md 9).
-                            Some(1638) => DataError::with_code(1638, HOST_BLOCKS_NEW_USERS),
-                            // FileMaker defers the install code check to Open.
-                            Some(CLIENT_LICENSE_REFUSED) if !local => DataError::with_code(
-                                CLIENT_LICENSE_REFUSED,
-                                format!("open hosted file: {e}"),
-                            ),
-                            _ => failure("open hosted file", e),
-                        })?;
+                    let opened = session.open_file(&connection.host, &connection.file);
+                    self.refused_open = session.refused_open();
+                    opened.map_err(|e| match self.refused_open.map(i32::from) {
+                        // Block New Users: FileMaker Pro's alert, with its
+                        // error (network-protocol.md 5.6.4, admin-console.md 9).
+                        Some(1638) => DataError::with_code(1638, HOST_BLOCKS_NEW_USERS),
+                        // FileMaker defers the install code check to Open.
+                        Some(CLIENT_LICENSE_REFUSED) if !local => DataError::with_code(
+                            CLIENT_LICENSE_REFUSED,
+                            format!("open hosted file: {e}"),
+                        ),
+                        _ => failure("open hosted file", e),
+                    })?;
                     canceled()?;
                     let (creation, file_node) = session
                         .fetch_status()
@@ -3229,6 +3234,15 @@ impl NativeProvider {
     /// Authenticate and read catalogs without desktop Browse prerequisites.
     pub fn open_metadata(&mut self, connection: &Connection) -> Result<(), DataError> {
         self.open_catalog(connection, false)
+    }
+
+    /// The status the host refused this provider's last Open with
+    /// ([`Session::refused_open`]), such as
+    /// [`om_protocol::OpenReply::FILE_NOT_FOUND`]: `None` after an Open it
+    /// accepted, one that failed before the host answered, or an open that
+    /// sent none.
+    pub fn refused_open(&self) -> Option<u16> {
+        self.refused_open
     }
 
     fn open_catalog(&mut self, connection: &Connection, browse: bool) -> Result<(), DataError> {
@@ -6636,6 +6650,9 @@ impl DataProvider for NativeProvider {
         self.scalar_refusal = None;
         self.recreated.clear();
         self.unrecreated.clear();
+        // Every open closes first, so an open that sends no Open (a missing
+        // name, a local file) does not report the last one's refusal.
+        self.refused_open = None;
     }
 }
 
@@ -7208,7 +7225,7 @@ fn flatten_object(
         return;
     };
     let kind = object.kind();
-    let (selection, marquee, child_scope) = scope.visit(id, kind);
+    let (selection, marquee, child_scope) = scope.visit(object);
     let mut child_offset = offset;
     if let Some(rect) = &object.bounds {
         child_offset = (offset.0 + rect.left, offset.1 + rect.top);
@@ -7358,9 +7375,9 @@ mod tests {
     #[test]
     fn selection_geometry_preserves_groups_locked_objects_and_both_panels() {
         use om_data::layout_selection::{
-            marquee, Coverage, MarqueeFrame, SameKinds, Scope, SelectAll,
+            marquee, Coverage, ExternalType, MarqueeFrame, SameKinds, Scope, SelectAll,
         };
-        use om_layout::{LayoutObject, ObjectKind, ObjectStore, Rect};
+        use om_layout::{ExternalObject, LayoutObject, ObjectKind, ObjectStore, Rect};
 
         let object =
             |id, object_type, flags, children, [left, top, right, bottom]: [f64; 4]| LayoutObject {
@@ -7377,8 +7394,16 @@ mod tests {
                 }),
                 ..Default::default()
             };
+        // Charts, web viewers and plug-in objects are all type 13.
+        let external = |id, code: &[u8; 4], bounds| LayoutObject {
+            external: Some(ExternalObject {
+                type_code: u32::from_be_bytes(*code),
+                ..Default::default()
+            }),
+            ..object(id, 13, 0, vec![], bounds)
+        };
         let store = ObjectStore {
-            root: vec![1, 2, 3, 6],
+            root: vec![1, 2, 3, 6, 12, 13],
             objects: vec![
                 object(1, 5, 0, vec![], [100.0, 100.0, 160.0, 140.0]),
                 object(2, 5, 2, vec![], [100.0, 215.0, 160.0, 255.0]),
@@ -7388,8 +7413,12 @@ mod tests {
                 object(6, 11, 0, vec![7, 9], [485.0, 205.0, 765.0, 425.0]),
                 object(7, 12, 0, vec![8], [0.0, 0.0, 280.0, 220.0]),
                 object(8, 5, 0, vec![], [45.0, 65.0, 105.0, 105.0]),
-                object(9, 12, 0, vec![10], [0.0, 0.0, 280.0, 220.0]),
+                object(9, 12, 0, vec![10, 11], [0.0, 0.0, 280.0, 220.0]),
                 object(10, 5, 0, vec![], [175.0, 120.0, 235.0, 160.0]),
+                external(11, b"CHRT", [20.0, 20.0, 140.0, 100.0]),
+                external(12, b"WEBV", [850.0, 100.0, 1050.0, 250.0]),
+                // A plug-in object, with its plug-in's own code.
+                external(13, b"PLGN", [850.0, 300.0, 1050.0, 400.0]),
             ],
             ..Default::default()
         };
@@ -7413,23 +7442,37 @@ mod tests {
                 .map(|obj| obj.key)
                 .collect::<Vec<_>>()
         };
-        assert_eq!(selected(SelectAll::Layout), [1, 2, 3, 7, 8, 9, 10]);
+        assert_eq!(
+            selected(SelectAll::Layout),
+            [1, 2, 3, 7, 8, 9, 10, 11, 12, 13]
+        );
         assert_eq!(
             selected(SelectAll::Kind(ObjectKind::Rectangle)),
             [1, 2, 8, 10]
         );
+        // The Chart and Web Viewer tools tell their objects apart by the
+        // external type, the chart on the back panel included. Neither
+        // selects the plug-in object.
+        assert_eq!(selected(SelectAll::External(ExternalType::Chart)), [11]);
+        assert_eq!(selected(SelectAll::External(ExternalType::WebViewer)), [12]);
+        // The stored kind alone still takes all three.
+        assert_eq!(
+            selected(SelectAll::Kind(ObjectKind::External)),
+            [11, 12, 13]
+        );
+        let same = |key| {
+            let selected = geometry.iter().filter(|obj| obj.key == key);
+            let same = SameKinds::of(selected.map(|obj| obj.selection));
+            geometry
+                .iter()
+                .filter(|obj| same.includes(obj.selection))
+                .map(|obj| obj.key)
+                .collect::<Vec<_>>()
+        };
         // Select Same with the unlocked rectangle selected, as measured.
-        let same = SameKinds::of([geometry[0].selection]);
-        let same: Vec<_> = geometry
-            .iter()
-            .filter(|obj| same.includes(obj.selection))
-            .map(|obj| obj.key)
-            .collect();
-        assert_eq!(same, [1, 2, 8, 10]);
-        // Web viewers, charts and plug-in objects share one kind, so a
-        // selected one gives Select Same nothing to match.
-        let external = om_data::layout_selection::Target::Object(om_layout::ObjectKind::External);
-        assert!(SameKinds::of([external]).is_empty());
+        assert_eq!(same(1), [1, 2, 8, 10]);
+        assert_eq!(same(12), [12]);
+        assert!(same(13).is_empty());
         let locked = &geometry[1];
         assert!(locked.locked && !locked.movable && !locked.deletable);
         let frames: Vec<_> = geometry
@@ -7439,7 +7482,7 @@ mod tests {
                 index,
                 object: Some(object),
                 rect: object.rect,
-                visible: !matches!(object.key, 9 | 10),
+                visible: !matches!(object.key, 9..=11),
             })
             .collect();
         let select_box = |[left, top, right, bottom]: [f64; 4], coverage| {
@@ -7472,7 +7515,7 @@ mod tests {
         );
         assert_eq!(
             select_box([460.0, 184.0, 790.0, 444.0], Coverage::Intersects),
-            (vec![7, 8, 9, 10], true, vec![6])
+            (vec![7, 8, 9, 10, 11], true, vec![6])
         );
     }
 

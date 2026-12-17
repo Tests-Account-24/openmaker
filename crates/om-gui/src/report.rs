@@ -2293,7 +2293,9 @@ impl Pictures {
     }
 
     /// The scale pictures are sampled for on a page printed at `scale`
-    /// (Page Setup's): a document's at the size they print at, Preview's
+    /// (Page Setup's): a document's at the size they print at on the
+    /// sheet, Save Records as PDF's too, whose page in layout points
+    /// prints on the sheet at `scale` ([`PdfPage::Layout`]); Preview's
     /// at the layout's own size, as before scales other than 100%. Preview
     /// shows a page no larger than the sheet at 100% zoom and magnifies
     /// above it as zooming in does, so larger samples would only grow its
@@ -6257,10 +6259,33 @@ pub fn render_pdf_with(
     breaks: &[BreakGroups],
     content: &mut impl ReportContent,
 ) -> Result<PdfReport, ReportError> {
-    render_pdf_viewed(layout, records, paper, breaks, content, PdfView::default())
+    render_pdf_viewed(
+        layout,
+        records,
+        paper,
+        breaks,
+        content,
+        PdfView::default(),
+        PdfPage::default(),
+    )
 }
 
-/// [`render_pdf_with`], opening on `view`.
+/// What a PDF page is at a Page Setup scale other than 100%. At 100% both
+/// are the sheet, byte for byte.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum PdfPage {
+    /// Save Records as PDF's: the page in layout points, the sheet divided
+    /// by the scale in the page's orientation, with the layout drawn at its
+    /// own size, as FileMaker Pro 26 writes it (file-format.md 3.8, #954).
+    #[default]
+    Layout,
+    /// Print's: the sheet, with the layout drawn on it at the scale, since
+    /// the printer prints the PDF at its actual size. How FileMaker Pro
+    /// prints at a scale is unmeasured.
+    Sheet,
+}
+
+/// [`render_pdf_with`], opening on `view`, its pages `page`.
 pub fn render_pdf_viewed(
     layout: &Layout,
     records: usize,
@@ -6268,6 +6293,7 @@ pub fn render_pdf_viewed(
     breaks: &[BreakGroups],
     content: &mut impl ReportContent,
     view: PdfView,
+    page: PdfPage,
 ) -> Result<PdfReport, ReportError> {
     let plan = plan_report_with(layout, records, paper, breaks, content)?;
     let mut pdf = Pdf::new();
@@ -6293,10 +6319,16 @@ pub fn render_pdf_viewed(
     let mut images = Vec::new();
     let image_ref = |index: usize| Ref::new(20 + (plan.pages.len() + index) as i32 * 2);
     let h = plan.paper.height;
-    // Pages are drawn in layout points; Page Setup's scale maps them onto
-    // the sheet, which is the media box.
-    let (sheet_width, sheet_height) = plan.paper.sheet();
-    let scale = plan.paper.scale as f32;
+    // Pages are drawn in layout points. Save Records as PDF's media box is
+    // the page in layout points; Print's is the sheet, onto which Page
+    // Setup's scale maps the page.
+    let (media_width, media_height, scale) = match page {
+        PdfPage::Layout => (plan.paper.width, plan.paper.height, 1.0),
+        PdfPage::Sheet => {
+            let (width, height) = plan.paper.sheet();
+            (width, height, plan.paper.scale as f32)
+        }
+    };
     // Each page's pictures and opacities; the page dictionaries follow the
     // streams, once every picture (and so the first free object) is known.
     let mut resources = Vec::with_capacity(plan.pages.len());
@@ -6359,8 +6391,8 @@ pub fn render_pdf_viewed(
             .media_box(pdf_writer::Rect::new(
                 0.0,
                 0.0,
-                sheet_width as f32,
-                sheet_height as f32,
+                media_width as f32,
+                media_height as f32,
             ))
             .contents(stream);
         let mut resources = page.resources();
