@@ -3373,7 +3373,7 @@ impl OpenMakerApp {
     /// Show what a script left in the window. Once the connection to the
     /// host is lost the window stays as it is: a layout or records the
     /// script went to could not be read.
-    fn apply_window(&mut self, ctx: &egui::Context, update: WindowUpdate) {
+    pub(super) fn apply_window(&mut self, ctx: &egui::Context, update: WindowUpdate) {
         if self.w.connection_lost.is_some() {
             return;
         }
@@ -3404,9 +3404,9 @@ impl OpenMakerApp {
                 session.report_data_changed();
             }
         }
-        if found_set.is_some() {
+        if let Some(summary) = found_set {
             self.w.found_set_revision = self.w.found_set_revision.wrapping_add(1);
-            self.w.found_set = found_set;
+            self.w.found_set = summary;
         }
         // The tab panels steps brought to the front (Go to Object); the
         // others stay as the window shows them.
@@ -3490,6 +3490,11 @@ impl OpenMakerApp {
             // script's record is the new layout's.
             let schema = self.w.calcs.schema().map(AsRef::as_ref);
             let first = session.layout.is_none();
+            // The window's found set size was the table left's; one the
+            // script's change left is already the new table's.
+            if found_set.is_none() && !session.shares_table(layout, schema) {
+                self.w.found_set = None;
+            }
             let key = session.select_layout_with_schema(layout, schema);
             // On a layout the account may not see, a window a script
             // opened there (New Window) shows the blank page, and Go to
@@ -4699,11 +4704,12 @@ mod queued_window_tests {
                     scroll: Vec::new(),
                     fronted: Vec::new(),
                     originals: Default::default(),
-                    found_set: Some(om_data::found::FoundSet {
+                    found_set: Some(Some(om_data::found::FoundSet {
                         found: 2,
                         total: 5,
                         sorted: false,
-                    }),
+                        partial: true,
+                    })),
                     background: false,
                 },
             );
@@ -5605,11 +5611,12 @@ mod queued_window_tests {
                             scroll: Vec::new(),
                             fronted: Vec::new(),
                             originals: Default::default(),
-                            found_set: Some(om_data::found::FoundSet {
+                            found_set: Some(Some(om_data::found::FoundSet {
                                 found: 2,
                                 total: 2,
                                 sorted: true,
-                            }),
+                                partial: false,
+                            })),
                             background: false,
                         },
                     );

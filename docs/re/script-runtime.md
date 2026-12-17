@@ -881,6 +881,11 @@ The trial read menu states only
 
 [I] The pause restricts these user commands independently of the
 script's ability to perform the corresponding steps.
+[I] Outside a pause, Show All Records needs a found set that leaves
+records out and Unsort a sorted one
+([#1487](https://github.com/OpenMaker-Dev/openmaker/issues/1487)).
+The readings had both conditions or neither, so each one alone is
+inferred.
 [U] Other shortcuts, a field with pending edits, layout buttons,
 selected portal rows, multiple windows or files, restricted menus,
 hosted files, Quick Find, the Find button, switching modes, Find mode

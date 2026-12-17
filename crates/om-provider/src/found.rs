@@ -16,7 +16,7 @@
 //! each found record's stored value of each sort field with the index key
 //! forms (10.3) on the client.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::sync::Arc;
 
 use om_collate::DateOrder;
@@ -288,7 +288,7 @@ impl NativeProvider {
         let Ok((found, all)) = self.found_ids(table.id) else {
             return;
         };
-        let records = (found.len() != all.len()).then(|| {
+        let records = leaves_out(&found, &all).then(|| {
             let mut records = RidList::new();
             for id in &found {
                 records.insert(*id);
@@ -306,10 +306,12 @@ impl NativeProvider {
     /// `table`'s found set's size and sort, from its records in display
     /// order and every record of the table ([`Self::found_ids`]).
     pub(crate) fn summary_of(&self, table: u64, found: &[u64], all: &RidList) -> FoundSet {
+        let listed = self.found.get(&table).is_some_and(|f| f.ids.is_some());
         FoundSet {
             found: found.len() as u64,
             total: all.len() as u64,
             sorted: self.found_sorted(table),
+            partial: listed && leaves_out(found, all),
         }
     }
 
@@ -565,6 +567,7 @@ impl NativeProvider {
         }
         let found = state.ids.as_ref().map_or(all.len(), Vec::len) as u64;
         let sorted = state.sort.is_some();
+        let partial = state.ids.as_ref().is_some_and(|ids| leaves_out(ids, &all));
         self.calc.page = om_data::host::CalcData::default();
         self.found.insert(table.id, state);
         if no_match {
@@ -577,6 +580,7 @@ impl NativeProvider {
             found,
             total: all.len() as u64,
             sorted,
+            partial,
         })
     }
 
@@ -1675,6 +1679,20 @@ struct RelatedSortValue {
 /// The shared limit on related result and lookup candidate IDs retained
 /// during one sort's reads, including reads made by calculations.
 const RELATED_SORT_IDS: usize = 8 << 20;
+
+/// Whether `found`, a found set's ids, leaves out a record of `all`, the
+/// table's: not only a shorter list, since an explicit one (Go to List of
+/// Records) can name a record twice and match the table's count.
+fn leaves_out(found: &[u64], all: &RidList) -> bool {
+    found.len() < all.len() || {
+        let distinct: HashSet<u64> = found
+            .iter()
+            .copied()
+            .filter(|id| all.contains(*id))
+            .collect();
+        distinct.len() < all.len()
+    }
+}
 
 /// `value` as text the desktop's sort reads back as the same value
 /// (`found::sort_rows_with_rank_text`), whatever the file's formats: a
