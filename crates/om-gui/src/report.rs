@@ -3142,27 +3142,19 @@ struct PortalGeometry {
 fn portal_geometry(layout: &Layout, portal: &LayoutObject, rect: &Rect) -> Option<PortalGeometry> {
     let options = portal.portal.as_ref()?;
     let style = layout.object_style(portal, 1, 1);
-    // As Browse draws a border: a positive width that is not style 0 or 1.
-    let border = |side: usize| {
-        style.border_width[side]
-            .filter(|w| {
-                w.is_finite() && *w > 0.0 && !matches!(style.border_style[side], Some(0 | 1))
-            })
-            .unwrap_or(0.0)
-            .min(1000.0)
-    };
+    let [top, right, bottom, left] = style.portal_row_insets();
     let viewport = Rect {
-        left: rect.left + border(3),
-        top: rect.top + border(0),
-        right: rect.right - border(1),
-        bottom: rect.bottom - border(2),
+        left: rect.left + left,
+        top: rect.top + top,
+        right: rect.right - right,
+        bottom: rect.bottom - bottom,
         ..Default::default()
     };
     if !(viewport.width() > 0.0 && viewport.height() > 0.0) {
         return None;
     }
     let count = options.num_rows.clamp(1.0, 10_000.0);
-    let row_height = ((rect.height() - border(0) - border(2)).max(1.0) / count).max(1.0);
+    let row_height = ((rect.height() - top - bottom).max(1.0) / count).max(1.0);
     Some(PortalGeometry {
         // Less a rounding error: a frame of exactly n rows shows n, not n
         // and a sliver of another.
@@ -3171,7 +3163,7 @@ fn portal_geometry(layout: &Layout, portal: &LayoutObject, rect: &Rect) -> Optio
             .clamp(1.0, 10_000.0) as usize,
         row_height,
         first: options.initial_row.saturating_sub(1).max(0) as usize,
-        offset: (border(3), border(0)),
+        offset: (left, top),
         viewport,
     })
 }
@@ -5723,6 +5715,8 @@ pub(crate) fn prepare_page(
             let mut style = LabelTurn::frame(object, &style).into_owned();
             if object.kind() == ObjectKind::Text {
                 crate::document::omit_unstyled_borders(&mut style);
+            } else if object.kind() == ObjectKind::Portal {
+                style.border_style = style.portal_line_styles();
             } else if object.kind() == ObjectKind::Field && delineates_current_record_only(layout) {
                 style.border_width = [None; 4];
                 style.background = None;

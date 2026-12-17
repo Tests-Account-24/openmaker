@@ -1495,10 +1495,29 @@ and after Revert. [U] A creation row, an open edit and hosted files.
 Repetitions [O: `FieldRepetitions`, 2026-10-29]: `numOfReps` is the number
 of repetitions shown, stored negative when they run across (`-9` is `9
 horizontal`, `-1` is `1 horizontal`). A portal's field objects are stored
-relative to the portal; FileMaker places them in the first row inside the
-portal's left and top borders where the portal's style draws them
-(`FieldBounds`: `+0, +1` for the templates' portals, whose left and right
-borders are `none`; `+1, +1` for the FMS sample's, all four solid).
+relative to the portal. In the templates, `FieldBounds` adds 0 points
+on the left and 1 on top (left and right borders `none`). In the FMS
+sample it adds 1 on each axis (all four solid).
+
+[O, FileMaker Pro 26.1.1 on macOS, local copies,
+[portal frame comparison](https://github.com/OpenMaker-Dev/openmaker/issues/1301)]
+Changing the portal frame's top and left styles (component 1, properties
+24 and 27) with widths fixed at 4 and 6 points gave these offsets. The
+field's left and top before the inset were 1024 and 229. A script read
+`FieldBounds`. Separate Browse screenshots with red edges showed the
+first row's position and whether the frame drew either line.
+
+| Resolved style | FieldBounds left, top | Browse inset left, top | Red lines |
+|---|---|---|---|
+| Absent from object and theme | 1024, 229 | 0, 0 | No |
+| 0 | 1030, 233 | 6, 4 | No |
+| 1 | 1024, 229 | 0, 0 | No |
+| 2 | 1030, 233 | 0, 0 | No |
+| 5 | 1030, 233 | 6, 4 | Yes |
+
+With the styles absent locally but solid in the theme, `FieldBounds`
+also returned 1030, 233. [U] Right and bottom edges, printing and the
+saved object index for styles 0 and 2 were not measured.
 
 [O] In Browse, FileMaker Pro 26.1.1 on macOS showed two horizontal
 seven-cell fields bound to the same repeating global Text field on

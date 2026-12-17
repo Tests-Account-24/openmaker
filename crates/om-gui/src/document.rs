@@ -10970,7 +10970,11 @@ fn paint_box_with(
             }
         }
     }
-    let border = |side| {
+    let portal_lines = (kind == ObjectKind::Portal).then(|| style.portal_line_styles());
+    let border = |side: usize| {
+        if portal_lines.is_some_and(|lines| lines[side] == Some(1)) {
+            return None;
+        }
         let width = border_width(style, side)?;
         let tint = style.border_color[side]
             .map(color)
@@ -11022,8 +11026,7 @@ pub(crate) fn omit_unstyled_borders(style: &mut ResolvedStyle) {
 
 /// The width of the rule `style` draws on `side` (top, right, bottom,
 /// left), `None` when it draws none: no positive width, or border style 0
-/// or 1 (none, layout-model.md). Painting and the space a frame takes from
-/// its contents (a portal's rows) both follow this.
+/// or 1 (none, layout-model.md). Portal frames have their own rules.
 fn border_width(style: &ResolvedStyle, side: usize) -> Option<f32> {
     let width = style.border_width[side]?.clamp(0.0, 1000.0) as f32;
     (width > 0.0 && !matches!(style.border_style[side], Some(0 | 1))).then_some(width)

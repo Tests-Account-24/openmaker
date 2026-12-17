@@ -384,26 +384,11 @@ impl Layout {
         Some(bounds)
     }
 
-    /// How far a portal's rows sit inside `portal`: its left and top border
-    /// widths, where its style draws those borders (`border-style` neither
-    /// none nor hidden). FileMaker Server's `FieldBounds` places a portal's
-    /// fields there (layout-model.md 5.4), and FileMaker Pro's object index
-    /// keys them there (10.5).
+    /// Left and top offsets for a portal's first row and the layout's
+    /// field index (layout-model.md 5.4 and 10.17).
     pub fn portal_row_inset(&self, portal: &LayoutObject) -> (f64, f64) {
-        const BORDER_NONE: i32 = 1;
-        const BORDER_HIDDEN: i32 = 2;
-        let style = self.object_style(portal, 1, 1);
-        let drawn = |side: usize| {
-            let shown =
-                style.border_style[side].is_some_and(|s| s != BORDER_NONE && s != BORDER_HIDDEN);
-            if shown {
-                style.border_width[side].unwrap_or(0.0)
-            } else {
-                0.0
-            }
-        };
-        // Sides in CSS order: top, right, bottom, left.
-        (drawn(3), drawn(0))
+        let [top, _, _, left] = self.object_style(portal, 1, 1).portal_row_insets();
+        (left, top)
     }
 
     pub fn object_style(&self, object: &LayoutObject, component: i32, state: i32) -> ResolvedStyle {
