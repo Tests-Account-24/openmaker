@@ -111,8 +111,10 @@ pub(crate) struct DocumentState {
     lifted_popover: Option<LiftedPopover>,
     /// The wheel over the lifted popover that its own scroll areas left,
     /// for the layout's scroll area, which has finished when the popover
-    /// paints: it takes the wheel in the next frame (`show_form`).
-    lifted_wheel: egui::Vec2,
+    /// paints: it takes the wheel in the next pass (`show_form`), if that
+    /// lifts the same layout's same popover. Keyed by layout id, popover
+    /// id and pass.
+    lifted_wheel: Option<((u64, u64, u64), egui::Vec2)>,
     /// The open popover's surface, as of the last frame.
     popover_surface: Option<egui::Id>,
     pub capabilities: RecordCapabilities,
@@ -4092,16 +4094,21 @@ fn show_form(
             // the layout by what the popover's own scroll areas leave, as
             // under a popover where no navigation parts show. They paint
             // after this scroll area (`navigation_parts`), so it takes what
-            // they left in the last frame, after the layout's own scroll
-            // areas, which the popover covers.
-            let unused = std::mem::take(&mut state.lifted_wheel);
-            over_lifted = state
+            // they left in the last pass, after the layout's own scroll
+            // areas, which the popover covers; only that pass's, and only
+            // if it lifted this layout's same popover.
+            let unused = state.lifted_wheel.take();
+            let pass = ui.ctx().cumulative_pass_nr();
+            let lifted = state
                 .lifted_popover
                 .as_ref()
-                .is_some_and(|lifted| lifted.wheel.is_some());
-            if over_lifted {
-                ui.ctx()
-                    .input_mut(|input| input.smooth_scroll_delta += unused);
+                .filter(|lifted| lifted.wheel.is_some());
+            over_lifted = lifted.is_some();
+            if let (Some(lifted), Some((from, unused))) = (lifted, unused) {
+                if from == (layout.id, lifted.raised.id, pass.wrapping_sub(1)) {
+                    ui.ctx()
+                        .input_mut(|input| input.smooth_scroll_delta += unused);
+                }
             }
             // The layout scrolls on to the bottom of a popover over the
             // navigation parts: zoomed, what of it lies below the layout
@@ -4878,9 +4885,11 @@ pub(crate) fn navigation_parts(
             state.scroll.set_content_origin(None);
         }
         if held {
-            state.lifted_wheel = ui
+            let key = (layout.id, raised.id, ui.ctx().cumulative_pass_nr());
+            let unused = ui
                 .ctx()
                 .input_mut(|input| std::mem::take(&mut input.smooth_scroll_delta));
+            state.lifted_wheel = Some((key, unused));
         }
     }
     if let Some(focus_first) = focus_first {

@@ -96,7 +96,11 @@ pub(crate) fn unzoomed_layer(ui: &Ui) -> LayerId {
 /// layer's transform, `to_global`, clipped to `clip`, the document's area
 /// in `ui`, not to the zoomed layout's viewport between the parts. The
 /// closure paints in a child placed at `rect`, the popover's bounds in the
-/// zoom layer, so that the layer's container covers only the popover.
+/// zoom layer, so that the layer's container covers only the popover. The
+/// child stands in for the layout's scroll area, which has finished, so
+/// that the popover's own scroll areas leave what they cannot use for it
+/// (`document::show_form`): egui keeps a trackpad's move past the end of a
+/// scroll area with no scroll area around it, to stretch it.
 pub(crate) fn show_raised<R>(
     ui: &mut Ui,
     to_global: TSTransform,
@@ -113,7 +117,12 @@ pub(crate) fn show_raised<R>(
     ui.ctx().set_sublayer(ui.layer_id(), layer);
     ui.ctx().set_transform_layer(layer, to_global);
     let visible = to_parent.inverse() * clip.intersect(ui.clip_rect());
-    let mut local = ui.new_child(UiBuilder::new().layer_id(layer).max_rect(rect));
+    let mut local = ui.new_child(
+        UiBuilder::new()
+            .layer_id(layer)
+            .max_rect(rect)
+            .ui_stack_info(egui::UiStackInfo::new(egui::UiKind::ScrollArea)),
+    );
     local.set_clip_rect(visible);
     transform_accessibility(&local, to_parent);
     let on_document = pointer_on(ui);
@@ -450,6 +459,69 @@ mod tests {
             document_after < document,
             "the portal's end chains to the document"
         );
+    }
+
+    /// A portal in a raised popover leaves what it cannot use, at its top,
+    /// for the layout's scroll area (`document::show_form`), from a wheel
+    /// and from a trackpad, which egui would otherwise keep to stretch it.
+    #[test]
+    fn a_raised_portal_at_its_end_leaves_the_wheel_for_the_layout() {
+        for source in [
+            egui::MouseWheelSource::Wheel,
+            egui::MouseWheelSource::Trackpad,
+        ] {
+            let context = egui::Context::default();
+            let (mut left, mut stretched) = (0.0, 0.0_f32);
+            for frame in 0..20 {
+                let mut input = egui::RawInput {
+                    time: Some(f64::from(frame) * 0.1),
+                    ..Default::default()
+                };
+                // Over the portal, (30, 30)-(180, 150) on screen.
+                input
+                    .events
+                    .push(egui::Event::PointerMoved(pos2(100.0, 100.0)));
+                if frame == 1 {
+                    input.events.push(egui::Event::MouseWheel {
+                        unit: egui::MouseWheelUnit::Point,
+                        delta: vec2(0.0, 10.0),
+                        phase: egui::TouchPhase::Move,
+                        source,
+                        modifiers: egui::Modifiers::NONE,
+                    });
+                }
+                context
+                    .run_ui(input, |ui| {
+                        let document = Rect::from_min_size(Pos2::ZERO, vec2(300.0, 200.0));
+                        let mut parent = ui.new_child(UiBuilder::new().max_rect(document));
+                        let portal = Rect::from_min_size(pos2(20.0, 20.0), vec2(100.0, 80.0));
+                        show_raised(
+                            &mut parent,
+                            TSTransform::from_scaling(1.5),
+                            document,
+                            portal,
+                            |ui| {
+                                let offset = egui::ScrollArea::vertical()
+                                    .id_salt("portal")
+                                    .auto_shrink(false)
+                                    .show(ui, |ui| {
+                                        ui.allocate_space(vec2(100.0, 1000.0));
+                                    })
+                                    .state
+                                    .unclamped_offset()
+                                    .y;
+                                stretched = stretched.min(offset);
+                            },
+                        );
+                        left += ui
+                            .ctx()
+                            .input_mut(|input| std::mem::take(&mut input.smooth_scroll_delta.y));
+                    })
+                    .drop_without_applying_deltas();
+            }
+            assert_eq!(stretched, 0.0, "{source:?}: the portal stays");
+            assert!((left - 10.0).abs() < 0.01, "{source:?}: {left} left");
+        }
     }
 
     #[test]
