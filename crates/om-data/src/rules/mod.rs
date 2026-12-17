@@ -13040,6 +13040,15 @@ mod tests {
             .unwrap_err();
         assert_eq!(failure.code, Some(error::UNAVAILABLE));
         assert!(failure.message.contains("ordered local"));
+        // Without an order, the measured Case still refuses on a Date that
+        // another limit reads (10 reads 9): only a terminal Date is saved
+        // alone (#1217).
+        let stored = [6, 9, 10].map(|id| (id, "3/1/2031".to_owned())).into();
+        let changes = BTreeMap::from([(9, Some("3/4/2031".to_owned()))]);
+        let failure = plan
+            .compute(WriteMode::Update, &stored, &changes, &env, edit)
+            .unwrap_err();
+        assert_eq!(failure.code, Some(error::UNAVAILABLE));
 
         // A stored Date the host could not read (#2012) is not read as
         // empty: the edit that raises 9 and 10 stops at 11, writing none.
