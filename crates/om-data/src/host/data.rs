@@ -49,6 +49,13 @@ pub struct RecordValues {
     /// Stored Text cells the client could not decode. An edit replaces
     /// just its cell, even when the new value is empty.
     pub unreadable_cells: Option<Arc<BTreeSet<(u64, u32)>>>,
+    /// Stored cells of any type, by (field, repetition), whose text the host
+    /// could not read (a truncated or malformed value). A lookup that would
+    /// copy one refuses the write (3) rather than copy it as empty. The
+    /// desktop's record reader also puts an unreadable Text cell in
+    /// `unreadable_cells`, which fails a calculation that reads it; other
+    /// calculations read these cells as empty, as a cell not stored.
+    pub unread: BTreeSet<(u64, u32)>,
 }
 
 impl RecordValues {
@@ -69,6 +76,7 @@ impl RecordValues {
     }
 
     pub fn set(&mut self, field: u64, repetition: u32, value: Value) {
+        self.unread.remove(&(field, repetition));
         if let Some(cells) = &mut self.unreadable_cells {
             let cell = (field, repetition);
             if cells.contains(&cell) {
@@ -83,6 +91,19 @@ impl RecordValues {
         } else {
             self.values.insert((field, repetition), value);
         }
+    }
+
+    /// Note a stored cell whose text the host could not read
+    /// ([`Self::unread`]).
+    pub fn set_unread(&mut self, field: u64, repetition: u32) {
+        self.values.remove(&(field, repetition));
+        self.unread.insert((field, repetition));
+    }
+
+    /// Whether the record stores a cell of this field and repetition whose
+    /// text the host could not read ([`Self::unread`]).
+    pub fn is_unread(&self, field: u64, repetition: u32) -> bool {
+        self.unread.contains(&(field, repetition))
     }
 }
 

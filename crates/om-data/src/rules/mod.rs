@@ -1700,6 +1700,20 @@ struct Lookup {
     matches: Vec<u64>,
     /// A local Date lookup converts the stored Text it copies.
     text_to_date: bool,
+    /// FileMaker was not measured copying a value between the related
+    /// field's type and this field's ([`TypedCopy::Unmeasured`]): a write
+    /// that would copy a value is refused.
+    unmeasured: bool,
+    /// A time or timestamp on either side, copied from another file's
+    /// record: a write that finds one is refused (3). A save across files
+    /// reads such a record from rows that do not say which of its cells
+    /// could not be read
+    /// ([#2487](https://github.com/OpenMaker-Dev/openmaker/issues/2487)),
+    /// so the copy would read one as empty and could clear the field.
+    /// These lookups were refused before
+    /// [#1975](https://github.com/OpenMaker-Dev/openmaker/issues/1975)
+    /// enabled them.
+    across_files: bool,
 }
 
 /// A lookup definition `08` (schema-path.md 5.5): byte 0 `00` ("do not
@@ -1752,18 +1766,50 @@ fn exact_lookup(bytes: &[u8], fallback: Option<String>) -> Option<Lookup> {
         fallback,
         matches: Vec::new(),
         text_to_date: false,
+        unmeasured: false,
+        across_files: false,
     })
 }
 
-/// The ordinary stored-text copy (auto-entry.md, Lookups, battery s43).
-/// Both hosts retain the stored text of Text, Number and Date. The local
-/// Text-to-Date conversion is a separate case in `lookup_matches`.
-fn typed_copy(from: ValueType, into: DataType) -> bool {
-    let read = matches!(from, ValueType::Text | ValueType::Number | ValueType::Date);
-    read && match into {
-        DataType::Text | DataType::Number => true,
-        DataType::Date => from == ValueType::Date,
-        _ => false,
+/// What a lookup copies from a related field of one type into a field of
+/// another ([`typed_copy`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum TypedCopy {
+    /// The related field's stored text, as it is.
+    StoredText,
+    /// Nothing or an empty value, as every lookup copies them (auto-entry.md,
+    /// Lookups, battery s43). What FileMaker copies of a value between these
+    /// types is unmeasured
+    /// ([#1965](https://github.com/OpenMaker-Dev/openmaker/issues/1965)), so
+    /// a write that would copy one is refused (3); the table's other writes
+    /// are not.
+    Unmeasured,
+}
+
+/// The ordinary stored-text copy (auto-entry.md, Lookups, battery s43):
+/// both hosts keep the stored text of Text, Number and Date, and of a Time
+/// or a Timestamp into its own type, measured for `13:45:30` and a creation
+/// timestamp. Inferred from those rows, which kept `12.50` and `7 units` in a
+/// Number field and copied a date into a text field as its stored text: a
+/// time or timestamp stored in another form (`13:30`, `01:02:03.500`,
+/// `1/2/2026 13:30`), and one copied into a text field, keep their stored
+/// text too, where the field's value index has a key for it (checked as
+/// the lookup is read). Other pairs with a time or timestamp copy no value
+/// ([`TypedCopy::Unmeasured`]); `None` is a lookup the rules refuse. The
+/// local Text-to-Date conversion is a separate case in `lookup_matches`.
+fn typed_copy(from: ValueType, into: DataType) -> Option<TypedCopy> {
+    use {DataType as D, ValueType as V};
+    match (from, into) {
+        (V::Text | V::Number | V::Date, D::Text | D::Number)
+        | (V::Date, D::Date)
+        | (V::Time, D::Time)
+        | (V::Timestamp, D::Timestamp)
+        | (V::Time | V::Timestamp, D::Text) => Some(TypedCopy::StoredText),
+        (V::Time | V::Timestamp, D::Number | D::Date)
+        | (V::Text | V::Number | V::Date | V::Time | V::Timestamp, D::Time | D::Timestamp) => {
+            Some(TypedCopy::Unmeasured)
+        }
+        _ => None,
     }
 }
 
@@ -1828,7 +1874,10 @@ fn number_lookup_key(schema: &CalcSchema, key: &PlannedField) -> bool {
 }
 
 /// The match fields of `lookup` of `table`, once its relationship is one
-/// the rules can follow; otherwise why not.
+/// the rules can follow, whether it is a local Text-to-Date lookup,
+/// whether its copy is unmeasured ([`Lookup::unmeasured`]), and whether it
+/// copies a time or timestamp from another file ([`Lookup::across_files`]);
+/// otherwise why not.
 fn lookup_matches(
     schema: &CalcSchema,
     table: u64,
@@ -1836,7 +1885,7 @@ fn lookup_matches(
     lookup: &Lookup,
     field: &PlannedField,
     local: bool,
-) -> Result<(Vec<u64>, bool), &'static str> {
+) -> Result<(Vec<u64>, bool, bool, bool), &'static str> {
     use crate::host::{FieldClass, FieldDef};
     use crate::meta::JoinOp;
     // A stored value of one repetition, as the related record holds it.
@@ -1882,12 +1931,19 @@ fn lookup_matches(
         && !lookup.copy_empty
         && copied
             .is_some_and(|def| def.class == FieldClass::Data && def.value_type == ValueType::Text);
-    if !text_to_date && !copied.is_some_and(|def| typed_copy(def.value_type, field.data_type)) {
+    let copy = copied.and_then(|def| typed_copy(def.value_type, field.data_type));
+    if !text_to_date && copy.is_none() {
         return Err(
-            "lookups need a stored text, number or date field of one repetition, copied into a \
-             text or number field, or a date into a date field.",
+            "lookups need a stored text, number, date, time or timestamp field of one \
+             repetition, and copy only a date into a date field.",
         );
     }
+    let unmeasured = copy == Some(TypedCopy::Unmeasured);
+    let across_files = schema.table_context(to.table).is_some()
+        && (matches!(field.data_type, DataType::Time | DataType::Timestamp)
+            || copied.is_some_and(|def| {
+                matches!(def.value_type, ValueType::Time | ValueType::Timestamp)
+            }));
     let path = schema
         .path(lookup.from, lookup.to)
         .ok_or("its occurrences are not related.")?;
@@ -1928,7 +1984,7 @@ fn lookup_matches(
             && right.class == FieldClass::Data
             && right.options & !(INDEX_OPTIONS | BOOKKEEPING_OPTIONS) == 0;
         if plain_text {
-            return Ok((vec![key.left], true));
+            return Ok((vec![key.left], true, false, false));
         }
         // auto-entry.md, Text-to-Date lookup over stored Number calculations.
         // Only the literal pair has been measured. We infer the same copy
@@ -1950,7 +2006,7 @@ fn lookup_matches(
         if !constant_numbers {
             return Err("unsupported match fields or index options for a Text-to-Date lookup.");
         }
-        return Ok((vec![key.left], true));
+        return Ok((vec![key.left], true, false, false));
     }
     // Pro distinguished 05, 5 and 5.0 against an indexed Text calculation
     // (auto-entry.md, Lookups). The scan already compares NumberText by
@@ -1977,7 +2033,7 @@ fn lookup_matches(
                     && key.validation_options == 0
             })
         {
-            return Ok((vec![predicate.left], false));
+            return Ok((vec![predicate.left], false, false, false));
         }
     }
     let mut matches = Vec::new();
@@ -2012,7 +2068,7 @@ fn lookup_matches(
         }
         matches.push(predicate.left);
     }
-    Ok((matches, false))
+    Ok((matches, false, unmeasured, across_files))
 }
 
 /// The record a write's lookup reads its related records from: the
@@ -2149,12 +2205,35 @@ impl CalcSource for LookupSource<'_> {
 /// for repetition n), in stored text; tables in the reading file's ids.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct HeldRecords {
-    tables: BTreeMap<u64, BTreeMap<u64, Option<BTreeMap<u64, String>>>>,
+    tables: BTreeMap<u64, BTreeMap<u64, Option<HeldRow>>>,
+}
+
+/// A held record's cells ([`HeldRecords::hold_row`]).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct HeldRow {
+    /// Its cells' stored text.
+    pub cells: BTreeMap<u64, String>,
+    /// Cells it stores whose text the host could not read
+    /// ([`RecordValues::unread`]). `cells` has no text for them, but they
+    /// are not empty: a lookup that would copy one refuses the write (3).
+    pub unread: BTreeSet<u64>,
 }
 
 impl HeldRecords {
     /// Record `record` of `table` holds `row` (every cell it has).
     pub fn hold(&mut self, table: u64, record: u64, row: BTreeMap<u64, String>) {
+        self.hold_row(
+            table,
+            record,
+            HeldRow {
+                cells: row,
+                unread: BTreeSet::new(),
+            },
+        );
+    }
+
+    /// [`Self::hold`], with the cells whose text the host could not read.
+    pub fn hold_row(&mut self, table: u64, record: u64, row: HeldRow) {
         self.tables
             .entry(table)
             .or_default()
@@ -2176,7 +2255,7 @@ impl HeldRecords {
             .is_some_and(|held| held.keys().any(|id| Some(*id) != record))
     }
 
-    fn of(&self, table: u64) -> Option<&BTreeMap<u64, Option<BTreeMap<u64, String>>>> {
+    fn of(&self, table: u64) -> Option<&BTreeMap<u64, Option<HeldRow>>> {
         self.tables.get(&table).filter(|held| !held.is_empty())
     }
 }
@@ -2214,12 +2293,15 @@ impl CalcSource for HeldSource<'_> {
         record: u64,
     ) -> Result<Option<Arc<RecordValues>>, om_calc::CalcError> {
         match self.held.of(table).and_then(|held| held.get(&record)) {
-            Some(Some(row)) => Ok(Some(Arc::new(row_values(
-                self.schema,
-                table,
-                row,
-                &self.cx,
-            )))),
+            Some(Some(row)) => {
+                let mut values = row_values(self.schema, table, &row.cells, &self.cx);
+                let defs = self.schema.table(table).map(|t| &t.fields);
+                for cell in &row.unread {
+                    let (field, rep) = table_cell(defs, *cell);
+                    values.set_unread(field, rep);
+                }
+                Ok(Some(Arc::new(values)))
+            }
             Some(None) => Ok(None),
             None => self.inner.record(table, record),
         }
@@ -3192,12 +3274,15 @@ impl RecordPlan {
                 // reads with their stored text (`typed_copy`).
                 if !matches!(
                     field.data_type,
-                    DataType::Text | DataType::Number | DataType::Date
+                    DataType::Text
+                        | DataType::Number
+                        | DataType::Date
+                        | DataType::Time
+                        | DataType::Timestamp
                 ) || options.max_repetitions != 1
                 {
                     return Err(error(
-                        "lookups into time, timestamp, container or repeating fields are \
-                         unsupported.",
+                        "lookups into container or repeating fields are unsupported.",
                     ));
                 }
                 let definition = field_node
@@ -3740,7 +3825,7 @@ impl RecordPlan {
         for id in looked_up {
             let field = &fields[&id];
             let lookup = field.lookup.as_ref().expect("a lookup");
-            let (matches, text_to_date) =
+            let (matches, text_to_date, unmeasured, across_files) =
                 lookup_matches(&schema, table.id, &fields, lookup, field, local)
                     .map_err(|reason| DataError::new(format!("Field {}: {reason}", field.name)))?;
             // Creation skips mode-0 lookups when it generates a replacing UUID.
@@ -3762,6 +3847,8 @@ impl RecordPlan {
             if let Some(lookup) = fields.get_mut(&id).and_then(|f| f.lookup.as_mut()) {
                 lookup.matches = matches;
                 lookup.text_to_date = text_to_date;
+                lookup.unmeasured = unmeasured;
+                lookup.across_files = across_files;
             }
         }
         // A formula over related fields reads one relationship from its
@@ -4895,8 +4982,8 @@ impl RecordPlan {
                 } else if e.code() == error::UNAVAILABLE && lookup.text_to_date {
                     "the related text has an unsupported Date lookup form"
                 } else if e.code() == error::UNAVAILABLE {
-                    "the related value does not read as its field's type, which OpenMaker \
-                     does not copy yet"
+                    "the related value does not read as its field's type, or its stored text \
+                     could not be read, and OpenMaker does not copy it"
                 } else {
                     "its related record could not be read"
                 };
@@ -4906,6 +4993,51 @@ impl RecordPlan {
                 )
             })?;
             if let Some((record, value)) = &found {
+                if lookup.across_files {
+                    return Err(DataError::with_code(
+                        error::UNAVAILABLE,
+                        format!(
+                            "Field {}: a lookup to or from a time or timestamp field does not \
+                             copy from another file's record yet, because a save across files \
+                             could read a value it cannot read as empty. No values were changed.",
+                            field.name
+                        ),
+                    ));
+                }
+                if lookup.unmeasured && !value.is_empty() {
+                    return Err(DataError::with_code(
+                        error::UNAVAILABLE,
+                        format!(
+                            "Field {}: what a FileMaker lookup copies between these two field \
+                             types is not known, so OpenMaker does not copy the related value. \
+                             No values were changed.",
+                            field.name
+                        ),
+                    ));
+                }
+                // A time or timestamp kept as its stored text needs a key
+                // in the field's value index (query-program.md 7.3), or a
+                // Find on the field would never see the record: `13` and
+                // `1/2/26 1:30 PM` read as a time and a timestamp but have
+                // none. Refused rather than stored unfindable.
+                if matches!(field.data_type, DataType::Time | DataType::Timestamp)
+                    && !value.is_empty()
+                    && om_query::keys::typed_value_keys(
+                        field.data_type,
+                        value,
+                        self.schema.locale.date_order,
+                    )
+                    .is_empty()
+                {
+                    return Err(DataError::with_code(
+                        error::UNAVAILABLE,
+                        format!(
+                            "Field {}: the related value {value:?} has no key in this field's \
+                             index, so a Find would not see the record. No values were changed.",
+                            field.name
+                        ),
+                    ));
+                }
                 // Refuse while reading the lookup, before it can give a
                 // formula an invalid Date as Text (#235).
                 if lookup.text_to_date
@@ -5316,21 +5448,33 @@ impl RecordPlan {
             return Ok(None);
         };
         // A related value that does not read as its field's type (a date
-        // field holding other text: the desktop reads it as an invalid
-        // date, OpenMaker Server's scripts as `?`) is not copied: the write
-        // is refused rather than store text FileMaker would not copy.
+        // or time field holding other text: the desktop reads it as an
+        // invalid date or as text, OpenMaker Server's scripts as `?`) is not
+        // copied: the write is refused rather than store text FileMaker
+        // would not copy.
         let declared = self
             .schema
             .table_of(lookup.to)
             .and_then(|table| table.fields.get(&lookup.copied))
             .map(|def| def.value_type);
+        // A stored cell whose text the host could not read is not copied as
+        // empty, which would clear the field it is copied into.
+        if values.is_unread(lookup.copied, 1) {
+            return Err(om_calc::CalcError::from_code(3).expect("nonzero"));
+        }
         let value = values.get(lookup.copied, 1);
         let unreadable = value.is_some_and(|value| {
+            let typed = match declared {
+                Some(ValueType::Date) => matches!(value, Value::Date(_) | Value::DateText(..)),
+                Some(ValueType::Time) => matches!(value, Value::Time(_) | Value::TimeText(..)),
+                Some(ValueType::Timestamp) => {
+                    matches!(value, Value::Timestamp(_) | Value::TimestampText(..))
+                }
+                _ => true,
+            };
             value.is_invalid()
                 || (lookup.text_to_date && matches!(value, Value::Text(text) if !text.is_plain()))
-                || (declared == Some(ValueType::Date)
-                    && !value.is_empty()
-                    && !matches!(value, Value::Date(_) | Value::DateText(..)))
+                || (!typed && !value.is_empty())
         });
         if unreadable {
             return Err(om_calc::CalcError::from_code(3).expect("nonzero"));
@@ -6091,13 +6235,15 @@ impl RecordPlan {
     }
 
     /// The text `text` a user typed into `cell` (a field or one of its
-    /// repetitions) stores, as a user's write stores it: a date, time or
-    /// timestamp read the way data entry reads it (`typing`), refused when
-    /// it does not parse; other types as typed. For a record a script
-    /// writes that the user typed into (`ScriptWrite::typed`).
-    pub fn typed_text(&self, cell: u64, text: &str) -> Result<String, DataError> {
+    /// repetitions) stores, as a user's write with `entry`'s rules stores
+    /// it: a date, time or timestamp read the way data entry reads it
+    /// (`typing`), refused when it does not parse or breaks a four-digit-year
+    /// rule `entry` checks; other types as typed. For a record a script
+    /// writes that the user typed into (`ScriptWrite::typed`), and a
+    /// transaction's held typing as its commit stores it.
+    pub fn typed_text(&self, cell: u64, text: &str, entry: Entry) -> Result<String, DataError> {
         match self.cell_field(cell) {
-            Some((field, _)) => self.typed(&self.fields[&field], text, Entry::default()),
+            Some((field, _)) => self.typed(&self.fields[&field], text, entry),
             None => Ok(text.to_owned()),
         }
     }
@@ -16670,9 +16816,15 @@ mod tests {
     /// Lookups of other types than text copy the related field's stored
     /// text as it is (auto-entry.md, Lookups, battery s43): a price stored
     /// as `12.50` into a number field, text into a number field (which
-    /// reads its digits, 42), and a date into a text field. The separate
-    /// local Text-to-Date case converts dates and can store invalid text
-    /// when no record rule needs to read it as a Date.
+    /// reads its digits, 42), a date into a text field, and a time and a
+    /// timestamp into their own types (`13:45:30` and the record's creation
+    /// timestamp); inferred, a time in another stored form, and a time into
+    /// a text field. A time or timestamp the field's index cannot key, and
+    /// a cell whose text could not be read, are refused. Text into a time
+    /// field, which FileMaker was not measured copying, is planned, and
+    /// refused only where it would copy a value. The separate local
+    /// Text-to-Date case converts dates and can store invalid text when no
+    /// record rule needs to read it as a Date.
     #[test]
     fn typed_lookups_copy_the_stored_text() {
         use crate::host::{FieldDef, JoinOp, JoinPredicate, RelationshipDef};
@@ -16689,6 +16841,8 @@ mod tests {
         file.add_field(0x8007, FieldDef::data(2, "price", ValueType::Number));
         file.add_field(0x8007, FieldDef::data(3, "name", ValueType::Text));
         file.add_field(0x8007, FieldDef::data(4, "bought", ValueType::Date));
+        file.add_field(0x8007, FieldDef::data(5, "at", ValueType::Time));
+        file.add_field(0x8007, FieldDef::data(6, "stamp", ValueType::Timestamp));
         file.add_occurrence(0xd0_0006, "A", 0x8006);
         file.add_occurrence(0xd0_0007, "B", 0x8007);
         file.add_relationship(RelationshipDef::new(
@@ -16759,20 +16913,30 @@ mod tests {
         };
         let locale = Locale::en_us();
         let cx = Ctx::new(&locale, crate::host::session::today(0));
-        let source = |bought: &str, name: &str| {
-            let mut b = MemorySource::new();
+        let values_with = |bought: &str, name: &str, at: &str, stamp: &str| {
             let mut values = RecordValues::default();
             for (field, text, ty) in [
                 (1, "K", ValueType::Text),
                 (2, "12.50", ValueType::Number),
                 (3, name, ValueType::Text),
                 (4, bought, ValueType::Date),
+                (5, at, ValueType::Time),
+                (6, stamp, ValueType::Timestamp),
             ] {
                 values.set(field, 1, crate::host::stored_value(text, ty, &cx));
             }
+            values
+        };
+        let memory = |values: RecordValues| {
+            let mut b = MemorySource::new();
             b.put_record(0x8007, 1, values);
             b
         };
+        let source_with = |bought: &str, name: &str, at: &str, stamp: &str| {
+            memory(values_with(bought, name, at, stamp))
+        };
+        let source =
+            |bought: &str, name: &str| source_with(bought, name, "13:45:30", "11/14/2026 14:45:53");
         let existing = BTreeMap::from([(1, String::new())]);
         let changes = BTreeMap::from([(1, Some("K".to_string()))]);
         let read = |plan: &RecordPlan, b: &MemorySource| {
@@ -16784,6 +16948,9 @@ mod tests {
                 (DataType::Number, 3, 0x400),
                 (DataType::Text, 4, 0x400),
                 (DataType::Date, 4, 0x400),
+                (DataType::Time, 5, 0x400),
+                (DataType::Timestamp, 6, 0x400),
+                (DataType::Text, 5, 0x400),
             ],
             false,
             false,
@@ -16812,22 +16979,79 @@ mod tests {
         );
         assert_eq!(text(4), "1/2/2020");
         assert_eq!(text(5), "1/2/2020");
-        // A related date field holding text that is no date: refused.
-        let refused = read(&plan, &source("Widget 42", "Widget 42")).unwrap_err();
+        assert_eq!(text(6), "13:45:30");
+        assert_eq!(text(7), "11/14/2026 14:45:53");
+        assert_eq!(text(8), "13:45:30");
+        // Times and timestamps in other stored forms (inferred).
+        for (at, stamp) in [
+            ("13:30", "1/2/2026 13:30"),
+            ("01:02:03.500", "1/2/2026 1:30 PM"),
+        ] {
+            environment.lookups =
+                read(&plan, &source_with("1/2/2020", "Widget 42", at, stamp)).unwrap();
+            let row = plan
+                .compute(
+                    WriteMode::Update,
+                    &existing,
+                    &changes,
+                    &environment,
+                    Entry::default(),
+                )
+                .unwrap();
+            let text = |id: u64| row.get(&id).cloned().flatten().unwrap_or_default();
+            assert_eq!([text(6), text(7), text(8)], [at, stamp, at]);
+        }
+        // A related date or time field holding text that is not one, or a
+        // stored time whose text could not be read: refused, not copied as
+        // empty.
+        let mut unread = values_with("1/2/2020", "Widget 42", "13:45:30", "1/2/2026 13:30");
+        unread.set_unread(5, 1);
+        for b in [
+            source("Widget 42", "Widget 42"),
+            source_with("1/2/2020", "Widget 42", "Widget 42", "1/2/2026 13:30"),
+            memory(unread),
+        ] {
+            let refused = read(&plan, &b).unwrap_err();
+            assert_eq!(refused.code, Some(error::UNAVAILABLE));
+            assert!(
+                refused
+                    .message
+                    .contains("does not read as its field's type"),
+                "{}",
+                refused.message
+            );
+        }
+        // A time or timestamp whose text the field's index has no key for
+        // (two-digit year, no minutes): refused, as a Find would miss it.
+        for (at, stamp) in [("13", "1/2/2026 13:30"), ("13:30", "1/2/26 1:30 PM")] {
+            let b = source_with("1/2/2020", "Widget 42", at, stamp);
+            let refused = read(&plan, &b).unwrap_err();
+            assert_eq!(refused.code, Some(error::UNAVAILABLE));
+            assert!(refused.message.contains("no key"), "{}", refused.message);
+        }
+        // Hosted text into a date field: read-only.
+        assert!(plan_for(&[(DataType::Date, 3, 0x8000_0400)], false, false).is_err());
+        // Text into a time field: writable, but a lookup that would copy a
+        // value is refused (3), with nothing changed.
+        let plan = plan_for(&[(DataType::Time, 3, 0x400)], false, false).unwrap();
+        let refused = read(&plan, &source("1/2/2020", "13:45:30")).unwrap_err();
+        assert_eq!(refused.code, Some(error::UNAVAILABLE));
         assert!(
-            refused
-                .message
-                .contains("does not read as its field's type"),
+            refused.message.contains("is not known"),
             "{}",
             refused.message
         );
-        // A time field, and hosted text into a date field: read-only.
-        for lookups in [
-            [(DataType::Time, 4, 0x400)],
-            [(DataType::Date, 3, 0x8000_0400)],
-        ] {
-            assert!(plan_for(&lookups, false, false).is_err(), "{lookups:?}");
-        }
+        environment.lookups = read(&plan, &source("1/2/2020", "")).unwrap();
+        let row = plan
+            .compute(
+                WriteMode::Update,
+                &existing,
+                &changes,
+                &environment,
+                Entry::default(),
+            )
+            .unwrap();
+        assert_eq!(row.get(&2), None);
         // An unindexed Date remains unsupported with plain Text keys.
         assert!(plan_for(&[(DataType::Date, 3, 0x400)], true, false).is_err());
         let plan = plan_for(&[(DataType::Date, 3, 0x8000_0400)], true, false).unwrap();
