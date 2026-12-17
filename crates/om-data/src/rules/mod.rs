@@ -12816,6 +12816,108 @@ mod tests {
                 .unwrap();
             assert_eq!(computed[&20].as_deref(), Some(expected));
         }
+
+        // The Case with a same-table Date dependency
+        // ([#1217](https://github.com/OpenMaker-Dev/openmaker/issues/1217)),
+        // first on a plain ReferenceDate (22), then on one with the clamp
+        // above (20).
+        let fields = vec![
+            field(20, FieldKind::Normal, DataType::Date, 0, 0x88, 0),
+            field(21, FieldKind::Normal, DataType::Text, 0, 0, 0),
+            field(22, FieldKind::Normal, DataType::Date, 0, 0, 0),
+            field(23, FieldKind::Normal, DataType::Date, 0, 0x88, 0),
+        ];
+        let limited = Table { fields, ..table };
+        let clamp = "If ( Self > Get ( CurrentDate ) ; Get ( CurrentDate ) ; Self )";
+        let event = |reference: &str| {
+            format!("Case ( IsEmpty ( Self ) ; Get ( CurrentDate ) ; Self < {reference} ; {reference} ; 1 ; Self )")
+        };
+        let (plain, clamped) = (event("Field22"), event("Field20"));
+        let plan = plan_of(&limited, &[(20, 5, clamp), (23, 5, &plain)], &[]).unwrap();
+        env.context.sequence = WriteSequence::Local;
+        plan.check_creation_context(&env.context, entry).unwrap();
+        let created = plan
+            .compute(WriteMode::Create, &BTreeMap::new(), &note, &env, entry)
+            .unwrap();
+        assert_eq!(created[&23].as_deref(), Some("10/28/2026"));
+        let held = BTreeMap::from([(23, "10/28/2026".to_owned())]);
+        assert_eq!(
+            plan.compute(WriteMode::Update, &held, &note, &env, entry)
+                .unwrap(),
+            note
+        );
+        // The row after one Set Field (a single step) or a Browse save
+        // (no order), as the window shows it before the save.
+        let save = |plan: &RecordPlan,
+                    env: &mut RecordEnvironment,
+                    row: &BTreeMap<u64, String>,
+                    cell: u64,
+                    text: &str,
+                    sequence| {
+            env.context.sequence = sequence;
+            let changes = BTreeMap::from([(cell, (!text.is_empty()).then(|| text.to_owned()))]);
+            let mut saved = row.clone();
+            for (cell, value) in plan.compute(WriteMode::Update, row, &changes, env, entry)? {
+                match value {
+                    Some(value) => saved.insert(cell, value),
+                    None => saved.remove(&cell),
+                };
+            }
+            Ok::<_, DataError>(saved)
+        };
+        let (step, local) = (WriteSequence::SingleLocalFieldStep, WriteSequence::Local);
+        let row = BTreeMap::from([(22, "10/27/2026".to_owned()), (23, "10/29/2026".to_owned())]);
+        for (proposed, expected) in [
+            ("10/26/2026", "10/27/2026"),
+            ("10/27/2026", "10/27/2026"),
+            ("10/29/2026", "10/29/2026"),
+            ("", "10/28/2026"),
+        ] {
+            for sequence in [step, local] {
+                let saved = save(&plan, &mut env, &row, 23, proposed, sequence).unwrap();
+                assert_eq!(saved[&23], expected, "{proposed:?} {sequence:?}");
+            }
+        }
+        // A clear takes the blank branch once, also under a later limit.
+        let later = BTreeMap::from([(22, "10/30/2026".to_owned()), (23, "11/2/2026".to_owned())]);
+        let saved = save(&plan, &mut env, &later, 23, "", local).unwrap();
+        assert_eq!(saved[&23], "10/28/2026");
+        // Without an order, a change of the reference, alone or with the
+        // event, refuses.
+        let typed = save(&plan, &mut env, &row, 22, "10/29/2026", local);
+        assert_eq!(typed.unwrap_err().code, Some(error::UNAVAILABLE));
+        let both = BTreeMap::from([
+            (22, Some("10/27/2026".to_owned())),
+            (23, Some("10/26/2026".to_owned())),
+        ]);
+        let refused = plan.compute(WriteMode::Update, &row, &both, &env, entry);
+        assert_eq!(refused.unwrap_err().code, Some(error::UNAVAILABLE));
+        // A later reference raises the event; clearing it keeps the event.
+        let row = BTreeMap::from([(22, "10/27/2026".to_owned()), (23, "10/27/2026".to_owned())]);
+        let raised = save(&plan, &mut env, &row, 22, "10/29/2026", step).unwrap();
+        assert_eq!(raised[&23], "10/29/2026");
+        let cleared = save(&plan, &mut env, &raised, 22, "", step).unwrap();
+        assert_eq!(cleared, BTreeMap::from([(23, "10/29/2026".to_owned())]));
+        assert_eq!(
+            plan.compute(WriteMode::Update, &cleared, &note, &env, entry)
+                .unwrap(),
+            note
+        );
+
+        let plan = plan_of(&limited, &[(20, 5, clamp), (23, 5, &clamped)], &[]).unwrap();
+        let mut row = held;
+        for (cell, text, reference) in [
+            (20, "10/30/2026", Some("10/28/2026")),
+            (23, "10/20/2026", Some("10/28/2026")),
+            (20, "", None),
+        ] {
+            row = save(&plan, &mut env, &row, cell, text, step).unwrap();
+            assert_eq!(row.get(&20).map(String::as_str), reference);
+            assert_eq!(row[&23], "10/28/2026");
+        }
+        // A reference with its own auto-entry keeps 3 without an order.
+        let unordered = save(&plan, &mut env, &row, 23, "10/20/2026", local);
+        assert_eq!(unordered.unwrap_err().code, Some(error::UNAVAILABLE));
     }
 
     #[test]
