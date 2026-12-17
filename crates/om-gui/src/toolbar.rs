@@ -630,10 +630,13 @@ fn layout(ui: &mut Ui, bar: Rect, context: &ToolbarContext<'_>, actions: &mut Ve
     let gap = ((right_edge - left_edge - natural) / tools.len() as f32).clamp(4.0, 22.0);
     let total = natural + gap * tools.len() as f32;
     let mut x = (bar.center().x - total / 2.0).max(left_edge);
+    // Where the last tool's glyph, or its highlight while active, ends.
+    let mut icons_end = x;
     for (tool, width) in tools.into_iter().zip(widths) {
         let rect = Rect::from_min_size(pos2(x, bar.top()), vec2(width + gap, bar.height()));
         x += width + gap;
-        let response = tool_button(ui, rect, tool, context.tool == tool);
+        let (response, icon_row) = tool_button(ui, rect, tool, context.tool == tool);
+        icons_end = icon_row.right();
         // The Part tool's button is also dragged onto the layout, which
         // adds a part (`layout_canvas::PartToolDrag`).
         if tool == LayoutTool::Part {
@@ -649,12 +652,14 @@ fn layout(ui: &mut Ui, bar: Rect, context: &ToolbarContext<'_>, actions: &mut Ve
     // In a narrow window the palette runs into Manage's column, and below
     // about 880 pt into Inspector's. A ring around such a column would
     // cross the palette's last caption, so the button rings only its glyph,
-    // above the captions. The palette's captions end half a gap (2 pt or
-    // more) before `x`; a column's ring reaches the column's edge.
+    // above the captions, clear of the last tool's glyph or highlight. The
+    // palette's captions end half a gap (2 pt or more) before `x`; a
+    // column's ring reaches the column's edge.
     let palette_end = x;
     let ring = |column: Rect| {
-        if palette_end + 1.0 > column.left() {
-            ToolbarRing::Glyph
+        if palette_end + 1.0 > column.left() || icons_end + widgets::RING_CLEARANCE > column.left()
+        {
+            ToolbarRing::Glyph { after: icons_end }
         } else {
             ToolbarRing::Column
         }
@@ -706,8 +711,9 @@ fn layout(ui: &mut Ui, bar: Rect, context: &ToolbarContext<'_>, actions: &mut Ve
 }
 
 /// A layout tool: like a toolbar button, but the active tool sits in a blue
-/// rounded box with a white glyph.
-fn tool_button(ui: &mut Ui, rect: Rect, tool: LayoutTool, selected: bool) -> Response {
+/// rounded box with a white glyph. Also returns what it paints in the icon
+/// row: that box, or the glyph and its chevron.
+fn tool_button(ui: &mut Ui, rect: Rect, tool: LayoutTool, selected: bool) -> (Response, Rect) {
     let sense = if tool == LayoutTool::Part {
         Sense::click_and_drag()
     } else {
@@ -715,41 +721,25 @@ fn tool_button(ui: &mut Ui, rect: Rect, tool: LayoutTool, selected: bool) -> Res
     };
     let response = ui.allocate_rect(rect, sense);
     let icon_center = pos2(rect.center().x, rect.top() + TOOLBAR_ICON_Y);
-    let split = tool.has_options();
-    let glyph_center = if split {
-        icon_center - vec2(6.0, 0.0)
-    } else {
-        icon_center
-    };
+    let (glyph, chevron) = widgets::toolbar_glyph(icon_center, tool.has_options());
     let painter = ui.painter();
-    let (color, background) = if selected {
+    let (color, background, icon_row) = if selected {
         let highlight = Rect::from_center_size(icon_center, vec2(48.0, 21.0));
         painter.rect_filled(highlight, CornerRadius::same(5), theme::SELECTED);
-        (theme::ON_ACCENT, theme::SELECTED)
+        (theme::ON_ACCENT, theme::SELECTED, highlight)
     } else {
-        (theme::ICON, theme::TOOLBAR_BG)
+        let icon_row = chevron.map_or(glyph, |chevron| glyph.union(chevron));
+        (theme::ICON, theme::TOOLBAR_BG, icon_row)
     };
-    icons::paint(
-        painter,
-        Rect::from_center_size(glyph_center, egui::Vec2::splat(widgets::TOOLBAR_ICON_SIZE)),
-        tool.icon(),
-        color,
-        background,
-    );
-    if split {
-        icons::paint(
-            painter,
-            Rect::from_center_size(glyph_center + vec2(16.0, 1.0), egui::Vec2::splat(9.0)),
-            Icon::ChevronDown,
-            color,
-            background,
-        );
+    icons::paint(painter, glyph, tool.icon(), color, background);
+    if let Some(chevron) = chevron {
+        icons::paint(painter, chevron, Icon::ChevronDown, color, background);
     }
     widgets::toolbar_caption(ui, rect, tool.label(), true);
     response.widget_info(|| {
         egui::WidgetInfo::selected(egui::Role::Button, true, selected, tool.label())
     });
-    response
+    (response, icon_row)
 }
 
 /// The record/request/page navigation group: chevrons, the number box with

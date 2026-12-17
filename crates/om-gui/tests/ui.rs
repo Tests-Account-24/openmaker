@@ -459,7 +459,18 @@ fn focus_rings_paint_only_their_bars_surface() {
     const TOOLBAR: [u8; 3] = [0xF4, 0xF4, 0xF4];
     const LAYOUT_BAR: [u8; 3] = [0xDE, 0xDE, 0xDF];
     let mut faults = Vec::new();
-    for (width, pixels_per_point) in [(946.0, 1.0), (946.0, 2.0), (1060.0, 1.0), (1060.0, 2.0)] {
+    // The layout tool active in Layout mode. At 944 pt Manage's ring has to
+    // stay clear of Part Tool's highlight, and at 928 pt of its glyph.
+    for (width, pixels_per_point, tool) in [
+        (946.0, 1.0, "Selection"),
+        (946.0, 2.0, "Selection"),
+        (1060.0, 1.0, "Selection"),
+        (1060.0, 2.0, "Selection"),
+        (944.0, 1.0, "Part Tool"),
+        (944.0, 2.0, "Part Tool"),
+        (928.0, 1.0, "Selection"),
+        (928.0, 2.0, "Selection"),
+    ] {
         common::use_svg_worker();
         let mut app = egui_kittest::Harness::builder()
             .with_size(egui::vec2(width, 600.0))
@@ -472,7 +483,9 @@ fn focus_rings_paint_only_their_bars_surface() {
         assert_eq!(app.ctx.content_rect().width(), width);
         let mut check = |app: &mut common::App, label, surface, inside| {
             if let Err(fault) = ring_on_surface(app, label, surface, inside) {
-                faults.push(format!("{width} pt at {pixels_per_point}x: {fault}"));
+                faults.push(format!(
+                    "{width} pt at {pixels_per_point}x, {tool}: {fault}"
+                ));
             }
         };
         // A layout bar control's ring may cover the control's own edge.
@@ -487,6 +500,7 @@ fn focus_rings_paint_only_their_bars_surface() {
         check(&mut app, "Omit", LAYOUT_BAR, control);
         click(&mut app, "Cancel Find");
         click(&mut app, "Edit Layout");
+        click(&mut app, tool);
         for label in ["New Layout / Report", "Manage", "Inspector"] {
             check(&mut app, label, TOOLBAR, egui::Rect::NOTHING);
         }
