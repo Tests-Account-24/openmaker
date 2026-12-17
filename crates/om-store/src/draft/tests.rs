@@ -1661,9 +1661,10 @@ fn a_key_that_does_not_decode_fails_the_walk() {
 
 /// The write side's checks of #1656, all of them: left out, the write is
 /// what it was before them.
-const WRITE_CHECKS: [tree::Check; 5] = [
+const WRITE_CHECKS: [tree::Check; 6] = [
     tree::Check::WriteSeek,
     tree::Check::WriteRange,
+    tree::Check::WriteEdge,
     tree::Check::WalkRange,
     tree::Check::WalkOrder,
     tree::Check::WalkOnce,
@@ -1920,6 +1921,288 @@ const NOT_FOLLOWING_TEXT: &str = "an item that does not follow the one before it
 #[test]
 fn a_write_on_versions_whose_pages_disagree_fails_naming_the_page() {
     disagreeing_versions().unwrap();
+}
+
+/// A segment written `x`, or `~x` for 4,200 bytes `p` and `x`: a key that
+/// spills, of which a page holds a start it shares with every other such
+/// key, so that the page cannot prove their order.
+fn segment_of(text: &str) -> Vec<u8> {
+    match text.strip_prefix('~') {
+        Some(rest) => [&[b'p'; 4200][..], rest.as_bytes()].concat(),
+        None => text.as_bytes().to_vec(),
+    }
+}
+
+/// The path written `a/b`.
+fn path_of(text: &str) -> Path {
+    text.split('/').map(segment_of).collect()
+}
+
+/// A leaf of the keys written `keys`, in that order, each holding a value.
+fn leaf_of(keys: &[&str]) -> tree::built::Shape {
+    let items = keys
+        .iter()
+        .map(|k| (crate::page::KIND_VALUE, key::encode(&path_of(k)), vec![7]));
+    tree::built::Shape::Leaf(items.collect())
+}
+
+/// An index page over `children` with the separators written `seps`.
+fn index_of(children: Vec<tree::built::Shape>, seps: &[&str]) -> tree::built::Shape {
+    let seps = seps.iter().map(|s| key::encode(&path_of(s))).collect();
+    tree::built::Shape::Index(children, seps)
+}
+
+/// An index page over `child` alone.
+fn above(child: tree::built::Shape) -> tree::built::Shape {
+    index_of(vec![child], &[])
+}
+
+/// An error as the versions below state it: a malformed page by its
+/// number and reason.
+fn stated(e: &tree::Error) -> String {
+    match e {
+        tree::Error::Page(PageFault {
+            page,
+            fault: Fault::Malformed(why),
+            ..
+        }) => format!("malformed page {page}: {why}"),
+        e => e.to_string(),
+    }
+}
+
+/// What `tree::apply` alone makes of an entry of `edits` on `root`,
+/// applied and committed in one unit as the store applies an entry
+/// (`Store::append`, and the replay at an open): the keys of the new
+/// version, or the error.
+fn applied_alone(store: &MemStore, root: Root, edits: &[Edit]) -> String {
+    let new = match real(store, Some(root), 2, edits) {
+        Ok(new) => new,
+        Err(e) => return stated(&e),
+    };
+    match Tree::open(store, new)
+        .map_err(fail)
+        .and_then(|t| listing(&t))
+    {
+        Ok(items) => {
+            let keys: Vec<String> = items.iter().map(|(p, _)| shown(p)).collect();
+            format!("ok: {}", keys.join(" "))
+        }
+        Err(e) => format!("ok, and the new version does not read: {e}"),
+    }
+}
+
+/// What a draft over `root` makes of one batch of `edits`: its net
+/// edits, or where it failed and why.
+fn drafted(store: &Arc<MemStore>, root: Root, edits: &[Edit]) -> String {
+    let error = |e: &DraftError| match e {
+        DraftError::Tree(e) => stated(e),
+        e => e.to_string(),
+    };
+    let mut draft = match Draft::over(Arc::clone(store), root, 1) {
+        Ok(draft) => draft,
+        Err(e) => return format!("over: {}", error(&e)),
+    };
+    if let Err(e) = draft.apply(edits) {
+        return format!("batch: {}", error(&e));
+    }
+    match draft.edits(&bounds()) {
+        Ok(net) => {
+            let edits: Vec<String> = net.edits.iter().map(|e| shown(edit_path_of(e))).collect();
+            format!("net edits: {}", edits.join(" "))
+        }
+        Err(e) => format!("net edits: {}", error(&e)),
+    }
+}
+
+/// The page at `place` (the child taken at each level) of the version
+/// `root` names.
+fn page_at(store: &MemStore, root: Root, place: &[usize]) -> PageNo {
+    let mut page = store.read(root.page, &root.hash).unwrap();
+    for &c in place {
+        let child = page.child(c);
+        page = store.read(child.number, &child.hash).unwrap();
+    }
+    page.number()
+}
+
+/// A version of [`review_versions`]: its name, its pages, an entry on it,
+/// what `tree::apply` alone gave before, the place and reason it now
+/// fails on, and whether only the net edits' walk sees it.
+type ReviewVersion = (
+    &'static str,
+    tree::built::Shape,
+    Vec<Edit>,
+    &'static str,
+    (Vec<usize>, &'static str),
+    bool,
+);
+
+/// The versions of the review of #2282 by experiment, each written page
+/// by page and refused by `tree::check`, with an entry on it; what
+/// `tree::apply` alone made of it with the write side's checks left out;
+/// and the page (its place below the root) and reason it now fails on,
+/// with whether only a draft's net edits see it (the walk's checks).
+fn review_versions() -> Vec<ReviewVersion> {
+    use tree::built::Shape;
+    let outside = "a key outside its separators";
+    let beyond = "a separator outside its page's range";
+    let del = |p: &str| Edit::delete(path_of(p));
+    // (a): the root [A | B] under `q`; A's second leaf, `q
+    // q/m`, lies outside the range the root gives A; B holds the same
+    // keys in its range, and `q/x`. The delete of `q` empties B, A takes
+    // in B's range and the root gives way to A: the leaf the delete then
+    // copies (`touch`) was held to that widened range, and the entry
+    // kept `q` and `q/m`.
+    let a = || {
+        index_of(
+            vec![
+                index_of(vec![leaf_of(&["a"]), leaf_of(&["q", "q/m"])], &["q"]),
+                index_of(vec![leaf_of(&["q", "q/m"]), leaf_of(&["q/x"])], &["q/x"]),
+            ],
+            &["q"],
+        )
+    };
+    // (b): A's second leaf `q/m` lies beyond the root's `q`; B holds `q`.
+    // The delete of `q` never enters `q/m`: the join alone brought it
+    // into range.
+    let b = || {
+        index_of(
+            vec![
+                index_of(vec![leaf_of(&["a"]), leaf_of(&["q/m"])], &["q/m"]),
+                above(leaf_of(&["q"])),
+            ],
+            &["q"],
+        )
+    };
+    // The same under a root that keeps a second child, so that A takes
+    // in B by a join and the root stays.
+    let beside = |x: Shape| index_of(vec![x, above(above(leaf_of(&["z"])))], &["y"]);
+    vec![
+        (
+            "1(a): delete q, the root gives way to A",
+            a(),
+            vec![del("q")],
+            "ok: a q q/m",
+            (vec![0, 1], outside),
+            false,
+        ),
+        (
+            "1(a) under a root that stays",
+            beside(a()),
+            vec![del("q")],
+            "ok: a q q/m z",
+            (vec![0, 0, 1], outside),
+            false,
+        ),
+        (
+            "1(a) one level up",
+            index_of(
+                vec![
+                    index_of(
+                        vec![above(leaf_of(&["a"])), above(leaf_of(&["q", "q/m"]))],
+                        &["q"],
+                    ),
+                    index_of(
+                        vec![above(leaf_of(&["q", "q/m"])), above(leaf_of(&["q/x"]))],
+                        &["q/x"],
+                    ),
+                ],
+                &["q"],
+            ),
+            vec![del("q")],
+            "ok: a q q/m",
+            (vec![0, 1, 0], outside),
+            false,
+        ),
+        (
+            "1(b): delete q, the root gives way to A",
+            b(),
+            vec![del("q")],
+            "ok: a q/m",
+            (vec![0], beyond),
+            false,
+        ),
+        (
+            "1(b) under a root that stays",
+            beside(b()),
+            vec![del("q")],
+            "ok: a q/m z",
+            (vec![0, 0], beyond),
+            false,
+        ),
+        (
+            "1(b) a level down the edge",
+            index_of(
+                vec![
+                    index_of(
+                        vec![
+                            above(leaf_of(&["a"])),
+                            index_of(vec![leaf_of(&["p"]), leaf_of(&["q/m"])], &["q/m"]),
+                        ],
+                        &["p"],
+                    ),
+                    above(above(leaf_of(&["q"]))),
+                ],
+                &["q"],
+            ),
+            vec![del("q")],
+            "ok: a p q/m",
+            (vec![0, 1], beyond),
+            false,
+        ),
+        (
+            "1(b) the other way: A takes in the range below it",
+            index_of(
+                vec![
+                    above(leaf_of(&["c"])),
+                    index_of(vec![leaf_of(&["a"]), leaf_of(&["n"])], &["b"]),
+                ],
+                &["m"],
+            ),
+            vec![del("c")],
+            "ok: a n",
+            (vec![1], beyond),
+            false,
+        ),
+    ]
+}
+
+/// Each of [`review_versions`]: refused by `tree::check`; with the write
+/// side's checks left out, `tree::apply` alone gave what it gave before
+/// them; now `tree::apply` alone (the store's entry path) and a draft's
+/// batch fail as malformed, naming the page; or, for the walk's checks,
+/// `tree::apply` alone is as before and the draft's net edits fail so.
+fn review_versions_fail() -> Result<(), String> {
+    for (name, shape, edits, before, (place, why), walk) in review_versions() {
+        let store = Arc::new(MemStore::new(Numbering::Sequential));
+        let root = tree::built::shaped(&store, &shape);
+        if tree::check(&*store, root).is_ok() {
+            return Err(format!("{name}: tree::check accepts the version"));
+        }
+        let old = tree::leaving_out(&WRITE_CHECKS, || applied_alone(&store, root, &edits));
+        if !old.starts_with(before) {
+            return Err(format!("{name}: with the checks left out, {old}"));
+        }
+        let named = format!("malformed page {}: {why}", page_at(&store, root, &place));
+        let (alone, draft) = match walk {
+            false => (named.clone(), format!("batch: {named}")),
+            true => (old, format!("net edits: {named}")),
+        };
+        let now = applied_alone(&store, root, &edits);
+        if now != alone {
+            return Err(format!("{name}: tree::apply alone, {now}"));
+        }
+        let now = drafted(&store, root, &edits);
+        if now != draft {
+            return Err(format!("{name}: a draft, {now}"));
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn a_write_on_the_versions_of_the_review_fails_naming_the_page() {
+    review_versions_fail().unwrap();
 }
 
 /// A version written page by page ([`tree::built::shaped`]) whose pages
@@ -2570,7 +2853,8 @@ fn a_write_fails_where_a_read_of_what_it_touches_fails() {
 }
 
 /// Each of the write side's checks left out is found by the versions of
-/// `a_write_on_versions_whose_pages_disagree_fails_naming_the_page`; and
+/// `a_write_on_versions_whose_pages_disagree_fails_naming_the_page` or of
+/// `a_write_on_the_versions_of_the_review_fails_naming_the_page`; and
 /// those the seeded comparison finds within `OM_WRITE_PLANT_SEEDS` seeds
 /// (200 by default) by it too: the first seed that finds each is printed.
 #[test]
@@ -2578,7 +2862,10 @@ fn each_write_check_left_out_is_found() {
     let seeds = env("OM_WRITE_PLANT_SEEDS", 200);
     let mut missed = Vec::new();
     for check in WRITE_CHECKS {
-        let versions = tree::leaving_out(&[check], disagreeing_versions).err();
+        let versions = tree::leaving_out(&[check], || {
+            disagreeing_versions().and_then(|()| review_versions_fail())
+        })
+        .err();
         let seeded = tree::leaving_out(&[check], || {
             (0..seeds).find_map(|seed| {
                 let found = write_on_disagreeing(seed, &mut Tally::default()).err()?;

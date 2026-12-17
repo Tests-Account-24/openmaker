@@ -17,13 +17,15 @@
 //! malformed where it meets that (format section 2.6), and so does a
 //! write, with the same functions (`read::Pages::in_range`,
 //! `read::Pages::follows`): [`apply`] seeks each key it looks up, sets or
-//! deletes as a cursor seeks it, and holds every leaf it enters to the
-//! range the pages above it give it; a draft's net-edit walk
+//! deletes as a cursor seeks it, holds every leaf it enters, by a search
+//! or to copy it, to the range the version it read gives it, and holds
+//! the edge a join widens over an emptied sibling; a draft's net-edit walk
 //! (`crate::draft`, [`diff`]) holds every leaf it enters to its range and
 //! every item to the one before it, and passes each subtree the two
 //! versions share once. So a write fails as malformed, naming the page,
-//! where a read of the keys it touches fails, and a draft never gives net
-//! edits that are not the change it made. A write sees only the pages it
+//! where a read of what it touches fails (the keys its edits name, and
+//! the leaves it copies, in the version it read them from), and a draft
+//! never gives net edits that are not the change it made. A write sees only the pages it
 //! enters (format section 2.6, "What a write sees"): a disagreement
 //! elsewhere is left for a read that enters it, or for [`check`].
 
@@ -31,6 +33,8 @@ mod check;
 pub(crate) mod diff;
 pub mod key;
 mod read;
+#[cfg(test)]
+mod store_entry;
 mod write;
 
 use std::fmt;
@@ -252,9 +256,15 @@ pub(crate) enum Check {
     /// at each level. Left out, as before #1656: a lookup stops at the
     /// key's leaf, and a search of the next subtrees routes the key there.
     WriteSeek,
-    /// [`apply`] holds each leaf it enters to the range the pages above it
-    /// give it (`Pages::in_range`).
+    /// [`apply`] holds each leaf of the version it read that it enters, by
+    /// a search or to copy it, to the range that version's pages give it
+    /// (`Pages::in_range`), whatever its working copy has made of the
+    /// pages above by then.
     WriteRange,
+    /// Where a join in [`apply`] takes in an emptied sibling's range, it
+    /// holds the separators down the widened edge to the separator the
+    /// join removes (`write::edge_within`).
+    WriteEdge,
     /// A draft's net-edit walk (`diff::Outside`) holds each leaf it enters
     /// to its range.
     WalkRange,
@@ -396,9 +406,17 @@ pub mod built {
     /// separators.
     pub fn shaped(store: &MemStore, shape: &Shape) -> Root {
         let mut out = store.begin().unwrap();
-        let mut written = std::collections::HashMap::new();
-        let (page, hash, _) = write_shape(&mut out, shape, &mut Vec::new(), &mut written);
+        let root = shaped_into(&mut out, 1, shape);
         out.commit().unwrap();
+        root
+    }
+
+    /// Writes `shape` as [`shaped`] does, into `out`, the unit of entry
+    /// `entry`, each page stamped with it, and returns its root; the
+    /// caller names the root and commits.
+    pub fn shaped_into(out: &mut impl EntryPages, entry: u64, shape: &Shape) -> Root {
+        let mut written = std::collections::HashMap::new();
+        let (page, hash, _) = write_shape(out, entry, shape, &mut Vec::new(), &mut written);
         Root { page, hash }
     }
 
@@ -407,6 +425,7 @@ pub mod built {
 
     fn write_shape(
         out: &mut impl EntryPages,
+        entry: u64,
         shape: &Shape,
         place: &mut Vec<usize>,
         written: &mut Written,
@@ -418,10 +437,10 @@ pub mod built {
             out.write(Arc::new(page)).unwrap();
             written
         }
-        fn spill(out: &mut impl EntryPages, rest: &[u8]) -> Vec<(PageNo, Hash)> {
+        fn spill(out: &mut impl EntryPages, entry: u64, rest: &[u8]) -> Vec<(PageNo, Hash)> {
             rest.chunks(OVERFLOW_DATA)
                 .map(|chunk| {
-                    let mut page = Builder::new(PageKind::Overflow, 0, 1);
+                    let mut page = Builder::new(PageKind::Overflow, 0, entry);
                     page.data(chunk);
                     write(out, page)
                 })
@@ -429,11 +448,11 @@ pub mod built {
         }
         let done = match shape {
             Shape::Leaf(items) => {
-                let mut leaf = Builder::new(PageKind::Leaf, 0, 1);
+                let mut leaf = Builder::new(PageKind::Leaf, 0, entry);
                 for (kind, key, value) in items {
                     let stream = [key.as_slice(), value].concat();
                     let inline = item_inline(key.len(), value.len()).unwrap_or(stream.len());
-                    let refs = spill(out, &stream[inline..]);
+                    let refs = spill(out, entry, &stream[inline..]);
                     leaf.item(*kind, key.len(), value.len(), &stream[..inline], &refs);
                 }
                 let (page, hash) = write(out, leaf);
@@ -444,20 +463,21 @@ pub mod built {
                 let mut pages = Vec::with_capacity(children.len());
                 for (i, child) in children.iter().enumerate() {
                     place.push(i);
-                    pages.push(write_shape(out, child, place, written));
+                    pages.push(write_shape(out, entry, child, place, written));
                     place.pop();
                 }
                 let level = pages[0].2 + 1;
-                let mut index = Builder::new(PageKind::Index, level, 1);
+                let mut index = Builder::new(PageKind::Index, level, entry);
                 for (i, (number, hash, _)) in pages.iter().enumerate() {
                     let Some(separator) = i.checked_sub(1).map(|s| &separators[s]) else {
-                        index.child(*number, hash, 1, None);
+                        index.child(*number, hash, entry, None);
                         continue;
                     };
                     let len = separator.len();
                     let inline = separator_inline(len).unwrap_or(len);
-                    let refs = spill(out, &separator[inline..]);
-                    index.child(*number, hash, 1, Some((len, &separator[..inline], &refs)));
+                    let refs = spill(out, entry, &separator[inline..]);
+                    let separator = Some((len, &separator[..inline], &refs[..]));
+                    index.child(*number, hash, entry, separator);
                 }
                 let (page, hash) = write(out, index);
                 (page, hash, level)

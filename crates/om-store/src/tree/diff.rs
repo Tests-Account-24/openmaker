@@ -16,7 +16,7 @@ use std::cell::Cell;
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use super::read::{Fences, Pages, NOT_FOLLOWING};
+use super::read::{Pages, NOT_FOLLOWING};
 use super::{fault, kept, key, Check, Direction, Error, Node};
 use crate::page::{Fault, Hash, Page, PageKind, PageNo, PageStore, Root};
 
@@ -269,9 +269,9 @@ impl<S: PageStore + ?Sized> Outside<'_, S> {
             match child.kind() {
                 PageKind::Leaf => {
                     if kept(Check::WalkRange) {
-                        let fences = self.stack.iter().rev();
-                        let fences = fences.map(|(page, next)| Fences::of(page, next - 1));
-                        self.pages.in_range(fences, &child)?;
+                        let way = self.stack.iter().rev();
+                        let way = way.map(|(page, next)| (&**page, next - 1));
+                        self.pages.in_range(way, &child)?;
                     }
                     self.leaf = Some((child, 0));
                 }

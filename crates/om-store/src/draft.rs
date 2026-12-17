@@ -32,7 +32,7 @@
 //! to a read's rules (`tree`'s module doc; format section 2.6, "What a
 //! write sees"): on a version whose pages disagree, [`Draft::apply`] or
 //! [`Draft::edits`] fails as malformed, naming the page, wherever a read
-//! of the keys the batches touch fails, and the net edits a draft gives
+//! of what the batches touch fails, and the net edits a draft gives
 //! are the change it made, never edits of what it did not touch.
 
 #[cfg(test)]

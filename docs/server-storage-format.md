@@ -639,14 +639,28 @@ the draft is as it was, and no entry is made of it. The pages it enters:
   the key, and, where that leaf holds nothing at or after it, the next
   leaf, reached by the first child at every level; and the leaves a
   backward seek of the subtree's end enters, when the subtree holds a
-  key. Then the leaves on the way to the first and last keys a delete
-  removes, those its join of a page that shrank takes in, and those it
-  copies. Each leaf is held to the range the pages above it give it, at
-  every level, as a cursor holds a leaf it enters; the pages above are
-  those of the entry's working copy, in which a delete earlier in the
-  entry has widened the range of the page left of what it removed, and
-  narrowed none. It does not enter a child a delete drops whole, nor a
-  leaf no search of its keys reaches.
+  key. Then the leaves it copies: those a set or a delete changes, those
+  on the way to the first and last keys a delete removes, and those a
+  join of a page that shrank takes in. Each leaf of the version the
+  entry read, entered by a search or to copy it, is held to the range
+  that version's pages give it, at every level, as a cursor reading that
+  version holds a leaf it enters. Each page the entry has not copied
+  keeps where it lies in that version, so what the entry's working copy
+  has made of the pages above by then does not enter into it: a delete
+  widens ranges there (the children it drops whole leave their range to
+  the child left of them; a join takes in the range of a sibling it
+  emptied, and a root left with one child gives way to it), and a leaf
+  the version holds outside its range can lie inside a widened one.
+  Where a join of index pages takes in an emptied sibling, the entry
+  also holds the edge it widens: every separator of every index page
+  down that edge (the last child at each level, or the first where the
+  range widens downward) at or below the separator the join removes (at
+  or above it), so that no leaf the version held past that separator
+  comes into range on a path no key of the entry enters. The leaf at
+  the end of the edge is the one the delete copies next, on the way to
+  the last key it removed (the first, downward), held to its range as
+  above. It does not enter a child a delete drops whole, nor a leaf no
+  search of its keys reaches.
 - **A draft's net edits** (6.7, "What the walk reads"). Every leaf of
   the two versions outside the subtrees they share: those the draft
   wrote, and those of the view's version it replaced or removed, the
@@ -658,12 +672,15 @@ the draft is as it was, and no entry is made of it. The pages it enters:
   page at two places, since the items it holds would then count once in
   one version and twice in the other.
 
-So wherever a cursor's read of what a write touches fails as malformed
-(a seek of each key an edit names, and of the first and last nodes of
-the subtree it replaces or removes, on the version the edits before it
-made), the write fails as malformed too; and the net edits of a draft
-whose batches and walk succeed are the change it made, the difference
-between the items the two versions hold outside what they share. A
+What a write touches is the pages it enters for the keys its edits name
+and the pages it copies. So wherever a cursor's read of what a write
+touches fails as malformed (a seek of each key an edit names, and of the
+first and last nodes of the subtree it replaces or removes, on the
+version the edits before it made; a leaf it copies, read in the version
+it read it from), the write fails as malformed too; and the net edits of
+a draft whose batches and walk succeed are the change it made, the
+difference between the items the two versions hold outside what they
+share. A
 disagreement among pages the write does not enter is not seen, as a read
 of the same keys does not see it: with the leaves `a d` and `b c` under
 the separator `b`, a put of `e` enters only `b c`, as a read of `e`
@@ -674,10 +691,12 @@ their order and which the write searches without copying (a cursor
 compares only the items it steps across). `tree::check` finds every
 disagreement, reading the whole tree. On a tree whose pages agree the
 checks change nothing a write does, and cost comparisons: at most two
-keys a level for each leaf entered, and in the walk one key where it
-crosses into a leaf and one for each item of a leaf whose bytes do not
-prove its keys' order; a shared subtree is marked passed in the lookup
-the walk makes of it anyway. A seek past a leaf that holds nothing at or
+keys a level for each leaf entered; where a join takes in an emptied
+index page, the index pages down the edge it widens read and each of
+their separators compared; and in the walk one key where it crosses
+into a leaf and one for each item of a leaf whose bytes do not prove its
+keys' order; a shared subtree is marked passed in the lookup the walk
+makes of it anyway. A seek past a leaf that holds nothing at or
 after its key reads the next leaf, which the lookup before did not.
 
 ### 2.7 The shape rules
