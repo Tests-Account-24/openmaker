@@ -6270,14 +6270,26 @@ impl OpenMakerApp {
                 .filter(|d| d.file_id == file)
                 .map(|d| d.id),
         );
-        self.windows.retain(|d| d.file_id != file);
+        // Quit can close a hidden file behind Home. Drop the placeholder
+        // too so the last close leaves a fresh first window for a new file.
+        self.windows
+            .retain(|d| d.file_id != file && d.id != windows::HOME);
         let remaining = self
             .front_before_swap
             .and_then(|id| self.windows.iter().position(|d| d.id == id))
             .or_else(|| self.windows.iter().rposition(|d| !d.hidden));
-        self.w = remaining
-            .map(|i| self.windows.remove(i))
-            .unwrap_or_else(|| windows::Doc::new(windows::FIRST));
+        self.w = if let Some(i) = remaining {
+            self.windows.remove(i)
+        } else if self.windows.is_empty() {
+            windows::Doc::new(windows::FIRST)
+        } else {
+            // The first file (0) and its first window (1) can both be
+            // hidden. Home must neither answer Show Window for them nor
+            // count as another window of that file when Quit closes it.
+            let mut home = windows::Doc::new(windows::HOME);
+            home.file_id = u64::MAX;
+            home
+        };
         self.opening = None;
         self.status = ConnectStatus::Idle;
         if self.w.session.is_none() {
@@ -10025,16 +10037,27 @@ mod tests {
         for (how, blank, close_box) in [
             ("Quit", false, false),
             ("Quit behind Home", true, false),
+            ("Show Window then Quit", true, false),
             ("the close box behind Home", true, true),
             ("Close File during Quit", false, false),
         ] {
             let ctx = egui::Context::default();
             let mut app = two_record_windows();
-            app.w.file_id = 1;
-            app.windows[0].file_id = 2;
-            app.windows[0].hidden = true;
+            app.windows[0].file_id = 1;
             if blank {
-                app.w = windows::Doc::new(windows::FIRST);
+                // The second file hides the first, then closes. Home
+                // must leave the first window reachable by its id.
+                app.w.hidden = true;
+                assert!(app.bring_to_front(2));
+                app.apply(&ctx, Action::CloseFile);
+                assert!(!app.is_open());
+                if how == "Show Window then Quit" {
+                    app.apply(&ctx, Action::SelectWindow(windows::FIRST));
+                    assert!(app.is_open());
+                    assert_eq!(app.window_ids(), [windows::FIRST]);
+                }
+            } else {
+                app.windows[0].hidden = true;
             }
             if close_box {
                 let mut input = egui::RawInput::default();
@@ -10053,6 +10076,7 @@ mod tests {
                 app.apply(&ctx, Action::Quit);
             }
             assert!(app.docs().all(|doc| doc.session.is_none()), "{how}");
+            assert_eq!((app.w.id, app.w.file_id), (windows::FIRST, 0), "{how}");
             assert!(app.quit_ready || app.quit_waiting.is_some(), "{how}");
         }
     }

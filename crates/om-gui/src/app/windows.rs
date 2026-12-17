@@ -16,6 +16,9 @@ use om_data::RecordCapabilities;
 /// The id of the file's first window.
 pub(crate) const FIRST: u32 = 1;
 
+/// Home while files are still open. The worker numbers windows from 1.
+pub(super) const HOME: u32 = 0;
+
 /// Native presentation is separate from the worker's current file/window.
 /// A delivered request stays through Finished so its caller snapshot cannot
 /// raise the opener again. Later user input supersedes it. `last` marks a
