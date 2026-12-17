@@ -1563,11 +1563,39 @@ These return error 3 and write nothing:
   inputs, which its helper reads by name; and a repeated filename, whose
   cell and source are checked in the repetition that changes, a clear
   included. Any other formula that names a repeating field is refused
-  when any of its repetitions is unreadable. A value the write gives that
-  cell does not lift the refusal while such a calculation runs
+  when any of its repetitions is unreadable. A value the user enters
+  over the cell in Browse mode, typed, pasted or picked from a value
+  list, replaces that text, and the write's formulas read the value,
+  the cell's own replacing auto-entry included: entering a value over
+  the cell repairs it
   ([#2042](https://github.com/OpenMaker-Dev/openmaker/issues/2042)).
-  These forms have not been seen in FileMaker Pro's output, and what it
-  does with one is unmeasured;
+  That holds for every value of a user's own write, and for the cells a
+  script's write names as the user's own entry (`ScriptWrite::entered`),
+  as the window saves a prepared edit, a portal row or a later
+  repetition. The ordered Date rules still refuse the cell. A
+  script step's value does not, literal or not, on the desktop or on
+  OpenMaker Server: the step's own expression may have read the cell as
+  empty ([#2235](https://github.com/OpenMaker-Dev/openmaker/issues/2235)).
+  Nor does an insert's on the selected portal row (Insert Calculated
+  Result, or Insert Text into a Number), which the entry rules check as
+  the user's entry (`ScriptWrite::typed`, script-runtime.md 13.24), until
+  the user types another value over it. Nor does a step's value that
+  replaces what the user typed into the same cell, as a Set Field on a
+  self-join's row of the window's own record does.
+  The refusal also stays for the field's other repetitions, and for an
+  empty value: OpenMaker has no stored text to compare it with, so it
+  writes no change, and the cell keeps its bytes
+  ([#2264](https://github.com/OpenMaker-Dev/openmaker/issues/2264)). A
+  rule that empties a typed value is refused for the same reason. A
+  lookup does not fire over a value the write gives its field. These
+  forms have not been seen in FileMaker Pro's output, and what it does
+  with one is unmeasured;
+- any write that gives a value to such a cell stored under a key in
+  another form than its field id's own (`00 28` for field 40), or beside
+  another key for the same field, a value the rules enter included (a
+  modification auto-entry): the reader takes both as the field,
+  but the write would replace only the own form's key, leaving the
+  stored node beside the new one;
 - a lookup that would replace formatted text, since the copied value's
   formatting is not read, or text OpenMaker cannot read exactly.
 
