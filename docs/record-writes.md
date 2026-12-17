@@ -3023,22 +3023,37 @@ application creation plan.
   `0x00000008` can directly read another table's stored Number data
   field in the same file. For the
   [measured unsorted join](re/auto-entry.md#calculations-over-related-fields)
-  the first equality alone selects the record. It joins an ordinary
-  Text field without auto-entry to a stored Text data field. The second
+  the first equality alone selects the record. It joins a Text data
+  field of the written table to a stored Text data field. The second
   joins an indexed stored Text calculation (`0x80000000`) to an
   unvalidated global Text data field that auto-enters a constant
   (`0x00010004`). These three option words must match exactly. A plain
   global or extra index or bookkeeping bits on those fields still
   prevent planning the write. All fields have one repetition.
-  A line of the first key can match a line of the related field.
-  The second key can be empty or span lines. It does not trigger
-  auto-entry on its own. That trigger choice, edits, imports, other
+  The write selects by the first equality only where
+  [ordinary client reads](desktop-client.md#browse-mode) do, so that
+  they return the Number it saved: the relationship is stored from the
+  written table's occurrence to the related one, and the first key has
+  no option bits but index and bookkeeping ones. The trials covered only
+  that shape. Neither a relationship stored the other way round nor a
+  first key with another bit (the replacement bit without a formula, for
+  one) has been measured: reads keep both equalities for them
+  ([#1444](https://github.com/OpenMaker-Dev/openmaker/issues/1444)).
+  The table stays writable. A write that evaluates the auto-entry is
+  refused with 3 naming the related global: creation with either key
+  filled, or an edit to either key that leaves a key filled while the
+  Number is empty. Other edits save, and a saved Number stays, since
+  the auto-entry does not replace it. That either key triggers it for
+  these shapes is OpenMaker's choice, since either may decide the
+  record. In the measured shape a line of the first key can match a
+  line of the related field, and the second key can be empty or span
+  lines. It does not trigger auto-entry on its own. That trigger
+  choice, edits, imports, other
   calculations producing the second key and the first match among
   duplicates are inferred. Only saved values were compared.
   Hosted and routed writes, Server and Go still refuse this rule.
-  [Ordinary client reads](desktop-client.md#browse-mode) also use the first
-  equality alone for the measured relationship. The write planner
-  still checks both stored predicates for each calculation.
+  The write planner still checks both stored predicates for each other
+  calculation.
 - **In a related file** (#1139). For a table of the opened file, the
   related files read by its stored calculations, auto-entered and
   validation calculations, looked-up values and validation value lists
