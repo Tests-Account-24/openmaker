@@ -682,6 +682,26 @@ impl<'s, S: PageStore + ?Sized> Pages<'s, S> {
         Ok(self.cmp_item(leaf, j, &key)? == onward)
     }
 
+    /// Whether each item of `leaf` follows the one before it going
+    /// forward: what [`Pages::follows`] answers for each pair of
+    /// neighbours in turn, with every key read once. Each key is built
+    /// whole, as a cursor that returns the item builds it, and compared by
+    /// bytes with the one built before; `follows` on each pair builds the
+    /// earlier key and then reads the later one's overflow pages to compare
+    /// it, so every key twice. For a leaf a write copies whose bytes cannot
+    /// prove its keys in order (`tree::write`).
+    pub(crate) fn in_order(&self, leaf: &Page) -> Result<bool> {
+        let mut before: Option<Vec<u8>> = None;
+        for i in 0..leaf.count() {
+            let key = self.item_key(leaf, i)?;
+            if before.is_some_and(|before| key <= before) {
+                return Ok(false);
+            }
+            before = Some(key);
+        }
+        Ok(true)
+    }
+
     /// How many items of a leaf have a key below `key` (or equal to it).
     pub(crate) fn items_below(&self, page: &Page, key: &[u8], or_equal: bool) -> Result<usize> {
         partition(page.count(), |i| {

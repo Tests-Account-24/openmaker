@@ -28,7 +28,9 @@
 //! (`Slot::Clean`), whatever the working copy has made of the pages above.
 //! Where a join takes in an emptied sibling's range, the separators down
 //! the edge it widens are held to the separator it removes
-//! ([`edge_within`]). On a tree whose pages disagree the entry fails as
+//! ([`edge_within`]); where a delete drops children whole, the separator
+//! that stays is held to the first it removes ([`drop_widens`]). On a
+//! tree whose pages disagree the entry fails as
 //! malformed, naming the page (format section 2.6, "What a write sees").
 
 use std::cmp::Ordering;
@@ -36,7 +38,7 @@ use std::sync::Arc;
 
 use super::key;
 use super::read::{partition, KeyAt, Origin, Pages, Parent, Result, Way, NOT_FOLLOWING};
-use super::{check_edits, fault, kept, Check, Direction, Edit, Error, Node, Root};
+use super::{check_edits, fault, kept, Check, Edit, Error, Node, Root};
 use crate::page::{
     self, Builder, EntryPages, Fault, Hash, Page, PageKind, PageNo, PageStore, Release,
     CHILD_FOOTPRINT, KIND_BOTH, KIND_LIST, KIND_VALUE, MAX_LEVEL, OVERFLOW_DATA, SPILL_INLINE,
@@ -556,9 +558,10 @@ fn page_of<S: PageStore + ?Sized>(
 /// version holds a leaf it enters (`Pages::in_range`), whatever the
 /// working copy has made of the pages above it since; and, where its
 /// bytes cannot prove its keys in order (`Page::keys_ordered`), each item
-/// to the one before it (`Pages::follows`), as a cursor stepping across
-/// it compares them. The copy's searches, splits and joins rely on that
-/// order, and a leaf written from it would keep a key out of order.
+/// to the one before it (`Pages::in_order`), as a cursor stepping across
+/// it compares them, each key read whole once. The copy's searches, splits
+/// and joins rely on that order, and a leaf written from it would keep a
+/// key out of order.
 fn materialize<'a, S: PageStore + ?Sized>(
     cx: &mut Cx<'_, S>,
     slot: &'a mut Slot,
@@ -572,16 +575,13 @@ fn materialize<'a, S: PageStore + ?Sized>(
             cx.pages
                 .in_range(Way::from(origin.as_ref()).steps(), &page)?;
         }
-        if level == 0 && !page.keys_ordered() && kept(Check::WriteOrder) {
-            for i in 1..page.count() {
-                if !cx
-                    .pages
-                    .follows(&page, i - 1, &page, i, Direction::Forward)?
-                {
-                    let why = Fault::Malformed(NOT_FOLLOWING);
-                    return Err(fault(page.number(), page.hash(), why));
-                }
-            }
+        if level == 0
+            && !page.keys_ordered()
+            && kept(Check::WriteOrder)
+            && !cx.pages.in_order(&page)?
+        {
+            let why = Fault::Malformed(NOT_FOLLOWING);
+            return Err(fault(page.number(), page.hash(), why));
         }
         let node = decode(&page, origin)?;
         cx.released.push((r.page, r.hash, Release::Copied));
@@ -1246,8 +1246,11 @@ fn delete_in<S: PageStore + ?Sized>(
                 None => ix.children.len() - 1,
             };
             // The children between the two ends go whole, unread; the left
-            // end's range grows over theirs.
+            // end's range grows over theirs, up to the separator kept.
             if j > i + 1 {
+                if kept(Check::WriteDrop) {
+                    drop_widens(cx, &ix.seps[i], &ix.seps[j - 1])?;
+                }
                 for sep in ix.seps.drain(i..j - 1) {
                     drop_separator(cx, &sep);
                 }
@@ -1281,6 +1284,42 @@ fn delete_in<S: PageStore + ?Sized>(
             })
         }
     }
+}
+
+/// Holds a drop of whole children to the order of the two separators it
+/// rests on: `first`, below the first child dropped, which goes with it,
+/// and `stays`, below the right end, which becomes the upper end of the
+/// range of the child left of them. With `stays` at or above `first` that
+/// range only grows, over a span the delete's range covers (the search
+/// that found the two ends proves `first` above the range's start and
+/// `stays` below its end). With `stays` below `first` it would shrink, and
+/// keys of the left child that the entry does not name would leave it: a
+/// read of the new version would answer them absent. That takes an index
+/// page whose separators are out of order, which its bytes cannot always
+/// prove (spilled separators that share what the page holds of them) and
+/// which no leaf the entry enters shows, the dropped children being
+/// unread. It fails as malformed, naming the page that holds `stays` (or
+/// `first`, where the entry made `stays`): "separators out of order", as
+/// a page whose own bytes show it is refused (format section 2.6, "What a
+/// write sees").
+///
+/// Two separators the entry made itself are not compared: each lies
+/// between keys of a node it split. One comparison at a drop, of
+/// separators the page holds unless they spilled.
+fn drop_widens<S: PageStore + ?Sized>(cx: &Cx<'_, S>, first: &WSep, stays: &WSep) -> Result<()> {
+    let page = match (stays, first) {
+        (WSep::Kept(page, _), _) | (WSep::New(_), WSep::Kept(page, _)) => page,
+        (WSep::New(_), WSep::New(_)) => return Ok(()),
+    };
+    let first = match first {
+        WSep::New(key) => std::borrow::Cow::Borrowed(key.as_slice()),
+        WSep::Kept(page, i) => std::borrow::Cow::Owned(cx.pages.separator(page, *i)?),
+    };
+    if stays.cmp(&cx.pages, &first)? == Ordering::Less {
+        let why = Fault::Malformed("separators out of order");
+        return Err(fault(page.number(), page.hash(), why));
+    }
+    Ok(())
 }
 
 /// Copies every page on the way to the leaf whose range holds `key`, in
@@ -1506,7 +1545,10 @@ enum Edge {
 /// below `lost`, and so goes down the lower edge alike. Separators the
 /// entry made are not compared: each lies between two keys of a leaf it
 /// split, which lie in the range the leaf was held to or were set by
-/// edits the separators above routed there.
+/// edits the separators above routed there. `lost` itself can be one the
+/// entry made (a node it split, a side of which a later delete of the
+/// same entry emptied): the version's separators are then held to that
+/// key as to any other; no version of the tests has such a join.
 ///
 /// It reads the index pages down the edge that the entry has not copied,
 /// and compares at most every separator of each: a rare event (a delete

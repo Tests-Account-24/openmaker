@@ -655,15 +655,24 @@ the draft is as it was, and no entry is made of it. The pages it enters:
   emptied, and a root left with one child gives way to it), and a leaf
   the version holds outside its range can lie inside a widened one.
   Where a join of index pages takes in an emptied sibling, the entry
-  also holds the edge it widens: every separator of every index page
-  down that edge (the last child at each level, or the first where the
-  range widens downward) at or below the separator the join removes (at
-  or above it), so that no leaf the version held past that separator
-  comes into range on a path no key of the entry enters. The leaf at
-  the end of the edge is the one the delete copies next, on the way to
-  the last key it removed (the first, downward), held to its range as
-  above. It does not enter a child a delete drops whole, nor a leaf no
-  search of its keys reaches. A page the entry copies or drops at two
+  also holds the edge it widens: every separator the version holds of
+  every index page down that edge (the last child at each level, or the
+  first where the range widens downward) at or below the separator the
+  join removes (at or above it), so that no leaf the version held past
+  that separator comes into range on a path no key of the entry enters.
+  A separator the entry made itself is not compared: it lies between
+  keys of leaves the entry held to their ranges. The leaf at the end of
+  the edge is the one the delete copies next, on the way to the last key
+  it removed (the first, downward), held to its range as above. Where a
+  delete drops children whole, the entry holds the separator that stays
+  above the child left of them to the first it removes: on an index
+  page whose separators are out of order, which its bytes cannot always
+  prove, the one that stays can lie below it, and that child's range
+  would then shrink and leave keys the entry does not name out of a
+  read's reach; the entry fails as malformed, naming the index page
+  ("separators out of order"), and a drop so only widens. It does not
+  enter a child a delete drops whole, nor a leaf no search of its keys
+  reaches. A page the entry copies or drops at two
   places (one the version reaches twice) it would release twice: before
   it writes anything, the entry fails as malformed, naming the page ("a
   page its tree reaches at two places"). A page it copies or drops at
@@ -699,16 +708,29 @@ d` and fails. Nor does a write see what no read checks: a node without
 its parent, or keys out of order inside a leaf whose bytes cannot prove
 their order and which the write searches without copying (a cursor
 compares only the items it steps across; a leaf the write copies it
-holds to their order, above). `tree::check` finds every
-disagreement, reading the whole tree. On a tree whose pages agree the
+holds to their order, above). `tree::check` reads the whole tree and
+finds every disagreement among its leaves and index pages; an overflow
+page that two items refer to it does not see
+([#2522](https://github.com/OpenMaker-Dev/openmaker/issues/2522)): a
+write that removes both items fails as a page reached at two places,
+above, and one that removes one of them releases a page the other still
+refers to. On a tree whose pages agree the
 checks change nothing a write does, and cost comparisons: at most two
-keys a level for each leaf entered; one for each item of a leaf it
-copies whose bytes do not prove its keys' order; where a join takes in
+keys a level for each leaf entered; for a leaf it copies whose bytes do
+not prove its keys' order, each key read whole once and compared with
+the one before; one comparison of two separators where a delete drops
+children whole; where a join takes in
 an emptied index page, the index pages down the edge it widens read and
 each of their separators compared; and in the walk one key where it
 crosses into a leaf and one for each item of a leaf whose bytes do not
 prove its keys' order; a shared subtree is marked passed in the lookup
-the walk makes of it anyway. A seek past a leaf that holds nothing at
+the walk makes of it anyway. Keys and separators a page holds whole are
+compared by its own bytes. Those that spill and share what their pages
+hold of them (their first 1,024 bytes) are read from their overflow
+pages to be compared, and on a tree of such keys the checks cost a
+write about half as much again
+([#2523](https://github.com/OpenMaker-Dev/openmaker/issues/2523)); a
+hosted file's keys are short paths, held whole. A seek past a leaf that holds nothing at
 or after its key reads the next leaf, which the lookup before did not.
 
 ### 2.7 The shape rules

@@ -19,7 +19,8 @@
 //! `read::Pages::follows`): [`apply`] seeks each key it looks up, sets or
 //! deletes as a cursor seeks it, holds every leaf it enters, by a search
 //! or to copy it, to the range the version it read gives it, and holds
-//! the edge a join widens over an emptied sibling; a draft's net-edit walk
+//! the edge a join widens over an emptied sibling and the separator a
+//! drop of whole children keeps; a draft's net-edit walk
 //! (`crate::draft`, [`diff`]) holds every leaf it enters to its range and
 //! every item to the one before it, and passes each subtree the two
 //! versions share once. So a write fails as malformed, naming the page,
@@ -265,8 +266,12 @@ pub(crate) enum Check {
     /// holds the separators down the widened edge to the separator the
     /// join removes (`write::edge_within`).
     WriteEdge,
+    /// Where a delete in [`apply`] drops children whole, it holds the
+    /// separator that stays above the child left of them to the first it
+    /// removes (`write::drop_widens`).
+    WriteDrop,
     /// [`apply`] holds the items of each leaf it copies whose bytes cannot
-    /// prove their order to each other (`Pages::follows`).
+    /// prove their order to each other (`Pages::in_order`).
     WriteOrder,
     /// [`apply`] fails where it releases one page twice: a page its tree
     /// reaches at two places, copied or dropped at both.
@@ -283,7 +288,7 @@ pub(crate) enum Check {
 #[cfg(test)]
 thread_local! {
     /// The checks a test on this thread left out, a bit each.
-    static LEFT_OUT: std::cell::Cell<u8> = const { std::cell::Cell::new(0) };
+    static LEFT_OUT: std::cell::Cell<u16> = const { std::cell::Cell::new(0) };
 }
 
 /// Whether `check` is made: always, except on a test's thread that left
@@ -291,7 +296,7 @@ thread_local! {
 #[inline]
 pub(crate) fn kept(check: Check) -> bool {
     #[cfg(test)]
-    return LEFT_OUT.with(|out| out.get() & (1 << check as u8) == 0);
+    return LEFT_OUT.with(|out| out.get() & (1 << check as u16) == 0);
     #[cfg(not(test))]
     {
         let _ = check;
@@ -303,13 +308,13 @@ pub(crate) fn kept(check: Check) -> bool {
 /// also when `f` panics.
 #[cfg(test)]
 pub(crate) fn leaving_out<T>(checks: &[Check], f: impl FnOnce() -> T) -> T {
-    struct Restore(u8);
+    struct Restore(u16);
     impl Drop for Restore {
         fn drop(&mut self) {
             LEFT_OUT.with(|out| out.set(self.0));
         }
     }
-    let bits = checks.iter().fold(0, |bits, c| bits | 1 << *c as u8);
+    let bits = checks.iter().fold(0, |bits, c| bits | 1 << *c as u16);
     let _restore = Restore(LEFT_OUT.with(|out| out.replace(bits)));
     f()
 }

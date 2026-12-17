@@ -1661,10 +1661,11 @@ fn a_key_that_does_not_decode_fails_the_walk() {
 
 /// The write side's checks of #1656, all of them: left out, the write is
 /// what it was before them.
-const WRITE_CHECKS: [tree::Check; 8] = [
+const WRITE_CHECKS: [tree::Check; 9] = [
     tree::Check::WriteSeek,
     tree::Check::WriteRange,
     tree::Check::WriteEdge,
+    tree::Check::WriteDrop,
     tree::Check::WriteOrder,
     tree::Check::WriteOnce,
     tree::Check::WalkRange,
@@ -2320,6 +2321,50 @@ fn review_versions() -> Vec<ReviewVersion> {
             vec![del("~q")],
             "ok, and the new version does not read: ",
             (vec![0, 1], beyond),
+            false,
+        ),
+        // The last separator of the page that stays, not only the first:
+        // A's last leaf `n` lies past the root's `m`, under A's own `n`;
+        // the delete of `m` empties B, and the join would bring `n` into
+        // view (the narrow check of round 1, its plant D10).
+        (
+            "2: 1(b) the last separator of the page that stays past the fence",
+            index_of(
+                vec![
+                    index_of(
+                        vec![leaf_of(&["a"]), leaf_of(&["g"]), leaf_of(&["n"])],
+                        &["f", "n"],
+                    ),
+                    above(leaf_of(&["m"])),
+                ],
+                &["m"],
+            ),
+            vec![del("m")],
+            "ok: a g n",
+            (vec![0], beyond),
+            false,
+        ),
+        // Children dropped whole between spilled separators out of order:
+        // the delete of `~r` drops the second and third leaves with `~r/m`
+        // and `~r/t` and keeps `~q/d`, below both, above the first leaf,
+        // whose keys `~q/e` and `~r` then lie past it. Each leaf it copies
+        // lies in its range in the version, and the reads of what it
+        // touches do not fail: the entry left `~q/e`, which it does not
+        // name, out of a seek's reach (the narrow check of round 1).
+        (
+            "a drop keeps a separator below the first it removes",
+            index_of(
+                vec![
+                    leaf_of(&["~a", "~b", "~c", "~q", "~q/e", "~r"]),
+                    leaf_of(&["~r/m", "~r/n"]),
+                    leaf_of(&["~r/u"]),
+                    leaf_of(&["~r/x", "~s", "~t", "~u", "~v", "~w"]),
+                ],
+                &["~r/m", "~r/t", "~q/d"],
+            ),
+            vec![del("~r")],
+            "ok, and the new version does not read: ",
+            (vec![], "separators out of order"),
             false,
         ),
         // A put copies a leaf of long keys out of order.
