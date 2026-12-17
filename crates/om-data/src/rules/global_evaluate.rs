@@ -1,6 +1,6 @@
 //! Local global Text auto-entry that discards the result of Evaluate.
 
-use om_formula::Expr;
+use om_formula::{Expr, Formula};
 use om_hbam::{DataType, Field, FieldKind, Table};
 
 use crate::host::{CalcSchema, RecordValues};
@@ -51,6 +51,47 @@ pub(super) fn classify<'a>(
     Some((id, options == 0x0001_0000, body.as_ref()))
 }
 
+/// The input of `field` of `table`, and whether it is global, when the
+/// field is a single Text output without validation whose auto-entry
+/// `formula` has the form [`classify`] takes, read through an occurrence
+/// of `table`.
+fn output_input(
+    schema: &CalcSchema,
+    table: &Table,
+    field: &Field,
+    formula: &Formula,
+) -> Option<(u64, bool)> {
+    let options = field.decoded_options()?;
+    if field.kind != FieldKind::Normal
+        || field.data_type != DataType::Text
+        || !matches!(options.options, 0x0001_0008 | 0x0001_0088)
+        || options.validation_options != 0
+        || options.max_repetitions != 1
+        || schema.table_of(formula.occurrence()?)?.id != table.id
+    {
+        return None;
+    }
+    let (input, global, _) = classify(table, &formula.context.as_ref()?.0, &formula.polish)?;
+    Some((input, global))
+}
+
+/// Whether global `field` of `table`, with auto-entry `formula`, is an
+/// output of the rule the record planner supports. FileMaker Pro kept text
+/// assigned to such an output (auto-entry.md, "A global calculation
+/// discarding an Evaluate result"). Another input, such as a calculation
+/// reading the output, was not measured (#2053).
+pub(super) fn assigned_output(
+    schema: &CalcSchema,
+    table: &Table,
+    field: u64,
+    formula: &Formula,
+) -> bool {
+    table
+        .field(field)
+        .and_then(|field| output_input(schema, table, field, formula))
+        .is_some()
+}
+
 /// An output whose formula reads the plain global being assigned.
 pub struct GlobalEvaluateOutput {
     field: u64,
@@ -75,24 +116,11 @@ pub fn global_evaluate_outputs(
         .fields
         .iter()
         .filter_map(|field| {
-            let options = field.decoded_options()?;
-            if field.kind != FieldKind::Normal
-                || field.data_type != DataType::Text
-                || !matches!(options.options, 0x0001_0008 | 0x0001_0088)
-                || options.validation_options != 0
-                || options.max_repetitions != 1
-            {
-                return None;
-            }
             let formula = definitions.fields.get(&field.id)?.auto_enter.as_ref()?;
-            if schema.table_of(formula.occurrence()?)?.id != table.id {
-                return None;
-            }
-            let (source, global, _) =
-                classify(table, &formula.context.as_ref()?.0, &formula.polish)?;
+            let (source, global) = output_input(schema, table, field, formula)?;
             (global && source == input).then_some(GlobalEvaluateOutput {
                 field: field.id,
-                replaces_existing: options.calculation_replaces_existing(),
+                replaces_existing: field.decoded_options()?.calculation_replaces_existing(),
             })
         })
         .collect()

@@ -6,8 +6,8 @@
 //! is also how the tests find it.
 
 use egui::{
-    pos2, vec2, Align2, Atom, Button, Color32, CornerRadius, Rect, Response, Role, Sense, Stroke,
-    StrokeKind, Ui, WidgetInfo, WidgetText,
+    pos2, vec2, Align2, Atom, Button, Color32, CornerRadius, Pos2, Rect, Response, Role, Sense,
+    Stroke, StrokeKind, Ui, WidgetInfo, WidgetText,
 };
 
 use crate::icons::{self, Icon};
@@ -81,6 +81,9 @@ pub(crate) const TOOLBAR_ICON_Y: f32 = 18.0;
 pub(crate) const TOOLBAR_CAPTION_Y: f32 = 43.0;
 /// Toolbar icons are drawn in a square this big.
 pub(crate) const TOOLBAR_ICON_SIZE: f32 = 20.0;
+/// The rounded box behind a toolbar button's glyph that is on (Objects,
+/// Inspector), centered on the icon.
+pub(crate) const TOOLBAR_HIGHLIGHT: egui::Vec2 = vec2(32.0, 22.0);
 
 /// The width a toolbar caption needs.
 pub(crate) fn caption_width(ui: &Ui, caption: &str) -> f32 {
@@ -139,6 +142,38 @@ pub(crate) fn put_label(
     });
 }
 
+/// Where a toolbar button draws its focus ring.
+#[derive(Clone, Copy)]
+pub(crate) enum ToolbarRing {
+    /// Around the column, glyph and caption.
+    Column,
+    /// Around the glyph (and its chevron) only, above the caption, and
+    /// [`RING_CLEARANCE`] or more right of `after`, where the neighbour on
+    /// its left ends in the icon row: for a column a neighbour's caption
+    /// runs into, as Layout mode's tool palette does to Manage and
+    /// Inspector in a narrow window. `highlight` is the active tool's
+    /// highlight, in `FOCUS_RING`'s own color.
+    Glyph { after: f32, highlight: Rect },
+}
+
+/// The toolbar a focus ring keeps between its outer edge and a
+/// neighbour's glyph or highlight: a pixel or more at 1x, three at 2x.
+pub(crate) const RING_CLEARANCE: f32 = 1.5;
+
+/// Where a toolbar button around `icon_center` draws its glyph and, with
+/// `chevron`, its options chevron.
+pub(crate) fn toolbar_glyph(icon_center: Pos2, chevron: bool) -> (Rect, Option<Rect>) {
+    let glyph_center = if chevron {
+        icon_center - vec2(6.0, 0.0)
+    } else {
+        icon_center
+    };
+    let glyph = Rect::from_center_size(glyph_center, egui::Vec2::splat(TOOLBAR_ICON_SIZE));
+    let chevron = chevron
+        .then(|| Rect::from_center_size(glyph_center + vec2(16.0, 1.0), egui::Vec2::splat(9.0)));
+    (glyph, chevron)
+}
+
 /// A status-toolbar button: a glyph above a small caption, with no frame,
 /// occupying `column` (the full toolbar height). `chevron` adds the small
 /// options arrow FileMaker shows on split and menu buttons.
@@ -149,6 +184,27 @@ pub(crate) fn toolbar_button(
     caption: &str,
     enabled: bool,
     chevron: bool,
+) -> Response {
+    toolbar_button_ringed(
+        ui,
+        column,
+        icon,
+        caption,
+        enabled,
+        chevron,
+        ToolbarRing::Column,
+    )
+}
+
+/// [`toolbar_button`] with its focus ring drawn as `ring` says.
+pub(crate) fn toolbar_button_ringed(
+    ui: &mut Ui,
+    column: Rect,
+    icon: Icon,
+    caption: &str,
+    enabled: bool,
+    chevron: bool,
+    ring: ToolbarRing,
 ) -> Response {
     // A disabled bar (a set's reduced menus) disables its buttons too.
     let enabled = enabled && ui.is_enabled();
@@ -162,30 +218,99 @@ pub(crate) fn toolbar_button(
     let painter = ui.painter_at(column);
     let color = icon_color(enabled, pressed);
     let icon_center = pos2(column.center().x, column.top() + TOOLBAR_ICON_Y);
-    let glyph_center = if chevron {
-        icon_center - vec2(6.0, 0.0)
-    } else {
-        icon_center
-    };
-    icons::paint(
-        &painter,
-        Rect::from_center_size(glyph_center, egui::Vec2::splat(TOOLBAR_ICON_SIZE)),
-        icon,
-        color,
-        theme::TOOLBAR_BG,
-    );
-    if chevron {
+    let (glyph, chevron) = toolbar_glyph(icon_center, chevron);
+    icons::paint(&painter, glyph, icon, color, theme::TOOLBAR_BG);
+    if let Some(chevron) = chevron {
         icons::paint(
             &painter,
-            Rect::from_center_size(glyph_center + vec2(16.0, 1.0), egui::Vec2::splat(9.0)),
+            chevron,
             Icon::ChevronDown,
             color,
             theme::TOOLBAR_BG,
         );
     }
     toolbar_caption(ui, column, caption, enabled);
+    if response.has_focus() {
+        let (ring, radius, banded) = match ring {
+            // The button has no bezel: the ring follows its column, inside
+            // the toolbar and clear of the neighboring columns, widened
+            // where a caption nearly fills the column (New Layout /
+            // Report's is 106 pt of 108), so its sides stay 3 pt clear of
+            // the caption and its rounded corners clear it too.
+            ToolbarRing::Column => {
+                let ring = column.shrink2(vec2(4.0, 6.0));
+                let width = ring.width().max(caption_width(ui, caption) + 2.0);
+                (
+                    Rect::from_center_size(ring.center(), vec2(width, ring.height())),
+                    theme::CONTROL_RADIUS,
+                    false,
+                )
+            }
+            ToolbarRing::Glyph { after, highlight } => {
+                glyph_ring(icon_center, glyph, chevron, after, highlight)
+            }
+        };
+        if banded {
+            // 1 pt `CONTROL_BG` bands either side of the ring, as a
+            // segment's ring has.
+            ui.painter().rect_stroke(
+                ring.expand(1.0),
+                CornerRadius::same(radius + 1),
+                Stroke::new(4.0, theme::CONTROL_BG),
+                StrokeKind::Outside,
+            );
+        }
+        focus_ring(ui.painter(), ring, radius);
+    }
     response.widget_info(|| WidgetInfo::labeled(Role::Button, enabled, caption));
     response
+}
+
+/// What a [`ToolbarRing::Glyph`] ring goes around, its corner radius, and
+/// whether it needs bands to show over `highlight`. It is the box Objects
+/// and Inspector highlight while on, which holds the glyph and its chevron
+/// and whose ring stays above the caption. Where that ring would come within
+/// [`RING_CLEARANCE`] of `after`, its left side moves in, at most until the
+/// ring reaches the glyph's own box (the icons' 20 unit grid leaves about
+/// 2 pt of it clear around Manage's gear and Inspector's panel). Where even
+/// that does not fit, the ring goes around the chevron alone. Where neither
+/// fits, it is drawn anyway: Layout mode's tool palette then already runs
+/// into Manage's glyph
+/// ([#2492](https://github.com/OpenMaker-Dev/openmaker/issues/2492)).
+fn glyph_ring(
+    icon_center: Pos2,
+    glyph: Rect,
+    chevron: Option<Rect>,
+    after: f32,
+    highlight: Rect,
+) -> (Rect, u8, bool) {
+    let mut ring = Rect::from_center_size(icon_center, TOOLBAR_HIGHLIGHT);
+    // `focus_ring` paints from 2 to 4 pt outside its rect. A whole point
+    // keeps the ring's edge on the pixel grid at 1x and 2x.
+    let left = (after + RING_CLEARANCE + 4.0).ceil();
+    if left <= ring.left() {
+        return (ring, theme::CONTROL_RADIUS, false);
+    }
+    if left <= glyph.left() + 2.0 {
+        ring.min.x = left;
+        return (ring, theme::CONTROL_RADIUS, false);
+    }
+    match chevron {
+        // The chevron's ink is the middle half of its box, so a 4 × 8 pt
+        // rect leaves its ring 1.25 pt clear of the chevron's ends, with
+        // the ring's rounded corners above and below them, and its outer
+        // edge 2.2 pt clear of the glyph's ink, which ends 1.8 pt right of
+        // the icon center (Manage's gear).
+        //
+        // That ring can meet the active tool's highlight, or lie inside it,
+        // and then needs bands to show: where its outer edge, 4 pt out, is
+        // less than half a point (a pixel at 2x) from the highlight.
+        Some(chevron) => {
+            let ring = Rect::from_center_size(chevron.center(), vec2(4.0, 8.0));
+            (ring, 1, ring.expand(4.5).intersects(highlight))
+        }
+        None => (ring, theme::CONTROL_RADIUS, false),
+    }
 }
 
 /// A caption centered under a toolbar column.
@@ -226,6 +351,9 @@ pub(crate) fn split_chevron(ui: &mut Ui, rect: Rect, label: &str, enabled: bool)
         icon_color(enabled, response.is_pointer_button_down_on()),
         theme::TOOLBAR_BG,
     );
+    if response.has_focus() {
+        focus_ring(ui.painter(), rect, 4);
+    }
     response.widget_info(|| WidgetInfo::labeled(Role::Button, enabled, label));
     response
 }
@@ -257,6 +385,9 @@ pub(crate) fn bar_button(ui: &mut Ui, label: &str, enabled: bool) -> Response {
         Stroke::new(1.0, theme::BUTTON_BORDER),
         StrokeKind::Inside,
     );
+    if response.has_focus() {
+        bar_focus_ring(painter, rect);
+    }
     painter.text(
         rect.center(),
         Align2::CENTER_CENTER,
@@ -325,6 +456,9 @@ pub(crate) fn popup_button(
         Stroke::new(1.0, theme::POPUP_BORDER),
         StrokeKind::Inside,
     );
+    if response.has_focus() {
+        bar_focus_ring(painter, rect);
+    }
     let text_rect = Rect::from_min_max(rect.min + vec2(7.0, 0.0), rect.max - vec2(18.0, 0.0));
     let color = if enabled {
         theme::TEXT
@@ -388,13 +522,19 @@ pub(crate) fn glyph_toggle(
         (true, false) if response.is_pointer_button_down_on() => theme::CAPTION,
         (true, false) => theme::VIEW_GLYPH,
     };
-    icons::paint(
-        ui.painter(),
-        Rect::from_center_size(rect.center(), egui::Vec2::splat(15.0)),
-        icon,
-        color,
-        theme::LAYOUT_BAR_BG,
-    );
+    let glyph = Rect::from_center_size(rect.center(), egui::Vec2::splat(15.0));
+    icons::paint(ui.painter(), glyph, icon, color, theme::LAYOUT_BAR_BG);
+    if response.has_focus() {
+        // Around the glyph rather than the wider hit box, so the ring stays
+        // clear of the next toggle's glyph, and 1 pt out rather than 2, so
+        // 1 pt of the bar stays between it and each of the bar's rules.
+        ui.painter().rect_stroke(
+            glyph.expand(1.0),
+            CornerRadius::same(5),
+            Stroke::new(2.0, theme::FOCUS_RING),
+            StrokeKind::Outside,
+        );
+    }
     response.widget_info(|| WidgetInfo::selected(Role::Button, enabled, selected, label));
     response
 }
@@ -417,6 +557,8 @@ pub(crate) fn segmented(ui: &mut Ui, segments: &[&str], selected: usize) -> Opti
         StrokeKind::Inside,
     );
     let mut clicked = None;
+    let mut focused = None;
+    let mut labels = Vec::with_capacity(segments.len());
     let mut left = rect.left();
     for (index, (segment, width)) in segments.iter().zip(&widths).enumerate() {
         let segment_rect = Rect::from_min_size(pos2(left, rect.top()), vec2(*width, rect.height()));
@@ -433,21 +575,38 @@ pub(crate) fn segmented(ui: &mut Ui, segments: &[&str], selected: usize) -> Opti
                 Stroke::new(1.0, theme::DIVIDER),
             );
         }
-        painter.text(
+        labels.push((
             segment_rect.center(),
-            Align2::CENTER_CENTER,
             *segment,
-            theme::small(),
             if is_selected {
                 theme::ON_ACCENT
             } else {
                 theme::TEXT
             },
-        );
+        ));
         response.widget_info(|| WidgetInfo::selected(Role::Button, true, is_selected, *segment));
+        if response.has_focus() {
+            focused = Some(segment_rect);
+        }
         if response.clicked() && !is_selected {
             clicked = Some(index);
         }
+    }
+    // After every segment, so the next one's fill cannot cover it. A 1 pt
+    // `CONTROL_BG` band either side keeps the ring 3:1 where it crosses a
+    // selected segment's `ICON` fill.
+    if let Some(segment_rect) = focused {
+        painter.rect_stroke(
+            segment_rect,
+            CornerRadius::same(4),
+            Stroke::new(4.0, theme::CONTROL_BG),
+            StrokeKind::Middle,
+        );
+        bar_focus_ring(painter, segment_rect);
+    }
+    // Labels last, so the band never covers a descender.
+    for (center, text, color) in labels {
+        painter.text(center, Align2::CENTER_CENTER, text, theme::small(), color);
     }
     clicked
 }
@@ -642,13 +801,40 @@ pub(crate) fn dialog_button(ui: &mut Ui, label: &str, default: bool, enabled: bo
         text,
     );
     if response.has_focus() {
-        painter.rect_stroke(
-            rect.expand(2.0),
-            CornerRadius::same(7),
-            Stroke::new(2.0, theme::FOCUS_RING),
-            StrokeKind::Outside,
-        );
+        focus_ring(painter, rect, theme::CONTROL_RADIUS);
     }
     response.widget_info(|| WidgetInfo::labeled(Role::Button, enabled, label));
     response
+}
+
+/// The keyboard focus ring around a control drawn in `rect` with corners
+/// rounded by `radius`: a 2 pt `FOCUS_RING` ring 2 pt outside it
+/// (`docs/design.md`, "Focus ring").
+///
+/// Controls draw it while `has_focus()`. egui gives a button the focus only
+/// from the keyboard (Tab) or a request, not on a click: clicking an
+/// unfocused button shows no ring, but clicking the focused one keeps the
+/// focus and the ring until a click elsewhere, Escape or Tab moves it.
+pub(crate) fn focus_ring(painter: &egui::Painter, rect: Rect, radius: u8) {
+    painter.rect_stroke(
+        rect.expand(2.0),
+        CornerRadius::same(radius.saturating_add(2)),
+        Stroke::new(2.0, theme::FOCUS_RING),
+        StrokeKind::Outside,
+    );
+}
+
+/// The focus ring of a 16 pt control in the 25 pt layout bar (a bar
+/// button, a pop-up, a segment), drawn in `rect` with corners rounded by
+/// 4 pt: across the control's edge rather than outside it. The bar leaves
+/// 4.5 pt above and below the control, too little for a ring 2 pt outside
+/// it, which reaches the bar's rules; this one keeps 2.5 pt of the bar
+/// between itself and each rule (`docs/design.md`, "Focus ring").
+pub(crate) fn bar_focus_ring(painter: &egui::Painter, rect: Rect) {
+    painter.rect_stroke(
+        rect,
+        CornerRadius::same(4),
+        Stroke::new(2.0, theme::FOCUS_RING),
+        StrokeKind::Middle,
+    );
 }

@@ -128,6 +128,11 @@ pub const NEW_FILE: &str = "pages.new";
 
 const PAGE: u64 = PAGE_SIZE as u64;
 
+/// The most pages a page file can have: its size in bytes is a `u64`, and
+/// [`PageFile::grow`] grows it no further. A number of pages past it is
+/// room no page file can give, refused before anything is sized by it.
+pub const MAX_FILE_PAGES: u64 = u64::MAX / PAGE;
+
 /// The most pages one write of a checkpoint carries.
 const RUN: usize = 64;
 
@@ -1170,6 +1175,11 @@ impl Inner {
     /// that, so space kept by this rule stays enough whatever is applied
     /// meanwhile; it is about 0.5% of the file.
     fn meta_room(&self, trees: usize, names: usize) -> u64 {
+        self.meta_room_at(trees, names, self.map.end())
+    }
+
+    /// [`Inner::meta_room`] for a file of `end` pages.
+    fn meta_room_at(&self, trees: usize, names: usize, end: PageNo) -> u64 {
         let spare = RestorePoint {
             name: "x".repeat(MAX_RESTORE_NAME),
             checkpoint: 0,
@@ -1192,15 +1202,7 @@ impl Inner {
         }
         points.extend(self.keeping.clone());
         points.push(spare);
-        let len = meta::stream_len(
-            trees,
-            names,
-            &points,
-            &[],
-            self.map.end(),
-            self.map.end() as usize,
-            0,
-        );
+        let len = meta::stream_len(trees, names, &points, &[], end, end as usize, 0);
         // A page to spare, for trees made by other reservations meanwhile.
         meta::pages_for(len) as u64 + 1
     }
@@ -1216,6 +1218,18 @@ impl Inner {
             Purpose::Entry => meta.saturating_add(config.reserve),
             Purpose::Recovery | Purpose::Discard => meta,
         }
+    }
+
+    /// The room an install of a table of `trees` trees, whose names take
+    /// `names` bytes, needs past what it sets aside, in a file of `end`
+    /// pages (format section 6.8, "Before step 0"): the install's
+    /// checkpoint's meta stream for that table, and the floor an open of
+    /// the installed state computes from it, two such streams; and the
+    /// floor of the table now, which holds until the install's unit.
+    fn install_floor(&self, trees: usize, names: usize, end: PageNo) -> u64 {
+        let now = 2 * self.meta_room_at(self.trees.len(), self.names, end);
+        let installed = 3 * self.meta_room_at(trees, names, end);
+        now.max(installed)
     }
 }
 
@@ -2110,6 +2124,95 @@ impl PageFile {
         self.set_aside(entry, pages, purpose, false)?;
         self.lock().groups += pages;
         Ok(())
+    }
+
+    /// Holds `pages` for the open groups of a state an install is about to
+    /// record, its table of `trees` trees whose names take `names` bytes
+    /// (format section 6.8, "Before step 0"), as [`PageFile::hold`] does,
+    /// checked against what the installed state and the open after it need
+    /// besides ([`Inner::install_floor`]): the install's checkpoint's meta
+    /// stream for that table, and the floor an open computes from it.
+    /// Short, it first frees what it can, then grows the file once, by all
+    /// it needs for the floor of the grown file too. Refused, nothing held
+    /// and the file as it was, when the disk cannot give it, and as a full
+    /// disk refuses it when the file would grow past [`MAX_FILE_PAGES`],
+    /// before any floor is sized for that file.
+    pub fn hold_install(
+        &self,
+        entry: u64,
+        pages: u64,
+        trees: usize,
+        names: usize,
+    ) -> Result<(), SpaceError> {
+        let mut reclaimed = false;
+        let mut grown = false;
+        loop {
+            let (short, growth) = {
+                let mut inner = self.lock();
+                if inner.failed {
+                    return Err(SpaceError::Failed);
+                }
+                if entry <= inner.cutoff() {
+                    return Err(SpaceError::Refused(
+                        "an entry at or before a checkpoint's (on disk or being written)",
+                    ));
+                }
+                if entry < inner.last_unit {
+                    return Err(SpaceError::Refused("an entry before the last one applied"));
+                }
+                let end = inner.map.end();
+                let floor = |end| inner.install_floor(trees, names, end);
+                let available = inner.map.free_count().saturating_sub(inner.promised);
+                let full = SpaceError::Full {
+                    wanted: pages,
+                    available: available.saturating_sub(floor(end)),
+                };
+                // What the install needs in a file of `end` pages, sized
+                // only for a file a page file can be: past it, no disk can
+                // give it, and the meta stream of such a file overflows its
+                // sizing (the re-check of #1896's round 6, finding 2).
+                let need = |end: u64| {
+                    (end <= MAX_FILE_PAGES)
+                        .then(|| pages.checked_add(floor(end)))
+                        .flatten()
+                };
+                let Some(now) = need(end) else {
+                    return Err(full);
+                };
+                if available >= now {
+                    inner.promised += pages;
+                    inner.groups += pages;
+                    return Ok(());
+                }
+                if grown {
+                    return Err(full);
+                }
+                // The floor grows with the file: the growth that covers its
+                // own floor too, found in a few rounds.
+                let mut growth = now - available;
+                for _ in 0..8 {
+                    let Some(more) = end.checked_add(growth).and_then(need) else {
+                        return Err(full);
+                    };
+                    if available.saturating_add(growth) >= more {
+                        break;
+                    }
+                    growth = more - available;
+                }
+                if end.checked_add(growth).is_none_or(|e| e > MAX_FILE_PAGES) {
+                    return Err(full);
+                }
+                (now - available, growth)
+            };
+            let _io = lock(&self.io);
+            if !reclaimed {
+                reclaimed = true;
+                self.reclaim_for(short);
+                continue;
+            }
+            grown = true;
+            self.grow(growth)?;
+        }
     }
 
     /// Gives back `pages` the open groups held for an entry that was not

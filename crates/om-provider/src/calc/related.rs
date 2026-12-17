@@ -639,10 +639,12 @@ struct HopPlan<'s> {
 }
 
 /// Whether one predicate can be narrowed by its target field's value index.
+/// `form` is the predicate's [`HopPlan::forms`] entry.
 fn predicate_indexable(
     op: CompareOp,
     left: &FieldDef,
     right: &FieldDef,
+    form: Option<TextKeys>,
     target: &Locale,
     cx: &Ctx,
 ) -> bool {
@@ -655,12 +657,20 @@ fn predicate_indexable(
                 // (`om_collate::text_key`), the form of an English index
                 // only: a target indexed in another language is scanned,
                 // in its own form (#2044). Language 0 is the field's
-                // file's own.
+                // file's own. A file whose locale record does not decode
+                // reads as English but its language is unknown, so its
+                // index form is too (`join_text_keys` is `None`):
+                // `NativeSource::lookup` gives no answer for it and one
+                // record's read scans, so a batch of records does too
+                // ([#2175](https://github.com/OpenMaker-Dev/openmaker/issues/2175)).
                 let language = match right.language {
                     0 => u32::from(target.language.id()),
                     language => language,
                 };
-                op == CompareOp::Eq && cx.locale.language.id() == 21 && language == 21
+                op == CompareOp::Eq
+                    && form == Some(TextKeys::Collated)
+                    && cx.locale.language.id() == 21
+                    && language == 21
             }
             ValueType::Number | ValueType::Date | ValueType::Time | ValueType::Timestamp => true,
             _ => false,
@@ -693,7 +703,7 @@ fn hop_plan<'s>(schema: &'s CalcSchema, hop: &Hop, cx: &Ctx) -> Option<HopPlan<'
     if fields.is_empty() {
         return None;
     }
-    let forms = fields
+    let forms: Vec<Option<TextKeys>> = fields
         .iter()
         .map(|(op, _, right)| {
             (*op == CompareOp::Eq)
@@ -708,8 +718,11 @@ fn hop_plan<'s>(schema: &'s CalcSchema, hop: &Hop, cx: &Ctx) -> Option<HopPlan<'
         .map_or(&schema.locale, |file| &file.locale);
     let indexed: Vec<usize> = fields
         .iter()
+        .zip(&forms)
         .enumerate()
-        .filter(|(_, (op, left, right))| predicate_indexable(*op, left, right, target, cx))
+        .filter(|(_, ((op, left, right), form))| {
+            predicate_indexable(*op, left, right, **form, target, cx)
+        })
         .map(|(i, _)| i)
         .collect();
     if indexed.is_empty() {
@@ -1551,7 +1564,7 @@ fn related_query_entry_bytes(
 
 impl RecordOrder for NativeSource<'_> {
     /// Its record lists are the host's (`RidList`, ascending ids), or the
-    /// window's table's as the page read adjusted it (`with_held`), still
+    /// window's table's as the page read adjusted it (`held_ids`), still
     /// ascending.
     fn records_in_id_order(&self) -> bool {
         true
@@ -2301,74 +2314,87 @@ mod tests {
 
         // In the two-key trial the related Number was visible even
         // when the calculated key was empty. The indexed control
-        // with the same empty key returned no record.
+        // with the same empty key returned no record. Reads keep both
+        // equalities for what the trial did not vary: the relationship
+        // stored from the related side, and a first key with the
+        // replacement bit
+        // ([#1444](https://github.com/OpenMaker-Dev/openmaker/issues/1444)).
         use om_data::formula::{self, Formula, Key};
-        let (mut schema, source) = fixture_with(RelationshipDef::new(
-            1,
-            FROM,
-            TO,
-            vec![
-                JoinPredicate {
-                    op: JoinOp::Equal,
-                    left: 1,
-                    right: 1,
-                },
-                JoinPredicate {
-                    op: JoinOp::Equal,
-                    left: 2,
-                    right: 2,
-                },
-            ],
-        ));
-        schema.add_field(PARENT, FieldDef::data(1, "Key", ValueType::Text));
-        let mut first = FieldDef::data(1, "Key", ValueType::Text);
-        first.options = 0x8000_0000;
-        schema.add_field(CHILD, first);
-        schema.add_field(PARENT, FieldDef::data(3, "Tokens", ValueType::Text));
-        let formula = {
-            let mut context = formula::Context::new(schema.names());
-            context.occurrence = Some(FROM);
-            Formula {
-                context: Some(Key::from_id(FROM)),
-                formatted: None,
-                polish: formula::compile("Tokens", &context).unwrap().expr,
+        for ((left, right), key_options) in [((FROM, TO), 0), ((TO, FROM), 0), ((FROM, TO), 0x80)] {
+            let measured = left == FROM && key_options == 0;
+            let (mut schema, source) = fixture_with(RelationshipDef::new(
+                1,
+                left,
+                right,
+                vec![
+                    JoinPredicate {
+                        op: JoinOp::Equal,
+                        left: 1,
+                        right: 1,
+                    },
+                    JoinPredicate {
+                        op: JoinOp::Equal,
+                        left: 2,
+                        right: 2,
+                    },
+                ],
+            ));
+            let mut key = FieldDef::data(1, "Key", ValueType::Text);
+            key.options = key_options;
+            schema.add_field(PARENT, key);
+            let mut first = FieldDef::data(1, "Key", ValueType::Text);
+            first.options = 0x8000_0000;
+            schema.add_field(CHILD, first);
+            schema.add_field(PARENT, FieldDef::data(3, "Tokens", ValueType::Text));
+            let formula = {
+                let mut context = formula::Context::new(schema.names());
+                context.occurrence = Some(FROM);
+                Formula {
+                    context: Some(Key::from_id(FROM)),
+                    formatted: None,
+                    polish: formula::compile("Tokens", &context).unwrap().expr,
+                }
+            };
+            let mut calc = FieldDef::calculation(2, "Token", ValueType::Text, formula, true);
+            calc.options = 0x8000_0000;
+            schema.add_field(PARENT, calc);
+            for (options, expected) in
+                [(0xa000_0000, &[][..]), (0x10000, &[]), (0x10004, &[30, 20])]
+            {
+                let expected: &[u64] = if measured { expected } else { &[] };
+                let mut gate =
+                    FieldDef::data(2, "Gate", ValueType::Text).with_global(options != 0xa000_0000);
+                gate.options = options;
+                schema.add_field(CHILD, gate);
+                let cx = Ctx::new(&schema.locale, today());
+                assert_eq!(
+                    &*related_by_scan(&source.data, &schema, FROM, 1, TO, &cx).unwrap(),
+                    expected
+                );
+                assert_eq!(
+                    &*indexed_related(&source, &schema, FROM, 1, TO, &cx)
+                        .unwrap()
+                        .unwrap(),
+                    expected
+                );
+                assert_eq!(
+                    &*resolve_related(&source, &schema, FROM, 1, TO, &cx).unwrap(),
+                    expected
+                );
+                assert_eq!(
+                    resolve_related_first(&source, &schema, FROM, 1, TO, &cx).unwrap(),
+                    expected.first().copied()
+                );
             }
-        };
-        let mut calc = FieldDef::calculation(2, "Token", ValueType::Text, formula, true);
-        calc.options = 0x8000_0000;
-        schema.add_field(PARENT, calc);
-        for (options, expected) in [(0xa000_0000, &[][..]), (0x10000, &[]), (0x10004, &[30, 20])] {
-            let mut gate =
-                FieldDef::data(2, "Gate", ValueType::Text).with_global(options != 0xa000_0000);
-            gate.options = options;
-            schema.add_field(CHILD, gate);
-            let cx = Ctx::new(&schema.locale, today());
-            assert_eq!(
-                &*related_by_scan(&source.data, &schema, FROM, 1, TO, &cx).unwrap(),
-                expected
-            );
-            assert_eq!(
-                &*indexed_related(&source, &schema, FROM, 1, TO, &cx)
-                    .unwrap()
-                    .unwrap(),
-                expected
-            );
-            assert_eq!(
-                &*resolve_related(&source, &schema, FROM, 1, TO, &cx).unwrap(),
-                expected
-            );
-            assert_eq!(
-                resolve_related_first(&source, &schema, FROM, 1, TO, &cx).unwrap(),
-                expected.first().copied()
-            );
+            let predicates = |from, to| {
+                schema.related_read_path(from, to).unwrap()[0]
+                    .predicates
+                    .len()
+            };
+            assert_eq!(schema.path(FROM, TO).unwrap()[0].predicates.len(), 2);
+            assert_eq!(predicates(FROM, TO), if measured { 1 } else { 2 });
+            assert_eq!(predicates(TO, FROM), 2);
         }
-        assert_eq!(schema.path(FROM, TO).unwrap()[0].predicates.len(), 2);
-        assert_eq!(
-            schema.related_read_path(TO, FROM).unwrap()[0]
-                .predicates
-                .len(),
-            2
-        );
     }
 
     #[test]

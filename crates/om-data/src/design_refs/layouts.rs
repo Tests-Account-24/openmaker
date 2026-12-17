@@ -49,8 +49,8 @@ const PART_OBJECTS: u64 = 0x07;
 /// `om_layout::calcs`): the text `01`, label `02`, tooltip `03`, older
 /// button text `04`, placeholder `06`, tab order `07`, portal sort `0a`,
 /// format `0d`, step data or items `11`, filter `25`, triggers `30`,
-/// calculated icon `5b`, conditional formatting `8a`, hide condition
-/// `8d`, active segment `8e`, and the web address under `00 00`.
+/// conditional formatting `8a`, hide condition `8d`, active segment `8e`,
+/// calculated icon `91`, and the web address under `00 00`.
 const TEXT: u64 = 0x01;
 const LABEL: u64 = 0x02;
 const TOOLTIP: u64 = 0x03;
@@ -61,10 +61,10 @@ const PORTAL_SORT: u64 = 0x0a;
 const FORMAT: u64 = 0x0d;
 const ITEMS: u64 = 0x11;
 const FILTER: u64 = 0x25;
-const ICON: u64 = 0x5b;
 const CONDITIONS: u64 = 0x8a;
 const HIDE: u64 = 0x8d;
 const ACTIVE_SEGMENT: u64 = 0x8e;
+const ICON: u64 = 0x91;
 /// The web address's node `00 00` reads as id 0; its formula is `05`.
 const WEB_ADDRESS: u64 = 0;
 const WEB_ADDRESS_FORMULA: u64 = 5;
@@ -1131,34 +1131,10 @@ fn unknown_fields(
     }
 }
 
-/// A layout or object trigger's name by its event id (`TriggerEventID`,
-/// script-runtime.md); the old view change id reads as OnViewChange, as
-/// `om_layout::triggers` reads it.
+/// A layout or object trigger's name by its event id
+/// (`om_layout::triggers::event_name`).
 fn trigger_name(event: u16) -> String {
-    let name = match event {
-        1 => "OnObjectEnter",
-        2 => "OnObjectExit",
-        3 => "OnObjectModify",
-        4 => "OnObjectSave",
-        5 => "OnObjectKeystroke",
-        6 => "OnObjectValidate",
-        7 => "OnPanelSwitch",
-        8 => "OnObjectAVPlayerChange",
-        101 => "OnLayoutEnter",
-        102 => "OnLayoutKeystroke",
-        103 => "OnRecordLoad",
-        104 => "OnRecordCommit",
-        105 => "OnRecordRevert",
-        106 => "OnModeEnter",
-        107 => "OnModeExit",
-        108 | 110 => "OnViewChange",
-        109 => "OnLayoutExit",
-        111 => "OnLayoutSizeChange",
-        112 => "OnGestureTap",
-        113 => "OnExternalCommandReceived",
-        other => return format!("event {other}"),
-    };
-    name.into()
+    om_layout::triggers::event_name(event).map_or_else(|| format!("event {event}"), str::to_owned)
 }
 
 /// A layout object's kind as results name it.

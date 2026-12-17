@@ -469,6 +469,9 @@ pub(crate) struct CanvasState {
     /// A layout read again no longer has objects that unsaved control or
     /// text changes were made to; the changes are kept.
     orphaned_drafts: bool,
+    /// Save Layout places one field at a time, then sends its control.
+    /// Keep the host's key until a read can confirm the field is still there.
+    placed_control: Option<u64>,
     /// The objects of the layout as last read (kept while it is read
     /// again): an object is deleted when a read lacks one of them, not when
     /// a read is older than an object just placed.
@@ -537,7 +540,13 @@ impl CanvasState {
             || self.retyping.is_some()
             || self.width.is_some()
             || !self.new_fields.is_empty()
-            || self.new_button.is_some()
+            || self.placing_non_field()
+    }
+
+    /// Fields can be placed together. Saving any other new object finishes
+    /// the placement, so it cannot share a draft with a field.
+    pub(crate) fn placing_non_field(&self) -> bool {
+        self.new_button.is_some()
             || self.new_text.is_some()
             || self.new_portal.is_some()
             || self.new_web_viewer.is_some()
@@ -577,15 +586,10 @@ impl CanvasState {
         &self.new_fields
     }
 
-    /// Whether Insert > Field... can add an edit box: the layout read with
-    /// a body part, where fields are placed, and no button, text or portal
-    /// being placed, as a field dragged from the Fields pane is refused
-    /// then.
+    /// Insert > Field... needs a body and follows the Fields pane's rule
+    /// for pending placements.
     pub(crate) fn can_insert_field(&self) -> bool {
-        self.insert_area().is_some()
-            && self.new_button.is_none()
-            && self.new_text.is_none()
-            && self.new_portal.is_none()
+        self.insert_area().is_some() && !self.placing_non_field()
     }
 
     /// Insert > Field...: an edit box with no field chosen yet, its label
@@ -714,7 +718,7 @@ impl CanvasState {
         self.new_text.as_mut()
     }
 
-    /// Drop the new field, button, text or portal.
+    /// Drop all pending placements.
     pub(crate) fn drop_new_object(&mut self) {
         self.new_fields.clear();
         self.selected.set(None);
@@ -815,6 +819,29 @@ impl CanvasState {
         &self.controls
     }
 
+    pub(crate) fn set_placed_control(
+        &mut self,
+        key: u64,
+        control: (u32, Option<u64>),
+        revision: om_data::layout_placement::Revision,
+    ) {
+        self.set_control(key, control, (0, 0), Some(revision));
+        self.placed_control = self.controls.objects.contains_key(&key).then_some(key);
+    }
+
+    /// Only a fresh reply can tell us this field disappeared. The canvas
+    /// may still show the layout from before placement, and a deletion
+    /// can leave the next geometry identical to that one.
+    pub(crate) fn check_placed_control(&mut self, geometry: &LayoutGeometry) {
+        if let Some(key) = self.placed_control.take() {
+            if geometry.objects.iter().any(|object| object.key == key) {
+                self.known_keys.insert(key);
+            } else if self.controls.objects.contains_key(&key) {
+                self.orphaned_drafts = true;
+            }
+        }
+    }
+
     /// Show object `key`'s field as `control` with value list `value_list`
     /// (`None`: as stored), set on the layout at `revision` (the first
     /// change's revision is kept, as for [`Self::set_frame`]). The control
@@ -850,6 +877,7 @@ impl CanvasState {
 
     /// Revert Layout, or the host's answer to Save Layout.
     pub(crate) fn drop_controls(&mut self) {
+        self.placed_control = None;
         self.controls = ControlChanges::default();
     }
 
@@ -926,18 +954,21 @@ impl CanvasState {
         for field in &mut self.new_fields {
             rebase(&mut field.revision);
         }
-        if let Some(button) = self.new_button.as_mut() {
-            rebase(&mut button.revision);
+        if let Some(revision) = self.placement_revision_mut() {
+            rebase(revision);
         }
-        if let Some(text) = self.new_text.as_mut() {
-            rebase(&mut text.revision);
-        }
-        if let Some(portal) = self.new_portal.as_mut() {
-            rebase(&mut portal.revision);
-        }
-        if let Some(viewer) = self.new_web_viewer.as_mut() {
-            rebase(&mut viewer.revision);
-        }
+    }
+
+    /// The non-field tools stage at most one new object at a time.
+    pub(crate) fn placement_revision_mut(
+        &mut self,
+    ) -> Option<&mut Option<om_data::layout_placement::Revision>> {
+        self.new_button
+            .as_mut()
+            .map(|b| &mut b.revision)
+            .or_else(|| self.new_text.as_mut().map(|t| &mut t.revision))
+            .or_else(|| self.new_portal.as_mut().map(|p| &mut p.revision))
+            .or_else(|| self.new_web_viewer.as_mut().map(|v| &mut v.revision))
     }
 
     #[cfg(test)]

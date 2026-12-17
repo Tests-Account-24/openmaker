@@ -937,8 +937,8 @@ fn imported_layout_sort_uses_owner_types_subset_and_stable_multifield_order() {
             .unwrap()
             .id;
         assert_eq!(
-            data.sorts[&REMOTE].as_ref(),
-            &[field],
+            data.sorts[&REMOTE].as_deref(),
+            Some(&[field][..]),
             "qualified keys expose native field ids"
         );
     }
@@ -1093,7 +1093,7 @@ fn imported_layout_sort_refusal_preserves_sorted_windows_and_caller_context() {
                 table,
             }])
             .unwrap();
-        assert_eq!(data.sorts[&REMOTE].as_ref(), &[COUNT]);
+        assert_eq!(data.sorts[&REMOTE].as_deref(), Some(&[COUNT][..]));
         assert_eq!(provider.calc_schema().unwrap().unwrap().file_name, "Root");
     }
     provider.use_window(2);
@@ -1329,6 +1329,7 @@ fn imported_layout_rules_check_custom_function_record_context_before_writes() {
                 cells: [(NAME, Some("Script peer edit".into()))].into(),
                 fields: Default::default(),
                 typed: Default::default(),
+                entered: Default::default(),
                 skip_validation: false,
                 privilege_set: None,
                 record_number: None,
@@ -1336,6 +1337,7 @@ fn imported_layout_rules_check_custom_function_record_context_before_writes() {
                 single_field_step: false,
                 assignments: None,
                 assigned_history: None,
+                styled: Default::default(),
             };
             assert!(provider.write_record(&write).is_err());
             let error = provider.create_record(2, Default::default()).unwrap_err();
@@ -1435,6 +1437,7 @@ fn imported_layout_edits_commit_on_the_owner_and_return_fresh_calculations() {
         cells: [(COUNT, Some("41".into()))].into(),
         fields: Default::default(),
         typed: Default::default(),
+        entered: Default::default(),
         skip_validation: false,
         privilege_set: None,
         record_number: None,
@@ -1442,6 +1445,7 @@ fn imported_layout_edits_commit_on_the_owner_and_return_fresh_calculations() {
         single_field_step: false,
         assignments: None,
         assigned_history: None,
+        styled: Default::default(),
     };
     let edited = provider.write_record(&write).unwrap();
     assert_eq!(value(&edited, "Count"), "41");
@@ -1755,6 +1759,7 @@ fn imported_layout_creation_uses_the_owner_engine_and_caller_found_set() {
         cells: Default::default(),
         fields: Default::default(),
         typed: Default::default(),
+        entered: Default::default(),
         skip_validation: false,
         privilege_set: None,
         record_number: None,
@@ -1762,6 +1767,7 @@ fn imported_layout_creation_uses_the_owner_engine_and_caller_found_set() {
         single_field_step: false,
         assignments: None,
         assigned_history: None,
+        styled: Default::default(),
     };
 
     // New Record from the menu inside a script's transaction is refused
@@ -2261,6 +2267,7 @@ fn a_held_related_file_record_and_its_part_stay_with_their_window() {
             cells: Default::default(),
             fields: Default::default(),
             typed: Default::default(),
+            entered: Default::default(),
             skip_validation: false,
             privilege_set: None,
             record_number: None,
@@ -2268,6 +2275,7 @@ fn a_held_related_file_record_and_its_part_stay_with_their_window() {
             single_field_step: false,
             assignments: None,
             assigned_history: None,
+            styled: Default::default(),
         })
         .unwrap();
     assert_eq!(ids(&mut provider), [&shown[..], &[held.id]].concat());
@@ -2346,6 +2354,7 @@ fn writes_checked_against_a_related_files_value_list_are_refused_first() {
         cells: cells(),
         fields: Default::default(),
         typed: Default::default(),
+        entered: Default::default(),
         skip_validation: false,
         privilege_set: None,
         record_number: None,
@@ -2353,6 +2362,7 @@ fn writes_checked_against_a_related_files_value_list_are_refused_first() {
         single_field_step: false,
         assignments: None,
         assigned_history: None,
+        styled: Default::default(),
     };
     assert_eq!(
         provider.check_entry(TABLE, CODE, "Ship").unwrap_err().code,
@@ -3600,6 +3610,71 @@ fn a_refused_container_group_keeps_each_owners_bytes_and_references_on_reconnect
     assert_eq!(member(ROOT, &replacement), replacement_bytes);
 }
 
+/// Read the stored member independently of the provider's library cache.
+fn stored_attachment(host: &Host, reference: &str) -> Option<OwnedNode> {
+    let path = host
+        .handle
+        .files()
+        .into_iter()
+        .find(|f| f.name == ROOT)
+        .unwrap()
+        .path;
+    let file = om_hbam::HbamFile::open(&path).unwrap();
+    let tree = file.key_tree().unwrap();
+    let key = om_data::containers::reference(reference).unwrap();
+    tree.node(&[&uint_segment(TABLE), &[0x1f], &[5], &key])
+        .map(|n| n.to_owned_node())
+}
+
+/// The server accepts the upload but refuses Delete Record. The draft
+/// still owns the member until the user retries the delete.
+#[test]
+fn a_refused_delete_keeps_the_open_records_attachment() {
+    let mut tree = fixture::tree(&[], true);
+    fixture::add_field(&mut tree, TABLE, 90, "Attachment", 1, 6, 0, 0, 0);
+    let host = Host::new("delete-attachment", vec![(ROOT, tree)]);
+    let mut provider = host.open(ROOT);
+    let layout = fixture::LAYOUT as u32;
+    let page = provider.record_by_id(layout, 1).unwrap();
+    assert!(provider
+        .prepare_container_edit(layout, 1, page.versions.get(&1).copied(), "Attachment")
+        .unwrap());
+    let reference = provider
+        .container_reference(
+            layout,
+            "Attachment",
+            &om_data::calc::Container::file("draft.bin", b"unsaved".to_vec()),
+        )
+        .unwrap()
+        .unwrap();
+    let uploaded = || stored_attachment(&host, &reference);
+    let original = uploaded().unwrap();
+    let barrier = host.block_commit_saves(0);
+    provider.delete_record_in_script(layout, 1).unwrap_err();
+    drop(barrier);
+    assert_eq!(
+        host.captures
+            .with_opcode(om_protocol::Opcode::HostCommit)
+            .len(),
+        1
+    );
+    assert_eq!(uploaded(), Some(original));
+    assert!(provider.record_session_open());
+    assert_eq!(
+        provider
+            .owned_container_drafts()
+            .get(&(TABLE, reference.clone())),
+        Some(&1)
+    );
+    provider.delete_record_in_script(layout, 1).unwrap();
+    assert!(!provider.record_session_open());
+    assert!(uploaded().is_none());
+    let page = provider.records(layout, 0, 10).unwrap();
+    assert_eq!(page.records.len(), 1);
+    assert_eq!(page.records[0].id, 2);
+    provider.close();
+}
+
 /// Existing-record attachment entry retains its accepted baseline and same RID.
 #[test]
 fn an_existing_root_keeps_its_uploaded_attachment_without_rebasing_on_reconnect() {
@@ -3620,21 +3695,7 @@ fn an_existing_root_keeps_its_uploaded_attachment_without_rebasing_on_reconnect(
         ]
         .map(|op| host.captures.with_opcode(op).len())
     };
-    // Read fresh persisted trees independently of the provider's library cache.
-    let member = |reference: &str| {
-        let path = host
-            .handle
-            .files()
-            .into_iter()
-            .find(|f| f.name == ROOT)
-            .unwrap()
-            .path;
-        let file = om_hbam::HbamFile::open(&path).unwrap();
-        let tree = file.key_tree().unwrap();
-        let key = om_data::containers::reference(reference).unwrap();
-        tree.node(&[&uint_segment(TABLE), &[0x1f], &[5], &key])
-            .map(|n| n.to_owned_node())
-    };
+    let member = |reference: &str| stored_attachment(&host, reference);
     let reference_count = |node: &OwnedNode| {
         u32::from_be_bytes(
             node.child(&[0x12])
@@ -7507,11 +7568,11 @@ fn formulas_name_the_fields_they_read_in_related_files() {
     }
 
     // Prohibit modification saved beside each auto-entered formula keeps
-    // it byte for byte. The calculation is not saved (#1945): as shown,
-    // nor edited, where `tasks` names two occurrences. Nor is the call of
-    // a shared name edited into a read of the field Name, or the formula
-    // evaluated from Notes kept beside a changed option (its Body would
-    // list Tasks' field 1 as an input).
+    // it byte for byte. The calculation is not saved: as shown, since the
+    // table has no dependency entry to keep what it reads, nor edited,
+    // where `tasks` names two occurrences. Nor is the call of a shared name edited into a read of
+    // the field Name, or the formula evaluated from Notes kept beside a
+    // changed option (its Body would list Tasks' field 1 as an input).
     provider.begin_schema_edit().unwrap();
     for ((id, ..), (_, mut options)) in ENTERED.into_iter().zip(entered) {
         options.auto_enter.prohibit_modification = true;
@@ -7573,6 +7634,210 @@ fn formulas_name_the_fields_they_read_in_related_files() {
         .flat_map(|t| &t.fields)
         .all(|f| f.calculation.is_none()));
     assert_eq!(auto_entered(&schema)[0].0, "Remote Tasks::Name");
+}
+
+/// A calculation field over a field of an open related file's table
+/// ([#1945](https://github.com/OpenMaker-Dev/openmaker/issues/1945)):
+/// Specify Calculation compiles its text with the names the draft does; a
+/// change of its indexing keeps its formula, its listed inputs and option
+/// `0x80000`, also when another calculation rebuilds the table's lists; a
+/// new formula over another file's field, or a change of what the kept
+/// inputs depend on, is refused, since what FileMaker writes for such an
+/// input is not established. Doubled is listed once with a type-1
+/// trigger and the pure bit set, once with a type-0 trigger and the bit
+/// clear: a rebuild keeps either bit (review of #2157). With a summary
+/// over it, its result type is not changed (5.11).
+#[test]
+fn calculations_keep_what_they_read_in_related_files() {
+    keep_what_a_related_file_calculation_reads(0x000a_0000, 1);
+    keep_what_a_related_file_calculation_reads(0x0002_0000, 0);
+}
+
+fn keep_what_a_related_file_calculation_reads(doubled_options: u32, trigger_type: u8) {
+    /// Related's `Pure = 1`, unstored and pure, and `FromGlobal =
+    /// Setting`, an unstored calculation over a global field.
+    const PURE: u64 = 19;
+    const FROM_GLOBAL: u64 = 20;
+    /// Root's `Again = Count`, a calculation without listed inputs.
+    const AGAIN: u64 = 21;
+    /// Root's `Least`, the minimum of Doubled.
+    const LEAST: u64 = 22;
+    const OPTIONS: u32 = 0x000a_0000;
+    let mut files = files();
+    let [(_, root), (_, child)] = &mut files[..] else {
+        unreachable!()
+    };
+    let own = fixture::names();
+    fixture::add_field(child, TABLE, PURE, "Pure", 2, 2, 0, OPTIONS, 0);
+    fixture::add_formula(child, &own, (TABLE, OCCURRENCE), PURE, 5, "1");
+    fixture::add_field(
+        child,
+        TABLE,
+        FROM_GLOBAL,
+        "FromGlobal",
+        2,
+        1,
+        0,
+        0x2_0000,
+        0,
+    );
+    fixture::add_formula(child, &own, (TABLE, OCCURRENCE), FROM_GLOBAL, 5, "Setting");
+    // Root's Doubled reads Remote Tasks::Pure, unstored and pure, listed as
+    // a related field of this file is (schema-path.md 5.12): the trigger
+    // by Root's occurrence and Related's field id, and Tasks' entry in the
+    // dependency index with the table's marker.
+    let mut names = own.clone();
+    names.add_occurrence(REMOTE, "Remote Tasks", TABLE);
+    names.add_field(TABLE, PURE, "Pure");
+    fixture::set_field_options(root, TABLE, fixture::DOUBLED, doubled_options);
+    let formula = (TABLE, OCCURRENCE);
+    fixture::add_formula(
+        root,
+        &names,
+        formula,
+        fixture::DOUBLED,
+        5,
+        "Remote Tasks::Pure",
+    );
+    fixture::add_field(root, TABLE, AGAIN, "Again", 2, 2, 0, 0, 0);
+    fixture::add_formula(root, &own, formula, AGAIN, 5, "Count");
+    // Root's Least, the minimum (operation 4) of Doubled.
+    fixture::add_field(root, TABLE, LEAST, "Least", 3, 2, 0, 0, 0);
+    root.put(
+        &[&uint_segment(TABLE), &[3], &[5], &uint_segment(LEAST), &[9]],
+        OwnedNode::leaf(
+            Vec::new(),
+            fixture::summary_definition(4, 0, fixture::DOUBLED, None),
+        ),
+    );
+    let (doubled, remote) = (uint_segment(fixture::DOUBLED), uint_segment(REMOTE));
+    let trigger = [&[0, 3][..], &remote, &[1], &uint_segment(PURE)].concat();
+    let leaf = |value: &[u8]| OwnedNode::leaf(Vec::new(), value.to_vec());
+    let fields: [&[u8]; 4] = [&uint_segment(TABLE), &[3], &[1], &[0x0e]];
+    let depends = [&fields[..], &[&[0xff, 0xf0], &doubled]].concat();
+    root.put(&[&depends[..], &[&trigger]].concat(), leaf(&[trigger_type]));
+    let entry: [&[u8]; 5] = [&[3], &[17], &[1], &[0x0e], &uint_segment(TABLE)];
+    let mut put =
+        |path: &[&[u8]], value: &[u8]| root.put(&[&entry[..], path].concat(), leaf(value));
+    put(&[&[0xff, 0x03]], &[2, 0, 0x0a]);
+    put(&[&[0xff], &doubled], &[1, 1]);
+    for list in [&uint_segment(PURE)[..], &[0xff]] {
+        put(&[&[0], &remote, list, &doubled], &[2]);
+    }
+    put(&[&remote, &[0]], &[3, 0x20, 4, 3, 0xd0, 0, 0x40]);
+    let table = uint_segment(TABLE);
+    let stored = |child: u8| {
+        let path: [&[u8]; 6] = [&table, &[3], &[5], &doubled, &[5], &[child]];
+        root.at(&path).unwrap().value.clone().unwrap()
+    };
+    let streams = (stored(5), stored(6));
+
+    let host = Host::new(&format!("related-calculations-{trigger_type}"), files);
+    let mut provider = host.open(ROOT);
+    let shown = |schema: &om_data::DatabaseSchema, id: u64| {
+        let fields = &schema.tables.iter().find(|t| t.id == TABLE).unwrap().fields;
+        let field = fields.iter().find(|f| f.id == id).unwrap();
+        field.calculation.clone().unwrap()
+    };
+    let schema = provider.begin_schema_edit().unwrap();
+    let calculation = shown(&schema, fixture::DOUBLED);
+    assert_eq!(calculation.formula, "Remote Tasks::Pure");
+    assert!(calculation.storage.unstored);
+
+    // Specify Calculation's names find the other file's fields as the
+    // draft's do, so its OK compiles the text shown back to the stored
+    // streams, and a new one reaches the draft.
+    let calc = provider.calc_schema().unwrap().unwrap();
+    let dialog = calc.with_database_schema(&schema);
+    let compile = |text: &str| {
+        calc_field::compile(text, OCCURRENCE, dialog.names(), false)
+            .map(|c| (c.formatted, c.polish))
+    };
+    assert_eq!(compile(&calculation.formula).unwrap(), streams);
+    compile("Remote Tasks::Count").unwrap();
+
+    // By error code, with the message of a refusal (3).
+    let change = |calculation| SchemaChange::ChangeCalculation {
+        table_id: TABLE,
+        field_id: fixture::DOUBLED,
+        calculation,
+    };
+    let with_formula = |text: &str| CalculationField {
+        formula: text.into(),
+        ..calculation.clone()
+    };
+    let mut stored_now = calculation.clone();
+    stored_now.storage.unstored = false;
+    let mut always = calculation.clone();
+    always.skip_when_empty = !always.skip_when_empty;
+    for (calculation, code) in [
+        (with_formula("Remote Tasks::Count"), 3),
+        // Unlike Remote Tasks::Setting, its global input is in the other
+        // file, out of the global and summary refusals' reach.
+        (with_formula("Remote Tasks::FromGlobal"), 3),
+        // The field of a file that is not open is not named.
+        (with_formula("Unavailable Tasks::Count"), 102),
+        (stored_now, 3),
+        (always, 3),
+    ] {
+        let text = calculation.formula.clone();
+        let refused = provider
+            .apply_schema_change(change(calculation))
+            .unwrap_err();
+        assert_eq!(refused.code, Some(code), "{text}: {refused:?}");
+        if code == 3 {
+            assert!(
+                refused.message.contains("not established"),
+                "{text}: {refused:?}"
+            );
+        }
+    }
+
+    // Its indexing alone changes, then another calculation's change
+    // rebuilds the table's lists.
+    let mut indexed = calculation.clone();
+    indexed.storage.automatic_indexes = !indexed.storage.automatic_indexes;
+    provider
+        .apply_schema_change(change(indexed.clone()))
+        .unwrap();
+    provider
+        .apply_schema_change(SchemaChange::ChangeCalculation {
+            table_id: TABLE,
+            field_id: AGAIN,
+            calculation: CalculationField {
+                formula: "Count + 1".into(),
+                ..shown(&schema, AGAIN)
+            },
+        })
+        .unwrap();
+    provider.commit_schema_changes().unwrap();
+    let saved = provider.database_schema_snapshot().unwrap();
+    assert_eq!(shown(&saved.schema, fixture::DOUBLED), indexed);
+    let catalog = &saved.field_catalogs[&TABLE];
+    let definition = catalog.at(&[&[5], &doubled, &[2]]).unwrap().value.clone();
+    let options = u32::from_be_bytes(definition.unwrap()[8..12].try_into().unwrap());
+    assert_eq!(options, doubled_options ^ 0x4000_0000, "{options:08x}");
+    let listed = catalog
+        .at(&[&[1], &[0x0e], &[0xff, 0xf0], &doubled])
+        .unwrap();
+    assert_eq!(listed.children.len(), 1);
+    assert_eq!(listed.children[0].segment, trigger);
+    provider.close();
+
+    let mut provider = host.open(ROOT);
+    assert_eq!(
+        Window::new(&mut provider).read(&["Doubled"]),
+        [(0, "1".into())]
+    );
+    // A Minimum takes the type of what it summarizes (5.11): with Least
+    // over Doubled, Doubled's result does not change.
+    let schema = provider.begin_schema_edit().unwrap();
+    let mut dated = shown(&schema, fixture::DOUBLED);
+    dated.result = om_data::FieldKind::Date;
+    let refused = provider.apply_schema_change(change(dated)).unwrap_err();
+    assert_eq!(refused.code, Some(3), "{refused:?}");
+    assert!(refused.message.contains("summary"), "{refused:?}");
+    provider.close();
 }
 
 /// Root and Related share one connection (#740): the keepalive keeps it
@@ -8744,7 +9009,12 @@ fn a_previewed_portal_row_stores_the_values_its_preview_showed() {
 
     // Reverted, then committed: the same UUID and serial, reserved once.
     // A later write of the held row, giving no record number, keeps the
-    // preview's; its changed input is computed again (8 * 2).
+    // preview's. Doubled2, which does not replace an existing value, keeps
+    // the 14 it was created with when that write changes JobKey. Inferred:
+    // FileMaker Pro kept such a value when a local script changed its
+    // input (auto-entry.md, "A changed input before the first commit"); a
+    // portal row was not measured. Seen, left out at creation, is computed
+    // at the commit.
     provider.begin_record_commit().unwrap();
     provider.write_record(&named(preview.id, Some(3))).unwrap();
     provider.revert_transaction().unwrap();
@@ -8756,7 +9026,7 @@ fn a_previewed_portal_row_stores_the_values_its_preview_showed() {
     assert_eq!(reserved(), serials + 1, "no second reservation");
     assert_eq!(
         stored(&host, RELATED, made.id),
-        [uuid.as_str(), "7", "16", "3", "50", "51"]
+        [uuid.as_str(), "7", "14", "3", "50", "51"]
     );
     // Used up by the commit.
     let again = provider.write_record(&named(preview.id, Some(3)));
@@ -8828,24 +9098,28 @@ fn a_previewed_portal_row_stores_the_values_its_preview_showed() {
     // The parent's modification timestamp is its commit's: unknown now, so
     // only what reads it is left out.
     assert!(!over.values.contains_key(&STAMPED), "{over:?}");
-    // Under a transaction skipping auto-enter options, the parent's commit
-    // would keep its Tripled: so does the preview (its stored calculation
-    // Doubled is still computed).
+    // Check the parent directly. Under Skip auto-enter options its stored
+    // Doubled still computes, but neither Tripled nor the row's own
+    // auto-entered copies of the parent's fields run.
+    let own = |record, count: &str| related_write(None, Some(record), &[(COUNT, count)]);
     let skipping = om_data::runtime::TransactionOptions {
         skip_auto_enter: true,
         ..Default::default()
     };
     provider.begin_transaction(skipping).unwrap();
+    let edited = provider
+        .compute_pending(&own(1, "99"), &[])
+        .unwrap()
+        .unwrap();
+    assert_eq!(edited.values[&fixture::DOUBLED].as_deref(), Some("198"));
+    assert!(!edited.values.contains_key(&TRIPLED), "{edited:?}");
     let skipped = provider
         .preview_new_record_over(&row(), std::slice::from_ref(&parent))
         .unwrap()
         .unwrap();
-    assert_eq!(
-        skipped.values[&TWICE].as_deref(),
-        Some("198"),
-        "{skipped:?}"
-    );
-    assert!(!skipped.values.contains_key(&THRICE), "{skipped:?}");
+    for field in [TWICE, THRICE, STAMP, SERIAL] {
+        assert!(!skipped.values.contains_key(&field), "{skipped:?}");
+    }
     provider.discard_prepared(skipped.id);
     provider.revert_transaction().unwrap();
     assert!(!over.values.contains_key(&DRAW), "{over:?}");
@@ -8968,7 +9242,6 @@ fn a_previewed_portal_row_stores_the_values_its_preview_showed() {
     provider.discard_prepared(on_new.id);
     // The window's own record before its commit (#1104): the held new job
     // with the window's typed Count 26, as its commit computes it.
-    let own = |record, count: &str| related_write(None, Some(record), &[(COUNT, count)]);
     let held_new = provider.compute_pending(&own(job.id, "26"), &[]);
     let held_new = held_new.unwrap().unwrap();
     assert_eq!(held_new.values[&COUNT].as_deref(), Some("26"));
@@ -9140,6 +9413,28 @@ fn a_new_record_of_another_files_layout_stores_the_values_its_preview_showed() {
     assert_eq!(reserved(), serials + 2);
     assert_eq!(stored(held.id), ["Held", second_uuid.as_str(), "8", "3"]);
 
+    // Before the first write brings the owner into the transaction, its
+    // preview must already skip auto-entry and leave the next serial alone.
+    provider
+        .begin_transaction(om_data::runtime::TransactionOptions {
+            skip_auto_enter: true,
+            ..Default::default()
+        })
+        .unwrap();
+    let skipped = provider
+        .preview_new_record(&new("Skipped", 4))
+        .unwrap()
+        .unwrap();
+    let made = provider
+        .write_record(&named(new("Skipped", 4), skipped.id))
+        .unwrap();
+    provider.commit_transaction(false).unwrap();
+    assert_eq!(stored(made.id), ["Skipped", "", "", ""]);
+    assert_eq!(reserved(), serials + 2, "{skipped:?}");
+    for field in [STAMP, SERIAL, NUMBER] {
+        assert!(!skipped.values.contains_key(&field), "{skipped:?}");
+    }
+
     // A preview of Root's own table is of another record there.
     let own = provider
         .preview_new_record(&om_data::ScriptWrite {
@@ -9168,6 +9463,7 @@ fn a_new_record_of_another_files_layout_stores_the_values_its_preview_showed() {
         })
         .unwrap()
         .unwrap();
+    assert_eq!(row.values[&SERIAL].as_deref(), Some("9"));
     let refused = provider.write_record(&named(new("Row", 3), row.id));
     assert_eq!(refused.unwrap_err().code, Some(3));
     assert_eq!(written(), before);
@@ -9180,21 +9476,19 @@ fn a_new_record_of_another_files_layout_stores_the_values_its_preview_showed() {
 /// OpenMaker does not build, so the check is refused (3), not made in the
 /// opened file's English, where `Apfel` is the related `Äpfel`. The same
 /// when the related file's locale record does not decode: its language is
-/// unknown, not English. Num, against a list of the related file's Count,
-/// a number in language 0 too, compares by value as before: `3` is listed.
+/// unknown, not English. Num is a text field checked against Count, a
+/// number whose original spelling and numeric value can both matter.
 #[test]
 fn a_related_files_list_is_compared_in_its_own_files_language() {
     use fixture::{CODE, COUNT};
     const JOB_KEY: u64 = 30;
     const NUM: u64 = 31;
-    let german = om_calc::Locale {
-        language: om_calc::Language::from_id(25),
-        ..om_calc::Locale::en_us()
-    };
     for (tag, locale) in [
-        ("related-list-language", german.to_record()),
-        ("related-list-unreadable-locale", vec![0xff; 3]),
+        ("related-list-language", Some(om_calc::Locale::de_de())),
+        ("related-list-unreadable-locale", None),
     ] {
+        let german = locale.is_some();
+        let locale = locale.map_or_else(|| vec![0xff; 3], |locale| locale.to_record());
         let mut root = fixture::tree(&[], true);
         let mut child = fixture::tree(&[], true);
         reference(&mut root, (REMOTE, "Remote Tasks"), 1, "Related");
@@ -9262,6 +9556,8 @@ fn a_related_files_list_is_compared_in_its_own_files_language() {
         put(&mut root, 1, JOB_KEY, "7");
         put(&mut child, 1, JOB_KEY, "7");
         put(&mut child, 1, NAME, "Äpfel");
+        put(&mut child, 2, JOB_KEY, "7");
+        put(&mut child, 2, COUNT, "1,500");
         let host = Host::new(tag, vec![(ROOT, root), (RELATED, child)]);
         let mut provider = host.open(ROOT);
         provider.calc_schema().unwrap();
@@ -9274,6 +9570,19 @@ fn a_related_files_list_is_compared_in_its_own_files_language() {
             .unwrap_err();
         assert_eq!(refused.code, Some(3), "{tag}: {refused}");
         assert!(refused.message.contains("language"), "{tag}: {refused}");
+        if german {
+            // Num is Text. The German Count stores 1.5 as 1,500. A different
+            // spelling of 1.5 may have been deduplicated, but 1500 cannot be it.
+            for (text, code) in [("1500", 506), ("1,5", 3)] {
+                let error = provider
+                    .update_record(layout, 1, change("Num", text))
+                    .unwrap_err();
+                assert_eq!(error.code, Some(code), "{text}: {error}");
+            }
+            provider
+                .update_record(layout, 1, change("Num", "1,500"))
+                .unwrap();
+        }
         let num = provider.update_record(layout, 1, change("Num", "3"));
         assert!(num.is_ok(), "{tag}: {num:?}");
         provider.close();
@@ -9807,6 +10116,7 @@ fn create_through_related(provider: &mut NativeProvider) -> Result<Option<String
             cells: [(NAME, Some("Write tests".to_owned()))].into(),
             fields: Default::default(),
             typed: Default::default(),
+            entered: Default::default(),
             skip_validation: false,
             privilege_set: None,
             record_number: None,
@@ -9814,6 +10124,7 @@ fn create_through_related(provider: &mut NativeProvider) -> Result<Option<String
             single_field_step: false,
             assignments: None,
             assigned_history: None,
+            styled: Default::default(),
         })
         .map_err(|e| e.message)?;
     let page = provider.records(layout, 0, 10).unwrap();

@@ -346,6 +346,17 @@ fn server_scripts_compute_summaries_over_the_found_set() {
 /// the window kept the whole order, so GetSummary by the left-out field
 /// gave the Status subtotal before it, 6, and on the other layout the
 /// Status subtotal fell to 1 without another sort.
+///
+/// Sorted again on that layout, the entry is used: the order is 4, 3
+/// (no note, Done then Open), Ship, Write tests, and record 4's Status
+/// subtotal is 1 and its Body subtotal 8 (with record 3). Carried back to
+/// Tasks, whose occurrence cannot reach Stray, summaries still read Body
+/// through the occurrence sorted on and give the same (#2149). Before,
+/// reading it from Tasks failed with 103: `?`.
+///
+/// Sorted by that entry alone, the window is sorted by no field: Part, a
+/// fraction of total of empty values, is 0 on the first record, as on the
+/// desktop (#2120), and empty after Unsort Records.
 #[test]
 fn a_left_out_sort_entry_stays_out_of_summaries_and_other_layouts() {
     const STRAY: u64 = 0xd0_0032;
@@ -369,8 +380,12 @@ fn a_left_out_sort_entry_stays_out_of_summaries_and_other_layouts() {
         step
     };
     let by_status = "GetSummary ( Tasks::Total ; Tasks::Status )";
+    let by_body = "GetSummary ( Tasks::Total ; Stray::Body )";
     let mut exit = ScriptStep::new(103);
-    let last = format!("$r & \" / \" & Get ( LayoutName ) & \" \" & {by_status}");
+    let last = format!(
+        "$r & \" / \" & Get ( LayoutName ) & \" \" & {by_status} & \" \" & {by_body} & \" \" & \
+         EvaluationError ( {by_status} )"
+    );
     exit.set_calculation(0, Some(&calc(&last)));
     let body = (STRAY, fixture::BODY);
     let (status, count) = ((OCCURRENCE, STATUS), (OCCURRENCE, COUNT));
@@ -390,13 +405,38 @@ fn a_left_out_sort_entry_stays_out_of_summaries_and_other_layouts() {
             &format!("$r & \" / \" & Get ( LastError ) & \" \" & {by_status}"),
         ),
         fixture::go_to_layout(LINKED_LAYOUT),
+        set_var(
+            "$r",
+            &format!("$r & \" / \" & Get ( LayoutName ) & \" \" & {by_status}"),
+        ),
+        sort_by(&[body, (LINKED, STATUS), (LINKED, COUNT)]),
+        set_var(
+            "$r",
+            &format!("$r & \" / \" & Get ( LastError ) & \" \" & {by_status} & \" \" & {by_body}"),
+        ),
+        fixture::go_to_layout(fixture::LAYOUT),
         exit,
+    ];
+    let part = "Get ( SortState ) & \" [\" & Tasks::Part & \"]\"";
+    let mut all_left_out = ScriptStep::new(103);
+    all_left_out.set_calculation(0, Some(&calc(&format!("$r & \" / \" & {part}"))));
+    let all_steps = vec![
+        fixture::on(86, true),
+        sort_by(&[body]),
+        set_var("$r", &format!("Get ( LastError ) & \" \" & {part}")),
+        ScriptStep::new(21),
+        all_left_out,
     ];
     let mut root = tree();
     root.put(
         &[&[17], &[5], &uint_segment(6)],
         script(6, "Left out", steps).encode(),
     );
+    root.put(
+        &[&[17], &[5], &uint_segment(7)],
+        script(7, "All left out", all_steps).encode(),
+    );
+    fixture::add_part(&mut root);
     fixture::add_occurrence(&mut root, STRAY, "Stray", NOTES);
     fixture::add_occurrence(&mut root, LINKED, "Linked tasks", TABLE);
     fixture::add_relationship(&mut root, 4, (LINKED, NAME), 0, (STRAY, TASK));
@@ -414,8 +454,12 @@ fn a_left_out_sort_entry_stays_out_of_summaries_and_other_layouts() {
     let (mut client, _) = server::logged_in(port, "client");
     assert_eq!(
         run(&mut client, 6),
-        (0, "0 [] 6 / 0 6 / Linked tasks 6".to_string())
+        (
+            0,
+            "0 [] 6 / 0 6 / Linked tasks 6 / 0 1 8 / Tasks 1 8 0".to_string()
+        )
     );
+    assert_eq!(run(&mut client, 7), (0, "0 1 [0] / 0 []".to_string()));
 }
 
 #[test]

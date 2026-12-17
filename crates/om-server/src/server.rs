@@ -107,6 +107,7 @@ const DESCRIPTORS_PER_RECORDING: usize = 2;
 /// work, with two more per hosted file: a save's new copy and its folder,
 /// container files, a script's files. At most a quarter of the open-file
 /// limit, so that a small limit still leaves room for some connections.
+#[cfg(unix)]
 const DESCRIPTORS_FOR_WORK: usize = 64;
 
 /// A bound OpenMaker server: hosting loaded, TLS ready, listening.
@@ -1183,9 +1184,37 @@ fn handle(
         tcp: &tcp,
         at: accepted + limits.handshake,
     };
+    // On Windows a shutdown on the server's clone can leave an already
+    // blocked read asleep until the handshake deadline, holding the file
+    // past a local close. Only the handshake needs this extra check:
+    // established connections already wake for back-channel calls.
+    #[cfg(windows)]
+    if shared.local {
+        if let Err(e) = tcp.set_nonblocking(true) {
+            warn!("{peer}: {e}");
+            return;
+        }
+    }
     while conn.is_handshaking() {
+        #[cfg(windows)]
+        if shared.local && closed.load(Ordering::Acquire) {
+            return;
+        }
         if let Err(e) = conn.complete_io(&mut handshake) {
+            #[cfg(windows)]
+            if shared.local && e.kind() == io::ErrorKind::WouldBlock {
+                let left = handshake.at.saturating_duration_since(Instant::now());
+                std::thread::sleep(left.min(Duration::from_millis(5)));
+                continue;
+            }
             info!("{peer}: TLS handshake failed: {e}");
+            return;
+        }
+    }
+    #[cfg(windows)]
+    if shared.local {
+        if let Err(e) = tcp.set_nonblocking(false) {
+            warn!("{peer}: {e}");
             return;
         }
     }

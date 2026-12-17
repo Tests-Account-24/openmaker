@@ -30,7 +30,7 @@
 
 use std::sync::Arc;
 
-use om_calc::eval::{CalcHost, Context, FieldId, FieldInfo, Storage, Variables};
+use om_calc::eval::{CalcHost, Context, FieldId, FieldInfo, HostFunction, Storage, Variables};
 use om_calc::{CalcError, Locale, Value, ValueType};
 use om_hbam::OwnedNode;
 
@@ -567,9 +567,12 @@ pub struct UrlRequest {
     pub verify_ssl: bool,
     pub with_dialog: bool,
     pub encode_url: bool,
-    /// The values of the `$` and `$$` variables the cURL options name
-    /// (`-d @$data`, `--cookie $jar`), read before the request.
-    pub variables: Vec<(String, Value)>,
+    /// The values the cURL options' data reads (`-d @$data`,
+    /// `--data-urlencode q@$v[2]`), read before the request, once each by
+    /// [`crate::runtime::curl::key`] (case-folded name, repetition): empty
+    /// for a variable that is not set. A reference that does not name a
+    /// variable has none, and the request is refused (3).
+    pub variables: Vec<((String, om_calc::eval::Repetition), Value)>,
     /// The file's formats: a variable holding a number, date, time or
     /// timestamp is sent as its text in them, as `GetAsText` gives it.
     pub locale: Locale,
@@ -584,8 +587,8 @@ pub struct UrlRequest {
 pub struct UrlResponse {
     /// What goes to the step's target.
     pub body: Value,
-    /// Variables options write (`--dump-header $headers`,
-    /// `--cookie-jar $jar`), set before the target.
+    /// Variables options write (`--dump-header $headers`), by each
+    /// reference as written (`$h[2]`), set before the target.
     pub variables: Vec<(String, Value)>,
 }
 
@@ -639,6 +642,35 @@ pub fn serial_text(initial: &str, increment: i64, index: u64) -> Option<String> 
         &initial[end..],
         width = digits.len()
     ))
+}
+
+/// Set Selection (130)'s range in a field holding `length` characters:
+/// the 1-based start and the size `Get ( ActiveSelectionStart )` and
+/// `Get ( ActiveSelectionSize )` read for the requested `start` and `end`
+/// (inclusive). FileMaker Pro 26.1.1 kept the range inside the text
+/// (script-runtime.md 13.24,
+/// [#1695](https://github.com/OpenMaker-Dev/openmaker/issues/1695)): an
+/// end past the text stops at its last character, a start past it puts
+/// the insertion point after the text, and an end before the start puts
+/// it at the start. In an empty field every range is the insertion point
+/// at 1, and the host answers error 5 (`ErrorCode::INVALID`).
+///
+/// A start of 0 puts the insertion point after the requested end, within
+/// the text. That rule is inferred from one measured range (0 through 2
+/// of 28 characters gave start 3, size 0). A negative start counts as 1,
+/// as OpenMaker did before; FileMaker's answer for it is unmeasured.
+/// Characters are Unicode scalar values, as the desktop's field editor
+/// counts them; FileMaker's unit (UTF-16 units or graphemes) is
+/// unmeasured.
+pub fn selection_range(start: i64, end: i64, length: u64) -> (u64, u64) {
+    let after_text = length.saturating_add(1);
+    if start == 0 {
+        let caret = u64::try_from(end.saturating_add(1)).unwrap_or(0);
+        return (caret.clamp(1, after_text), 0);
+    }
+    let start = u64::try_from(start).unwrap_or(1).min(after_text);
+    let end = u64::try_from(end).unwrap_or(0).min(length);
+    (start, end.saturating_add(1).saturating_sub(start))
 }
 
 /// Data file encodings (Write to / Read from Data File).
@@ -758,6 +790,19 @@ pub trait ScriptHost:
         _variables: (&Variables, &Variables),
     ) -> Result<Value, CalcError> {
         self.summary(context, summary, break_field)
+    }
+
+    /// [`CalcHost::call_reporting`] for a script calculation. A host
+    /// evaluating a query's columns can use the same variables as the
+    /// formula that called ExecuteSQL or ExecuteSQLe.
+    fn call_reporting_with_variables(
+        &mut self,
+        function: HostFunction<'_>,
+        args: &[Value],
+        context: &Context,
+        _variables: StepVariables<'_>,
+    ) -> (Value, Option<CalcError>) {
+        self.call_reporting(function, args, context)
     }
 
     /// The MBS plug-in subset's state (`runtime::plugins`). A host without
@@ -1193,6 +1238,14 @@ pub trait Fields {
             value,
         )
     }
+    /// Insert Text (61) and Insert Calculated Result (77) with no target,
+    /// or into a named field with Select off. A desktop can write the
+    /// field entered on a portal row for these steps only; other callers
+    /// of [`Self::insert`] (Set Field with no target, step results) keep
+    /// to the field's name.
+    fn insert_entry(&mut self, target: InsertTarget, value: Value) -> HostResult {
+        self.insert(target, value)
+    }
     /// Insert from Index (11) and Insert from Last Visited (12).
     fn insert_from(&mut self, _target: InsertTarget, _last_visited: bool) -> HostResult {
         Err(HostError::Unsupported)
@@ -1205,7 +1258,9 @@ pub trait Fields {
     fn select_all(&mut self) -> HostResult {
         Err(HostError::Unsupported)
     }
-    /// Set Selection (130): 1-based start and end positions.
+    /// Set Selection (130): 1-based start and end positions, as the
+    /// step's calculations gave them; [`selection_range`] is the range
+    /// they select.
     fn set_selection(&mut self, _field: Option<FieldRef>, _start: i64, _end: i64) -> HostResult {
         Err(HostError::Unsupported)
     }
@@ -1588,6 +1643,16 @@ pub trait Files {
     fn export_records(&mut self, _call: &TransferCall<'_>) -> HostResult {
         Err(HostError::Unsupported)
     }
+    /// [`Self::export_records`] with the variables available to the
+    /// exported fields and summaries. Hosts that do not use them keep
+    /// their ordinary export.
+    fn export_records_with(
+        &mut self,
+        call: &TransferCall<'_>,
+        _variables: StepVariables<'_>,
+    ) -> HostResult {
+        self.export_records(call)
+    }
     /// Get Folder Path (181): the chosen folder.
     fn get_folder_path(
         &mut self,
@@ -1783,6 +1848,32 @@ mod window_style_tests {
         assert_eq!(of(0x0037_0608).style, WindowStyle::Unknown(0x08));
         // No word is FileMaker's default, a document window.
         assert_eq!(WindowOptions::from_word(None).style, WindowStyle::Document);
+    }
+}
+
+#[cfg(test)]
+mod selection_tests {
+    use super::selection_range;
+
+    /// FileMaker Pro 26.1.1's answers in a 28-character Text field and an
+    /// empty one (script-runtime.md 13.24): requested start and
+    /// end, then `Get ( ActiveSelectionStart )` and `Get (
+    /// ActiveSelectionSize )` after the step.
+    #[test]
+    fn set_selection_keeps_the_range_inside_the_text() {
+        let measured = [
+            (1, 2, (1, 2), (1, 0)),
+            (27, 30, (27, 2), (1, 0)),
+            (29, 29, (29, 0), (1, 0)),
+            (30, 35, (29, 0), (1, 0)),
+            (2, 1, (2, 0), (1, 0)),
+            (0, 2, (3, 0), (1, 0)),
+            (1, 0, (1, 0), (1, 0)),
+        ];
+        for (start, end, full, empty) in measured {
+            assert_eq!(selection_range(start, end, 28), full, "{start} to {end}");
+            assert_eq!(selection_range(start, end, 0), empty, "{start} to {end}");
+        }
     }
 }
 

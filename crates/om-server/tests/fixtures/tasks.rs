@@ -132,13 +132,17 @@ const SUMMARIES: [(u64, u8, u8, u64, bool); 6] = [
     (LABELS, 9, 0, LABEL, false),
 ];
 
-/// The file's names with the fields of [`add_calculated`].
+/// The file's names with the fields of [`add_calculated`] and
+/// [`add_part`].
 pub fn calculated_names() -> NameTable {
     let mut names = names();
     for (table, id, name, kind, ..) in CALCULATED_FIELDS {
         names.add_field(table, id, name);
         names.set_summary_field(table, id, kind == 3);
     }
+    names.add_field(TABLE, HOURS, "Hours");
+    names.add_field(TABLE, PART, "Part");
+    names.set_summary_field(TABLE, PART, true);
     for (id, name) in KEY_OCCURRENCES {
         names.add_occurrence(id, name, NOTES);
     }
@@ -289,6 +293,24 @@ pub fn add_calculated(root: &mut OwnedNode) {
     add_relationship(root, 1, (OCCURRENCE, NAME), 0, (NOTES_OCCURRENCE, TASK));
     add_relationship(root, 2, (OCCURRENCE, KEY), 0, (NOTES_BY_KEY, TASK));
     add_relationship(root, 3, (OCCURRENCE, KEY), 1, (OTHER_NOTES, TASK));
+}
+
+/// Fields [`add_part`] adds to Tasks: Hours (number), empty on every
+/// record, and Part, a summary field, the fraction of total of Hours
+/// without subtotals. Part is 0 on the first record of a sorted found set
+/// and empty otherwise (`om_data::summary`): it tells whether the found
+/// set counts as sorted, also when sorted by no field.
+pub const HOURS: u64 = 40;
+pub const PART: u64 = 41;
+
+/// Add [`HOURS`] and [`PART`] to Tasks.
+pub fn add_part(root: &mut OwnedNode) {
+    add_field(root, TABLE, HOURS, "Hours", 1, 2, 0, 0, 0);
+    add_field(root, TABLE, PART, "Part", 3, 2, 0, 0, 0);
+    root.put(
+        &[&uint_segment(TABLE), &[3], &[5], &uint_segment(PART), &[9]],
+        OwnedNode::leaf(Vec::new(), summary_definition(7, 0, HOURS, None)),
+    );
 }
 
 /// A field definition: id, name, kind (1 normal, 2 calculation), type (1
@@ -640,11 +662,18 @@ pub fn code_in_names_list(root: &mut OwnedNode) {
 /// [`code_in_names_list`] with the values of Tasks' field `field` (an id
 /// below 128).
 pub fn code_in_list_of(root: &mut OwnedNode, field: u64) {
-    set_field_validation(root, TABLE, CODE, 0x500);
-    let (t, code) = (uint_segment(TABLE), uint_segment(CODE));
+    in_list_of(root, CODE, field);
+}
+
+/// Tasks' field `target` must be a member of value list 5, "Names", the
+/// values of Tasks' field `field` (an id below 128) with no second field,
+/// validated always, in a tree [`tree`] built.
+pub fn in_list_of(root: &mut OwnedNode, target: u64, field: u64) {
+    set_field_validation(root, TABLE, target, 0x500);
+    let (t, target) = (uint_segment(TABLE), uint_segment(target));
     let reference = vec![2, 1, 5, 0x90, 0, 0, 2, 1, 0, 0, 0, 0, 0xff];
     root.put(
-        &[&t, &[3], &[5], &code, &[0x07]],
+        &[&t, &[3], &[5], &target, &[0x07]],
         OwnedNode::leaf(Vec::new(), reference),
     );
     root.put(&[&[0x21], &[5], &[5], &[0x10]], text_node(&[], "Names"));

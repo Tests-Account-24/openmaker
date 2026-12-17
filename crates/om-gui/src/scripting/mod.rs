@@ -34,7 +34,7 @@ use om_data::runtime::{
 use om_data::{Calculation, FieldChanges, ScriptStep};
 
 pub(crate) use session::ScriptSession;
-pub(crate) use window::{Cells, DraftKey, RelatedDraft, Uncommitted};
+pub(crate) use window::{Cells, DraftKey, InsertedEntry, InsertedLine, RelatedDraft, Uncommitted};
 
 /// The window's view (View As: 1 Form, 2 List, 3 Table).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -144,6 +144,7 @@ pub(crate) struct WindowState {
     pub toolbar: bool,
     pub toolbar_locked: bool,
     pub formatting_allowed: bool,
+    pub touch_keyboard: bool,
     pub menubar: bool,
     /// Set Zoom Level, in percent, and whether the user may change it.
     pub zoom: u16,
@@ -268,6 +269,7 @@ impl Default for WindowState {
             toolbar: true,
             toolbar_locked: false,
             formatting_allowed: true,
+            touch_keyboard: false,
             menubar: true,
             zoom: 100,
             zoom_locked: false,
@@ -496,8 +498,10 @@ pub(crate) struct WindowUpdate {
     /// The current record's stored values of the drafted fields, so the UI
     /// can show the drafts before its page arrives.
     pub originals: FieldChanges,
-    /// A find, omit or sort changed the found set.
-    pub found_set: Option<om_data::found::FoundSet>,
+    /// A find, omit or sort changed the found set: its size and sort, or
+    /// `None` when the window went to another table's layout since, which
+    /// that size does not describe.
+    pub found_set: Option<Option<om_data::found::FoundSet>>,
     /// A window the script does not work in now (Set Window Title of a
     /// named window, the window Select Window or New Window leaves): the
     /// UI shows the change where the window is, without bringing it to
@@ -647,6 +651,9 @@ impl ImportSourceDialog {
 /// chosen by path, absolute or relative to the Documents folder.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct ContainerFileDialog {
+    /// Insert Picture offers image filters in the Windows file dialog.
+    #[cfg(target_os = "windows")]
+    pub pictures: bool,
     /// The step's name: "Insert Picture", "Export Field Contents".
     pub title: String,
     /// The field, as `Table::Field`.
@@ -728,10 +735,10 @@ pub(crate) enum Answer {
     CloseWindow(Result<(), String>),
     /// Whether the target file's windows can close without losing a layout draft.
     CloseFile(Result<(), String>),
-    /// Continue a paused script from the window as the user left it.
-    Resume(Box<WindowState>),
-    /// The script's window when a pause ends, if still open.
-    PauseWindow(Option<Box<WindowState>>),
+    /// Continue from the chosen window, with its file's other windows.
+    Resume(Box<WindowState>, Vec<WindowState>),
+    /// The paused window, if still open, and its file's other windows.
+    PauseWindow(Option<Box<WindowState>>, Vec<WindowState>),
     /// Cancel with the paused window's edits, if it is still open.
     CancelPause(Option<Box<WindowState>>),
 }

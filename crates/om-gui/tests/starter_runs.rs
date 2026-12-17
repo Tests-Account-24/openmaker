@@ -251,6 +251,7 @@ fn seed_related(provider: &mut NativeProvider) {
                     cells,
                     fields: FieldChanges::new(),
                     typed: BTreeSet::new(),
+                    entered: Default::default(),
                     skip_validation: true,
                     privilege_set: None,
                     record_number: None,
@@ -258,6 +259,7 @@ fn seed_related(provider: &mut NativeProvider) {
                     single_field_step: false,
                     assignments: None,
                     assigned_history: None,
+                    styled: Default::default(),
                 });
             }
         }

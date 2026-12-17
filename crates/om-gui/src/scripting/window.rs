@@ -85,15 +85,17 @@ pub(crate) struct RelatedDraft {
     pub record: Option<u64>,
     pub cells: Cells,
     /// Cells edited in Browse or entered by Insert Calculated Result or
-    /// Insert Text on a portal row. These take entry validation
-    /// (`ScriptWrite::typed`).
+    /// Insert Text on a portal row: the field's editor change its triggers
+    /// see. A commit checks them by entry validation (`ScriptWrite::typed`)
+    /// except a value Insert Text wrote ([`Self::user_typed`]).
     pub typed: BTreeSet<u64>,
     /// Numeric readings for line inputs and calculated amounts.
     pub first_totals: BTreeMap<u64, FirstTotals>,
-    /// A saved field first edited by Insert Calculated Result or Insert
-    /// Text, and the original text its editor needs if the script leaves
-    /// the edit open.
-    pub inserted_original: Option<(u64, String)>,
+    /// The saved record's cells an insert step entered into their field's
+    /// editor (Insert Calculated Result, Insert Text), as typing does:
+    /// the editor the window shows for each if the script leaves the edit
+    /// open.
+    pub inserted: BTreeMap<u64, InsertedEntry>,
     /// Editor baselines on a saved line. On a new line, the inputs
     /// visible to calculations at assignment. Commit takes `cells`.
     pub assigned_inputs: Cells,
@@ -128,6 +130,9 @@ pub(crate) struct RelatedDraft {
     /// Id of the Number field assigned by the step that began this line.
     /// Its defaults can contribute before the first field save (13.24).
     pub initial_number: Option<u64>,
+    /// Insert Text or Insert Calculated Result with Select began this
+    /// record on its portal's creation row ([`InsertedLine`]).
+    pub inserted_line: Option<InsertedLine>,
     /// The stored parent (base table and record) of a script-created
     /// draft reached through an intermediate occurrence.
     pub creation_parent: Option<(u64, u64)>,
@@ -147,6 +152,22 @@ pub(crate) struct RelatedDraft {
     /// For a record to create: what its own file's rules enter, computed
     /// before its commit (#1047, [`PreparedDraft`]).
     pub prepared: Option<PreparedDraft>,
+}
+
+/// A line an insert began on a portal's creation row
+/// ([`RelatedDraft::inserted_line`],
+/// [#2017](https://github.com/OpenMaker-Dev/openmaker/issues/2017)).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct InsertedLine {
+    /// The field the insert entered. A later insert into that field is
+    /// another entry in its editor; one into another field of the line,
+    /// even one the user typed into, is not.
+    pub field: u64,
+    /// A field save of the line passed (its OnObjectSave stage, in a step
+    /// or in the window). The line then counts as open until it is
+    /// committed or discarded, even after a Set Field supersedes that save
+    /// and `saved` forgets it ([`RelatedDraft::entering`]).
+    pub left: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -174,6 +195,28 @@ pub(crate) struct PreparedDraft {
     pub context: Option<Vec<om_data::PendingRecord>>,
 }
 
+/// An insert step's entry into a saved related field's editor
+/// ([`RelatedDraft::inserted`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct InsertedEntry {
+    /// The field's stored text: the editor's original.
+    pub original: String,
+    /// This entry's own key. The window shows each entry once, so a
+    /// repeated update cannot overwrite what the user typed since, and a
+    /// later insert into the same field still shows.
+    pub key: DraftKey,
+    /// The value Insert Text wrote into the field entered on the row: a
+    /// script's, committed under a script's write rules while the cell
+    /// still holds it ([`RelatedDraft::user_typed`]). `None` for the
+    /// entry of Insert Calculated Result, or of Insert Text into a Number
+    /// on the selected row, which commits as the user's (13.24).
+    pub scripted: Option<Option<String>>,
+    /// What the step wrote into the cell. While the cell still holds it,
+    /// it is a step's value, never the user's own entry
+    /// ([`RelatedDraft::user_entered`]), however it commits.
+    pub written: Option<Option<String>>,
+}
+
 /// A related draft's identity ([`RelatedDraft::key`]), unique in the
 /// process and kept by its copies.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -188,6 +231,82 @@ impl DraftKey {
 }
 
 impl RelatedDraft {
+    /// The cells of `typed` a write checks as the user's entry
+    /// (`ScriptWrite::typed`, `PendingRecord::typed`): all but one still
+    /// holding what Insert Text wrote, a script's value, which keeps a
+    /// script's write rules until the user types another value into its
+    /// editor. `typed` keeps that cell, so the field's triggers and editor
+    /// still see the entry
+    /// ([#1807](https://github.com/OpenMaker-Dev/openmaker/issues/1807)).
+    pub fn user_typed(&self) -> BTreeSet<u64> {
+        self.typed
+            .iter()
+            .copied()
+            .filter(|cell| {
+                !self
+                    .inserted
+                    .get(cell)
+                    .and_then(|entry| entry.scripted.as_ref())
+                    .is_some_and(|value| self.cells.get(cell) == Some(value))
+            })
+            .collect()
+    }
+
+    /// The cells of [`Self::user_typed`] holding the user's own entry
+    /// (`ScriptWrite::entered`): all but one still holding what an insert
+    /// step wrote, which the entry rules may check as the user's (13.24)
+    /// but which may come from a calculation that read a cell the host
+    /// could not read
+    /// ([#2042](https://github.com/OpenMaker-Dev/openmaker/issues/2042)).
+    pub fn user_entered(&self) -> BTreeSet<u64> {
+        let mut cells = self.user_typed();
+        cells.retain(|cell| {
+            self.inserted
+                .get(cell)
+                .is_none_or(|entry| self.cells.get(cell) != entry.written.as_ref())
+        });
+        cells
+    }
+
+    /// Merge this draft of the window's own record (a self-join's row)
+    /// into the write of that record (`Window::commit`, its preview):
+    /// its cells replace the window's. A cell it holds counts as the
+    /// user's own entry only if it is one of the draft's
+    /// ([`Self::user_entered`]): what the user typed into the window's
+    /// field is no longer what the cell holds
+    /// ([#2042](https://github.com/OpenMaker-Dev/openmaker/issues/2042)).
+    /// `typed`, which the entry rules check, only gains the draft's.
+    pub fn merge_into_own(
+        &self,
+        cells: &mut Cells,
+        typed: &mut BTreeSet<u64>,
+        entered: &mut BTreeSet<u64>,
+    ) {
+        cells.extend(self.cells.clone());
+        typed.extend(self.user_typed());
+        entered.retain(|cell| !self.cells.contains_key(cell));
+        entered.extend(self.user_entered());
+    }
+
+    /// A line an insert began on the creation row, its field not left
+    /// yet: no step or user has saved a cell of it. FileMaker Pro 26.1.1
+    /// read RecordOpenCount 1 after Insert Text began such a line and 2
+    /// after a second insert into it, after the field was left
+    /// (script-runtime.md 13.24). That the line joins the count when the
+    /// field is left is inferred
+    /// ([#2017](https://github.com/OpenMaker-Dev/openmaker/issues/2017)).
+    pub fn entering(&self) -> bool {
+        self.record.is_none() && self.inserted_line.is_some_and(|line| !line.left)
+    }
+
+    /// A field save of this record passed: an inserted line counts as
+    /// open from now on ([`InsertedLine::left`]).
+    pub fn field_saved(&mut self) {
+        if let Some(line) = &mut self.inserted_line {
+            line.left = true;
+        }
+    }
+
     /// A refused save exposes the entry to List and numeric totals
     /// without marking it saved for the next exit (13.24).
     pub(super) fn input_visible(&self, field: u64, value: &Option<String>) -> bool {
@@ -299,11 +418,19 @@ pub(crate) struct Uncommitted {
     pub assignments: Option<om_data::ScriptAssignments>,
     /// Set Field's calculated history, including its style.
     pub assigned_history: Option<om_data::rules::HistoryAssignment>,
+    /// Cells a script step set to text with character styles, with that
+    /// text (#1990): the commit writes their runs while the cell holds it.
+    pub styled: BTreeMap<u64, om_data::calc::Text>,
     /// Functions read since Delete Portal Row, by occurrence and field.
     /// Only saved Numbers restart. New lines still use early_line_totals.
     pub refreshed_totals: BTreeMap<u64, BTreeMap<u64, Vec<NumericAggregate>>>,
     /// Related records changed, created or deleted through the record.
     pub related: Vec<RelatedDraft>,
+    /// References displaced by a Records menu deletion, keyed by its
+    /// deletion marker. Keep them out of the cells a save would write.
+    /// A save settles unused acquisitions in the record session. Revert
+    /// still needs the field ids to check which references to release.
+    pub deleted_row_containers: HashMap<DraftKey, Cells>,
     /// Delete Portal Row removed a draft. The parent stays open for
     /// record triggers even when there is nothing left to write (13.24).
     pub discarded_related_draft: bool,
@@ -373,9 +500,11 @@ impl Uncommitted {
 
     /// Saved records have one draft per table and id, including pending
     /// deletions. Each new draft is one more record. An edit to a later
-    /// repetition of the open parent can also be in this list (13.24).
+    /// repetition of the open parent can also be in this list (13.24). A
+    /// line an insert began counts once its field is left
+    /// ([`RelatedDraft::entering`]).
     pub fn open_related_records(&self, open_parent: Option<(u64, i64)>) -> u64 {
-        let count = self.related.len() as u64;
+        let count = self.related.iter().filter(|d| !d.entering()).count() as u64;
         let Some((table, Ok(id))) = open_parent.map(|(t, r)| (t, u64::try_from(r))) else {
             return count;
         };
@@ -576,7 +705,7 @@ const ONE: u32 = 1;
 
 /// A table's last sort order in a window: by names, and the stored order it
 /// came from (`Window::last_sort_spec`).
-type TableSort = (Vec<SortField>, Option<LastSortSpec>);
+type TableSort = (Option<Vec<SortField>>, Option<LastSortSpec>);
 
 /// A stored sort order as last accepted ([`Window::last_sort_spec`]).
 #[derive(Clone)]
@@ -598,8 +727,9 @@ pub(crate) struct Window {
     /// The found set's size, once read.
     pub found: Option<u64>,
     pub sorted: bool,
-    /// The found set a find, omit or sort left, for the UI.
-    found_set: Option<FoundSet>,
+    /// The found set a find, omit or sort left, for the UI
+    /// (`WindowUpdate::found_set`).
+    found_set: Option<Option<FoundSet>>,
     /// Freeze Window defers updates until refresh, a pause or the end.
     pub frozen: bool,
     dirty: bool,
@@ -627,11 +757,16 @@ pub(crate) struct Window {
     /// ([`Self::start_on_saved_record`]).
     first_visit: bool,
     pub last_find: Vec<FindRequest>,
-    pub last_sort: Vec<SortField>,
-    /// `last_sort` as the stored order it came from (a Sort Records order
-    /// or dialog) and the base table it sorted, which the Sort Records
-    /// dialog shows again on that table; `None` after a sort from names
-    /// (Sort Records by Field).
+    /// The last sort order, as the records were sorted by it: without the
+    /// entries the sort left out (`WorkerHost::keep_sorted_order`), which
+    /// summaries' break fields and grouped exports read. `None` before the
+    /// table's first sort in the window; empty after a sort that left out
+    /// every entry, which Sort Records without a stored order repeats.
+    pub last_sort: Option<Vec<SortField>>,
+    /// The stored order `last_sort` came from (a Sort Records order or
+    /// dialog), as accepted, and the base table it sorted, which the Sort
+    /// Records dialog shows again on that table; `None` after a sort from
+    /// names (Sort Records by Field).
     pub last_sort_spec: Option<LastSortSpec>,
     /// `last_sort` and `last_sort_spec` of the other tables the window
     /// showed: FileMaker Pro keeps the last sort order per table in a
@@ -1019,6 +1154,7 @@ impl Window {
         {
             open.assigned_history = None;
         }
+        open.styled.remove(&cell);
         open.cells.insert(cell, value);
         if let Some(name) = name {
             open.named_cells.insert(name.to_owned(), cell);
@@ -1055,6 +1191,14 @@ impl Window {
     /// The cells a script set on the current record.
     pub fn cells(&self) -> &Cells {
         &self.state.uncommitted.cells
+    }
+
+    pub(super) fn prepare_named_edit(
+        &mut self,
+        provider: &mut dyn DataProvider,
+        field: &str,
+    ) -> Result<(), DataError> {
+        self.prepare_edit(provider, BTreeSet::new(), [field.to_owned()].into())
     }
 
     /// Set a field of the current record (a draft until committed).
@@ -1109,11 +1253,7 @@ impl Window {
             self.state.uncommitted.single_field_step = single_field_step;
             return Ok(());
         }
-        self.prepare_edit(
-            provider,
-            BTreeSet::new(),
-            [field.to_owned()].into_iter().collect(),
-        )?;
+        self.prepare_named_edit(provider, field)?;
         self.state.uncommitted.single_field_step = single_field_step;
         self.state
             .drafts
@@ -1359,14 +1499,24 @@ impl Window {
                     cells.insert(cell, value.clone());
                 }
             }
+            let mut entered = typed.clone();
             if let Some(draft) = own {
-                cells.extend(draft.cells.clone());
-                typed.extend(draft.typed.iter().copied());
+                draft.merge_into_own(&mut cells, &mut typed, &mut entered);
             }
             let pinned = own
                 .and_then(|draft| draft.version.map(|version| (draft.table, version)))
                 .filter(|(table, version)| provider.retain_related_record(*table, id, *version));
             let single_field_step = open.single_script_field(&cells, &typed);
+            // A step's styles, while the cell holds its text untyped over.
+            let styled = open
+                .styled
+                .iter()
+                .filter(|(cell, text)| {
+                    !typed.contains(cell)
+                        && cells.get(cell).and_then(Option::as_deref) == Some(text.as_str())
+                })
+                .map(|(cell, text)| (*cell, text.clone()))
+                .collect();
             let result = provider.write_record_in_scope(
                 &ScriptWrite {
                     layout,
@@ -1375,6 +1525,7 @@ impl Window {
                     fields: self.state.drafts.clone(),
                     cells,
                     typed,
+                    entered,
                     skip_validation,
                     privilege_set: privilege_set.clone(),
                     // A new record keeps the place it was made at: what its
@@ -1384,6 +1535,7 @@ impl Window {
                     single_field_step,
                     assignments: open.assignments.clone(),
                     assigned_history: open.assigned_history.clone(),
+                    styled,
                 },
                 RecordCreation::Other,
                 // A new record's first edit can write history at Commit.
@@ -1452,7 +1604,8 @@ impl Window {
                 record: record.or(reserved),
                 cells: draft.cells.clone(),
                 fields: FieldChanges::new(),
-                typed: draft.typed.clone(),
+                typed: draft.user_typed(),
+                entered: draft.user_entered(),
                 skip_validation,
                 privilege_set: privilege_set.clone(),
                 record_number: record_numbers.get(&index).copied(),
@@ -1465,6 +1618,7 @@ impl Window {
                 single_field_step: false,
                 assignments: None,
                 assigned_history: None,
+                styled: Default::default(),
             };
             let mut written = provider.write_record(&write);
             if write.prepared.is_some()
@@ -1756,11 +1910,8 @@ impl Window {
         Ok(())
     }
 
-    /// Leave the current record for another one (or none): remember its
-    /// values for Insert from Last Visited.
-    /// The records the window's record was to create are not created (it
-    /// was reverted or deleted): their previews go (#1047). Their reserved
-    /// serial numbers stay used, a gap.
+    /// Forget previews of rows the window will no longer create.
+    /// Serial numbers already issued stay used (#1047).
     fn discard_previews(&self, provider: &mut dyn DataProvider) {
         for draft in &self.state.uncommitted.related {
             if let Some(prepared) = &draft.prepared {
@@ -1769,6 +1920,7 @@ impl Window {
         }
     }
 
+    /// Remember the current record for Insert from Last Visited.
     fn leave_record(&mut self) {
         self.early_line_totals.clear();
         self.reset_record();
@@ -1880,6 +2032,11 @@ impl Window {
             self.leave_record();
             self.found = None;
             self.sorted = false;
+            // A found set changed on the table left still tells the UI it
+            // changed, but its size is not this table's.
+            if let Some(summary) = &mut self.found_set {
+                *summary = None;
+            }
             let shown = table.and_then(|t| self.table_index.get(&t).copied());
             self.first_visit = table.is_some() && shown.is_none();
             self.state.index = shown.unwrap_or(0);
@@ -2011,6 +2168,7 @@ impl Window {
             cells,
             fields: values,
             typed: BTreeSet::new(),
+            entered: BTreeSet::new(),
             skip_validation: false,
             privilege_set,
             record_number,
@@ -2018,6 +2176,7 @@ impl Window {
             single_field_step: false,
             assignments: None,
             assigned_history: None,
+            styled: Default::default(),
         };
         let (record, saved) = match provider.write_record_in_scope(&write, creation, locals) {
             Ok(record) => (record, !session && !provider.transaction_open()),
@@ -2268,21 +2427,26 @@ impl Window {
             return result;
         }
         if let Some(sort) = sort {
-            self.last_sort = sort;
+            self.last_sort = Some(sort);
             self.last_sort_spec = None;
         }
+        // Go to List of Records can get here without a commit. Release
+        // previews before the drafts that name them go, even when a
+        // script's find replaced the found set with an empty one.
+        self.discard_previews(provider);
         self.leave_record();
         self.changed_data();
         self.found = None;
-        self.found_set = Some(match &result {
+        self.found_set = Some(Some(match &result {
             Ok(found) => *found,
             // A find that matched nothing: an empty part of the table.
             Err(_) => FoundSet {
                 found: 0,
                 total: u64::MAX,
                 sorted: false,
+                partial: true,
             },
-        });
+        }));
         match &result {
             Ok(found) => {
                 self.found = Some(found.found);
@@ -2451,20 +2615,24 @@ mod scroll_tests {
             om_data::found::SortOrder::Descending,
         )];
         window.set_layout(1, Some(10));
-        window.last_sort = tasks.clone();
+        window.last_sort = Some(tasks.clone());
         window.set_layout(2, Some(10));
-        assert_eq!(window.last_sort, tasks, "another layout of the same table");
+        assert_eq!(
+            window.last_sort.as_ref(),
+            Some(&tasks),
+            "another layout of the same table"
+        );
         window.set_layout(3, Some(20));
-        assert!(window.last_sort.is_empty(), "a table not sorted yet");
+        assert!(window.last_sort.is_none(), "a table not sorted yet");
         let assignees = vec![SortField::new(
             "First Name",
             om_data::found::SortOrder::Descending,
         )];
-        window.last_sort = assignees.clone();
+        window.last_sort = Some(assignees.clone());
         window.set_layout(1, Some(10));
-        assert_eq!(window.last_sort, tasks);
+        assert_eq!(window.last_sort, Some(tasks));
         window.set_layout(3, Some(20));
-        assert_eq!(window.last_sort, assignees);
+        assert_eq!(window.last_sort, Some(assignees));
     }
 
     #[test]

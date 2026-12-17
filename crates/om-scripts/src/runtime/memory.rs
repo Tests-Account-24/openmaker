@@ -98,6 +98,10 @@ pub struct MemoryScriptHost {
     pub dialog_answers: VecDeque<DialogResponse>,
     /// Send Mail's messages, in order; none is sent.
     pub mails: Vec<Mail>,
+    /// Insert from URL's requests, in order; none is sent. Each gets
+    /// `url_response`, or fails as unsupported without one.
+    pub urls: Vec<UrlRequest>,
+    pub url_response: Option<UrlResponse>,
     /// Layout triggers: (layout, event) -> (file, script).
     pub layout_triggers: HashMap<(u64, TriggerEvent), (FileId, u64)>,
     /// Calculation functions by lowercase name, answered before
@@ -169,6 +173,8 @@ impl MemoryScriptHost {
             dialogs: Vec::new(),
             dialog_answers: VecDeque::new(),
             mails: Vec::new(),
+            urls: Vec::new(),
+            url_response: None,
             layout_triggers: HashMap::new(),
             functions: HashMap::new(),
             queued: Vec::new(),
@@ -918,7 +924,7 @@ impl Fields for MemoryScriptHost {
         with: &mut Replacement<'_>,
         _with_dialog: bool,
     ) -> HostResult {
-        let field = field.ok_or(HostError::Unsupported)?;
+        let field = field.ok_or(HostError::Error(ErrorCode::INVALID))?;
         self.call(format!(
             "replace_field_contents {}:{}",
             field.occurrence, field.field
@@ -1320,6 +1326,12 @@ impl Network for MemoryScriptHost {
     fn open_url(&mut self, url: &str, _with_dialog: bool, _external: bool) -> HostResult {
         self.call(format!("open_url {url}"));
         Ok(())
+    }
+
+    /// Keeps the request in [`MemoryScriptHost::urls`].
+    fn fetch_url(&mut self, request: &UrlRequest) -> HostResult<UrlResponse> {
+        self.urls.push(request.clone());
+        self.url_response.clone().ok_or(HostError::Unsupported)
     }
 
     /// Keeps the message in [`MemoryScriptHost::mails`].

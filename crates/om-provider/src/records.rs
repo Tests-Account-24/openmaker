@@ -7,8 +7,8 @@ mod history;
 
 use super::*;
 use om_data::rules::{
-    error, Entry, RecordEnvironment, RecordNumber, RecordPlan, Serial, WriteContext, WriteLayout,
-    WriteMode, WriteSequence, Written,
+    error, Entry, PreparedRecord, RecordEnvironment, RecordNumber, RecordPlan, Serial,
+    WriteContext, WriteLayout, WriteMode, WriteSequence, Written,
 };
 use om_data::{FieldChanges, RecordCreation};
 use om_hbam::{Cell, OwnedNode};
@@ -161,14 +161,14 @@ pub(super) fn text_values(record: &om_hbam::Record) -> BTreeMap<u64, String> {
         .cells
         .iter()
         .filter(|(id, _)| **id != MOD_COUNT)
-        .filter_map(|(id, cell)| Some((*id, rule_text(cell)?)))
+        .filter_map(|(id, cell)| Some((*id, stored_cell_text(cell)?)))
         .collect()
 }
 
 /// A styled cell is nested because the formatting subtree follows its
-/// text chunks. Give the ordinary chunk decoder just the text, so a rule
-/// that keeps its previous value leaves the entire stored cell intact.
-fn rule_text(cell: &Cell) -> Option<String> {
+/// text chunks. Give the ordinary chunk decoder just the text for field
+/// rules and finds, leaving the stored cell intact.
+pub(super) fn stored_cell_text(cell: &Cell) -> Option<String> {
     let Cell::Nested(entries) = cell else {
         return cell.text()?.ok();
     };
@@ -667,10 +667,10 @@ impl NativeProvider {
             owner.invalidate_calc_data();
             owner.mod_counts.remove(&(wire, id));
             if let Some(seen) = seen {
-                owner.mod_counts.insert((wire, id), seen);
+                owner.saw_version((wire, id), seen);
             }
             let value = operation(owner, wire)?;
-            Ok((value, owner.mod_counts.get(&(wire, id)).copied()))
+            Ok((value, owner.last_version((wire, id))?))
         });
         let (value, version) = result?;
         // Confirmed deletion drops the client's version too. A refused or
@@ -699,7 +699,7 @@ impl NativeProvider {
             owner.invalidate_calc_data();
             let record = create(owner, wire)?;
             let id = u64::try_from(record.id).map_err(|_| DataError::new("Invalid record ID."))?;
-            Ok((record, id, owner.mod_counts.get(&(wire, id)).copied()))
+            Ok((record, id, owner.last_version((wire, id))?))
         })?;
         if let Some(version) = version {
             // The creating window has seen what it wrote.
@@ -840,29 +840,19 @@ impl NativeProvider {
     }
 
     pub(super) fn record_environment(&self) -> Result<RecordEnvironment, DataError> {
-        let now = chrono::Local::now();
-        let mut uuid = [0u8; 16];
-        getrandom::getrandom(&mut uuid)
-            .map_err(|_| DataError::new("Cannot obtain randomness for a new UUID."))?;
-        uuid[6] = (uuid[6] & 0x0f) | 0x40;
-        uuid[8] = (uuid[8] & 0x3f) | 0x80;
-        let hex: String = uuid.iter().map(|byte| format!("{byte:02X}")).collect();
-        let date = now.format("%-m/%-d/%Y").to_string();
-        let time = now.format("%-I:%M:%S %p").to_string();
+        let crate::preview::Stamp {
+            uuid,
+            date,
+            time,
+            timestamp,
+        } = crate::preview::Stamp::draw()?;
         Ok(RecordEnvironment {
             account_name: self.account_name.clone(),
             user_name: om_data::host::machine::user_name(),
-            timestamp: format!("{date} {time}"),
+            timestamp,
             date,
             time,
-            uuid: format!(
-                "{}-{}-{}-{}-{}",
-                &hex[..8],
-                &hex[8..12],
-                &hex[12..16],
-                &hex[16..20],
-                &hex[20..]
-            ),
+            uuid,
             containers: None,
             interrupted: None,
             limits: om_data::calc::eval::CalcLimits::DEFAULT,
@@ -967,9 +957,14 @@ impl NativeProvider {
         origin: Origin,
     ) -> Result<WriteContext, DataError> {
         if let Some(id) = origin.prepared {
-            return self.preview_context(id, plan.table(), &origin);
+            let context = self.preview_context(id, plan.table(), &origin)?;
+            return Ok(WriteContext {
+                styled: origin.styled,
+                ..context
+            });
         }
         let mut context = self.write_context(plan, origin.layout, origin.set)?;
+        context.styled = origin.styled;
         context.record_number = origin.record_number;
         context.assignments = origin.assignments;
         context.assigned_history = origin.assigned_history;
@@ -1186,6 +1181,9 @@ impl NativeProvider {
         record: u64,
         txn: u32,
     ) -> Result<Option<u64>, DataError> {
+        // A lock can report zero for a malformed stored count. Refuse
+        // even a delete before taking that lock.
+        self.last_version((table, record))?;
         let record_key = serial::encode(record);
         let path: [&[u8]; 3] = [&key_bytes(table), &[RECORDS], &record_key];
         let reply = self
@@ -1733,7 +1731,7 @@ impl NativeProvider {
         let result = self.create_with(
             table,
             plan,
-            prepared.values,
+            prepared,
             txn,
             (entry, None, &BTreeSet::new()),
             globals,
@@ -1751,11 +1749,12 @@ impl NativeProvider {
         &mut self,
         table: &Table,
         plan: &RecordPlan,
-        values: EncodedChanges,
+        mut ready: PreparedRecord,
         txn: u32,
         (entry, prepared, typed): (Entry, Option<om_data::PreparedId>, &BTreeSet<u64>),
         mut globals: NewGlobals,
     ) -> Result<Record, DataError> {
+        let values = ready.values.clone();
         self.refuse_related_lists(table, plan, entry, entered(&values))?;
         // Before a record is reserved: a new record's list does not hold it
         // (where it would, the write is refused), so it needs no id.
@@ -1766,7 +1765,10 @@ impl NativeProvider {
             (&BTreeMap::new(), &values),
             (Written::New(None), crate::related_lists::Holding::none()),
         )?;
-        let expected = (!checks_cells(entry))
+        // Encode and check the character streams before reserving an id.
+        let mut node = OwnedNode::list(Vec::new(), Vec::new());
+        let styled = formatting::apply(&mut node, &mut ready, &Default::default())?;
+        let expected = (!checks_cells(entry) && styled.is_empty())
             .then(|| expected_values(table, &values))
             .transpose()?;
         let withheld = self.withholds_new(table, &values)?;
@@ -1800,8 +1802,7 @@ impl NativeProvider {
         globals.reserve(self, table.id)?;
         (|| {
             // A new record has no modification count (write-path.md 5.4).
-            let mut node = OwnedNode::list(serial::encode(record), Vec::new());
-            apply_values(&mut node, values.clone());
+            node.segment = serial::encode(record);
             let commit = OwnedNode::leaf(serial::encode(record), vec![write::COMMIT_NEW]);
             self.store_pending_assets(table, &text_values(&stored_record(record, &node)), None);
             self.commit_record(table.id, node, commit, txn)?;
@@ -1816,7 +1817,7 @@ impl NativeProvider {
             }
             match &expected {
                 Some(expected) => self.verify_record(table, record, expected, 0),
-                None => self.verify_cells(table, record, &values, 0, &[]),
+                None => self.verify_cells(table, record, &values, 0, &styled),
             }
         })()
         .map_err(|error| {
@@ -2059,7 +2060,7 @@ impl NativeProvider {
                     self.create_with(
                         &table,
                         &plan,
-                        ready.values,
+                        ready,
                         txn,
                         (entry, None, &none),
                         NewGlobals::default(),
@@ -2087,23 +2088,27 @@ impl NativeProvider {
     /// what the window it comes from answers for its formulas
     /// ([`Self::origin_context`]). Returns the record as stored. `typed`:
     /// the cells the user typed, checked against a related-values list by a
-    /// user's rules (#1074).
+    /// user's rules (#1074); `entered`: those holding the user's own entry
+    /// (`ScriptWrite::entered`, [`Entry::entered_cells`]).
     pub(crate) fn script_native_record(
         &mut self,
         table: u64,
         record: Option<i64>,
-        (cells, typed): (&BTreeMap<u64, Option<String>>, &BTreeSet<u64>),
+        cells: (
+            &BTreeMap<u64, Option<String>>,
+            &BTreeSet<u64>,
+            &BTreeSet<u64>,
+        ),
         skip_validation: bool,
         origin: Origin,
     ) -> Result<Record, DataError> {
         self.require_open()?;
         if self.in_transaction() {
-            return self.hold_script(table, record, (cells, typed), origin);
+            return self.hold_script(table, record, cells, origin);
         }
         let (table, plan) = self.table_plan(table)?;
         let write = (record, origin.prepared, origin.creation);
         let context = self.origin_context(&plan, origin)?;
-        let cells = (cells, typed);
         self.script_table_record(&table, &plan, write, cells, skip_validation, context)
     }
 
@@ -2168,6 +2173,7 @@ impl NativeProvider {
                 commit_locals: None,
                 assignments: None,
                 assigned_history: None,
+                styled: BTreeMap::new(),
             };
             let context = self.origin_context(&plan, origin)?;
             let environment = self.rule_environment(table.id, &plan, context)?;
@@ -2198,11 +2204,18 @@ impl NativeProvider {
         table: &Table,
         plan: &RecordPlan,
         (record, prepared, creation): (Option<i64>, Option<om_data::PreparedId>, RecordCreation),
-        (cells, typed): (&BTreeMap<u64, Option<String>>, &BTreeSet<u64>),
+        (cells, typed, entered): (
+            &BTreeMap<u64, Option<String>>,
+            &BTreeSet<u64>,
+            &BTreeSet<u64>,
+        ),
         skip_validation: bool,
         context: WriteContext,
     ) -> Result<Record, DataError> {
-        let entry = script_entry(skip_validation, record.is_none());
+        let entry = Entry {
+            entered_cells: Some(entered),
+            ..script_entry(skip_validation, record.is_none())
+        };
         let mut environment = self.rule_environment(table.id, plan, context)?;
         if let Some(id) = prepared {
             if plan.has_global_auto_entry(entry) {
@@ -2220,6 +2233,13 @@ impl NativeProvider {
             let reuse = self.preview_reuse(id, table.id, &on_creation)?;
             environment.serials = reuse.serials;
             reuse.stamp.apply(&mut environment);
+            // A refusal before op71 leaves the preview for another attempt.
+            // Replay its samples, keeping new draws private to this write.
+            // At op71 create_with consumes the preview, so no copy needs
+            // to be adopted by a held record.
+            if let Some(clock) = &mut environment.context.creation_utc_clock {
+                *clock = clock.private_copy();
+            }
         }
         let txn = self.new_transaction();
         let result = (|| match record {
@@ -2234,14 +2254,7 @@ impl NativeProvider {
                     &environment,
                 )
                 .and_then(|ready| {
-                    self.create_with(
-                        table,
-                        plan,
-                        ready.values,
-                        txn,
-                        (entry, prepared, typed),
-                        globals,
-                    )
+                    self.create_with(table, plan, ready, txn, (entry, prepared, typed), globals)
                 })
             }
             Some(id) => {
@@ -2423,29 +2436,28 @@ impl NativeProvider {
         self.require_open()?;
         let record = u64::try_from(record_id).map_err(|_| DataError::new("Invalid record ID."))?;
         let txn = self.new_transaction();
-        let result = self.delete(table, record, txn);
+        let result = self.lock_record(table, record, txn).and_then(|version| {
+            if version.is_none() {
+                return Err(DataError::with_code(
+                    RECORD_MISSING,
+                    "This record no longer exists.",
+                ));
+            }
+            self.delete_locked(table, record, txn)
+        });
         self.end_transaction(txn);
-        let held = result?;
-        // The deleted record's container values (containers.md 7.3).
-        if let (Some(texts), Some(def)) = (held, self.catalog.table(table).cloned()) {
-            let members = super::containers::references(&def, &texts, None);
-            self.release_members(table, members);
-        }
+        self.release_members(table, result?);
         Ok(())
     }
 
-    fn delete(
+    /// Delete just this record under its existing lock. Only verified
+    /// absence authorizes releasing its stored members (containers.md 7.3).
+    pub(super) fn delete_locked(
         &mut self,
         table: u64,
         record: u64,
         txn: u32,
-    ) -> Result<Option<BTreeMap<u64, String>>, DataError> {
-        if self.lock_record(table, record, txn)?.is_none() {
-            return Err(DataError::with_code(
-                RECORD_MISSING,
-                "This record no longer exists.",
-            ));
-        }
+    ) -> Result<Vec<Vec<u8>>, DataError> {
         // The lock protects the ownership snapshot: another client may
         // have replaced a container before we acquired it.
         let held = self
@@ -2459,7 +2471,10 @@ impl NativeProvider {
             return Err(DataError::new("The server did not delete this record."));
         }
         self.wrote_version((table, record), None);
-        Ok(held)
+        Ok(match (held, self.catalog.table(table)) {
+            (Some(texts), Some(def)) => super::containers::references(def, &texts, None),
+            _ => Vec::new(),
+        })
     }
 }
 
@@ -2817,6 +2832,9 @@ pub(crate) struct Origin {
     pub assigned_history: Option<om_data::rules::HistoryAssignment>,
     /// The local script step creating or committing this record.
     pub commit_locals: Option<om_data::rules::WriteFileVariables>,
+    /// The styled text script steps gave its cells
+    /// (`ScriptWrite::styled`, `WriteContext::styled`).
+    pub styled: BTreeMap<u64, om_data::calc::Text>,
 }
 
 /// Whose privilege set a write's formulas read as current

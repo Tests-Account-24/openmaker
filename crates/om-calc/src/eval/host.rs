@@ -358,6 +358,25 @@ pub trait CalcHost {
         self.related_records(occurrence, record, related)
     }
 
+    /// [`Self::aggregate_records`] for an aggregate whose result no order
+    /// of the rows changes (`Average`, `Count`, `StDev`, `StDevP`, `Sum`,
+    /// `Variance`, `VarianceP`) over a stored or global field: a host can
+    /// tell that the relationship's sort decides nothing here. Not over an
+    /// unstored calculation, whose evaluations can depend on their order.
+    /// The storage is what [`Self::field`] said, so a host that
+    /// reports a field it cannot evaluate as stored checks `field`'s own
+    /// definition before it drops the order. By default the same rows.
+    fn unordered_records(
+        &mut self,
+        occurrence: u64,
+        record: u64,
+        related: u64,
+        field: u64,
+        variables: Option<(&Variables, &Variables)>,
+    ) -> Result<Vec<u64>, CalcError> {
+        self.aggregate_records(occurrence, record, related, field, variables)
+    }
+
     /// Include unsaved matches visible to a single-field List in addition
     /// to the rows already supplied by aggregate_records.
     fn append_list_drafts(
@@ -535,6 +554,13 @@ pub trait CalcHost {
     /// The `$` variables of the running script frame, or the file's `$$`
     /// variables (calc-values.md 8.3).
     fn variables(&mut self, scope: VarScope) -> &mut Variables;
+
+    /// A host guarding writes can remember an unavailable input across
+    /// calculations in one step. Assignments carry that fact to later
+    /// steps, which set the flag again only when they read the variable.
+    fn unavailable_input(&self) -> Option<&std::cell::Cell<bool>> {
+        None
+    }
 
     /// The key [`Self::variables`] stores variable `name` under for a
     /// formula solved in `context`. `$$` variables belong to the file that

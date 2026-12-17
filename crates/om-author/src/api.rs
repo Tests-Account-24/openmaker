@@ -380,14 +380,27 @@ pub enum SourceKind {
     /// Each script's steps, as `get_script`'s `source`.
     Scripts,
     /// Each field's calculation, auto-enter calculation, validation
-    /// calculation and validation message calculation.
+    /// calculation, validation message calculation, external storage path
+    /// and display names calculation.
     FieldFormulas,
     /// Each custom function's body.
     CustomFunctions,
+    /// Each layout's script trigger parameters, and each layout object's
+    /// formulas (label, tooltip, placeholder, portal filter, conditional
+    /// formats, hide condition, ...), trigger parameters and button
+    /// action, and its table view's objects'.
+    Layouts,
+    /// Each calculated value list's calculation.
+    ValueLists,
+    /// Each custom menu's install-when formula, and its items' name and
+    /// install-when formulas.
+    CustomMenus,
 }
 
 /// Which source `get_source` lists, and one page of it. Objects come
-/// scripts first, then fields, then custom functions, each kind by id.
+/// scripts first, then fields, then custom functions, then layouts, then
+/// value lists, then custom menus, each kind by id, each layout followed
+/// by its objects, then its table view's.
 #[derive(Clone, Debug, Default, Deserialize, JsonSchema, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct SourceParams {
@@ -1233,7 +1246,9 @@ pub enum ErrorKind {
     /// The object was not found. For the design analysis commands: not
     /// among the objects read, in a file read cleanly, which is a finding,
     /// not proof that the file lacks it (`details.coverage` says how far
-    /// to trust it).
+    /// to trust it). For any command, also the file itself: the host has
+    /// no open file of that name, as it answered the Open
+    /// (`details.status`).
     NotFound,
     /// Whether the object is there is not known: the file was not read
     /// cleanly (`details.reason` says what made it not clean,

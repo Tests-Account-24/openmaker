@@ -611,7 +611,7 @@ impl Home {
                 }
             });
         if list.has_focus() {
-            focus_ring(ui.painter(), rows.shrink(4.0), 0.0);
+            widgets::focus_ring(ui.painter(), rows.shrink(4.0), 0);
         }
     }
 
@@ -690,7 +690,7 @@ impl Home {
                 }
             });
         if list.has_focus() {
-            focus_ring(ui.painter(), rows.shrink(4.0), 0.0);
+            widgets::focus_ring(ui.painter(), rows.shrink(4.0), 0);
         }
     }
 }
@@ -874,7 +874,7 @@ fn capsule(ui: &mut Ui, rect: Rect, label: &str, enabled: bool) -> Response {
     let painter = ui.painter();
     painter.rect_filled(rect, CornerRadius::same((rect.height() / 2.0) as u8), fill);
     if response.has_focus() {
-        focus_ring(painter, rect, rect.height() / 2.0);
+        widgets::focus_ring(painter, rect, (rect.height() / 2.0) as u8);
     }
     painter.text(
         rect.center(),
@@ -924,7 +924,7 @@ fn add_button(ui: &mut Ui, rect: Rect, enabled: bool) -> Response {
         theme::CONTENT_BG
     };
     if response.has_focus() {
-        focus_ring(painter, rect, 4.0);
+        widgets::focus_ring(painter, rect, 4);
     }
     icons::paint(
         painter,
@@ -961,7 +961,7 @@ fn refresh_button(ui: &mut Ui, rect: Rect, enabled: bool) -> Response {
         theme::CONTENT_BG
     };
     if response.has_focus() {
-        focus_ring(painter, rect, f32::from(theme::CONTROL_RADIUS));
+        widgets::focus_ring(painter, rect, theme::CONTROL_RADIUS);
     }
     icons::paint(
         painter,
@@ -1055,7 +1055,7 @@ fn navigation(
         );
     }
     if response.has_focus() {
-        focus_ring(painter, rect, f32::from(theme::CONTROL_RADIUS));
+        widgets::focus_ring(painter, rect, theme::CONTROL_RADIUS);
     }
     let color = if enabled {
         theme::CAPTION
@@ -1125,7 +1125,7 @@ fn tab_button(
     let response = ui.interact(target, ui.scope_id().with(("home_tab", label)), sense);
     let painter = ui.painter();
     if response.has_focus() {
-        focus_ring(painter, target, f32::from(theme::CONTROL_RADIUS));
+        widgets::focus_ring(painter, target, theme::CONTROL_RADIUS);
     }
     painter.galley(text.min, galley, theme::CAPTION);
     if selected {
@@ -1201,16 +1201,6 @@ fn listing_files(ui: &mut Ui) {
                 .color(theme::CAPTION),
         );
     });
-}
-
-/// The keyboard focus ring just outside `rect`.
-fn focus_ring(painter: &egui::Painter, rect: Rect, radius: f32) {
-    painter.rect_stroke(
-        rect.expand(2.0),
-        CornerRadius::same((radius + 2.0) as u8),
-        Stroke::new(2.0, theme::FOCUS_RING),
-        StrokeKind::Outside,
-    );
 }
 
 /// The widths of the Name and Location columns.

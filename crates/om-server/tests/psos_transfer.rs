@@ -17,7 +17,9 @@ use om_scripts::{flag, ScriptStep};
 use om_session::Session;
 use om_transfer::spec::ImportAction;
 use om_transfer::FileType;
-use transfer::{export, import, import_as, with_kinds};
+#[cfg(unix)]
+use transfer::with_kinds;
+use transfer::{export, import, import_as};
 
 fn run(session: &mut Session, script: u64) -> (u16, String) {
     let reply = session.perform_script_on_server(script, "", true).unwrap();
@@ -91,6 +93,14 @@ fn server_scripts_export_and_import_in_their_folders() {
         ),
     ];
     let file = TempFile::new("transfer", &scripts, true);
+    // Discovery and local opens pass a canonical path to the Windows host.
+    // The script still needs an ordinary drive path for the same folder.
+    #[cfg(windows)]
+    let file = {
+        let mut hosted = file;
+        hosted.0 = hosted.0.canonicalize().unwrap();
+        hosted
+    };
     let documents = file.0.parent().unwrap().join("Documents");
     std::fs::create_dir_all(&documents).unwrap();
     std::fs::write(documents.join(&source), "Alpha\t7\tab\rBeta\t8\ttoo long\r").unwrap();
@@ -99,13 +109,23 @@ fn server_scripts_export_and_import_in_their_folders() {
 
     let (error, result) = run(&mut client, 1);
     assert_eq!(error, 0, "{result}");
-    // Get ( DocumentsPath ) spells the folder as the server was given it,
-    // absolute and without resolving links (files.rs; on macOS the
-    // temporary directory is /var/folders, a link to /private/var/folders),
-    // and names the folder the export wrote to.
-    let shown = std::path::absolute(&documents).unwrap();
-    assert_eq!(result, format!("0|{}/", shown.display()));
+    // Windows expands a short TEMP name when it canonicalizes the hosted
+    // file. Expect that long spelling without the verbatim drive prefix.
+    // Unix keeps the supplied path, including a link such as /var on macOS.
+    #[cfg(windows)]
+    let shown = {
+        let drive = documents.to_str().unwrap().strip_prefix(r"\\?\").unwrap();
+        format!("/{}", drive.replace('\\', "/"))
+    };
+    #[cfg(not(windows))]
+    let shown = std::path::absolute(&documents)
+        .unwrap()
+        .display()
+        .to_string();
+    assert_eq!(result, format!("0|{shown}/"));
     let path = result.strip_prefix("0|").unwrap();
+    #[cfg(windows)]
+    let path = path.strip_prefix('/').unwrap();
     assert_eq!(
         std::fs::canonicalize(path).unwrap(),
         std::fs::canonicalize(&documents).unwrap()
@@ -141,6 +161,7 @@ fn server_scripts_export_and_import_in_their_folders() {
     let _ = std::fs::remove_file(documents.join(&source));
 }
 
+#[cfg(unix)]
 fn run_with(session: &mut Session, script: u64, parameter: &str) -> (u16, String) {
     let reply = session
         .perform_script_on_server(script, parameter, true)
@@ -170,6 +191,7 @@ impl Layout {
         format!("{}/Documents/{name}", self.0.display())
     }
 
+    #[cfg(unix)]
     fn outside(&self, name: &str) -> std::path::PathBuf {
         self.0.join("outside").join(name)
     }
@@ -968,10 +990,20 @@ fn sort_by(entries: &[(u64, u64)]) -> ScriptStep {
 /// a field of an occurrence of Notes that no relationship reaches from
 /// Tasks, stays out of the export's groups: the same rows, with 0 (#628).
 /// Before, the export read that entry's key and failed with 103.
+///
+/// Sorted by that entry on "Linked tasks", whose occurrence reaches Stray,
+/// and exported from Tasks, the export reads the entry through Linked
+/// tasks, the occurrence sorted on (#2149): Ship's note "b" and Task 6's
+/// "c" put each in a group of its own, after the records without a note,
+/// as the order has them. Before, reading it from Tasks failed with 103.
+/// A repeating group key of Linked tasks, read from the record there,
+/// keeps its repetitions as on Linked tasks; before, only the first.
 #[test]
 fn grouped_exports_summarize_each_group() {
-    use fixture::{RUNNING, SHARE, STATUS, TOTAL};
+    use fixture::{RUNNING, SHARE, STATUS, TASK, TOTAL};
     const STRAY: u64 = 0xd0_0032;
+    const LINKED: u64 = 0xd0_0033;
+    const LINKED_LAYOUT: u64 = 3;
     use om_transfer::spec::{ExportField, ExportOptions, FieldSpec};
     let at = |field| FieldSpec::new(fixture::OCCURRENCE, field);
     let column = |field, by: Option<u64>| ExportField {
@@ -1016,6 +1048,23 @@ fn grouped_exports_summarize_each_group() {
                     (fixture::OCCURRENCE, NAME),
                 ]),
                 set_variable("$p", "Get ( DocumentsPath ) & \"left-out.tab\""),
+                transfer::export_with(&["$p"], options.clone(), FileType::TabSeparated),
+                fixture::exit_with("Get ( LastError )"),
+            ],
+        ),
+        script(
+            3,
+            "Export after a layout change",
+            vec![
+                fixture::on(86, true),
+                fixture::go_to_layout(LINKED_LAYOUT),
+                sort_by(&[
+                    (STRAY, fixture::BODY),
+                    (fixture::OCCURRENCE, STATUS),
+                    (fixture::OCCURRENCE, NAME),
+                ]),
+                fixture::go_to_layout(fixture::LAYOUT),
+                set_variable("$p", "Get ( DocumentsPath ) & \"linked.tab\""),
                 transfer::export_with(&["$p"], options, FileType::TabSeparated),
                 fixture::exit_with("Get ( LastError )"),
             ],
@@ -1026,6 +1075,33 @@ fn grouped_exports_summarize_each_group() {
     fixture::add_tasks(&mut root, 3..=6);
     fixture::add_calculated(&mut root);
     fixture::add_occurrence(&mut root, STRAY, "Stray", fixture::NOTES);
+    fixture::add_occurrence(&mut root, LINKED, "Linked tasks", fixture::TABLE);
+    fixture::add_relationship(&mut root, 4, (LINKED, NAME), 0, (STRAY, TASK));
+    let linked = om_hbam::slot::uint_segment(LINKED_LAYOUT);
+    root.put(
+        &[&[4], &[5], &linked, &[16]],
+        om_scripts::text_node(&[], "Linked tasks"),
+    );
+    root.put(
+        &[&[4], &[5], &linked, &[2]],
+        OwnedNode::leaf(Vec::new(), fixture::layout_def(LINKED)),
+    );
+    let notes = om_hbam::slot::uint_segment(fixture::NOTES);
+    for (id, body, task) in [(2u64, "b", "Ship"), (3, "c", "Task 6")] {
+        for (field, text) in [(fixture::BODY, body), (TASK, task)] {
+            root.put(
+                &[
+                    &notes,
+                    &[5],
+                    &om_hbam::serial::encode(id),
+                    &om_hbam::slot::uint_segment(field),
+                ],
+                om_scripts::text_node(&[], text),
+            );
+        }
+    }
+    let ids: om_hbam::RidList = (1..=3).collect();
+    root.put(&[&notes, &[0x0d]], ids.to_node(Vec::new()));
     let t = om_hbam::slot::uint_segment(fixture::TABLE);
     for id in 1..=6u64 {
         let status = if id % 2 == 1 { "Open" } else { "Done" };
@@ -1056,6 +1132,86 @@ fn grouped_exports_summarize_each_group() {
         std::fs::read_to_string(layout.0.join("Documents").join("left-out.tab")).unwrap(),
         grouped
     );
+    assert_eq!(run(&mut client, 3), (0, "0".into()));
+    assert_eq!(
+        std::fs::read_to_string(layout.0.join("Documents").join("linked.tab")).unwrap(),
+        "Done\tTask 4\t4\t4\t1\t26\rOpen\tTask 3\t11\t11\t1\t\r\
+         Done\tShip\t5\t5\t1\t\rDone\tTask 6\t6\t6\t1\t\r"
+    );
+
+    // A group key of the window's table keeps its repetitions on another
+    // layout: Status repeats twice, and an export of `Linked tasks::Status`
+    // grouped by it, sorted on "Linked tasks", writes both on "Linked
+    // tasks" and again on "Tasks", where the key is read from the record
+    // as the sort read it. Before, "Tasks" wrote only the first.
+    let linked_status = FieldSpec::new(LINKED, STATUS);
+    let options = ExportOptions {
+        fields: vec![ExportField {
+            field: linked_status.clone(),
+            sum_by: FieldSpec::none(),
+        }],
+        group_by: vec![(linked_status, 1)],
+        formatting: false,
+        charset: om_transfer::ExportCharset::Utf8,
+        use_name_alias: Some(1),
+        field_names: None,
+    };
+    let scripts = vec![script(
+        1,
+        "Export repetitions",
+        vec![
+            fixture::on(86, true),
+            fixture::go_to_layout(LINKED_LAYOUT),
+            sort_by(&[(LINKED, STATUS)]),
+            set_variable("$p", "Get ( DocumentsPath ) & \"reps-linked.tab\""),
+            transfer::export_with(&["$p"], options.clone(), FileType::TabSeparated),
+            set_variable("$linked", "Get ( LastError )"),
+            fixture::go_to_layout(fixture::LAYOUT),
+            set_variable("$p", "Get ( DocumentsPath ) & \"reps-tasks.tab\""),
+            transfer::export_with(&["$p"], options, FileType::TabSeparated),
+            fixture::exit_with("$linked & \"/\" & Get ( LastError )"),
+        ],
+    )];
+    let repeating = Layout::new("grouped-reps");
+    let mut root = fixture::tree(&scripts, true);
+    fixture::add_calculated(&mut root);
+    fixture::set_field_repetitions(&mut root, fixture::TABLE, STATUS, 2);
+    fixture::add_occurrence(&mut root, LINKED, "Linked tasks", fixture::TABLE);
+    root.put(
+        &[&[4], &[5], &linked, &[16]],
+        om_scripts::text_node(&[], "Linked tasks"),
+    );
+    root.put(
+        &[&[4], &[5], &linked, &[2]],
+        OwnedNode::leaf(Vec::new(), fixture::layout_def(LINKED)),
+    );
+    // Write tests Open, Ship Done; repetition 2 is cell `Status * 256 + 2`.
+    for (id, status) in [(1u64, "Open"), (2, "Done")] {
+        for (cell, text) in [(STATUS, status), (STATUS * 256 + 2, "second")] {
+            root.put(
+                &[
+                    &t,
+                    &[5],
+                    &om_hbam::serial::encode(id),
+                    &om_hbam::slot::uint_segment(cell),
+                ],
+                om_scripts::text_node(&[], text),
+            );
+        }
+    }
+    let file = TempFile(repeating.0.join("Tasks.fmp12"));
+    fixture::write_tree(&file.0, &root);
+    let port = server::start(&file);
+    let (mut client, _) = server::logged_in(port, "grouped-reps");
+    assert_eq!(run(&mut client, 1), (0, "0/0".into()));
+    let both = "Done\u{1d}second\rOpen\u{1d}second\r";
+    for name in ["reps-linked.tab", "reps-tasks.tab"] {
+        assert_eq!(
+            std::fs::read_to_string(repeating.0.join("Documents").join(name)).unwrap(),
+            both,
+            "{name}"
+        );
+    }
 
     // The native case: values 10, 20, 30 in groups A, A, B, sorted by the
     // group field only; Group, Total, Running Total, Fraction.
@@ -1119,6 +1275,139 @@ fn grouped_exports_summarize_each_group() {
         std::fs::read_to_string(plain.0.join("Documents").join("grand.tab")).unwrap(),
         "A\t60\t60\t1\rB\t\t\t\r"
     );
+}
+
+/// A grouped FMPXMLRESULT export read back by an import that matches
+/// names (the second review of #2149). Sorted on "Linked tasks" by its
+/// Status and Name and exported from "Tasks" grouped by both, with
+/// `Tasks::Status` first: the group keys are read from the record, as the
+/// sort read them, but keep their occurrence in their XML names. So the
+/// import of the file into the found set, with "preserve target field
+/// data" off, writes Status only from `Tasks::Status`, and Write tests'
+/// row, whose `Linked tasks::Status` cell is empty as the outer group
+/// continues, keeps its Status. Before, both columns were named `Status`
+/// and the empty cell erased it.
+#[test]
+fn grouped_xml_names_keys_of_another_occurrence_with_it() {
+    use fixture::STATUS;
+    use om_transfer::spec::{
+        import_flag, ExportField, ExportOptions, FieldSpec, ProfileBody, XmlSource,
+    };
+    use om_transfer::{ImportOptions, Profile};
+    const LINKED: u64 = 0xd0_0033;
+    const LINKED_LAYOUT: u64 = 3;
+    let (linked_status, linked_name) =
+        (FieldSpec::new(LINKED, STATUS), FieldSpec::new(LINKED, NAME));
+    let column = |field: &FieldSpec| ExportField {
+        field: field.clone(),
+        sum_by: FieldSpec::none(),
+    };
+    let options = ExportOptions {
+        fields: vec![
+            column(&FieldSpec::new(fixture::OCCURRENCE, STATUS)),
+            column(&linked_status),
+            column(&linked_name),
+        ],
+        group_by: vec![(linked_status, 1), (linked_name, 2)],
+        formatting: false,
+        charset: om_transfer::ExportCharset::Utf8,
+        use_name_alias: Some(1),
+        field_names: None,
+    };
+    let mut export_step = transfer::export_with(&["$p"], options, FileType::XmlExport);
+    let profile = Profile {
+        file_type: FileType::XmlExport,
+        field_names: 0,
+        body: ProfileBody::XmlExport {
+            grammar: 1,
+            xsl: XmlSource::None,
+        },
+    };
+    export_step.set_data_leaf(0x86, Some(OwnedNode::leaf([0x86], profile.encode())));
+    // Update existing records in the found set, matching names.
+    let mut import_step = import_as(
+        &["$p"],
+        &[STATUS, NAME],
+        false,
+        ImportAction::UpdateFoundSet,
+    );
+    let mut import_options = ImportOptions::decode(
+        import_step
+            .data_leaf(0x84)
+            .and_then(|n| n.value.as_deref())
+            .unwrap(),
+    )
+    .unwrap();
+    import_options.flags |= import_flag::MATCH_NAMES;
+    import_step.set_data_leaf(0x84, Some(OwnedNode::leaf([0x84], import_options.encode())));
+    let profile = Profile {
+        file_type: FileType::XmlImport,
+        field_names: 1,
+        body: ProfileBody::XmlImport {
+            xml: XmlSource::File(String::new()),
+            xsl: XmlSource::Field,
+        },
+    };
+    import_step.set_data_leaf(0x86, Some(OwnedNode::leaf([0x86], profile.encode())));
+    let scripts = vec![script(
+        1,
+        "Export and import",
+        vec![
+            fixture::on(86, true),
+            fixture::go_to_layout(LINKED_LAYOUT),
+            sort_by(&[(LINKED, STATUS), (LINKED, NAME)]),
+            fixture::go_to_layout(fixture::LAYOUT),
+            set_variable("$p", "Get ( DocumentsPath ) & \"grouped.xml\""),
+            export_step,
+            set_variable("$export", "Get ( LastError )"),
+            import_step,
+            fixture::exit_with("$export & \"/\" & Get ( LastError )"),
+        ],
+    )];
+    let layout = Layout::new("grouped-xml");
+    let mut root = fixture::tree(&scripts, true);
+    fixture::add_calculated(&mut root);
+    fixture::add_occurrence(&mut root, LINKED, "Linked tasks", fixture::TABLE);
+    let linked = om_hbam::slot::uint_segment(LINKED_LAYOUT);
+    root.put(
+        &[&[4], &[5], &linked, &[16]],
+        om_scripts::text_node(&[], "Linked tasks"),
+    );
+    root.put(
+        &[&[4], &[5], &linked, &[2]],
+        OwnedNode::leaf(Vec::new(), fixture::layout_def(LINKED)),
+    );
+    let t = om_hbam::slot::uint_segment(fixture::TABLE);
+    for id in [1u64, 2] {
+        root.put(
+            &[
+                &t,
+                &[5],
+                &om_hbam::serial::encode(id),
+                &om_hbam::slot::uint_segment(STATUS),
+            ],
+            om_scripts::text_node(&[], "Open"),
+        );
+    }
+    let file = TempFile(layout.0.join("Tasks.fmp12"));
+    fixture::write_tree(&file.0, &root);
+    let port = server::start(&file);
+    let (mut client, _) = server::logged_in(port, "grouped-xml");
+    assert_eq!(run(&mut client, 1), (0, "0/0".into()));
+    let xml = std::fs::read_to_string(layout.0.join("Documents").join("grouped.xml")).unwrap();
+    let names: Vec<&str> = xml
+        .split("<FIELD ")
+        .skip(1)
+        .filter_map(|f| f.split("NAME=\"").nth(1)?.split('"').next())
+        .collect();
+    assert_eq!(
+        names,
+        ["Status", "Linked tasks::Status", "Linked tasks::Name"]
+    );
+    for name in ["Ship", "Write tests"] {
+        let record = record_named(&mut client, name).expect(name);
+        assert_eq!(value(&record, STATUS), Some("Open"), "{name}");
+    }
 }
 
 /// The review's P2, as FileMaker Server answered (oracle x04): an update
@@ -1225,11 +1514,13 @@ fn imported_rows_keep_unique_values_unique() {
 }
 
 /// A data file step naming `paths` (variables expanded by the runtime).
+#[cfg(any(unix, windows))]
 fn file_step(id: u16, paths: &[&str]) -> ScriptStep {
     transfer::with_paths(ScriptStep::new(id), paths)
 }
 
 /// A step whose slot 0 is the file id `$id`, and slot 1 `second`.
+#[cfg(any(unix, windows))]
 fn on_file(id: u16, second: Option<&str>) -> ScriptStep {
     let mut step = ScriptStep::new(id);
     step.set_calculation(0, Some(&fixture::calc("$id")));
@@ -1239,6 +1530,7 @@ fn on_file(id: u16, second: Option<&str>) -> ScriptStep {
     step
 }
 
+#[cfg(any(unix, windows))]
 fn into(mut step: ScriptStep, variable: &str) -> ScriptStep {
     step.set_variable_target(0, variable);
     step
@@ -1259,7 +1551,7 @@ fn open_files_naming(tag: &str) -> Vec<String> {
 /// The data file steps in server scripts (#255): beneath the Documents and
 /// temporary folders, with FileMaker's errors, and the session's files
 /// closed when its script ends, also at an abort.
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 #[test]
 fn server_scripts_use_data_files_in_their_folders() {
     let tag = format!(

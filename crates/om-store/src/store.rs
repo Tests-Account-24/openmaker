@@ -803,6 +803,18 @@ pub struct Store {
     /// anything, for the tests.
     #[cfg(test)]
     copy_refusals: Vec<String>,
+    /// Why each copy was dropped part way, by a fault of what it was given
+    /// or the member's room, for the tests.
+    #[cfg(test)]
+    copy_drops: Vec<String>,
+    /// A test's leader whose offers and tables are wrong
+    /// ([`crate::copy::Serving::forge`]).
+    #[cfg(test)]
+    forge_pins: Option<crate::copy::Forge>,
+    /// Whether each entry applied records its state's root hashes
+    /// ([`Store::record_roots`]).
+    #[cfg(test)]
+    record_roots: bool,
 }
 
 /// The planted defects of a copy that act in the store (section 12), each
@@ -844,6 +856,19 @@ pub(crate) enum CopyPlant {
     /// A copy installed without asking first whether the log's discard can
     /// be done, or making its segment.
     DiscardUnchecked,
+    /// A copy whose table is taken without comparing its digest with the
+    /// offer's.
+    DigestUnchecked,
+    /// A copy going on under a new offer of the same state asks for the
+    /// rows it took again, from the first (round 4's rule).
+    RowsAgain,
+    /// The install sets aside its groups' room against the floor of the
+    /// member's table now, not what the installed table and its open need
+    /// (round 4's rule).
+    RoomOfOldTable,
+    /// The install holds its groups' room only after its record and its
+    /// checkpoint (`b413de041`).
+    RoomAfterRecord,
 }
 
 /// The bytes the log keeps at the end of its segment while `groups` groups
@@ -1973,6 +1998,12 @@ impl Store {
             copy_plant: None,
             #[cfg(test)]
             copy_refusals: Vec::new(),
+            #[cfg(test)]
+            copy_drops: Vec::new(),
+            #[cfg(test)]
+            forge_pins: None,
+            #[cfg(test)]
+            record_roots: true,
         };
         if member {
             // A member writes no entry of its own: its leader appends (section

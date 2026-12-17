@@ -181,6 +181,15 @@ pub struct ScriptWrite {
     /// related-values list at the commit, unless it skips data entry
     /// validation (#1074); the others by a script's.
     pub typed: std::collections::BTreeSet<u64>,
+    /// The cells of `typed` holding the user's own entry in Browse mode,
+    /// typed, pasted or picked from a value list: not a value a script
+    /// step put there, as an insert on the selected portal row does, which
+    /// `typed` holds for the entry rules (script-runtime.md 13.24). Only
+    /// these replace a stored cell whose text the host could not read
+    /// (`rules::Entry::entered_cells`,
+    /// <https://github.com/OpenMaker-Dev/openmaker/issues/2042>): a step's
+    /// expression may have read that cell as empty.
+    pub entered: std::collections::BTreeSet<u64>,
     /// Commit Records' "Skip data entry validation".
     pub skip_validation: bool,
     /// The session's current privilege set as the step runs: [Full
@@ -211,6 +220,11 @@ pub struct ScriptWrite {
     pub assignments: Option<ScriptAssignments>,
     /// The styled draft returned by Set Field for this record's history.
     pub assigned_history: Option<rules::HistoryAssignment>,
+    /// Cells of `cells` that a script step set to text with character
+    /// styles, by cell: that text with its runs (#1990,
+    /// [`rules::WriteContext::styled`]). A provider that cannot write
+    /// them refuses the write (3).
+    pub styled: std::collections::BTreeMap<u64, calc::Text>,
 }
 
 /// A record of the window's that the host does not have as the window
@@ -1553,6 +1567,12 @@ pub trait DataProvider: Send {
             return Err(DataError::with_code(
                 found::code::UNSUPPORTED,
                 "This provider cannot write related records or repetitions.",
+            ));
+        }
+        if !write.styled.is_empty() {
+            return Err(DataError::with_code(
+                found::code::UNSUPPORTED,
+                "This provider cannot write character formatting.",
             ));
         }
         match write.record {

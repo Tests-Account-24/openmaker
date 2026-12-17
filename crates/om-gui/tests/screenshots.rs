@@ -27,6 +27,36 @@ fn save(app: &mut App, name: &str) {
     eprintln!("wrote {}", path.display());
 }
 
+/// Press Tab until the control labelled `label` has the keyboard focus, as
+/// someone using the keyboard reaches it in a dialog.
+fn tab_to(app: &mut App, label: &str) {
+    for _ in 0..100 {
+        if focused(app, label) {
+            return;
+        }
+        app.key_press(egui::Key::Tab);
+        app.run_steps(1);
+    }
+    panic!("Tab never reached {label:?}");
+}
+
+fn focused(app: &App, label: &str) -> bool {
+    app.query_all_by_label(label).any(|node| node.is_focused())
+}
+
+/// Render the control labelled `label`, which has the keyboard focus, as
+/// `name` in `dir`, then take the focus away again, so the keys that
+/// follow go where they went before (Return would click a focused button).
+fn save_focused_to(app: &mut App, dir: &std::path::Path, label: &str, name: &str) {
+    app.run_steps(1);
+    assert!(focused(app, label), "{label:?} has no keyboard focus");
+    save_to(app, dir, name);
+    if let Some(id) = app.ctx.memory(|memory| memory.focused()) {
+        app.ctx.memory_mut(|memory| memory.surrender_focus(id));
+    }
+    app.run_steps(2);
+}
+
 /// Click somewhere neutral to close an open menu or popup.
 fn dismiss(app: &mut App) {
     app.key_press(egui::Key::Escape);
@@ -84,12 +114,29 @@ fn screenshots() {
     save(&mut app, "09-records-menu");
     dismiss(&mut app);
 
+    // Browse and Find keep Tab for the layout's fields: the bars' controls
+    // take the focus from AccessKit's focus action, as assistive
+    // technology moves it.
+    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("screenshots");
+    app.get_by_label("New Record").focus();
+    save_focused_to(&mut app, &dir, "New Record", "09b-new-record-focused");
+
     click(&mut app, "Find");
     save(&mut app, "10-find-mode");
+    app.get_by_label("Omit").focus();
+    save_focused_to(&mut app, &dir, "Omit", "10b-find-mode-omit-focused");
     click(&mut app, "Cancel Find");
 
     click(&mut app, "Edit Layout");
     save(&mut app, "11-layout-mode");
+    // The widest toolbar caption: its ring must stay clear of it.
+    app.get_by_label("New Layout / Report").focus();
+    save_focused_to(
+        &mut app,
+        &dir,
+        "New Layout / Report",
+        "11b-new-layout-report-focused",
+    );
     click(&mut app, "Exit Layout");
 
     click(&mut app, "Preview");
@@ -318,6 +365,13 @@ fn script_workspace_option_dialogs_screenshots() {
     app.run_steps(2);
     click(&mut app, "Add");
     save_to(&mut app, &dir, "35f-script-workspace-edit-find-request");
+    tab_to(&mut app, "Cancel");
+    save_focused_to(
+        &mut app,
+        &dir,
+        "Cancel",
+        "35f2-script-workspace-edit-find-request-cancel-focused",
+    );
     // Return answers the dialog on top (three show an OK).
     app.key_press(egui::Key::Enter);
     app.run_steps(2);

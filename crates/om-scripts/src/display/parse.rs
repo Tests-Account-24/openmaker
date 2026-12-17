@@ -954,11 +954,17 @@ fn rule(p: &mut Parser<'_>) {
         }
         91 | 249 => {
             p.dialog();
-            // 249 names its field with a calculation (script-steps.md 12.4).
+            // Keep the target separate from the replacement calculation.
             if p.step.id() == 249 {
-                p.bare(1, &["Current contents", "Serial numbers"]);
-                let named = p.step.calculation(1).is_some();
-                p.step.set_flag(flag::FIELD_SPEC_BY_CALC, named);
+                if p.next_is("<Active Field>") {
+                    p.pos += 1;
+                } else if let Some(text) = p.labeled_value("Field") {
+                    if let Some(spec) = p.field_spec(&text, Some(10), Part::Reserved) {
+                        p.step.set_field_spec(0, Some(spec));
+                    }
+                } else {
+                    p.bare(1, &["Current contents", "Serial numbers"]);
+                }
             } else {
                 p.field(&["Current contents", "Serial numbers"]);
             }

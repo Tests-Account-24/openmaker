@@ -509,6 +509,7 @@ fn create(
                     record: None,
                     cells,
                     fields: FieldChanges::new(),
+                    entered: typed.clone(),
                     typed,
                     skip_validation: false,
                     privilege_set: None,
@@ -517,6 +518,7 @@ fn create(
                     single_field_step: false,
                     assignments: None,
                     assigned_history: None,
+                    styled: Default::default(),
                 })
                 .map_err(|e| format!("typing into the creation row: {}", e.message))?;
             Ok(record.id)
@@ -542,6 +544,7 @@ fn edit(
             cells: BTreeMap::from([(*id, Some(entered))]),
             fields: FieldChanges::new(),
             typed: BTreeSet::from([*id]),
+            entered: BTreeSet::from([*id]),
             skip_validation: false,
             privilege_set: None,
             record_number: None,
@@ -549,6 +552,7 @@ fn edit(
             single_field_step: false,
             assignments: None,
             assigned_history: None,
+            styled: Default::default(),
         })
     } else {
         provider.update_record(

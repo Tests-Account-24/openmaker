@@ -39,6 +39,9 @@ struct DocumentProvider {
     grouped_given: bool,
     tab_panel_in_order: bool,
     replacement: Option<Arc<AtomicBool>>,
+    /// Holds the Client Card's first page read once `replacement` is set,
+    /// until the test sends or drops the other end.
+    replacement_read: Option<mpsc::Receiver<()>>,
     list: bool,
     /// The card is [`web_viewer_card`].
     web_viewer: bool,
@@ -70,6 +73,7 @@ impl DocumentProvider {
             grouped_given: false,
             tab_panel_in_order: false,
             replacement: None,
+            replacement_read: None,
             list: false,
             web_viewer: false,
             table_parts: None,
@@ -226,9 +230,25 @@ impl DataProvider for DocumentProvider {
         Ok(layouts)
     }
 
-    fn records(&mut self, _: u32, offset: u64, limit: u32) -> Result<RecordPage, DataError> {
+    fn records(
+        &mut self,
+        layout_id: u32,
+        offset: u64,
+        limit: u32,
+    ) -> Result<RecordPage, DataError> {
         self.events.lock().unwrap().push("read");
         self.reads += 1;
+        let replaced = self
+            .replacement
+            .as_ref()
+            .is_some_and(|flag| flag.load(Ordering::SeqCst));
+        if let Some(held) = self
+            .replacement_read
+            .take_if(|_| replaced && layout_id == 7)
+        {
+            held.recv()
+                .map_err(|_| DataError::new("The test stopped holding the read."))?;
+        }
         if let Some(gate) = self.read_gate.take() {
             gate.recv_timeout(std::time::Duration::from_secs(5))
                 .map_err(|error| DataError::new(error.to_string()))?;
@@ -937,8 +957,10 @@ fn open(empty: bool) -> common::App {
 #[test]
 fn replacing_a_layout_snapshot_with_the_same_ids_rebuilds_browse_lookups() {
     let replacement = Arc::new(AtomicBool::new(false));
+    let (release, held) = mpsc::channel();
     let mut provider = DocumentProvider::new(false);
     provider.replacement = Some(replacement.clone());
+    provider.replacement_read = Some(held);
     let mut app = open_provider(provider);
     assert!(app.query_by_label("Outside the layout width").is_none());
     replacement.store(true, Ordering::SeqCst);
@@ -948,11 +970,18 @@ fn replacing_a_layout_snapshot_with_the_same_ids_rebuilds_browse_lookups() {
     common::wait_until(&mut app, "fallback form", |app| {
         app.query_by_label("CLIENT CARD").is_none() && app.query_by_label("Given").is_some()
     });
+    // The layout's reply comes before its page's, and the window draws the
+    // layout as soon as it has it, its merge label empty. Hold the page so
+    // that frame is always seen, then let the record in and wait for the
+    // label ([#2210](https://github.com/OpenMaker-Dev/openmaker/issues/2210)).
     common::select_layout(&mut app, "Client Card");
     common::wait_for_label(&mut app, "REPLACED CLIENT CARD");
     common::wait_for_label(&mut app, "Outside the layout width");
     assert!(app.query_by_label("CLIENT CARD").is_none());
-    app.get_by_label("Contact: Clara Mason");
+    assert!(app.query_by_label("Contact: Clara Mason").is_none());
+    release.send(()).unwrap();
+    common::wait_for_label(&mut app, "Contact: Clara Mason");
+    assert!(app.query_by_label("CLIENT CARD").is_none());
 }
 
 #[test]
@@ -1178,6 +1207,43 @@ fn the_insert_menu_puts_its_text_at_the_insertion_point() {
     assert_eq!(family(&app), Some(format!("Ma{name}!son")));
     assert!(common::unsaved(&app));
     assert!(app.state().error().is_none(), "{:?}", app.state().error());
+}
+
+/// The step reads the caret after the first edit and leaves it after
+/// the date for the second edit, all within the original word.
+#[test]
+fn current_date_keeps_its_place_between_edits_in_one_frame() {
+    let mut provider = DocumentProvider::new(false);
+    provider.writable = true;
+    provider.capabilities = Some(RecordCapabilities {
+        update: true,
+        prepare_edit: true,
+        ..Default::default()
+    });
+    let mut app = open_provider(provider);
+    common::text_field(&app, "Family").focus();
+    app.run_steps(2);
+    app.key_press(egui::Key::End);
+    app.key_press(egui::Key::ArrowLeft);
+    app.run_steps(2);
+    app.input_mut().events.extend([
+        egui::Event::Text("x".into()),
+        egui::Event::Key {
+            key: egui::Key::Minus,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::COMMAND,
+        },
+        egui::Event::Text("y".into()),
+    ]);
+    let family = |app: &common::App| common::text_field(app, "Family").value().unwrap();
+    common::wait_until(&mut app, "the date and both edits", |app| {
+        let text = family(app);
+        text.contains('y') && text.chars().any(|c| c.is_ascii_digit()) && app.state().is_settled()
+    });
+    let text = family(&app);
+    assert!(text.starts_with("Masox") && text.ends_with("yn"), "{text}");
 }
 
 /// An Insert shortcut that shares a frame with Tab leaves both fields
@@ -2003,6 +2069,27 @@ fn a_list_layout_repeats_the_body_and_fetches_as_it_scrolls() {
         "header is not repeated"
     );
     app.get_by_label("Client 1").hover();
+    app.step();
+    // A short trackpad flick can arrive in a single pass. The end must
+    // leave both moves in the list and still end the gesture.
+    let top = app.get_by_label("Client 5").rect().top();
+    let trackpad = |phase, dy| egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point,
+        delta: egui::vec2(0.0, dy),
+        modifiers: egui::Modifiers::NONE,
+        phase,
+        source: egui::MouseWheelSource::Trackpad,
+    };
+    app.input_mut().events.extend([
+        trackpad(egui::TouchPhase::Start, 0.0),
+        trackpad(egui::TouchPhase::Move, -10.0),
+        trackpad(egui::TouchPhase::Move, -12.0),
+        trackpad(egui::TouchPhase::End, 0.0),
+    ]);
+    app.run_steps(3);
+    assert_eq!(top - app.get_by_label("Client 5").rect().top(), 22.0);
+    assert!(!app.ctx.input(|i| i.is_scrolling()));
+
     app.event(egui::Event::MouseWheel {
         unit: egui::MouseWheelUnit::Point,
         delta: egui::vec2(0.0, -1600.0),
@@ -2344,12 +2431,18 @@ fn conditional_color_overrides_character_colors_but_not_placeholders() {
     common::wait_until(&mut empty, "placeholder", |app| {
         rendered_text(app, "Given name").is_some()
     });
-    assert!(rendered_text(&empty, "Given name")
-        .unwrap()
-        .job
-        .sections
-        .iter()
-        .all(|section| section.format.color != Color32::GREEN));
+    let placeholder_color = |app: &common::App| {
+        rendered_text(app, "Given name").unwrap().job.sections[0]
+            .format
+            .color
+    };
+    let at_rest = placeholder_color(&empty);
+    assert_ne!(at_rest, Color32::GREEN);
+    // With the keyboard, the empty field's editor keeps the placeholder in
+    // its placeholder style's color, not egui's hint color.
+    common::text_field(&empty, "Given").focus();
+    empty.run_steps(4);
+    assert_eq!(placeholder_color(&empty), at_rest);
 }
 
 #[test]

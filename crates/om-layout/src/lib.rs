@@ -34,6 +34,8 @@ pub mod style;
 pub mod triggers;
 pub mod wire;
 
+use std::borrow::Cow;
+
 pub use calcs::{CfCondition, ConditionalFormat, ObjectCalcs};
 pub use data_format::{
     DataFormat, DateFormat, GraphicAlign, GraphicFormat, NumberFormat, TimeFormat,
@@ -54,7 +56,7 @@ pub use triggers::ScriptTrigger;
 pub use wire::{Error, RawField, RawValue, Result};
 
 /// `KScriptTriggers`: the trigger record of a layout or object.
-const TRIGGERS: u64 = 0x30;
+const TRIGGERS: u64 = triggers::CACHE;
 /// A catalog member's name; under a layout's object attributes, the
 /// object's name (layout-model.md 5.5).
 const NAME: u64 = 0x10;
@@ -68,6 +70,8 @@ const TAB_INDEX: u64 = 0x15;
 /// The layout's separate table-view layout `4/5/<id>/0d` (file-metadata.md
 /// 7.1), with an object list of its own.
 const TABLE_VIEW: u64 = 0x0d;
+/// The layout's object store `4/5/<id>/7` (layout-model.md 5).
+const OBJECT_STORE: u64 = 0x07;
 
 /// One decoded layout.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -125,6 +129,14 @@ impl Layout {
         })
     }
 
+    /// The bytes of layout `id`'s object store in `tree`, the record
+    /// [`Self::decode_from_tree`] decodes its objects from: a reader that
+    /// checks the objects before they are decoded reads them here, so it
+    /// checks those that would be decoded, however the key is written.
+    pub fn object_store<'a>(tree: &om_hbam::KeyTree<'a>, id: u64) -> Option<Cow<'a, [u8]>> {
+        tree.at(&[4, 5, id]).and_then(object_store_of)
+    }
+
     /// Decode one layout with its per-object text and its referenced theme.
     /// The tree may be a full file or merged hosted layout (4), theme (6),
     /// font (25) and image-library (31) catalogs.
@@ -145,7 +157,7 @@ impl Layout {
                 .and_then(std::result::Result::ok)
                 .unwrap_or_default(),
             layout_def: bytes(node, 2),
-            object_store: bytes(node, 7),
+            object_store: object_store_of(node).map(Cow::into_owned),
             parts: node
                 .get(3)
                 .into_iter()
@@ -159,7 +171,6 @@ impl Layout {
                 .collect(),
         };
         let mut layout = Self::decode(&raw)?;
-        layout.library_images = library::decode_images(tree, &layout.objects);
         // Modern files keep the effective view flags in the layout's catalog
         // member key 0xf1, not in `LayoutDef.flags` (layout-model.md 4.1,
         // 4.2); the protobuf's usual zero would lose the default and allowed
@@ -246,14 +257,18 @@ impl Layout {
                     object.font_height = format.as_deref().and_then(DataFormat::font_height);
                     object.data_format = format.as_deref().and_then(DataFormat::decode);
                     object.graphic_format = format.as_deref().and_then(GraphicFormat::decode);
-                    let rich_text = attr.get(1).and_then(StyledText::decode).map(|mut text| {
-                        text.resolve_fonts(&layout.font_families);
-                        text
-                    });
+                    let label = attr.at(&[2, 6]).or_else(|| attr.at(&[2, 5]));
+                    let rich_text = attr
+                        .get(1)
+                        .filter(|_| label.is_none() || !object.uses_calculated_label())
+                        .and_then(StyledText::decode)
+                        .map(|mut text| {
+                            text.resolve_fonts(&layout.font_families);
+                            text
+                        });
                     object.calcs = calcs::decode(attr, object.flags, rich_text.is_some());
                     object.text = rich_text.as_ref().map(|t| t.text.clone()).or_else(|| {
-                        attr.at(&[2, 6])
-                            .or_else(|| attr.at(&[2, 5]))
+                        label
                             .and_then(|n| n.assembled())
                             .and_then(|b| literal_text(&b))
                     });
@@ -341,6 +356,9 @@ impl Layout {
                 }
             }
         }
+        // After the theme and the objects' conditional formats: their
+        // styles can show library images too.
+        layout.library_images = library::decode_images(tree, &layout);
         Ok(Some(layout))
     }
 
@@ -366,26 +384,11 @@ impl Layout {
         Some(bounds)
     }
 
-    /// How far a portal's rows sit inside `portal`: its left and top border
-    /// widths, where its style draws those borders (`border-style` neither
-    /// none nor hidden). FileMaker Server's `FieldBounds` places a portal's
-    /// fields there (layout-model.md 5.4), and FileMaker Pro's object index
-    /// keys them there (10.5).
+    /// Left and top offsets for a portal's first row and the layout's
+    /// field index (layout-model.md 5.4 and 10.17).
     pub fn portal_row_inset(&self, portal: &LayoutObject) -> (f64, f64) {
-        const BORDER_NONE: i32 = 1;
-        const BORDER_HIDDEN: i32 = 2;
-        let style = self.object_style(portal, 1, 1);
-        let drawn = |side: usize| {
-            let shown =
-                style.border_style[side].is_some_and(|s| s != BORDER_NONE && s != BORDER_HIDDEN);
-            if shown {
-                style.border_width[side].unwrap_or(0.0)
-            } else {
-                0.0
-            }
-        };
-        // Sides in CSS order: top, right, bottom, left.
-        (drawn(3), drawn(0))
+        let [top, _, _, left] = self.object_style(portal, 1, 1).portal_row_insets();
+        (left, top)
     }
 
     pub fn object_style(&self, object: &LayoutObject, component: i32, state: i32) -> ResolvedStyle {
@@ -452,8 +455,10 @@ impl Layout {
         if !enabled(0x02) {
             resolved.color = None;
         }
+        // Inferred: an image fill belongs to the fill option.
         if !enabled(0x04) {
             resolved.background = None;
+            resolved.background_images = None;
         }
         if !enabled(0x10) {
             resolved.font_size = None;
@@ -494,6 +499,48 @@ impl Layout {
             property,
         )
     }
+
+    /// One cascaded property of a body `part`'s alternate rows, when its
+    /// normal style turns on property 616 (`-fm-body-alt-background`) and
+    /// the part stores an alternate style (`altStyle`, type `body_alt`,
+    /// whose parent type is `body`); `None` otherwise. With these,
+    /// FileMaker Pro 26.1.1 prints every second record's body in the
+    /// alternate fill (layout-model.md 4.3).
+    pub fn alternate_part_property<'a>(
+        &'a self,
+        part: &'a Part,
+        component: i32,
+        state: i32,
+        property: i32,
+    ) -> Option<&'a Property> {
+        const BODY_ALT: i32 = 35;
+        const BODY_ALT_BACKGROUND: i32 = 616;
+        let on = (self.part_property(part, 1, 1, BODY_ALT_BACKGROUND))
+            .and_then(|p| p.int)
+            .is_some_and(|v| v != 0);
+        if part.kind() != PartKind::Body || !on {
+            return None;
+        }
+        style::resolve_property(
+            Some(part.alt_style.as_ref()?),
+            BODY_ALT,
+            self.def.as_ref().and_then(|def| def.local_styles.as_ref()),
+            &self.theme_styles,
+            component,
+            state,
+            property,
+        )
+    }
+
+    /// The fill (property 7) of a body `part`'s alternate rows, as
+    /// [`Layout::alternate_part_property`] resolves it. Only this fill was
+    /// compared with FileMaker; how the alternate style's other properties
+    /// combine with the normal style is unmeasured.
+    pub fn alternate_part_fill(&self, part: &Part, component: i32, state: i32) -> Option<Color> {
+        self.alternate_part_property(part, component, state, 7)
+            .and_then(|p| p.color)
+    }
+
     pub fn background_style(&self, component: i32, state: i32) -> ResolvedStyle {
         self.resolve_style(
             self.def.as_ref().and_then(|d| d.background_style.as_ref()),
@@ -544,6 +591,40 @@ impl Layout {
     /// Layout height in points: the bottom of the lowest part.
     pub fn height(&self) -> f64 {
         self.parts.iter().map(Part::bottom).fold(0.0, f64::max)
+    }
+
+    /// The top edge that selects an object's part in Form view. A root
+    /// popover can extend into another part, but moves with its button's
+    /// container. The popover's own coordinates still place it on screen.
+    pub fn form_part_top<'a>(&'a self, mut object: &'a LayoutObject) -> Option<f64> {
+        let opener = |object: &LayoutObject| {
+            let button = self.objects.get(object.popover.as_ref()?.button_key)?;
+            (button.popover_button.as_ref()?.popover_key == object.id).then_some(button)
+        };
+        // Bound both parent chains and popover links in malformed layouts.
+        for _ in 0..=64 {
+            if let Some(parent) = object.parent {
+                object = self.objects.get(parent)?;
+            } else if let Some(button) = opener(object) {
+                object = button;
+            } else {
+                return Some(object.bounds.as_ref()?.top);
+            }
+        }
+        None
+    }
+
+    /// The part containing a vertical position in saved layout coordinates.
+    pub fn part_at(&self, top: f64) -> Option<&Part> {
+        self.parts.iter().find(|p| top >= p.top && top < p.bottom())
+    }
+
+    /// Whether a part or root object starts below the body in layout points.
+    /// In Form view these parts move down by the height the body gains.
+    pub fn below_body(&self, top: f64) -> bool {
+        self.parts
+            .iter()
+            .any(|part| part.kind() == PartKind::Body && top >= part.bottom())
     }
 }
 
@@ -624,6 +705,12 @@ pub fn decode_all(catalog: &om_hbam::Catalog) -> Result<Vec<Layout>> {
 pub fn theme_reference(tree: &om_hbam::KeyTree<'_>, id: u64) -> Option<u64> {
     let reference = tree.at(&[4, 5, id, 11])?.assembled()?;
     catalog_reference(&reference)
+}
+
+/// The object store of the layout `member`: its first key that is the
+/// number 7, as each of its records is looked up.
+fn object_store_of<'a>(member: &om_hbam::Node<'a>) -> Option<Cow<'a, [u8]>> {
+    member.get(OBJECT_STORE).and_then(|store| store.assembled())
 }
 
 /// Layout-model.md 10.5: a field can have a position only in the tab
@@ -995,6 +1082,39 @@ mod tests {
         assert!(literal_text(&bytes).is_none());
         assert!(literal_text(&[0x13, 100, 0]).is_none());
     }
+    #[test]
+    fn the_button_label_flag_selects_the_formula_over_stored_text() {
+        use om_hbam::{slot::ChunkKind, KeySegment, KeyTree};
+
+        // Two buttons with the same label formula. Only the first has
+        // buttonObj.flags 2, as on the segments with a lone LF (5.3.4).
+        let store = [
+            0x12, 9, 8, 10, 16, 1, 0x82, 1, 2, 8, 2, 0x12, 9, 8, 10, 16, 2, 0x82, 1, 2, 8, 0,
+        ];
+        let mut label = vec![0x13, 4];
+        label.extend(om_scsu::encode_scsu("List"));
+        label.push(0);
+        let entries = [
+            (vec![4, 5, 1, 5, 1, 1], om_scsu::encode_scsu("\n")),
+            (vec![4, 5, 1, 5, 1, 2, 6], label.clone()),
+            (vec![4, 5, 1, 5, 2, 1], om_scsu::encode_scsu("Open")),
+            (vec![4, 5, 1, 5, 2, 2, 6], label),
+            (vec![4, 5, 1, 7], store.to_vec()),
+        ];
+        let mut tree = KeyTree::default();
+        for (path, value) in &entries {
+            let keys: Vec<_> = path.chunks(1).map(KeySegment).collect();
+            tree.insert(&keys, ChunkKind::Leaf, Some(value)).unwrap();
+        }
+        let layout = Layout::decode_from_tree(&tree, 1).unwrap().unwrap();
+        let calculated = layout.objects.get(1).unwrap();
+        assert_eq!(calculated.text.as_deref(), Some("List"));
+        assert!(calculated.calcs.label.is_some());
+        let stored = layout.objects.get(2).unwrap();
+        assert_eq!(stored.text.as_deref(), Some("Open"));
+        assert!(stored.calcs.label.is_none());
+    }
+
     #[test]
     fn tooltip_and_placeholder_are_separate_catalog_calculations() {
         use om_hbam::{KeySegment, KeyTree, Node};

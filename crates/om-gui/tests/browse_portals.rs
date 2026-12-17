@@ -113,12 +113,12 @@ fn schema() -> CalcSchema {
     s.add_layout(7, "Portal fixture", Some(PEOPLE));
     s
 }
-fn source(second_popup: bool) -> MemorySource {
+fn source(second_portal: bool) -> MemorySource {
     let mut s = MemorySource::new();
     for (record, name) in [(19, "Clara"), (37, "Emery")] {
         let mut row = RecordValues::default();
         row.set(1, 1, Value::text(name));
-        row.set(2, 1, Value::text(if second_popup { name } else { "" }));
+        row.set(2, 1, Value::text(if second_portal { name } else { "" }));
         s.put_record(P, record, row);
     }
     for (record, name, owner, visible) in [
@@ -152,7 +152,7 @@ struct Calcs {
     /// The row's button performs script 1, which shows the row it runs in.
     row_script: bool,
     /// A second portal joins on Note so it can stay ready as Given is edited.
-    second_popup: bool,
+    second_control: Option<u32>,
     /// The portal's related records cannot be read: every read of them
     /// fails.
     fail_related: bool,
@@ -163,7 +163,7 @@ const SORTED_AND_FILTERED: Calcs = Calcs {
     control: 0,
     hide_empty: false,
     row_script: false,
-    second_popup: false,
+    second_control: None,
     fail_related: false,
 };
 struct Provider {
@@ -191,6 +191,7 @@ impl DataProvider for Provider {
         }])
     }
     fn records(&mut self, _: u32, offset: u64, limit: u32) -> Result<RecordPage, DataError> {
+        let second_portal = self.calcs.second_control.is_some();
         // A page carries a related column as its first related value. A
         // portal row must never show it as its own.
         Ok(RecordPage {
@@ -210,7 +211,7 @@ impl DataProvider for Provider {
                     values: vec![
                         Some(name.into()),
                         Some("Page line".into()),
-                        Some(if self.calcs.second_popup { name } else { "" }.into()),
+                        Some(if second_portal { name } else { "" }.into()),
                     ],
                 })
                 .collect(),
@@ -317,7 +318,7 @@ impl DataProvider for Provider {
             }
         }
         let schema = schema();
-        let source = source(self.calcs.second_popup);
+        let source = source(self.calcs.second_control.is_some());
         let recorder = Recorder::new(&source);
         let cx = Ctx::new(&schema.locale, Date::from_ymd(2026, 10, 30).unwrap());
         for need in needs {
@@ -464,11 +465,11 @@ fn document(calcs: Calcs) -> RenderLayout {
     if calcs.hide_empty {
         row_field.calcs.hide = Some(formula(&schema, "IsEmpty ( Lines::Given )"));
     }
-    // The parent's Note (field 2), shown with the row script only.
+    // The parent's View Only Note (field 2), shown with the row script only.
     let mut note = field(3, None, 1065089, 20.0, 65.0);
-    if let Some(spec) = note.field_obj.as_mut().and_then(|f| f.field_spec.as_mut()) {
-        spec.field_key = 2;
-    }
+    let field_obj = note.field_obj.as_mut().unwrap();
+    field_obj.flags = 0x4;
+    field_obj.field_spec.as_mut().unwrap().field_key = 2;
     let title = LayoutObject {
         text: Some("RELATED LINES".into()),
         ..object(1, 2, None, 20.0, 5.0, 300.0, 25.0)
@@ -515,7 +516,7 @@ fn document(calcs: Calcs) -> RenderLayout {
             (11, "Given".into()),
         ]),
     };
-    if calcs.second_popup {
+    if let Some(display) = calcs.second_control {
         let second = LayoutObject {
             children: vec![21],
             portal: Some(PortalObject {
@@ -528,8 +529,11 @@ fn document(calcs: Calcs) -> RenderLayout {
             ..object(20, 9, None, 20.0, 214.0, 500.0, 32.0)
         };
         let mut control = field(21, Some(20), 1065091, 0.0, 0.0);
+        if display == 4 {
+            control.bounds.as_mut().unwrap().right = 400.0;
+        }
         let options = control.field_obj.as_mut().unwrap();
-        options.display_type = 2;
+        options.display_type = display;
         options.value_list_key = 1;
         rendered.layout.objects.root.push(20);
         rendered.layout.objects.objects.extend([second, control]);
@@ -788,12 +792,15 @@ fn a_row_click_while_its_portal_is_read_again_runs_in_that_row() {
     assert!(app.state().error().is_none(), "{:?}", app.state().error());
 }
 
-/// A click on a row's field while the portal's records are read again is
-/// the user's click on that record's field: after the typing it left is
-/// saved, the field takes the focus in that record's row once the records
-/// are in, rather than the click being dropped (#1099).
+/// A click waits for the record it targeted (#1099), unless a later
+/// click supersedes it without taking keyboard focus.
 #[test]
-fn a_field_click_while_its_portal_is_read_again_focuses_that_records_field() {
+fn a_waiting_portal_editor_gets_focus_unless_the_user_clicks_a_protected_field() {
+    check_waiting_field_click(false);
+    check_waiting_field_click(true);
+}
+
+fn check_waiting_field_click(click_note: bool) {
     let hold = Gate::default();
     hold.open();
     let _release = Release(hold.clone());
@@ -837,7 +844,23 @@ fn a_field_click_while_its_portal_is_read_again_focuses_that_records_field() {
         app.query_all(editors()).all(|node| !node.is_focused()),
         "a row field took the focus before the portal's records were in"
     );
+    if click_note {
+        // A View Only field consumes the click without taking the keyboard.
+        common::text_field(&app, "Note").click();
+        app.run_steps(3);
+    }
     hold.open();
+    if click_note {
+        common::wait_until(&mut app, "the refreshed rows", |app| {
+            app.state().is_settled()
+        });
+        app.event(egui::Event::Text("X".into()));
+        app.run_steps(3);
+        assert!(app.query_all(editors()).all(|node| !node.is_focused()));
+        assert!(app.query_all(editors()).any(|node| value(&node) == "Aster"));
+        assert!(app.state().error().is_none(), "{:?}", app.state().error());
+        return;
+    }
     common::wait_until(&mut app, "the clicked field's focus", |app| {
         app.query_all(editors()).any(|node| node.is_focused())
     });
@@ -920,7 +943,7 @@ fn a_new_pop_up_click_cancels_a_waiting_click_in_another_portal() {
             control: 2,
             sort: false,
             row_script: true,
-            second_popup: true,
+            second_control: Some(2),
             ..SORTED_AND_FILTERED
         },
         None,
@@ -971,6 +994,69 @@ fn a_new_pop_up_click_cancels_a_waiting_click_in_another_portal() {
         values.iter().any(|value| value == "Aster")
             && values.iter().filter(|value| *value == "Cora").count() == 2
     });
+}
+
+#[test]
+fn a_radio_click_cancels_a_pop_up_ready_in_the_same_frame() {
+    let gate = Gate::default();
+    gate.open();
+    let _release = Release(gate.clone());
+    let (mut app, reads) = open_with(
+        Calcs {
+            control: 2,
+            sort: false,
+            row_script: true,
+            second_control: Some(4),
+            ..SORTED_AND_FILTERED
+        },
+        Some(gate.clone()),
+    );
+    common::wait_until(&mut app, "both portals", |app| app.state().is_settled());
+    reads.lock().unwrap().clear();
+    gate.close();
+    common::text_field(&app, "Given").focus();
+    app.step();
+    app.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    app.event(egui::Event::Text("clara".into()));
+    common::wait_until(&mut app, "the first portal's record read", |_| {
+        reads
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|need| matches!(need, CalcNeed::Record { table: C, .. }))
+    });
+    app.query_all_by_role_and_label(Role::ComboBox, "Lines::Given")
+        .find(|node| node.accesskit_node().value().as_deref() == Some("Aster"))
+        .unwrap()
+        .click();
+    app.run_steps(3);
+
+    // The worker requests a repaint after sending the record. Wait without
+    // stepping so the click and the reply reach the same frame.
+    let ui = std::thread::current().id();
+    let (tx, rx) = std::sync::mpsc::channel();
+    app.ctx.set_repaint_observer(move |_| {
+        if std::thread::current().id() != ui {
+            let _ = tx.send(());
+        }
+    });
+    gate.open();
+    rx.recv_timeout(std::time::Duration::from_secs(30)).unwrap();
+    app.get_by_role_and_label(Role::RadioButton, "Cora")
+        .click_accesskit();
+    app.step();
+    assert!(app.state().is_settled());
+    app.run_steps(3);
+    assert_eq!(
+        app.get_by_role_and_label(Role::RadioButton, "Cora")
+            .accesskit_node()
+            .toggled(),
+        Some(egui::accesskit::Toggled::True)
+    );
+    assert!(!egui::Popup::is_any_open(&app.ctx));
+    assert!(app
+        .get_by_role_and_label(Role::RadioGroup, "Ready Lines::Given")
+        .is_focused());
 }
 
 /// A pop-up menu in a portal row (#537) offers its list in that row, and

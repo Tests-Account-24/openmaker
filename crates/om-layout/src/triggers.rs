@@ -51,10 +51,12 @@ pub struct ScriptTrigger {
     pub parameter: Option<StoredFormula>,
 }
 
+/// `KScriptTriggers`: the key of a layout's or an object's trigger cache.
+pub const CACHE: u64 = 0x30;
 /// Child keys of the cache and of an event's member.
-const ENTRIES: u64 = 5;
+pub const ENTRIES: u64 = 5;
 const RECORD: u64 = 1;
-const PARAMETER: u64 = 0x31;
+pub const PARAMETER: u64 = 0x31;
 /// The calculation children of a stored formula.
 const CONTEXT: u64 = 4;
 const POLISH: u64 = 6;
@@ -64,6 +66,34 @@ const OLD_VIEW_CHANGE: u16 = 108;
 const VIEW_CHANGE: u16 = 110;
 /// `ScriptTrigger::Read` refuses this many extra bytes or more.
 const EXTRA_LIMIT: u16 = 1000;
+
+/// A layout or object trigger's name by its event id (`TriggerEventID`,
+/// script-runtime.md 7.1); the old view change id reads as OnViewChange.
+pub fn event_name(event: u16) -> Option<&'static str> {
+    Some(match event {
+        1 => "OnObjectEnter",
+        2 => "OnObjectExit",
+        3 => "OnObjectModify",
+        4 => "OnObjectSave",
+        5 => "OnObjectKeystroke",
+        6 => "OnObjectValidate",
+        7 => "OnPanelSwitch",
+        8 => "OnObjectAVPlayerChange",
+        101 => "OnLayoutEnter",
+        102 => "OnLayoutKeystroke",
+        103 => "OnRecordLoad",
+        104 => "OnRecordCommit",
+        105 => "OnRecordRevert",
+        106 => "OnModeEnter",
+        107 => "OnModeExit",
+        OLD_VIEW_CHANGE | VIEW_CHANGE => "OnViewChange",
+        109 => "OnLayoutExit",
+        111 => "OnLayoutSizeChange",
+        112 => "OnGestureTap",
+        113 => "OnExternalCommandReceived",
+        _ => return None,
+    })
+}
 
 /// Decode a `KScriptTriggers` cache. Records that do not decode are
 /// skipped.

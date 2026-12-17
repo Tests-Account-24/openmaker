@@ -1039,10 +1039,11 @@ tools carry over. Points marked (inf) are OpenMaker's decisions. Code:
   run, while FileMaker links those unchanged since the last backup (re 2.3,
   [#178](https://github.com/OpenMaker-Dev/openmaker/issues/178)).
 - **Reading container data.** The run walks the folder through open folder
-  handles, opening each name below the one above it without following a
-  link (`O_NOFOLLOW`), so a folder swapped for a link during the copy fails
-  it rather than lead it elsewhere (inf).
-  - Links and special files inside are left out and logged.
+  handles without following links. A folder swapped for a link during
+  the copy fails the run (inf).
+  - Unix logs and skips links and special files inside the tree. Windows
+    can use reparse points for data files as well as links. Any reparse
+    point or special entry inside the tree fails the run before retention.
   - A missing `RC_Data_FMS/<file>/` means the file has none.
   - If that folder, or `RC_Data_FMS`, is a link or cannot be read, the run
     fails before the backup is published. No older backup is deleted, and
@@ -1067,8 +1068,8 @@ tools carry over. Points marked (inf) are OpenMaker's decisions. Code:
   FileMaker Server instead pauses each file at the end of its copy (re 3).
 - **Unsaved changes.** Changes a failed save left in memory are not in the
   copy, and the run logs a warning.
-- **Unchanged files.** A file not saved since the schedule's last complete
-  backup made in this process becomes a hard link to that backup's copy, as
+- **Unchanged files.** On Unix a file not saved since the schedule's last
+  complete backup in this process becomes a hard link to that copy, as
   in FileMaker Server (re 2.3), while that copy is still the file the run
   made. After a restart, a schedule's first run copies every file.
   FileMaker decides instead by the newest earlier backup on disk: same size,
@@ -1140,20 +1141,24 @@ tools carry over. Points marked (inf) are OpenMaker's decisions. Code:
     ([#1115](https://github.com/OpenMaker-Dev/openmaker/issues/1115)). If
     they do, a run leaves no hosted file out and the rule never keeps
     anything.
-- **Folder handles.** Every operation resolves its target folder once
-  (the administrator's links followed) and opens it a name at a time from
-  the root without following a link (inf). Listing, the final rename,
-  reading markers and configs, and deleting all go through that handle,
-  never through a link.
+- **Folder handles.** Each operation resolves the administrator's target
+  once, following configured links. Listing, reading markers and configs,
+  and deleting use open folder handles. On Unix the final rename is also
+  relative to the handle. On Windows the server holds the resolved path
+  open without delete sharing, checks every component for reparse points
+  and compares the parent with the open folder before each rename. The
+  final rename refuses an existing name. The server checks the published
+  folder's identity before applying retention.
   - A folder is removed through the handle it was checked on: its contents
     first, then its name, which fails unless the name still holds an empty
     folder.
   - So a link changed on the configured path, or above it, during the
     operation cannot redirect a deletion.
-  - Whether hosted data lies in a folder is decided by device and inode
-    numbers. The run finds each hosted file's folder, its `RC_Data_FMS` and
-    its `RC_Data_FMS/<file>` where the server reads them, links followed,
-    and walks `..` up from each. A hosted file's folder is both the folder
+  - The server checks the ancestors of each hosted file's folder, its
+    `RC_Data_FMS` and its `RC_Data_FMS/<file>` where the server reads them,
+    links followed. Unix walks up by device and inode. Windows walks down
+    from the root and checks volume serial numbers and file indexes.
+    A hosted file's folder is both the folder
     its configured path names and the folder of the file that path leads
     to, since the path may be a link to a file elsewhere.
   - A target that has come to lie in container data is not used: no backup
@@ -1328,12 +1333,18 @@ tools carry over. Points marked (inf) are OpenMaker's decisions. Code:
 - **Shared copies.** A copy linked into several backups is one file. Opening
   a backup copy in place with FileMaker Pro changes it in every backup that
   links it, as on FileMaker Server: restore from a copy of the copy.
-- **Hard links.** Where the backup folder's file system has no hard links
-  (some network shares), every run copies every file.
-- **Linux and macOS only.** Backups need calls that open a folder without
-  following a link and work relative to it. On Windows every run fails with
-  that reason, and no backup is listed or deleted
-  ([#197](https://github.com/OpenMaker-Dev/openmaker/issues/197)).
+- **Hard links.** On Windows and on file systems without hard links, every
+  run copies every database in full. Budget space for each copy
+  ([#2435](https://github.com/OpenMaker-Dev/openmaker/issues/2435)).
+- **Windows.** Tested on local NTFS. Use a private backup folder. New files
+  and folders inherit its access controls. OpenMaker does not copy the
+  database's access control list. It refuses operations when it cannot
+  obtain directory handles or stable identities. This includes checking
+  the configured backup folder at startup even without a schedule. An open
+  file inside the unfinished backup can prevent publication. The run then
+  fails without retiring an older backup. A junction inside a backup is
+  never traversed during deletion. Network volumes, ReFS, recovery after
+  power loss and parity with FileMaker Server on Windows are unverified.
 - **Moves during a deletion.** A hosted file moved into a backup folder
   while that folder is being deleted can go with it. Nothing can rule that
   out.

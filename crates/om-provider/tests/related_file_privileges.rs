@@ -258,6 +258,7 @@ fn related_read_only_rights_do_not_inherit_roots_edit_permission() {
         cells: [(fixture::COUNT, Some("99".into()))].into(),
         fields: Default::default(),
         typed: [fixture::COUNT].into(),
+        entered: Default::default(),
         skip_validation: false,
         privilege_set: None,
         record_number: None,
@@ -265,6 +266,7 @@ fn related_read_only_rights_do_not_inherit_roots_edit_permission() {
         single_field_step: false,
         assignments: None,
         assigned_history: None,
+        styled: Default::default(),
     };
     let denied = root.write_record(&write).unwrap_err();
     assert_eq!(

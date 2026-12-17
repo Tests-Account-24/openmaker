@@ -12,8 +12,9 @@ use om_calc::eval::{
 use om_calc::{CalcError, Date, Locale, Value};
 use om_formula::Names;
 
-use super::host::ScriptHost;
+use super::host::{ScriptHost, StepVariables};
 use super::trigger::TriggerInfo;
+use super::FrameValue;
 
 /// `Get` selectors the runtime answers (catalogs/get-selectors.csv).
 pub mod selector {
@@ -42,8 +43,8 @@ pub mod selector {
 #[derive(Clone, Debug, Default)]
 pub(crate) struct ScriptState {
     pub script_name: Option<Arc<str>>,
-    pub parameter: Option<Arc<Value>>,
-    pub result: Option<Arc<Value>>,
+    pub parameter: Option<Arc<FrameValue>>,
+    pub result: Option<Arc<FrameValue>>,
     pub last_error: i32,
     pub last_error_detail: String,
     pub last_error_location: String,
@@ -59,12 +60,13 @@ pub(crate) struct ScriptState {
 
 impl ScriptState {
     /// The runtime's answer to `Get ( selector )`, or `None` for the host.
-    fn get(&self, selector: u8) -> Option<Value> {
+    fn get(&self, selector: u8, host: &dyn ScriptHost) -> Option<Value> {
         use selector::*;
         let flag = |b: bool| Some(Value::boolean(b));
         let text = |t: Option<&str>| Some(Value::text(t.unwrap_or_default()));
-        let shared =
-            |v: &Option<Arc<Value>>| Some(v.as_deref().cloned().unwrap_or_else(Value::empty_text));
+        let shared = |v: &Option<Arc<FrameValue>>| {
+            Some(v.as_ref().map_or_else(Value::empty_text, |v| v.read(host)))
+        };
         let trigger = self.trigger.as_deref();
         match selector {
             LAST_ERROR => Some(Value::number(i64::from(self.last_error))),
@@ -245,6 +247,23 @@ impl CalcHost for ScriptCalc<'_> {
         )
     }
 
+    fn unordered_records(
+        &mut self,
+        occurrence: u64,
+        record: u64,
+        related: u64,
+        field: u64,
+        _variables: Option<(&Variables, &Variables)>,
+    ) -> Result<Vec<u64>, CalcError> {
+        self.host.unordered_records(
+            occurrence,
+            record,
+            related,
+            field,
+            Some((self.locals, self.globals)),
+        )
+    }
+
     fn append_list_drafts(
         &self,
         occurrence: u64,
@@ -343,10 +362,14 @@ impl CalcHost for ScriptCalc<'_> {
     }
 
     fn get(&mut self, selector: u8, context: &om_calc::eval::Context) -> Result<Value, CalcError> {
-        match self.state.get(selector) {
+        match self.state.get(selector, self.host) {
             Some(value) => Ok(value),
             None => self.host.get(selector, context),
         }
+    }
+
+    fn unavailable_input(&self) -> Option<&std::cell::Cell<bool>> {
+        self.host.unavailable_input()
     }
 
     fn variables(&mut self, scope: VarScope) -> &mut Variables {
@@ -393,7 +416,15 @@ impl CalcHost for ScriptCalc<'_> {
         match self.plugin(&function, args) {
             Some(Ok(value)) => (value, None),
             Some(Err(error)) => (Value::invalid(), Some(error)),
-            None => self.host.call_reporting(function, args, context),
+            None => self.host.call_reporting_with_variables(
+                function,
+                args,
+                context,
+                StepVariables {
+                    locals: self.locals,
+                    globals: self.globals,
+                },
+            ),
         }
     }
 }

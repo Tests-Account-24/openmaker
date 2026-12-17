@@ -881,6 +881,26 @@ fn row_downloads(dir: &Path) -> BTreeMap<u64, usize> {
     rows
 }
 
+fn styled_cell(text: &str) -> OwnedNode {
+    let bytes = om_scsu::encode_scsu(text);
+    let header = [
+        &(bytes.len() as u32).to_be_bytes()[..],
+        &(text.encode_utf16().count() as u32).to_be_bytes(),
+    ]
+    .concat();
+    let style = [0, 0x17, 0, 22, 1, 0, 0, 9, 221, 0, 0, 255];
+    let mut runs = vec![];
+    for word in [1u32, 0, 0, 1, 1, style.len() as u32] {
+        runs.extend(word.to_be_bytes());
+    }
+    runs.extend(style);
+    let mut node = OwnedNode::default();
+    node.put(&[&[0]], OwnedNode::leaf(Vec::new(), header));
+    node.put(&[&[1]], OwnedNode::leaf(Vec::new(), bytes));
+    node.put(&[&[0xff], &[1]], OwnedNode::leaf(Vec::new(), runs));
+    node
+}
+
 /// Stored style streams travel from a synthetic hosted file into calculation
 /// values, using that file's font catalog. No customer file is needed.
 #[test]
@@ -889,25 +909,6 @@ fn calculation_reads_keep_record_global_and_date_styles() {
     use om_data::calc::{Ctx, Date};
     use om_data::host::{CachedSource, CalcNeed, FileCalc, FileHost, SessionInfo};
 
-    fn styled_cell(text: &str) -> OwnedNode {
-        let bytes = om_scsu::encode_scsu(text);
-        let header = [
-            &(bytes.len() as u32).to_be_bytes()[..],
-            &(text.encode_utf16().count() as u32).to_be_bytes(),
-        ]
-        .concat();
-        let style = [0, 0x17, 0, 22, 1, 0, 0, 9, 221, 0, 0, 255];
-        let mut runs = vec![];
-        for word in [1u32, 0, 0, 1, 1, style.len() as u32] {
-            runs.extend(word.to_be_bytes());
-        }
-        runs.extend(style);
-        let mut node = OwnedNode::default();
-        node.put(&[&[0]], OwnedNode::leaf(Vec::new(), header));
-        node.put(&[&[1]], OwnedNode::leaf(Vec::new(), bytes));
-        node.put(&[&[0xff], &[1]], OwnedNode::leaf(Vec::new(), runs));
-        node
-    }
     let file = file_with("stored-styles", &[], |root| {
         root.put(&[&[25], &[5], &[22], &[16]], text_node(&[], "Helvetica"));
         let table = uint_segment(TABLE);
@@ -1724,6 +1725,41 @@ fn a_first_find_reads_every_repetition() {
         vec![request("Name", "ship")],
     );
     assert_eq!(answers, (Ok(vec![1, 2]), Ok(vec![1, 2])));
+}
+
+/// The first find uses the client's word keys, the wildcard checks the
+/// actual text, and the related find uses the note's value and both sides
+/// of the join. Task 1 holds styled text in repetition 2, task 2 plain
+/// text in repetition 1.
+#[test]
+fn client_finds_match_styled_text_in_repetitions_and_related_records() {
+    let file = file_with("styled-find", &[], |root| {
+        fixture::set_field_repetitions(root, TABLE, NAME, 2);
+        fixture::add_relationship(
+            root,
+            40,
+            (OCCURRENCE, NAME),
+            0,
+            (fixture::NOTES_OCCURRENCE, fixture::BODY),
+        );
+        for (table, cell) in [(TABLE, NAME * 256 + 2), (fixture::NOTES, fixture::BODY)] {
+            root.put(
+                &[&uint_segment(table), &[5], &[1], &uint_segment(cell)],
+                styled_cell("Ship"),
+            );
+        }
+    });
+    let (port, ca) = host_with(&file.0, None, Server::with_late_index_builds);
+    let mut provider = open(port, &ca);
+    let tasks = layout(&mut provider, "Tasks");
+    let results = [
+        request("Name", "ship"),
+        request("Name", "==*hip*"),
+        request("Notes::Body", "==Ship"),
+    ]
+    .map(|r| find_ids(&mut provider, tasks, vec![r], FindKind::Replace));
+    provider.close();
+    assert_eq!(results, [Ok(vec![1, 2]), Ok(vec![1, 2]), Ok(vec![1, 2])]);
 }
 
 /// `==Ship` compares whole-value keys (query-program.md 7.1, 7.2): " Ship "
@@ -2697,6 +2733,9 @@ fn projected_pages_keep_sort_context_for_lazy_summaries() {
 
     let file = file_with("projected-sort", &[], |root| {
         fixture::add_calculated(root);
+        fixture::add_part(root);
+        // An occurrence of Notes that no relationship links to Tasks.
+        fixture::add_occurrence(root, 0xd0_0006, "Loose notes", fixture::NOTES);
         let table = uint_segment(TABLE);
         let status = uint_segment(fixture::STATUS);
         for (id, group) in [(1, "A"), (2, "B")] {
@@ -2737,7 +2776,10 @@ fn projected_pages_keep_sort_context_for_lazy_summaries() {
             },
         ])
         .unwrap();
-    assert_eq!(data.sorts[&OCCURRENCE].as_ref(), &[fixture::STATUS]);
+    assert_eq!(
+        data.sorts[&OCCURRENCE].as_deref(),
+        Some(&[fixture::STATUS][..])
+    );
     let cache = RefCell::new(data);
     let today = Date::from_ymd(2026, 10, 29).unwrap();
     let summary = FieldId {
@@ -2765,6 +2807,66 @@ fn projected_pages_keep_sort_context_for_lazy_summaries() {
         assert_eq!(total.to_text(&file.cx()).into_string(), "5");
         assert!(!cached.has_missing());
     }
+    // A sort entry the layout's occurrence cannot reach is left out of the
+    // order the found set keeps too (#2120): Status is its first break
+    // field, so GetSummary by Status reads the group's subtotal and a
+    // Status sub-summary has its groups. Before, the left-out entry stood
+    // before Status as an unresolved key: an empty summary, and a report
+    // refused with 3.
+    let loose = SortField::new("Loose notes::Body", SortOrder::Ascending);
+    let by_status = SortField::new("Status", SortOrder::Ascending);
+    provider
+        .change_found_set(tasks, FoundSetChange::Sort(vec![loose.clone(), by_status]))
+        .unwrap();
+    let needs = [
+        CalcNeed::FoundSet {
+            occurrence: OCCURRENCE,
+            table: TABLE,
+        },
+        CalcNeed::Record {
+            table: TABLE,
+            record: 1,
+        },
+        CalcNeed::Record {
+            table: TABLE,
+            record: 2,
+        },
+    ];
+    let data = provider.calc_data(&needs).unwrap();
+    assert_eq!(
+        data.sorts[&OCCURRENCE].as_deref(),
+        Some(&[fixture::STATUS][..])
+    );
+    {
+        let cache = RefCell::new(data);
+        let cached = CachedSource::new(&cache);
+        let file = FileCalc::new(&schema, &cached, today);
+        let total = file
+            .summary(&Context::record(OCCURRENCE, 2), summary, group)
+            .unwrap();
+        assert_eq!(total.to_text(&file.cx()).into_string(), "5");
+        let groups = file.found_groups(OCCURRENCE, &[fixture::STATUS]).unwrap();
+        assert_eq!(groups.breaks, [Some((0, vec![0, 1]))]);
+    }
+    // With every entry left out the records keep their order, sorted by no
+    // field (#628): no break field, yet sorted, so Part, a fraction of
+    // empty values, is 0 on the first record, as on OpenMaker Server
+    // (#2120). Before, the found set's calculations read it as unsorted:
+    // Part was empty.
+    let only_loose = provider
+        .change_found_set(tasks, FoundSetChange::Sort(vec![loose]))
+        .unwrap();
+    assert!(only_loose.sorted);
+    let part = |cache: &RefCell<_>| {
+        let cached = CachedSource::new(cache);
+        let file = FileCalc::new(&schema, &cached, today);
+        let part = file.field_value(OCCURRENCE, 1, fixture::PART, 1).unwrap();
+        part.to_text(&file.cx()).into_string()
+    };
+    assert_eq!(
+        part(&RefCell::new(provider.calc_data(&needs).unwrap())),
+        "0"
+    );
     provider
         .change_found_set(tasks, FoundSetChange::Unsort)
         .unwrap();
@@ -2777,10 +2879,11 @@ fn projected_pages_keep_sort_context_for_lazy_summaries() {
             table: TABLE,
         }])
         .unwrap();
-    assert!(unsorted.sorts[&OCCURRENCE].is_empty());
+    assert_eq!(unsorted.sorts.get(&OCCURRENCE), Some(&None));
     cache.borrow_mut().merge(unsorted);
+    assert_eq!(part(&cache), "");
     let cached = CachedSource::new(&cache);
-    assert!(cached.found_sort(OCCURRENCE).unwrap().is_empty());
+    assert!(cached.found_sort(OCCURRENCE).is_none());
     let file = FileCalc::new(&schema, &cached, today);
     let running = file
         .field_value(OCCURRENCE, 2, fixture::RUNNING, 1)
@@ -2909,13 +3012,42 @@ fn finds_compute_unstored_calculations_and_skip_summaries_and_globals() {
 
 #[test]
 fn a_transaction_commits_both_tables_together_or_nothing() {
-    let file = file("transaction", &[]);
+    let file = file_with("transaction", &[], |root| {
+        fixture::add_calculated(root);
+        // An existing note already names the task the transaction creates.
+        root.put(
+            &[
+                &uint_segment(fixture::NOTES),
+                &[5],
+                &serial::encode(1),
+                &uint_segment(fixture::TASK),
+            ],
+            text_node(&[], "New"),
+        );
+    });
     let (port, ca_pem) = host(&file.0);
     let mut a = open(port, &ca_pem);
     let mut b = open(port, &ca_pem);
     let (tasks, notes) = (layout(&mut a, "Tasks"), layout(&mut a, "Notes"));
     let before = (all_records(&mut b, tasks), all_records(&mut b, notes));
     all_records(&mut a, tasks);
+
+    // A held edit: the page computes its unstored calculations and
+    // summaries over it, as the script's own reads do (#2015). Label is
+    // Name & " (" & Count & ")", Total sums Count over the found set.
+    // Revert Transaction brings the saved values back.
+    let shown = |page: &RecordPage| {
+        [(1, "Count"), (1, "Label"), (1, "Total"), (2, "Total")]
+            .map(|(id, field)| text(page, id, field).map(str::to_owned))
+    };
+    a.begin_transaction(TransactionOptions::default()).unwrap();
+    a.update_record(tasks, 1, values(&[("Count", "42")]))
+        .unwrap();
+    let held = ["42", "Write tests (42)", "47", "47"].map(|v| Some(v.to_owned()));
+    assert_eq!(shown(&all_records(&mut a, tasks)), held);
+    a.revert_transaction().unwrap();
+    let saved = ["3", "Write tests (3)", "8", "8"].map(|v| Some(v.to_owned()));
+    assert_eq!(shown(&all_records(&mut a, tasks)), saved);
 
     // Commit: a change in Tasks, a new record in each table.
     a.begin_transaction(TransactionOptions::default()).unwrap();
@@ -2928,11 +3060,17 @@ fn a_transaction_commits_both_tables_together_or_nothing() {
     // The window sees the transaction's records; the host has none yet. A
     // new one shows what New Record entered, and its stored calculation
     // follows a later change.
+    // The total includes the new record even on a page that omits it.
+    let first = a.records(tasks, 0, 1).unwrap();
+    assert_eq!(text(&first, 1, "Total"), Some("12"));
     let seen = all_records(&mut a, tasks);
     assert_eq!(text(&seen, 1, "Name"), Some("Renamed"));
     assert_eq!(text(&seen, task.id, "Name"), Some("New"));
     assert_eq!(text(&seen, task.id, "Creator"), Some(ACCOUNT));
     assert_eq!(text(&seen, task.id, "Doubled"), Some("8"));
+    assert_eq!(text(&seen, task.id, "Label"), Some("New (4)"));
+    assert_eq!(text(&seen, task.id, "Notes"), Some("1"));
+    assert_eq!(text(&seen, task.id, "Total"), Some("12"));
     assert_eq!(
         (all_records(&mut b, tasks), all_records(&mut b, notes)),
         before
@@ -2945,6 +3083,7 @@ fn a_transaction_commits_both_tables_together_or_nothing() {
     a.commit_transaction(false).unwrap();
     let after = all_records(&mut b, tasks);
     assert_eq!(text(&after, 1, "Name"), Some("Renamed"));
+    assert_eq!(text(&after, task.id, "Notes"), Some("1"));
     // Auto-enter ran at the commit.
     assert_eq!(text(&after, task.id, "Creator"), Some(ACCOUNT));
     assert_eq!(
@@ -2998,6 +3137,7 @@ fn a_windows_record_session_holds_its_new_record_apart_until_commit_or_revert() 
         cells: [(fixture::BODY, Some(body.to_owned()))].into(),
         fields: values(&[("Body", body)]),
         typed: [fixture::BODY].into(),
+        entered: Default::default(),
         skip_validation: false,
         privilege_set: None,
         record_number: None,
@@ -3005,6 +3145,7 @@ fn a_windows_record_session_holds_its_new_record_apart_until_commit_or_revert() 
         single_field_step: false,
         assignments: None,
         assigned_history: None,
+        styled: Default::default(),
     };
     let before = ids_of(&all_records(&mut b, notes));
     all_records(&mut a, notes);
@@ -4161,6 +4302,7 @@ fn missing_index_validation_preserves_script_import_and_skip_options() {
                             cells,
                             fields: FieldChanges::new(),
                             typed: Default::default(),
+                            entered: Default::default(),
                             skip_validation: skip,
                             privilege_set: None,
                             record_number: None,
@@ -4168,6 +4310,7 @@ fn missing_index_validation_preserves_script_import_and_skip_options() {
                             single_field_step: false,
                             assignments: None,
                             assigned_history: None,
+                            styled: Default::default(),
                         })
                         .map(|_| ()),
                     "import" => provider
@@ -4446,6 +4589,7 @@ fn imports_write_every_field_type_with_the_imports_rules() {
         cells: [(DUE, Some(text.to_owned()))].into(),
         fields: FieldChanges::new(),
         typed: [DUE].into(),
+        entered: Default::default(),
         skip_validation: false,
         privilege_set: None,
         record_number: None,
@@ -4453,6 +4597,7 @@ fn imports_write_every_field_type_with_the_imports_rules() {
         single_field_step: false,
         assignments: None,
         assigned_history: None,
+        styled: Default::default(),
     };
     provider.write_record(&script_typed("3/4/26")).unwrap();
     let page = all_records(&mut provider, tasks);
@@ -4517,6 +4662,7 @@ fn script_writes_take_a_scripts_rules_in_and_out_of_transactions() {
             .collect(),
         fields: FieldChanges::new(),
         typed: Default::default(),
+        entered: Default::default(),
         skip_validation: false,
         privilege_set: None,
         record_number: None,
@@ -4524,6 +4670,7 @@ fn script_writes_take_a_scripts_rules_in_and_out_of_transactions() {
         single_field_step: false,
         assignments: None,
         assigned_history: None,
+        styled: Default::default(),
     };
     // A user may not type into Count or Creator.
     let typed = provider

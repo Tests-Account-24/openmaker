@@ -966,6 +966,7 @@ fn insert_field_puts_its_edit_box_where_filemaker_pro_did() {
         .set_layout_parts(om_data::layout_placement::PartsChange {
             layout: u32::try_from(fixture::LAYOUT).unwrap(),
             expected: catalog_revision(&shown),
+            added_top: None,
             change: om_data::layout_placement::PartChange::Add {
                 part_type: 7,
                 size: 22.0,
@@ -1130,6 +1131,36 @@ fn a_portal_drawn_in_layout_mode_is_set_up_and_saved() {
         "portal-03-drawn",
         "the new portal before Save Layout",
     );
+    // A second client moves the stored field while Portal Setup's
+    // choices are still local. The first Save must not place the portal.
+    let mut other = hosted.opened();
+    let layout = u32::try_from(fixture::LAYOUT).unwrap();
+    let shown = other.layout_geometry(layout).unwrap().unwrap();
+    other
+        .set_layout_object_frames(om_data::layout_objects::LayoutObjectFrames {
+            layout,
+            expected: shown.revision.unwrap(),
+            frames: vec![om_data::layout_objects::ObjectFrame {
+                object: 1,
+                frame: rect(150.0, 20.0, 120.0, 22.0),
+            }],
+        })
+        .unwrap();
+    other.close();
+    save_layout(&mut app);
+    common::wait_until(&mut app, "the refusal", |app| app.state().error().is_some());
+    let error = app.state().error().unwrap().to_owned();
+    shot(&mut app, "portal-conflict", &error);
+    common::click(&mut app, "OK");
+    common::wait_until(&mut app, "the refreshed field", |app| {
+        app.state().is_settled() && canvas_frame(app, "Field: Name (object 1)")[0] == 150.0
+    });
+    shot(&mut app, "portal-reloaded", "after dismissing the conflict");
+    assert!(app.state().layout_unsaved(), "{error}");
+    app.get_by_label("New portal Notes");
+    assert!(error.contains("kept"), "{error}");
+
+    // Only an explicit second Save places it on the refreshed layout.
     save_layout(&mut app);
     common::wait_until(&mut app, "the layout saved", |app| {
         assert!(app.state().error().is_none(), "{:?}", app.state().error());
@@ -1155,6 +1186,11 @@ fn a_portal_drawn_in_layout_mode_is_set_up_and_saved() {
     );
     reader.close();
     let layout = om_data::layout_placement::decode(&member).unwrap();
+    assert_eq!(layout.objects.root.len(), 2);
+    assert_eq!(
+        layout.objects.get(1).unwrap().bounds.as_ref().unwrap().left,
+        150.0
+    );
     let portal = layout
         .objects
         .get(*layout.objects.root.last().unwrap())
@@ -1243,6 +1279,16 @@ fn a_web_viewer_drawn_in_layout_mode_is_set_up_and_saved() {
     );
     app.run_steps(3);
     common::wait_for_label(&mut app, drafted);
+    // Saving the viewer clears the placement draft. A field added to it
+    // through the Insert menu would disappear without being saved.
+    let can_insert_field = |app: &mut common::App| {
+        common::open_menu(app, "Insert");
+        let enabled = !app.get_by_label("Field...").accesskit_node().is_disabled();
+        app.key_press(egui::Key::Escape);
+        app.run_steps(2);
+        enabled
+    };
+    assert!(!can_insert_field(&mut app));
     save_layout(&mut app);
     common::wait_until(&mut app, "the layout saved", |app| {
         assert!(app.state().error().is_none(), "{:?}", app.state().error());
@@ -1255,6 +1301,7 @@ fn a_web_viewer_drawn_in_layout_mode_is_set_up_and_saved() {
                 .is_none()
     });
     shot(&mut app, "web-viewer-saved", "the web viewer saved");
+    assert!(can_insert_field(&mut app));
     drop(app);
 
     let mut reader = hosted.opened();
@@ -2474,6 +2521,7 @@ fn add_footer(other: &mut om_provider::NativeProvider) {
         .set_layout_parts(om_data::layout_placement::PartsChange {
             layout: u32::try_from(fixture::LAYOUT).unwrap(),
             expected: catalog_revision(&shown),
+            added_top: None,
             change: om_data::layout_placement::PartChange::Add {
                 part_type: 7,
                 size: 22.0,
@@ -2641,6 +2689,86 @@ fn a_retyped_text_is_kept_when_save_layout_meets_a_changed_layout() {
     assert!(!app.state().layout_unsaved());
 }
 
+#[test]
+fn a_part_added_elsewhere_is_not_the_drop_the_window_sent() {
+    use om_data::layout_placement::{PartChange, PartsChange};
+    let file = form_file();
+    let hosted = hosted::host_file(
+        "part-elsewhere",
+        Path::new(&file.0),
+        fixture::FILE,
+        (ACCOUNT, PASSWORD),
+    );
+    let mut app = open_window(&hosted);
+    common::click(&mut app, "Edit Layout");
+    common::wait_for_label(&mut app, "Body boundary");
+    let tool = app.get_by_label("Part Tool").rect().center();
+    let canvas = app.get_by_label("Layout canvas").rect();
+    drag(&mut app, tool, canvas.min + egui::vec2(200.0, 217.0));
+    common::wait_for_label(&mut app, "Footer");
+    app.get_by_role_and_label(egui::accesskit::Role::RadioButton, "Footer")
+        .click();
+    app.run_steps(2);
+
+    // The other client adds the same kind and height, 20 points lower.
+    let mut other = hosted.opened();
+    let layout = u32::try_from(fixture::LAYOUT).unwrap();
+    let shown = other.layout_member(fixture::LAYOUT).unwrap().unwrap();
+    let resized = other
+        .set_layout_parts(PartsChange {
+            layout,
+            expected: catalog_revision(&shown),
+            added_top: None,
+            change: PartChange::Resize {
+                part: 1,
+                part_type: 4,
+                size: 220.0,
+            },
+        })
+        .unwrap();
+    let add = PartsChange {
+        layout,
+        expected: resized.revision,
+        added_top: Some(220.0),
+        change: PartChange::Add {
+            part_type: 7,
+            size: 17.0,
+        },
+    };
+    let added = other.set_layout_parts(add.clone()).unwrap();
+    assert!(added.changed);
+    // A retry from the actual position still succeeds without a write.
+    let retry = other.set_layout_parts(add).unwrap();
+    assert!(!retry.changed);
+    assert_eq!(retry.revision, added.revision);
+    other.close();
+    common::click(&mut app, "OK");
+    common::wait_until(&mut app, "the competing Footer read", |app| {
+        app.state().is_settled() && app.query_by_label("Footer boundary").is_some()
+    });
+    shot(
+        &mut app,
+        "part-conflict",
+        "The Footer another client added farther down",
+    );
+    let stored = hosted
+        .opened()
+        .layout_member(fixture::LAYOUT)
+        .unwrap()
+        .unwrap();
+    assert_eq!(catalog_revision(&stored), added.revision);
+    let parts = om_data::layout_placement::parts(&stored).unwrap();
+    assert_eq!(
+        (parts[1].part_type, parts[1].top, parts[1].height),
+        (7, 220.0, 17.0)
+    );
+    assert!(
+        app.state().error().is_some_and(|e| e.contains("position")),
+        "{:?}",
+        app.state().error()
+    );
+}
+
 /// Part Setup's Create adds a Header above the body, which moves the body's
 /// field down by its 110 points, and Delete removes it again, each with the
 /// operation `om-author`'s `change_parts` uses
@@ -2729,6 +2857,7 @@ fn part_setup_creates_and_deletes_a_header_and_the_body_boundary_is_dragged() {
         .set_layout_parts(om_data::layout_placement::PartsChange {
             layout: u32::try_from(fixture::LAYOUT).unwrap(),
             expected: catalog_revision(&shown),
+            added_top: None,
             change: om_data::layout_placement::PartChange::Add {
                 part_type: 7,
                 size: 22.0,

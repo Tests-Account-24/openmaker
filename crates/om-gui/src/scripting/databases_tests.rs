@@ -19,8 +19,8 @@ use std::sync::{mpsc, Mutex};
 struct Server {
     refresh_render: Option<RenderLayout>,
     pdf_rows: Vec<i64>,
-    /// Root's second and third layouts, [`unprintable_document`] and
-    /// [`pdf_tests::tabbed_document`].
+    /// Root's second to fourth layouts, [`unprintable_document`],
+    /// [`pdf_tests::tabbed_document`] and [`hidable_unprintable_document`].
     preview_layouts: bool,
     /// The page setup the file stores (`[2, 87]`).
     page_format: Option<Vec<u8>>,
@@ -96,6 +96,7 @@ struct Provider {
     unsettled: Option<FieldChanges>,
     lost: bool,
     found: BTreeMap<u32, MemoryFoundSet>,
+    discarded: Vec<PreparedId>,
     /// The other host and port a file signed in to there is on: its
     /// `fmnet` names there are its own host's files.
     there: Option<(String, u16)>,
@@ -110,6 +111,7 @@ impl Provider {
             unsettled: None,
             lost: false,
             found: BTreeMap::new(),
+            discarded: Vec::new(),
             there: None,
         }
     }
@@ -268,6 +270,7 @@ impl Provider {
         if self.server.lock().unwrap().preview_layouts {
             schema.add_layout(2, "Unprintable", Some(5));
             schema.add_layout(3, "Tabbed", Some(5));
+            schema.add_layout(4, "Unprintable unless hidden", Some(5));
         }
         if pending_peer {
             schema.add_external_occurrence(om_data::host::ExternalOccurrence {
@@ -333,7 +336,12 @@ impl DataProvider for Provider {
         }];
         if self.server.lock().unwrap().preview_layouts {
             layouts.extend(
-                [(2, "Unprintable"), (3, "Tabbed")].map(|(id, name)| LayoutInfo {
+                [
+                    (2, "Unprintable"),
+                    (3, "Tabbed"),
+                    (4, "Unprintable unless hidden"),
+                ]
+                .map(|(id, name)| LayoutInfo {
                     id,
                     name: name.into(),
                 }),
@@ -524,8 +532,21 @@ impl DataProvider for Provider {
             source.set_found_set(
                 5,
                 &rows.iter().map(|id| *id as u64).collect::<Vec<_>>(),
-                Some(&sort),
+                (!sort.is_empty()).then_some(&sort[..]),
             );
+        }
+        let limited_offices = schema.table_of(7).is_some()
+            && schema
+                .authenticated_account
+                .set_access
+                .as_ref()
+                .is_some_and(|access| !access.views_every_record_id(7));
+        if limited_offices {
+            for id in [1, 2] {
+                let mut office = RecordValues::default();
+                office.set(10, 1, Value::text("East"));
+                source.put_record(7, id, office);
+            }
         }
         if let Some(table) = schema.table_of(90) {
             let mut row = RecordValues::default();
@@ -542,7 +563,15 @@ impl DataProvider for Provider {
                 .fetch(&schema, need, &cx)
                 .map_err(|e| DataError::new(e.to_string()))?;
         }
-        Ok(recorder.take())
+        let mut data = recorder.take();
+        // The relationship includes both offices. Only the second is visible.
+        if let Some(first) = data.records.get_mut(&(7, 1)).filter(|_| limited_offices) {
+            *first = Some(Arc::new(RecordValues {
+                no_access: true,
+                ..Default::default()
+            }));
+        }
+        Ok(data)
     }
     fn calc_data_without_scans(
         &mut self,
@@ -575,6 +604,7 @@ impl DataProvider for Provider {
             match layout {
                 2 => return Ok(Some(unprintable_document())),
                 3 => return Ok(Some(pdf_tests::tabbed_document())),
+                4 => return Ok(Some(hidable_unprintable_document())),
                 _ => {}
             }
         }
@@ -619,6 +649,9 @@ impl DataProvider for Provider {
     }
     fn drop_window(&mut self, window: u32) {
         self.note(&format!("drop:{window}"));
+    }
+    fn discard_prepared(&mut self, id: PreparedId) {
+        self.discarded.push(id);
     }
     fn change_found_set(&mut self, _: u32, change: FoundSetChange) -> Result<FoundSet, DataError> {
         if self.file == "Peer.fmp12" && self.server.lock().unwrap().peer_found_fails {
@@ -1123,6 +1156,68 @@ impl Client {
             })
             .collect()
     }
+}
+
+/// Both finds report 401. A window's find keeps the draft for another
+/// attempt. A script's find replaces the found set and drops the row.
+#[test]
+fn a_found_set_change_releases_a_portal_preview_only_when_it_drops_the_row() {
+    use crate::scripting::window::{DraftKey, PreparedDraft, RelatedDraft};
+    use om_data::found::{code, FindKind, FindRequest};
+
+    let mut provider = Provider::new(Default::default(), "Root.fmp12");
+    let mut window = Window::default();
+    window.set_layout(1, Some(0x8001));
+    window.state.record = Some(1);
+    window.state.uncommitted.related.push(RelatedDraft {
+        key: DraftKey::fresh(),
+        occurrence: 0xd00002,
+        table: 0x8002,
+        record: None,
+        cells: BTreeMap::new(),
+        typed: BTreeSet::new(),
+        first_totals: BTreeMap::new(),
+        inserted: BTreeMap::new(),
+        assigned_inputs: BTreeMap::new(),
+        line_display: BTreeMap::new(),
+        reserved: None,
+        matched_cells: BTreeSet::new(),
+        version: None,
+        begun: Some(1),
+        matched: false,
+        initial_number: None,
+        inserted_line: None,
+        creation_parent: None,
+        first_related_key: None,
+        related_self: None,
+        deleted: false,
+        saved: BTreeMap::new(),
+        prepared: Some(PreparedDraft {
+            id: PreparedId(7),
+            values: BTreeMap::new(),
+            over: BTreeMap::new(),
+            context: None,
+        }),
+    });
+    let mut request = FindRequest::default();
+    request.set("Text", "absent");
+    let kind = FindKind::Replace;
+    let requests = vec![request];
+    let manual = FoundSetChange::ManualFind {
+        requests: requests.clone(),
+        kind,
+    };
+    let script = FoundSetChange::Find { requests, kind };
+    let no_match = |result: Result<FoundSet, DataError>| {
+        assert_eq!(result.unwrap_err().code, Some(code::NO_MATCH));
+    };
+    no_match(window.change_found_set(&mut provider, manual));
+    assert_eq!(window.state.uncommitted.related.len(), 1);
+    assert!(provider.discarded.is_empty());
+
+    no_match(window.change_found_set(&mut provider, script));
+    assert!(window.state.uncommitted.related.is_empty());
+    assert_eq!(provider.discarded, [PreparedId(7)]);
 }
 
 /// Commit Transaction run from a window that holds its new record apart
@@ -3749,11 +3844,23 @@ fn refresh_window_retains_cleared_draft_originals_after_reload_failure() {
 }
 
 /// The ordinary report's rows, with a second layout no page of which can
-/// be drawn ([`unprintable_document`]) and a third whose tab panels decide
-/// which can ([`pdf_tests::tabbed_document`]).
+/// be drawn ([`unprintable_document`]), a third whose tab panels decide
+/// which can ([`pdf_tests::tabbed_document`]), and a fourth whose pages
+/// draw only if a hide condition holds ([`hidable_unprintable_document`]).
 pub(super) fn preview_fixture() -> (Box<dyn DataProvider>, impl Fn() -> Vec<String>) {
+    preview_fixture_storing(None)
+}
+
+/// [`preview_fixture`] in a file that stores the page setup `page_format`
+/// (`[2, 87]`), if any.
+pub(super) fn preview_fixture_storing(
+    page_format: Option<Vec<u8>>,
+) -> (Box<dyn DataProvider>, impl Fn() -> Vec<String>) {
     let (provider, events, server) = report_server(false, None);
-    server.lock().unwrap().preview_layouts = true;
+    let mut file = server.lock().unwrap();
+    file.preview_layouts = true;
+    file.page_format = page_format;
+    drop(file);
     (provider, events)
 }
 
@@ -3765,6 +3872,21 @@ fn unprintable_document() -> RenderLayout {
     render.layout.name = "Unprintable".into();
     let text = render.layout.objects.objects.iter_mut().find(|o| o.id == 3);
     text.and_then(|o| o.field_obj.as_mut()).unwrap().num_of_reps = 2;
+    render
+}
+
+/// [`unprintable_document`] as layout 4, its refused field hidden by a
+/// condition that holds on no record: only reading each record shows that
+/// no page draws
+/// ([#2073](https://github.com/OpenMaker-Dev/openmaker/issues/2073)).
+fn hidable_unprintable_document() -> RenderLayout {
+    let mut render = unprintable_document();
+    render.layout.id = 4;
+    render.layout.name = "Unprintable unless hidden".into();
+    let objects = &mut render.layout.objects.objects;
+    let text = objects.iter_mut().find(|o| o.id == 3).unwrap();
+    text.flags |= 0x4;
+    text.calcs.hide = Some(pdf_tests::conditional_formula("0"));
     render
 }
 

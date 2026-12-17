@@ -18,7 +18,9 @@ use std::sync::Arc;
 use egui::{pos2, vec2, Color32, FontId, Rect, Sense};
 use om_data::host::CalcSchema;
 use om_data::runtime::{OwnedNode, WindowOptions};
-use om_data::scripts::display::{calculation_text, field_text, NoStepNames, StepNames, UNKNOWN};
+use om_data::scripts::display::{
+    calculation_text, field_text, other_files_script_text, NoStepNames, StepNames, UNKNOWN,
+};
 use om_data::scripts::specs::{self, SortSpec, StoredRequest};
 use om_data::scripts::{
     bytes_node, flag, step_info, FieldSpec, Location, ParamKind, ParamSchema, ParamValue, RefKind,
@@ -149,10 +151,18 @@ enum Edit {
         /// Layout>` is written even where the step already read as none.
         picked: bool,
     },
-    /// The script key in `mReserved` (serial id).
+    /// The script key in `mReserved` (serial id) of a script of this
+    /// file.
     Script {
         value: Option<u64>,
         was: Option<u64>,
+        /// The step text's `“Script” from file: “File”` for a stored script
+        /// of another file, shown until a script is picked. That file's id
+        /// names no script of this file, so `value` and `was` are then
+        /// `None`: no script of this file is shown or preselected, and only
+        /// a pick writes the step (a script of this file, the file
+        /// reference removed).
+        other_file: Option<String>,
     },
     /// A table occurrence at `[00 n, 11]`, or a base table key in
     /// `mReserved` (Truncate Table).
@@ -370,14 +380,18 @@ pub(super) fn companion_flags(p: &ParamSchema) -> u32 {
 fn field_target(step: &ScriptStep, slot: u16) -> Option<FieldTarget> {
     let spec = step.slot_field_spec(slot)?;
     if spec.is_variable() {
-        return Some(FieldTarget::Variable(
-            step.text(VARIABLE_NAME_SLOT + slot).unwrap_or_default(),
-        ));
+        return Some(FieldTarget::Variable {
+            name: step.text(VARIABLE_NAME_SLOT + slot).unwrap_or_default(),
+            repetition: (step.id() == 131 && slot == 0).then(|| spec.repetition()),
+        });
     }
     Some(FieldTarget::Field {
         occurrence: spec.table().id()?,
         field: spec.field().id()?,
-        repetition: spec.repetition(),
+        repetition: match spec.repetition() {
+            0 if step.id() == 131 && step.calculation(10).is_none() => 1,
+            n => n,
+        },
     })
 }
 
@@ -470,6 +484,13 @@ impl StepOptions {
         let title = format!("\"{}\" Options", step.name());
         let description = match id {
             145 => GO_TO_OBJECT.to_owned(),
+            249 => {
+                let field = step.field_spec().map_or_else(
+                    || "the active field".to_owned(),
+                    |spec| field_text(&spec, step_names(&names)),
+                );
+                format!("Replaces values in every record in the found set. Leave the target blank to use {field}.")
+            }
             _ => step_info(id)
                 .map(|info| info.description.clone())
                 .unwrap_or_default(),
@@ -696,11 +717,16 @@ impl StepOptions {
                         return Err("This field cannot be stored in a step.".into());
                     };
                     step.set_field_spec(*slot, Some(FieldSpec::new(table, field, *repetition)));
-                    if matches!(was, Some(FieldTarget::Variable(_))) {
+                    if matches!(was, Some(FieldTarget::Variable { .. })) {
                         step.set_text(VARIABLE_NAME_SLOT + slot, None);
                     }
                 }
-                FieldTarget::Variable(name) => step.set_variable_target(*slot, name),
+                FieldTarget::Variable { name, repetition } => {
+                    step.set_variable_target(*slot, name);
+                    if let Some(n) = repetition {
+                        step.set_field_spec(*slot, Some(FieldSpec::variable(*n)));
+                    }
+                }
             },
             Edit::Layout {
                 value: Some(id),
@@ -739,9 +765,12 @@ impl StepOptions {
                         .map_err(|e| e.0)?;
                 }
             }
+            // `was` is `None` for another file's script, so picking this
+            // file's script with the same id repoints the step too.
             Edit::Script {
                 value: Some(id),
                 was,
+                ..
             } if Some(*id) != *was => {
                 step.set_script_key(StoredKey::from_serial_id(*id));
                 // A script of this file: no file reference to another one.
@@ -918,6 +947,26 @@ impl StepOptions {
 
     /// Whether row `i` is shown (its condition holds).
     fn visible(&self, i: usize) -> bool {
+        // Set Field also exposes the old formula as a separate row. A
+        // fixed choice in Specify Field supersedes that row on OK.
+        if self.original.id() == 76
+            && matches!(self.rows[i].edit, Edit::Calculation { slot: 10, .. })
+            && self.rows.iter().any(|r| {
+                matches!(
+                    r.edit,
+                    Edit::Field {
+                        was: Some(FieldTarget::Field { repetition: 0, .. }),
+                        value: Some(FieldTarget::Field {
+                            repetition: 1..,
+                            ..
+                        }),
+                        ..
+                    }
+                )
+            })
+        {
+            return false;
+        }
         match self.rows[i].when {
             Some((row, values)) => self.rows[row]
                 .edit
@@ -991,7 +1040,14 @@ impl StepOptions {
         let names = step_names(&self.names);
         match edit {
             Edit::Field { value, .. } => match value {
-                Some(FieldTarget::Variable(name)) => name.clone(),
+                Some(FieldTarget::Variable { name, repetition }) => match repetition {
+                    Some(n) if *n > 1 => format!("{name}[{n}]"),
+                    Some(0) => self.original.calculation(10).map_or_else(
+                        || name.clone(),
+                        |c| format!("{name}[{}]", self.calc_text(&c)),
+                    ),
+                    _ => name.clone(),
+                },
                 Some(FieldTarget::Field {
                     occurrence,
                     field,
@@ -1012,6 +1068,10 @@ impl StepOptions {
             Edit::Script {
                 value: Some(id), ..
             } => names.script_name(*id).unwrap_or(UNKNOWN).to_owned(),
+            Edit::Script {
+                other_file: Some(text),
+                ..
+            } => text.clone(),
             Edit::Table { aliases, value, .. } => match (value, aliases) {
                 (Some(id), Some(_)) => names
                     .calc_names()
@@ -1031,12 +1091,24 @@ impl StepOptions {
         let names = self.names.clone();
         self.nested = match &self.rows[row].edit {
             Edit::Calculation {
-                text, specified, ..
+                slot,
+                text,
+                was,
+                specified,
+                ..
             } => {
-                // The text as typed, when it compiles; else the stored one.
+                // Reopening a stored calculation must also restore the
+                // occurrence of its unqualified fields.
                 let shown = specified
                     .clone()
                     .filter(|c| self.calc_text(c) == *text)
+                    .or_else(|| {
+                        if text == was {
+                            super::editable_calculation(&self.original, *slot)
+                        } else {
+                            None
+                        }
+                    })
                     .or_else(|| calculation::compile(text, names.as_deref()).ok());
                 Some(Nested::Calculation {
                     row,
@@ -1047,10 +1119,24 @@ impl StepOptions {
                     )),
                 })
             }
-            Edit::Field { target, value, .. } => Some(Nested::Field {
-                row,
-                dialog: Box::new(SpecifyField::new(names, value.clone(), *target)),
-            }),
+            Edit::Field {
+                target,
+                value,
+                slot,
+                ..
+            } => {
+                let mut dialog = SpecifyField::new(names, value.clone(), *target);
+                if *slot == 0 && matches!(self.original.id(), 17 | 76 | 131) {
+                    dialog.inline_repetition(
+                        self.original.id() == 131,
+                        self.original.calculation(10).map(|c| self.calc_text(&c)),
+                    );
+                }
+                Some(Nested::Field {
+                    row,
+                    dialog: Box::new(dialog),
+                })
+            }
             Edit::Layout { value, .. } => Some(Nested::List {
                 row,
                 dialog: Box::new(if self.original.id() == 74 {
@@ -1438,7 +1524,7 @@ impl StepOptions {
                     }
                     true
                 }
-                Some(CalcOutcome::Cancel) => true,
+                Some(CalcOutcome::Keep) => true,
                 None => false,
             },
             Nested::Field { row, dialog } => match dialog.show(ctx, true) {
@@ -1615,8 +1701,7 @@ fn rows(step: &ScriptStep, names: &Option<Arc<CalcSchema>>) -> Vec<Row> {
     let id = step.id();
     let parameters = step.parameters();
     let calc_text = |slot: u16| {
-        step.calculation(slot)
-            .map(|c| calculation_text(&c, step_names(names)))
+        super::editable_calculation(step, slot).map(|c| calculation_text(&c, step_names(names)))
     };
     let mut rows: Vec<Row> = Vec::new();
     let mut skip: Vec<usize> = Vec::new();
@@ -2469,9 +2554,22 @@ fn rows(step: &ScriptStep, names: &Option<Arc<CalcSchema>>) -> Vec<Row> {
                 }
             }
             ParamKind::Script if p.storage.contains(&Location::Reserved(RefKind::Script)) => {
-                let value = step.script_id();
-                if !matches!(id, 1 | 164) {
-                    rows.push(row("Script", Edit::Script { value, was: value }));
+                // Another file's script id names none of this file's.
+                let other_file = other_files_script_text(step, step_names(names));
+                let value = step.script_id().filter(|_| other_file.is_none());
+                let script = Edit::Script {
+                    value,
+                    was: value,
+                    other_file,
+                };
+                if id == 210 && (step.list_value(1) == Some(1) || step.calculation(1).is_some()) {
+                    // Perform Script on Server with Callback by name, as its
+                    // step text reads it: the row has no From list choice,
+                    // and a picked script would be stored beside the name
+                    // the runtime follows. Kept as stored.
+                    rows.push(row("Script", Edit::Kept));
+                } else if !matches!(id, 1 | 164) {
+                    rows.push(row("Script", script));
                 } else {
                     // Perform Script: from the list or by a name calculation.
                     let legacy_name =
@@ -2487,7 +2585,7 @@ fn rows(step: &ScriptStep, names: &Option<Arc<CalcSchema>>) -> Vec<Row> {
                     ));
                     rows.push(Row {
                         when: Some((by, &[0])),
-                        ..row("Script", Edit::Script { value, was: value })
+                        ..row("Script", script)
                     });
                     if let Some(name) = schema
                         .params

@@ -253,6 +253,32 @@ fn refused_edits_leave_the_file_as_it_was() {
     assert_eq!(twins["kind"], "ambiguous_reference");
     assert_eq!(twins["details"]["candidates"].as_array().unwrap().len(), 2);
 
+    // A file the host has none open of: its Open is refused with
+    // `kFileNotFound`, which is not_found, not a connection error.
+    let mut unhosted = target(&host, ACCOUNT, PASSWORD);
+    unhosted.file = "Missing.fmp12".into();
+    let missing = error(Service::new(unhosted).handle(&Command::Inspect(InspectParams::default())));
+    assert_eq!(missing["kind"], "not_found", "{missing:#}");
+    assert!(text(&missing["message"]).contains("has no open file of that name"));
+    assert_eq!(missing["details"]["status"], 0x4fb5);
+    // The provider forgets that refusal when its next open sends no Open,
+    // as one with no file name does.
+    {
+        let mut provider = om_provider::NativeProvider::new(tls(&host));
+        let mut connection = om_data::Connection {
+            host: "127.0.0.1".into(),
+            port: host.port,
+            file: "Missing.fmp12".into(),
+            account: ACCOUNT.into(),
+            password: PASSWORD.into(),
+        };
+        assert!(provider.open_metadata(&connection).is_err());
+        assert_eq!(provider.refused_open(), Some(0x4fb5));
+        connection.file.clear();
+        assert!(provider.open_metadata(&connection).is_err());
+        assert_eq!(provider.refused_open(), None);
+    }
+
     // Another user has the script open, as FileMaker Pro's Script
     // Workspace holds it.
     let (mut other, _) = session(&host, "Other desk", ACCOUNT, PASSWORD);
@@ -1699,7 +1725,9 @@ fn bulk_source_is_listed_in_pages_and_searched() {
     );
     assert_eq!(
         all["totals"],
-        json!({"scripts": 4, "fields": 4, "custom_functions": 1})
+        json!({"scripts": 4, "fields": 4, "custom_functions": 1, "layouts": 0,
+               "layout_objects": 0, "table_view_objects": 0, "value_lists": 0,
+               "custom_menus": 0})
     );
     for item in &items[..4] {
         let one = get(&mut service, text(&item["ref"]));
@@ -1986,6 +2014,55 @@ fn bulk_source_pages_fit_max_bytes_and_cursors_hold() {
         }
     }
 
+    // A first match that does not fit beside the page's own fields at
+    // their largest, all kinds searched, is sized once they are known, and
+    // listed alone: a label named with 75 wide characters, hidden when
+    // "Ping" & "Ping".
+    let mut labeled = form_tree();
+    let mut ctx = om_formula::Context::new(&names);
+    ctx.occurrence = Some(fixture::OCCURRENCE);
+    let pings = "\"Ping\" & \"Ping\"";
+    let compiled = om_formula::compile(pings, &ctx).unwrap();
+    let hide = om_scripts::Calculation {
+        context: Some(om_formula::Key::from_id(fixture::OCCURRENCE).0),
+        formatted: Some(om_formula::formatted::encode(&compiled.tokens)),
+        polish: Some(om_formula::polish::encode(&compiled.expr)),
+    };
+    let label = [
+        &[4][..],
+        &[5],
+        &uint_segment(fixture::LAYOUT),
+        &[5],
+        &serial::encode(NAME_LABEL),
+    ];
+    labeled.put(&[&label[..], &[&[0x8d]]].concat(), hide.encode(&[]));
+    let wide = "界".repeat(75);
+    labeled.put(
+        &[&label[..], &[&[0x10]]].concat(),
+        om_scripts::text_node(&[], &wide),
+    );
+    let file = TempFile::from_tree("author-bulk-label", &labeled);
+    let copy = common::host(&file, "OpenMaker Server test");
+    let mut copied = Service::new(target(&copy, ACCOUNT, PASSWORD));
+    let mut cursor = None;
+    let mut columns = Vec::new();
+    loop {
+        let page = ok(search(&mut copied, "Ping", None, Some(1_000), cursor));
+        fits(&page);
+        assert_eq!((&page["total"], &page["listed"]), (&json!(2), &json!(1)));
+        let hit = &page["matches"][0];
+        assert_eq!(
+            (text(&hit["name"]), text(&hit["line_text"])),
+            (&*wide, pings)
+        );
+        columns.push(hit["column"].clone());
+        cursor = page["next_cursor"].as_str().map(str::to_owned);
+        if cursor.is_none() {
+            break;
+        }
+    }
+    assert_eq!(columns, [2, 11]);
+
     // Custom functions alone are read from what the connection holds only
     // once the host answers: with the host stopped and its connections
     // closed, neither command gives the copy.
@@ -2006,4 +2083,536 @@ fn bulk_source_pages_fit_max_bytes_and_cursors_hold() {
         ..SearchSourceParams::default()
     }));
     assert_eq!(error(found)["kind"], "connection");
+}
+
+/// A layout object's formulas are source: `search_source` finds a field's
+/// name in the Name field's hide condition and conditional format, each
+/// placed by the object's reference, its part and the format's index, and
+/// in a button's calculated icon (`KButtonIconSvgCalc`, key `0x91`), and
+/// `get_source` lists them with their context. So are the other stored
+/// formulas that name it (calc-encoding.md 8): a table view object's
+/// trigger parameter, keyed apart from the layout's objects and named by
+/// its own attributes; a container field's external storage path and
+/// display names; a calculated value list's calculation, but not one kept
+/// by a list of field values, nor a storage path kept by a field stored in
+/// the file; and a custom menu item's name and install-when formulas,
+/// which have no context. A field stored externally with no path lists
+/// the path as unreadable.
+#[test]
+fn bulk_source_reads_layout_formulas() {
+    use om_author::api::{SearchSourceParams, SourceKind, SourceParams};
+    use om_hbam::slot::uint_segment;
+    use om_hbam::OwnedNode;
+    use om_layout::encode;
+    use serde_json::json;
+
+    const OBJECT: &str = "layout_object:1.2@Tasks.fmp12";
+    const ICON_BUTTON: u64 = 4;
+    const BUTTON: &str = "layout_object:1.4@Tasks.fmp12";
+    const COLUMN: &str = "table_view_object:1.2@Tasks.fmp12";
+    const ATTACHMENT: u64 = 50;
+    const ATTACHED: &str = "field:32769.50@Tasks.fmp12";
+    const SCAN: u64 = 51;
+    const LIST: &str = "value_list:6@Tasks.fmp12";
+    const MENU: &str = "custom_menu:1@Tasks.fmp12";
+    let mut root = form_tree();
+    let names = fixture::names();
+    let mut ctx = om_formula::Context::new(&names);
+    ctx.occurrence = Some(fixture::OCCURRENCE);
+    let formula = |text: &str| {
+        let compiled = om_formula::compile(text, &ctx).unwrap();
+        om_scripts::Calculation {
+            context: Some(om_formula::Key::from_id(fixture::OCCURRENCE).0),
+            formatted: Some(om_formula::formatted::encode(&compiled.tokens)),
+            polish: Some(om_formula::polish::encode(&compiled.expr)),
+        }
+        .encode(&[])
+    };
+    let (layout, object) = (uint_segment(fixture::LAYOUT), serial::encode(NAME_FIELD));
+    let attributes: [&[u8]; 5] = [&[4], &[5], &layout, &[5], &object];
+    // Hide object when (141), and conditional format 1 (138, 00 01, 5).
+    root.put(
+        &[&attributes[..], &[&[0x8d]]].concat(),
+        formula("IsEmpty ( Tasks::Name )"),
+    );
+    root.put(
+        &[&attributes[..], &[&[0x8a], &[0, 1], &[5]]].concat(),
+        formula("Length ( Tasks::Name ) > 20"),
+    );
+    // A button with the "Calculated icon" flag 0x4 (layout-model.md
+    // 5.3.4), its icon formula at 0x91.
+    let store_path: [&[u8]; 4] = [&[4], &[5], &layout, &[7]];
+    let store = root.at(&store_path).and_then(|n| n.value.clone()).unwrap();
+    let mut flags = Vec::new();
+    encode::uint(1, 0x4, &mut flags);
+    let mut button = Vec::new();
+    encode::uint(1, u64::from(encode::BUTTON), &mut button);
+    encode::uint(2, ICON_BUTTON, &mut button);
+    encode::bytes(16, &flags, &mut button);
+    let store = encode::append_to_store(&store, &[ICON_BUTTON], &[button]);
+    root.put(&store_path, om_hbam::OwnedNode::leaf(Vec::new(), store));
+    root.put(
+        &[
+            &[4],
+            &[5],
+            &layout,
+            &[5],
+            &serial::encode(ICON_BUTTON),
+            &[0x91],
+        ],
+        formula("\"<svg/>\" & Tasks::Name"),
+    );
+    // The table view's column 2 (layout-model.md 10.14), its OnObjectExit
+    // parameter naming the field.
+    let column = encode::field_object(
+        NAME_FIELD,
+        &om_layout::Rect::default(),
+        serial::decode(&uint_segment(fixture::OCCURRENCE)).unwrap(),
+        fixture::NAME,
+    );
+    let view: [&[u8]; 4] = [&[4], &[5], &layout, &[0x0d]];
+    let columns = encode::append_to_store(&[], &[NAME_FIELD], &[column]);
+    root.put(
+        &[&view[..], &[&[7]]].concat(),
+        om_scripts::bytes_node(&[], &columns),
+    );
+    let trigger: [&[u8]; 6] = [&[5], &object, &[0x30], &[5], &[0, 2], &[0x31]];
+    root.put(&[&view[..], &trigger].concat(), formula("Tasks::Name"));
+    root.put(
+        &[&view[..], &[&[5], &object, &[0x10]]].concat(),
+        om_scripts::text_node(&[], "Name column"),
+    );
+    // Attachment, stored externally, with its path and display names; a
+    // path kept on Name, stored in the file.
+    let in_tasks = (fixture::TABLE, fixture::OCCURRENCE);
+    fixture::add_field(
+        &mut root,
+        fixture::TABLE,
+        ATTACHMENT,
+        "Attachment",
+        1,
+        6,
+        0,
+        0x3000,
+        0,
+    );
+    // Scan, stored externally with no path stored.
+    fixture::add_field(&mut root, fixture::TABLE, SCAN, "Scan", 1, 6, 0, 0x3000, 0);
+    for (field, key, text) in [
+        (ATTACHMENT, 0x27, "\"Tasks/\" & Tasks::Name"),
+        (ATTACHMENT, 0x31, "Upper ( Tasks::Name )"),
+        (fixture::NAME, 0x27, "Tasks::Name"),
+    ] {
+        fixture::add_formula(&mut root, &names, in_tasks, field, key, text);
+    }
+    // Value list 6 calculated (type 3, no fields, the separator " " as
+    // `fixture::code_in_list_of` spells it; file-metadata.md 6.2), and
+    // list 5 of Name's values keeping one.
+    fixture::code_in_names_list(&mut root);
+    root.put(&[&[0x21], &[5], &[5], &[5]], formula("Tasks::Name"));
+    let calculated = vec![3, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, b' '];
+    let list: [&[u8]; 3] = [&[0x21], &[5], &[6]];
+    root.put(
+        &[&list[..], &[&[0x10]]].concat(),
+        om_scripts::text_node(&[], "Task Names"),
+    );
+    root.put(
+        &[&list[..], &[&[2]]].concat(),
+        OwnedNode::leaf(Vec::new(), calculated),
+    );
+    root.put(
+        &[&list[..], &[&[5]]].concat(),
+        formula("List ( Tasks::Name )"),
+    );
+    // Custom menu 1's item 1: its name and install-when formulas
+    // (calc-encoding.md 8.1), with no context as FileMaker stores them.
+    let menu: [&[u8]; 3] = [&[0x41], &[5], &[1]];
+    root.put(
+        &[&menu[..], &[&[0x10]]].concat(),
+        om_scripts::text_node(&[], "Tasks"),
+    );
+    for (key, text) in [
+        (0x10, "\"Rename \" & Tasks::Name"),
+        (0x25, "not IsEmpty ( Tasks::Name )"),
+    ] {
+        let mut node = formula(text);
+        node.set_child(OwnedNode::leaf(
+            vec![4],
+            om_scripts::Calculation::NO_CONTEXT.to_vec(),
+        ));
+        root.put(&[&menu[..], &[&[5], &[1], &[key]]].concat(), node);
+    }
+    let file = TempFile::from_tree("author-bulk-layouts", &root);
+    let host = host(&file, "OpenMaker Server test");
+    let mut service = Service::new(target(&host, ACCOUNT, PASSWORD));
+
+    // A page a match: the cursor goes on within the object, part by part.
+    let mut cursor = None;
+    let mut found = Vec::new();
+    loop {
+        let page = ok(service.handle(&Command::SearchSource(SearchSourceParams {
+            text: "Tasks::Name".into(),
+            limit: Some(1),
+            cursor,
+            ..SearchSourceParams::default()
+        })));
+        found.extend(page["matches"].as_array().unwrap().iter().cloned());
+        cursor = page["next_cursor"].as_str().map(str::to_owned);
+        if cursor.is_none() {
+            break;
+        }
+    }
+    let on_layout: Vec<&Value> = found.iter().filter(|m| m["ref"] == OBJECT).collect();
+    assert!(found.iter().any(|m| m["kind"] == "script"), "{found:#?}");
+    assert_eq!(
+        on_layout,
+        [
+            &json!({"ref": OBJECT, "kind": "layout_object", "name": null, "layout": "Tasks",
+                    "part": "conditional_format", "index": 1, "line": 1, "column": 10,
+                    "line_text": "Length ( Tasks::Name ) > 20"}),
+            &json!({"ref": OBJECT, "kind": "layout_object", "name": null, "layout": "Tasks",
+                    "part": "hide_condition", "line": 1, "column": 11,
+                    "line_text": "IsEmpty ( Tasks::Name )"}),
+        ]
+    );
+    // The other stored formulas, in listing order; none kept on Name.
+    let stored: Vec<&Value> = found
+        .iter()
+        .filter(|m| [ATTACHED, COLUMN, LIST, MENU].contains(&text(&m["ref"])))
+        .collect();
+    assert_eq!(
+        stored,
+        [
+            &json!({"ref": ATTACHED, "kind": "field", "name": "Attachment", "table": "Tasks",
+                    "part": "storage_path", "line": 1, "column": 12,
+                    "line_text": "\"Tasks/\" & Tasks::Name"}),
+            &json!({"ref": ATTACHED, "kind": "field", "name": "Attachment", "table": "Tasks",
+                    "part": "display_names", "line": 1, "column": 9,
+                    "line_text": "Upper ( Tasks::Name )"}),
+            &json!({"ref": COLUMN, "kind": "table_view_object", "name": "Name column",
+                    "layout": "Tasks", "part": "script_trigger", "index": 2, "event": "OnObjectExit", "line": 1,
+                    "column": 1, "line_text": "Tasks::Name"}),
+            &json!({"ref": LIST, "kind": "value_list", "name": "Task Names",
+                    "part": "calculation", "line": 1, "column": 8,
+                    "line_text": "List ( Tasks::Name )"}),
+            &json!({"ref": MENU, "kind": "custom_menu", "name": "Tasks", "part": "item_name",
+                    "index": 1, "line": 1, "column": 13,
+                    "line_text": "\"Rename \" & Tasks::Name"}),
+            &json!({"ref": MENU, "kind": "custom_menu", "name": "Tasks",
+                    "part": "item_install_when", "index": 1, "line": 1, "column": 15,
+                    "line_text": "not IsEmpty ( Tasks::Name )"}),
+        ]
+    );
+    let name_field = "field:32769.1@Tasks.fmp12";
+    assert!(!found.iter().any(|m| m["ref"] == name_field), "{found:#?}");
+    let on_button: Vec<&Value> = found.iter().filter(|m| m["ref"] == BUTTON).collect();
+    assert_eq!(
+        on_button,
+        [
+            &json!({"ref": BUTTON, "kind": "layout_object", "name": null, "layout": "Tasks",
+                 "part": "calculated_icon", "line": 1, "column": 12,
+                 "line_text": "\"<svg/>\" & Tasks::Name"})
+        ]
+    );
+
+    let listed = ok(service.handle(&Command::GetSource(SourceParams {
+        include: Some(vec![SourceKind::Layouts]),
+        ..SourceParams::default()
+    })));
+    let tasks = json!({"ref": "occurrence:13631489@Tasks.fmp12", "name": "Tasks"});
+    assert_eq!(listed["totals"]["layout_objects"], 2);
+    assert_eq!(listed["totals"]["table_view_objects"], 1);
+    let layout = json!({"ref": "layout:1@Tasks.fmp12", "name": "Tasks"});
+    assert_eq!(
+        listed["items"],
+        json!([{
+            "kind": "layout_object", "ref": OBJECT, "key": NAME_FIELD, "name": null,
+            "object_kind": "field", "layout": layout,
+            "formulas": [
+                {"part": "conditional_format", "index": 1, "context": tasks,
+                 "text": "Length ( Tasks::Name ) > 20"},
+                {"part": "hide_condition", "context": tasks, "text": "IsEmpty ( Tasks::Name )"},
+            ],
+        }, {
+            "kind": "layout_object", "ref": BUTTON, "key": ICON_BUTTON, "name": null,
+            "object_kind": "button", "layout": layout,
+            "formulas": [
+                {"part": "calculated_icon", "context": tasks,
+                 "text": "\"<svg/>\" & Tasks::Name"},
+            ],
+        }, {
+            "kind": "table_view_object", "ref": COLUMN, "key": NAME_FIELD, "name": "Name column",
+            "object_kind": "field", "layout": layout,
+            "formulas": [
+                {"part": "script_trigger", "index": 2, "event": "OnObjectExit",
+                 "context": tasks, "text": "Tasks::Name"},
+            ],
+        }])
+    );
+    let listed = ok(service.handle(&Command::GetSource(SourceParams {
+        include: Some(vec![SourceKind::CustomMenus, SourceKind::ValueLists]),
+        ..SourceParams::default()
+    })));
+    assert_eq!(
+        listed["items"],
+        json!([{
+            "kind": "value_list", "ref": LIST, "id": 6, "name": "Task Names",
+            "formulas": [{"part": "calculation", "context": tasks,
+                          "text": "List ( Tasks::Name )"}],
+        }, {
+            "kind": "custom_menu", "ref": MENU, "id": 1, "name": "Tasks",
+            "formulas": [
+                {"part": "item_name", "index": 1, "context": null,
+                 "text": "\"Rename \" & Tasks::Name"},
+                {"part": "item_install_when", "index": 1, "context": null,
+                 "text": "not IsEmpty ( Tasks::Name )"},
+            ],
+        }])
+    );
+
+    // Pages of one object walk every kind once, by their cursors.
+    let all = ok(service.handle(&Command::GetSource(SourceParams::default())));
+    let items = all["items"].as_array().unwrap();
+    let refs: Vec<&str> = items.iter().map(|i| text(&i["ref"])).collect();
+    assert!(refs.ends_with(&[BUTTON, COLUMN, LIST, MENU]), "{refs:?}");
+    let attached = items.iter().find(|i| i["ref"] == ATTACHED).unwrap();
+    assert_eq!(
+        attached["formulas"],
+        json!([
+            {"part": "storage_path", "context": tasks, "text": "\"Tasks/\" & Tasks::Name"},
+            {"part": "display_names", "context": tasks, "text": "Upper ( Tasks::Name )"},
+        ])
+    );
+    let scan = items.iter().find(|i| i["id"] == SCAN).unwrap();
+    assert_eq!(
+        scan["formulas"],
+        json!([{"part": "storage_path", "context": null, "text": null,
+                "unreadable": "the field is stored externally but stores no path formula"}])
+    );
+    let mut cursor = None;
+    let mut paged = Vec::new();
+    loop {
+        let page = ok(service.handle(&Command::GetSource(SourceParams {
+            limit: Some(1),
+            cursor,
+            ..SourceParams::default()
+        })));
+        paged.extend(
+            page["items"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|i| i["ref"].clone()),
+        );
+        cursor = page["next_cursor"].as_str().map(str::to_owned);
+        if cursor.is_none() {
+            break;
+        }
+    }
+    assert_eq!(paged.iter().map(text).collect::<Vec<_>>(), refs);
+}
+
+/// What a bulk read of layouts bounds: a formula stored without its
+/// formatted text whose names print it past 16 MiB is not searched, one
+/// past 16 MiB only as JSON is; a trigger whose event is not keyed by two
+/// bytes is listed with no index and not searched, so it takes no other
+/// trigger's place; a layout of more than 100,000 objects, its store
+/// keyed `00 07`, is counted, not decoded, and said so, as is a layout
+/// whose objects, or whose table view's objects, repeat an id; a custom
+/// menu item's formula whose stored text passes 1 MiB is not decoded, so
+/// not searched.
+#[test]
+fn bulk_source_bounds_layout_formulas() {
+    use om_author::api::{SearchSourceParams, SourceKind, SourceParams};
+    use om_hbam::slot::uint_segment;
+    use om_layout::encode;
+    use serde_json::json;
+
+    const TASKS: &str = "layout:1@Tasks.fmp12";
+    const LABEL: &str = "layout_object:1.1@Tasks.fmp12";
+    const RECTANGLE: &str = "layout_object:1.3@Tasks.fmp12";
+    const NOTES: &str = "layout:2@Tasks.fmp12";
+    const COPIES: &str = "layout:3@Tasks.fmp12";
+    const LENGTHY: u64 = 40;
+    const SLASHED: u64 = 41;
+    let mut root = form_tree();
+    let mut names = fixture::names();
+    // Compiled with a short name, read with its stored one.
+    names.add_field(fixture::TABLE, LENGTHY, "Lengthy");
+    names.add_field(fixture::TABLE, SLASHED, "Slashed");
+    let mut ctx = om_formula::Context::new(&names);
+    ctx.occurrence = Some(fixture::OCCURRENCE);
+    let context = Some(om_formula::Key::from_id(fixture::OCCURRENCE).0);
+    let formula = |text: &str| {
+        let compiled = om_formula::compile(text, &ctx).unwrap();
+        om_scripts::Calculation {
+            context: context.clone(),
+            formatted: Some(om_formula::formatted::encode(&compiled.tokens)),
+            polish: Some(om_formula::polish::encode(&compiled.expr)),
+        }
+        .encode(&[])
+    };
+    let tasks = uint_segment(fixture::LAYOUT);
+    let notes = uint_segment(fixture::NOTES_LAYOUT);
+
+    // The rectangle hides when a field of 20,000 characters, named 900
+    // times, is empty: 18,000,000 bytes as text, from a formula stored
+    // without its formatted text.
+    let lengthy = format!("Lengthy{}", "x".repeat(19_993));
+    fixture::add_field(&mut root, fixture::TABLE, LENGTHY, &lengthy, 1, 1, 0, 0, 0);
+    let group = format!("( {} )", vec!["Lengthy"; 30].join(" & "));
+    let compiled = om_formula::compile(&vec![group; 30].join(" & "), &ctx).unwrap();
+    let compiled_only = om_scripts::Calculation {
+        context: context.clone(),
+        formatted: None,
+        polish: Some(om_formula::polish::encode(&compiled.expr)),
+    };
+    root.put(
+        &[
+            &[4],
+            &[5],
+            &tasks,
+            &[5],
+            &serial::encode(FOOT_RECTANGLE),
+            &[0x8d],
+        ],
+        compiled_only.encode(&[]),
+    );
+    // The label hides by "Ping" and a field of 10,000 characters, most of
+    // them backslashes, named 900 times: about 9,000,000 bytes as text,
+    // twice that as JSON.
+    let slashed = format!("Slashed{}", "\\".repeat(9_993));
+    fixture::add_field(&mut root, fixture::TABLE, SLASHED, &slashed, 1, 1, 0, 0, 0);
+    let group = format!("( {} )", vec!["Slashed"; 30].join(" & "));
+    let text = format!("\"Ping\" & {}", vec![group; 30].join(" & "));
+    let compiled = om_formula::compile(&text, &ctx).unwrap();
+    let compiled_only = om_scripts::Calculation {
+        context: context.clone(),
+        formatted: None,
+        polish: Some(om_formula::polish::encode(&compiled.expr)),
+    };
+    root.put(
+        &[
+            &[4],
+            &[5],
+            &tasks,
+            &[5],
+            &serial::encode(NAME_LABEL),
+            &[0x8d],
+        ],
+        compiled_only.encode(&[]),
+    );
+    // The Tasks layout's OnLayoutEnter (`00 65`) and an event keyed by one
+    // byte (`65`), each with the parameter "Ping".
+    for event in [&[0, 0x65][..], &[0x65]] {
+        root.put(
+            &[&[4], &[5], &tasks, &[0x30], &[5], event, &[0x31]],
+            formula("\"Ping\""),
+        );
+    }
+    // The Notes layout with 100,001 rectangles, about 800 KB, its store
+    // keyed `00 07`, the number 7 as decoding reads it, the first
+    // rectangle hidden by a formula that holds "Ping"; and a Copies
+    // layout of three rectangles that each have the id 1, hidden by it.
+    let rectangles = |keys: &mut dyn Iterator<Item = u64>| {
+        let mut store = Vec::new();
+        for key in keys {
+            let mut object = Vec::new();
+            encode::uint(1, 5, &mut object);
+            encode::uint(2, key, &mut object);
+            encode::bytes(2, &object, &mut store);
+        }
+        om_scripts::bytes_node(&[], &store)
+    };
+    let copies = uint_segment(3);
+    root.put(
+        &[&[4], &[5], &copies, &[16]],
+        om_scripts::text_node(&[], "Copies"),
+    );
+    for (layout, store, objects) in [
+        (&notes, &[0, 7][..], rectangles(&mut (1..=100_001))),
+        (&copies, &[7], rectangles(&mut [1, 1, 1].into_iter())),
+    ] {
+        root.put(&[&[4], &[5], layout, store], objects);
+        root.put(
+            &[&[4], &[5], layout, &[5], &serial::encode(1), &[0x8d]],
+            formula("\"Ping\" = \"\""),
+        );
+    }
+    // Copies' table view repeats an id too.
+    let view = rectangles(&mut [1, 1].into_iter());
+    root.put(&[&[4], &[5], &copies, &[0x0d], &[7]], view);
+    // Custom menu 1's item 1 is named by a formula holding "Ping" whose
+    // stored text passes 1 MiB.
+    let long = format!("\"Ping\" & \"{}\"", "x".repeat(1 << 20));
+    root.put(&[&[0x41], &[5], &[1], &[5], &[1], &[0x10]], formula(&long));
+    let file = TempFile::from_tree("author-bulk-layout-bounds", &root);
+    let host = host(&file, "OpenMaker Server test");
+    let mut service = Service::new(target(&host, ACCOUNT, PASSWORD));
+
+    let page = ok(service.handle(&Command::SearchSource(SearchSourceParams {
+        text: "Ping".into(),
+        include: Some(vec![SourceKind::Layouts, SourceKind::CustomMenus]),
+        ..SearchSourceParams::default()
+    })));
+    assert_eq!(
+        page["matches"][0],
+        json!({"ref": TASKS, "kind": "layout", "name": "Tasks", "part": "script_trigger",
+               "index": 101, "event": "OnLayoutEnter", "line": 1, "column": 2,
+               "line_text": "\"Ping\""})
+    );
+    let label = &page["matches"][1];
+    assert_eq!(
+        (&label["ref"], &label["part"], &label["column"]),
+        (&json!(LABEL), &json!("hide_condition"), &json!(2))
+    );
+    assert_eq!(page["total"], 2);
+    let malformed = "the trigger's event is not keyed by two bytes, so its parameter was not read";
+    let many = "the layout has more than 100,000 objects, so their formulas were not read";
+    let repeated = "the layout's objects repeat an id, so their formulas were not read";
+    let view = "the table view's objects repeat an id, so their formulas were not read";
+    assert_eq!(
+        page["not_searched"],
+        json!({"total": 6, "texts": [
+            {"ref": TASKS, "part": "script_trigger", "reason": malformed},
+            {"ref": RECTANGLE, "part": "hide_condition",
+             "reason": "the text is too long to search (16 MiB)"},
+            {"ref": NOTES, "part": "objects", "reason": many},
+            {"ref": COPIES, "part": "objects", "reason": repeated},
+            {"ref": COPIES, "part": "table_view", "reason": view},
+            {"ref": "custom_menu:1@Tasks.fmp12", "part": "item_name", "index": 1,
+             "reason": "the formula's stored text passes 1 MiB, so it was not read"},
+        ]})
+    );
+
+    let first = ok(service.handle(&Command::GetSource(SourceParams {
+        include: Some(vec![SourceKind::Layouts]),
+        limit: Some(1),
+        ..SourceParams::default()
+    })));
+    let tasks_context = json!({"ref": "occurrence:13631489@Tasks.fmp12", "name": "Tasks"});
+    assert_eq!(
+        first["items"][0]["formulas"],
+        json!([
+            {"part": "script_trigger", "context": null, "text": null, "unreadable": malformed},
+            {"part": "script_trigger", "index": 101, "event": "OnLayoutEnter",
+             "context": tasks_context, "text": "\"Ping\""},
+        ])
+    );
+    let notes_page = ok(service.handle(&Command::GetSource(SourceParams {
+        include: Some(vec![SourceKind::Layouts]),
+        cursor: Some(RECTANGLE.into()),
+        ..SourceParams::default()
+    })));
+    assert_eq!(
+        notes_page["items"],
+        json!([{"kind": "layout", "ref": NOTES, "id": 2, "name": "Notes",
+                "formulas": [{"part": "objects", "context": null, "text": null,
+                              "unreadable": many}]},
+               {"kind": "layout", "ref": COPIES, "id": 3, "name": "Copies",
+                "formulas": [{"part": "objects", "context": null, "text": null,
+                              "unreadable": repeated},
+                             {"part": "table_view", "context": null, "text": null,
+                              "unreadable": view}]}])
+    );
 }

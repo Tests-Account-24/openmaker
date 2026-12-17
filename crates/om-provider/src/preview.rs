@@ -44,15 +44,18 @@
 //! showed, and no serial number is reserved twice; a changed input is
 //! computed again. A preview call naming the id computes it again over the
 //! cells it gives then (a trigger changed one, a vetoed commit is retried)
-//! with the same snapshot, under the same id. A write outside a transaction
-//! uses the snapshot up as it sends op71. One held in a transaction keeps
-//! it with the held record ([`super::transaction`]) and uses it up when
-//! Commit Transaction submits; a reverted or refused commit leaves it for
-//! the next attempt. A preview ends with [`DataProvider::discard_prepared`],
-//! or when the file closes or reconnects. A write naming a preview the
-//! provider does not hold, holds for another table or layout, or already
-//! holds in the open transaction is refused (3) before anything is sent,
-//! rather than stored with values other than those shown.
+//! with the same snapshot, under the same id; the clock samples it draws
+//! then are the record's only once a write making the same call, or its
+//! commit, takes them (`CreationUtcClock::show`, #2162). A write outside a
+//! transaction uses the snapshot up as it sends op71. One held in a
+//! transaction keeps it with the held record ([`super::transaction`]) and
+//! uses it up when Commit Transaction submits; a reverted or refused commit
+//! leaves it for the next attempt. A preview ends with
+//! [`DataProvider::discard_prepared`], or when the file closes or
+//! reconnects. A write naming a preview the provider does not hold, holds
+//! for another table or layout, or already holds in the open transaction is
+//! refused (3) before anything is sent, rather than stored with values
+//! other than those shown.
 //!
 //! A related record of another file's table, and a new record of a layout
 //! of another file's table (#43), are previewed by that file's provider,
@@ -148,13 +151,29 @@ struct Snapshot {
 /// drawn once by a preview and kept by its held record.
 #[derive(Clone, Debug)]
 pub(crate) struct Stamp {
-    uuid: String,
-    date: String,
-    time: String,
-    timestamp: String,
+    pub(crate) uuid: String,
+    pub(crate) date: String,
+    pub(crate) time: String,
+    pub(crate) timestamp: String,
 }
 
 impl Stamp {
+    /// A new UUID and the local clock read now, as a write's rules read
+    /// them unless its record keeps a stamp of its own.
+    pub(crate) fn draw() -> Result<Self, DataError> {
+        let uuid = om_data::rules::record_uuid()
+            .ok_or_else(|| DataError::new("Cannot obtain randomness for a new UUID."))?;
+        let now = chrono::Local::now();
+        let date = now.format("%-m/%-d/%Y").to_string();
+        let time = now.format("%-I:%M:%S %p").to_string();
+        Ok(Self {
+            uuid,
+            timestamp: format!("{date} {time}"),
+            date,
+            time,
+        })
+    }
+
     pub(crate) fn of(environment: &RecordEnvironment) -> Self {
         Self {
             uuid: environment.uuid.clone(),
@@ -181,6 +200,9 @@ impl Stamp {
 pub(crate) struct Created {
     pub(crate) stamp: Stamp,
     pub(crate) values: BTreeMap<u64, Option<String>>,
+    /// Computed fields whose value had character formatting, which the
+    /// record shows as text alone and its write refuses.
+    pub(crate) formatted: BTreeSet<u64>,
     /// Computed cells whose proposal may differ from what the record shows.
     pub(crate) proposed_self: BTreeSet<u64>,
 }
@@ -200,6 +222,7 @@ pub(crate) struct Reuse {
 struct Operation {
     layout: Option<u32>,
     set: CurrentSet,
+    entry: Entry<'static>,
     record_number: Option<RecordNumber>,
     single_field_step: bool,
     assignments: Option<om_data::ScriptAssignments>,
@@ -249,6 +272,16 @@ fn refused(message: &str) -> DataError {
 }
 
 impl NativeProvider {
+    /// The opened file knows the transaction options even before a related
+    /// file joins on its first write. Use them for both the new record and
+    /// the pending records it reads, without starting a transaction there.
+    fn preview_entry(&self, skip_validation: bool) -> Entry<'static> {
+        match &self.transaction {
+            Some(t) => Entry::script(t.skips_validation(), t.skips_auto_enter()),
+            None => Entry::script(skip_validation, false),
+        }
+    }
+
     /// [`DataProvider::preview_new_record`] (module docs), over the
     /// window's unsaved records `pending` when it gives them
     /// ([`DataProvider::preview_new_record_over`]). A `write` naming a
@@ -268,6 +301,11 @@ impl NativeProvider {
         let layout = self.decoded_layout(write.layout)?;
         let layout_table = self.read_table_for_layout(&layout)?.id;
         let table = write.table.unwrap_or(layout_table);
+        let entry = Entry {
+            keep_written: true,
+            ..self.preview_entry(write.skip_validation)
+        };
+        let pending_entry = self.preview_entry(false);
         if let Some(route) = self.external.route(table) {
             // A related record of another file's table, or a new record of
             // a layout of another file's table (#43), as `write_record`
@@ -309,6 +347,7 @@ impl NativeProvider {
                         .filter(|p| self.external.route(p.table).is_none())
                         .collect();
                     let operation = Operation {
+                        entry: pending_entry,
                         layout: Some(write.layout),
                         set: CurrentSet::Step(write.privilege_set.clone()),
                         record_number: None,
@@ -370,6 +409,7 @@ impl NativeProvider {
                             .collect();
                         let rows: Vec<&PendingRecord> = rows.iter().collect();
                         let operation = Operation {
+                            entry: pending_entry,
                             layout: None,
                             set: CurrentSet::Account,
                             record_number: None,
@@ -384,7 +424,7 @@ impl NativeProvider {
                 };
                 // As `routed_write` writes it: no layout of the owner's,
                 // the owner session's own set.
-                owner.preview_table(wire, None, CurrentSet::Account, (write, reads))
+                owner.preview_table(wire, None, CurrentSet::Account, entry, (write, reads))
             })?;
             let Some(preview) = owned else {
                 return Ok(None);
@@ -415,6 +455,7 @@ impl NativeProvider {
             {
                 let all: Vec<&PendingRecord> = pending.iter().collect();
                 let operation = Operation {
+                    entry: pending_entry,
                     layout: Some(write.layout),
                     set: CurrentSet::Step(write.privilege_set.clone()),
                     record_number: None,
@@ -428,7 +469,7 @@ impl NativeProvider {
             _ => None,
         };
         let set = CurrentSet::Step(write.privilege_set.clone());
-        self.preview_table(table, Some(write.layout), set, (write, reads))
+        self.preview_table(table, Some(write.layout), set, entry, (write, reads))
     }
 
     /// `pending`, records of this provider's tables, as a held-record
@@ -599,6 +640,7 @@ impl NativeProvider {
         let held = self.held_in_order();
         let reading: BTreeSet<u64> = plan.tables.values().copied().collect();
         let operation = Operation {
+            entry: self.preview_entry(false),
             layout: None,
             set: CurrentSet::Account,
             record_number: None,
@@ -698,6 +740,7 @@ impl NativeProvider {
             .collect();
         all.push(&own);
         let operation = Operation {
+            entry: self.preview_entry(false),
             layout: Some(write.layout),
             set: CurrentSet::Step(write.privilege_set.clone()),
             record_number: write.record_number,
@@ -780,6 +823,7 @@ impl NativeProvider {
                 single_field_step: is_own && operation.single_field_step,
                 assigned_history: is_own.then(|| operation.assigned_history.clone()).flatten(),
                 assignments: is_own.then(|| operation.assignments.clone()).flatten(),
+                styled: BTreeMap::new(),
             };
             provider.origin_context(&plan, origin)
         };
@@ -788,19 +832,9 @@ impl NativeProvider {
                 .read_record(record.table, id)?
                 .map(|node| records::text_values(&records::stored_record(id, &node))))
         };
-        // The rules its write commits it by: the open transaction's
-        // options, else a script's write's (`hold_script`).
-        let entry_for = |provider: &Self, create: bool| match &provider.transaction {
-            Some(transaction) => Entry {
-                script: true,
-                keep_written: create,
-                imported: false,
-                skip_data_entry_validation: transaction.skips_validation(),
-                skip_auto_enter: transaction.skips_auto_enter(),
-                mapped_cells: None,
-                relookup: None,
-            },
-            None => records::script_entry(false, create),
+        let entry_for = |create| Entry {
+            keep_written: create,
+            ..operation.entry
         };
         // A held record the window changes is written again: that write
         // replaces its context (`hold`), unless it was written from a
@@ -826,23 +860,15 @@ impl NativeProvider {
                             let context = match replaced {
                                 // As in hold(), the edit supplies the current
                                 // context, but what the record read at
-                                // creation stays (#1105, #1466). Its clock
-                                // samples do not: their log is shared with
-                                // the held record, and a pending read that
-                                // drew a new one would change what it saves
-                                // (#2032).
+                                // creation stays (#1105, #1466).
                                 true => {
                                     let fresh = window(self)?;
-                                    let clock = fresh.creation_utc_clock.clone();
-                                    WriteContext {
-                                        creation_utc_clock: clock,
-                                        ..crate::transaction::kept_from_creation(&context, fresh)
-                                    }
+                                    crate::transaction::kept_from_creation(&context, fresh)
                                 }
                                 false => context,
                             };
                             let entry = match changed {
-                                true => entry_for(self, true),
+                                true => entry_for(true),
                                 false => entry,
                             };
                             let kept = (stamp.is_some(), !replaced);
@@ -864,7 +890,7 @@ impl NativeProvider {
                                 return Ok(None);
                             };
                             let (context, entry) = match changed {
-                                true => (window(self)?, entry_for(self, false)),
+                                true => (window(self)?, entry_for(false)),
                                 false => (context, entry),
                             };
                             let mut changes = values;
@@ -882,7 +908,7 @@ impl NativeProvider {
                                 return Ok(None);
                             };
                             let context = window(self)?;
-                            let entry = entry_for(self, false);
+                            let entry = entry_for(false);
                             let which = Written::Stored(id);
                             let (mode, serials) = (WriteMode::Update, BTreeMap::new());
                             (
@@ -902,7 +928,7 @@ impl NativeProvider {
                 }
                 None => {
                     let context = window(self)?;
-                    let entry = entry_for(self, true);
+                    let entry = entry_for(true);
                     // Under an id no stored record has.
                     let id = PENDING_IDS + at as u64;
                     let (mode, base, serials) =
@@ -922,6 +948,18 @@ impl NativeProvider {
                     )
                 }
             };
+        // It replays the clock samples drawn and draws none: a held
+        // record's log is its own, and a sample a pending read added would
+        // be what its commit saves, even after the window discards the
+        // change read (#2032). A value needing a sample not drawn yet is
+        // unknown until a write draws it.
+        let context = WriteContext {
+            creation_utc_clock: context
+                .creation_utc_clock
+                .as_ref()
+                .map(om_data::rules::CreationUtcClock::replay_only),
+            ..context
+        };
         let mut environment = self.rule_environment(record.table, &plan, context)?;
         environment.serials = serials;
         if let Some(stamp) = &stamp {
@@ -950,6 +988,7 @@ impl NativeProvider {
         table: u64,
         layout: Option<u32>,
         set: CurrentSet,
+        entry: Entry<'_>,
         (write, reads): (&ScriptWrite, Option<Pending>),
     ) -> Result<Option<NewRecordPreview>, DataError> {
         self.require_action(table, om_data::host::security::RecordAction::Create)?;
@@ -963,20 +1002,6 @@ impl NativeProvider {
                 }
             }
         }
-        // As the write's rules: a script's new record, held with the open
-        // transaction's options when there is one.
-        let entry = match &self.transaction {
-            Some(transaction) => Entry {
-                script: true,
-                keep_written: true,
-                imported: false,
-                skip_data_entry_validation: transaction.skips_validation(),
-                skip_auto_enter: transaction.skips_auto_enter(),
-                mapped_cells: None,
-                relookup: None,
-            },
-            None => records::script_entry(write.skip_validation, true),
-        };
         // Again, a preview's own context, serial numbers, clock and UUID
         // (refused when it is not this record's, or is held already).
         let origin = Origin {
@@ -989,8 +1014,20 @@ impl NativeProvider {
             single_field_step: false,
             assignments: None,
             assigned_history: None,
+            styled: BTreeMap::new(),
         };
-        let context = self.origin_context(&plan, origin)?;
+        let mut context = self.origin_context(&plan, origin)?;
+        // Again, it draws into a copy of the record's clock samples, which
+        // the record keeps only as what it showed (#2162): a sample drawn
+        // for a change the window never writes is not saved.
+        let clock = write
+            .prepared
+            .and(context.creation_utc_clock.clone())
+            .map(|kept| {
+                let copy = kept.private_copy();
+                context.creation_utc_clock = Some(copy.clone());
+                (kept, copy)
+            });
         plan.check_creation_context(&context, entry)?;
         let mut environment = self.rule_environment(table, &plan, context)?;
         let on_creation = plan
@@ -1030,8 +1067,11 @@ impl NativeProvider {
         let fields = plan.preview_fields(others);
         let unknown = |t, r, f| is_unknown(plan.schema(), &unknown, (t, r, f));
         let run = (entry, others);
-        let mut values =
+        let (mut values, _) =
             self.preview_record(&plan, run, &cells, &environment, (&fields, &unknown))?;
+        if let Some((kept, copy)) = clock {
+            kept.show(&copy);
+        }
         values.retain(|cell, value| cells.get(cell) != Some(value));
         let id = match write.prepared {
             Some(id) => id,
@@ -1185,7 +1225,8 @@ impl NativeProvider {
         let fields = plan.preview_creation_fields(&given);
         let none = |_, _, _| false;
         let reads = (&fields, &none as om_data::rules::UnknownValue<'_>);
-        let values = self.preview_record(plan, (entry, false), &given, &environment, reads)?;
+        let (values, formatted) =
+            self.preview_record(plan, (entry, false), &given, &environment, reads)?;
         let proposed_self = values
             .keys()
             .copied()
@@ -1196,6 +1237,7 @@ impl NativeProvider {
         Ok(Created {
             stamp: Stamp::of(&environment),
             values,
+            formatted,
             proposed_self,
         })
     }

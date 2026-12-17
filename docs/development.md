@@ -25,8 +25,12 @@ in [architecture.md](architecture.md).
     `OPENMAKER_WEB_VIEWER_BACKEND=x11` on a Wayland session) needs an X
     server and the X11 libraries winit opens (Debian/Ubuntu:
     `libxkbcommon-x11-0`, `libx11-xcb1`, `libxcursor1`, `libxi6`).
-    Without them the windows stay on Wayland and web viewers show a note.
+    Without them the windows stay on Wayland and web viewers show a note,
+    as long as the session's Wayland display answers; when it does not
+    either, OpenMaker exits at startup (below).
     On macOS they use the system's WKWebView, with nothing to install.
+    On Windows they need the Microsoft Edge WebView2 Runtime. The native
+    viewer tests need an interactive desktop with both test windows visible.
   - Saving a FileMaker client license: an unlocked desktop Secret Service
     on Linux (Keychain on macOS, Credential Manager on Windows).
   - Print: CUPS (`lp`).
@@ -40,7 +44,7 @@ in [architecture.md](architecture.md).
 cargo run -p om-gui                                  # desktop client
 OPENMAKER_PROVIDER=mock cargo run -p om-gui          # labeled sample data, no server
 cargo build -p om-gui --features web-viewer          # with embedded web viewers: om-gui and its page host, om-gui-webview
-cargo run -p om-gui --features web-viewer            # then run it (Linux: painted on Wayland, child windows on X11; macOS)
+cargo run -p om-gui --features web-viewer            # then run it on Linux, macOS or Windows
 cargo run -p om-server -- --list-all <file.fmp12>... # OpenMaker Server (see Hosting a file below)
 OM_ADMIN_PASSWORD=<password> cargo run -p om-admin --example mock_console  # Admin Console on sample data, https://localhost:16000
 cargo run -p om-client                               # protocol probe: prints isa/connect/open/login/files usage
@@ -67,10 +71,27 @@ runs from beside itself on a Wayland session (`web_viewer::host`); the
 package installs it. `cargo run` builds only `om-gui`, so build first.
 Without the page host, or when the session's Wayland display does not
 answer, a Wayland session uses the X11 backend, through XWayland. Without
-XWayland either, the windows stay on Wayland and the web viewers show a
-note. A page host that is there but fails to start also leaves them
+XWayland either (no X server answers, or a library that winit's X11
+backend opens is missing), winit chooses the windows' backend: Wayland
+whenever `WAYLAND_DISPLAY` or `WAYLAND_SOCKET` has a nonempty value, with
+no fallback to X11. Then:
+
+- When the Wayland display answers (the page host is missing, or
+  `OPENMAKER_WEB_VIEWER_BACKEND=x11` is set), the windows open on Wayland
+  and the web viewers show an unavailable note (in the main window, "Web
+  viewer: unavailable on this display.")
+- When it does not (a `WAYLAND_DISPLAY` left from a compositor that went),
+  no display is usable: `om-gui` exits before any window opens, with
+  status 1 and winit's error, `openmaker: winit EventLoopError: os error at
+  <winit's source file>: Could not find wayland compositor`
+  ([#2465](https://github.com/OpenMaker-Dev/openmaker/issues/2465)). A
+  build without web viewers exits so even when an X server answers
+  ([#2466](https://github.com/OpenMaker-Dev/openmaker/issues/2466)).
+
+A page host that is there but fails to start also leaves the web viewers
 showing a note; `OPENMAKER_WEB_VIEWER_BACKEND=x11` then chooses the X11
-backend, which needs XWayland.
+backend, which needs XWayland. The details, and which cases were run, are
+in [web viewers](re/layout-model.md#96-web-viewer).
 
 **Desktop client.** **File > Open...** opens a `.fmp12` file on this
 computer through a private embedded host (no server or license needed);
@@ -495,9 +516,9 @@ The container keeps its toolchain and build in `target/ubuntu-24.04/`. The
 version is the workspace's plus the commit (`0.0.0+git<hash>`). Both
 packages hold the two binaries, a desktop entry (OpenMaker, running
 `om-gui`), the icon, and in `share/doc/openmaker/` the licenses of what the
-binaries embed (OpenMaker's, the Inter, Liberation Sans and egui fonts',
-and the Unicode collation data's). They contain nothing of Claris's: open
-starters and other files from outside.
+binaries embed (OpenMaker's, the Inter, Liberation Sans, Noto Sans and
+egui fonts', and the Unicode collation data's). They contain nothing of
+Claris's: open starters and other files from outside.
 
 The `.deb` declares what it needs: `Depends` lists the libraries the
 binaries link (`dpkg-shlibdeps`) and the ones `om-gui` opens itself at run
@@ -858,6 +879,16 @@ Each of these cost a debugging round:
   same frame. A test can then never see the state in between, such as
   `common::saving`: check the state before the input and wait for the
   end state.
+- A script that puts a window on another layout (Go to Layout, New Window)
+  can end before the window has that layout's definition. Until the
+  definition arrives the window knows none of that layout's own triggers:
+  on a clean record, File > Close can skip an OnWindowClose stored on the
+  still-loading layout
+  ([#2237](https://github.com/OpenMaker-Dev/openmaker/issues/2237)). A
+  pending script edit makes the close wait for the layout, and the file's
+  own OnWindowClose does not depend on it. Before a command whose layout
+  trigger the test relies on, wait for that window to be in front and
+  `is_settled()`.
 
 ## Debugging
 

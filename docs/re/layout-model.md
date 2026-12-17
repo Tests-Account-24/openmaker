@@ -495,10 +495,33 @@ from the top and the sixth at 167.38 pt. The row spacings were 11.7,
 30.6, 30.6, 11.7 and 11.7 pt. Without the setup step the same
 inputs gave one portrait page with only five columns visible.
 
-[I] A single body that fits after sliding can print whole with `0x80`.
-[U] The final part height, whether the bit affects sliding, clipping or
-continuation, and the effect on tall bodies with several records,
-other part types or combinations of bits.
+[O] The same run on a disposable copy with `0x80` cleared on this body
+alone saved six pages. The 403 characters PDFKit extracted from page
+one matched the one-page PDF byte for byte. Each later page had 48
+characters. Their text was not recorded and no page's images were
+compared ([#1385](https://github.com/OpenMaker-Dev/openmaker/issues/1385)).
+
+[I] Part height: without `0x80` Pro paginates this body by its saved
+height, with `0x80` by its height after sliding. Six pages of a 3,348 pt
+body means each held between 558 and 669.6 pt of it (3,348 / 6 and
+3,348 / 5). The space OpenMaker computes between the top margin and
+the footer for this page, 597.556 pt, is in that range. So is the
+whole printable height, so the evidence does not show whether the
+footer's height is taken off each page. The five-page copy above fits
+the same rule on a portrait page. Sliding: page one's text was the
+same, so the text objects slid as with the bit and printed there.
+Continuation: the 48 characters on each later page are probably the
+repeated footer, which would leave no text of the body there.
+[U] Clipping: complete extracted text does not show that nothing was
+cut, since text whose ink a part edge cut still extracted whole
+(**Labels at the bottom of a body** below). Whether ink on page one
+was cut, and where pictures, lines and other content without text
+printed, are unknown until the pages' images are compared. Also
+unknown: what the bit means in general; whether a part that fits on a
+page also keeps its saved height without the bit, which one record
+cannot show; saved heights just above and below a page boundary,
+several records, a header, other part types and other combinations of
+bits; and where objects that land on a break or past page one print.
 
 **Group headings stay with their first record.** [O] FileMaker Pro 26.0.3's PDF
 of the Tasks starter's Task List (#263, 2026-11-13) shows this. The 60 records
@@ -560,9 +583,13 @@ independently. The property was on the normal body style (type 34).
 Both properties used component 1, state 1. With 616 set to 1, rows 2,
 4 and 6 printed orange whether the bit was set or clear. On five pages
 these were the sole row on page two, the first on page four and the
-continued row on page five. With 616 set to 0 all six rows stayed
-white. [U] Other alternate style properties, the active row and how
-the Part Setup checkboxes write these settings.
+continued row on page five, the last group's continuation. With 616
+set to 0 all six rows stayed white. [I] The count runs over the
+printed records in order: neither a group nor a page restarts it.
+[U] Other alternate style properties and how they combine with the
+normal body style, a body split across pages, a print of the current
+record only or starting after the first record, the active row, and
+how the Part Setup checkboxes write these settings.
 
 **The printed page behind the parts.** [O] FileMaker Pro 26.0.3's PDFs of
 Task Details, Content Details and Content List show the order in which a page
@@ -853,10 +880,23 @@ the script goes on. A later field/navigation step takes precedence over
 that pending focus.
 No open popover is success without an event. These window, no-op and button
 entry rules are documented by Claris ([Close Popover](https://help.claris.com/en/pro-help/content/close-popover.html),
-[OnObjectEnter](https://help.claris.com/en/pro-help/content/onobjectenter.html));
-the generic field stages reuse the client's existing exit lifecycle, without
-a native desktop probe. Other closing rules (a click elsewhere, Esc, a layout
-change) remain [U] and are not modelled.
+[OnObjectEnter](https://help.claris.com/en/pro-help/content/onobjectenter.html)).
+
+[O] In FileMaker Pro 26.1.1 on macOS, a local Browse popover held a
+portal with two saved rows. Three field triggers logged their order
+just for Close Popover on row 2's Number field
+([#1807](https://github.com/OpenMaker-Dev/openmaker/issues/1807)).
+With the field still at 7, only OnObjectExit ran, both with no edits
+and after Set Field changed row 1 from 33 to 11. In a separate run,
+Insert Text without a target or Select appended 9 to the 7. Closing
+then ran OnObjectValidate, OnObjectSave and OnObjectExit in that order.
+All three closes returned 0 and cleared the active field and portal row.
+
+[I] The field's own unsaved input determines whether it validates
+and saves on close. [U] Keyboard input, other field types, later
+repetitions, deleted rows, vetoes and hosted files were not compared.
+Other closing rules (a click elsewhere, Esc, a layout change) remain
+[U] and are not modelled.
 
 The wheel in Browse Form view: how FileMaker routes the mouse wheel and
 trackpad scrolling between a portal and its window is [U]; no capture records
@@ -1018,6 +1058,24 @@ Moving a field from 17 pt to 34 or 325 pt removed both distinct values
 from the image and text selection. The control label stayed in place.
 All seven exports had two pages.
 
+**Printed row pitch.** [O, the same exports,
+[#1406](https://github.com/OpenMaker-Dev/openmaker/issues/1406)] The
+two distinct field values in those rows had the captions' tops 34.000 pt
+apart. That is the frame's whole height over `numRows`, 476 / 14. The
+height inside the top and bottom borders over `numRows`, 475.5 / 14,
+would give 33.964 pt. [I] Printed rows are spaced by the frame's height
+over its rows, borders included. The first row still starts inside the
+top border (above), so the borders shorten only the last row, here by
+0.5 pt. [U] The last row's position and clip (the trial showed two
+records), other border widths, a height that does not divide evenly, and
+the spacing in native Preview and in Browse
+([#2189](https://github.com/OpenMaker-Dev/openmaker/issues/2189),
+[#2190](https://github.com/OpenMaker-Dev/openmaker/issues/2190)). With
+thick borders the whole-height rule can leave out a row, or an object in
+the last row that the inner height would print: 60 pt of 3 rows with
+10 pt borders leaves room for 2. Whether Pro does is unmeasured.
+OpenMaker still spaces printed rows by the inner height.
+
 [I] A label or field starting at or below the first row's bottom
 contributes nothing to the printed rows, even if its stored parent
 is the portal. [U] Other object kinds, objects wholly above or beside
@@ -1126,10 +1184,22 @@ Serialize` 0x4790b0 writes it as field 1, `textFlags` at + 0x18c as field
 | Bit | Meaning |
 |---|---|
 | `0x2` | the label is a calculation (`KLabelCalc`, 5.5) rather than stored text |
-| `0x4` | "Calculated icon" (26.1.1): the icon is the SVG text a calculation returns, `KButtonIconSvgCalc` (`91`) in the object's attribute record `[4, 5, L, 5, O]`; without it the icon is the library image `libraryKey` |
+| `0x4` | "Calculated icon" (26.1.1): the icon is the SVG text a calculation returns, `KButtonIconSvgCalc` (`0x91`, decimal 145) in the object's attribute record `[4, 5, L, 5, O]`; without it the icon is the library image `libraryKey` |
+
+[O, FileMaker Pro 26.1.1 on macOS, Browse, 2026-12-16,
+[#2258](https://github.com/OpenMaker-Dev/openmaker/issues/2258)]
+On a local layout, six text segments and three segments with icons
+each had `buttonObj.flags` 2, a lone LF as the text at attribute 1
+and a string literal at `2/6`. All nine displayed the literal. A second
+layout showed the same captions with attribute 1 absent. Across the
+file, 79 segments on 14 layouts had both the LF and a literal.
+
+[I] Bit `0x2` selects the label calculation even when the object still
+stores text. Precedence with nonblank text and on popover buttons
+has not been checked in Pro [U].
 
 `SetButtonIconSvgCalcText` (0x45858c) stores the formula with
-`DBCalcFormula::Set` under the object key and `91`, with no context
+`DBCalcFormula::Set` under the object key and `0x91`, with no context
 occurrence (`KUnknown`), as the other object calculations of 5.5. The
 functions are on `ButtonLayoutObject`, the class of buttons, button bar
 segments and popover buttons; Claris documents the option in Button Setup
@@ -1193,8 +1263,22 @@ stored value (how FileMaker labels a set whose list also displays the
 second field is [U]).
 
 [I] A printed checkbox set uses the same choices and checked lines as in
-Browse, including the value of the related record in a portal row. [U]
-The printed marker, spacing and clipping have not been measured in Pro.
+Browse, including the value of the related record in a portal row.
+[O, FileMaker Pro 26.1.1 on macOS, a local report,
+[#1353](https://github.com/OpenMaker-Dev/openmaker/issues/1353)] A set
+of one custom-list item (display type 3, one repetition, field flags
+`0x20`) in 9 pt Optima, with no resolved text or frame padding, printed
+its empty marker as an 8 x 8 pt square with a 1 pt outline at (2, 2) from
+the field's top left. The square and its place were the same in a
+13 x 13, a 40 x 13 and a 40 x 21 pt field: unlike Browse's markers in
+OpenMaker, it does not move with the field's height. The 40 pt wide
+fields showed the item's label. How FileMaker sizes the marker for other
+fonts, where it puts the label, and how it spaces further rows and
+columns, padding, a checked mark and clipping are [U]. OpenMaker still
+prints a set with Browse's inferred geometry (portable-pdf.md, Checkbox
+sets), not this measured one
+([#1353](https://github.com/OpenMaker-Dev/openmaker/issues/1353),
+[#289](https://github.com/OpenMaker-Dev/openmaker/issues/289)).
 
 Editing a set in Browse (OpenMaker's `document/options.rs`), as the help
 pages "Entering data into checkbox sets and radio button sets" (FileMaker
@@ -1354,8 +1438,13 @@ macOS, local Browse, [#1721](https://github.com/OpenMaker-Dev/openmaker/issues/1
 On two copies of a form, starting outside any field, clicking a populated
 View Only text box left the active field name and contents empty. Clicking
 an empty Edit text box gave its field name. Both clicks left the record
-closed. [U] Select Only, Set by Calculation, List view and clicking while
-another field has an unsaved edit.
+closed. On a separate local copy in the same version, clicking an Edit
+box in saved portal row 1 showed a caret and highlighted the row. Clicking
+a View Only box on the parent removed the editor and highlight. The next
+script read active portal row 0
+([#1724](https://github.com/OpenMaker-Dev/openmaker/issues/1724)).
+[U] A click during a portal refresh, Select Only, Set by Calculation,
+List view and clicking while another field has an unsaved edit.
 
 Field entry behavior [O: FMEngine 26.0.3 arm64, static disassembly only;
 Claris: FileMaker Pro Help, "Allowing or preventing entry into fields"].
@@ -1392,13 +1481,43 @@ the blank creation row when clicked
 or meets a refused exit, a row already begun by typing, Select Only,
 Set by Calculation and entry by script.
 
+[O: FileMaker Pro 26.1.1, macOS, local Browse,
+[#1730](https://github.com/OpenMaker-Dev/openmaker/issues/1730)] On three
+copies of a form, clicking a View Only text box in saved portal row 2
+highlighted the row. With no further click the next script read active
+row 2 and price 7. Set Field changed the prices from 33 and 7 to 33
+and 77. Clicking the layout background or a View Only text box on the
+parent record removed the highlight. In both cases the script read row
+0 and price 33. Set Field left 77 and 7. Set Field and Revert Record
+returned 0 in all three copies. RecordOpenState was 0 at script start
+and after Revert. [U] A creation row, an open edit and hosted files.
+
 Repetitions [O: `FieldRepetitions`, 2026-10-29]: `numOfReps` is the number
 of repetitions shown, stored negative when they run across (`-9` is `9
 horizontal`, `-1` is `1 horizontal`). A portal's field objects are stored
-relative to the portal; FileMaker places them in the first row inside the
-portal's left and top borders where the portal's style draws them
-(`FieldBounds`: `+0, +1` for the templates' portals, whose left and right
-borders are `none`; `+1, +1` for the FMS sample's, all four solid).
+relative to the portal. In the templates, `FieldBounds` adds 0 points
+on the left and 1 on top (left and right borders `none`). In the FMS
+sample it adds 1 on each axis (all four solid).
+
+[O, FileMaker Pro 26.1.1 on macOS, local copies,
+[portal frame comparison](https://github.com/OpenMaker-Dev/openmaker/issues/1301)]
+Changing the portal frame's top and left styles (component 1, properties
+24 and 27) with widths fixed at 4 and 6 points gave these offsets. The
+field's left and top before the inset were 1024 and 229. A script read
+`FieldBounds`. Separate Browse screenshots with red edges showed the
+first row's position and whether the frame drew either line.
+
+| Resolved style | FieldBounds left, top | Browse inset left, top | Red lines |
+|---|---|---|---|
+| Absent from object and theme | 1024, 229 | 0, 0 | No |
+| 0 | 1030, 233 | 6, 4 | No |
+| 1 | 1024, 229 | 0, 0 | No |
+| 2 | 1030, 233 | 0, 0 | No |
+| 5 | 1030, 233 | 6, 4 | Yes |
+
+With the styles absent locally but solid in the theme, `FieldBounds`
+also returned 1030, 233. [U] Right and bottom edges, printing and the
+saved object index for styles 0 and 2 were not measured.
 
 [O] In Browse, FileMaker Pro 26.1.1 on macOS showed two horizontal
 seven-cell fields bound to the same repeating global Text field on
@@ -1611,7 +1730,7 @@ through FMEngine's GOT bindings and Ghidra cross-references):
 | Field entry calc | `KFieldEntryCalc` | `FieldLayoutObject::GetFieldEntryCalc` |
 | Button label, popover title, tab panel label (calcs) | `KLabelCalc` | `ButtonLayoutObject::GetLabelCalc`, `PopoverLayoutObject::GetTitleCalc`, `TabLayoutObject::Panel::GetPanelCalc` |
 | Active button bar segment (calc) | `KActiveObjectCalc` | `SegmentedBarLayoutObject::GetActiveSegmentCalc` |
-| Calculated button icon (SVG calc, 26.1.1) | `KButtonIconSvgCalc` (`91`) | `ButtonLayoutObject::GetButtonIconSvgCalc` @0x458326, `SetButtonIconSvgCalcText` @0x45858c (26.1.1 FMEngine); applies with `buttonObj.flags` `0x4` (5.3.4) |
+| Calculated button icon (SVG calc, 26.1.1) | `KButtonIconSvgCalc` (`0x91`, decimal 145; stored `02 01 91`, [catalogs/hbkey-constants.csv](catalogs/hbkey-constants.csv)) | `ButtonLayoutObject::GetButtonIconSvgCalc` @0x458326, `SetButtonIconSvgCalcText` @0x45858c (26.1.1 FMEngine); applies with `buttonObj.flags` `0x4` (5.3.4) |
 | Text content, merge fields, layout calculations | `KLayoutCalcs`, `KTempTextLayoutCalc` | `LayoutObject::LayCalc_StoreTextAsDBCalc`, `GetLayoutCalculationResult` |
 | Web viewer and chart settings | `KExternalOptions` | `ExternalLayoutObject::GetExternalProperties` @0x3d961e |
 
@@ -1844,8 +1963,10 @@ nonzero vertical padding were not compared in this check.
 OpenMaker's Browse and Layout mode share these placement directions for
 buttons and popover buttons. Browse supplies evaluated calculated icons.
 Layout mode supplies stored library icons. An image-only button keeps its
-stored label as its accessible name in Browse. Reports support types 1
-and 4 (portable-pdf.md, Buttons and groups).
+stored label as its accessible name in Browse. Reports place types 1
+to 5 and the padding by the same rule (portable-pdf.md, Buttons and
+groups). [U] How FileMaker Pro prints types 2, 3 and 5, and a padded
+button.
 
 ### 5.7 Anchoring (autosizing)
 
@@ -2173,6 +2294,11 @@ tree; ties U]: checked+focus, pressed+focus, checked+pressed, checked+hover,
 checked, then hover+focus, focus, hover, pressed, droptarget, placeholder,
 normal.
 
+[U] Which state Pro draws an empty field's placeholder text in while the
+field has the keyboard is unmeasured. By the order above focus would win
+over placeholder; OpenMaker keeps the placeholder state (desktop-client.md,
+Browse mode).
+
 [O, [#231](https://github.com/OpenMaker-Dev/openmaker/issues/231)] The six English starter solutions' themes (FileMaker Pro
 26.0.3), as OpenMaker resolves them:
 - **Field styles.** Edit boxes, pop-up menus, drop-down lists, calendars,
@@ -2185,7 +2311,12 @@ normal.
   to opaque white. The "fill-inverted-*" styles change the border to white
   and its styles. A checkbox set changes its icon component's (4) border.
 
-How FileMaker Pro draws these is unmeasured.
+[O, [#231](https://github.com/OpenMaker-Dev/openmaker/issues/231)]
+FileMaker Pro 26.0.3 draws a focused field of the layout's own table on
+the Contacts starter in that style. How it draws a focused field in a
+portal row, a related field, a selected container, a Find request's
+criterion or a Table view cell, and a focused field under the pointer
+(focus+hover), is unmeasured.
 
 Theme CSS uses the pseudo-classes `normal`, `hover`, `pressed`, `focus`,
 `placeholder`, `checked`, `active`, `activefocus`, `checkedfocus`, `disabled`,
@@ -2269,6 +2400,14 @@ The exact pivot, rotation of the frame's decorations, the effect of
 2700 on Text and precedence over a nonzero object rotation remain
 unmeasured.
 
+[I] A turned button turns as a whole, as the Text caption does: its
+label, icon and frame about the frame's center, in the same direction,
+the saved frame being what it covers and where it takes clicks. It is
+taken to print the same way in Preview, PDF and Print. FileMaker Pro's
+direction, icon position, frame sides, clipping and click area for
+buttons are unmeasured, on screen and in print
+([#2138](https://github.com/OpenMaker-Dev/openmaker/issues/2138)).
+
 **Font stretch (66).** [O] In four disposable local copies, FileMaker Pro
 26.1.1 on macOS saved PDFs of an upright Optima label (50 pt in a 241 by
 63 pt frame) and edit box (24 pt in 295 by 63 pt). The copies differed
@@ -2330,10 +2469,11 @@ Meetings' Meeting Details; reading equal x and y as one circular radius is
 inferred]. [O] In a third-party file, rounded rectangles (type 6, 5.3)
 also have equal horizontal and vertical radii in the four `coordVal`
 properties of their normal self component (`om-layout`, `Layout::object_property`).
-[I] In print, the radii of rounded rectangles and other frames determine
-both the fill and the border outline. A shared circular radius larger than
-half the frame's smaller side is reduced to it, as in CSS. FileMaker Pro's
-printed and PDF output for rounded frames is unmeasured.
+[I] In Browse and print, a uniform solid border follows the rounded fill
+inside the frame's bounds. A shared circular radius larger than half the
+frame's smaller side is reduced to it, as in CSS. [U] FileMaker Pro's
+exact stroke placement in Browse and its printed and PDF output for
+rounded frames are unmeasured.
 
 #### Numeric style values checked against file-contained themes
 
@@ -3010,6 +3150,13 @@ for display; PDF output via an embedded PDFHummus writer (`PDFWriter`,
 (`ChartDirector_Render_OutputChart`). Color schemes match the theme metadata
 names (Resources `Chart*ColourSchemeThumb.tiff`).
 
+Storage [O]: a chart is object type 13 whose `externalObj` type is
+`0x43485254`, the four-character code `CHRT`. A read-only scan of a large
+starter solution found 23 stored charts, all `CHRT`, and counted its 24 web
+viewers (`WEBV`, 9.6) separately
+([#2132](https://github.com/OpenMaker-Dev/openmaker/issues/2132)). A
+chart's `externalObj` subtype and flags are undecoded.
+
 ### 9.6 Web viewer
 
 [O] Mac: WKWebView (`PlatformWKWebViewerMac`, `WKNavigationDelegate`,
@@ -3056,14 +3203,20 @@ CSS color with a raw `#` displayed the styled text after the hash.
 Data URL fragments, other media types and base64 were outside that
 comparison. [Native check](https://github.com/OpenMaker-Dev/openmaker/issues/1129#issuecomment-7202980493)
 
+[O, Windows, 2026-12-16] Pro rendered a calculated HTML calendar in a
+second window, including the month grid after literal CSS color hashes.
+The WebView2 child showed a local asset address. [I] Pro supplies the
+HTML as a document. Navigating WebView2 directly to the same literal
+data URL in OpenMaker left the grid blank.
+
 OpenMaker's runtime (`om-gui` `web_viewer`, the `web-viewer` feature):
 
 - Browse evaluates the address on the current record in Form view and on
   each row's record in List view, and shows it in a native view (wry): on
   Linux a WebKitGTK view whose X11 window is a child of its window's own X11
   window, or, with the Wayland backend, a page Browse paints itself (below),
-  on macOS a WKWebView in a clipping view of its window's content
-  view (below). The view lies at the
+  on macOS a WKWebView in a clipping view of its window's content view,
+  on Windows a WebView2 child window. The view lies at the
   object's rectangle, clipped to the document's scroll area
   and zoomed with it; the view hides while egui draws anything over it
   (menus, pop-ups, dialogs, popovers) and is destroyed when the object is no
@@ -3118,6 +3271,24 @@ OpenMaker's runtime (`om-gui` `web_viewer`, the `web-viewer` feature):
   longer than 16 MiB, or one that would put more than 256 messages or
   32 MiB (each counted as at least 1 KiB) in wait for the app, is dropped
   [I, OpenMaker's bounds; FileMaker's are unmeasured].
+- On Windows (`web_viewer/webview2.rs`) the UI thread creates each
+  WebView2 child hidden, attaches it to the viewport's window, and sets
+  its clipping region in physical pixels. With interaction off the child
+  is disabled. For literal `data:text/html,` markup, OpenMaker decodes
+  percent escapes once and passes the document to `NavigateToString`
+  (its address is `about:blank`). Encoded URLs still navigate as URLs.
+  A navigation can finish without replacing the page, as with HTTP 204
+  or a refused download. Fragment and same-page history changes can
+  raise no navigation events. OpenMaker waits up to 250 ms for a start.
+  This is OpenMaker's choice. Once a load starts it has no such timeout.
+  Wry omits the navigation IDs, so when loads overlap OpenMaker waits
+  for all of them to finish before allowing a script to call the page.
+  Otherwise a cancelled load could make the old page answer for the new one.
+  With script integration enabled the main document gets the FileMaker
+  functions. Its WebMessageReceived
+  handler passes messages to the app, which drops messages from replaced
+  documents and closed views. The Windows native tests invoke a page's
+  button through UI Automation and sample the visible List row colors.
 - On macOS (`web_viewer/appkit.rs`) AppKit's views live on the main thread,
   where the app's frames run: commands apply as they come, and a page is
   made at the end of the frame, with wry, as a child of the root window,
@@ -3276,9 +3447,45 @@ OpenMaker's runtime (`om-gui` `web_viewer`, the `web-viewer` feature):
   startup (`om_gui::native_options`); on a Wayland session that is
   XWayland. When no X server answers (XWayland turned off), or a
   library that winit's X11 backend opens is missing (libX11, libX11-xcb,
-  libXcursor, libXi, libxkbcommon-x11), the windows stay on Wayland, and
-  every web viewer shows "Web viewer: unavailable on this display." Builds without the feature stay on native
-  Wayland. Through XWayland:
+  libXcursor, libXi, libxkbcommon-x11), the build leaves the backend to
+  winit, which (0.30) takes Wayland whenever `WAYLAND_DISPLAY` or
+  `WAYLAND_SOCKET` has a nonempty value and does not fall back to X11 when that
+  connection fails. What happens then depends on the Wayland display (runs
+  of a debug build with winit 0.30.13 and the mock provider, 2026-12-16):
+  - **It answers** (no page host that can be run, or
+    `OPENMAKER_WEB_VIEWER_BACKEND=x11`): the windows open on Wayland, and
+    every web viewer shows an unavailable note: in the main window "Web
+    viewer: unavailable on this display.", in a second native window "Web
+    viewer: this window has no native window to show it in."
+    Observed: on a headless sway 1.12 with no `DISPLAY` and
+    `OPENMAKER_WEB_VIEWER_HOST` naming no file, the window opened as a
+    native Wayland (`xdg_shell`) window. The note was not looked at (the
+    mock provider has no web viewer); that it shows is read from the
+    source: the X11 backend's GTK may use only X11, and a Wayland window
+    can have no X11 child.
+  - **It does not** (a `WAYLAND_DISPLAY` left from a compositor that went):
+    no display is usable, and `om-gui` exits before any window opens, with
+    status 1 and winit's error, `openmaker: winit EventLoopError: os error
+    at <winit's source file>:89: Could not find wayland compositor`.
+    Observed with `WAYLAND_DISPLAY` naming no socket and `DISPLAY` unset
+    or naming no X server, also with `OPENMAKER_WEB_VIEWER_BACKEND=x11`. A
+    `WAYLAND_SOCKET` naming no open descriptor, with `DISPLAY` unset,
+    aborted the debug build instead (status 134, "IO Safety violation:
+    owned file descriptor already closed"): wayland-client takes the
+    number as a descriptor of its own without checking it, and closes it
+    when it fails. A release build skips the standard library's check
+    that aborts, and would exit with winit's error, "WAYLAND_SOCKET was
+    set but contained garbage" (read from the source, not run). The
+    message names no display and no remedy
+    ([#2465](https://github.com/OpenMaker-Dev/openmaker/issues/2465)).
+
+  Builds without the feature always leave the backend to winit: native
+  Wayland on a Wayland session, and the same exit when its display does
+  not answer, even where an X server answers. Observed under Xvfb with
+  `WAYLAND_DISPLAY` naming no socket: the build without the feature
+  exited with status 1, and the `web-viewer` build opened its window on
+  X11 ([#2466](https://github.com/OpenMaker-Dev/openmaker/issues/2466)).
+  Through XWayland:
   - **Scale** comes from the X server: XSETTINGS `Xft/DPI`, then the
     `Xft.dpi` resource, then each monitor's size in RandR (winit 0.30: its
     pixel density over 96 dpi, rounded to twelfths, at least 1), unless
@@ -3353,7 +3560,8 @@ OpenMaker's runtime (`om-gui` `web_viewer`, the `web-viewer` feature):
   it did not list just before the viewport was shown is that viewport's,
   since winit makes it there on the main thread; when that moment shows
   several, the one of them with the viewport's title, then or on a later
-  frame. A window that was there before is never taken.
+  frame. Windows compares the UI thread's top-level winit windows at
+  the same two points. A window that was there before is never taken.
   When eframe recreates a viewport's window (some builder
   changes), or a window moves to the root viewport, its views are made
   again in the new native window. Where egui embeds a window's viewport
@@ -3362,10 +3570,36 @@ OpenMaker's runtime (`om-gui` `web_viewer`, the `web-viewer` feature):
   are children of the root's native window at the objects' places there,
   clipped to the egui window's content, and they hide under whatever egui
   paints above that window (another embedded window raised over it, menus,
-  pop-ups); the root's own views hide under the embedded window. A test
-  checks the native windows in eframe's real event loop under Xvfb, and
-  another, on a WebKitGTK build, renders a page in a second window's List
-  rows, each row its own record's, with native and with embedded viewports
+  pop-ups); the root's own views hide under the embedded window. A card
+  window is drawn on an egui layer of its own over its parent's layout
+  area, in the parent's viewport: its views are children of that
+  viewport's native window at the objects' places on the card, clipped to
+  the card, and they hide under what egui paints above the card's layer,
+  not under that layer itself or its own sublayers (the card's layout and
+  its close box). A native view (the X11 backend, macOS, Windows) lies
+  over everything egui paints and takes the pointer there, so one under
+  the close box starts below the button: only its shown part is cut, and
+  the page keeps its place. A viewer that ends above the button's bottom
+  edge shows no page at all, and one that only touches the button's edge
+  is cut too. A painted page (the Wayland backend) stays
+  whole under the close box, which paints above it. This is OpenMaker's
+  choice. The parent's views, and a card's under another card, hide while
+  the card is over them.
+  [Documented] Claris's "About window styles" describes a card as showing
+  the active layout, with scroll bars when the layout is larger, and names
+  no object a card leaves out; FileMaker's pages on a card are
+  unmeasured. A test checks the native windows in eframe's real event
+  loop under Xvfb, and another, on all three desktops, renders a page in a
+  second window's List rows, each row its own record's, with native and
+  with embedded viewports, and on a card over the app's window, whose
+  close box lies over a row's viewer; on Linux a real click on that close
+  box then closes the card, and the page the card covered shows, painted,
+  as it does again once something egui drew over it has gone. On X11 it
+  also opens the second window at 200% and changes its zoom to 100% and
+  back: at each level each row's page has the viewer's size and left
+  edge at that zoom, lies a row's height below the one before, fills its
+  frame edge to edge, and shows nowhere outside it
+  ([#1046](https://github.com/OpenMaker-Dev/openmaker/issues/1046))
   (`tests/web_viewer_windows_native.rs`).
 - [Documented] [Claris, Working with web viewers on layouts](https://help.claris.com/en/pro-help/content/web-viewers.html)
   describes pages in Form and List; in Table view only in the header,
@@ -3420,13 +3654,10 @@ OpenMaker's runtime (`om-gui` `web_viewer`, the `web-viewer` feature):
   once). A callback is routed by the view's window id, window UUID, session
   epoch, file, layout and object; one from a destroyed view, a closed
   window or an earlier session is dropped.
-- Not yet: a Windows (WebView2) adapter, views in
-  native Wayland windows, pages on cards (a card's own layer counts as
-  covering them: [#1028](https://github.com/OpenMaker-Dev/openmaker/issues/1028)), Find mode's "Display content in Find
-  mode", progress bar and status messages, `GetLayoutObjectAttribute`'s
-  `source`/`content` of a live page, `fmp:` URLs from pages, Reset clearing
-  the history, and layout objects stacked above a viewer (the native view
-  covers them).
+- Not yet: Find mode's "Display content in Find mode", progress bar and
+  status messages, `GetLayoutObjectAttribute`'s `source`/`content` of a
+  live page, `fmp:` URLs from pages, Reset clearing the history, and
+  layout objects stacked above a viewer (the native view covers them).
 
 ### 9.7 Icons and glyphs
 
@@ -4763,7 +4994,8 @@ name 26.0.3.307a.
    `maxWidth`, `FMLayout::OpenResponsive`).
 4. Binary formats of the per-object records in 5.5 (calc storage, extended
    attributes) and of `KExternalOptions` for charts; external object
-   four-char codes other than `WEBV` (web viewers: 9.6). (Script trigger lists: resolved in
+   four-char codes other than `WEBV` (web viewers: 9.6) and `CHRT` (charts:
+   9.5), and a chart's `externalObj` subtype and flags. (Script trigger lists: resolved in
    [file-metadata.md](file-metadata.md) section 7.)
 5. Remaining text object/name storage variants and unmodeled styled-text
    attributes (`CharacterStyle::Read`, `ParagraphStyle::Read`); character
@@ -4796,7 +5028,28 @@ name 26.0.3.307a.
 15. For the other 26.1.1 options (5.3.2, 5.3.4, 5.4.1): a layout saved by
     FileMaker Pro 26.1.1, to confirm the bits as stored; whether popover
     buttons offer the calculated icon; what FileMaker Pro 26.0 shows for
-    each (the bits and `91` have no reader there [I]).
+    each (the bits and `0x91` have no reader there [I]).
+16. How FileMaker Pro moves a button between Normal, Hover (2) and
+    Pressed (3) in Browse (6.4): whether the hover bit stays set while
+    pressed and which state then draws (the decision tree's order puts
+    hover first, ties U), what a press dragged off the button shows, and
+    whether a press begun elsewhere hovers it
+    ([#2143](https://github.com/OpenMaker-Dev/openmaker/issues/2143)).
+17. Whether FileMaker Pro draws a field without the keyboard focus in its
+    Hover state (2) in Browse and Find (6.4), whether a checkbox set's
+    items take it, whether an object over the field stops it, and which
+    of the six starters' field styles store a Hover state; 6.1 shows one
+    theme style that does
+    ([#2309](https://github.com/OpenMaker-Dev/openmaker/issues/2309)).
+18. How FileMaker Pro draws an image fill whose `Image.libraryKey` names a
+    file library item (6.6): the `type` values of a gradient and of an
+    image, the stored values of `BackgroundSize.sizeValue`,
+    `BackgroundPosition.positionValue` and `BackgroundRepeat` (properties
+    2 to 4) for each of the Inspector's image fill options, whether its
+    slice option stores a border image (36 to 40), and how an oval or a
+    rounded frame clips the image
+    ([#2436](https://github.com/OpenMaker-Dev/openmaker/issues/2436)).
+    No file with an image fill has been read.
 
 ## 13. Implications for OpenMaker
 

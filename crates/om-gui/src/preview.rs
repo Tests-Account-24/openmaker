@@ -121,13 +121,20 @@ pub(crate) fn show(
             return;
         }
         Err(Unshown::Refused(reason)) => {
-            // Whether any other page draws (#1368). A layout whose printed
-            // objects are refused draws none. Otherwise only the pages shown
-            // are known: trying the others would prepare them, and read
-            // their values, on this frame. Once every page failed, the
-            // report is unavailable and the navigator offers no pages.
+            // Whether any other page draws (#1368). None does when the
+            // layout's printed objects are refused, or when every page
+            // prints a field binding refused on every record
+            // ([#2073](https://github.com/OpenMaker-Dev/openmaker/issues/2073)).
+            // Otherwise only the pages shown are known: trying the others
+            // would prepare them, and read their values, on this frame. Once
+            // every page failed, the report is unavailable and the navigator
+            // offers no pages.
             let mut changed = session.note_preview_page(&plan, page, false);
-            if report::objects_refusal(layout, &plan.paper, &mut content).is_some() {
+            let refused = match calc {
+                Some(calc) => calc.report_refusal(layout, &plan, &mut content),
+                None => report::objects_refusal(layout, &plan.paper, &mut content),
+            };
+            if refused.is_some() {
                 changed |= session.note_preview_refused(&plan);
             }
             // The toolbar was drawn before this page was tried.
@@ -228,10 +235,7 @@ fn page_scene(
             _ => Unshown::Refused(error.message),
         })?;
     if scene
-        .parts
-        .iter()
-        .flat_map(|part| &part.objects)
-        .filter_map(|object| object.picture.as_ref())
+        .pictures()
         .any(|picture| picture.width.max(picture.height) as usize > max_side)
     {
         return Err(Unshown::Refused(format!(
@@ -294,17 +298,35 @@ fn black() -> Color {
         ..Default::default()
     }
 }
-/// An object's or part's fill and borders, as the PDF draws them. A rounded
-/// frame (`radius`, fitted to the frame as the PDF fits it) fills its
-/// rounded shape and draws its one border inside the bounds: the scene was
-/// checked by the PDF writer first, so every side of a rounded frame has
-/// the same border. egui rounds corner radii to whole points, as Browse's
-/// frames do. Widths and `radius` are in layout points, drawn at `scale`.
-fn box_style(painter: &egui::Painter, r: Rect, style: &ResolvedStyle, radius: f64, scale: f32) {
+/// An object's or part's fill, its image fill (`layers`: each texture and
+/// the frame it is stretched over, the first on top) and its borders, as
+/// the PDF draws them. A rounded frame (`radius`, fitted to the frame as
+/// the PDF fits it) fills its rounded shape, clips its layers to it and
+/// draws its one border inside the bounds: the scene was checked by the
+/// PDF writer first, so every side of a rounded frame has the same border.
+/// egui rounds corner radii to whole points, as Browse's frames do. Widths
+/// and `radius` are in layout points, drawn at `scale`.
+fn box_style(
+    painter: &egui::Painter,
+    r: Rect,
+    style: &ResolvedStyle,
+    radius: f64,
+    scale: f32,
+    layers: &[(egui::TextureId, Rect)],
+) {
     let radius = (radius * f64::from(scale))
         .min(f64::from(r.width()) / 2.0)
         .min(f64::from(r.height()) / 2.0)
         .max(0.0);
+    let corners = CornerRadius::same(radius.round().clamp(0.0, 255.0) as u8);
+    let paint_layers = || {
+        for &(texture, frame) in layers.iter().rev() {
+            painter.add(
+                egui::epaint::RectShape::filled(frame, corners, Color32::WHITE)
+                    .with_texture(texture, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0))),
+            );
+        }
+    };
     if radius > 0.0 {
         let width = style.border_width[0].unwrap_or(0.0) as f32 * scale;
         let stroke = if width > 0.0 && !matches!(style.border_style[0], Some(0 | 1)) {
@@ -312,18 +334,20 @@ fn box_style(painter: &egui::Painter, r: Rect, style: &ResolvedStyle, radius: f6
         } else {
             Stroke::NONE
         };
-        painter.rect(
-            r,
-            CornerRadius::same(radius.round().clamp(0.0, 255.0) as u8),
-            style.background.map_or(Color32::TRANSPARENT, color),
-            stroke,
-            StrokeKind::Inside,
-        );
+        let fill = style.background.map_or(Color32::TRANSPARENT, color);
+        if layers.is_empty() {
+            painter.rect(r, corners, fill, stroke, StrokeKind::Inside);
+        } else {
+            painter.rect_filled(r, corners, fill);
+            paint_layers();
+            painter.rect_stroke(r, corners, stroke, StrokeKind::Inside);
+        }
         return;
     }
     if let Some(c) = style.background {
         painter.rect_filled(r, CornerRadius::ZERO, color(c));
     }
+    paint_layers();
     for side in 0..4 {
         let width = style.border_width[side].unwrap_or(0.0) as f32 * scale;
         if width <= 0.0 || matches!(style.border_style[side], Some(0 | 1)) {
@@ -541,6 +565,25 @@ fn condense_glyph(galley: &mut std::sync::Arc<egui::Galley>, stretch: report::St
     }
 }
 
+/// What of `line` shows in `area`. A line cut away entirely keeps an empty
+/// rect on the edge of `area` it lies beyond, not an inverted one, so its
+/// label marks no part of the page that does not show it.
+fn shown(line: Rect, area: Rect) -> Rect {
+    let cut = line.intersect(area);
+    let axis = |min: f32, max: f32, middle: f32, low: f32, high: f32| {
+        if min <= max {
+            (min, max)
+        } else {
+            let edge = middle.max(low).min(high);
+            (edge, edge)
+        }
+    };
+    let center = line.center();
+    let (left, right) = axis(cut.min.x, cut.max.x, center.x, area.min.x, area.max.x);
+    let (top, bottom) = axis(cut.min.y, cut.max.y, center.y, area.min.y, area.max.y);
+    Rect::from_min_max(pos2(left, top), pos2(right, bottom))
+}
+
 pub(crate) fn paint(
     ui: &mut Ui,
     scene: &report::ReportPage,
@@ -552,6 +595,13 @@ pub(crate) fn paint(
     let (scale, magnify) = drawn(paper.scale);
     let gutter = 16.0 / magnify;
     let rect = |r: &om_layout::Rect| sheet_rect(r, scale, gutter);
+    // An image fill's textures, on the frames they stretch over.
+    let ctx = ui.ctx().clone();
+    let layers = |images: &[(std::sync::Arc<report::Picture>, om_layout::Rect)]| {
+        (images.iter())
+            .map(|(picture, frame)| (picture_texture(&ctx, picture).id(), rect(frame)))
+            .collect::<Vec<_>>()
+    };
     let painter = ui.painter().clone();
     painter.rect_filled(ui.max_rect(), CornerRadius::ZERO, theme::PRINT_WORKSPACE);
     let page = Rect::from_min_size(
@@ -561,7 +611,8 @@ pub(crate) fn paint(
     painter.rect_filled(page, CornerRadius::ZERO, Color32::WHITE);
     for part in &scene.parts {
         let painter = painter.with_clip_rect(rect(&part.bounds).intersect(ui.clip_rect()));
-        box_style(&painter, rect(&part.bounds), &part.style, 0.0, scale);
+        let fill = layers(&part.images);
+        box_style(&painter, rect(&part.bounds), &part.style, 0.0, scale, &fill);
         for object in &part.objects {
             let painter = match &object.row_clip {
                 Some(clip) => painter.with_clip_rect(rect(clip)),
@@ -595,7 +646,8 @@ pub(crate) fn paint(
                     );
                 }
                 ObjectKind::Graphic => {
-                    box_style(&painter, r, &object.style, object.radius, scale);
+                    let fill = layers(&object.images);
+                    box_style(&painter, r, &object.style, object.radius, scale, &fill);
                     if let Some(picture) = &object.picture {
                         painter.image(
                             picture_texture(ui.ctx(), picture).id(),
@@ -619,7 +671,8 @@ pub(crate) fn paint(
                     });
                 }
                 _ => {
-                    box_style(&painter, r, &object.style, object.radius, scale);
+                    let fill = layers(&object.images);
+                    box_style(&painter, r, &object.style, object.radius, scale, &fill);
                     if let (Some(picture), Some([clip, image])) = (&object.picture, &object.placed)
                     {
                         painter
@@ -646,15 +699,25 @@ pub(crate) fn paint(
                             Color32::TRANSPARENT,
                         );
                     }
-                    if let Some((icon, square)) = &object.icon {
-                        painter.image(
-                            picture_texture(ui.ctx(), icon).id(),
-                            rect(square),
-                            Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
-                            Color32::WHITE,
-                        );
-                    }
                     let turn = object.turn;
+                    // A turned button's icon turns in its square.
+                    if let Some((icon, square)) = &object.icon {
+                        let (texture, square) =
+                            (picture_texture(ui.ctx(), icon).id(), rect(square));
+                        let uv = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
+                        if turn == crate::document::LabelTurn::Upright {
+                            painter.image(texture, square, uv, Color32::WHITE);
+                        } else {
+                            // As `egui::Image::rotate` turns Browse's icon.
+                            let mut mesh = egui::Mesh::with_texture(texture);
+                            mesh.add_rect_with_uv(square, uv, Color32::WHITE);
+                            mesh.rotate(
+                                egui::emath::Rot2::from_angle(turn.angle()),
+                                square.center(),
+                            );
+                            painter.add(mesh);
+                        }
+                    }
                     let center = r.center();
                     // What of a rect shows in the object's portal row.
                     let visible = |r: Rect| {
@@ -720,20 +783,40 @@ pub(crate) fn paint(
                     // field editor or interaction in the read-only scene. A
                     // run that continues a line (a caption's value) reads on
                     // from it as written, adding no separator; other objects
-                    // on the same baseline keep their own labels. A checkbox
-                    // set's lines are its items' labels, which name the
-                    // items below.
+                    // on the same baseline keep their own labels. Each label
+                    // covers its lines where they are drawn, turned with the
+                    // object, and only what of them their clip, the portal
+                    // row and the part leave. Only runs that show join a
+                    // label's box: the empty edge rects of two runs cut away
+                    // on different edges would enclose a box that shows
+                    // neither, so a label none of whose runs show keeps its
+                    // first run's. A checkbox set's lines are its items'
+                    // labels, which name the items below.
                     if object.checks.is_empty() {
-                        let mut labels: Vec<String> = Vec::new();
+                        let mut labels: Vec<(String, Rect)> = Vec::new();
                         for line in &object.text {
                             let text = line.glyphs.iter().map(|g| g.2);
+                            let mut area = visible(rect(&part.bounds));
+                            if let Some(clip) = &line.clip {
+                                area = area.intersect(turn.rect(center, rect(clip)));
+                            }
+                            let drawn = shown(turn.rect(center, rect(&line.extent())), area);
                             match labels.last_mut() {
-                                Some(label) if line.continues => label.extend(text),
-                                _ => labels.push(text.collect()),
+                                Some((label, bounds)) if line.continues => {
+                                    label.extend(text);
+                                    if drawn.is_positive() {
+                                        *bounds = if bounds.is_positive() {
+                                            bounds.union(drawn)
+                                        } else {
+                                            drawn
+                                        };
+                                    }
+                                }
+                                _ => labels.push((text.collect(), drawn)),
                             }
                         }
-                        for label in labels {
-                            let response = ui.allocate_rect(visible(r), Sense::hover());
+                        for (label, bounds) in labels {
+                            let response = ui.allocate_rect(bounds, Sense::hover());
                             response.widget_info(|| {
                                 egui::WidgetInfo::labeled(egui::Role::Label, true, &label)
                             });

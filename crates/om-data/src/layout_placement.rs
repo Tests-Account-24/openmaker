@@ -1520,7 +1520,21 @@ pub fn is_placed_label(object: &LayoutObject, label: &Label) -> bool {
 /// hosted layout (`om_layout::Layout::decode_from_tree`): its objects with
 /// their attributes (names, UUIDs, texts). `None` when it does not decode.
 pub fn decode(member: &OwnedNode) -> Option<om_layout::Layout> {
-    let id = be_uint(&member.segment)?;
+    decode_checked(member, |_| Ok::<_, ()>(())).ok().flatten()
+}
+
+/// The layout member `member` as [`decode`] decodes it, once `check` has
+/// taken the bytes of the object store whose objects are decoded
+/// (`om_layout::Layout::object_store`; empty when it has none), before
+/// any of them is: a reader that bounds what is decoded checks the store
+/// that is. `check`'s error stops it; `Ok(None)` when it does not decode.
+pub fn decode_checked<E>(
+    member: &OwnedNode,
+    check: impl FnOnce(&[u8]) -> Result<(), E>,
+) -> Result<Option<om_layout::Layout>, E> {
+    let Some(id) = be_uint(&member.segment) else {
+        return Ok(None);
+    };
     let wire = OwnedNode::list(
         Vec::new(),
         vec![OwnedNode::list(
@@ -1528,9 +1542,17 @@ pub fn decode(member: &OwnedNode) -> Option<om_layout::Layout> {
             vec![OwnedNode::list(vec![5], vec![member.clone()])],
         )],
     )
-    .to_wire()?;
-    let tree = om_hbam::KeyTree::from_slots(om_hbam::SlotReader::new(&wire)).ok()?;
-    om_layout::Layout::decode_from_tree(&tree, id).ok()?
+    .to_wire();
+    let Some(wire) = wire else {
+        return Ok(None);
+    };
+    let Ok(tree) = om_hbam::KeyTree::from_slots(om_hbam::SlotReader::new(&wire)) else {
+        return Ok(None);
+    };
+    check(&om_layout::Layout::object_store(&tree, id).unwrap_or_default())?;
+    Ok(om_layout::Layout::decode_from_tree(&tree, id)
+        .ok()
+        .flatten())
 }
 
 /// The objects an earlier placement of `placement` made on the layout
@@ -2862,6 +2884,15 @@ mod tests {
         commented.insert(2, om_formula::Token::BlockComment(text(" a /* b */ c ")));
         commented.insert(2, om_formula::Token::LineComment(text(" note\r")));
         assert!(plan_web_viewer(&before, &with(commented, reads.polish.clone()), &names).is_ok());
+        // A number written with more than 16 fractional digits shows them
+        // all, so it reads back with its stored precision (#1160).
+        let (formatted, polish) = compile("1/3 + 0.0000000000000000000");
+        let precise = WebViewerPlacement {
+            formatted,
+            polish,
+            ..viewer.clone()
+        };
+        assert!(plan_web_viewer(&before, &precise, &names).is_ok());
 
         // Names that would show as `Contacts:::Website`, which reads as
         // Contacts' `:Website`, are refused.

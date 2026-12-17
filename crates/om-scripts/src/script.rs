@@ -523,7 +523,10 @@ impl Script {
     }
 
     /// Any other change to one step (its id, flags, data), refused when the
-    /// result does not nest.
+    /// result does not nest, or when it changes the data of a step whose
+    /// data key another step also names: the definition stores one subtree
+    /// per key ([`Script::encoded_step_data`]), so the save would give the
+    /// other step this data or drop the change.
     pub fn edit_step<T>(
         &mut self,
         index: usize,
@@ -533,7 +536,21 @@ impl Script {
             let step = steps
                 .get_mut(index)
                 .ok_or_else(|| ScriptError(format!("There is no step {}.", index + 1)))?;
-            f(step)
+            let out = f(step)?;
+            let step = &steps[index];
+            if let Some(segment) = step.data_key.segment() {
+                let shared = steps.iter().enumerate().find(|(i, s)| {
+                    *i != index && s.data_key.segment() == Some(segment) && s.data != step.data
+                });
+                if let Some((other, _)) = shared {
+                    return Err(ScriptError(format!(
+                        "Step {} stores its data with step {}, so it cannot be changed alone.",
+                        index + 1,
+                        other + 1
+                    )));
+                }
+            }
+            Ok(out)
         })
     }
 }
@@ -869,6 +886,69 @@ mod tests {
         decoded.steps[1].set_text(0, Some("y"));
         assert_eq!(decoded.steps[1].text(0).as_deref(), Some("y"));
         assert_eq!(decoded.steps[0].text(0), Some("x".repeat(1000)));
+    }
+
+    /// Two Perform Script steps of other files' scripts 3 and 7 name one
+    /// data key, whose subtree holds the file reference
+    /// ([#1938](https://github.com/OpenMaker-Dev/openmaker/issues/1938)).
+    /// Repointing the first at this file's script 3 would drop `20` for
+    /// both, as one subtree per key is saved, so the second would perform
+    /// this file's script 7: the edit is refused. An edit of the steps'
+    /// descriptors only is kept, and both still perform the other file's
+    /// scripts once saved and read back.
+    #[test]
+    fn an_edit_of_data_another_step_names_is_refused() {
+        use crate::step::flag;
+        use crate::ScriptTarget;
+        let reference = OwnedNode::leaf([StepData::FILE_REFERENCES], [1, 1]);
+        let mut first = ScriptStep::new(1);
+        first.data_key = StoredKey::from_serial_id(42).unwrap();
+        first.set_unique_ids([4; 16], None);
+        first.set_data_leaf(StepData::FILE_REFERENCES, Some(reference.clone()));
+        first.set_flag(flag::FILE_REFERENCE, true);
+        first.set_script_key(StoredKey::from_serial_id(3));
+        let mut second = first.clone();
+        second.set_script_key(StoredKey::from_serial_id(7));
+        let mut s = script(&[]);
+        s.steps = vec![first, second];
+        let read_back = |s: &Script| {
+            let wire = OwnedNode::list(Vec::new(), vec![s.encode()])
+                .to_wire()
+                .unwrap();
+            let tree = KeyTree::from_slots(om_hbam::SlotReader::new(&wire)).unwrap();
+            Script::decode(&tree.root.children[0]).unwrap()
+        };
+        let mut decoded = read_back(&s);
+        let stored = decoded.encode();
+
+        let error = decoded.edit_step(0, |step| {
+            step.set_script_key(StoredKey::from_serial_id(3));
+            step.set_data_leaf(StepData::FILE_REFERENCES, None);
+            Ok(())
+        });
+        assert!(error.unwrap_err().0.contains("with step 2"));
+        assert_eq!(decoded.encode(), stored);
+        decoded
+            .edit_step(1, |step| {
+                step.set_script_key(StoredKey::from_serial_id(8));
+                Ok(())
+            })
+            .unwrap();
+        let saved = read_back(&decoded);
+        let targets: Vec<_> = saved.steps.iter().map(|s| s.script_target(false)).collect();
+        assert_eq!(
+            targets,
+            [
+                ScriptTarget::Key {
+                    id: Some(3),
+                    file: Some(&reference)
+                },
+                ScriptTarget::Key {
+                    id: Some(8),
+                    file: Some(&reference)
+                },
+            ]
+        );
     }
 
     #[test]

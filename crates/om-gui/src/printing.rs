@@ -1,12 +1,18 @@
 //! Portable print choices and the synchronous OS spool boundary. The caller
 //! owns the temporary PDF until `submit` returns; success means queued, not
-//! physically printed. No native printer dialog is opened.
+//! physically printed. A virtual printer can prompt for an output file.
 use std::path::Path;
-use std::process::{Command, Stdio};
+#[cfg(any(not(windows), test))]
+use std::process::Command;
+#[cfg(not(windows))]
+use std::process::Stdio;
 use std::sync::Arc;
 
 use crate::report::ReportError;
 use om_layout::{pagination::PageSize, paper::PaperSettings};
+
+#[cfg(windows)]
+mod windows;
 
 /// Inclusive physical pages in the complete, calculated report.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -42,6 +48,7 @@ impl PageRange {
         Ok(())
     }
 
+    #[cfg(any(not(windows), test))]
     fn cups_option(self) -> String {
         // lp merges destination defaults, so All also needs an explicit range.
         match self {
@@ -511,8 +518,11 @@ fn print_controls(ui: &mut egui::Ui, dialog: &mut Dialog) -> bool {
     });
     ui.label("Count pages after applying the selected paper and scale.");
     ui.label("The range must fit the report generated after record commit.");
+    #[cfg(windows)]
+    ui.label("This job requests single-sided color printing and collated copies.");
     match dialog.consent {
         Consent::None => {
+            #[cfg(not(windows))]
             ui.label("Driver finishing options use the queue defaults.");
             false
         }
@@ -554,8 +564,13 @@ pub(crate) fn default_dispatcher() -> Arc<dyn Dispatcher> {
     if cfg!(test) {
         return Arc::new(tests::Fake::default());
     }
-    Arc::new(Cups)
+    #[cfg(windows)]
+    let dispatcher = windows::Windows;
+    #[cfg(not(windows))]
+    let dispatcher = Cups;
+    Arc::new(dispatcher)
 }
+#[cfg(not(windows))]
 struct Cups;
 fn print_error(message: impl Into<String>) -> ReportError {
     ReportError {
@@ -563,6 +578,7 @@ fn print_error(message: impl Into<String>) -> ReportError {
         message: message.into(),
     }
 }
+#[cfg(not(windows))]
 fn run(command: &mut Command) -> Result<Vec<u8>, ReportError> {
     let output = command
         .env("LC_ALL", "C")
@@ -578,6 +594,7 @@ fn run(command: &mut Command) -> Result<Vec<u8>, ReportError> {
     }
     Ok(output.stdout)
 }
+#[cfg(any(not(windows), test))]
 fn lp_command(pdf: &Path, options: &Options, paper: &PageSize, title: &str) -> Command {
     let mut command = Command::new("/usr/bin/lp");
     if let Some(printer) = &options.printer {
@@ -591,20 +608,14 @@ fn lp_command(pdf: &Path, options: &Options, paper: &PageSize, title: &str) -> C
     // The sheet, not the page in layout points (Page Setup's scale).
     let (sheet_width, sheet_height) = paper.sheet();
     let (w, h) = (sheet_width.min(sheet_height), sheet_width.max(sheet_height));
-    let media = [
-        (612.0, 792.0, "Letter"),
-        (612.0, 1008.0, "Legal"),
-        (792.0, 1224.0, "Tabloid"),
-        (595.2756, 841.8898, "A4"),
-        (841.8898, 1190.5512, "A3"),
-        (419.5276, 595.2756, "A5"),
-    ]
-    .into_iter()
-    .find(|(a, b, _)| (w - a).abs() < 0.1 && (h - b).abs() < 0.1)
-    .map_or_else(
-        || format!("Custom.{w:.4}x{h:.4}"),
-        |(_, _, name)| name.into(),
-    );
+    // CUPS's names for Page Setup's papers; a sheet within half a point
+    // of one is that paper, as Page Setup shows it.
+    let media = match om_layout::paper::Paper::of(w, h).map(|p| p.name) {
+        Some("US Letter") => "Letter".into(),
+        Some("US Legal") => "Legal".into(),
+        Some(name) => name.into(),
+        None => format!("Custom.{w:.4}x{h:.4}"),
+    };
     command.arg("-o").arg(format!("media={media}"));
     command.arg("-o").arg(if sheet_width > sheet_height {
         "orientation-requested=4"
@@ -624,6 +635,7 @@ fn lp_command(pdf: &Path, options: &Options, paper: &PageSize, title: &str) -> C
     command.arg("--").arg(pdf);
     command
 }
+#[cfg(not(windows))]
 impl Dispatcher for Cups {
     fn printers(&self) -> Result<Vec<String>, ReportError> {
         if !cfg!(any(target_os = "macos", target_os = "linux")) {

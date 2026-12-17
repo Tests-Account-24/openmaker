@@ -3345,12 +3345,37 @@ file held for the copy (4.5); no flush comes yet. Nothing on disk names
 such a page: a crash leaves it free in every map, and the copy starts
 over.
 
+**The table's digest.** The offer carries a digest of the state's table
+(server-storage.md 7.5, "The walk"): SHA-256 over the bytes
+`om-store table` and a zero byte, the entry's index and term (8 bytes
+each, little-endian) and hash (32 bytes), the tree format version (1
+byte), the number of trees (4 bytes, little-endian), and for each row in
+order its name's length (4 bytes, little-endian), its name and its root's
+hash (32 bytes). The member computes it over the rows it took as soon as
+it holds every row, and drops the copy when it is not the offer's.
+
 **Before step 0**, the complete copy's staged state is read: the table
 of trees the copy took gives each tree's root, a page the copy wrote or
 one the member kept, and its pages are read from memory or the file,
 never through the cache (nothing names the copy's pages yet). The
 install is refused, with nothing written, the copy dropped and the
 member as it was, when:
+- the member has committed past the state's entry: the committed
+  position its marker records (1.2, 3.8) lies past it. Such a member
+  reaches that state by its own log. Installed, it would keep its log
+  (step 5), and every open after it would replay the committed entries
+  past the state from the install's checkpoint, the older one retired,
+  with no room set aside for them (the fourth review by experiment of
+  #1896, finding 1). The core never asks for it, and the rest of the
+  order assumes it: the core takes an offer only past its member's
+  published entry (server-storage.md 7.5, "State, as built"), and a
+  member publishes through its committed position in the step that
+  records it (a publish that cannot apply an entry stops the member, and
+  an open replays through that position or fails), so when the core
+  installs, the committed position is at most the published entry,
+  before the state's. The open after an install then replays nothing
+  past the installed entry: step 5 raises the committed position to it
+  when the log is kept, and sets it there when the log is discarded;
 - the store tree's own last entry applied (`[01]`, 5.3: index, term and
   hash) is not the entry the offer named, or the state, past entry 0, has
   no store tree;
@@ -3359,8 +3384,10 @@ member as it was, when:
   `group:<id>` for each open group's row `[0a, 01, id]`. The listing
   stops one tree past the table's count;
 - the open groups' rows (`[0a, 01, id, 01]`) do not read, or the pages
-  they hold pass a 64-bit count added up (a count the state gives is not
-  room the member has);
+  they hold pass a 64-bit count added up, or more than a page file can
+  have (2^50 - 1 pages, its size in bytes a 64-bit count): a count the
+  state gives is not room the member has, and the room's projection
+  below would size a meta stream for a file of that many pages;
 - the page file's install would refuse it (`Copy::check`, the checks of
   steps 1 and 2 that need nothing written): a page the copy took and did
   not write, the table out of order or with a root neither the copy's nor
@@ -3375,15 +3402,30 @@ member as it was, when:
   next time it makes a segment;
 - the page file cannot set aside what those groups hold past what the
   member's own open groups hold now, after the copy's pages set aside and
-  not taken are given back: a disk that cannot grow the file refuses the
-  install here. From the record on, that room only goes back.
+  not taken are given back, and keep free besides what the installed
+  state and the open after it need (`PageFile::hold_install`): the
+  install's checkpoint's meta stream for the new table, and the floor an
+  open computes from the new table, two such streams (4.8), each counted
+  at its largest, as the floor counts one, for the file as it is or as it
+  grows; and the floor of the table now, until the install's unit. Short,
+  the page file frees what it can, then grows once by all it needs, the
+  floor of the grown file included; a disk that cannot give it refuses
+  the install here, the file as it was, and so does a file that would
+  grow past the most pages a page file can have, before any floor is
+  sized for it. From the record on, the groups' room only goes back.
 
-They run in that order. The first three read and write nothing, so their
+They run in that order. The first four read and write nothing, so their
 refusals leave the disk byte for byte as it was. Before the page file's
 checks the published state is checkpointed if pages of it wait in memory
-(6.6); the log's segment and the groups' room may then make a segment
-file or grow the page file, which the log and the page file take as
-their own afterwards. The checkpoint number is taken last (step 0). From
+(6.6); the log's segment may then make a segment file, which the log
+takes as its next segment afterwards (it makes one ahead of need in its
+own course), and the room grows the page file only when it then holds
+all of it. Measured against the table now, as round 4 of #1896's review
+did, an install could hold its groups' room, succeed, and leave every
+open after it short of the new table's larger floor once its checkpoint
+had taken its own pages, with the older checkpoint retired (the narrow
+re-check of round 4: 1,024 files, a floor of 28 pages before and 34
+after, 5 pages for the checkpoint). The checkpoint number is taken last (step 0). From
 the record on, nothing can fail for a reason known before it: only the
 device (a failed write or flush, a power loss, a new root that does not
 read back at step 1), and every way that ends is below.

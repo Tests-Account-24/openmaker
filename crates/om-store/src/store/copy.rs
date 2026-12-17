@@ -53,7 +53,7 @@ impl PageStore for Fresh<'_> {
 }
 
 /// What a leader offers for a copy: the state's entry and its number of
-/// trees, in this build's tree format.
+/// trees, in this build's tree format, and the digest of its table.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Offered {
     pub at: EntryId,
@@ -61,6 +61,8 @@ pub struct Offered {
     /// The most pages the state can have: the pages the leader's file held
     /// in use when it pinned it.
     pub pages: u64,
+    /// The digest of the state's table ([`crate::copy::table_digest`]).
+    pub digest: Hash,
 }
 
 /// What a complete copy's staged state holds, read before its install.
@@ -105,7 +107,12 @@ impl Store {
         {
             self.serving.remove(&to);
             match Serving::pin(&self.pages, copy, start) {
-                Ok(serving) => {
+                #[allow(unused_mut)]
+                Ok(mut serving) => {
+                    #[cfg(test)]
+                    if let Some(forge) = self.forge_pins {
+                        serving.forge(forge);
+                    }
                     self.serving.insert(to, serving);
                 }
                 Err(_) => return Ok(None),
@@ -116,6 +123,7 @@ impl Store {
             at: s.at,
             trees: s.trees().len() as u32,
             pages: s.pages,
+            digest: s.digest,
         }))
     }
 
@@ -170,6 +178,36 @@ impl Store {
         self.copy_plant = Some(plant);
     }
 
+    /// The copy under way: whether its whole table is taken, and the pages
+    /// it received.
+    #[cfg(test)]
+    pub(crate) fn copy_progress(&self) -> Option<(bool, u64)> {
+        self.copying.as_ref().map(|r| r.progress())
+    }
+
+    /// Why each copy was dropped part way, oldest first.
+    #[cfg(test)]
+    pub(crate) fn copy_drops(&self) -> &[String] {
+        &self.copy_drops
+    }
+
+    /// Makes this store a leader whose offers and tables are wrong, its
+    /// digests computed over them ([`crate::copy::Serving::forge`]), from
+    /// its next pin on.
+    #[cfg(test)]
+    pub(crate) fn forge_pins(&mut self, forge: Option<crate::copy::Forge>) {
+        self.forge_pins = forge;
+    }
+
+    /// The checkpoint pinned for member `to`, as it is on the leader's disk
+    /// whatever a test forged: its entry's index, and each tree's name and
+    /// its root's hash.
+    #[cfg(test)]
+    pub(crate) fn pinned_table(&self, to: ServerId) -> Option<(u64, Vec<(TreeName, Hash)>)> {
+        let s = self.serving.get(&to)?;
+        Some((s.entry()?, s.pinned_table()?))
+    }
+
     /// Every page of every tree of the newest version read back, each
     /// checked against the hash its parent holds: the number of pages, or
     /// the first that fails.
@@ -209,33 +247,31 @@ impl Store {
         }
     }
 
-    /// Begins a copy of a state at `at` of `trees` trees and at most `pages`
-    /// pages, replacing any other. Not begun (`false`) when the state is not
-    /// past the published entry, or the page file refuses it: the page
-    /// file's versions only move on, and the pages the copy must take at
-    /// the least do not fit.
+    /// Begins a copy of a state at `at` of `trees` trees, whose table has
+    /// the digest `digest`, and at most `pages` pages, replacing any other.
+    /// Not begun (`false`) when the state is not past the published entry,
+    /// or the page file refuses it: the page file's versions only move on,
+    /// and the pages the copy must take at the least do not fit.
     pub(crate) fn begin_state_copy(
         &mut self,
         at: EntryId,
         trees: u32,
         pages: u64,
+        digest: Hash,
     ) -> Result<bool, WriteError> {
         self.usable()?;
         self.copying = None;
         if at.index <= self.published.position.index {
             return Ok(false);
         }
-        match Receiving::begin(&self.pages, self.published.pin.clone(), at, trees, pages) {
+        let own = self.published.pin.clone();
+        match Receiving::begin(&self.pages, own, at, trees, digest, pages) {
             #[allow(unused_mut)]
             Ok(mut r) => {
                 #[cfg(test)]
-                r.plant(
-                    self.copy_plant == Some(super::CopyPlant::HashUnchecked),
-                    self.copy_plant == Some(super::CopyPlant::PartWay),
-                    self.copy_plant == Some(super::CopyPlant::PagesKept),
-                    self.copy_plant == Some(super::CopyPlant::KeptUnchecked),
-                    self.copy_plant == Some(super::CopyPlant::Uncapped),
-                );
+                if let Some(plant) = self.copy_plant {
+                    r.plant(plant);
+                }
                 self.copying = Some(r);
                 Ok(true)
             }
@@ -249,8 +285,10 @@ impl Store {
         }
     }
 
-    /// The copy goes on under a new offer of the same state: the rows it
-    /// took are compared again ([`Receiving::continued`]).
+    /// Planted (`consensus::Plant::RowsComparedAgain`): the copy, going on
+    /// under a new offer of the same state, compares its rows again
+    /// ([`Receiving::continued`]).
+    #[cfg(test)]
     pub(crate) fn continue_state_copy(&mut self) {
         if let Some(r) = self.copying.as_mut() {
             r.continued();
@@ -277,6 +315,8 @@ impl Store {
                 if self.pages.failed() {
                     return Err(self.stop(format!("a copy's page file failed: {e}")));
                 }
+                #[cfg(test)]
+                self.copy_drops.push(e.to_string());
                 Ok(None)
             }
         }
@@ -316,6 +356,23 @@ impl Store {
         let Some((trees, released)) = r.plan() else {
             return Err(WriteError::Rule("a copy installed before it is complete"));
         };
+        // A member that has committed past the state reaches it by its own
+        // log: refused, the member as it was (format section 6.8, "Before
+        // step 0"). Installed, it kept its log, and every open after it
+        // replayed the committed entries past the state from the installed
+        // checkpoint, the older one retired, with no room the install had
+        // set aside for them (the fourth review by experiment of #1896,
+        // finding 1). The core never asks for it: it takes an offer only
+        // past its published entry, and a member publishes through its
+        // committed position in the step that records it.
+        let committed = self.log.committed();
+        if committed > at.index {
+            return self.copy_refused(format!(
+                "the member has committed through entry {committed}, past the state at entry {}: \
+                 it reaches that state by its own log",
+                at.index
+            ));
+        }
         // The staged state, read before anything is written: it must be
         // the state the offer named (format section 6.8, "Before step 0").
         // A contradiction drops the copy, the member as it was.
@@ -388,18 +445,42 @@ impl Store {
                 Err(e) => return Err(self.stop_log(format!("the log's next segment: {e}"), &e)),
             }
         }
-        // The room the installed state's open groups hold for their later
-        // application (section 6.9), set aside before the record: what it
-        // holds past what the member's own groups hold now, the copy's
-        // pages set aside and not taken given back first. A disk that
-        // cannot give it refuses the install, the member as it was; from
-        // the record on, the room only goes back.
+        // The room the installed state and the open after it need, set
+        // aside before the record (format section 6.8, "Before step 0"),
+        // the copy's pages set aside and not taken given back first: what
+        // the installed state's open groups hold for their later
+        // application (section 6.9) past what the member's own hold now,
+        // set aside; and, free besides, the install's checkpoint's meta
+        // stream for the new table and the floor an open computes from
+        // that table. Measured against the table now, the install could
+        // succeed and every open after it find no room for the new
+        // table's floor (the narrow re-check of #1896's round 4). A disk
+        // that cannot give it refuses the install, the member as it was
+        // (the log's next segment made); from the record on, the groups'
+        // room only goes back.
         copy.release_promise();
         let room = self.pages.space().groups;
         let more = staged.held.saturating_sub(room);
-        if let Err(e) = self.pages.hold(at.index + 1, more, Purpose::Recovery) {
+        let names: usize = trees.iter().map(|(n, _)| n.as_bytes().len()).sum();
+        #[cfg(test)]
+        let old_floor = self.copy_plant == Some(super::CopyPlant::RoomOfOldTable);
+        #[cfg(not(test))]
+        let old_floor = false;
+        #[cfg(test)]
+        let after_record = self.copy_plant == Some(super::CopyPlant::RoomAfterRecord);
+        #[cfg(not(test))]
+        let after_record = false;
+        let held = if after_record {
+            Ok(())
+        } else if old_floor {
+            self.pages.hold(at.index + 1, more, Purpose::Recovery)
+        } else {
+            self.pages
+                .hold_install(at.index + 1, more, trees.len(), names)
+        };
+        if let Err(e) = held {
             return self.copy_refused(format!(
-                "the room the installed state's open groups hold: {e}"
+                "the room the installed state and its next open need: {e}"
             ));
         }
         // The number of the install's checkpoint, taken now from the page
@@ -467,6 +548,15 @@ impl Store {
                 return Err(self.stop(format!("a copy's install was refused: {why}")));
             }
             Err(e) => return Err(self.stop(format!("a copy's install failed: {e}"))),
+        }
+        // Planted (`RoomAfterRecord`, `b413de041`'s install): the groups'
+        // room held only now, once the older checkpoint is retired.
+        if after_record {
+            if let Err(e) = self.pages.hold(at.index + 1, more, Purpose::Recovery) {
+                return Err(self.stop(format!(
+                    "the room the installed state's open groups hold: {e}"
+                )));
+            }
         }
         // The groups the installed state has open hold the room for their
         // later application, as at an open (section 6.9): set aside before
@@ -605,6 +695,16 @@ impl Store {
                 other.map_or(String::new(), |n| format!(
                     ", {n} among them, which the table does not name"
                 ))
+            ));
+        }
+        // The room the open groups hold, against what a page file can
+        // have: more is room no member can set aside, and the page file's
+        // projection of its growth sized a meta stream for a file of that
+        // many pages (the re-check of #1896's round 6, finding 2).
+        if staged.held > crate::pagefile::MAX_FILE_PAGES {
+            return Err(format!(
+                "open groups that hold {} pages, more pages than a page file can have",
+                staged.held
             ));
         }
         Ok(staged)

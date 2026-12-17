@@ -38,11 +38,9 @@ impl PortalGeometry {
         if !rect.is_finite() || rect.width() <= 0.0 || rect.height() <= 0.0 {
             return None;
         }
-        let border = |side: usize| super::border_width(style, side).unwrap_or(0.0);
-        let viewport = Rect::from_min_max(
-            rect.min + vec2(border(3), border(0)),
-            rect.max - vec2(border(1), border(2)),
-        );
+        let [top, right, bottom, left] = style.portal_row_insets().map(|w| w as f32);
+        let viewport =
+            Rect::from_min_max(rect.min + vec2(left, top), rect.max - vec2(right, bottom));
         if !viewport.is_positive() {
             return None;
         }
@@ -59,7 +57,7 @@ impl PortalGeometry {
             .map(|bounds| bounds.height() as f32)
             .filter(|height| height.is_finite() && *height > 0.0)
             .unwrap_or(rect.height());
-        let inner_height = (original_height - border(0) - border(2)).max(1.0);
+        let inner_height = (original_height - top - bottom).max(1.0);
         Some(Self {
             viewport,
             row_height: (inner_height / count as f32).max(1.0),
@@ -174,8 +172,7 @@ pub(super) enum ActiveRow {
 
 /// What painting a portal found.
 pub(super) struct Shown {
-    /// A row was clicked: the row takes the click from the record behind
-    /// it, which must still become the current record.
+    /// The row background took a click, even if the row was stale.
     pub clicked: bool,
     /// The related record of the row clicked, and the row's number.
     pub selected: Option<(u64, usize)>,
@@ -258,6 +255,11 @@ pub(super) fn show(
         paint,
     );
     shown.clicked = clicked.is_some();
+    // A stale click cancels an earlier click but cannot select a record
+    // that may have left the portal.
+    if pending {
+        return shown;
+    }
     // The clicked row's index counts from the portal's first row, before
     // its initial row.
     shown.selected = clicked.and_then(|(index, record)| Some((record?, index + 1)));
@@ -403,9 +405,7 @@ fn paint_rows(
             return;
         }
         // FileMaker's tab order does not stop on portal rows, so a row only
-        // senses clicks; Sense::click() would also make it focusable. A row
-        // shown while the records are read again takes no click: its
-        // record may have left the portal.
+        // senses clicks; Sense::click() would also make it focusable.
         let response = ui.interact(row_rect, id.with(record_index), Sense::CLICK);
         response.widget_info(|| {
             egui::WidgetInfo::labeled(
@@ -414,7 +414,7 @@ fn paint_rows(
                 format!("Portal Row {}", record_index + 1),
             )
         });
-        if response.clicked() && !stale {
+        if response.clicked() {
             clicked = Some((record_index, record));
         }
         let mut row_ui = ui.new_child(
@@ -1072,17 +1072,17 @@ mod tests {
     }
 
     #[test]
-    fn the_row_viewport_insets_exactly_the_borders_the_frame_paints() {
+    fn portal_frame_lines_and_row_offsets_follow_the_resolved_style() {
         let context = egui::Context::default();
         let object = portal(5.0, 1, 0);
         let rect = Rect::from_min_size(pos2(20.0, 40.0), vec2(202.0, 102.0));
-        for (border_style, painted) in [
-            (Some(1), Some(false)),
-            (Some(5), Some(true)),
-            (None, None),
-            (Some(0), None),
-            (Some(2), None),
-            (Some(3), None),
+        for (border_style, painted, inset, bounds) in [
+            (None, false, 0.0, 0.0),
+            (Some(0), false, 2.0, 2.0),
+            (Some(1), false, 0.0, 0.0),
+            (Some(2), false, 0.0, 2.0),
+            (Some(3), true, 2.0, 2.0),
+            (Some(5), true, 2.0, 2.0),
         ] {
             let style = ResolvedStyle {
                 border_width: [Some(2.0); 4],
@@ -1100,12 +1100,13 @@ mod tests {
                 .filter(|shape| matches!(shape.shape, egui::Shape::LineSegment { .. }))
                 .count();
             output.drop_without_applying_deltas();
-            assert!(rules == 0 || rules == 4, "{border_style:?}");
-            if let Some(painted) = painted {
-                assert_eq!(rules == 4, painted, "{border_style:?}");
-            }
+            assert_eq!(rules, if painted { 4 } else { 0 }, "{border_style:?}");
+            assert_eq!(
+                style.portal_field_bounds_inset(),
+                (bounds, bounds),
+                "{border_style:?}"
+            );
             let viewport = PortalGeometry::new(&object, rect, &style).unwrap().viewport;
-            let inset = if rules == 4 { 2.0 } else { 0.0 };
             assert_eq!(
                 viewport,
                 Rect::from_min_max(rect.min + vec2(inset, inset), rect.max - vec2(inset, inset)),

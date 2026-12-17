@@ -107,6 +107,7 @@ fn write(
         cells: cells(values),
         fields: Default::default(),
         typed: Default::default(),
+        entered: Default::default(),
         skip_validation: false,
         privilege_set: None,
         record_number: None,
@@ -114,6 +115,7 @@ fn write(
         single_field_step: false,
         assignments: None,
         assigned_history: None,
+        styled: Default::default(),
     })
 }
 fn text(page: &RecordPage, id: i64, field: &str) -> Option<String> {
@@ -464,6 +466,7 @@ fn typed_script_cell_keeps_data_entry_validation_and_refuses_before_effects() {
         cells: cells(&[(CODE, Some("Ship"))]),
         fields: Default::default(),
         typed: [CODE].into(),
+        entered: Default::default(),
         skip_validation: true,
         privilege_set: None,
         record_number: None,
@@ -471,6 +474,7 @@ fn typed_script_cell_keeps_data_entry_validation_and_refuses_before_effects() {
         single_field_step: false,
         assignments: None,
         assigned_history: None,
+        styled: Default::default(),
     });
     assert_eq!(result.unwrap_err().code, Some(3));
     assert_eq!(effects(&h), before);

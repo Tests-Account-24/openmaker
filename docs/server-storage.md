@@ -1098,14 +1098,18 @@ it always did. What else a failure leaves:
 A file that fails while the view is walked is dropped after the store's
 read lock is let go. An export can also fill a file its caller made
 (`engine::export::Target::File`, the desktop's): it must be empty, open
-for reading and writing at any position and not for appending (refused
-before anything is written on Unix: a walk writes its pages at offsets),
-and the caller's alone while it is filled. It is written from its first byte and
-checked to be as long as the export. Windows has no folder descriptors
-here: an export to a folder fails as unsupported, and backups are not
-made on Windows. Memory is what the kernel's copy takes, or what the
-writer and reader hold (a few pages and the open key path) and a page of
-the view's walk; never a part of the file.
+for reading and writing at any position, and held by the caller alone.
+A walk writes pages at offsets. Before writing, Unix checks for
+`O_APPEND` and Windows checks the access granted to the open handle.
+Windows refuses a handle with `FILE_APPEND_DATA` but no `FILE_WRITE_DATA`.
+If the query fails, the export stops with the I/O error. The export starts
+at the first byte and checks the final length. On Windows the backup
+writer creates each file exclusively through its open directory handle
+inside the unfinished backup. It flushes the file and its directory.
+Other Windows folder exports remain unsupported.
+Memory is what the kernel's copy takes, or what the writer
+and reader hold (a few pages and the open key path) and a page of the
+view's walk. It does not grow with file size.
 
 **The file engine's limit.** Its view holds the store's read lock for as
 long as the view lives, so a written export holds up every write to the
@@ -1142,10 +1146,7 @@ at any time from a running server, at a clean stop, and `om-server export`
   the file was opened fails that open).
 - What another holder of a caller's file writes while an export fills it
   cannot be seen: it can be overwritten, or make the export wrong.
-- On systems other than Unix a caller's file open for appending is not
-  refused: a walk into it would put its pages in the wrong places. The
-  only caller, the desktop's Save a Copy as, is Linux-only and passes its
-  own unnamed file.
+- Outside Unix and Windows the caller must check for append mode itself.
 
 **The store engine's file** (`engine::paged`). One file held in a tree of
 `om-store`'s pages, read as a view, filled from an `.fmp12` and written
@@ -1611,10 +1612,14 @@ hosted, as the other causes are: a file whose permissions change while it
 is hosted is served as it was hosted until it is closed and opened again
 or the server restarts (a file made unwritable is still replaced by the
 next save; a folder made unwritable fails the next save, as any save that
-cannot write its copy does). On Windows the entry has no identity here, so
-it is not verified to be the file loaded, and only the read-only attributes
-of the file and of its folder are looked at; the access control lists are
-not read ([#851](https://github.com/OpenMaker-Dev/openmaker/issues/851)).
+cannot write its copy does). On Windows the hosted file check uses the
+file's read-only attribute and does not verify its identity or file access
+control list ([#851](https://github.com/OpenMaker-Dev/openmaker/issues/851)).
+For both hosted and local files, Windows checks the right to
+create a file in the folder when OpenMaker opens the directory requesting
+`FILE_ADD_FILE`. This creates no entry and works even when the folder
+itself has the read-only attribute. The check has not been verified with
+backup or restore privileges enabled.
 Serving read-only a file the server's user may not write is what FileMaker
 Server does [O]: FileMaker Server 26.0.3 opened a file of mode 444 owned by
 its user with event 18 `Opened database "<name>" read only.`, listed it
@@ -3281,10 +3286,14 @@ rule 4 (section 2), and `submit` reads it for every operation
   does everything that follows from it (a commit's records are released);
   and the file takes no more changes (below).
 
-On Windows the server opens the directory for writing with
-`FILE_FLAG_BACKUP_SEMANTICS` and calls `sync_all` on that handle. If the
-open or the flush fails, the outcome is unknown even when flushing the
-file itself succeeded.
+On Windows the server reopens the directory by path with
+`FILE_FLAG_BACKUP_SEMANTICS` and requests the same `FILE_ADD_FILE`
+right as the check at open. In a local Windows trial, a directory that
+allowed new files but denied new subdirectories could be flushed with
+this right. Asking for generic write access failed with error 5.
+If opening the directory or calling `sync_all` fails, the outcome is
+unknown even when flushing the file itself succeeded. Durability across
+a crash has not been measured on Windows.
 
 After the rename nothing takes the change back. The save records that it
 replaced the file, and that its outcome is unknown until the folder's
@@ -4645,14 +4654,16 @@ the term is the envelope's, the sender's own):
 - State offer (section 7.5, "State, as built"): its entry is past entry
   0, before the log's largest index (a member that installs it begins its
   log after it) and of no later term than the leader's, and the pages it
-  declares are at least its trees. Checked as it arrives. Its entry relates to the
-  state it offers too, whose store tree records its own last entry
-  applied, and the table of trees the answers give relates to the trees
-  that store tree accounts for. The member holds that state only once its
-  copy is complete, so it checks both relations then, before its install
-  writes anything, and a copy that breaks one is dropped and changes
-  nothing. State answer: rows of the table in order of position and of
-  name. Checked.
+  declares are at least its trees. Checked as it arrives. Its digest
+  relates to the table of trees the answers give, with its entry, format
+  and count: checked as soon as the member holds every row, and a copy
+  that breaks it is dropped then. Its entry relates to the state it
+  offers too, whose store tree records its own last entry applied, and
+  the table relates to the trees that store tree accounts for. The member
+  holds that state only once its copy is complete, so it checks both
+  relations then, before its install writes anything, and a copy that
+  breaks one is dropped and changes nothing. State answer: rows of the
+  table in order of position and of name. Checked.
 - Left to members that follow the protocol, because no field of the
   message can show it: that a reply answers the very append it names
   (below), that a hint is where the follower's log really diverges, and
@@ -5296,7 +5307,13 @@ is marked as OpenMaker's decision, with its reason.
     own pages would read nearly every page of them, while the file's
     count costs nothing and never falls short);
   - the member's start count as the leader last heard it;
-  - a copy number.
+  - a copy number;
+  - the digest of the state's table (OpenMaker's decision): SHA-256 over
+    the state's entry (its index, term and hash), the tree format, the
+    number of trees, and each row in order, its name's length, its name
+    and its root's hash, which the leader computes from its pin. The
+    member checks it as soon as it holds the whole table (below, "The
+    walk").
 
   The member takes an offer only when all of these hold:
   - it comes from the leader the member follows in its current term;
@@ -5344,29 +5361,46 @@ is marked as OpenMaker's decision, with its reason.
   timeouts at a time (OpenMaker's bounds). Once a pin has ended, the
   leader's next heartbeat to a member that is still behind offers a new
   copy, of its newest checkpoint then. When that is the state the member
-  is copying (the same entry, hash and number of trees), from the same
-  leader and leader start, the member goes on with what it took, under
-  the new copy's number (OpenMaker's decision: what it took is still that
-  state's, and a re-pin of the leader's newest checkpoint holds nothing a
-  pin of an older one would not). It first asks for the table's rows
-  again and compares them with those it took: a row that differs ends the
-  copy, so that a copy goes on only with the rows of the state offered
-  now, and a row damaged in flight, whose root page can never match it,
-  costs one copy rather than every copy of that state. Otherwise it
-  begins again from its own published state, and gives back what the
-  copy took.
+  is copying (the same entry, hash, number of trees and digest), from the same
+  leader and leader start, the member goes on with every row and page it
+  took, under the new copy's number, and asks for nothing again
+  (OpenMaker's decision: the same digest names the same table, so what it
+  took is that state's, and a re-pin of the leader's newest checkpoint
+  holds nothing a pin of an older one would not). An offer of the same
+  entry with another digest is another state. Otherwise the member begins
+  again from its own published state, and gives back what the copy took.
+  Round 4 of #1896's review had a continued copy ask for its rows again
+  from the first; a table that takes longer than a pin to give then never
+  got past the rows its first pin took (the narrow re-check of round 4: at
+  40,960 trees and a five-tick round trip, 160 answers of rows against a
+  pin of 128). A row damaged on the way holds no later copy back: a row
+  that breaks the order of the rows taken drops the copy, and so does the
+  digest once the table is whole (below, "The walk"); the next offer
+  begins again from the first row.
 
-  The limit this leaves: a leader that checkpoints at least once every
-  64 election timeouts, as one under writes does, offers another state
-  after each pin, so a copy must complete within one pin. The member
-  keeps one request's places outstanding, an answer carries at most
-  `min(64, batch_bytes / 16 KiB)` pages, and each level of a tree costs a
-  round trip, so a state that differs from the member's by more than
-  about `64 × election timeout / round trip × pages per answer` pages is
-  never copied from such a leader, and the member stays behind: about
-  82,000 pages (1.3 GB) with a 1 s election timeout, a 50 ms round trip
-  and 1 MiB answers
-  ([#1913](https://github.com/OpenMaker-Dev/openmaker/issues/1913)).
+  What a copy needs, and the limit left. The member keeps one request
+  outstanding. Its table of `T` trees takes `T / 256` answers; the pages
+  go with the rows, at most `min(64, batch_bytes / 16 KiB)` an answer (at
+  least one), and each level of a tree costs a round trip at least. So a
+  copy of `P` pages takes about `max(T / 256, P / pages per answer)` round
+  trips, plus one for each level. A copy of a checkpoint that does not
+  move completes across any number of pins, each going on with all the
+  last took. A leader that checkpoints at least once every 64 election
+  timeouts, as one under writes does, offers another state after each
+  pin, so there a copy must complete within one pin: a state that differs
+  from the member's by more than about `64 × election timeout / round trip
+  × pages per answer` pages, or whose table passes `64 × election timeout
+  / round trip × 256` trees, is never copied from such a leader, and the
+  member stays behind: about 82,000 pages (1.3 GB) with a 1 s election
+  timeout, a 50 ms round trip and 1 MiB answers, and more trees than a
+  page file holds
+  ([#1913](https://github.com/OpenMaker-Dev/openmaker/issues/1913)). A
+  change of leader, or of its term or start, drops the copy and the new
+  leader's offer begins another, even of the same state, so a cluster
+  whose leader changes more often than a copy takes never completes one
+  ([#2303](https://github.com/OpenMaker-Dev/openmaker/issues/2303)); and a
+  member's restart begins it again
+  ([#1901](https://github.com/OpenMaker-Dev/openmaker/issues/1901)).
 - **The walk.** The member asks for what it lacks (`Body::StateWant`):
   - the table of the state's trees, each tree's name with its root's
     hash;
@@ -5405,6 +5439,32 @@ is marked as OpenMaker's decision, with its reason.
     its owner's stream gives, written no later than its owner;
   - checks its hash against the one its parent names;
   - writes it to a free page of its page file, held for the copy.
+
+  The table is bound to the state by the offer's digest (OpenMaker's
+  decision). A page is bound to its row's root hash by its parents'
+  hashes, but a row's root hash that equals a root the member holds under
+  that name is bound by nothing: the member keeps its own tree and asks
+  for nothing of it, and the store tree accounts for trees by name, not
+  by hash. Without the digest a row changed in flight to the member's own
+  root of its name, or an answer of an earlier copy of another state
+  taken under the copy's number, installed the member's own stale tree in
+  the new state, past both checks of the install (the narrow re-check of
+  #1896's round 4). So as soon as it holds every row, the member computes
+  the digest over the offer's entry, format and count and the rows it
+  took, and a digest other than the offer's drops the copy, what it took
+  given back; the leader's next offer begins again from the first row.
+  Before that, a row given for the position the member asks for next
+  whose name does not sort after the rows it took drops the copy the same
+  way: those rows, or that row, are not the offer's table. Passed over,
+  the member asked for that position for ever, and never held the whole
+  table to compare: a row's name changed on the way, still in order within
+  its answer and past the next answer's first row, held a continued copy
+  back across every pin (the re-check of #1896's round 6). The digest
+  holds against a row or an answer changed, delayed, replayed or mixed
+  from another copy on the way, from an honest leader. It does
+  not hold against a leader that computes it over a wrong table or entry
+  (section 7.1, "Trust"): the install's checks of the staged state do
+  (below).
 
   The bounds on each message:
   - a request names at most 64 places;
@@ -5455,6 +5515,19 @@ is marked as OpenMaker's decision, with its reason.
   Before step 0 the complete copy's staged state is read, from the table
   of trees the copy took and the pages it kept or wrote, and the install
   is refused, with nothing written, when:
+  - the member has committed past the state's entry (OpenMaker's
+    decision): it reaches that state by its own log. Installed, it kept
+    its log, and every open after it replayed the committed entries past
+    the state from the install's checkpoint, the older one retired, with
+    no room the install had set aside for them: on a full disk the member
+    opened before the install and never after it (the fourth review by
+    experiment of #1896). The core never asks for such an install, so the
+    store refuses it rather than budget for it: the core takes an offer
+    only past its published entry, and a member publishes through its
+    committed position in the step that records it (a publish that cannot
+    apply an entry stops the member, and an open replays through that
+    position or fails), so when the core installs, the committed position
+    is at most the published entry, before the state's;
   - its store tree's own last entry applied (index, term and hash) is not
     the entry the offer named, or a state past entry 0 has no store tree
     (OpenMaker's decision: the offer's entry and the state's are fields
@@ -5471,9 +5544,9 @@ is marked as OpenMaker's decision, with its reason.
     pages are asked for by a tree's position in the table, so a row whose
     name was changed, its hash and every page honest, would install a
     tree under another name, and the store tree would name a file with no
-    tree. A digest of the table carried in the offer would hold against
-    damage in flight only; this check holds against a sender whose own
-    table is wrong too, and needs no field);
+    tree. The offer's digest holds against a table changed on the way;
+    this check holds against a sender whose own table is wrong too, which
+    its digest, computed over that table, agrees with);
   - its open groups' rows do not read, or the pages they hold together
     pass a 64-bit count (OpenMaker's decision: a count a state gives is
     not room the member has; added unchecked, two rows of `2^64 - 1` and 1
@@ -5497,20 +5570,40 @@ is marked as OpenMaker's decision, with its reason.
     had room);
   - the page file cannot set aside the room those groups hold past what
     the member's own open groups hold now (the copy's pages set aside and
-    not taken given back first): a full disk refuses the install there,
-    and from the record on that room only goes back.
+    not taken given back first), and keep free besides what the installed
+    state and the open after it need: the install's checkpoint's meta
+    stream for the new table, and the floor an open computes from the new
+    table (OpenMaker's decision: measured against the table now, the
+    install held its groups' room, succeeded, and left every open after it
+    short of the new table's floor once its checkpoint had taken its own
+    pages, the older checkpoint retired: the narrow re-check of #1896's
+    round 4). A full disk refuses the install there, the page file as it
+    was, and from the record on the groups' room only goes back. The
+    leader's next offer is walked whole again and refused again while the
+    disk stays full
+    ([#2302](https://github.com/OpenMaker-Dev/openmaker/issues/2302)).
 
   A refused copy is dropped, what it took given back, and the member goes
   on as it was; the leader's next offer begins another. The checks run in
-  this order: the staged state's entry, its table and its groups' rows,
-  read before anything is written, so that those refusals leave the
-  member's disk byte for byte as it was; then, the published state
+  this order: the member's committed position, then the staged state's
+  entry, its table and its groups' rows, read before anything is written,
+  so that those refusals leave the member's disk byte for byte as it was; then, the published state
   checkpointed first if pages of it wait in memory (as any checkpoint of
   it), the page file's rules, the log's discard and its segment, and the
-  groups' room, which may make the log's next segment or grow the page
-  file, as the log and the page file do in their own course. From the
-  record on, nothing the install does can fail for a reason known before
-  it: what remains is the device's (a write or flush that fails, a power
+  room, which may make the log's next segment (the log makes one ahead of
+  need in its own course) and grows the page file only when it then holds
+  all it needs. A member with that room on its disk installs, opens
+  again on the installed state, replaying nothing past it (step 5 leaves
+  its committed position at the installed entry), and takes a checkpoint
+  of its own; one with less is refused and opens again on its old state
+  (`store::tests::every_install_on_a_full_disk_is_refused_or_opens_again`,
+  page by page across that room, for few large trees and 1,024 small
+  ones, with a group open and without; and
+  `store::tests::an_install_over_a_member_that_has_committed_past_its_state_is_refused`,
+  page by page across a group's room, for a member that keeps its log,
+  its committed position at its published entry or past the state). From
+  the record on, nothing the install does can fail for a reason known
+  before it: what remains is the device's (a write or flush that fails, a power
   loss, a new root that does not read back), and the open finishes the
   install by its record or clears it (below).
   0. The install takes the number of the checkpoint it will write, one
@@ -6758,12 +6851,25 @@ copy is at stake:
   that place; then the split heals, and the deposed leader comes back
   behind, its own log often past the state it is offered.
 - a page of an answer damaged in flight (one answer in twenty);
-- in one schedule in four, drawn from a stream of its own, a field
-  changed in flight within its bounds: one offer in four has its entry's
-  index raised by one, its term raised within the leader's, or a bit of
-  its hash flipped; one answer in four that carries rows of the table has
-  a row's name or its root's hash changed by a bit. A member must never
-  install such a state, nor elect on one;
+- in one schedule in two, drawn from a stream of its own, the copy's
+  messages damaged in flight, after the simulator has checked what their
+  sender sent. Half the answers that carry rows of the table have a row's
+  root hash replaced by the receiving member's own root of that name,
+  where it holds one: the value that passes every check of pages, since
+  the member keeps its own tree and asks for nothing of it. One other
+  message in three has one field changed, drawn among all of them: an
+  offer's member start, copy number, entry (its index, term or hash),
+  tree format, number of trees, declared pages or digest; a request's
+  copy number, rows or places; an answer's copy number, a row's position,
+  name or hash, a row left out, or a page's place; or the envelope's term
+  raised or lowered by one, or its start lowered (a start raised makes the
+  receiver pass over its sender until the sender's next start passes it,
+  a rule of every message that the transport's authentication guards,
+  section 7.1, and is not drawn). An answer may instead be sent again
+  from an earlier copy to the same member, of any pin, under the current
+  copy's number; have its rows replaced by an earlier answer's of another
+  copy at the same positions; or be doubled. A member must never install
+  a state other than the one its leader pinned, nor elect on one;
 - a request held back for three election timeouts, longer than a pin
   lasts unasked (one in forty), so that the pin ends and the leader
   offers a new copy.
@@ -6781,6 +6887,13 @@ What the simulator checks of a copy and an install:
 - **A committed state.** An install is an applied entry for the record:
   it must be committed (check 4), and its root hashes must be every other
   member's at that entry (check 3).
+- **The leader's state** (install check, after every install and again
+  at the end of every schedule). A member that installed the state at an
+  entry holds, tree by tree, the name and root hash of the checkpoint its
+  leader pinned there, as the leader's disk holds it; two leaders' pinned
+  checkpoints at one entry are the same state. At the end, every member's
+  state at its published entry has the root hashes a member held right
+  after applying that entry.
 - **Leaving repair by an install** (leave check). A member in repair
   leaves on an install only at or past its required end.
 - **Nothing between the install and the clearing** (fenced answer check,
@@ -6833,7 +6946,7 @@ before the drawn damage of offers and rows) the counts were:
   committed.
 
 A fixed schedule plays the copies by hand (`copy_behind`), and fails with
-none planted if any of its seven cases goes wrong. Of three members, A
+none planted if any of its nine cases goes wrong. Of three members, A
 leads, M stops while A and B commit 30 entries and checkpoint twice, and
 M comes back behind. The cases:
 - a page below a root damaged in flight, which M must not take;
@@ -6850,22 +6963,46 @@ M comes back behind. The cases:
   copy outlasts its pin: A offers the same state again, M goes on with
   what it took under the new copy's number, and installs with one copy
   begun;
-- the first answer that carries the table's rows reaching M with its
-  first row's name changed by a bit, every page honest: M refuses the
-  install before its record, copies again and catches up.
+- A giving its table with its first row's name changed by a bit and its
+  digest computed over it, every page honest (a leader's own mistake,
+  which the digest does not hold against): M refuses the install before
+  its record; A then gives its honest table, and M catches up;
+- the first answer that carries the table's rows reaching M with the
+  file's row given M's own root of that name (the narrow re-check of
+  round 4, its first case): M drops the copy as it takes the table, its
+  digest not the offer's, copies again from the first row and catches up;
+- half way through the pages, every request M sends lost for two
+  election timeouts, so that A's pin ends unasked and A offers a new copy
+  of the same state: M goes on with every row and page it took, asks for
+  no row again, and catches up.
+
+Two more play the re-check's other cases. `rows_of_an_earlier_copy`: 256
+files, so that the table's first answer carries the files' rows alone,
+all M's own; that answer is held back, A changes a file and checkpoints,
+and the answer reaches M under copy 3, one bit of its copy number
+flipped: M drops the copy by its digest and catches up.
+`table_past_a_pin`: 4,095 files (4,096 trees, the most a page file of the
+crate's tests holds), an election timeout of 10 ticks, a round trip of
+four or five, and a pin scaled from 64 election timeouts to 6, so that
+the table takes 16 answers of rows where a pin allows at most 15 (at the
+production limit, 160 against 128): under round 4's rule, which asked
+for the rows again from the first under each new pin, the copy never
+completes in 40 pins; fixed, it completes across several.
 
 Another (`offer_against_its_state`, the fourth review by reading's first
 finding) plays an offer whose entry contradicts its state: of three, L
 leads term 1; M stops while L and A commit through 36 and checkpoint at
 36; L and A make 37 durable and L commits it, A never hearing the
 commit; L starts again and wins term 2 with A's vote, its appends to A
-lost from then on; M comes back behind, and every offer of L's reaches
-it with its entry's term raised to 2, a bit of its hash flipped, or its
-index raised to 37 (three cases), every page honest. M refuses each
-install before its record; then L is cut off, and the leader A and M
-elect holds 37. Planted (`OfferUnchecked`), M installs: with the term
-raised, A grants M its vote, since (term 2, 36) outranks (1, 37), and M
-leads without committed entry 37.
+lost from then on; M comes back behind, and L offers its checkpoint with
+its entry's term raised to 2, a bit of its hash flipped, or its index
+raised to 37 (three cases), its table's digest computed over that entry
+(a leader's own mistake: changed in flight, the digest drops the copy),
+every page honest. M refuses each install before its record; then L is
+cut off, and the leader A and M elect holds 37. Planted
+(`OfferUnchecked`), M installs: with the term raised, A grants M its
+vote, since (term 2, 36) outranks (1, 37), and M leads without committed
+entry 37.
 
 A second fixed schedule (`copy_over_own_tail`, the review by
 experiment's) copies over a member's own log past the state: M leads
@@ -7320,6 +7457,17 @@ that the seeds cut installs short and leave deposed leaders behind), and
 a log kept across an install because it reaches the state's index,
 though it holds another entry there (the install check; 6 seeds of 240,
 the first 32, five by the install check and one by the start check).
+Round 5 of #1896's review added four plants of copies. A copy whose
+table is taken without its digest compared (`DigestUnchecked`) is
+required of the seeds, through their drawn damage of copies, and of
+`copy_behind`'s case 7 and `rows_of_an_earlier_copy`, both of which find
+it by the leader's-state check: the member installs its own stale tree.
+A copy continued under a new pin that asks for its rows again from the
+first (`RowsComparedAgain`, round 4's rule) is required of
+`copy_behind`'s case 8, and `table_past_a_pin` shows it never completing
+its copy. The install's room measured against the member's table now
+(`RoomOfOldTable`) and held only after the record (`RoomAfterRecord`)
+are held by the store's tests of an install's room, which find both.
 One more is required of `copy_overtaken`: a copy kept while the member
 publishes short of its state, dropped only once publishing reaches it,
 whose install its store then refuses and the member stops (by the store

@@ -307,6 +307,16 @@ impl Session {
         self.select_layout_with_schema(layout_id, None)
     }
 
+    /// Whether `layout_id` shows the base table the window's layout shows,
+    /// both known: the window's found set is that layout's too.
+    pub fn shares_table(&self, layout_id: u32, schema: Option<&CalcSchema>) -> bool {
+        let table = |layout| layout_table(schema, layout);
+        self.layout
+            .and_then(table)
+            .zip(table(layout_id))
+            .is_some_and(|(old, new)| old == new)
+    }
+
     /// Layouts of the same base table share the window's found set. Keep
     /// its current position, but reload the new layout's page and geometry.
     /// Another table's layout returns to the record that table showed last,
@@ -319,15 +329,7 @@ impl Session {
     ) -> PageKey {
         self.blank_start = false;
         self.hidden_named = false;
-        let table = |layout_id| {
-            let schema = schema?;
-            let occurrence = schema
-                .layouts()
-                .iter()
-                .find(|layout| layout.id == layout_id)?
-                .occurrence?;
-            schema.table_of(occurrence).map(|table| table.id)
-        };
+        let table = |layout| layout_table(schema, layout);
         let (old, new) = (self.layout.and_then(table), table(layout_id));
         let same_table = old.zip(new).is_some_and(|(old, new)| old == new);
         let current = if self.layout == Some(layout_id) || same_table {
@@ -473,6 +475,13 @@ impl Session {
         self.ranges.clear();
         self.range_errors.clear();
         Some(self.request(self.page_offset(self.current)))
+    }
+
+    /// Whether a `records` reply for `key` is one the window waits for: the
+    /// pending page, or a list range of the current revision. A reload or a
+    /// layout switch forgets the ranges asked for before it.
+    pub fn awaits(&self, key: PageKey) -> bool {
+        self.pending == Some(key) || self.ranges.contains(&key)
     }
 
     /// Take a `records` reply. Replies for anything but the pending request
@@ -625,6 +634,16 @@ impl Session {
     /// The fields and the current record, if its page is loaded.
     pub fn current_record(&self) -> Option<(&[Field], &Record)> {
         self.record_at(self.current)
+    }
+
+    /// A refresh leaves the previous page visible, even if the read fails.
+    /// Its record at this position can belong to a different found set.
+    pub(crate) fn delete_target(&self) -> Option<(u32, i64)> {
+        let key = self.record_page_key(self.current)?;
+        if key.revision != self.revision || Some(key.layout_id) != self.layout {
+            return None;
+        }
+        Some((key.layout_id, self.current_record()?.1.id))
     }
 
     fn record_page(&self, index: u64) -> Option<&Page> {
@@ -1062,7 +1081,7 @@ impl Session {
     }
 
     /// No page of `plan` can be drawn, whichever it is
-    /// ([`crate::report::objects_refusal`]).
+    /// ([`crate::report::plan_refusal`]).
     pub fn note_preview_refused(
         &self,
         plan: &std::sync::Arc<om_layout::pagination::ReportPlan>,
@@ -1114,6 +1133,17 @@ impl Session {
             self.paper_revision,
         )
     }
+}
+
+/// The base table `layout_id` shows, when the schema tells it.
+fn layout_table(schema: Option<&CalcSchema>, layout_id: u32) -> Option<u64> {
+    let schema = schema?;
+    let occurrence = schema
+        .layouts()
+        .iter()
+        .find(|layout| layout.id == layout_id)?
+        .occurrence?;
+    schema.table_of(occurrence).map(|table| table.id)
 }
 
 #[cfg(test)]

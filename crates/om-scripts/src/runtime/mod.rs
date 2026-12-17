@@ -21,6 +21,7 @@
 //! choose, unlimited by default.
 
 mod calc;
+pub mod curl;
 pub mod data_files;
 mod debug;
 pub mod dynapdf;
@@ -47,12 +48,12 @@ pub use calc::selector;
 pub use debug::{DebugCommand, DebugFrame, DebugStop};
 pub use error::{confirm_alert, map_error, never_suppressed, ErrorCode};
 pub use host::{
-    serial_text, Accounts, AlertChoice, Arg, Bar, Bounds, Clipboard, CommitOptions, CustomDialog,
-    DialogButton, DialogInput, DialogResponse, Dialogs, Encoding, ErrorAlert, ErrorLogEntry,
-    FieldRef, Fields, FileId, FileSource, Files, FindKind, FoundSets, HostError, HostResult,
-    InsertFile, InsertKind, InsertTarget, LayoutTarget, Mail, MailVia, Mode, Navigation, Network,
-    NewWindow, OnTimer, PauseEnd, Platform, RecordList, RecordMove, Records, RelatedRecords,
-    Replacement, ScriptAccess, ScriptHost, ServerCallbackCall, ServerScriptCall,
+    selection_range, serial_text, Accounts, AlertChoice, Arg, Bar, Bounds, Clipboard,
+    CommitOptions, CustomDialog, DialogButton, DialogInput, DialogResponse, Dialogs, Encoding,
+    ErrorAlert, ErrorLogEntry, FieldRef, Fields, FileId, FileSource, Files, FindKind, FoundSets,
+    HostError, HostResult, InsertFile, InsertKind, InsertTarget, LayoutTarget, Mail, MailVia, Mode,
+    Navigation, Network, NewWindow, OnTimer, PauseEnd, Platform, RecordList, RecordMove, Records,
+    RelatedRecords, Replacement, ScriptAccess, ScriptHost, ServerCallbackCall, ServerScriptCall,
     ServerScriptResult, SmtpOptions, StepArg, StepCall, StepVariables, TransactionOptions,
     TransferCall, UrlRequest, UrlResponse, Visibility, WindowId, WindowOptions, WindowStyle,
     WindowTarget, Windows,
@@ -298,6 +299,40 @@ impl StepLocation {
     }
 }
 
+/// A parameter or result keeps its type and any failed read together.
+/// Merely calling the script does not mean it uses the parameter. Only
+/// reading the corresponding Get selector affects the consuming step.
+#[derive(Debug)]
+pub(crate) struct FrameValue {
+    value: Value,
+    unavailable: bool,
+}
+
+impl FrameValue {
+    fn supplied(value: Value) -> Arc<Self> {
+        Arc::new(Self {
+            value,
+            unavailable: false,
+        })
+    }
+
+    fn calculated(host: &dyn ScriptHost, value: Value) -> Arc<Self> {
+        Arc::new(Self {
+            value,
+            unavailable: host.unavailable_input().is_some_and(|flag| flag.get()),
+        })
+    }
+
+    fn read(&self, host: &dyn ScriptHost) -> Value {
+        if self.unavailable {
+            if let Some(input) = host.unavailable_input() {
+                input.set(true);
+            }
+        }
+        self.value.clone()
+    }
+}
+
 /// What a frame runs.
 enum FrameKind {
     /// A script (`ScriptStackElementScript`).
@@ -306,13 +341,13 @@ enum FrameKind {
         /// The step executing; -1 before the first (script-runtime.md 1.3).
         index: isize,
         vars: Variables,
-        parameter: Option<Arc<Value>>,
+        parameter: Option<Arc<FrameValue>>,
     },
     /// A button's single step (`ScriptStackElementStep`): no variables of
     /// its own.
     Step {
         step: Box<ScriptStep>,
-        parameter: Option<Value>,
+        parameter: Option<Arc<FrameValue>>,
         manual_creation: bool,
         done: bool,
     },
@@ -367,7 +402,7 @@ struct Frame {
     /// Unlike `window`, this pair stays fixed across navigation (script-runtime.md 9.2).
     original_layout: Option<(WindowId, u64)>,
     /// `Get ( ScriptResult )` while this frame is current.
-    result: Option<Arc<Value>>,
+    result: Option<Arc<FrameValue>>,
     /// Allow User Abort and Error Capture when the frame was created or
     /// last suspended; restored when a trigger frame above it ends.
     saved_allow_abort: bool,
@@ -764,7 +799,13 @@ impl Runtime {
         }
         let uncovered = self.apply_queue_mode(host, call.mode);
         let preset = call.preset_error;
-        let mut frame = self.script_frame(host, call.file, call.script, call.parameter, false)?;
+        let mut frame = self.script_frame(
+            host,
+            call.file,
+            call.script,
+            call.parameter.map(FrameValue::supplied),
+            false,
+        )?;
         if call.window.is_some() {
             frame.window = call.window;
         }
@@ -816,7 +857,9 @@ impl Runtime {
         let frame = self.new_frame(
             FrameKind::Step {
                 step: Box::new(step),
-                parameter,
+                // A layout button evaluates its parameter before the step
+                // starts, while the host still knows what that formula read.
+                parameter: parameter.map(|v| FrameValue::calculated(host, v)),
                 manual_creation,
                 done: false,
             },
@@ -890,8 +933,18 @@ impl Runtime {
                 })?;
             }
             let parameter = match &trigger.parameter {
-                Some(calc) => Some(self.eval_in_file(host, calc, Some(trigger.file)).value),
-                None => trigger.preset_parameter.clone(),
+                Some(calc) => {
+                    // A trigger can run between steps or after another
+                    // trigger. Its calculation has its own inputs.
+                    let prior = host.unavailable_input().map(|flag| flag.replace(false));
+                    let value = self.eval_in_file(host, calc, Some(trigger.file)).value;
+                    let parameter = FrameValue::calculated(host, value);
+                    if let (Some(flag), Some(prior)) = (host.unavailable_input(), prior) {
+                        flag.set(prior);
+                    }
+                    Some(parameter)
+                }
+                None => trigger.preset_parameter.clone().map(FrameValue::supplied),
             };
             let file = match trigger.file_reference {
                 Some(id) => {
@@ -927,7 +980,7 @@ impl Runtime {
                 return Err((Suppressed::CallFailed(code.0), outcome));
             }
         };
-        frame.result = trigger.preset_result.map(Arc::new);
+        frame.result = trigger.preset_result.map(FrameValue::supplied);
         frame.trigger_info = Some(Arc::new(trigger.info));
         frame.trigger = Some(TriggerFrame {
             event: trigger.event,
@@ -1664,7 +1717,7 @@ impl Runtime {
         host: &mut dyn ScriptHost,
         file: FileId,
         script: u64,
-        parameter: Option<Value>,
+        parameter: Option<Arc<FrameValue>>,
         parent_full_access: bool,
     ) -> Result<Frame, ErrorCode> {
         let script_def = host
@@ -1681,7 +1734,6 @@ impl Runtime {
         };
         self.check_stack_memory()?;
         // Parameters keep their data type (script-runtime.md 13.5).
-        let parameter = parameter.map(Arc::new);
         let mut frame = self.new_frame(
             FrameKind::Script {
                 script: script_def,

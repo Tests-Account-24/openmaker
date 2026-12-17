@@ -544,16 +544,24 @@ fn static_pictures_embed_once_in_pdf_and_fake_print_and_bad_images_refuse_atomic
     let text = String::from_utf8_lossy(&saved);
     assert!(text.contains("/Count 3"));
     // Seven static formats, including a PNG alpha mask, are embedded once
-    // for the whole report, however many parts and pages repeat them.
+    // for the whole report, however many parts, pages and image fills
+    // repeat them.
     assert_eq!(text.matches("/Subtype /Image").count(), 8);
     assert_eq!(text.matches("/SMask").count(), 1);
     // The header PNG's unit square, top row first, covers its whole frame
     // (layout 320, 16 to 480, 64, inside the printer's margins).
-    let margins = om_layout::paper::printer_margins();
+    let margins = om_layout::paper::PaperSettings::default().printer_margins();
     assert!(text.contains(&format!(
         "160 0 0 48 {} {} cm",
         margins.left + 320.0,
         792.0 - margins.top - 64.0
+    )));
+    // So does the first body's image fill (object 46, layout 488, 172 to
+    // 532, 208), the JPEG the body's picture embeds.
+    assert!(text.contains(&format!(
+        "44 0 0 36 {} {} cm",
+        margins.left + 488.0,
+        792.0 - margins.top - 208.0
     )));
 
     let layout = &picture_document().layout;
@@ -643,6 +651,19 @@ fn static_pictures_embed_once_in_pdf_and_fake_print_and_bad_images_refuse_atomic
         .unwrap()
         .parent = Some(40);
     assert_eq!(refuse(&layout), "Nested report objects are unsupported");
+    // An image fill whose image is missing refuses as a picture does.
+    layout = picture_document().layout;
+    layout
+        .objects
+        .objects
+        .iter_mut()
+        .find(|o| o.id == 46)
+        .unwrap()
+        .style = crate::report::tests::image_filled(9);
+    assert_eq!(
+        refuse(&layout),
+        "The image fill of report object 46 (library image 9) is missing"
+    );
     assert!(!c
         .server
         .lock()
@@ -1261,13 +1282,7 @@ pub(super) fn sliding_lift(id: i64) -> f64 {
 /// Where each line showing `expected` starts, (x, y) in PDF user space, by
 /// page: every page's content stream precedes the fonts and images.
 pub(super) fn text_origins(pdf: &str, pages: usize, expected: &str) -> Vec<(usize, f64, f64)> {
-    let font =
-        ttf_parser::Face::parse(include_bytes!("../../assets/fonts/Inter-Regular.ttf"), 0).unwrap();
-    let glyphs: String = expected
-        .chars()
-        .map(|ch| format!("{:04X}", font.glyph_index(ch).unwrap().0))
-        .collect();
-    let needle = format!("<{glyphs}> Tj");
+    let needle = shown_text(expected);
     let mut origins = Vec::new();
     for (page, content) in pdf.split("endstream").take(pages).enumerate() {
         for (at, _) in content.match_indices(&needle) {
@@ -1281,6 +1296,33 @@ pub(super) fn text_origins(pdf: &str, pages: usize, expected: &str) -> Vec<(usiz
         }
     }
     origins
+}
+
+/// The operator showing `expected` in Inter.
+fn shown_text(expected: &str) -> String {
+    let font =
+        ttf_parser::Face::parse(include_bytes!("../../assets/fonts/Inter-Regular.ttf"), 0).unwrap();
+    let glyphs: String = expected
+        .chars()
+        .map(|ch| format!("{:04X}", font.glyph_index(ch).unwrap().0))
+        .collect();
+    format!("<{glyphs}> Tj")
+}
+
+/// The matrix of the last `cm` before the first line showing `expected`:
+/// a turned object's text layer turn.
+fn text_turn(pdf: &str, expected: &str) -> [f64; 6] {
+    let at = pdf.find(&shown_text(expected)).unwrap();
+    let matrix = pdf[..at]
+        .lines()
+        .rev()
+        .find(|line| line.ends_with(" cm"))
+        .unwrap();
+    let numbers: Vec<f64> = matrix
+        .split_whitespace()
+        .filter_map(|n| n.parse().ok())
+        .collect();
+    numbers.try_into().unwrap()
 }
 
 #[test]
@@ -1607,8 +1649,8 @@ fn sliding_address_blocks_close_up_and_resize_parts_in_pdf_print_and_preview_pag
     )
     .unwrap();
     assert_eq!(fixed.pages.len(), 3);
-    // The printer's margins (`printer_margins`), a 40-point header and footer.
-    let margins = om_layout::paper::printer_margins();
+    // US Letter's printer margins, a 40-point header and footer.
+    let margins = om_layout::paper::PaperSettings::default().printer_margins();
     let (first, footer) = (margins.top + 40.0, 792.0 - margins.bottom - 40.0);
     let mut tops = Vec::new();
     let mut top = first;
@@ -2365,7 +2407,7 @@ fn a_restored_pdf_opens_on_its_pages_panel_with_an_unused_page_from() {
     }
 }
 
-fn conditional_formula(source: &str) -> om_data::formula::Formula {
+pub(super) fn conditional_formula(source: &str) -> om_data::formula::Formula {
     let mut schema = CalcSchema::new("Root", Locale::en_us());
     schema.add_table(5, "Rows");
     schema.add_occurrence(5, "Rows", 5);
@@ -2650,6 +2692,7 @@ fn conditional_formatting_and_hide_conditions_follow_the_printed_record() {
 
 #[test]
 fn desktop_pdf_continues_a_fixed_body_only_at_a_clear_break_and_checks_overflow() {
+    use om_layout::sliding::{RESIZE_PART, UP};
     let mut layout = document().layout;
     // A single fixed body can continue on the next sheet. Each label
     // must be read only on its own page, with the same record context.
@@ -2679,6 +2722,57 @@ fn desktop_pdf_continues_a_fixed_body_only_at_a_clear_break_and_checks_overflow(
         panic!("first page only")
     };
     assert_eq!(text_origins(&text, 2, "Second"), [(1, x, y)]);
+    // The body's image fill, a JPEG no graphic shows (red over blue on the
+    // left), is stretched over the whole body, not over each page's piece:
+    // page one shows its top half and page two its bottom half. Each page
+    // binds the image in its own resources; the document embeds it once.
+    {
+        use crate::report::tests::{image_filled, jpeg, JPEG_KEY};
+        use hayro::hayro_interpret::hayro_syntax::Pdf;
+        let mut filled = tall.clone();
+        let mut fill = image_filled(JPEG_KEY as u8);
+        // Its image alone: a part prints square.
+        let local = fill.as_mut().and_then(|s| s.local_styles.as_mut());
+        local.unwrap().components[0]
+            .properties
+            .retain(|p| p.id == 1);
+        filled.parts[0].style = fill;
+        filled.library_images.insert(
+            JPEG_KEY,
+            om_layout::LibraryImage {
+                format: om_layout::LibraryImageFormat::Jpeg,
+                data: jpeg(),
+            },
+        );
+        let report = crate::report::render_pdf(&filled, 1, paper.clone(), &[], |o, _| {
+            Ok(o.text.clone().unwrap())
+        })
+        .unwrap();
+        let text = String::from_utf8_lossy(&report.bytes);
+        assert_eq!(text.matches("/Subtype /Image").count(), 1);
+        let pdf = Pdf::new(Arc::new(report.bytes.clone())).unwrap();
+        let bound: Vec<_> = (pdf.pages().iter())
+            .map(|page| page.resources().x_objects.get_ref("Im0"))
+            .collect();
+        assert!(bound.len() == 2 && bound[0].is_some() && bound[0] == bound[1]);
+        for (page, ys, expected) in [
+            (0, [100.0, 600.0], [220, 30, 30]),
+            (1, [840.0, 1340.0], [30, 30, 220]),
+        ] {
+            let raster = raster(&report.bytes, page);
+            let piece = &report.plan.pages[page][0];
+            let x = report.plan.paper.margins.left + 100.0;
+            for y in ys {
+                let at = piece.top + y - piece.body_offset.unwrap();
+                let pixel = raster.get_pixel(x as u32, at as u32);
+                assert!(
+                    (0..3).all(|i| pixel[i].abs_diff(expected[i]) <= 40),
+                    "page {}: body point {y} at ({x}, {at}) is {pixel:?}, expected {expected:?}",
+                    page + 1
+                );
+            }
+        }
+    }
     // A label can end at the break. Crossing it or even starting on
     // it changed the origin on page two in FileMaker Pro.
     for top in [700.0, 710.0, 720.0] {
@@ -2693,6 +2787,95 @@ fn desktop_pdf_continues_a_fixed_body_only_at_a_clear_break_and_checks_overflow(
         assert_eq!(hidden.pages[1][0].body_offset, Some(720.0));
         tall.objects.objects[0].flags &= !om_layout::sliding::NON_PRINTING;
     }
+    // A break 1/128 pt above the body's end still has no border: the plan
+    // continues the body on page two.
+    let mut edge = tall.clone();
+    edge.parts[0].height = 720.0078125;
+    edge.objects.root = vec![1];
+    edge.objects.objects.truncate(1);
+    edge.objects.objects[0].bounds = Some(rect(12.0, 20.0, 100.0, 20.0));
+    let mut framed = style(12.0, false, None);
+    rounded(&mut framed, 0.0, 6, 2.0, Color::default());
+    edge.parts[0].style = Some(framed);
+    let plan = om_layout::pagination::paginate(&edge, 1, paper.clone(), &[]).unwrap();
+    let edges: Vec<_> = (0..2)
+        .map(|page| {
+            let mut content =
+                |o: &LayoutObject, _: crate::report::ContentContext| Ok(o.text.clone().unwrap());
+            let pictures = Default::default();
+            let page =
+                crate::report::prepare_page(&edge, &plan, page, &pictures, &mut content).unwrap();
+            let body = (page.parts.iter())
+                .find(|part| part.style.border_width[1] == Some(2.0))
+                .unwrap();
+            (body.style.border_width[0], body.style.border_width[2])
+        })
+        .collect();
+    assert_eq!(edges, [(Some(2.0), Some(0.0)), (Some(0.0), Some(2.0))]);
+
+    // #1385: one record's 3,348 pt sliding body with a footer, on US
+    // Letter landscape at 90%. FileMaker Pro printed one page with part
+    // flag 0x80 and six without it. Page one's text was the same in both
+    // and each later page's text was probably the footer's
+    // (layout-model.md 4.3).
+    let mut sliding = tall.clone();
+    sliding.parts = vec![
+        Part {
+            part_type: 4,
+            flags: 0x80,
+            height: 3348.0,
+            ..Default::default()
+        },
+        Part {
+            part_type: 7,
+            top: 3348.0,
+            height: 18.0,
+            ..Default::default()
+        },
+    ];
+    let mut empty = field(1, 1, rect(12.0, 20.0, 300.0, 3000.0));
+    empty.flags |= UP | RESIZE_PART;
+    let mut last = label(2, "Last", rect(12.0, 3100.0, 100.0, 20.0), 11.0, false);
+    last.flags |= UP | RESIZE_PART;
+    let footer = label(3, "Footer", rect(12.0, 3348.0, 100.0, 18.0), 11.0, false);
+    sliding.objects = ObjectStore {
+        root: vec![1, 2, 3],
+        objects: vec![empty, last, footer],
+        ..Default::default()
+    };
+    let landscape = om_layout::paper::PaperSettings {
+        orientation: om_layout::paper::Orientation::Landscape,
+        scale: 0.9,
+        ..Default::default()
+    }
+    .for_layout(&sliding)
+    .unwrap();
+    let print = |layout: &Layout| {
+        let report = crate::report::render_pdf(layout, 1, landscape.clone(), &[], |o, c| {
+            // The body's objects are read on page one only.
+            assert!(o.id == 3 || c.page == 0);
+            Ok(o.text.clone().unwrap_or_default())
+        })
+        .unwrap();
+        let pages = hayro::hayro_interpret::hayro_syntax::Pdf::new(Arc::new(report.bytes.clone()))
+            .unwrap()
+            .pages()
+            .len();
+        (pages, String::from_utf8_lossy(&report.bytes).into_owned())
+    };
+    let (one, shrunk) = print(&sliding);
+    sliding.parts[0].flags = 0;
+    let (six, kept) = print(&sliding);
+    assert_eq!((one, six), (1, 6));
+    let last = text_origins(&shrunk, 1, "Last");
+    assert_eq!(last.len(), 1);
+    assert_eq!(text_origins(&kept, 6, "Last"), last);
+    let footer = text_origins(&shrunk, 1, "Footer");
+    let [(0, x, y)] = footer[..] else {
+        panic!("one footer")
+    };
+    let every_page: Vec<_> = (0..6).map(|page| (page, x, y)).collect();
+    assert_eq!(text_origins(&kept, 6, "Footer"), every_page);
 
     let long = "A long title that cannot fit inside the deliberately tiny text box";
     layout.objects.objects[0].text = Some(long.into());
@@ -3074,6 +3257,39 @@ fn buttons_and_groups_print_and_other_containers_stay_refused() {
         }
     }
     assert!(dark > 20 && matched * 10 >= dark * 9, "{matched}/{dark}");
+    // Local property 613, the turn Browse also draws.
+    let turn = |o: &mut LayoutObject, value: i32| {
+        let style = o.style.as_mut().unwrap().local_styles.as_mut().unwrap();
+        style.components[0].properties.push(Property {
+            id: 613,
+            int: Some(value),
+            ..Default::default()
+        });
+    };
+    // A half turn (1800) shows the same text upside down in its frame.
+    let mut upside_down = horizontal.clone();
+    turn(
+        upside_down
+            .objects
+            .objects
+            .iter_mut()
+            .find(|o| o.id == 31)
+            .unwrap(),
+        1800,
+    );
+    let turned = raster(&render(&upside_down).unwrap().bytes, 0);
+    let (left, top) = (margins.left as u32, margins.top as u32);
+    let mut matched = 0;
+    for y in 0..16 {
+        for x in 0..56 {
+            if reference.get_pixel(left + 462 + x, top + 140 + y)[0] < 100
+                && turned.get_pixel(left + 517 - x, top + 155 - y)[0] < 160
+            {
+                matched += 1;
+            }
+        }
+    }
+    assert!(matched * 10 >= dark * 9, "{matched}/{dark}");
 
     let refuse = |layout: &Layout| render(layout).unwrap_err().message;
     let edited = |id: u64, change: &dyn Fn(&mut LayoutObject)| {
@@ -3090,10 +3306,6 @@ fn buttons_and_groups_print_and_other_containers_stay_refused() {
     };
     let sliding = edited(31, &|o| o.flags |= om_layout::sliding::UP);
     assert!(refuse(&sliding).contains("rotation"));
-    let turned_button = edited(30, &|o| {
-        o.style = layout.objects.get(31).unwrap().style.clone();
-    });
-    assert!(refuse(&turned_button).contains("rotation"));
     // An icon with display type 4, Button Setup's "Icon at left, text at
     // right" (Add Assignee's button in the Tasks starter), prints left of the
     // label as Browse paints it: 16 points square, centered 6 + 8 points from
@@ -3162,16 +3374,300 @@ fn buttons_and_groups_print_and_other_containers_stay_refused() {
         "{:?}",
         pixel(314.0, 136.0)
     );
-    // Other icon placements, and a missing icon, refuse.
-    let mut placed = edited(30, &icon(7, 2));
+    // Icons and labels go where Browse puts them (`paint_label_icon`,
+    // #2410). A labeled button first reserves its inner border's padding:
+    // here 25 points at the left (component 2, property 104), as in
+    // Browse's comparison (#1922). The stored inset replaces the usual 6
+    // points at the icon's edge and the label's 1-point inset at that side.
+    // With the icon at the left (4) the square is (325, 128) to
+    // (341, 144) and the label starts 4 points past it; with the icon at
+    // the right (5) the square is 6 points in from the right edge, (438,
+    // 128) to (454, 144), and the label starts at the padding.
+    let padded = |display: i32| {
+        move |o: &mut LayoutObject| {
+            icon(7, display)(o);
+            let style = o.style.as_mut().unwrap().local_styles.as_mut().unwrap();
+            style.components.push(om_layout::style::ComponentStyle {
+                component: 2,
+                state: 1,
+                properties: vec![Property {
+                    id: 104,
+                    length: Some(om_layout::Length {
+                        value: 25.0,
+                        unit: 6,
+                        ..Default::default()
+                    }),
+                    ..Default::default()
+                }],
+                ..Default::default()
+            });
+        }
+    };
+    for (display, label, square, beside) in [
+        (4, 345.0, 333.0, [322.0, 343.0]),
+        (5, 325.0, 446.0, [436.0, 456.0]),
+    ] {
+        let mut layout = edited(30, &padded(display));
+        layout.library_images = iconic.library_images.clone();
+        let report = render(&layout).unwrap();
+        let pdf = String::from_utf8_lossy(&report.bytes).into_owned();
+        let [(_, x, y)] = text_origins(&pdf, 1, "Print button")[..] else {
+            panic!("the button's label prints once");
+        };
+        assert!(
+            (x - margins.left - label).abs() < 0.01 && (y - button_y).abs() < 0.01,
+            "{display}: {x}, {y}"
+        );
+        let page = raster(&report.bytes, 0);
+        let pixel =
+            |x: f64, y: f64| *page.get_pixel((margins.left + x) as u32, (margins.top + y) as u32);
+        for (x, y) in [
+            (square - 6.0, 130.0),
+            (square, 136.0),
+            (square + 6.0, 142.0),
+        ] {
+            assert!(
+                near(pixel(x, y), [0.2, 0.3, 0.6]),
+                "{display}: {:?}",
+                pixel(x, y)
+            );
+        }
+        for x in beside {
+            let p = pixel(x, 136.0);
+            assert!(near(p, [0.8, 0.85, 0.95]), "{display} at {x}: {p:?}");
+        }
+    }
+    // Above (2) or below (3) its label, the icon is centered across the
+    // frame and the pair down it, 8 points apart, the label's box as high
+    // as its line: in a 64-point frame the baselines are 24 points apart
+    // (the icon's side and the gap). Each box starts 2 points above the
+    // first baseline, 12 points down, and ends the font's descent `d` below
+    // it, so the pair is 38 + `d` high and the icon's center is 30 points
+    // above the first baseline, or 16 + `d` below the second.
+    let stacked = |display: i32| {
+        let mut layout = edited(30, &|o| {
+            icon(7, display)(o);
+            o.bounds = Some(rect(300.0, 120.0, 160.0, 64.0));
+        });
+        layout.library_images = iconic.library_images.clone();
+        let report = render(&layout).unwrap();
+        let pdf = String::from_utf8_lossy(&report.bytes).into_owned();
+        let [(_, x, y)] = text_origins(&pdf, 1, "Print button")[..] else {
+            panic!("the button's label prints once");
+        };
+        assert!((x - button_x).abs() < 0.01, "{display}: {x}");
+        (792.0 - margins.top - y, raster(&report.bytes, 0))
+    };
+    let ((above, above_page), (below, below_page)) = (stacked(2), stacked(3));
+    let descent = 2.0 * (171.0 - above);
+    assert!(
+        (above - below - 24.0).abs() < 0.01 && (2.0..4.0).contains(&descent),
+        "{above}, {below}"
+    );
+    for (page, center) in [
+        (&above_page, above - 30.0),
+        (&below_page, below + 16.0 + descent),
+    ] {
+        let pixel =
+            |x: f64, y: f64| *page.get_pixel((margins.left + x) as u32, (margins.top + y) as u32);
+        for (x, y, rgb) in [
+            (380.0, center, [0.2, 0.3, 0.6]),
+            (374.0, center - 6.0, [0.2, 0.3, 0.6]),
+            (386.0, center + 6.0, [0.2, 0.3, 0.6]),
+            (380.0, center - 10.0, [0.8, 0.85, 0.95]),
+            (380.0, center + 10.0, [0.8, 0.85, 0.95]),
+            (370.0, center, [0.8, 0.85, 0.95]),
+        ] {
+            assert!(near(pixel(x, y), rgb), "{center} at {y}: {:?}", pixel(x, y));
+        }
+    }
+    // Turned, the pair turns with the frame: a 64 by 130 frame at (360, 84)
+    // is laid out 130 by 64 about its center (392, 149), and at 900 the
+    // icon above the label goes to the left, centered 11 + `d` / 2 points
+    // left of the center.
+    let mut layout = edited(30, &|o| {
+        icon(7, 2)(o);
+        o.bounds = Some(rect(360.0, 84.0, 64.0, 130.0));
+        turn(o, 900);
+    });
+    layout.library_images = iconic.library_images.clone();
+    let page = raster(&render(&layout).unwrap().bytes, 0);
+    let pixel =
+        |x: f64, y: f64| *page.get_pixel((margins.left + x) as u32, (margins.top + y) as u32);
+    let center = 392.0 - 11.0 - descent / 2.0;
+    for (x, y, rgb) in [
+        (center, 149.0, [0.2, 0.3, 0.6]),
+        (center - 6.0, 143.0, [0.2, 0.3, 0.6]),
+        (center - 10.0, 149.0, [0.8, 0.85, 0.95]),
+        (center, 160.0, [0.8, 0.85, 0.95]),
+    ] {
+        assert!(near(pixel(x, y), rgb), "900 at {x}, {y}: {:?}", pixel(x, y));
+    }
+    // A frame too narrow for a label beside its icon prints the icon
+    // alone, where Browse shows no label: its 6-point inset shrinks to the
+    // 4 points the icon leaves, and the label would start past the frame.
+    let mut narrow = edited(30, &|o| {
+        icon(7, 4)(o);
+        o.bounds = Some(rect(300.0, 120.0, 20.0, 32.0));
+    });
+    narrow.library_images = iconic.library_images.clone();
+    let report = render(&narrow).unwrap();
+    let pdf = String::from_utf8_lossy(&report.bytes).into_owned();
+    assert!(text_origins(&pdf, 1, "Print button").is_empty());
+    // The page's shown strings, hex or literal.
+    let shown = |pdf: &str| {
+        pdf.split("endstream")
+            .next()
+            .unwrap()
+            .matches(" Tj")
+            .count()
+    };
+    let unlabeled = shown(&pdf);
+    let page = raster(&report.bytes, 0);
+    let p = *page.get_pixel((margins.left + 312.0) as u32, (margins.top + 136.0) as u32);
+    assert!(near(p, [0.2, 0.3, 0.6]), "{p:?}");
+    // So does a 32-point type 4 button whose label's text has no room. Its
+    // inner right padding (component 2, property 102) leaves the label a
+    // box 1 point wide at 5 points, which the label's 1-point print inset
+    // uses up, and 2 points wide at 4, which 2 points of text left padding
+    // (component 3, property 104) use up, as in Browse. With 4 points of
+    // padding alone the label prints, a letter a line, cut to its box.
+    let pad = |o: &mut LayoutObject, component: i32, id: i32, value: f64| {
+        let style = o.style.as_mut().unwrap().local_styles.as_mut().unwrap();
+        style.components.push(om_layout::style::ComponentStyle {
+            component,
+            state: 1,
+            properties: vec![Property {
+                id,
+                length: Some(om_layout::Length {
+                    value,
+                    unit: 6,
+                    ..Default::default()
+                }),
+                ..Default::default()
+            }],
+            ..Default::default()
+        });
+    };
+    for (right, text_left, shows) in [(4.0, 0.0, true), (5.0, 0.0, false), (4.0, 2.0, false)] {
+        let mut layout = edited(30, &|o| {
+            icon(7, 4)(o);
+            o.bounds = Some(rect(300.0, 120.0, 32.0, 32.0));
+            pad(o, 2, 102, right);
+            pad(o, 3, 104, text_left);
+        });
+        layout.library_images = iconic.library_images.clone();
+        let report = render(&layout).unwrap();
+        let pdf = String::from_utf8_lossy(&report.bytes).into_owned();
+        assert_eq!(shown(&pdf) > unlabeled, shows, "{right}, {text_left}");
+        let page = raster(&report.bytes, 0);
+        let p = *page.get_pixel((margins.left + 314.0) as u32, (margins.top + 136.0) as u32);
+        assert!(near(p, [0.2, 0.3, 0.6]), "{right}, {text_left}: {p:?}");
+    }
+    // A turned button prints as Browse draws it (#2365): laid out upright
+    // with its frame's width and height exchanged for a quarter turn, then
+    // its label and icon turned about the frame's center, 900
+    // counterclockwise and 2700 clockwise. Its icon fills its left half.
+    let turned = |value: i32, bounds: &om_layout::Rect| {
+        let mut layout = edited(30, &|o| {
+            icon(7, 4)(o);
+            o.bounds = Some(bounds.clone());
+            turn(o, value);
+        });
+        layout.library_images.insert(
+            7,
+            om_layout::LibraryImage {
+                format: om_layout::LibraryImageFormat::Svg,
+                data: br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><rect class="fm_fill" width="8" height="16"/></svg>"#.to_vec(),
+            },
+        );
+        layout
+    };
+    let (left, top) = (margins.left, 792.0 - margins.top);
+    // A 32 by 130 frame at (360, 84) is laid out 130 by 32 about its center
+    // (376, 149): the label's text starts at 338 with its baseline at 147,
+    // and the icon's square is centered at (325, 149), which the turn takes
+    // to the bottom (900) or the top (2700) of the frame. Its filled half
+    // goes below or above.
+    for (value, at, filled, plain) in [(900, 200.0, 205.0, 195.0), (2700, 98.0, 93.0, 103.0)] {
+        let report = render(&turned(value, &rect(360.0, 84.0, 32.0, 130.0))).unwrap();
+        let pdf = String::from_utf8_lossy(&report.bytes).into_owned();
+        let [(_, x, y)] = text_origins(&pdf, 1, "Print button")[..] else {
+            panic!("the turned label prints once");
+        };
+        assert!((x - left - 338.0).abs() < 0.01 && (y - top + 147.0).abs() < 0.01);
+        let (cx, cy, s) = (
+            left + 376.0,
+            top - 149.0,
+            if value == 900 { 1.0 } else { -1.0 },
+        );
+        let expected = [0.0, s, -s, 0.0, cx + s * cy, cy - s * cx];
+        let matrix = text_turn(&pdf, "Print button");
+        assert!(
+            (0..6).all(|i| (matrix[i] - expected[i]).abs() < 0.01),
+            "{matrix:?}"
+        );
+        let page = raster(&report.bytes, 0);
+        let pixel =
+            |x: f64, y: f64| *page.get_pixel((margins.left + x) as u32, (margins.top + y) as u32);
+        for (x, y, rgb) in [
+            (376.0, filled, [0.2, 0.3, 0.6]),
+            (376.0, plain, [0.8, 0.85, 0.95]),
+            (376.0, at + 10.0, [0.8, 0.85, 0.95]),
+            (376.0, at - 10.0, [0.8, 0.85, 0.95]),
+        ] {
+            assert!(near(pixel(x, y), rgb), "{value} at {y}: {:?}", pixel(x, y));
+        }
+    }
+    // A half turn keeps the frame: the label prints upside down about the
+    // center (380, 136), and the icon's filled half is on its right.
+    let report = render(&turned(1800, &rect(300.0, 120.0, 160.0, 32.0))).unwrap();
+    let pdf = String::from_utf8_lossy(&report.bytes).into_owned();
+    let [(_, x, y)] = text_origins(&pdf, 1, "Print button")[..] else {
+        panic!("the turned label prints once");
+    };
+    assert!((x - label_x).abs() < 0.01 && (y - label_y).abs() < 0.01);
+    let (cx, cy) = (left + 380.0, top - 136.0);
+    let expected = [-1.0, 0.0, 0.0, -1.0, 2.0 * cx, 2.0 * cy];
+    let matrix = text_turn(&pdf, "Print button");
+    assert!(
+        (0..6).all(|i| (matrix[i] - expected[i]).abs() < 0.01),
+        "{matrix:?}"
+    );
+    let page = raster(&report.bytes, 0);
+    let pixel =
+        |x: f64, y: f64| *page.get_pixel((margins.left + x) as u32, (margins.top + y) as u32);
+    assert!(near(pixel(450.0, 136.0), [0.2, 0.3, 0.6]));
+    assert!(near(pixel(442.0, 136.0), [0.8, 0.85, 0.95]));
+    // Other angles, a turned group and a turned button that slides refuse.
+    assert!(refuse(&edited(30, &|o| turn(o, 450))).contains("rotation"));
+    assert!(refuse(&edited(20, &|o| {
+        o.style = Some(style(12.0, false, None));
+        turn(o, 900);
+    }))
+    .contains("rotation"));
+    assert!(refuse(&edited(30, &|o| {
+        turn(o, 900);
+        o.flags |= om_layout::sliding::UP;
+    }))
+    .contains("rotation"));
+    // An icon by another display type, and a missing icon, refuse.
+    let mut placed = edited(30, &icon(7, 6));
     placed.library_images = iconic.library_images.clone();
     assert_eq!(
         refuse(&placed),
-        "Report button 30 places its icon by display type 2; only display types 1 (icon alone) \
-         and 4 (icon left of the label) print"
+        "Report button 30 places its icon by display type 6; only display types 1 to 5 print"
     );
     assert_eq!(
         refuse(&edited(30, &icon(8, 1))),
+        "The icon of report button 30 (library image 8) is missing"
+    );
+    // Also when the inner padding leaves it no room to print.
+    assert_eq!(
+        refuse(&edited(30, &|o| {
+            icon(8, 4)(o);
+            pad(o, 2, 102, 160.0);
+        })),
         "The icon of report button 30 (library image 8) is missing"
     );
     // Rounded corners print only when all four share an absolute radius.
@@ -3697,6 +4193,94 @@ fn checkbox_sets_print_the_list_and_mark_each_records_choices() {
         .unwrap()
         .value_list_key = 0;
     assert_eq!(render(&layout, &mut rows).unwrap_err().code, 3);
+}
+
+/// The relationship returns both offices, but the host withholds the first.
+/// The one printable row belongs to the second office, numbered 1.
+#[test]
+fn a_withheld_office_takes_no_space_in_a_printed_portal() {
+    use om_data::host::{privilege_set::Allow, security::SetAccess};
+
+    let temporary = tempfile::tempdir().unwrap();
+    let path = temporary.path().join("offices.pdf");
+    let mut print = ScriptStep::new(43);
+    print.flags = flag::NO_INTERACT;
+    let mut c = client(vec![
+        pdf(&crate::scripting::files::file_line(&path), false),
+        var("$pdf", "Get ( LastError )"),
+        print,
+        exit("$pdf & \"|\" & Get ( LastError )"),
+    ]);
+    let fake = Arc::new(crate::printing::tests::Fake::default());
+    c.session.set_print_dispatcher(fake.clone());
+    let portal = LayoutObject {
+        id: 40,
+        object_type: 9,
+        bounds: Some(rect(12.0, 90.0, 300.0, 40.0)),
+        portal: Some(om_layout::PortalObject {
+            table_alias_key: 7,
+            num_rows: 1.0,
+            initial_row: 1,
+            ..Default::default()
+        }),
+        children: vec![41, 42],
+        ..Default::default()
+    };
+    let mut district = field(41, 10, rect(4.0, 4.0, 140.0, 24.0));
+    district.parent = Some(40);
+    district
+        .field_obj
+        .as_mut()
+        .unwrap()
+        .field_spec
+        .as_mut()
+        .unwrap()
+        .table_key = 7;
+    let mut number = label(
+        42,
+        "Office {{RecordNumber}}",
+        rect(150.0, 4.0, 140.0, 24.0),
+        12.0,
+        false,
+    );
+    number.parent = Some(40);
+    let mut layout = document();
+    layout.layout.objects = ObjectStore {
+        root: vec![40],
+        objects: vec![portal, district, number],
+        ..Default::default()
+    };
+    {
+        let mut server = c.server.lock().unwrap();
+        let SetAccess::Custom(mut rules) = print_tests::no_print_no_export() else {
+            unreachable!()
+        };
+        rules.prints = true;
+        rules.exports = true;
+        let mut offices = rules.default.clone();
+        offices.actions.view = Allow::Limited(vec![1]);
+        rules.tables.insert(vec![7], offices);
+        server.set_access = Some(SetAccess::Custom(rules));
+        server.pdf_rows = vec![7];
+        server.report_groups = true;
+        server.refresh_render = Some(layout);
+    }
+    c.run_in(WindowState {
+        layout: Some(1),
+        record: Some(7),
+        ..Default::default()
+    });
+    assert_eq!(
+        c.result(),
+        "0|0",
+        "{:?}",
+        crate::scripting::host::last_failure()
+    );
+    let bytes = std::fs::read(path).unwrap();
+    assert_eq!(fake.jobs.lock().unwrap()[0].bytes, bytes);
+    let text = String::from_utf8_lossy(&bytes);
+    assert_eq!(text_origins(&text, 1, "Office 1").len(), 1);
+    assert_eq!(text_origins(&text, 1, "East").len(), 1);
 }
 
 /// A portal prints the rows it shows without scrolling (#263), as Browse
@@ -4234,6 +4818,196 @@ fn details_body_flag_prints_the_body_style_on_every_record() {
     for page in 0..2 {
         assert_eq!(body(page), image::Rgba([204, 204, 204, 255]), "page {page}");
     }
+}
+
+/// With property 616 on the body, FileMaker Pro 26.1.1 prints every second
+/// record in the alternate fill, counting across groups and pages
+/// ([#1358](https://github.com/OpenMaker-Dev/openmaker/issues/1358),
+/// layout-model.md 4.3). Its trial: six records grouped one, one, one and
+/// three, a 75 point header, 38 point headings, 22 point rows and a 559
+/// point footer, leaving 100 points between them, print on five pages with
+/// rows 2, 4 and 6 orange; a 29 point footer fits them on one page. Below
+/// the last row the page keeps the normal fill.
+#[test]
+fn alternate_body_fill_counts_records_across_groups_and_pages() {
+    let fill = |color: Color, alternates: bool| {
+        let mut properties = vec![Property {
+            id: 7,
+            color: Some(color),
+            ..Default::default()
+        }];
+        if alternates {
+            properties.push(Property {
+                id: 616,
+                int: Some(1),
+                ..Default::default()
+            });
+        }
+        Some(ObjectStyle {
+            local_styles: Some(StyleSet {
+                components: vec![om_layout::style::ComponentStyle {
+                    component: 1,
+                    state: 1,
+                    properties,
+                    ..Default::default()
+                }],
+                ..Default::default()
+            }),
+            ..Default::default()
+        })
+    };
+    let gray = Color {
+        red: 0.8,
+        green: 0.8,
+        blue: 0.8,
+        alpha: 1.0,
+    };
+    let orange = Color {
+        red: 1.0,
+        green: 0.6,
+        blue: 0.0,
+        alpha: 1.0,
+    };
+    let region = vec![0x06, 0x05, 0x00, 0x01, 0x05, 0x01, 10];
+    let mut paper = om_layout::pagination::PageSize::default();
+    paper.margins.top = 18.0;
+    paper.margins.bottom = 40.0;
+    let groups = [om_layout::pagination::BreakGroups {
+        field: om_layout::BreakField {
+            occurrence: 5,
+            field: 10,
+        },
+        depth: 0,
+        groups: vec![0, 1, 2, 3, 3, 3],
+    }];
+    // Rows as (page, top, alternate), and where the fill below the last
+    // part starts on each page. The parts start 93 points down.
+    let five_pages = (
+        559.0,
+        vec![
+            (0, 131.0, false),
+            (1, 131.0, true),
+            (2, 131.0, false),
+            (3, 131.0, true),
+            (3, 153.0, false),
+            (4, 93.0, true),
+        ],
+        vec![153.0, 153.0, 153.0, 175.0, 115.0],
+    );
+    let one_page = (
+        29.0,
+        vec![
+            (0, 131.0, false),
+            (0, 191.0, true),
+            (0, 251.0, false),
+            (0, 311.0, true),
+            (0, 333.0, false),
+            (0, 355.0, true),
+        ],
+        vec![377.0],
+    );
+    for (footer, rows, below) in [five_pages, one_page] {
+        let mut top = 0.0;
+        let parts = [(1, 75.0), (3, 38.0), (4, 22.0), (7, footer)]
+            .into_iter()
+            .map(|(part_type, height)| {
+                let body = part_type == 4;
+                let part = Part {
+                    part_type,
+                    top,
+                    height,
+                    break_field_key: if part_type == 3 {
+                        region.clone()
+                    } else {
+                        Vec::new()
+                    },
+                    style: if body { fill(gray, true) } else { None },
+                    alt_style: if body { fill(orange, false) } else { None },
+                    ..Default::default()
+                };
+                top += height;
+                part
+            })
+            .collect();
+        let layout = Layout {
+            def: Some(LayoutDef {
+                base_width: 540.0,
+                ..Default::default()
+            }),
+            parts,
+            ..Default::default()
+        };
+        let report =
+            crate::report::render_pdf(&layout, 6, paper.clone(), &groups, |_, _| Ok(String::new()))
+                .unwrap();
+        assert_eq!(report.plan.pages.len(), below.len(), "footer {footer}");
+        let pages: Vec<_> = (0..below.len())
+            .map(|page| raster(&report.bytes, page))
+            .collect();
+        let pixel = |page: usize, y: f64| *pages[page].get_pixel(136, y as u32);
+        let (gray, orange) = (
+            image::Rgba([204, 204, 204, 255]),
+            image::Rgba([255, 153, 0, 255]),
+        );
+        for (record, &(page, top, alternate)) in rows.iter().enumerate() {
+            let expected = if alternate { orange } else { gray };
+            assert_eq!(
+                pixel(page, top + 11.0),
+                expected,
+                "footer {footer}, record {}",
+                record + 1
+            );
+        }
+        for (page, &end) in below.iter().enumerate() {
+            assert_eq!(
+                pixel(page, end + 10.0),
+                gray,
+                "footer {footer}, page {page}"
+            );
+        }
+    }
+    // A rounded alternate refuses (error 3) rather than print square: one
+    // corner alone (property 32), or four in a relative unit.
+    let rounded_alternate = |corners: &[i32], unit: i32| {
+        let mut alt_style = fill(orange, false);
+        let local = alt_style.as_mut().unwrap().local_styles.as_mut().unwrap();
+        local.components[0]
+            .properties
+            .extend(corners.iter().map(|&id| Property {
+                id,
+                length: Some(om_layout::Length {
+                    value: 4.0,
+                    unit,
+                    ..Default::default()
+                }),
+                ..Default::default()
+            }));
+        let layout = Layout {
+            def: Some(LayoutDef {
+                base_width: 540.0,
+                ..Default::default()
+            }),
+            parts: vec![Part {
+                part_type: 4,
+                height: 22.0,
+                style: fill(gray, true),
+                alt_style,
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        crate::report::render_pdf(&layout, 2, paper.clone(), &[], |_, _| Ok(String::new()))
+            .unwrap_err()
+    };
+    let error = rounded_alternate(&[32], 6);
+    assert_eq!(error.code, 3);
+    assert_eq!(
+        error.message,
+        "A report body's alternate style has corners of different radii; only equal corners print"
+    );
+    let error = rounded_alternate(&[32, 33, 34, 35], 1);
+    assert_eq!(error.code, 3);
+    assert!(error.message.contains("relative unit"), "{}", error.message);
 }
 
 /// A page is painted as FileMaker Pro 26's PDFs paint it (#536): the layout
@@ -5717,9 +6491,11 @@ fn container_fields_print_pictures_by_graphic_format_and_files_by_name() {
         fn container(
             &mut self,
             object: &LayoutObject,
-            _: ContentContext,
+            context: ContentContext,
         ) -> Result<Option<Arc<StoredContainer>>, ReportError> {
             let (name, kind, data) = match object.id {
+                // The turned picture is on the first page only.
+                44 if context.page > 0 => return Ok(None),
                 // 40 x 20: red and blue halves, top left marked green.
                 40 | 44 => {
                     let mut png = std::io::Cursor::new(Vec::new());
@@ -5833,7 +6609,8 @@ fn container_fields_print_pictures_by_graphic_format_and_files_by_name() {
     ]);
     layout.objects.root = layout.objects.objects.iter().map(|o| o.id).collect();
     let paper = om_layout::pagination::PageSize::for_layout(layout).unwrap();
-    let report = crate::report::render_pdf_with(layout, 1, paper, &[], &mut Containers).unwrap();
+    let report =
+        crate::report::render_pdf_with(layout, 1, paper.clone(), &[], &mut Containers).unwrap();
     let page = crate::report::prepare_page(
         layout,
         &report.plan,
@@ -5904,6 +6681,51 @@ fn container_fields_print_pictures_by_graphic_format_and_files_by_name() {
     assert_eq!(at(center, frame.bottom - 10.0), [0, 0, 255, 255]);
     // The rest of the frame stays the field's own.
     assert_eq!(at(image.left + 5.0, clip.top + 2.0), [255, 255, 255, 255]);
+    let images = |bytes: &[u8]| {
+        String::from_utf8_lossy(bytes)
+            .matches("/Subtype /Image")
+            .count()
+    };
+    assert_eq!(images(&report.bytes), 2);
+
+    // Three pages, the second and third showing the upright picture only.
+    // Within the container budget (both 40 x 20 pictures) the document is
+    // the unbounded one, byte for byte. Past it (one picture, then none) the
+    // cache lets a picture go and the document embeds it once its page is
+    // written, freeing its samples; the upright picture decoded again for
+    // the later pages uses the image already written. The cache keeps no
+    // more than the budget, and every page prints as before
+    // ([#930](https://github.com/OpenMaker-Dev/openmaker/issues/930)).
+    let mut paper = paper;
+    // The header, one 140-point body and the footer: a record a page.
+    paper.height = paper.margins.top + paper.margins.bottom + 300.0;
+    let report = crate::report::render_pdf_with(layout, 3, paper, &[], &mut Containers).unwrap();
+    assert_eq!(report.plan.pages.len(), 3);
+    assert_eq!(images(&report.bytes), 2);
+    let picture = 40 * 20 * 4;
+    for budget in [2 * picture, picture, 0] {
+        let pictures = Pictures::with_container_budget(budget);
+        let bounded = crate::report::render_planned(
+            layout,
+            report.plan.clone(),
+            &mut Containers,
+            Default::default(),
+            Default::default(),
+            &pictures,
+        )
+        .unwrap();
+        assert_eq!(pictures.container_bytes(), budget, "{budget}");
+        // After each page the writer holds no samples the cache let go.
+        assert_eq!(pictures.writer_only(), [0; 3], "{budget}");
+        assert_eq!(images(&bounded.bytes), 2, "{budget}");
+        if budget == 2 * picture {
+            assert!(bounded.bytes == report.bytes);
+        }
+        for page in 0..3 {
+            let expected = self::raster(&report.bytes, page);
+            assert!(self::raster(&bounded.bytes, page) == expected, "{budget}");
+        }
+    }
 }
 
 /// [`document`] with Signed (7, `$$signer & " / " & $who`) and Queried
@@ -6361,6 +7183,36 @@ fn character_runs_print_in_their_own_colors() {
         assert!((paper.margins.left + 87.0 - colon - advance(":") * 10.0 / 12.0).abs() < 0.001);
     }
     assert_eq!(render(&pair, "Due!").unwrap_err().0, 3);
+    // In Preview, a 650-point layout on Letter with "Due" at 7 points puts
+    // "Due" below the part's bottom and the colon past the printable width.
+    // Neither shows, so the one "Due:" label marks no area, not the box
+    // joining the two edges the runs are cut at
+    // ([#2152](https://github.com/OpenMaker-Dev/openmaker/issues/2152)).
+    {
+        use egui_kittest::kittest::{NodeT, Queryable};
+        let mut cut = pair.clone();
+        cut.def.as_mut().unwrap().base_width = 650.0;
+        let paper = om_layout::pagination::PageSize::for_layout(&cut).unwrap();
+        let caption = &mut cut.objects.objects[0];
+        caption.bounds = Some(rect(paper.printable_width() - 70.0, 97.0, 76.0, 17.0));
+        let due = &mut caption.rich_text.as_mut().unwrap().character_runs[0].style;
+        due.font_size = Some(7.0);
+        due.raw[7] = 7;
+        let mut content = |_: &LayoutObject, _| Ok::<_, crate::report::ReportError>("Due:".into());
+        let plan = (crate::report::render_pdf(&cut, 1, paper, &[], &mut content).unwrap()).plan;
+        let scene =
+            crate::report::prepare_page(&cut, &plan, 0, &Default::default(), &mut content).unwrap();
+        let preview = egui_kittest::Harness::builder()
+            .with_context_setup(crate::theme::install)
+            .build_ui(move |ui| crate::preview::paint(ui, &scene, &plan.paper));
+        let nodes: Vec<(String, egui::Rect)> = (preview
+            .query_all_by_role(egui::accesskit::Role::Label))
+        .map(|node| (node.accesskit_node().value().unwrap(), node.rect()))
+        .collect();
+        assert_eq!(nodes.len(), 1, "{nodes:?}");
+        assert_eq!(nodes[0].0, "Due:");
+        assert_eq!(nodes[0].1.area(), 0.0, "{nodes:?}");
+    }
 
     // An explicit size of 0 is not an unset size, nor are two sizes one.
     let mixed = (3, "Mixed character styles are unsupported".to_owned());
@@ -6400,6 +7252,129 @@ fn character_runs_print_in_their_own_colors() {
             "Report object 1's character runs do not cover its text in order".to_owned()
         )
     );
+}
+
+/// Preview exposes each line of a wrapped label where it draws it: one
+/// label per line, from the line's start across its advances and from its
+/// ascent to its descent, inside the object's frame. An upright label's
+/// lines stack downwards; a label turned counterclockwise reads upwards,
+/// its lines side by side from the left
+/// ([#2152](https://github.com/OpenMaker-Dev/openmaker/issues/2152)).
+#[test]
+fn preview_exposes_each_line_of_a_label_where_it_is_drawn() {
+    use egui_kittest::kittest::{NodeT, Queryable};
+    let font =
+        ttf_parser::Face::parse(include_bytes!("../../assets/fonts/Inter-Regular.ttf"), 0).unwrap();
+    let advance = |text: &str, size: f64| {
+        text.chars()
+            .map(|ch| {
+                f64::from(
+                    font.glyph_hor_advance(font.glyph_index(ch).unwrap())
+                        .unwrap(),
+                )
+            })
+            .sum::<f64>()
+            * size
+            / f64::from(font.units_per_em())
+    };
+    // Each word wraps to a line of its own.
+    let text = "one two three";
+    let upright = label(
+        1,
+        text,
+        rect(12.0, 10.0, advance("three", 12.0) + 4.0, 60.0),
+        12.0,
+        false,
+    );
+    // Laid out across the turned frame's height.
+    let mut turned = label(
+        2,
+        text,
+        rect(100.0, 10.0, 40.0, advance("three", 10.0) + 4.0),
+        10.0,
+        false,
+    );
+    turned
+        .style
+        .as_mut()
+        .unwrap()
+        .local_styles
+        .as_mut()
+        .unwrap()
+        .components[0]
+        .properties
+        .push(Property {
+            id: 613,
+            int: Some(900),
+            ..Default::default()
+        });
+    let layout = Layout {
+        def: Some(LayoutDef {
+            base_width: 540.0,
+            ..Default::default()
+        }),
+        parts: vec![Part {
+            part_type: 4,
+            height: 100.0,
+            ..Default::default()
+        }],
+        objects: ObjectStore {
+            root: vec![1, 2],
+            objects: vec![upright, turned],
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let paper = om_layout::pagination::PageSize::for_layout(&layout).unwrap();
+    let mut content = |object: &LayoutObject, _| {
+        Ok::<_, crate::report::ReportError>(object.text.clone().unwrap_or_default())
+    };
+    let plan = (crate::report::render_pdf(&layout, 1, paper, &[], &mut content).unwrap()).plan;
+    let scene =
+        crate::report::prepare_page(&layout, &plan, 0, &Default::default(), &mut content).unwrap();
+    // Preview draws a page at 100% 16 points inside its gutter.
+    let frames: Vec<egui::Rect> = (scene.parts.iter().flat_map(|part| &part.objects))
+        .map(|object| {
+            let b = &object.bounds;
+            egui::Rect::from_min_max(
+                egui::pos2(b.left as f32, b.top as f32),
+                egui::pos2(b.right as f32, b.bottom as f32),
+            )
+            .translate(egui::vec2(16.0, 16.0))
+        })
+        .collect();
+    let preview = egui_kittest::Harness::builder()
+        .with_context_setup(crate::theme::install)
+        .build_ui(move |ui| crate::preview::paint(ui, &scene, &plan.paper));
+    let nodes: Vec<(String, egui::Rect)> = preview
+        .query_all_by_role(egui::accesskit::Role::Label)
+        .map(|node| (node.accesskit_node().value().unwrap(), node.rect()))
+        .collect();
+    assert_eq!(nodes.len(), 6, "{nodes:?}");
+    for (frame, turned) in frames.into_iter().zip([false, true]) {
+        let mut lines: Vec<_> = (nodes.iter())
+            .filter(|(_, line)| frame.intersects(*line))
+            .collect();
+        if turned {
+            lines.sort_by(|a, b| a.1.min.x.total_cmp(&b.1.min.x));
+        } else {
+            lines.sort_by(|a, b| a.1.min.y.total_cmp(&b.1.min.y));
+        }
+        let labels: Vec<_> = lines.iter().map(|(label, _)| label.as_str()).collect();
+        assert_eq!(labels, ["one ", "two ", "three"], "{lines:?}");
+        for pair in lines.windows(2) {
+            let (a, b) = (pair[0].1, pair[1].1);
+            if turned {
+                assert!(a.right() <= b.left() + 0.1, "{a:?} {b:?}");
+            } else {
+                assert!(a.bottom() <= b.top() + 0.1, "{a:?} {b:?}");
+            }
+        }
+        for (_, line) in lines {
+            assert!(frame.expand(0.1).contains_rect(*line), "{frame:?} {line:?}");
+            assert_eq!(line.height() > line.width(), turned, "{line:?}");
+        }
+    }
 }
 
 /// Underlined and struck-through text prints with a stroke under, or

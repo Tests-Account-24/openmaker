@@ -44,8 +44,11 @@ pub struct RecordValues {
     /// host has none of yet (#892): the host's related sets from it are
     /// not its own ([`CachedSource`] scans them over a draft).
     pub held_new: bool,
-    /// Fields explicitly refused by a local window's pending read.
+    /// Fields a pending read refused, independent of any stored bytes.
     pub unavailable_fields: Option<Arc<BTreeSet<u64>>>,
+    /// Stored Text cells the client could not decode. An edit replaces
+    /// just its cell, even when the new value is empty.
+    pub unreadable_cells: Option<Arc<BTreeSet<(u64, u32)>>>,
 }
 
 impl RecordValues {
@@ -53,7 +56,28 @@ impl RecordValues {
         self.values.get(&(field, repetition))
     }
 
+    /// A field stays unavailable until every unreadable repetition
+    /// has been replaced. A refusal by the provider still stands.
+    pub fn unavailable(&self, field: u64) -> bool {
+        self.unavailable_fields
+            .as_ref()
+            .is_some_and(|fields| fields.contains(&field))
+            || self
+                .unreadable_cells
+                .as_ref()
+                .is_some_and(|cells| cells.range((field, 0)..=(field, u32::MAX)).next().is_some())
+    }
+
     pub fn set(&mut self, field: u64, repetition: u32, value: Value) {
+        if let Some(cells) = &mut self.unreadable_cells {
+            let cell = (field, repetition);
+            if cells.contains(&cell) {
+                Arc::make_mut(cells).remove(&cell);
+                if cells.is_empty() {
+                    self.unreadable_cells = None;
+                }
+            }
+        }
         if value.is_empty() {
             self.values.remove(&(field, repetition));
         } else {
@@ -223,11 +247,17 @@ pub struct CalcData {
     /// `None`: there is no such record.
     pub records: HashMap<(u64, u64), Option<Arc<RecordValues>>>,
     pub tables: HashMap<u64, Arc<[u64]>>,
+    /// SQL scan candidates when a transaction changes a table's record
+    /// list. The same Records request supplies both lists. A relationship
+    /// scan must not count a portal's pending creation row a second time.
+    pub sql_tables: HashMap<u64, Arc<[u64]>>,
     /// Found sets by occurrence.
     pub found: HashMap<u64, Arc<[u64]>>,
-    /// The found sets' sort fields in priority order. An empty list marks
-    /// a known unsorted set; absence means no sort context was recorded.
-    pub sorts: HashMap<u64, Arc<[u64]>>,
+    /// The found sets' sort fields in priority order
+    /// ([`CalcSource::found_sort`]): `None` marks a known unsorted set, an
+    /// empty list a set sorted by no field; absence means no sort context
+    /// was recorded.
+    pub sorts: HashMap<u64, Option<Arc<[u64]>>>,
     /// Eager related answers, including all result records.
     pub related: HashMap<(u64, u64, u64), Arc<[u64]>>,
     /// Ordered IDs, without a promise that result bodies are present.
@@ -327,6 +357,7 @@ impl CalcData {
         self.failures.clear();
         if flush_joins {
             self.tables.clear();
+            self.sql_tables.clear();
             self.related_ids.clear();
             self.related_first.clear();
             self.lookups.clear();
@@ -347,6 +378,7 @@ impl CalcData {
             self.related_ids.remove(&join);
             self.related_first.remove(&join);
             self.tables.clear();
+            self.sql_tables.clear();
             self.lookups.clear();
         }
     }
@@ -370,6 +402,11 @@ impl CalcData {
             self.sorts.remove(occurrence);
         }
         self.records.extend(other.records);
+        // A fresh table list can also end a previous SQL override.
+        for table in other.tables.keys() {
+            self.sql_tables.remove(table);
+        }
+        self.sql_tables.extend(other.sql_tables);
         self.tables.extend(other.tables);
         self.found.extend(other.found);
         self.sorts.extend(other.sorts);
@@ -443,6 +480,7 @@ impl CalcData {
     pub fn invalidate_record(&mut self, table: u64, record: u64) {
         self.records.remove(&(table, record));
         self.tables.remove(&table);
+        self.sql_tables.remove(&table);
         self.found.clear();
         self.sorts.clear();
         self.related.clear();
@@ -555,6 +593,11 @@ pub trait CalcSource {
     /// Every record of a table in creation order.
     fn records(&self, table: u64) -> Result<Arc<[u64]>, CalcError>;
 
+    /// The candidates for an SQL table scan, including staged records.
+    fn sql_records(&self, table: u64) -> Result<Arc<[u64]>, CalcError> {
+        self.records(table)
+    }
+
     /// A table's global field values.
     fn globals(&self, table: u64) -> Result<Arc<RecordValues>, CalcError>;
 
@@ -566,9 +609,11 @@ pub trait CalcSource {
     }
 
     /// The fields the found set of `occurrence` is sorted by (field ids of
-    /// its table), in priority order. An empty list explicitly marks an
-    /// unsorted set; `None` is also treated as unsorted when the source
-    /// does not provide that context. Summaries break into groups by these
+    /// its table), in priority order; `None` when it is unsorted, or when
+    /// the source does not provide that context. An empty list is a set
+    /// sorted by no field, every entry of its sort left out
+    /// ([`super::unreachable_sort_field`], #2120): still sorted, with no
+    /// break field. Summaries break into groups by these
     /// (file-metadata.md 5.3). A key of another table (a related field)
     /// is [`UNRESOLVED_SORT_FIELD`] in its place.
     fn found_sort(&self, _occurrence: u64) -> Option<Arc<[u64]>> {
@@ -581,10 +626,20 @@ pub trait CalcSource {
 
     /// A calculation read `field` of `record` of `table`, which the
     /// record's values mark unavailable
-    /// ([`RecordValues::unavailable_fields`]), and the read fails with 3.
+    /// ([`RecordValues::unavailable`]), and the read fails with 3.
     /// A source that must tell that failure from any other 3 notes it; by
     /// default nothing is noted.
-    fn unavailable_read(&self, _table: u64, _record: u64, _field: u64) {}
+    fn unavailable_read(&self, _table: u64, _record: u64, _field: u64) {
+        if let Some(read) = self.unavailable_input() {
+            read.set(true);
+        }
+    }
+
+    /// The step's failed-read flag for variables read or assigned by
+    /// calculations inside this source.
+    fn unavailable_input(&self) -> Option<&Cell<bool>> {
+        None
+    }
 
     /// What an earlier scan read of `table`'s `fields` and the source kept
     /// ([`CalcSource::keep_scan_rows`]), so a scan matches against it
@@ -1517,6 +1572,10 @@ impl<'a, S: CalcSource + ?Sized> Recorder<'a, S> {
 }
 
 impl<S: CalcSource + ?Sized> CalcSource for Recorder<'_, S> {
+    fn unavailable_input(&self) -> Option<&Cell<bool>> {
+        self.inner.unavailable_input()
+    }
+
     fn record(&self, table: u64, record: u64) -> Result<Option<Arc<RecordValues>>, CalcError> {
         let r = self.note(self.inner.record(table, record))?;
         self.data
@@ -1540,7 +1599,7 @@ impl<S: CalcSource + ?Sized> CalcSource for Recorder<'_, S> {
 
     fn found_set(&self, occurrence: u64, table: u64) -> Result<Arc<[u64]>, CalcError> {
         let r = self.note(self.inner.found_set(occurrence, table))?;
-        let sort = self.inner.found_sort(occurrence).unwrap_or_default();
+        let sort = self.inner.found_sort(occurrence);
         let mut data = self.data.borrow_mut();
         data.found.insert(occurrence, Arc::clone(&r));
         data.sorts.insert(occurrence, sort);
@@ -1552,7 +1611,7 @@ impl<S: CalcSource + ?Sized> CalcSource for Recorder<'_, S> {
         self.data
             .borrow_mut()
             .sorts
-            .insert(occurrence, sort.clone().unwrap_or_default());
+            .insert(occurrence, sort.clone());
         sort
     }
 
@@ -1718,6 +1777,7 @@ pub type ScannedSets = HashMap<(u64, u64, u64), Arc<[u64]>>;
 /// fetches with its [`Fetch`] if it has one, else reads as error 1224
 /// ("record missing" for the calculation) until it has been fetched.
 pub struct CachedSource<'a> {
+    unavailable_read: Option<&'a Cell<bool>>,
     calculation_session: Option<&'a super::SessionInfo>,
     cache: &'a RefCell<CalcData>,
     fetch: Option<Fetch<'a>>,
@@ -1727,7 +1787,7 @@ pub struct CachedSource<'a> {
     scans: Option<&'a RefCell<ScannedSets>>,
     /// The found set a window shows, by occurrence, and its sort fields.
     found: HashMap<u64, Arc<[u64]>>,
-    sorts: HashMap<u64, Arc<[u64]>>,
+    sorts: HashMap<u64, Option<Arc<[u64]>>>,
     missing: RefCell<BTreeSet<CalcNeed>>,
     library_reads: RefCell<BTreeSet<MemberKey>>,
     /// What the provider could not supply, when the caller fetches the
@@ -1739,6 +1799,7 @@ pub struct CachedSource<'a> {
 impl<'a> CachedSource<'a> {
     pub fn new(cache: &'a RefCell<CalcData>) -> CachedSource<'a> {
         CachedSource {
+            unavailable_read: None,
             calculation_session: None,
             cache,
             fetch: None,
@@ -1756,6 +1817,13 @@ impl<'a> CachedSource<'a> {
     /// Metadata for source-side calculated relationship keys in a draft.
     pub fn with_calculation_session(mut self, session: &'a super::SessionInfo) -> Self {
         self.calculation_session = Some(session);
+        self
+    }
+
+    /// Remember an unavailable field read even when the calculation
+    /// handles its error and returns an ordinary value.
+    pub fn noting_unavailable(mut self, read: &'a Cell<bool>) -> Self {
+        self.unavailable_read = Some(read);
         self
     }
 
@@ -1796,8 +1864,9 @@ impl<'a> CachedSource<'a> {
         self
     }
 
-    /// The fields the found set of `occurrence` is sorted by.
-    pub fn with_found_sort(mut self, occurrence: u64, fields: Arc<[u64]>) -> Self {
+    /// The fields the found set of `occurrence` is sorted by, as
+    /// [`CalcSource::found_sort`] gives them: `None` unsorted.
+    pub fn with_found_sort(mut self, occurrence: u64, fields: Option<Arc<[u64]>>) -> Self {
         self.sorts.insert(occurrence, fields);
         self
     }
@@ -2038,6 +2107,7 @@ impl<'a> CachedSource<'a> {
     /// This source over the stored data alone: no overlays.
     fn without_overlays(&self) -> CachedSource<'a> {
         CachedSource {
+            unavailable_read: self.unavailable_read,
             calculation_session: self.calculation_session,
             cache: self.cache,
             fetch: self.fetch,
@@ -2101,6 +2171,10 @@ impl<'a> CachedSource<'a> {
 }
 
 impl CalcSource for CachedSource<'_> {
+    fn unavailable_input(&self) -> Option<&Cell<bool>> {
+        self.unavailable_read
+    }
+
     fn record(&self, table: u64, record: u64) -> Result<Option<Arc<RecordValues>>, CalcError> {
         if let Some(values) = self.overlay.get(&(table, record)) {
             return Ok(Some(Arc::clone(values)));
@@ -2113,6 +2187,15 @@ impl CalcSource for CachedSource<'_> {
     fn records(&self, table: u64) -> Result<Arc<[u64]>, CalcError> {
         self.cached(CalcNeed::Records { table }, |d| {
             d.tables.get(&table).cloned()
+        })
+    }
+
+    fn sql_records(&self, table: u64) -> Result<Arc<[u64]>, CalcError> {
+        self.cached(CalcNeed::Records { table }, |d| {
+            d.sql_tables
+                .get(&table)
+                .or_else(|| d.tables.get(&table))
+                .cloned()
         })
     }
 
@@ -2132,10 +2215,10 @@ impl CalcSource for CachedSource<'_> {
     }
 
     fn found_sort(&self, occurrence: u64) -> Option<Arc<[u64]>> {
-        self.sorts
-            .get(&occurrence)
-            .cloned()
-            .or_else(|| self.cache.borrow().sorts.get(&occurrence).cloned())
+        match self.sorts.get(&occurrence) {
+            Some(sort) => sort.clone(),
+            None => self.cache.borrow().sorts.get(&occurrence).cloned()?,
+        }
     }
 
     /// Fetch the records the cache lacks with one request; what is still
