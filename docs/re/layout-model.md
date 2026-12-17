@@ -1944,8 +1944,10 @@ nonzero vertical padding were not compared in this check.
 OpenMaker's Browse and Layout mode share these placement directions for
 buttons and popover buttons. Browse supplies evaluated calculated icons.
 Layout mode supplies stored library icons. An image-only button keeps its
-stored label as its accessible name in Browse. Reports support types 1
-and 4 (portable-pdf.md, Buttons and groups).
+stored label as its accessible name in Browse. Reports place types 1
+to 5 and the padding by the same rule (portable-pdf.md, Buttons and
+groups). [U] How FileMaker Pro prints types 2, 3 and 5, and a padded
+button.
 
 ### 5.7 Anchoring (autosizing)
 

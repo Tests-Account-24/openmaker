@@ -1164,7 +1164,7 @@ fn text_box_style(
             }
         }
     }
-    for (pad, inset) in style.padding.iter_mut().zip(label_inset(object)) {
+    for (pad, inset) in style.padding.iter_mut().zip(label_inset(layout, object)) {
         if inset > 0.0 {
             *pad = Some(pad.unwrap_or(0.0) + inset);
         }
@@ -1176,11 +1176,18 @@ fn text_box_style(
 /// border or margin stored for it (top, right, bottom, left). FileMaker Pro
 /// 26 clips a starter label's text to its frame less 1 point on every side,
 /// and a button's label to its frame less 2 points above and 1 at the left
-/// (layout-model.md 6.5).
-fn label_inset(object: &LayoutObject) -> [f64; 4] {
+/// (layout-model.md 6.5). Most of the starters' label-only buttons store
+/// just that padding on their inner border (component 2), which Browse
+/// reserves. So a button side whose inner border stores padding takes that
+/// instead ([`label_and_icon`]), and none of this inset: inferred.
+fn label_inset(layout: &Layout, object: &LayoutObject) -> [f64; 4] {
     match object.kind() {
         ObjectKind::Text => [1.0; 4],
-        ObjectKind::Button => [2.0, 0.0, 0.0, 1.0],
+        ObjectKind::Button => {
+            let stored = inner_padding(layout, object);
+            let inset = [2.0, 0.0, 0.0, 1.0];
+            std::array::from_fn(|i| if stored[i].is_some() { 0.0 } else { inset[i] })
+        }
         _ => [0.0; 4],
     }
 }
@@ -2185,63 +2192,145 @@ fn rasterize_icon(
     })
 }
 
-/// The box `object`'s label is laid out in, and a button's icon square
-/// ([`icon_square`]). A turned Text object or button ([`LabelTurn`]) is
-/// laid out upright in its frame with the width and height exchanged for a
-/// quarter turn, as Browse lays it out (`paint_label_icon`). Its label box
-/// stays upright: both painters turn the lines about the frame's center
-/// ([`ReportObject::turn`]). Its icon square is where the turn takes it,
-/// and the painters turn the icon in it.
-fn label_and_icon(object: &LayoutObject, bounds: &Rect, label: &str) -> (Rect, Option<Rect>) {
+/// `object`'s printed lines for `text` in [`label_and_icon`]'s label box,
+/// none when it gives none or leaves a button's text no room, and a
+/// button's icon square.
+fn label_text_and_icon(
+    layout: &Layout,
+    object: &LayoutObject,
+    text: &ReportText,
+    bounds: &Rect,
+    style: &ResolvedStyle,
+    overflow: Overflow,
+    conditions: &[usize],
+) -> Result<(Vec<TextLine>, Option<Rect>), ReportError> {
+    // A label above or below its icon gets a box as high as its lines,
+    // as in Browse, so it sits at the top of that box whatever its
+    // alignment.
+    let stacked = object
+        .button
+        .as_ref()
+        .is_some_and(|b| b.library_key != 0 && matches!(b.display_type, 2 | 3));
+    let style = match stacked {
+        true => std::borrow::Cow::Owned(ResolvedStyle {
+            vertical_align: Some(0),
+            ..style.clone()
+        }),
+        false => std::borrow::Cow::Borrowed(style),
+    };
+    // A button's label shows only where its text padding leaves room, as
+    // in Browse (`paint_turned_text`); its print insets count here too.
+    // A label with room is laid out and cut to its box. Padding that is
+    // not a length is left for the layout to refuse.
+    let pad = style.padding.map(|p| p.unwrap_or(0.0));
+    let room = |r: &Rect| {
+        object.button.is_none()
+            || pad.iter().any(|p| !p.is_finite() || *p < 0.0)
+            || (r.width() - pad[1] - pad[3] > 0.0 && r.height() - pad[0] - pad[2] > 0.0)
+    };
+    let height = |inner: &Rect| {
+        // A label without room does not print. Its box takes all the
+        // icon and its gap leave, as Browse's measure of it nearly always
+        // does: its padding fills the box, or at no width it sets a
+        // character a line.
+        if !room(inner) {
+            return Ok(f64::INFINITY);
+        }
+        let (lines, needed, _) = prepare_object_text(
+            layout,
+            object,
+            text,
+            inner,
+            &style,
+            Overflow::Clip,
+            conditions,
+        )?;
+        Ok(lines_height(&lines, needed, inner, &style))
+    };
+    let (label, icon) = label_and_icon(layout, object, bounds, &text.value, height)?;
+    let lines = match label {
+        Some(label) if room(&label) => {
+            prepare_object_text(layout, object, text, &label, &style, overflow, conditions)?.0
+        }
+        _ => Vec::new(),
+    };
+    Ok((lines, icon))
+}
+
+/// The height of a box `lines` fit in without being cut, top-aligned in
+/// `r` with the padding of `style`: `needed`, or more when the first
+/// baseline, rounded to a whole point, carries the last line's descent
+/// lower ([`prepare_styled_text_in`]).
+fn lines_height(lines: &[TextLine], needed: f64, r: &Rect, style: &ResolvedStyle) -> f64 {
+    let Some(last) = lines.last() else {
+        return needed;
+    };
+    let face = last.face.face();
+    let descent = -f64::from(face.descender()) * last.size / f64::from(face.units_per_em());
+    let below = style.padding[2].unwrap_or(0.0);
+    needed.max(last.baseline + descent + below - r.top)
+}
+
+/// The box `object`'s label is laid out in, `None` when no label shows,
+/// and a button's icon square, placed as Browse places them
+/// (`paint_label_icon`), by [`crate::document::button_inner_box`] and
+/// [`crate::document::button_icon_and_label`]: a button with a label
+/// reserves its inner border's padding, and its icon goes on the side its
+/// display type names. A label above or below its icon is as high as
+/// `label_height` measures it in the box the padding leaves. A Text object
+/// takes its whole frame.
+///
+/// A turned Text object or button ([`LabelTurn`]) is laid out upright in
+/// its frame with the width and height exchanged for a quarter turn, as
+/// Browse lays it out. Its label box stays upright: both painters turn the
+/// lines about the frame's center ([`ReportObject::turn`]). Its icon
+/// square is where the turn takes it, and the painters turn the icon in it.
+fn label_and_icon(
+    layout: &Layout,
+    object: &LayoutObject,
+    bounds: &Rect,
+    label: &str,
+    label_height: impl FnOnce(&Rect) -> Result<f64, ReportError>,
+) -> Result<(Option<Rect>, Option<Rect>), ReportError> {
     let turn = LabelTurn::read(object).unwrap_or_default();
     let center = (
         (bounds.left + bounds.right) / 2.0,
         (bounds.top + bounds.bottom) / 2.0,
     );
     let upright = turned_rect(turn, center, bounds);
-    let Some((icon, inset)) = icon_square(object, &upright, label) else {
-        return (upright, None);
+    let Some(button) = &object.button else {
+        return Ok((Some(upright), None));
     };
-    // A label beside the icon starts 4 points after it: with the usual
-    // inset, its side plus 10 points from the frame's left edge, as in
-    // Browse.
-    let label = match label.is_empty() {
-        true => upright,
-        false => Rect {
-            left: upright.left + icon.width() + inset + 4.0,
-            ..upright.clone()
-        },
+    let has_label = !label.is_empty();
+    let padding = match has_label {
+        true => inner_padding(layout, object),
+        false => [None; 4],
     };
-    (label, Some(turned_rect(turn, center, &icon)))
+    let Some(inner) = crate::document::button_inner_box(&upright, padding) else {
+        return Ok((None, None));
+    };
+    if button.library_key == 0 {
+        return Ok((Some(inner), None));
+    }
+    let height = match has_label && matches!(button.display_type, 2 | 3) {
+        true => label_height(&inner)?,
+        false => 0.0,
+    };
+    let (icon, label) = crate::document::button_icon_and_label(
+        &inner,
+        (button.icon_size, button.display_type),
+        has_label,
+        padding,
+        || height,
+    );
+    let label = (label.width() > 0.0 && label.height() > 0.0).then_some(label);
+    Ok((label, Some(turned_rect(turn, center, &icon))))
 }
 
-/// A button's icon square in `bounds`, ignoring inner padding, and its
-/// inset from the left edge: its side the icon size, at most the frame's;
-/// alone in the middle of the frame, or, with a label, inset 6 points from
-/// the left edge. As in Browse, a frame too narrow for the icon and those
-/// 6 points takes the inset in, so the icon stays inside
-/// ([`crate::document::button_icon_inset`]), upright or turned.
-fn icon_square(object: &LayoutObject, bounds: &Rect, label: &str) -> Option<(Rect, f64)> {
-    let button = object.button.as_ref().filter(|b| b.library_key != 0)?;
-    let side = f64::from(button.icon_size.max(1))
-        .min(bounds.width())
-        .min(bounds.height())
-        .max(0.0);
-    let inset = crate::document::button_icon_inset(6.0, bounds.width(), side);
-    let x = if label.is_empty() {
-        (bounds.left + bounds.right) / 2.0
-    } else {
-        bounds.left + side / 2.0 + inset
-    };
-    let y = (bounds.top + bounds.bottom) / 2.0;
-    let square = Rect {
-        left: x - side / 2.0,
-        right: x + side / 2.0,
-        top: y - side / 2.0,
-        bottom: y + side / 2.0,
-        ..Default::default()
-    };
-    Some((square, inset))
+/// The padding a button's inner border (component 2) stores, top, right,
+/// bottom and left, as Browse reads it (`paint_label_icon`).
+fn inner_padding(layout: &Layout, object: &LayoutObject) -> [Option<f64>; 4] {
+    crate::document::formatted_style(layout, object, &[], 2, 1).padding
 }
 
 /// `r` turned by `turn` about `center`, in page points: the rectangle its
@@ -3308,19 +3397,20 @@ fn report_object<'a>(
             object.kind()
         )));
     }
-    // A button prints as Browse draws it without an icon: its frame and its
-    // label. An icon, contents, or a field this version does not decode
-    // could change that appearance; so could a group's undecoded field.
+    // A button prints as Browse draws it: its frame, its icon and its
+    // label. Contents, or a field this version does not decode, could
+    // change that appearance; so could a group's undecoded field.
     match object.kind() {
         ObjectKind::Button => match &object.button {
             // Display type 1, "Image only", prints its icon alone and
-            // centered; 4, "Icon at left, text at right", left of the label.
-            // The icon-above, icon-below and icon-right placements are not
-            // drawn (layout-model.md 5.6.1).
-            Some(button) if button.library_key != 0 && !matches!(button.display_type, 1 | 4) => {
+            // centered; 2 to 5 above, below, left or right of the label, as
+            // Browse places them ([`label_and_icon`], layout-model.md 5.6.1).
+            // Browse places any other type's icon at the left; no file has
+            // shown one.
+            Some(button) if button.library_key != 0 && !(1..=5).contains(&button.display_type) => {
                 return Err(ReportError::unsupported(format!(
                     "Report button {} places its icon by display type {}; only display types 1 \
-                     (icon alone) and 4 (icon left of the label) print",
+                     to 5 print",
                     object.id, button.display_type
                 )))
             }
@@ -4060,7 +4150,7 @@ struct LaidOutObject {
     text: Vec<TextLine>,
     /// The conditional formats that hold for it.
     conditions: Vec<usize>,
-    /// A button's icon square ([`icon_square`]).
+    /// A button's icon square ([`label_and_icon`]).
     icon: Option<Rect>,
     /// A portal row's background or a tab: drawn as a rectangle of this
     /// style, with `text`, instead of the object `index` names.
@@ -4850,21 +4940,16 @@ fn layout_part(
         let (lines, conditions, icon) = match value {
             Some((shown, style, conditions)) if text => {
                 let object = part.objects[i].0;
-                let (label, icon) = label_and_icon(object, &bounds, &shown.value);
-                (
-                    prepare_object_text(
-                        layout,
-                        object,
-                        &shown,
-                        &label,
-                        &style,
-                        part.overflow[i],
-                        &conditions,
-                    )?
-                    .0,
-                    conditions,
-                    icon,
-                )
+                let (lines, icon) = label_text_and_icon(
+                    layout,
+                    object,
+                    &shown,
+                    &bounds,
+                    &style,
+                    part.overflow[i],
+                    &conditions,
+                )?;
+                (lines, conditions, icon)
             }
             None if text && checkbox::is_set(part.objects[i].0) => {
                 let (lines, conditions) = checkbox::prepare(
@@ -5081,21 +5166,16 @@ fn portal_rows(
                         true => content.text_with_fields(object, context)?,
                         false => ReportText::default(),
                     };
-                    let (label, icon) = label_and_icon(object, &bounds, &shown.value);
-                    (
-                        prepare_object_text(
-                            layout,
-                            object,
-                            &shown,
-                            &label,
-                            &style,
-                            part.overflow[j],
-                            &conditions,
-                        )?
-                        .0,
-                        conditions,
-                        icon,
-                    )
+                    let (lines, icon) = label_text_and_icon(
+                        layout,
+                        object,
+                        &shown,
+                        &bounds,
+                        &style,
+                        part.overflow[j],
+                        &conditions,
+                    )?;
+                    (lines, conditions, icon)
                 }
                 _ => (Vec::new(), Vec::new(), None),
             };
@@ -5619,6 +5699,12 @@ pub(crate) fn prepare_page(
                         .clamp(1.0, 1024.0) as u32;
                     let picture = pictures.icon(layout, object, button.library_key, tint, side)?;
                     Some((picture, square))
+                }
+                // Padding that leaves the icon no room prints none, but a
+                // missing or undecodable icon still refuses the report.
+                (None, Some(button)) if button.library_key != 0 => {
+                    pictures.icon(layout, object, button.library_key, None, 1)?;
+                    None
                 }
                 _ => None,
             };
