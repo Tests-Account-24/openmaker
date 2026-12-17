@@ -25,7 +25,9 @@ in [architecture.md](architecture.md).
     `OPENMAKER_WEB_VIEWER_BACKEND=x11` on a Wayland session) needs an X
     server and the X11 libraries winit opens (Debian/Ubuntu:
     `libxkbcommon-x11-0`, `libx11-xcb1`, `libxcursor1`, `libxi6`).
-    Without them the windows stay on Wayland and web viewers show a note.
+    Without them the windows stay on Wayland and web viewers show a note,
+    as long as the session's Wayland display answers; when it does not
+    either, OpenMaker exits at startup (below).
     On macOS they use the system's WKWebView, with nothing to install.
     On Windows they need the Microsoft Edge WebView2 Runtime. The native
     viewer tests need an interactive desktop with both test windows visible.
@@ -69,10 +71,27 @@ runs from beside itself on a Wayland session (`web_viewer::host`); the
 package installs it. `cargo run` builds only `om-gui`, so build first.
 Without the page host, or when the session's Wayland display does not
 answer, a Wayland session uses the X11 backend, through XWayland. Without
-XWayland either, the windows stay on Wayland and the web viewers show a
-note. A page host that is there but fails to start also leaves them
+XWayland either (no X server answers, or a library that winit's X11
+backend opens is missing), winit chooses the windows' backend: Wayland
+whenever `WAYLAND_DISPLAY` or `WAYLAND_SOCKET` has a nonempty value, with
+no fallback to X11. Then:
+
+- When the Wayland display answers (the page host is missing, or
+  `OPENMAKER_WEB_VIEWER_BACKEND=x11` is set), the windows open on Wayland
+  and the web viewers show an unavailable note (in the main window, "Web
+  viewer: unavailable on this display.")
+- When it does not (a `WAYLAND_DISPLAY` left from a compositor that went),
+  no display is usable: `om-gui` exits before any window opens, with
+  status 1 and winit's error, `openmaker: winit EventLoopError: os error at
+  <winit's source file>: Could not find wayland compositor`
+  ([#2465](https://github.com/OpenMaker-Dev/openmaker/issues/2465)). A
+  build without web viewers exits so even when an X server answers
+  ([#2466](https://github.com/OpenMaker-Dev/openmaker/issues/2466)).
+
+A page host that is there but fails to start also leaves the web viewers
 showing a note; `OPENMAKER_WEB_VIEWER_BACKEND=x11` then chooses the X11
-backend, which needs XWayland.
+backend, which needs XWayland. The details, and which cases were run, are
+in [web viewers](re/layout-model.md#96-web-viewer).
 
 **Desktop client.** **File > Open...** opens a `.fmp12` file on this
 computer through a private embedded host (no server or license needed);

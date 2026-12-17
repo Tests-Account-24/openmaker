@@ -3426,9 +3426,45 @@ OpenMaker's runtime (`om-gui` `web_viewer`, the `web-viewer` feature):
   startup (`om_gui::native_options`); on a Wayland session that is
   XWayland. When no X server answers (XWayland turned off), or a
   library that winit's X11 backend opens is missing (libX11, libX11-xcb,
-  libXcursor, libXi, libxkbcommon-x11), the windows stay on Wayland, and
-  every web viewer shows "Web viewer: unavailable on this display." Builds without the feature stay on native
-  Wayland. Through XWayland:
+  libXcursor, libXi, libxkbcommon-x11), the build leaves the backend to
+  winit, which (0.30) takes Wayland whenever `WAYLAND_DISPLAY` or
+  `WAYLAND_SOCKET` has a nonempty value and does not fall back to X11 when that
+  connection fails. What happens then depends on the Wayland display (runs
+  of a debug build with winit 0.30.13 and the mock provider, 2026-12-16):
+  - **It answers** (no page host that can be run, or
+    `OPENMAKER_WEB_VIEWER_BACKEND=x11`): the windows open on Wayland, and
+    every web viewer shows an unavailable note: in the main window "Web
+    viewer: unavailable on this display.", in a second native window "Web
+    viewer: this window has no native window to show it in."
+    Observed: on a headless sway 1.12 with no `DISPLAY` and
+    `OPENMAKER_WEB_VIEWER_HOST` naming no file, the window opened as a
+    native Wayland (`xdg_shell`) window. The note was not looked at (the
+    mock provider has no web viewer); that it shows is read from the
+    source: the X11 backend's GTK may use only X11, and a Wayland window
+    can have no X11 child.
+  - **It does not** (a `WAYLAND_DISPLAY` left from a compositor that went):
+    no display is usable, and `om-gui` exits before any window opens, with
+    status 1 and winit's error, `openmaker: winit EventLoopError: os error
+    at <winit's source file>:89: Could not find wayland compositor`.
+    Observed with `WAYLAND_DISPLAY` naming no socket and `DISPLAY` unset
+    or naming no X server, also with `OPENMAKER_WEB_VIEWER_BACKEND=x11`. A
+    `WAYLAND_SOCKET` naming no open descriptor, with `DISPLAY` unset,
+    aborted the debug build instead (status 134, "IO Safety violation:
+    owned file descriptor already closed"): wayland-client takes the
+    number as a descriptor of its own without checking it, and closes it
+    when it fails. A release build skips the standard library's check
+    that aborts, and would exit with winit's error, "WAYLAND_SOCKET was
+    set but contained garbage" (read from the source, not run). The
+    message names no display and no remedy
+    ([#2465](https://github.com/OpenMaker-Dev/openmaker/issues/2465)).
+
+  Builds without the feature always leave the backend to winit: native
+  Wayland on a Wayland session, and the same exit when its display does
+  not answer, even where an X server answers. Observed under Xvfb with
+  `WAYLAND_DISPLAY` naming no socket: the build without the feature
+  exited with status 1, and the `web-viewer` build opened its window on
+  X11 ([#2466](https://github.com/OpenMaker-Dev/openmaker/issues/2466)).
+  Through XWayland:
   - **Scale** comes from the X server: XSETTINGS `Xft/DPI`, then the
     `Xft.dpi` resource, then each monitor's size in RandR (winit 0.30: its
     pixel density over 96 dpi, rounded to twelfths, at least 1), unless
