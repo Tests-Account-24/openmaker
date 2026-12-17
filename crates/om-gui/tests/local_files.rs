@@ -4711,12 +4711,13 @@ fn field_steps_rewrite_dates_and_stamps_and_duplicate_keeps_a_time_only_stamp() 
 /// ([#1990](https://github.com/OpenMaker-Dev/openmaker/issues/1990)).
 /// Plain text stays an unformatted cell, and so does an auto-entered
 /// account name that replaces styled text of its length. A styled global
-/// is refused too, even set to itself, keeping its stored color.
+/// is refused too, even set to itself, keeping its stored color, and so is
+/// a related field, even with the value another note holds.
 #[test]
 fn set_field_saves_a_color_or_size_and_refuses_other_styles() {
-    use fixture::{COUNT, NAME, SETTING, TABLE};
+    use fixture::{BODY, COUNT, NAME, NOTES, NOTES_OCCURRENCE, SETTING, TABLE, TASK};
     use om_hbam::slot::uint_segment;
-    use om_hbam::OwnedNode;
+    use om_hbam::{serial, OwnedNode, RidList};
 
     const NOTE: u64 = 40;
     const BIG: u64 = 41;
@@ -4741,6 +4742,13 @@ fn set_field_saves_a_color_or_size_and_refuses_other_styles() {
             error("$bold"),
             fixture::set_field(COUNT, "TextColor ( 5 ; RGB ( 255 ; 0 ; 0 ) )"),
             error("$number"),
+            // Task 1's note is note 2; note 1 already holds this value.
+            fixture::set_field_in(
+                NOTES_OCCURRENCE,
+                BODY,
+                r#"TextColor ( "Red" ; RGB ( 255 ; 0 ; 0 ) )"#,
+            ),
+            error("$related"),
             // The stored text in a new style alone.
             fixture::set_field(NAME, "TextColor ( Tasks::Name ; RGB ( 255 ; 0 ; 0 ) )"),
             error("$restyled"),
@@ -4756,7 +4764,7 @@ fn set_field_saves_a_color_or_size_and_refuses_other_styles() {
             fixture::set_field(NOTE, r#"TextColor ( "New" ; RGB ( 255 ; 0 ; 0 ) )"#),
             commit,
             show(
-                r#"$red & "|" & $big & "|" & $bold & "|" & $number & "|" & $restyled & "|" & $global & "|" & PatternCount ( GetAsCSS ( Tasks::Setting ) ; "FF0000" ) & "|" & $saved & "|" & Get ( LastError )"#,
+                r#"$red & "|" & $big & "|" & $bold & "|" & $number & "|" & $related & "|" & $restyled & "|" & $global & "|" & PatternCount ( GetAsCSS ( Tasks::Setting ) ; "FF0000" ) & "|" & $saved & "|" & Get ( LastError )"#,
             ),
         ],
     );
@@ -4769,22 +4777,53 @@ fn set_field_saves_a_color_or_size_and_refuses_other_styles() {
     // Modification account name (variable 9).
     fixture::add_field(&mut root, TABLE, WHO, "Who", 1, 1, 9, 0x1, 0);
     let red = vec![0, 4, 0, 0, 0, 0, 0, 12, 255, 0, 0, 255, 0];
-    // Setting stored as "Red" in red: the text's byte and character
-    // counts, its SCSU bytes (ASCII) and one run of the style.
-    let mut runs = Vec::new();
-    for word in [1u32, 0, 0, 1, 1, red.len() as u32] {
-        runs.extend(word.to_be_bytes());
-    }
-    runs.extend(&red);
-    let mut setting = OwnedNode::default();
-    let header = [3u32.to_be_bytes(), 3u32.to_be_bytes()].concat();
-    setting.put(&[&[0]], OwnedNode::leaf(Vec::new(), header));
-    setting.put(&[&[1]], OwnedNode::leaf(Vec::new(), b"Red".to_vec()));
-    setting.put(&[&[0xff], &[1]], OwnedNode::leaf(Vec::new(), runs));
+    // "Red" stored in red: the text's byte and character counts, its
+    // SCSU bytes and one run of the style.
+    let red_text = || {
+        let mut runs = Vec::new();
+        for word in [1u32, 0, 0, 1, 1, red.len() as u32] {
+            runs.extend(word.to_be_bytes());
+        }
+        runs.extend(&red);
+        let mut cell = OwnedNode::default();
+        let header = [3u32.to_be_bytes(), 3u32.to_be_bytes()].concat();
+        cell.put(&[&[0]], OwnedNode::leaf(Vec::new(), header));
+        cell.put(&[&[1]], om_scripts::text_node(&[], "Red"));
+        cell.put(&[&[0xff], &[1]], OwnedNode::leaf(Vec::new(), runs));
+        cell
+    };
     root.put(
         &[&uint_segment(TABLE), &[8], &uint_segment(SETTING)],
-        setting,
+        red_text(),
     );
+    // Tasks::Name = Notes::Task (relationship 1): task 1's note is note 2,
+    // "w". Note 1, task 2's, holds "Red" in red.
+    fixture::add_field(&mut root, NOTES, TASK, "Task", 1, 1, 0, 0, 0);
+    fixture::add_relationship(
+        &mut root,
+        1,
+        (fixture::OCCURRENCE, NAME),
+        0,
+        (NOTES_OCCURRENCE, TASK),
+    );
+    let notes = uint_segment(NOTES);
+    for (record, field, cell) in [
+        (1, TASK, om_scripts::text_node(&[], "Ship")),
+        (1, BODY, red_text()),
+        (2, TASK, om_scripts::text_node(&[], "Write tests")),
+        (2, BODY, om_scripts::text_node(&[], "w")),
+    ] {
+        let path = [
+            &notes[..],
+            &[5],
+            &serial::encode(record),
+            &uint_segment(field),
+        ];
+        root.put(&path, cell);
+    }
+    let ids: RidList = (1..=2).collect();
+    root.put(&[&notes, &[0x0d]], ids.to_node(Vec::new()));
+    root.put(&[&notes, &[0]], OwnedNode::leaf(Vec::new(), vec![1, 2]));
     fixture::write_tree(&folder.file(), &root);
     let mut app = app();
     common::open_menu(&mut app, "File");
@@ -4794,12 +4833,11 @@ fn set_field_saves_a_color_or_size_and_refuses_other_styles() {
     wait_open(&mut app);
     common::open_menu(&mut app, "Scripts");
     common::click(&mut app, "Style");
-    common::wait_for_label(&mut app, "0|0|3|3|3|3|1|0|0");
+    common::wait_for_label(&mut app, "0|0|3|3|3|3|3|1|0|0");
     common::click(&mut app, "OK");
-    let rows = om_hbam::HbamFile::open(folder.file())
-        .unwrap()
-        .records(TABLE)
-        .unwrap();
+    let file = om_hbam::HbamFile::open(folder.file()).unwrap();
+    let rows = file.records(TABLE).unwrap();
+    let notes = file.records(NOTES).unwrap();
     // The text and each character run's 13-byte style.
     let styled = |row: usize, field| {
         let text = om_layout::StyledText::from_cell(&rows[row].cells[&field]).unwrap();
@@ -4819,6 +4857,7 @@ fn set_field_saves_a_color_or_size_and_refuses_other_styles() {
     assert_eq!(styled(0, NAME), ("Plain".into(), Vec::new()));
     assert_eq!(styled(0, WHO), (fixture::ACCOUNT.into(), Vec::new()));
     assert_eq!(styled(2, NOTE), ("New".into(), vec![(0..3, red)]));
+    assert_eq!(notes[1].text(BODY).unwrap().unwrap(), "w");
     assert!(!rows[0].cells.contains_key(&LOUD));
     assert_eq!(rows[0].text(COUNT).unwrap().unwrap(), "3");
 }
