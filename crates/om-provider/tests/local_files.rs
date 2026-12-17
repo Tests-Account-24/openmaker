@@ -4581,9 +4581,33 @@ fn local_new_record_keeps_utc_clock_samples_through_commit() {
             saved.push((held, case));
         }
     }
+
+    // Outside a transaction a refusal before the record is reserved
+    // leaves the preview available. Retrying without SourceTime must
+    // neither replay the refused Stamp nor draw another sample.
+    let cleared = write(None, SOURCE, "");
+    let prepared = provider.preview_new_record(&cleared).unwrap().unwrap().id;
+    om_data::rules::script_creation_utc_samples([ODD, EVEN]);
+    let refused = provider
+        .write_record(&ScriptWrite {
+            prepared: Some(prepared),
+            ..write(None, SOURCE, SET)
+        })
+        .unwrap_err();
+    assert_eq!(refused.code, Some(3), "{refused:?}");
+    let retry = provider.write_record(&ScriptWrite {
+        prepared: Some(prepared),
+        ..cleared
+    });
+    assert_eq!(om_data::rules::script_creation_utc_samples([]), [EVEN]);
+    let retried = retry.unwrap().id;
     provider.close();
     let file = om_hbam::HbamFile::open(&path).unwrap();
     let records = file.records(TABLE).unwrap();
+    let stored = records.iter().find(|r| r.id == retried as u64).unwrap();
+    for field in [SOURCE, STAMP, fixture::CODE] {
+        assert_eq!(stored.text(field).transpose().unwrap(), None, "{field}");
+    }
     for (held, case) in saved {
         let stored = records.iter().find(|r| r.id == held as u64).unwrap();
         let text = |field| stored.text(field).transpose().unwrap();

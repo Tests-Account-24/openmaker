@@ -610,6 +610,8 @@ struct FieldClickWait {
     object: u64,
     /// This frame painted its field's row or could not tell yet.
     seen: bool,
+    /// The pop-up that can open this frame and whether its parent is current.
+    ready_popup: Option<(egui::Id, bool)>,
 }
 
 /// A field with the focus or edited, and the layout object showing it
@@ -1758,6 +1760,20 @@ impl DocumentState {
     pub fn drop_portal_click(&mut self) {
         self.portal_click = None;
         self.field_click = None;
+    }
+
+    /// Finish a waiting click only after every control has handled input.
+    /// A newer choice can cancel it even if the pop-up painted first.
+    pub fn open_ready_popup(&mut self, ctx: &egui::Context) {
+        if let Some((id, current)) = self.field_click.and_then(|wait| wait.ready_popup) {
+            self.field_click = None;
+            if current {
+                self.selected_row = None;
+            }
+            ctx.memory_mut(|memory| memory.request_focus(id));
+            egui::Popup::open_id(ctx, popup::menu_id(id));
+            ctx.request_repaint();
+        }
     }
 
     /// [`Self::cancel_pending_focus`], for a script that ended with the
@@ -3889,8 +3905,9 @@ fn show_document(
                     let top = part.top as f32 + if below_body { growth.y } else { 0.0 };
                     let rect =
                         Rect::from_min_size(origin + vec2(0.0, top), vec2(area.width(), height));
-                    paint_box(
+                    paint_styled_box(
                         ui,
+                        (&state.layout_cache, layout),
                         rect,
                         &state.layout_cache.part_style(layout, part, 1, 1),
                         ObjectKind::Rectangle,
@@ -4576,8 +4593,9 @@ fn paint_part(
 ) {
     let layout = &document.layout;
     let current = part.kind() == om_layout::PartKind::Body && record_index == session.current;
-    paint_box(
+    paint_styled_box(
         ui,
+        (&state.layout_cache, layout),
         rect,
         &state
             .layout_cache
@@ -4997,7 +5015,13 @@ fn paint_new_row(
     let style = state
         .layout_cache
         .formatted_style(layout, object, &[], 1, style_state);
-    paint_box(ui, rect, &style, object.kind());
+    paint_styled_box(
+        ui,
+        (&state.layout_cache, layout),
+        rect,
+        &style,
+        object.kind(),
+    );
     // A begun record a step created holds what the step set: the editor
     // starts from it.
     let mut target = target;
@@ -5667,7 +5691,13 @@ fn paint_object_repetition(
         {
             paint_outer_box_shadow(ui, rect, &style);
         }
-        paint_box(ui, rect, &LabelTurn::frame(object, &style), object.kind());
+        paint_styled_box(
+            ui,
+            (&state.layout_cache, layout),
+            rect,
+            &LabelTurn::frame(object, &style),
+            object.kind(),
+        );
     }
     if object.kind() == ObjectKind::Popover {
         let id = ui
@@ -7522,7 +7552,11 @@ fn paint_related_option_set(
             response.request_focus();
         }
     }
-    if enabled && response.clicked() && response.interact_pointer_pos().is_some() {
+    // A checkbox or radio item handles its own click. The set owns the keyboard.
+    let item_clicked = !pop_up && matches!(shown.input, Some(options::Input::Click { .. }));
+    if enabled
+        && (item_clicked || (response.clicked() && response.interact_pointer_pos().is_some()))
+    {
         response.request_focus();
     }
     // A stale row's pop-up click waits for the same related record,
@@ -7533,6 +7567,7 @@ fn paint_related_option_set(
                 field,
                 object: object.id,
                 seen: true,
+                ready_popup: None,
             });
         }
         if let Some(wait) = state
@@ -7542,10 +7577,7 @@ fn paint_related_option_set(
         {
             wait.seen = true;
             if enabled {
-                state.field_click = None;
-                response.request_focus();
-                egui::Popup::open_id(ui.ctx(), popup::menu_id(id));
-                ui.ctx().request_repaint();
+                wait.ready_popup = Some((id, current));
             }
         }
     }
@@ -7770,6 +7802,7 @@ fn related_field(
                     field,
                     object: object.id,
                     seen: true,
+                    ready_popup: None,
                 });
             }
             return Some(response);
@@ -9611,7 +9644,6 @@ fn paint_label_icon(
     let turn = LabelTurn::read(object).unwrap_or_default();
     let center = frame.center();
     let shown = |upright: Rect| turn.rect(center, upright);
-    let mut rect = shown(frame);
     // Browse supplies its visible label. Layout keeps an authored
     // image-only button image-only even when its library key is missing.
     let label_shows = !matches!(mode, ButtonIconMode::Layout) || direction != 1;
@@ -9624,12 +9656,9 @@ fn paint_label_icon(
     } else {
         [None; 4]
     };
-    let [top, right, bottom, left] = padding.map(|p| p.unwrap_or(0.0).max(0.0) as f32);
-    rect.min += vec2(left, top);
-    rect.max -= vec2(right, bottom);
-    if !rect.is_positive() {
+    let Some(rect) = button_inner_box(&shown(frame), padding) else {
         return (None, false);
-    }
+    };
     let full_label = label_shows.then_some(shown(rect));
     let svg = match mode {
         ButtonIconMode::Browse(svg) => svg,
@@ -9649,13 +9678,7 @@ fn paint_label_icon(
         };
         Some(source)
     };
-    // Without a stored inset, leave the usual six points at the icon
-    // edge, less in a frame too narrow for both (`button_icon_inset`). An
-    // explicit zero allows the icon to reach that edge.
-    let edge = if direction == 5 { 1 } else { 3 };
-    let icon_inset = if padding[edge].is_none() { 6.0 } else { 0.0 };
-    let size = (size.max(1) as f32).min(rect.width()).min(rect.height());
-    let (at, label) = button_icon_and_label(rect, size, direction, has_label, icon_inset, || {
+    let (at, label) = button_icon_and_label(&rect, (size, direction), has_label, padding, || {
         let [top, right, bottom, left] = text_style.padding.map(|p| p.unwrap_or(0.0) as f32);
         ui.fonts_mut(|fonts| {
             let job = rich_text::layout_job(
@@ -9701,65 +9724,179 @@ fn turned_image(image: egui::Image<'_>, turn: LabelTurn) -> egui::Image<'_> {
 /// reports place the icon by this rule. OpenMaker's choice: how FileMaker
 /// Pro places the icon in such a frame is unmeasured
 /// ([#2372](https://github.com/OpenMaker-Dev/openmaker/issues/2372)).
-pub(crate) fn button_icon_inset(inset: f64, width: f64, side: f64) -> f64 {
+fn button_icon_inset(inset: f64, width: f64, side: f64) -> f64 {
     inset.min(width - side).max(0.0)
 }
 
-/// The icon and label's bounds. For vertical choices the
-/// label uses the whole width and the pair is centered together. Beside
-/// the label, the icon sits `icon_inset` in from its edge, at most what
-/// [`button_icon_inset`] allows.
-fn button_icon_and_label(
-    rect: Rect,
-    size: f32,
-    display_type: i32,
+/// A rectangle a button's label and icon are placed in, in its painter's
+/// unit: egui's `f32` in Browse and the Layout canvas, `f64` in reports.
+/// [`button_inner_box`] and [`button_icon_and_label`] work in that unit,
+/// so each painter rounds as it did before they shared the rule: worked
+/// in `f64`, a frame at a fractional point could move Browse's label by
+/// a pixel.
+pub(crate) trait ButtonRect {
+    type Unit: ButtonUnit;
+    /// Left, top, right and bottom.
+    fn sides(&self) -> [Self::Unit; 4];
+    /// The rectangle with these sides, an inverted one kept inverted.
+    fn from_sides(sides: [Self::Unit; 4]) -> Self;
+}
+
+/// A [`ButtonRect`]'s unit.
+pub(crate) trait ButtonUnit:
+    Copy
+    + PartialOrd
+    + Into<f64>
+    + std::ops::Add<Output = Self>
+    + std::ops::Sub<Output = Self>
+    + std::ops::Div<Output = Self>
+    + std::ops::AddAssign
+    + std::ops::SubAssign
+{
+    fn of(points: f64) -> Self;
+    fn min(self, other: Self) -> Self;
+    fn max(self, other: Self) -> Self;
+}
+
+impl ButtonUnit for f32 {
+    fn of(points: f64) -> Self {
+        points as f32
+    }
+    fn min(self, other: Self) -> Self {
+        f32::min(self, other)
+    }
+    fn max(self, other: Self) -> Self {
+        f32::max(self, other)
+    }
+}
+
+impl ButtonUnit for f64 {
+    fn of(points: f64) -> Self {
+        points
+    }
+    fn min(self, other: Self) -> Self {
+        f64::min(self, other)
+    }
+    fn max(self, other: Self) -> Self {
+        f64::max(self, other)
+    }
+}
+
+impl ButtonRect for Rect {
+    type Unit = f32;
+    fn sides(&self) -> [f32; 4] {
+        [self.left(), self.top(), self.right(), self.bottom()]
+    }
+    fn from_sides([left, top, right, bottom]: [f32; 4]) -> Self {
+        Rect::from_min_max(pos2(left, top), pos2(right, bottom))
+    }
+}
+
+impl ButtonRect for om_layout::Rect {
+    type Unit = f64;
+    fn sides(&self) -> [f64; 4] {
+        [self.left, self.top, self.right, self.bottom]
+    }
+    fn from_sides([left, top, right, bottom]: [f64; 4]) -> Self {
+        om_layout::Rect {
+            left,
+            top,
+            right,
+            bottom,
+            ..Default::default()
+        }
+    }
+}
+
+/// A button's upright `frame` less its inner border's `padding` (component
+/// 2, properties 101-104: top, right, bottom, left; layout-model.md
+/// 5.6.1), where its label and icon go; `None` when the padding leaves no
+/// room, and neither shows. Only a button whose label shows reserves the
+/// padding: an image-only button passes none. Browse, the Layout canvas
+/// and Preview, PDF and Print (`report::label_and_icon`) place a button's
+/// label and icon by this and [`button_icon_and_label`].
+pub(crate) fn button_inner_box<R: ButtonRect>(frame: &R, padding: [Option<f64>; 4]) -> Option<R> {
+    let [pad_top, pad_right, pad_bottom, pad_left] =
+        padding.map(|p| R::Unit::of(p.unwrap_or(0.0).max(0.0)));
+    let [left, top, right, bottom] = frame.sides();
+    let sides = [
+        left + pad_left,
+        top + pad_top,
+        right - pad_right,
+        bottom - pad_bottom,
+    ];
+    (sides[0] < sides[2] && sides[1] < sides[3]).then(|| R::from_sides(sides))
+}
+
+/// The icon's square and the label's box in a button's `inner` box
+/// ([`button_inner_box`]), for its icon size and display type (1 image
+/// only, 2 icon above, 3 below, 5 right of the label, otherwise left). The
+/// icon's side is its size, at most the box's smaller side. Without a
+/// label it sits in the middle. For vertical choices the label uses the
+/// whole width, `label_height` high at most what the icon and an 8 point
+/// gap leave, and the pair is centered together. Beside the label, the icon
+/// sits 6 points in from its edge, or none when `padding` stores that edge
+/// (its value is already reserved), at most what [`button_icon_inset`]
+/// allows, and the label starts 4 points past it. When the icon takes the
+/// label's width, the label's box is empty or inverted: no label shows.
+pub(crate) fn button_icon_and_label<R: ButtonRect>(
+    inner: &R,
+    (icon_size, display_type): (i32, i32),
     has_label: bool,
-    icon_inset: f32,
-    label_height: impl FnOnce() -> f32,
-) -> (Rect, Rect) {
-    // An inset that fits (6, or 0 for stored padding) comes back exactly,
-    // so a frame wide enough for icon and inset places them as before.
-    let icon_inset = button_icon_inset(
-        f64::from(icon_inset),
-        f64::from(rect.width()),
-        f64::from(size),
-    ) as f32;
-    let mut label = rect;
-    let center = if !has_label {
-        rect.center()
+    padding: [Option<f64>; 4],
+    label_height: impl FnOnce() -> R::Unit,
+) -> (R, R) {
+    let of = R::Unit::of;
+    let [left, top, right, bottom] = inner.sides();
+    let (width, height) = (right - left, bottom - top);
+    let size = of(f64::from(icon_size.max(1))).min(width).min(height);
+    // An explicit inset, zero included, replaces the usual six points at
+    // the icon's edge; a frame too narrow for both takes the inset in.
+    let edge = if display_type == 5 { 1 } else { 3 };
+    let icon_inset = if padding[edge].is_none() { 6.0 } else { 0.0 };
+    let icon_inset = of(button_icon_inset(icon_inset, width.into(), size.into()));
+    let [mut label_left, mut label_top, mut label_right, mut label_bottom] = inner.sides();
+    let two = of(2.0);
+    let middle = ((left + right) / two, (top + bottom) / two);
+    let (x, y) = if !has_label {
+        middle
     } else {
         match display_type {
             2 | 3 => {
                 // Eight points between the icon and the label's line box
                 // in the measured standard-theme buttons (layout-model 5.6.1).
-                let available = (rect.height() - size).max(0.0);
-                let gap = available.min(8.0);
-                let height = label_height().clamp(0.0, available - gap);
-                let top = rect.center().y - (size + gap + height) / 2.0;
-                label.min.y = if display_type == 2 {
-                    top + size + gap
+                let available = (height - size).max(of(0.0));
+                let gap = available.min(of(8.0));
+                let lines = label_height().max(of(0.0)).min(available - gap);
+                let pair_top = middle.1 - (size + gap + lines) / two;
+                label_top = if display_type == 2 {
+                    pair_top + size + gap
                 } else {
-                    top
+                    pair_top
                 };
-                label.max.y = label.min.y + height;
+                label_bottom = label_top + lines;
                 let icon_top = if display_type == 2 {
-                    top
+                    pair_top
                 } else {
-                    label.max.y + gap
+                    label_bottom + gap
                 };
-                pos2(rect.center().x, icon_top + size / 2.0)
+                (middle.0, icon_top + size / two)
             }
             5 => {
-                label.max.x -= icon_inset + size + 4.0;
-                pos2(rect.right() - icon_inset - size / 2.0, rect.center().y)
+                label_right -= icon_inset + size + of(4.0);
+                (right - icon_inset - size / two, middle.1)
             }
             _ => {
-                label.min.x += icon_inset + size + 4.0;
-                pos2(rect.left() + icon_inset + size / 2.0, rect.center().y)
+                label_left += icon_inset + size + of(4.0);
+                (left + icon_inset + size / two, middle.1)
             }
         }
     };
-    (Rect::from_center_size(center, vec2(size, size)), label)
+    let half = size / two;
+    (
+        R::from_sides([x - half, y - half, x + half, y + half]),
+        R::from_sides([label_left, label_top, label_right, label_bottom]),
+    )
 }
 
 fn paint_library_image(
@@ -10778,6 +10915,45 @@ fn paint_outer_box_shadow(ui: &Ui, rect: Rect, style: &ResolvedStyle) {
 }
 
 fn paint_box(ui: &Ui, rect: Rect, style: &ResolvedStyle, kind: ObjectKind) {
+    paint_box_with(ui, rect, style, kind, None);
+}
+
+/// [`paint_box`] with the style's image layers
+/// ([`ResolvedStyle::background_images`]) from `layout`'s library between
+/// the fill and the border, as CSS paints `background-image`.
+fn paint_styled_box(
+    ui: &Ui,
+    (cache, layout): (&layout_cache::LayoutCache, &Layout),
+    rect: Rect,
+    style: &ResolvedStyle,
+    kind: ObjectKind,
+) {
+    paint_box_with(ui, rect, style, kind, Some((cache, layout)));
+}
+
+/// The image layers of `style` that [`paint_styled_box`] draws on a `kind`
+/// frame, the first on top: those whose library item `layout` loaded. An
+/// oval draws none, as egui has no textured ellipse.
+fn background_images<'a>(
+    layout: &'a Layout,
+    style: &'a ResolvedStyle,
+    kind: ObjectKind,
+) -> impl DoubleEndedIterator<Item = u64> + 'a {
+    style
+        .background_images
+        .iter()
+        .flatten()
+        .copied()
+        .filter(move |key| kind != ObjectKind::Oval && layout.library_images.contains_key(key))
+}
+
+fn paint_box_with(
+    ui: &Ui,
+    rect: Rect,
+    style: &ResolvedStyle,
+    kind: ObjectKind,
+    library: Option<(&layout_cache::LayoutCache, &Layout)>,
+) {
     let painter = ui.painter();
     if kind == ObjectKind::Line {
         line::paint(painter, rect, 0, style);
@@ -10795,7 +10971,29 @@ fn paint_box(ui: &Ui, rect: Rect, style: &ResolvedStyle, kind: ObjectKind) {
             painter.rect_filled(rect, CornerRadius::same(radius), fill);
         }
     }
-    let border = |side| {
+    // Each layer is stretched over the frame, as a graphic's library image
+    // is: OpenMaker's choice, as background-size, -position and -repeat
+    // (properties 2 to 4) are not decoded. The last layer is painted first
+    // so that the first lies on top. Rounded corners clip the layers. An
+    // offscreen frame loads no texture: `paint_at` requests it before
+    // clipping.
+    if let Some((cache, layout)) = library {
+        if rect.is_positive() && ui.is_rect_visible(rect) {
+            for key in background_images(layout, style, kind).rev() {
+                if let Some(image) = cache.library_image(layout, key, None) {
+                    egui::Image::new(image)
+                        .show_loading_spinner(false)
+                        .corner_radius(CornerRadius::same(radius))
+                        .paint_at(ui, rect);
+                }
+            }
+        }
+    }
+    let portal_lines = (kind == ObjectKind::Portal).then(|| style.portal_line_styles());
+    let border = |side: usize| {
+        if portal_lines.is_some_and(|lines| lines[side] == Some(1)) {
+            return None;
+        }
         let width = border_width(style, side)?;
         let tint = style.border_color[side]
             .map(color)
@@ -10847,8 +11045,7 @@ pub(crate) fn omit_unstyled_borders(style: &mut ResolvedStyle) {
 
 /// The width of the rule `style` draws on `side` (top, right, bottom,
 /// left), `None` when it draws none: no positive width, or border style 0
-/// or 1 (none, layout-model.md). Painting and the space a frame takes from
-/// its contents (a portal's rows) both follow this.
+/// or 1 (none, layout-model.md). Portal frames have their own rules.
 fn border_width(style: &ResolvedStyle, side: usize) -> Option<f32> {
     let width = style.border_width[side]?.clamp(0.0, 1000.0) as f32;
     (width > 0.0 && !matches!(style.border_style[side], Some(0 | 1))).then_some(width)
@@ -11145,14 +11342,23 @@ mod tests {
     #[test]
     fn button_icon_above_or_below_leaves_the_full_width_for_the_label() {
         let frame = Rect::from_min_size(pos2(20.0, 40.0), vec2(100.0, 90.0));
-        let (above, below_label) = button_icon_and_label(frame, 48.0, 2, true, 0.0, || 18.0);
-        let (below, above_label) = button_icon_and_label(frame, 48.0, 3, true, 0.0, || 18.0);
+        let place =
+            |display| button_icon_and_label(&frame, (48, display), true, [None; 4], || 18.0);
+        let ((above, below_label), (below, above_label)) = (place(2), place(3));
         assert_eq!(below_label.width(), frame.width());
         assert_eq!(above_label.width(), frame.width());
         assert_eq!(above.center().x, frame.center().x);
         assert_eq!(below.center().x, frame.center().x);
         assert_eq!(below_label.top() - above.bottom(), 8.0);
         assert_eq!(below.top() - above_label.bottom(), 8.0);
+        // Browse places in egui's f32 as it always did: in f64, this label
+        // would start at 130.8000031, a pixel right of 130.7999878 at 1.25
+        // pixels a point.
+        let frame = Rect::from_min_size(pos2(100.1, 40.0), vec2(160.0, 32.0));
+        let padding = [None, None, None, Some(10.7)];
+        let inner = button_inner_box(&frame, padding).unwrap();
+        let (_, label) = button_icon_and_label(&inner, (16, 4), true, padding, || 0.0);
+        assert_eq!(label.left(), 100.1_f32 + 10.7 + 20.0);
     }
 
     fn layout_button_icon(
@@ -11238,7 +11444,7 @@ mod tests {
         };
         let (label, has_icon) = layout_button_icon(frame, button, true, None);
         assert_eq!((label, has_icon), (None, true));
-        let (icon, _) = button_icon_and_label(frame, 48.0, 1, label.is_some(), 0.0, || {
+        let (icon, _) = button_icon_and_label(&frame, (48, 1), label.is_some(), [None; 4], || {
             panic!("an image-only button does not measure a label")
         });
         assert_eq!(icon.center(), frame.center());
@@ -11371,7 +11577,7 @@ mod tests {
             let upright = LabelTurn::read(&object)
                 .unwrap()
                 .rect(frame.center(), frame);
-            let (at, _) = button_icon_and_label(upright, icon as f32, 4, true, 6.0, || 0.0);
+            let (at, _) = button_icon_and_label(&upright, (icon, 4), true, [None; 4], || 0.0);
             assert!(upright.contains_rect(at), "{turn}: {at:?}");
         }
     }
@@ -11554,6 +11760,7 @@ mod tests {
             },
             object: 7,
             seen: true,
+            ready_popup: None,
         };
         state.field_click = Some(wait);
         state.begin_frame();

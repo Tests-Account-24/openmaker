@@ -451,8 +451,11 @@ before the record commit writes it.
   afresh at each commit and gives none where a trigger changed it out of
   the measured shape, so a formula reading it is refused with 3 as without
   a preview, never given the preview's number. Outside a transaction the
-  write uses the snapshot up when it sends op71; a refusal before that
-  (a related value list, a privilege) leaves it. In a transaction the held
+  write consumes the snapshot when it sends op71. A refusal before then
+  leaves the snapshot available for a retry. The retry replays the
+  preview's clock samples, excluding any [drawn only by the refused
+  write](https://github.com/OpenMaker-Dev/openmaker/issues/2346).
+  FileMaker Pro's behavior here is unmeasured. In a transaction the held
   record takes the serial numbers at New Record (`hold_new`) and keeps the
   clock, UUID and context for Commit Transaction, also when a later write
   of the transaction changes it (which gives only a record number, when it
@@ -1681,7 +1684,7 @@ for the unsupported operation.
 "Include only related values starting from", file-metadata.md 6.4) is
 checked by the desktop at the commit (`om-provider` `related_lists.rs`).
 - **How:** the list is computed as a choice list computes it
-  (`FileCalc::value_list_entries`, with the session's global values) for
+  (`FileCalc::typed_value_list_items`, with the session's globals) for
   the record as the write leaves it. A changed value not among its values
   is refused with 506. Text compares as the list's field keys it in its
   value index, its index language's form, language 0 being that of the
@@ -1695,12 +1698,13 @@ checked by the desktop at the commit (`om-provider` `related_lists.rs`).
   groups together (case or accents in Unicode raw or standard, `v` and `w`
   in a Swedish file). If a text value matches only by calculation equality,
   the check returns 3 because deduplication may have dropped an exact match.
-  This comparison reads the candidate in the listed field's locale and
-  uses the list owner's collation. The check reparses each rendered list
-  item in the list owner's locale, which can misread a number retaining
-  its original spelling. For example, a US list can read a German `1,500`
-  as 1500 and return 3 for that candidate instead of 506
-  ([#634](https://github.com/OpenMaker-Dev/openmaker/issues/634)). A refusal
+  This comparison reads the candidate in the listed field's locale,
+  keeps the typed value the list used to group its items and uses the
+  list owner's collation. For example, when a US list offers a German
+  number stored as `1,500`, a text field accepts that spelling. Entering
+  `1,5` gives 3 because both spellings mean 1.5. Entering `1500` gives
+  [506](https://github.com/OpenMaker-Dev/openmaker/issues/634) if no
+  other item matches. FileMaker's behavior here is unmeasured. A refusal
   with 3 ends an import (scripting.md). A numeric destination's miss
   returns 506 and skips the row, even if the stored text compares equal.
 - **An existing record** is among its own related records with its
@@ -1836,7 +1840,12 @@ never reads it as empty:
   set, so a formula reading it refuses the import's write. A write routed
   into another file's table answers no layout number there, and reads
   that file's own account set and clock: the calling script's full access
-  is its own file's.
+  is its own file's. For a [new record held through later edits](https://github.com/OpenMaker-Dev/openmaker/issues/1982),
+  the values shown after each edit and the first commit use the same
+  layout number, privilege set and host timestamp. OpenMaker takes them
+  from the latest write to that record, or from its preview if it had
+  one. A non-replacing auto-entry still keeps the value it entered at
+  creation as described above. FileMaker's timing here is unmeasured.
 - OpenMaker Server's scripts: their session's own answers (its window's
   layout, [Full Access] in a step running with full access, the server's
   clock).

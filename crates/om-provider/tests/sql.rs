@@ -3,7 +3,7 @@
 //! (`calc_schema`, `calc_data`) under `om_data::host::sql`, as the
 //! desktop client's script host uses them, and an unstored calculation
 //! that queries in a record page. The file is om-server's test fixture
-//! (`tests/fixtures/tasks.rs`) with a value index on Name and a calculation
+//! (`tests/fixtures/tasks.rs`) with indexes on Name and Body and a calculation
 //! "Peers" that calls ExecuteSQL.
 //!
 //! The ignored test runs the FileMaker Server sample's rows of
@@ -37,7 +37,7 @@ use om_protocol::MachineInfo;
 use om_provider::{NativeConfig, NativeProvider};
 use om_server::{HostedFile, Identity, Server, ServerConfig, ServerIdentity};
 
-/// The fixture's unstored calculation that queries its own table.
+/// The fixture's unstored calculation and its same-table formula.
 const PEERS: u64 = 8;
 const PEERS_FORMULA: &str =
     "ExecuteSQL ( \"SELECT SUM(\\\"Count\\\") FROM Tasks WHERE Name = ?\" ; \"\" ; \"\" ; Name )";
@@ -94,10 +94,11 @@ fn open(port: u16, ca_pem: Vec<u8>, file: &str, account: &str) -> NativeProvider
     provider
 }
 
-/// The fixture with a value index on Name and the calculation Peers.
-fn file() -> TempFile {
+/// The fixture with value indexes on Name and Body and the calculation Peers.
+fn file(formula: &str) -> TempFile {
     let mut root = fixture::tree(&[], true);
     fixture::set_field_options(&mut root, TABLE, NAME, 0x8000_0000);
+    fixture::set_field_options(&mut root, fixture::NOTES, fixture::BODY, 0x8000_0000);
     let (t, f) = (uint_segment(TABLE), uint_segment(PEERS));
     let at = |rest: &[&[u8]]| -> Vec<Vec<u8>> {
         [&t[..], &[3], &[5], &f]
@@ -127,7 +128,7 @@ fn file() -> TempFile {
     let names = fixture::names();
     let mut ctx = om_formula::Context::new(&names);
     ctx.occurrence = Some(OCCURRENCE);
-    let compiled = om_formula::compile(PEERS_FORMULA, &ctx).unwrap();
+    let compiled = om_formula::compile(formula, &ctx).unwrap();
     for (child, bytes) in [
         (4u8, om_formula::Key::from_id(OCCURRENCE).0),
         (5, om_formula::formatted::encode(&compiled.tokens)),
@@ -177,7 +178,7 @@ fn evaluate(
 
 #[test]
 fn executes_sql_against_the_hosted_file() {
-    let file = file();
+    let file = file(PEERS_FORMULA);
     let (port, ca_pem) = host(&file.0, FILE);
     let mut provider = open(port, ca_pem, FILE, ACCOUNT);
     // The host builds Name's value index for the first find on it
@@ -328,22 +329,120 @@ fn executes_sql_against_the_hosted_file() {
     // must both count the staged rename, and leave the old name out.
     let query = |text| sql(&RefCell::new(CalcData::default()), text);
     let count = "SELECT COUNT(*) FROM Tasks WHERE Name = 'Ship'";
-    assert_eq!(query(count), "2");
-    assert_eq!(
-        query("SELECT COUNT(*) FROM Tasks WHERE Name LIKE 'Ship'"),
-        "2"
-    );
+    let scan = "SELECT COUNT(*) FROM Tasks WHERE Name LIKE 'Ship'";
+    let counts = || [query(count), query(scan)];
+    assert_eq!(counts(), ["2", "2"]);
     assert_eq!(
         query("SELECT COUNT(*) FROM Tasks WHERE Name = 'Write tests'"),
         "0"
     );
+    // The index and the host's record list both lack this new record.
+    // Reading the page between queries must not change either answer.
+    let fields = [("Name".to_owned(), Some("Ship".to_owned()))].into();
+    provider.borrow_mut().create_record(layout, fields).unwrap();
+    let before = counts();
+    // An unavailable index would fall back to a scan and hide the bug.
+    let indexed = provider.borrow_mut().calc_data(&[ship]).unwrap();
+    let candidates = indexed.lookups.values().next().unwrap().as_ref().unwrap();
+    assert_eq!(candidates.len(), 3);
+    page(&mut provider.borrow_mut());
+    assert_eq!([before, counts()], [["3", "3"], ["3", "3"]]);
+    // The host's index still lists record 2 under Ship.
+    provider
+        .borrow_mut()
+        .delete_record_in_script(layout, 2)
+        .unwrap();
+    assert_eq!(counts(), ["2", "2"]);
     provider.borrow_mut().revert_transaction().unwrap();
-    assert_eq!(query(count), "1");
+    assert_eq!(counts(), ["1", "1"]);
+    let saved = [["Write tests", "3"], ["Ship", "5"]];
+    assert_eq!(page(&mut provider.borrow_mut()), saved);
+
+    // An import updates an existing row. Both the script and the page's
+    // Peers calculation must find it under its imported name. A later
+    // edit replaces just the imported Count.
+    provider
+        .borrow_mut()
+        .begin_transaction(TransactionOptions::default())
+        .unwrap();
+    let cells = [
+        (NAME, Some("Ship".into())),
+        (fixture::COUNT, Some("42".into())),
+    ]
+    .into();
+    provider
+        .borrow_mut()
+        .import_record(layout, Some(1), &cells, true)
+        .unwrap();
+    assert_eq!(counts(), ["2", "2"]);
     assert_eq!(
         page(&mut provider.borrow_mut()),
-        [["Write tests", "3"], ["Ship", "5"]]
+        [["Ship", "47"], ["Ship", "47"]]
     );
+    let change = [("Count".to_owned(), Some("4".to_owned()))].into();
+    provider
+        .borrow_mut()
+        .update_record(layout, 1, change)
+        .unwrap();
+    assert_eq!(
+        page(&mut provider.borrow_mut()),
+        [["Ship", "9"], ["Ship", "9"]]
+    );
+    // An additional imported row has no stored record to read from.
+    provider
+        .borrow_mut()
+        .import_record(layout, None, &cells, true)
+        .unwrap();
+    assert_eq!(counts(), ["3", "3"]);
+    assert_eq!(page(&mut provider.borrow_mut()), [["Ship", "51"]; 3]);
+    provider.borrow_mut().revert_transaction().unwrap();
+    assert_eq!(page(&mut provider.borrow_mut()), saved);
     provider.borrow_mut().close();
+}
+
+#[test]
+fn a_page_skips_records_deleted_from_another_table_before_visiting_it() {
+    for op in ["=", "LIKE"] {
+        let file = file(&format!(
+            r#"ExecuteSQL ( "SELECT COUNT(*) FROM Notes WHERE Body {op} 'Hi'" ; "" ; "" )"#
+        ));
+        let (port, ca_pem) = host(&file.0, FILE);
+        let mut provider = open(port, ca_pem, FILE, ACCOUNT);
+        let notes = u32::try_from(fixture::NOTES_LAYOUT).unwrap();
+        let count = |provider: &mut NativeProvider| {
+            let page = provider
+                .records(u32::try_from(LAYOUT).unwrap(), 0, 1)
+                .unwrap();
+            let peers = page.fields.iter().position(|f| f.name == "Peers").unwrap();
+            page.records[0].values[peers].clone().unwrap()
+        };
+        // The first lookup builds the host's index. Check that equality
+        // can actually use it, while LIKE has to scan.
+        let lookup = CalcNeed::Lookup {
+            table: fixture::NOTES,
+            field: fixture::BODY,
+            text: "Hi".into(),
+        };
+        provider.calc_data(std::slice::from_ref(&lookup)).unwrap();
+        let indexed = provider.calc_data(&[lookup]).unwrap();
+        let ids = indexed.lookups.values().next().unwrap().as_deref();
+        assert_eq!(ids, Some(&[1][..]));
+        assert_eq!(count(&mut provider), "1");
+        provider
+            .begin_transaction(TransactionOptions::default())
+            .unwrap();
+        provider.delete_record_in_script(notes, 1).unwrap();
+        let before = count(&mut provider);
+        assert!(provider.records(notes, 0, 2).unwrap().records.is_empty());
+        let after = count(&mut provider);
+        provider.revert_transaction().unwrap();
+        assert_eq!(
+            [before, after, count(&mut provider)],
+            ["0", "0", "1"],
+            "{op}"
+        );
+        provider.close();
+    }
 }
 
 #[test]

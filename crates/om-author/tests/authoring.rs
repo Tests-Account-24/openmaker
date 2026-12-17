@@ -253,6 +253,32 @@ fn refused_edits_leave_the_file_as_it_was() {
     assert_eq!(twins["kind"], "ambiguous_reference");
     assert_eq!(twins["details"]["candidates"].as_array().unwrap().len(), 2);
 
+    // A file the host has none open of: its Open is refused with
+    // `kFileNotFound`, which is not_found, not a connection error.
+    let mut unhosted = target(&host, ACCOUNT, PASSWORD);
+    unhosted.file = "Missing.fmp12".into();
+    let missing = error(Service::new(unhosted).handle(&Command::Inspect(InspectParams::default())));
+    assert_eq!(missing["kind"], "not_found", "{missing:#}");
+    assert!(text(&missing["message"]).contains("has no open file of that name"));
+    assert_eq!(missing["details"]["status"], 0x4fb5);
+    // The provider forgets that refusal when its next open sends no Open,
+    // as one with no file name does.
+    {
+        let mut provider = om_provider::NativeProvider::new(tls(&host));
+        let mut connection = om_data::Connection {
+            host: "127.0.0.1".into(),
+            port: host.port,
+            file: "Missing.fmp12".into(),
+            account: ACCOUNT.into(),
+            password: PASSWORD.into(),
+        };
+        assert!(provider.open_metadata(&connection).is_err());
+        assert_eq!(provider.refused_open(), Some(0x4fb5));
+        connection.file.clear();
+        assert!(provider.open_metadata(&connection).is_err());
+        assert_eq!(provider.refused_open(), None);
+    }
+
     // Another user has the script open, as FileMaker Pro's Script
     // Workspace holds it.
     let (mut other, _) = session(&host, "Other desk", ACCOUNT, PASSWORD);

@@ -118,6 +118,12 @@ pub struct OnDisk {
 /// A folder an export is written into, by its descriptor
 /// (`crate::staged`): a backup's folder, or a hosted file's kind of folder.
 pub trait Folder {
+    /// Only a backup has a Windows directory handle for relative creation.
+    #[cfg(windows)]
+    fn create_backup(&self, _name: &OsStr) -> io::Result<crate::staged::Staged> {
+        Err(crate::staged::Staged::unsupported())
+    }
+
     #[cfg(unix)]
     fn descriptor(&self) -> std::os::fd::BorrowedFd<'_>;
 
@@ -599,7 +605,12 @@ fn stage(to: &Destination<'_>) -> io::Result<crate::staged::Staged> {
     crate::staged::Staged::new(to.folder.descriptor(), to.name)
 }
 
-#[cfg(not(unix))]
+#[cfg(windows)]
+fn stage(to: &Destination<'_>) -> io::Result<crate::staged::Staged> {
+    to.folder.create_backup(to.name)
+}
+
+#[cfg(not(any(unix, windows)))]
 fn stage(_to: &Destination<'_>) -> io::Result<crate::staged::Staged> {
     Err(crate::staged::Staged::unsupported())
 }
@@ -661,6 +672,11 @@ impl Prepared {
             }
         })?;
         let exported = exported(&file)?;
+        #[cfg(windows)]
+        let exported = Exported {
+            id: Some(crate::filelock::identity(&file).map_err(ExportError::Io)?),
+            ..exported
+        };
         match named {
             crate::staged::Named::Flushed => Ok(exported),
             crate::staged::Named::NotFlushed(error) => {

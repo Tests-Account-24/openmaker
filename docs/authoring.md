@@ -295,7 +295,12 @@ client and OpenMaker Server are released together, so this needs a mixed
 installation.
 
 **Errors** (`error.kind`): `invalid_request`, `connection`, `not_found`
-(for the design analysis: not among the objects read, in a file read
+(for any command, the file itself: the host refused the Open because it
+has no open file of that name, one it does not host or has closed, so no
+Login was sent; `details.status` is the Open's status, 20405, `0x4fb5`
+`kFileNotFound` in
+[network-protocol.md 5.5](re/network-protocol.md#55-open-op-78-and-record-transactions).
+For the design analysis: not among the objects read, in a file read
 cleanly, a finding with its `details.coverage`), `not_known` (the design
 analysis read the file but not cleanly, so whether the object is there is
 not known; `details.reason` says what made the read not clean and
@@ -637,11 +642,13 @@ the fields named, of that occurrence's table, side by side in its first
 row as its contents (4 points in and apart, at most 249 by 31 points
 each, narrower and lower where the portal is); the portal's and each
 field's references, attribute records with fresh UUIDs, the portal's
-object index entry with its fields nested at the places they are drawn
-(inside the portal's borders, from the layout's theme), the fields in the
+object index entry with its fields nested at their Browse positions
+(including the theme's portal insets), the fields in the
 tab order, the portal at the end of the body's list, a column per field
 in the stored table view as for a placed field, the last key issued, and
-the layout's stamp. Its frame follows `place_field`'s rules. Refused: the
+the layout's stamp. FileMaker Pro's saved positions for portal styles
+0 and 2 are unmeasured ([layout model, 5.4](re/layout-model.md#54-field-control-styles-fieldlayoutobjectdisplaytype)).
+The frame follows `place_field`'s rules. Refused: the
 layout's own occurrence or one not related to it, no field or more than
 20, a container field, rows that leave no room for a field. A request
 repeated after a lost answer finds the same portal on top and reports

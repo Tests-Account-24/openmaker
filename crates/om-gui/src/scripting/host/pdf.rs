@@ -228,7 +228,7 @@ impl WorkerHost<'_> {
         }
         // No output is opened before the report has been validated.
         self.commit_window()?;
-        let report = self.build_report(current, None, view)?;
+        let report = self.build_report(current, None, view, report::PdfPage::Layout)?;
         let create_folders = call.step.has_flag(flag::OPTION2);
         let path = match chosen {
             Some(chosen) => export_target([files::chosen_file(&chosen)?], create_folders)?,
@@ -265,12 +265,14 @@ impl WorkerHost<'_> {
         Ok(())
     }
 
-    /// One owned vector report builder for PDF export and desktop Print.
+    /// One owned vector report builder for PDF export and desktop Print,
+    /// whose pages differ only at a Page Setup scale ([`report::PdfPage`]).
     pub(super) fn build_report(
         &mut self,
         current: bool,
         override_paper: Option<&om_layout::paper::PaperSettings>,
         view: report::PdfView,
+        page: report::PdfPage,
     ) -> HostResult<report::PdfReport> {
         let layout_id = self
             .s
@@ -351,6 +353,7 @@ impl WorkerHost<'_> {
                 schema: &schema,
             },
             view,
+            page,
         );
         self.report_record = None;
         self.report_session = None;

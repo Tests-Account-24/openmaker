@@ -6476,7 +6476,9 @@ Steps
   the account steps, Open File and the other database file steps, Show/Hide
   Text Ruler and the platform-bound steps in script-steps.md 7 tier 3
   that lack a desktop handler. Windows handles Enable Touch Keyboard
-  (174, section 13.25). Other desktop platforms return error 3 for it.
+  (174, section 13.25) and Send Event for a single file (57,
+  [script-steps.md](script-steps.md) 12.3). Other desktop platforms
+  return error 3 for these steps.
 
 Writes (2026-10-29; 13.20-13.22; `scripting/host/writes.rs`, `om-provider`
 `records.rs`)

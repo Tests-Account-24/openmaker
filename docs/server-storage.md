@@ -1103,9 +1103,11 @@ A walk writes pages at offsets. Before writing, Unix checks for
 `O_APPEND` and Windows checks the access granted to the open handle.
 Windows refuses a handle with `FILE_APPEND_DATA` but no `FILE_WRITE_DATA`.
 If the query fails, the export stops with the I/O error. The export starts
-at the first byte and checks the final length. Windows has no folder
-descriptors here. Exports to a folder and backups remain unsupported
-on Windows. Memory is what the kernel's copy takes, or what the writer
+at the first byte and checks the final length. On Windows the backup
+writer creates each file exclusively through its open directory handle
+inside the unfinished backup. It flushes the file and its directory.
+Other Windows folder exports remain unsupported.
+Memory is what the kernel's copy takes, or what the writer
 and reader hold (a few pages and the open key path) and a page of the
 view's walk. It does not grow with file size.
 
