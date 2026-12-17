@@ -11,8 +11,7 @@ use om_layout::{Layout, ObjectKind, TextRun};
 
 use super::{
     color, layout_cache::LayoutCache, line, paint_box, paint_label_icon, paint_library_image,
-    paint_styled_box, paint_turned_text, rich_text, scaled_text, ButtonIconMode, LabelTurn,
-    Session,
+    paint_styled_box, paint_turned_text, rich_text, ButtonIconMode, LabelTurn, Session,
 };
 
 pub(crate) struct Surface<'a> {
@@ -183,10 +182,6 @@ impl<'a> Surface<'a> {
             paint_box(ui, body, &style, ObjectKind::Rectangle);
             front_painted = true;
         }
-        let scale = ui
-            .ctx()
-            .layer_transform_to_global(ui.layer_id())
-            .map_or(1.0, |transform| transform.scaling);
         let mut painted = front_painted;
         for panel in panels {
             let Some(position) = panel.tab_panel.as_ref().filter(|info| info.tab_width > 0) else {
@@ -237,10 +232,10 @@ impl<'a> Surface<'a> {
             if !label_rect.is_positive() {
                 continue;
             }
-            let galley = ui.fonts_mut(|fonts| {
-                let job = rich_text::layout_job(fonts, label, &text, None, label_rect.width());
-                scaled_text::layout_galley(fonts, job, scale)
+            let job = ui.fonts_mut(|fonts| {
+                rich_text::layout_job(fonts, label, &text, None, label_rect.width())
             });
+            let galley = super::layer_galley(ui, job);
             let space = (label_rect.height() - galley.size().y).max(0.0);
             let origin = pos2(label_rect.center().x, label_rect.top() + space * 0.5);
             let painter = ui

@@ -503,24 +503,25 @@ pub(super) fn show(
         }
         shown.set = Some(set);
     }
-    let scale = child
-        .ctx()
-        .layer_transform_to_global(child.layer_id())
-        .map_or(1.0, |t| t.scaling);
-    let labels: Vec<_> = items
+    let jobs: Vec<_> = items
         .iter()
         .map(|item| {
             child.fonts_mut(|fonts| {
-                let job = super::rich_text::layout_job(
-                    fonts,
-                    &item.label,
-                    &styles.text,
-                    None,
-                    f32::INFINITY,
-                );
-                super::scaled_text::layout_galley(fonts, job, scale)
+                super::rich_text::layout_job(fonts, &item.label, &styles.text, None, f32::INFINITY)
             })
         })
+        .collect();
+    // Zoomed, every label's 100% rasters come first: a label zoomed early
+    // takes only the room the whole set leaves (`scaled_text`).
+    if super::layer_scale(&child) != 1.0 {
+        child.fonts_mut(|fonts| {
+            for job in &jobs {
+                fonts.layout_job(job.clone());
+            }
+        });
+    }
+    let labels: Vec<_> = (jobs.into_iter())
+        .map(|job| super::layer_galley(&child, job))
         .collect();
     let sizes: Vec<_> = labels.iter().map(|label| label.size()).collect();
     // Use the shaper's effective font size, including its fallback/clamp;

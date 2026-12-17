@@ -9887,7 +9887,10 @@ pub(crate) fn layer_scale(ui: &Ui) -> f32 {
 }
 
 /// `job` laid out in `ui`'s layer, its glyphs rasterized at the layer's
-/// scale so that zoomed text stays sharp (`scaled_text`).
+/// scale so that zoomed text stays sharp, as far as the font atlas has room
+/// (`scaled_text`). Text laid out at 100% later in the pass has the room
+/// the zoomed rasters leave, so a caller with much more of it to draw (a
+/// page of large text) lays that out first.
 pub(crate) fn layer_galley(ui: &Ui, job: egui::text::LayoutJob) -> std::sync::Arc<egui::Galley> {
     let scale = layer_scale(ui);
     ui.fonts_mut(|fonts| scaled_text::layout_galley(fonts, job, scale))
@@ -11783,14 +11786,9 @@ fn paint_turned_text(
     let mut child = ui.new_child(UiBuilder::new().max_rect(rect));
     let visible = turn.rect(center, rect);
     child.set_clip_rect(ui.clip_rect().intersect(visible));
-    let scale = child
-        .ctx()
-        .layer_transform_to_global(child.layer_id())
-        .map_or(1.0, |t| t.scaling);
-    let galley = child.fonts_mut(|fonts| {
-        let job = rich_text::layout_job(fonts, text, style, rich, rect.width());
-        scaled_text::layout_galley(fonts, job, scale)
-    });
+    let job =
+        child.fonts_mut(|fonts| rich_text::layout_job(fonts, text, style, rich, rect.width()));
+    let galley = layer_galley(&child, job);
     let align = galley.job.halign;
     // Native fields keep their first line visible when text exceeds the
     // box; centering an overflowing block would cut that line in half.
