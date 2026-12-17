@@ -2220,7 +2220,11 @@ with Select in place of the step, and typing after the insert are
 inferred. After such typing, a total first read takes the typed
 value. An insert equal to the stored price is still a change from
 the assignment, so the window keeps it and a commit stores it. A
-clear before the insert is refused (below).
+clear before the insert is refused (below). A keyboard clear after
+the insert leaves Sum and Count at their earlier readings but drops
+the row's Sum from Average, which then reads 13 where sharing Sum and
+Count would give 17
+([#2452](https://github.com/OpenMaker-Dev/openmaker/issues/2452)).
 Deleting a row from the
 [Records menu](https://github.com/OpenMaker-Dev/openmaker/issues/1817)
 does not restart the readings. That case is unmeasured in FileMaker Pro.
@@ -2267,8 +2271,9 @@ existing drafts (3), such as assignments to two fields, a
 into the row after a script selects it again, or a value the user
 typed there. A second insert into the field the first left entered
 writes through that field's editor instead, as an insert into a field
-entered on a saved portal row does ([status](#status-2026-10-29)); it
-replaces the assignment as the editor's baseline. It also refuses a
+entered on a saved portal row does ([status](#status-2026-10-29)). It
+clears the assignment, so later typing is compared with the stored
+price. It also refuses a
 changed match key or a row whose position no longer matches its
 identity (3).
 
