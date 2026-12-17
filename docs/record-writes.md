@@ -1092,9 +1092,14 @@ Browse typing, supports one of these rules: the
   one is evaluated only when it changes a single Date with the
   measured Case: a blank gives today, an earlier date rises to another
   Date of the record, and that other Date is plain (option word 0) and
-  unchanged by the update. No other limit may read the changed Date.
-  Its result then needs only its last value and the stored reference,
-  whatever the order of the field exits. Any other such change of
+  absent from the submitted changes. No other limit may read the
+  changed Date. When the reference stayed as stored throughout, the
+  result needs only the changed Date's last value and the stored
+  reference, whatever the order of the field exits. A reference typed
+  over and then restored before the save is also absent from the
+  changes, so the save uses the stored reference even if the Date was
+  left while the typed reference showed; FileMaker's result for that
+  sequence is unmeasured. Any other such change of
   these Dates returns error 3: a Date that a limit reads
   ([#2313](https://github.com/OpenMaker-Dev/openmaker/issues/2313)),
   more than one of these Dates, a reference with its own auto-entry,
