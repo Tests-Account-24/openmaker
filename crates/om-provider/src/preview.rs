@@ -44,15 +44,18 @@
 //! showed, and no serial number is reserved twice; a changed input is
 //! computed again. A preview call naming the id computes it again over the
 //! cells it gives then (a trigger changed one, a vetoed commit is retried)
-//! with the same snapshot, under the same id. A write outside a transaction
-//! uses the snapshot up as it sends op71. One held in a transaction keeps
-//! it with the held record ([`super::transaction`]) and uses it up when
-//! Commit Transaction submits; a reverted or refused commit leaves it for
-//! the next attempt. A preview ends with [`DataProvider::discard_prepared`],
-//! or when the file closes or reconnects. A write naming a preview the
-//! provider does not hold, holds for another table or layout, or already
-//! holds in the open transaction is refused (3) before anything is sent,
-//! rather than stored with values other than those shown.
+//! with the same snapshot, under the same id; the clock samples it draws
+//! then are the record's only once a write making the same call, or its
+//! commit, takes them (`CreationUtcClock::show`, #2162). A write outside a
+//! transaction uses the snapshot up as it sends op71. One held in a
+//! transaction keeps it with the held record ([`super::transaction`]) and
+//! uses it up when Commit Transaction submits; a reverted or refused commit
+//! leaves it for the next attempt. A preview ends with
+//! [`DataProvider::discard_prepared`], or when the file closes or
+//! reconnects. A write naming a preview the provider does not hold, holds
+//! for another table or layout, or already holds in the open transaction is
+//! refused (3) before anything is sent, rather than stored with values
+//! other than those shown.
 //!
 //! A related record of another file's table, and a new record of a layout
 //! of another file's table (#43), are previewed by that file's provider,
@@ -1011,7 +1014,18 @@ impl NativeProvider {
             assignments: None,
             assigned_history: None,
         };
-        let context = self.origin_context(&plan, origin)?;
+        let mut context = self.origin_context(&plan, origin)?;
+        // Again, it draws into a copy of the record's clock samples, which
+        // the record keeps only as what it showed (#2162): a sample drawn
+        // for a change the window never writes is not saved.
+        let clock = write
+            .prepared
+            .and(context.creation_utc_clock.clone())
+            .map(|kept| {
+                let copy = kept.private_copy();
+                context.creation_utc_clock = Some(copy.clone());
+                (kept, copy)
+            });
         plan.check_creation_context(&context, entry)?;
         let mut environment = self.rule_environment(table, &plan, context)?;
         let on_creation = plan
@@ -1053,6 +1067,9 @@ impl NativeProvider {
         let run = (entry, others);
         let (mut values, _) =
             self.preview_record(&plan, run, &cells, &environment, (&fields, &unknown))?;
+        if let Some((kept, copy)) = clock {
+            kept.show(&copy);
+        }
         values.retain(|cell, value| cells.get(cell) != Some(value));
         let id = match write.prepared {
             Some(id) => id,

@@ -3971,10 +3971,12 @@ fn show_document(
                         } else {
                             0.0
                         };
-                    let below_body = layout.parts.iter().any(|body| {
-                        body.kind() == om_layout::PartKind::Body && part.top >= body.bottom()
-                    });
-                    let top = part.top as f32 + if below_body { growth.y } else { 0.0 };
+                    let top = part.top as f32
+                        + if layout.below_body(part.top) {
+                            growth.y
+                        } else {
+                            0.0
+                        };
                     let rect =
                         Rect::from_min_size(origin + vec2(0.0, top), vec2(area.width(), height));
                     paint_styled_box(
@@ -4819,14 +4821,15 @@ fn paint_portal_web_viewers(
             object.kind(),
             ObjectKind::TabControl | ObjectKind::SlideControl
         ) {
-            let panels: Vec<_> = children
-                .iter()
-                .filter_map(|id| state.layout_cache.object(layout, *id))
-                .filter(|o| matches!(o.kind(), ObjectKind::TabPanel | ObjectKind::SlidePanel))
-                .collect();
-            let active = selected_panel(state, layout, object, &panels);
-            let panel_ids: Vec<u64> = panels.iter().map(|p| p.id).collect();
-            children.retain(|id| !panel_ids.contains(id) || *id == active);
+            // Only the front panel draws, as in `paint_object`. A listed
+            // panel that is not the control's own can never be the front.
+            let active = selected_panel(state, layout, object);
+            children.retain(|&id| {
+                Some(id) == active
+                    || !state.layout_cache.object(layout, id).is_some_and(|o| {
+                        matches!(o.kind(), ObjectKind::TabPanel | ObjectKind::SlidePanel)
+                    })
+            });
         }
         pending.extend(children.iter().rev().map(|&child| (child, depth + 1)));
     }
@@ -6214,16 +6217,13 @@ fn paint_object_repetition(
             return;
         }
         ObjectKind::TabControl | ObjectKind::SlideControl => {
-            let panels: Vec<_> = object
-                .children
-                .iter()
-                .filter_map(|id| state.layout_cache.object(layout, *id))
-                .filter(|o| matches!(o.kind(), ObjectKind::TabPanel | ObjectKind::SlidePanel))
-                .collect();
+            let panels: Vec<_> = om_layout::panels::control_panels(object, |id| {
+                state.layout_cache.object(layout, id)
+            })
+            .collect();
             // Drawing a default is not a change of selection. Inserting
             // it in the map would expire session calculations on first paint.
-            let active = selected_panel(state, layout, object, &panels);
-            let mut selected = active;
+            let active = selected_panel(state, layout, object);
             let clip = ui.clip_rect();
             let contents = if !finding && object.kind() == ObjectKind::SlideControl {
                 slide::paint_contents(ui, layout, object, rect)
@@ -6233,10 +6233,11 @@ fn paint_object_repetition(
             if let Some(contents) = contents {
                 ui.set_clip_rect(clip.intersect(contents));
             }
+            // A listed panel that is not one of `panels` never draws.
             for &child in &object.children {
                 if state.layout_cache.object(layout, child).is_some_and(|o| {
                     matches!(o.kind(), ObjectKind::TabPanel | ObjectKind::SlidePanel)
-                }) && child != active
+                }) && Some(child) != active
                 {
                     continue;
                 }
@@ -6258,6 +6259,12 @@ fn paint_object_repetition(
             if contents.is_some() {
                 ui.set_clip_rect(clip);
             }
+            // With no front panel the control has no panels of its own, so
+            // there are no tabs or dots to draw.
+            let Some(active) = active else {
+                return;
+            };
+            let mut selected = active;
             if object.kind() == ObjectKind::TabControl {
                 let focus_record = session
                     .current_record()
@@ -10180,18 +10187,14 @@ fn svg_root_content_offset(svg: &str) -> Option<usize> {
     }
 }
 
-fn selected_panel(
-    state: &DocumentState,
-    layout: &Layout,
-    control: &LayoutObject,
-    panels: &[&LayoutObject],
-) -> u64 {
+/// None when the control has no panels of its own. Not 0: a decoded
+/// object can have id 0, and it may be another control's panel.
+fn selected_panel(state: &DocumentState, layout: &Layout, control: &LayoutObject) -> Option<u64> {
     om_data::host::layout_objects::window_panel(
         control,
         state.panels.get(&(layout.id, control.id)).copied(),
-        panels.iter().map(|p| p.id),
+        |id| state.layout_cache.object(layout, id),
     )
-    .unwrap_or(0)
 }
 
 fn tab_headers(
@@ -10928,6 +10931,19 @@ fn resized_bounds(layout: &Layout, id: u64, mut growth: egui::Vec2) -> Option<Re
     let mut rect = Rect::NOTHING;
     for object in chain.into_iter().rev() {
         let bounds = object.bounds.as_ref()?;
+        // Fixed parts keep their height. Only those below the body move.
+        if object.parent.is_none() && growth.y > 0.0 {
+            let top = layout.form_part_top(object)?;
+            if layout.below_body(top) {
+                origin.y = growth.y;
+                growth.y = 0.0;
+            } else if layout
+                .part_at(top)
+                .is_some_and(|p| p.kind() != om_layout::PartKind::Body)
+            {
+                growth.y = 0.0;
+            }
+        }
         let mut local = Rect::from_min_max(
             pos2(bounds.left as f32, bounds.top as f32),
             pos2(bounds.right as f32, bounds.bottom as f32),
@@ -12116,6 +12132,47 @@ mod tests {
         assert_eq!(
             resized_bounds(&layout, 2, vec2(80.0, 60.0)),
             Some(Rect::from_min_max(pos2(100.0, 100.0), pos2(200.0, 150.0)))
+        );
+    }
+
+    #[test]
+    fn a_footer_moves_with_the_body_but_does_not_grow_with_it() {
+        let layout = Layout {
+            parts: vec![
+                om_layout::Part {
+                    part_type: 4,
+                    height: 20.0,
+                    ..Default::default()
+                },
+                om_layout::Part {
+                    part_type: 7,
+                    top: 20.0,
+                    height: 100.0,
+                    ..Default::default()
+                },
+            ],
+            objects: om_layout::ObjectStore {
+                objects: vec![
+                    object(1, None, 0x30000000),
+                    object(2, None, 0xf0000000),
+                    object(3, Some(2), 0xc0000000),
+                ],
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let bounds = |id| resized_bounds(&layout, id, vec2(80.0, 60.0)).unwrap();
+        assert_eq!(
+            bounds(1),
+            Rect::from_min_max(pos2(10.0, 80.0), pos2(110.0, 130.0))
+        );
+        assert_eq!(
+            bounds(2),
+            Rect::from_min_max(pos2(10.0, 80.0), pos2(190.0, 130.0))
+        );
+        assert_eq!(
+            bounds(3),
+            Rect::from_min_max(pos2(100.0, 100.0), pos2(200.0, 150.0))
         );
     }
 

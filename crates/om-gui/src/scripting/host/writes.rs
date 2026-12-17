@@ -152,12 +152,14 @@ impl WorkerHost<'_> {
             .get_mut(index)
             .ok_or(HostError::Unsupported)?;
         if let Some(original) = original {
+            let written = draft.cells.get(&field.field).cloned();
             draft.inserted.insert(
                 field.field,
                 InsertedEntry {
                     original,
                     key: DraftKey::fresh(),
                     scripted: None,
+                    written,
                 },
             );
         }
@@ -234,6 +236,7 @@ impl WorkerHost<'_> {
                 InsertedEntry {
                     original,
                     key: DraftKey::fresh(),
+                    written: scripted.clone(),
                     scripted,
                 },
             );

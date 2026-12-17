@@ -77,6 +77,9 @@ const MADE: u64 = 10;
 const NOTE_AT: u64 = 50;
 const NOTE_AT_TEXT: u64 = 51;
 const NOTE_MADE: u64 = 52;
+/// Tasks::Log, the text field of
+/// `a_calculation_over_a_cell_the_server_cannot_read_is_refused`.
+const LOG: u64 = 47;
 /// The occurrence of Notes related by Tasks::Setting = Task, of
 /// `a_stored_global_match_field_relates_until_the_session_sets_it` and
 /// `an_unreadable_global_key_gives_3_and_repetitions_above_255_relate`.
@@ -105,6 +108,7 @@ fn names() -> NameTable {
     names.add_field(TABLE, NOTE_AT, "NoteAt");
     names.add_field(TABLE, NOTE_AT_TEXT, "NoteAtText");
     names.add_field(TABLE, NOTE_MADE, "NoteMade");
+    names.add_field(TABLE, LOG, "Log");
     for (occurrence, name) in [
         (BY_TEXT, "ByText"),
         (BY_NUMBER, "ByNumber"),
@@ -2325,13 +2329,15 @@ fn an_entered_value_a_replacing_calculation_empties_reads_as_stored() {
 /// record 3 an 8-byte header and one chunk, the header counting one byte
 /// more than the chunk holds, and on record 4 a lone surrogate, which is
 /// not masked SCSU. Set Field into Name fails at the commit with 3, and
-/// Log keeps its bytes. So does a duplicate of record 4, which holds the
-/// copied bytes. Record 1, whose Log is empty, takes the value.
+/// Log keeps its bytes. So does Set Field into Log, whether its value
+/// reads Log or is a literal: the rules do not read a step's value as the
+/// cell's, since its expression may have read the cell as empty
+/// (<https://github.com/OpenMaker-Dev/openmaker/issues/2235>). So does a
+/// duplicate of record 4, which holds the copied bytes. Record 1, whose
+/// Log is empty, takes the value.
 #[test]
 fn a_calculation_over_a_cell_the_server_cannot_read_is_refused() {
-    const LOG: u64 = 47;
-    let mut names = names();
-    names.add_field(TABLE, LOG, "Log");
+    let names = names();
     let mut root = tree();
     // Auto-entered calculation (0x8) that replaces an existing value (0x80).
     fixture::add_field(&mut root, TABLE, LOG, "Log", 1, 1, 0, 0x88, 0);
@@ -2359,12 +2365,19 @@ fn a_calculation_over_a_cell_the_server_cannot_read_is_refused() {
         let key = [uint_segment(TABLE), vec![5], serial::encode(record)];
         root.put(&[&key[0], &key[1], &key[2], &cell.segment], cell.clone());
     }
-    // Go to Record First, Last, and Last then Previous.
-    for (id, to) in [(8, &[1][..]), (9, &[2, 3]), (10, &[2])] {
+    // Go to Record First, Last, and Last then Previous, and set a field.
+    let bob = (NAME, "\"Bob\"");
+    for (id, to, (field, value)) in [
+        (8, &[1][..], bob),
+        (9, &[2, 3], bob),
+        (10, &[2], bob),
+        (12, &[2, 3], (LOG, "Log & \"suffix\"")),
+        (13, &[2], (LOG, "\"Typed\"")),
+    ] {
         let mut steps = vec![fixture::on(86, true)];
         steps.extend(to.iter().map(|choice| fixture::go_to_record(*choice)));
         steps.extend([
-            fixture::set_field(NAME, "\"Bob\""),
+            set_field(field, 1, value),
             ScriptStep::new(75),
             exit_with("Get ( RecordID ) & \"|\" & Get ( LastError )"),
         ]);
@@ -2398,7 +2411,12 @@ fn a_calculation_over_a_cell_the_server_cannot_read_is_refused() {
         let log = tree.node(&path).and_then(|n| n.child(&uint_segment(LOG)));
         log.map(om_hbam::Cell::from_node)
     };
-    for (script, record, cell) in [(9, 3, &chunked), (10, 4, &undecodable)] {
+    for (script, record, cell) in [
+        (9, 3, &chunked),
+        (10, 4, &undecodable),
+        (12, 3, &chunked),
+        (13, 4, &undecodable),
+    ] {
         let kept = Some(om_hbam::Cell::from_owned(cell));
         assert_eq!(stored(&mut client, record), kept, "{record}");
         assert_eq!(run(&mut client, script).1, format!("{record}|3"));

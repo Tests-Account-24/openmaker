@@ -217,7 +217,7 @@ impl Doc {
             .hash(&mut hasher);
         (self.view as u8).hash(&mut hasher);
         self.found_set
-            .map(|found| (found.found, found.total, found.sorted))
+            .map(|found| (found.found, found.total, found.sorted, found.partial))
             .hash(&mut hasher);
         // Not only through the page the change reloads: a found set replaced
         // is another context whatever else the window keeps.
