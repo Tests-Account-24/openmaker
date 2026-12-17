@@ -275,7 +275,7 @@ pub(crate) fn composited() -> bool {
             || match std::env::var("OPENMAKER_WEB_VIEWER_BACKEND").as_deref() {
                 Ok("wayland") => true,
                 Ok("x11") => false,
-                _ => wayland::session_answers() && wayland::host_available(),
+                _ => crate::windowing::session_answers() && wayland::host_available(),
             },
         )
     }
@@ -729,26 +729,6 @@ pub(crate) fn prepare_environment() {
     #[cfg(all(feature = "web-viewer", target_os = "linux"))]
     if !composited() {
         gtk::prepare_environment();
-    }
-}
-
-/// How the app's event loop must be built for this build's web viewers, if
-/// differently from eframe's default (`om_gui::native_options`).
-#[cfg(not(any(target_os = "ios", target_os = "android")))]
-pub(crate) fn event_loop_hook() -> Option<eframe::EventLoopBuilderHook> {
-    #[cfg(all(feature = "web-viewer", target_os = "linux"))]
-    {
-        // Painted pages need no X11 window: winit chooses as it would
-        // without the feature (Wayland on a Wayland session).
-        if composited() {
-            None
-        } else {
-            gtk::event_loop_hook()
-        }
-    }
-    #[cfg(not(all(feature = "web-viewer", target_os = "linux")))]
-    {
-        None
     }
 }
 

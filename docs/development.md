@@ -13,7 +13,11 @@ in [architecture.md](architecture.md).
   non-login shell `cargo` may not be on `PATH`:
   `export PATH="$HOME/.cargo/bin:$PATH"`.
 - **Linux desktop** (Ubuntu is the first platform). The GUI needs an X11 or
-  Wayland session; its tests run headless under Xvfb through
+  Wayland session. Its windows open on Wayland when the session's Wayland
+  display answers, else on X11 when an X server answers (so a
+  `WAYLAND_DISPLAY` left from a compositor that went is passed over), else
+  where winit puts them; a `web-viewer` build may choose X11 first
+  ([below](#build-and-run)). Its tests run headless under Xvfb through
   `tools/xvfb-run.sh` (see [Checks](#checks); Debian/Ubuntu packages `xvfb`
   and `xauth`).
 - **Optional:**
@@ -85,8 +89,12 @@ no fallback to X11. Then:
   status 1 and winit's error, `openmaker: winit EventLoopError: os error at
   <winit's source file>: Could not find wayland compositor`
   ([#2465](https://github.com/OpenMaker-Dev/openmaker/issues/2465)). A
-  build without web viewers exits so even when an X server answers
-  ([#2466](https://github.com/OpenMaker-Dev/openmaker/issues/2466)).
+  `WAYLAND_SOCKET` naming a descriptor that is not open ends it before
+  winit is given the number, with status 1 and an error saying so, when
+  the X server was asked: not with `OPENMAKER_WEB_VIEWER_BACKEND=wayland`,
+  and not when the number cannot be held open while it is asked (no
+  descriptor left under the open-file limit), which leave the number to
+  winit as before.
 
 A page host that is there but fails to start also leaves the web viewers
 showing a note; `OPENMAKER_WEB_VIEWER_BACKEND=x11` then chooses the X11

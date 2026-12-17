@@ -227,10 +227,9 @@ impl Runtime {
 
     /// Exit Script (script-runtime.md 3.4).
     fn exit_script(&mut self, host: &mut dyn ScriptHost, step: &ScriptStep) -> Exec {
-        let result = if step.has_flag(flag::CALCULATION) {
-            self.eval_slot(host, step, 0).map(|e| e.value)
-        } else {
-            None
+        let (result, literal) = match step.has_flag(flag::CALCULATION) {
+            true => self.eval_slot_literal(host, step, 0).unzip(),
+            false => (None, None),
         };
         if matches!(
             self.stack.last().map(|f| &f.kind),
@@ -247,17 +246,28 @@ impl Runtime {
         let boolean = result.as_ref().map_or(true, |v| v.is_true(&cx));
         let is_trigger = self.stack.last().is_some_and(|f| f.trigger.is_some());
         let is_final = self.stack.last().map(|f| f.id) == self.final_frame;
-        if let (Some(value), false) = (&result, is_trigger) {
+        // A result OpenMaker cannot decode runs as none, but leaves the
+        // caller's result unproved for a report.
+        let undecodable = step.has_flag(flag::CALCULATION) && step.undecodable_calculation(0);
+        if !is_trigger && (result.is_some() || undecodable) {
             // Results keep their data type (script-runtime.md 13.5); the
             // final frame's goes to the request instead of a caller (11.3).
             let below = self.stack.len().saturating_sub(1);
             let caller = self.stack[..below]
                 .iter()
                 .rposition(|f| matches!(f.kind, FrameKind::Script { .. }));
-            match caller {
-                _ if is_final => self.final_result = Some(value.clone()),
-                Some(i) => self.stack[i].result = Some(FrameValue::calculated(host, value.clone())),
-                None => {}
+            match (&result, caller) {
+                (Some(value), _) if is_final => self.final_result = Some(value.clone()),
+                (Some(value), Some(i)) => {
+                    let literal = literal.unwrap_or_default();
+                    self.stack[i].result =
+                        Some(FrameValue::evaluated(host, value.clone(), literal));
+                }
+                (None, Some(i)) if !is_final => {
+                    let kept = self.stack[i].result.take();
+                    self.stack[i].result = Some(FrameValue::unproved(kept.as_deref()));
+                }
+                _ => {}
             }
         }
         self.exit_frame(host, boolean);
@@ -616,15 +626,21 @@ impl Runtime {
             Some(FrameKind::Step { parameter, .. }) => Some(parameter.clone()),
             _ => None,
         };
-        let parameter = match self.eval_slot(host, step, 0) {
-            Some(e) => Some(FrameValue::calculated(host, e.value)),
+        let parameter = match self.eval_slot_literal(host, step, 0) {
+            Some((value, literal)) => Some(FrameValue::evaluated(host, value, literal)),
             None => button.clone().flatten(),
         };
         let parent_full_access = self.stack.last().is_some_and(|f| f.full_access);
-        let frame = match self.script_frame(host, file, script, parameter, parent_full_access) {
+        let mut frame = match self.script_frame(host, file, script, parameter, parent_full_access) {
             Ok(frame) => frame,
             Err(code) => return Exec::error(code),
         };
+        if let FrameKind::Script {
+            unproved_parameter, ..
+        } = &mut frame.kind
+        {
+            *unproved_parameter = step.undecodable_calculation(0);
+        }
         if button.is_some() {
             // A button's "current script" option (script-runtime.md 3.6
             // step 4): the stored value, 0 meaning Pause.
@@ -1531,8 +1547,8 @@ impl Runtime {
                 if id == 35 {
                     host.import_records(&call)
                 } else {
-                    let file = self.script_file(host);
-                    host.export_records_with(&call, self.step_variables(file))
+                    let (file, here) = (self.script_file(host), host.current_file());
+                    host.export_records_with(&call, self.step_variables(file, here))
                 }
             }
             // Windows
@@ -2081,8 +2097,8 @@ impl Runtime {
             .params
             .iter()
             .any(|p| p.kind == crate::ParamKind::Target);
-        let file = self.script_file(host);
-        match host.other_step_with(&call, self.step_variables(file)) {
+        let (file, here) = (self.script_file(host), host.current_file());
+        match host.other_step_with(&call, self.step_variables(file, here)) {
             Ok(Some(value)) if has_target => self.write_target(host, step, value, insert, variable),
             Ok(_) => Exec::ok(),
             Err(e) => Exec::from_host(Err(e)),

@@ -422,10 +422,11 @@ fn deep_recursion_runs_on_the_heap() {
 /// "Recurse" passes its parameter on until `$$depth` reaches the start's
 /// second value, 2 "Recurse Local" keeps `$$big` in `$v` instead, 3
 /// "Recurse Result" keeps it as the result of 4 "Big", 5 "Recurse Mixed"
-/// also calls 6 "Nop" before recursing; each records the depth and error
-/// of the first call that fails in `$$fail` and `$$failerr` (`$$failnop`
-/// for Nop). Script 10 + n starts script n with `$$big` as the parameter
-/// of 1 and 5.
+/// also calls 6 "Nop" before recursing, 7 "Recurse Bare" passes no
+/// parameter, 8 "Recurse Undecodable" one stored as a calculation that
+/// cannot be decoded; each records the depth and error of the first call
+/// that fails in `$$fail` and `$$failerr` (`$$failnop` for Nop). Script
+/// 10 + n starts script n with `$$big` as the parameter of 1 and 5.
 fn stack_guard_scripts(h: &mut MemoryScriptHost) {
     let failed = |h: &MemoryScriptHost, fail: &str| {
         vec![
@@ -474,6 +475,13 @@ fn stack_guard_scripts(h: &mut MemoryScriptHost) {
             perform_with(h, 5, "Get ( ScriptParameter )"),
         ),
         script(6, "Nop", vec![ScriptStep::new(103)]),
+        recurse(h, 7, "Recurse Bare", vec![], perform(7)),
+        recurse(h, 8, "Recurse Undecodable", vec![], {
+            let mut step = perform(8);
+            step.set_slot_child(0, 0x05, Some(OwnedNode::leaf([0x05], *b"?")));
+            step.flags |= flag::CALCULATION;
+            step
+        }),
     ];
     for s in scripts {
         let id = s.id;
@@ -569,6 +577,14 @@ fn the_stack_memory_guard_counts_frames_parameters_and_variables_every_100th_cal
         ["399", "2", "", "399"]
     );
     assert_eq!(recurse(options, 3, 100_000, 500), ["", "", "", "500"]);
+    // 100 frames without parameters hold about 159 KB. A parameter that
+    // cannot be decoded runs as none and counts as none.
+    let options = Options {
+        stack_memory_limit: 200_000,
+        ..Options::default()
+    };
+    assert_eq!(recurse(options.clone(), 7, 0, 101), ["", "", "", "101"]);
+    assert_eq!(recurse(options, 8, 0, 101), ["", "", "", "101"]);
 }
 
 #[test]
