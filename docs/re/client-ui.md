@@ -555,9 +555,13 @@ Command-Option-A and Ctrl+Shift+A.
 
 **Unknowns:** The all-object selection rules for portal and slide-control
 contents, the Option-held menu label, and how mixed locked selections edit.
-Also Select All with tools other than Selection and Rectangle, and Select
-Same with several kinds selected, with a group member or a panel selected,
-or with a tool other than Selection active.
+Also Select All with tools other than Selection and Rectangle: with Panel
+Tools, whether it selects the tab and slide controls or their panels; with
+the Chart and Web Viewer tools, whether either also selects the other's
+objects or plug-in objects, all three stored as external objects
+([layout-model.md 5.3](layout-model.md#53-object-type-catalog-wire-layoutobjecttype)).
+And Select Same with several kinds selected, with a group member or a panel
+selected, or with a tool other than Selection active.
 
 ### Marquee
 
