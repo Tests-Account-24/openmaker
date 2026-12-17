@@ -523,8 +523,8 @@ borders and fill show on the current record in List View, "but not when you
 print, print to PDF, or preview the records being browsed"
 ([Showing field borders and fill for the current record](https://help.claris.com/en/pro-help/content/field-borders-fill.html)).
 The field's text, a container's picture, and its content box (inset by the
-borders) stay. A conditional format's fill or border is left out too. That
-FileMaker leaves those out is inferred.
+borders) stay. A conditional format's fill or border, and an image fill,
+are left out too. That FileMaker leaves those out is inferred.
 
 Measured in FileMaker Pro 26.0.3's PDFs (#263, [#201](https://github.com/OpenMaker-Dev/openmaker/issues/201)), on starter layouts, all of
 which set the option:
@@ -874,6 +874,42 @@ static picture.
 Popover button icons and FileMaker's fit, crop and tint of a
 static picture remain outside this slice. Native FileMaker output acceptance
 for pictures is unmeasured.
+
+## Style image fills
+
+A style can fill an object or a part with library images
+(`background-image`, property 1, layout-model.md 6.5 and 6.6), as
+[Browse draws them](desktop-client.md#browse-mode). Preview, Save Records
+as PDF and Print draw the same layers
+(`ResolvedStyle::background_images`: a property's first 16, none whose
+type is none) between the frame's fill and its border, the first layer on
+top. Each is stretched over the frame and clipped to its rounded corners
+([rounded frames](#rounded-frames)). A conditional format's image fill
+applies with its fill option, as in Browse.
+
+- The objects and parts are Browse's: every printed object but lines and
+  ovals, and each printed part. The layout background, the body's fill
+  below the last part, tabs and portal rows draw no image, and a turned
+  object's image stays upright. A field under "Delineate fields on current
+  record only" prints no image fill, as it prints no fill
+  ([field borders and fill](#field-borders-and-fill)). A body split across
+  pages stretches its image over the whole body, and each page shows its
+  piece. A body's alternate rows print the body's image fill, as they take
+  only the alternate fill color.
+- Each image is read like a [static picture](#static-layout-pictures),
+  from the same cache and with the same formats, size caps, SVG worker and
+  budget: an SVG is rasterized for the frame's printed size, and a raster
+  image is decoded once and embedded once per document, whichever frames
+  and pages show it.
+- A layer whose library image is missing or does not decode refuses the
+  report (error 3), as a static picture's does, where Browse leaves the
+  layer out. A frame with no area draws no image.
+
+This drawing is inferred: it follows OpenMaker's Browse, whose drawing is
+itself OpenMaker's choice. FileMaker Pro's printing of image fills is
+unmeasured, and background-size, -position and -repeat (properties 2 to 4)
+are not decoded, so a tiled, cropped or original-size image prints
+stretched too ([#2436](https://github.com/OpenMaker-Dev/openmaker/issues/2436)).
 
 ## Container fields
 

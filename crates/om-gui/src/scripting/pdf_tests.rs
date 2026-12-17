@@ -544,7 +544,8 @@ fn static_pictures_embed_once_in_pdf_and_fake_print_and_bad_images_refuse_atomic
     let text = String::from_utf8_lossy(&saved);
     assert!(text.contains("/Count 3"));
     // Seven static formats, including a PNG alpha mask, are embedded once
-    // for the whole report, however many parts and pages repeat them.
+    // for the whole report, however many parts, pages and image fills
+    // repeat them.
     assert_eq!(text.matches("/Subtype /Image").count(), 8);
     assert_eq!(text.matches("/SMask").count(), 1);
     // The header PNG's unit square, top row first, covers its whole frame
@@ -554,6 +555,13 @@ fn static_pictures_embed_once_in_pdf_and_fake_print_and_bad_images_refuse_atomic
         "160 0 0 48 {} {} cm",
         margins.left + 320.0,
         792.0 - margins.top - 64.0
+    )));
+    // So does the first body's image fill (object 46, layout 488, 172 to
+    // 532, 208), the JPEG the body's picture embeds.
+    assert!(text.contains(&format!(
+        "44 0 0 36 {} {} cm",
+        margins.left + 488.0,
+        792.0 - margins.top - 208.0
     )));
 
     let layout = &picture_document().layout;
@@ -643,6 +651,19 @@ fn static_pictures_embed_once_in_pdf_and_fake_print_and_bad_images_refuse_atomic
         .unwrap()
         .parent = Some(40);
     assert_eq!(refuse(&layout), "Nested report objects are unsupported");
+    // An image fill whose image is missing refuses as a picture does.
+    layout = picture_document().layout;
+    layout
+        .objects
+        .objects
+        .iter_mut()
+        .find(|o| o.id == 46)
+        .unwrap()
+        .style = crate::report::tests::image_filled(9);
+    assert_eq!(
+        refuse(&layout),
+        "The image fill of report object 46 (library image 9) is missing"
+    );
     assert!(!c
         .server
         .lock()

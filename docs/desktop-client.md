@@ -1090,8 +1090,9 @@ Browse shows no authoring part tabs or object kind captions.
   ([#2436](https://github.com/OpenMaker-Dev/openmaker/issues/2436)).
   Ovals, the layout's background, tabs, a slide control's contents area
   and portal rows draw no image. A border image (`border-image-source`,
-  36) is loaded but not drawn. Preview, printing and PDF draw no style
-  images ([#2437](https://github.com/OpenMaker-Dev/openmaker/issues/2437)).
+  36) is loaded but not drawn. Preview, Print and Save Records as PDF
+  draw the same layers on the same objects and parts
+  ([style image fills](portable-pdf.md#style-image-fills)).
 - In Browse and Layout mode, a labeled button reserves its inner border's
   padding before placing the text and icon. This leaves room for a separate
   control over the edge of the button without changing the clickable area

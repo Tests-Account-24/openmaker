@@ -109,7 +109,8 @@ Conditional formatting on text, fields and buttons shows record by record
 and, for a repeating field, cell by cell
 ([conditional formatting](portable-pdf.md#conditional-formatting)). Static PNG/JPEG/GIF/BMP/TIFF/WebP/SVG layout pictures and container fields are shown from the same decoded scene
 as PDF and Print ([static layout pictures](portable-pdf.md#static-layout-pictures),
-[container fields](portable-pdf.md#container-fields)), including the clockwise turn of a centered, proportionally fitted container picture.
+[container fields](portable-pdf.md#container-fields)), including the clockwise turn of a centered, proportionally fitted container picture,
+and so are [style image fills](portable-pdf.md#style-image-fills).
 Pages show the layout background behind the parts and the body's fill below
 the last part, as Pro's PDFs do ([page background](portable-pdf.md#page-background)).
 Translucent colors show blended over what is beneath them. The PDF and Print
