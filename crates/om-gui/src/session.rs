@@ -477,6 +477,13 @@ impl Session {
         Some(self.request(self.page_offset(self.current)))
     }
 
+    /// Whether a `records` reply for `key` is one the window waits for: the
+    /// pending page, or a list range of the current revision. A reload or a
+    /// layout switch forgets the ranges asked for before it.
+    pub fn awaits(&self, key: PageKey) -> bool {
+        self.pending == Some(key) || self.ranges.contains(&key)
+    }
+
     /// Take a `records` reply. Replies for anything but the pending request
     /// are ignored. May return a follow-up request when the found set shrank
     /// past the current record.

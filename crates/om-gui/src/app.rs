@@ -8083,11 +8083,13 @@ impl OpenMakerApp {
                         .collect();
                     self.w.calcs.page_read(generation, table, &records);
                 }
-                // Only the page the window waits for tells its found set.
-                let primary = session.pending == Some(key);
+                // A page the window waits for tells its found set, a list
+                // row's range as well as the current record's: another
+                // user's new or deleted record changes what it leaves out.
+                let awaited = session.awaits(key);
                 match session.accept_page_with(key, result, no_access) {
                     Ok(next) => {
-                        if let Some(found) = found.filter(|_| primary) {
+                        if let Some(found) = found.filter(|_| awaited) {
                             self.w.found_set = Some(found);
                         }
                         self.request_page(ctx, next);
@@ -9661,6 +9663,62 @@ mod tests {
         assert_eq!(app.w.found_set, found);
         script_goes_to(&mut app, 3, None);
         assert_eq!(app.w.found_set, None);
+
+        // A list row's page tells the found set too, while the current
+        // record stays on the first page: another user added a record the
+        // sorted 50 leave out. A range asked for before a reload does not.
+        let names: Vec<String> = (1..=25).map(|n| format!("Row {n}")).collect();
+        app.w = window_with_records(1, &names.iter().map(String::as_str).collect::<Vec<_>>());
+        let session = app.w.session.as_mut().unwrap();
+        session.page.as_mut().unwrap().data.total = 50;
+        let stale = session.request_range(30).unwrap();
+        let primary = session.refresh();
+        let range = session.request_range(30).unwrap();
+        app.w.found_set = Some(FoundSet {
+            found: 50,
+            total: 50,
+            sorted: true,
+            partial: false,
+        });
+        let grown = Some(FoundSet {
+            found: 50,
+            total: 51,
+            sorted: true,
+            partial: true,
+        });
+        let epoch = app.epoch;
+        let row_page = |key| worker::Response {
+            epoch,
+            window: 1,
+            reply: Reply::Records {
+                key,
+                result: Ok(om_data::RecordPage {
+                    versions: Default::default(),
+                    fields: vec![om_data::Field {
+                        name: "Name".into(),
+                        kind: om_data::FieldKind::Text,
+                    }],
+                    records: (26..=50)
+                        .map(|id| om_data::Record {
+                            id,
+                            values: vec![Some(format!("Row {id}"))],
+                        })
+                        .collect(),
+                    total: 50,
+                }),
+                found: grown,
+                no_access: Default::default(),
+                generation: None,
+            },
+        };
+        app.on_response(&ctx, row_page(stale));
+        assert_eq!(records_menu(&app), (false, true), "range before a reload");
+        app.on_response(&ctx, row_page(range));
+        assert_eq!(app.w.found_set, grown);
+        let session = app.w.session.as_ref().unwrap();
+        assert_eq!((session.current, session.pending), (0, primary));
+        assert_eq!(records_menu(&app), (true, true));
+        assert!(command_j(&app));
 
         // Omit Record and Sort Records, and Command-T and Command-S, need
         // a record.

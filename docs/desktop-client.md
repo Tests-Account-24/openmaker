@@ -1326,8 +1326,10 @@ place in Current Layout's alphabetical list (sorted here by their
 `Table::Field` text), the button order, Sort disabled for an empty
 order, and a script's step succeeding after Unsort are OpenMaker's
 readings, not compared with FileMaker Pro. Unsort stays available on an
-unsorted found set, unlike Records > Unsort, so from Command-S it can
-commit a pending edit and change nothing else
+unsorted found set, unlike Records > Unsort, as FileMaker Pro 26.0.3's
+dialog does (client-ui.md, "Dialogs"); from Command-S it can commit a
+pending edit and change nothing else. FileMaker's handling of that edit,
+a script's Unsort there, and 26.1.1's dialog are unmeasured
 ([#2340](https://github.com/OpenMaker-Dev/openmaker/issues/2340)).
 A field of another occurrence
 of this file's tables, a self join's included, sorts each record by its
@@ -1684,8 +1686,8 @@ FileMaker Pro 26.1.1 disabled both on a full, unsorted set and enabled
 both after a script left two of three records found and sorted. Each
 condition on its own is inferred from those readings, as is Command-J
 doing nothing, and so committing no edit, while Show All is disabled.
-The provider says whether a record is left out, not the window from
-the counts: a Go to List of Records list that names a record twice can
+The provider says whether a record is left out, with each page the
+window reads (a list row's too), not the window from the counts: a Go to List of Records list that names a record twice can
 match the table's count and still leave one out.
 The window's found set is unknown until a page of it has been read, and
 again after a switch to another table's layout until that table's page
