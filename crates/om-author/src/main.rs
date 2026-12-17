@@ -151,11 +151,13 @@ commands (each prints one JSON response):
                                      references between scripts apart
   get-source [--include KINDS] [--limit N] [--max-bytes N] [--cursor CURSOR]
                                      one page of the text of every script,
-                                     field formula and custom function, and
-                                     the formulas and button actions of
-                                     layouts and their objects (KINDS:
+                                     field formula and custom function, the
+                                     formulas and button actions of layouts
+                                     and their objects, and the formulas of
+                                     value lists and custom menus (KINDS:
                                      scripts,field_formulas,
-                                     custom_functions,layouts)
+                                     custom_functions,layouts,value_lists,
+                                     custom_menus)
   search-source --text TEXT [--case-sensitive] [--include KINDS] [--limit N]
         [--max-bytes N] [--cursor CURSOR]
                                      each place TEXT occurs in that source
@@ -448,7 +450,10 @@ fn source_kinds(kinds: &Option<String>) -> Result<Option<Vec<api::SourceKind>>, 
         .map(|kind| {
             serde_json::from_value(serde_json::Value::String(kind.trim().to_owned())).map_err(
                 |_| {
-                    format!("“{kind}” is not scripts, field_formulas, custom_functions or layouts.")
+                    format!(
+                        "“{kind}” is not scripts, field_formulas, custom_functions, layouts, \
+                         value_lists or custom_menus."
+                    )
                 },
             )
         })

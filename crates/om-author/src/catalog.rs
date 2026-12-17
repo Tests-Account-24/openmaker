@@ -1033,17 +1033,23 @@ pub static GET_SOURCE: CommandSpec = CommandSpec {
                   script's steps in get_script's text form with its reference and revision, \
                   each field's calculation, auto-enter, validation and validation message \
                   formulas as Specify Calculation shows them, with their context occurrence, \
-                  each custom function's parameters and body, and each layout's and layout \
-                  object's formulas (labels, tooltips, placeholders, portal filters, \
-                  conditional formats, hide conditions, script trigger parameters, ...) and \
-                  button actions. Scripts come first, then fields, then custom functions, then \
-                  layouts, each kind by id, each layout followed by its objects. A page ends \
-                  at `limit` objects or `max_bytes` of JSON; give its `next_cursor` back as \
-                  `cursor` for the next. The `result` takes at most `max_bytes` as compact \
+                  and its external storage path (`storage_path`) and display names \
+                  (`display_names`) calculations, the latter listed whenever stored, though \
+                  FileMaker ignores it while Customize field display names is off; each \
+                  custom function's parameters and body; each layout's, layout object's and \
+                  table view object's formulas (labels, tooltips, placeholders, portal \
+                  filters, conditional formats, hide conditions, script trigger parameters, \
+                  ...) and button actions; each calculated value list's calculation; and \
+                  each custom menu's `install_when` and its items' `item_name` and \
+                  `item_install_when` formulas. Scripts come first, then fields, then custom \
+                  functions, then layouts, then value lists, then custom menus, each kind by \
+                  id, each layout followed by its objects, then its table view's. A page \
+                  ends at `limit` objects or `max_bytes` of JSON; give its `next_cursor` back \
+                  as `cursor` for the next. The `result` takes at most `max_bytes` as compact \
                   JSON, its size in `bytes` (the response wrapping it is not counted); an \
-                  object that alone passes it is listed with its texts cut and named in `cut`. \
-                  A formula whose text does not read has text null and the reason. Reads \
-                  metadata only, never records.",
+                  object that alone passes it is listed alone with its texts cut and named \
+                  in `cut`. A formula whose text does not read has text null and the \
+                  reason. Reads metadata only, never records.",
     effect: Effect::Reads,
     needs: Needs::File,
     operation: Some("get_source"),
@@ -1057,17 +1063,20 @@ pub static SEARCH_SOURCE: CommandSpec = CommandSpec {
     tool: "openmaker_search_source",
     title: "Search all source text",
     description: "Each place a text occurs in the source get_source lists (scripts, field \
-                  formulas, custom functions, layouts), as a plain substring, in either case \
-                  unless `case_sensitive`: the object's reference and name, the part \
-                  (`source`, `calculation`, `auto_enter`, `validation`, `validation_message`, \
-                  `body`, or a layout formula's, such as `hide_condition`, with its `index` \
-                  when there are several), the line and column (characters, from 1; lines end \
-                  at CR, LF or CRLF), a script's step (get_script's step index) and the line's \
-                  text. `total` counts every match; a page ends at `limit` matches or \
-                  `max_bytes` of JSON (the whole `result`), and its `next_cursor` goes on, or \
-                  fails with `conflict` when the text it points into changed. Texts that are \
-                  not searched are listed in `not_searched`. Reads metadata only, never \
-                  records.",
+                  formulas, custom functions, layouts, value lists, custom menus), as a plain \
+                  substring, in either case unless `case_sensitive`: the object's reference \
+                  and name, the part (`source`, `calculation`, `auto_enter`, `validation`, \
+                  `validation_message`, `storage_path`, `display_names`, `body`, a layout \
+                  formula's, such as `hide_condition`, or a custom menu's `install_when`, \
+                  `item_name` or `item_install_when`, with its `index` when there are \
+                  several), the line and column (characters, from 1; lines end at CR, LF or \
+                  CRLF), a script's step (get_script's step index) and the line's text. A \
+                  `display_names` formula is searched whenever stored, though FileMaker \
+                  ignores it while Customize field display names is off. `total` counts every \
+                  match; a page ends at `limit` matches or `max_bytes` of JSON (the whole \
+                  `result`), and its `next_cursor` goes on, or fails with `conflict` when the \
+                  text it points into changed. Texts that are not searched are listed in \
+                  `not_searched`. Reads metadata only, never records.",
     effect: Effect::Reads,
     needs: Needs::File,
     operation: Some("search_source"),

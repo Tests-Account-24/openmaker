@@ -681,11 +681,40 @@ and named styles, padding, borders, fonts, styled text runs, static text,
 literal placeholders, merge fields, tab and slide panels, portals, popovers,
 button bars, conditional formatting and hide conditions, and field values
 from the current record page. Stored anchors resize objects within their
-containers. Record changes keep the user's selected panels. Clicking a
+containers. In a taller window the body takes the extra height. The
+[parts below the body](https://github.com/OpenMaker-Dev/openmaker/issues/2395)
+move down with their objects. A bottom anchor in a header or footer keeps
+the object at the same distance from that part's bottom. A footer button's
+popover moves with it even when the popover opens upward over the body.
+`GetLayoutObjectAttribute` reports bounds with the same placement.
+FileMaker Pro's placement in these cases is unmeasured.
+
+Record changes keep the user's selected panels. Clicking a
 visible navigation dot in Browse selects its slide panel. The dots use
 the slide control's stored sizes, insets and normal and active colors.
 Slide panel contents use their own fill and border and clip their children
 to the contents frame.
+A tab or slide control's panels are the children it lists that exist, are
+its own panel kind (tab panels of a tab control, slide panels of a slide
+control) and name it as their parent. Browse, the Layout canvas, scripted
+field traversal, `GetLayoutObjectAttribute`, Preview, Print and PDF choose
+the front panel among these only. With a malformed list (a missing id,
+another control's panel, or tab and slide panels mixed) each view chooses
+from the same panels. A listed panel that is not the control's own never
+shows through it. Browse does not draw it there. When its parent is a
+control that does not claim it, or its parent is missing, the Layout canvas
+does not draw it or what it holds either, and traversal does not enter its
+fields. A panel whose parent is a group (the first container listing it in
+the file) still draws through the group in Browse and on the canvas, even
+when a control also lists it. Reports skip one that names another parent and
+refuse a slide panel in a tab control. The order of choice still
+differs by view, as for a well-formed control: after the window's own
+choice, Browse, traversal, reports and `GetLayoutObjectAttribute` take the
+default panel before the saved current one, while the Layout canvas and a
+calculation without a window take the current one first. So with
+children 2, 3 and a missing 7, default 3 and current 2, Browse shows 3 and
+the Layout canvas 2. How FileMaker treats a malformed list is unmeasured;
+this is OpenMaker's choice.
 Browse shows no authoring part tabs or object kind captions.
 
 - Browse and the Layout canvas draw Text labels and buttons turned by a
@@ -1506,7 +1535,13 @@ the custom order's pop-up has no Manage Value Lists.... Related fields'
 place in Current Layout's alphabetical list (sorted here by their
 `Table::Field` text), the button order, Sort disabled for an empty
 order, and a script's step succeeding after Unsort are OpenMaker's
-readings, not compared with FileMaker Pro. A field of another occurrence
+readings, not compared with FileMaker Pro. Unsort stays available on an
+unsorted found set, unlike Records > Unsort, as FileMaker Pro 26.0.3's
+dialog does (client-ui.md, "Dialogs"); from Command-S it can commit a
+pending edit and change nothing else. FileMaker's handling of that edit,
+a script's Unsort there, and 26.1.1's dialog are unmeasured
+([#2340](https://github.com/OpenMaker-Dev/openmaker/issues/2340)).
+A field of another occurrence
 of this file's tables, a self join's included, sorts each record by its
 first related record's value, as Claris documents ("the value in the
 first matching record"), read as `Rel::field` reads it: without a
@@ -1867,9 +1902,27 @@ commands disabled; a script's Save a Copy As step (37) runs on local
 files. A transfer chosen before a pause that begins during its
 save (an OnWindowTransaction script that pauses) still runs once the save
 ends.
-Outside a pause the Records menu can still
-offer Show All Records and Unsort on a full, unsorted set
+
+Outside a pause, Records > Show All Records, the toolbar's Show All and
+Command-J are available only when the found set leaves out records of
+its table, and Records > Unsort only when the found set is sorted
 ([#1487](https://github.com/OpenMaker-Dev/openmaker/issues/1487)).
+FileMaker Pro 26.1.1 disabled both on a full, unsorted set and enabled
+both after a script left two of three records found and sorted. Each
+condition on its own is inferred from those readings, as is Command-J
+doing nothing, and so committing no edit, while Show All is disabled.
+The provider says whether a record is left out, with each page the
+window reads (a list row's too), not the window from the counts: a Go to List of Records list that names a record twice can
+match the table's count and still leave one out.
+The window's found set is unknown until a page of it has been read, and
+again after a switch to another table's layout until that table's page
+arrives, unless a script's find, omit or sort left it there. Show All
+and Unsort are then available, but Unsort, like Omit Record, Omit
+Multiple and Sort Records, also needs a page that counts a record in
+the found set: with none, or before the first page arrives, all four
+are off, and so are Command-T, Command-Shift-T and Command-S, which
+share the menu's check. FileMaker's menus while a page loads are
+unmeasured.
 
 [Pausing releases Freeze Window](re/script-runtime.md#63-freeze-window-animation)
 so the user sees the script's changes. OpenMaker also releases other
@@ -3899,12 +3952,16 @@ does not open it.
 ### Script Workspace
 
 Script Workspace loads the file's scripts, with searchable script selection,
-step drafts, Run and Revert. Run runs the selected script in its file's
-window; a dialog the script shows (Show Custom Dialog, a "With dialog"
+step drafts, Run and Revert. Run starts the selected script in its file's
+window. A dialog the script shows (Show Custom Dialog, a "With dialog"
 confirmation, "Save changes to this record?", an error alert) brings that
-window in front of the workspace so it can be answered, as it does in front
-of any other window, and restores it when it is minimized. Where FileMaker
-Pro shows it is unmeasured. Another file's window stays behind, by a
+window forward and restores it if minimized. If the workspace still has
+focus at the first [indefinite pause](https://github.com/OpenMaker-Dev/openmaker/issues/442),
+the document comes forward so the user can click Continue or Cancel.
+A timed pause alone leaves the workspace in front. Where FileMaker Pro
+shows these controls is unmeasured.
+
+Another file's window stays behind, by a
 script or Window > Select Window, while the front file's
 workspace waits for a save or a read, or while its Manage Database, Manage
 Security or Manage Value Lists is open (FileMaker Pro's are modal); the

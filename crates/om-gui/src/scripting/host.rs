@@ -163,9 +163,10 @@ pub(crate) enum Act {
         /// Reveal the editor only on the layout that requested it.
         /// An exit trigger can change layouts while the move is held.
         reveal_on: Option<u32>,
-        /// Keep Set Selection's range with the move so a held exit
-        /// cannot apply it to the field being left.
-        selection: Option<(u64, u64)>,
+        /// Keep Set Selection's requested start and end with the move so
+        /// a held exit cannot apply them to the field being left. They
+        /// are fitted to the field's text when the move happens.
+        selection: Option<(i64, i64)>,
     },
     Traverse(traversal::Destination),
     ClosePopover {
@@ -1887,6 +1888,14 @@ impl<'a> WorkerHost<'a> {
                     self.commit_window()?;
                     self.s.file.window.state.portal = None;
                 }
+                // Set Selection fits its range to the target's text. Read
+                // it before anything changes, so a failed read leaves the
+                // editor's selection and the tab panels as they were.
+                let request = selection.filter(|_| reveal_on == self.s.file.window.state.layout);
+                let length = request
+                    .and(field.as_deref())
+                    .map(|name| self.field_text_length(name))
+                    .transpose()?;
                 // A later Insert must never inherit the previous editor's
                 // select-all flag. Only change it once the move is allowed.
                 self.s.file.window.state.select = select;
@@ -1905,8 +1914,16 @@ impl<'a> WorkerHost<'a> {
                         self.s.file.window.state.select = true;
                     }
                 }
-                let range = selection.filter(|_| reveal_on == self.s.file.window.state.layout);
+                let range = request
+                    .zip(length)
+                    .map(|((start, end), length)| selection_range(start, end, length));
                 self.focus_field_object(field, object, range);
+                // Set Selection in an empty field answers 5. The field
+                // keeps the focus, as script-runtime.md 13.24 reports for
+                // one range.
+                if length == Some(0) {
+                    return Err(ErrorCode::INVALID.into());
+                }
             }
             Act::NewRecord | Act::Duplicate => {
                 self.check_record_edit()?;
@@ -3034,10 +3051,10 @@ impl<'a> WorkerHost<'a> {
                 cells.insert(def.id, value.clone());
             }
         }
+        let mut entered = typed.clone();
         for draft in &open.related {
             if draft.table == table.id && draft.record == Some(record) {
-                cells.extend(draft.cells.clone());
-                typed.extend(draft.user_typed());
+                draft.merge_into_own(&mut cells, &mut typed, &mut entered);
             }
         }
         // The write its commit would make (`Window::commit`), in the
@@ -3050,6 +3067,7 @@ impl<'a> WorkerHost<'a> {
             cells,
             fields: state.drafts.clone(),
             typed,
+            entered,
             skip_validation: false,
             privilege_set: self.privilege_set_name(),
             record_number: open.new.then_some(open.record_number).flatten(),
@@ -3213,6 +3231,32 @@ impl<'a> WorkerHost<'a> {
         }
     }
 
+    /// The text of `field`, a field of the window's table by name, as
+    /// the window shows it: the current request's criterion in Find
+    /// mode, else the current record's value with what is typed or set
+    /// on it. `Get ( ActiveFieldContents )` reads the focused field's. A
+    /// failed read is the provider's error, not an empty field.
+    fn field_text(&mut self, field: &str) -> Result<Option<String>, DataError> {
+        let state = &self.s.file.window.state;
+        if state.mode == Mode::Find {
+            return Ok(state
+                .find
+                .get(state.find_index)
+                .and_then(|r| r.get(field).map(str::to_owned)));
+        }
+        let (window, provider) = self.wp();
+        window.value(provider, field)
+    }
+
+    /// [`Self::field_text`]'s length in characters (Unicode scalar
+    /// values), the unit of the selection selectors and the field
+    /// editor's cursor. A failed read is the step's error (Set Selection
+    /// must not take it for an empty field and answer 5).
+    fn field_text_length(&mut self, field: &str) -> HostResult<u64> {
+        let text = self.field_text(field).map_err(data_error)?;
+        Ok(text.map_or(0, |text| text.chars().count() as u64))
+    }
+
     /// What the window tells `Get`: the file and account, the window on
     /// the desktop and its bars, the layout and view, the found set (in
     /// Find mode the requests), the active field with its text and
@@ -3288,20 +3332,18 @@ impl<'a> WorkerHost<'a> {
             current.record_access = Some(2);
             current
         });
-        let (window, provider) = self.wp();
         let found = if find {
             Some(state.find.len() as u64)
         } else {
+            let (window, provider) = self.wp();
             window.found_count(provider).ok()
         };
+        // `Get` reads what it can: a failed read answers empty here.
         let focus_text = match &state.focus {
-            Some(field) if !find => window.value(provider, field).ok().flatten(),
-            Some(field) => state
-                .find
-                .get(state.find_index)
-                .and_then(|r| r.get(field).map(str::to_owned)),
+            Some(field) => self.field_text(field).ok().flatten(),
             None => portal_text,
         };
+        let window = &self.s.file.window;
         // A script's later repetitions are cells only, not drafts by name.
         let record_open_state = if find {
             0
@@ -6849,12 +6891,10 @@ impl Fields for WorkerHost<'_> {
     }
 
     /// Set Selection: characters `start` to `end` (1-based, inclusive) of
-    /// the field, which gets the focus; an end before the start puts the
-    /// insertion point at the start.
+    /// the field, which gets the focus, kept inside its text
+    /// ([`selection_range`]). An empty field answers 5 with the insertion
+    /// point at 1 (script-runtime.md 13.24).
     fn set_selection(&mut self, field: Option<FieldRef>, start: i64, end: i64) -> HostResult {
-        let start = start.max(1);
-        let size = end.saturating_sub(start - 1).max(0);
-        let selection = Some((start as u64, size as u64));
         if let Some(field) = field {
             let name = self.field_name(field)?;
             return self.run_act(
@@ -6862,16 +6902,21 @@ impl Fields for WorkerHost<'_> {
                     field: Some(name),
                     select: false,
                     reveal_on: self.s.file.window.state.layout,
-                    selection,
+                    selection: Some((start, end)),
                 },
                 0,
             );
         }
+        let Some(focus) = self.s.file.window.state.focus.clone() else {
+            return Ok(());
+        };
+        let length = self.field_text_length(&focus)?;
         let state = &mut self.s.file.window.state;
-        if state.focus.is_some() {
-            state.select = false;
-            state.selection = selection;
-            self.s.file.window.touch();
+        state.select = false;
+        state.selection = Some(selection_range(start, end, length));
+        self.s.file.window.touch();
+        if length == 0 {
+            return Err(ErrorCode::INVALID.into());
         }
         Ok(())
     }

@@ -234,6 +234,25 @@ pub(crate) struct DocumentState {
     /// The worker left a portal field, possibly keeping the row selected.
     /// Until the next frame only the exit trigger needs the old editor.
     pub portal_field_exit_pending: bool,
+    /// The worker left the field of the record whose editor has the
+    /// keyboard (Go to Field [], a portal row selected), and its exit
+    /// triggers ran there. The next frame releases the editor without
+    /// running them again.
+    pub local_field_exit_pending: bool,
+    /// The field a script's window update last put in `focus` in Browse.
+    /// While `focus` still names it, its editor has not taken the keyboard
+    /// yet and a script starting meanwhile on that layout and record
+    /// starts in that field. `end_frame` lets it go.
+    pub scripted_focus: Option<ScriptedFocus>,
+    /// This frame painted the current record, its records read
+    /// (`painted_current`).
+    painted_record: bool,
+    /// This frame could not tell yet whether some of what it painted
+    /// shows (`visibility_undecided`).
+    undecided: bool,
+    /// The editor of the record's own field that had the keyboard when
+    /// this window last painted.
+    field_editor: Option<egui::Id>,
     /// The related field editor whose text a script's Go to Field [Select]
     /// selects as it gets the focus.
     related_select: Option<egui::Id>,
@@ -674,6 +693,20 @@ pub(crate) struct RelatedField {
     pub table: u64,
     pub row: RelatedRow,
     pub field: u64,
+}
+
+/// A field of the record a script's window update put the focus in
+/// (`DocumentState::focus`), before its editor takes it (#1527).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct ScriptedFocus {
+    pub field: String,
+    /// The layout and record the script asked on.
+    pub layout: Option<u32>,
+    pub record: Option<i64>,
+    /// The script typed into the field (an insert step, the worker's
+    /// `WindowState::typing`): a step that leaves it validates and saves
+    /// it.
+    pub typing: bool,
 }
 
 /// Field object `field` in row `row` (from 1) of its portal on record
@@ -1964,11 +1997,22 @@ impl DocumentState {
         Some(records)
     }
 
+    /// This frame painted the current record (its form, its List view row
+    /// or one of its objects), whatever it shows, with its records read:
+    /// a field a script asked for that this frame does not draw cannot
+    /// take the focus (`end_frame`).
+    fn painted_current(&mut self, session: &Session) {
+        if !session.is_loading_records() {
+            self.painted_record = true;
+        }
+    }
+
     /// What this frame paints cannot tell yet whether some of it shows (a
     /// hide condition's data, a portal's rows on their way): a waiting
     /// click's row and button, and a held related field's editor, may
     /// still show, so they keep waiting.
     fn visibility_undecided(&mut self) {
+        self.undecided = true;
         if let Some(wait) = &mut self.portal_click {
             wait.seen = true;
         }
@@ -2113,6 +2157,7 @@ impl DocumentState {
         self.seen_object = None;
         self.seen_related = None;
         self.related_editor = None;
+        self.field_editor = None;
         self.waiting_portal_set = false;
         if let Some(editor) = &mut self.editor_selection {
             editor.focused = false;
@@ -2120,24 +2165,32 @@ impl DocumentState {
     }
 
     /// The worker already ran the field's exit triggers, and selected a
-    /// whole row or left the portal (`portal_field_exit_pending`). Release
-    /// the old editor in its own viewport before it can take the row back,
-    /// without firing that exit a second time.
-    pub(crate) fn leave_portal_editor(&mut self, ctx: &egui::Context) {
-        if self.portal_field_exit_pending {
-            if let Some(id) = self.related_editor.take() {
-                ctx.memory_mut(|memory| memory.surrender_focus(id));
-            }
-            self.active = None;
+    /// whole row or left the portal (`portal_field_exit_pending`), or left
+    /// the record's own field (`local_field_exit_pending`). Release the old
+    /// editor in its own viewport before it can take the row or the field
+    /// back, without firing that exit a second time.
+    pub(crate) fn leave_exited_editor(&mut self, ctx: &egui::Context) {
+        let editor = if self.portal_field_exit_pending {
             self.active_related = None;
-            self.painted_object = None;
             self.portal_selection = None;
+            self.related_editor.take()
+        } else if self.local_field_exit_pending {
+            self.field_editor.take()
+        } else {
+            return;
+        };
+        if let Some(id) = editor {
+            ctx.memory_mut(|memory| memory.surrender_focus(id));
         }
+        self.active = None;
+        self.painted_object = None;
     }
 
     /// A frame starts: focus and edits are seen again.
     pub fn begin_frame(&mut self) {
         self.previous_button = self.pressed_button.take();
+        self.painted_record = false;
+        self.undecided = false;
         self.row_clicked = false;
         self.left_portal = false;
         self.background_click = false;
@@ -2251,10 +2304,28 @@ impl DocumentState {
             self.seen_active = Some(selection.field.clone());
             self.seen_object = Some(selection.object);
         }
+        // A field a script asked for whose editor this frame did not draw
+        // (`focus` still names it) cannot take the focus once a frame
+        // painted the current record with what it shows decided (hidden,
+        // not on the layout); nor once another editor took the keyboard.
+        // The request goes, and a script no longer starts in that field
+        // (#1527). One its editor took is no longer waiting.
+        if let Some(requested) = self.scripted_focus.take() {
+            if self.focus.as_ref() == Some(&requested.field) {
+                let elsewhere = self.seen_active.is_some() && self.seen_active != self.active;
+                if (self.painted_record && !self.undecided) || elsewhere {
+                    self.focus = None;
+                    self.select_all = false;
+                } else {
+                    self.scripted_focus = Some(requested);
+                }
+            }
+        }
         let changed = std::mem::take(&mut self.changed);
         let painted = std::mem::replace(&mut self.painted_object, self.seen_object);
         self.active_object = self.seen_object;
         self.portal_field_exit_pending = false;
+        self.local_field_exit_pending = false;
         let was_related = std::mem::replace(&mut self.active_related, self.seen_related);
         // The focus went from one object of a field to another of it, or
         // from one related record's row to another's in one portal.
@@ -2495,6 +2566,7 @@ impl DocumentState {
         if response.has_focus() && current {
             self.seen_active = Some(field.to_owned());
             self.seen_object = object;
+            self.field_editor = Some(response.id);
             self.scroll.focused(field, response.id);
             let state = egui::TextEdit::load_state(&response.ctx, response.id);
             // A control that is not a text editor (a set's button, a pop-up
@@ -3899,10 +3971,12 @@ fn show_document(
                         } else {
                             0.0
                         };
-                    let below_body = layout.parts.iter().any(|body| {
-                        body.kind() == om_layout::PartKind::Body && part.top >= body.bottom()
-                    });
-                    let top = part.top as f32 + if below_body { growth.y } else { 0.0 };
+                    let top = part.top as f32
+                        + if layout.below_body(part.top) {
+                            growth.y
+                        } else {
+                            0.0
+                        };
                     let rect =
                         Rect::from_min_size(origin + vec2(0.0, top), vec2(area.width(), height));
                     paint_styled_box(
@@ -3972,6 +4046,8 @@ fn show_document(
                         &mut visited,
                     );
                 }
+                // Also a form with no object painted the current record.
+                state.painted_current(session);
                 state.empty_field_click = None;
                 if background.clicked() {
                     state.drop_portal_click();
@@ -4593,6 +4669,10 @@ fn paint_part(
 ) {
     let layout = &document.layout;
     let current = part.kind() == om_layout::PartKind::Body && record_index == session.current;
+    // Also a List view row with no object painted the current record.
+    if current {
+        state.painted_current(session);
+    }
     paint_styled_box(
         ui,
         (&state.layout_cache, layout),
@@ -4741,14 +4821,15 @@ fn paint_portal_web_viewers(
             object.kind(),
             ObjectKind::TabControl | ObjectKind::SlideControl
         ) {
-            let panels: Vec<_> = children
-                .iter()
-                .filter_map(|id| state.layout_cache.object(layout, *id))
-                .filter(|o| matches!(o.kind(), ObjectKind::TabPanel | ObjectKind::SlidePanel))
-                .collect();
-            let active = selected_panel(state, layout, object, &panels);
-            let panel_ids: Vec<u64> = panels.iter().map(|p| p.id).collect();
-            children.retain(|id| !panel_ids.contains(id) || *id == active);
+            // Only the front panel draws, as in `paint_object`. A listed
+            // panel that is not the control's own can never be the front.
+            let active = selected_panel(state, layout, object);
+            children.retain(|&id| {
+                Some(id) == active
+                    || !state.layout_cache.object(layout, id).is_some_and(|o| {
+                        matches!(o.kind(), ObjectKind::TabPanel | ObjectKind::SlidePanel)
+                    })
+            });
         }
         pending.extend(children.iter().rev().map(|&child| (child, depth + 1)));
     }
@@ -5493,6 +5574,9 @@ fn paint_object_repetition(
     if !state.layout_cache.on_layout(layout, id) {
         return;
     }
+    if portal.is_none() && record_index == session.current {
+        state.painted_current(session);
+    }
     // A popover shows only while its button holds it open, and only on the
     // current record (layout-model.md 5.3).
     if object.kind() == ObjectKind::Popover {
@@ -6133,16 +6217,13 @@ fn paint_object_repetition(
             return;
         }
         ObjectKind::TabControl | ObjectKind::SlideControl => {
-            let panels: Vec<_> = object
-                .children
-                .iter()
-                .filter_map(|id| state.layout_cache.object(layout, *id))
-                .filter(|o| matches!(o.kind(), ObjectKind::TabPanel | ObjectKind::SlidePanel))
-                .collect();
+            let panels: Vec<_> = om_layout::panels::control_panels(object, |id| {
+                state.layout_cache.object(layout, id)
+            })
+            .collect();
             // Drawing a default is not a change of selection. Inserting
             // it in the map would expire session calculations on first paint.
-            let active = selected_panel(state, layout, object, &panels);
-            let mut selected = active;
+            let active = selected_panel(state, layout, object);
             let clip = ui.clip_rect();
             let contents = if !finding && object.kind() == ObjectKind::SlideControl {
                 slide::paint_contents(ui, layout, object, rect)
@@ -6152,10 +6233,11 @@ fn paint_object_repetition(
             if let Some(contents) = contents {
                 ui.set_clip_rect(clip.intersect(contents));
             }
+            // A listed panel that is not one of `panels` never draws.
             for &child in &object.children {
                 if state.layout_cache.object(layout, child).is_some_and(|o| {
                     matches!(o.kind(), ObjectKind::TabPanel | ObjectKind::SlidePanel)
-                }) && child != active
+                }) && Some(child) != active
                 {
                     continue;
                 }
@@ -6177,6 +6259,12 @@ fn paint_object_repetition(
             if contents.is_some() {
                 ui.set_clip_rect(clip);
             }
+            // With no front panel the control has no panels of its own, so
+            // there are no tabs or dots to draw.
+            let Some(active) = active else {
+                return;
+            };
+            let mut selected = active;
             if object.kind() == ObjectKind::TabControl {
                 let focus_record = session
                     .current_record()
@@ -10099,18 +10187,14 @@ fn svg_root_content_offset(svg: &str) -> Option<usize> {
     }
 }
 
-fn selected_panel(
-    state: &DocumentState,
-    layout: &Layout,
-    control: &LayoutObject,
-    panels: &[&LayoutObject],
-) -> u64 {
+/// None when the control has no panels of its own. Not 0: a decoded
+/// object can have id 0, and it may be another control's panel.
+fn selected_panel(state: &DocumentState, layout: &Layout, control: &LayoutObject) -> Option<u64> {
     om_data::host::layout_objects::window_panel(
         control,
         state.panels.get(&(layout.id, control.id)).copied(),
-        panels.iter().map(|p| p.id),
+        |id| state.layout_cache.object(layout, id),
     )
-    .unwrap_or(0)
 }
 
 fn tab_headers(
@@ -10847,6 +10931,19 @@ fn resized_bounds(layout: &Layout, id: u64, mut growth: egui::Vec2) -> Option<Re
     let mut rect = Rect::NOTHING;
     for object in chain.into_iter().rev() {
         let bounds = object.bounds.as_ref()?;
+        // Fixed parts keep their height. Only those below the body move.
+        if object.parent.is_none() && growth.y > 0.0 {
+            let top = layout.form_part_top(object)?;
+            if layout.below_body(top) {
+                origin.y = growth.y;
+                growth.y = 0.0;
+            } else if layout
+                .part_at(top)
+                .is_some_and(|p| p.kind() != om_layout::PartKind::Body)
+            {
+                growth.y = 0.0;
+            }
+        }
         let mut local = Rect::from_min_max(
             pos2(bounds.left as f32, bounds.top as f32),
             pos2(bounds.right as f32, bounds.bottom as f32),
@@ -12035,6 +12132,47 @@ mod tests {
         assert_eq!(
             resized_bounds(&layout, 2, vec2(80.0, 60.0)),
             Some(Rect::from_min_max(pos2(100.0, 100.0), pos2(200.0, 150.0)))
+        );
+    }
+
+    #[test]
+    fn a_footer_moves_with_the_body_but_does_not_grow_with_it() {
+        let layout = Layout {
+            parts: vec![
+                om_layout::Part {
+                    part_type: 4,
+                    height: 20.0,
+                    ..Default::default()
+                },
+                om_layout::Part {
+                    part_type: 7,
+                    top: 20.0,
+                    height: 100.0,
+                    ..Default::default()
+                },
+            ],
+            objects: om_layout::ObjectStore {
+                objects: vec![
+                    object(1, None, 0x30000000),
+                    object(2, None, 0xf0000000),
+                    object(3, Some(2), 0xc0000000),
+                ],
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let bounds = |id| resized_bounds(&layout, id, vec2(80.0, 60.0)).unwrap();
+        assert_eq!(
+            bounds(1),
+            Rect::from_min_max(pos2(10.0, 80.0), pos2(110.0, 130.0))
+        );
+        assert_eq!(
+            bounds(2),
+            Rect::from_min_max(pos2(10.0, 80.0), pos2(190.0, 130.0))
+        );
+        assert_eq!(
+            bounds(3),
+            Rect::from_min_max(pos2(100.0, 100.0), pos2(200.0, 150.0))
         );
     }
 

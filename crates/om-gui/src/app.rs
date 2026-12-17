@@ -2012,7 +2012,7 @@ impl OpenMakerApp {
                 .schema()
                 .and_then(|schema| schema.authenticated_account.set_access.as_ref()),
             records: self.browse_commands(),
-            partial: self.w.found_set.is_some_and(|set| set.found < set.total),
+            partial: self.w.found_set.is_some_and(|set| set.partial),
             // Held edits wait for Keep or Discard My Changes, which
             // refuses every other command until then.
             revert_record: input
@@ -2309,9 +2309,10 @@ impl OpenMakerApp {
             }
         }
         self.w.document.begun_rows = begun;
-        // A script that selected a whole row or left the portal: the old
-        // editor must not take its row back in this frame.
-        self.w.document.leave_portal_editor(&ctx);
+        // A script that selected a whole row, left the portal or left the
+        // record's own field: the old editor must not take its row or its
+        // field back in this frame.
+        self.w.document.leave_exited_editor(&ctx);
         self.take_keystrokes(&ctx);
         let scroll_context = self.scroll_context();
         let zoom = self.w.document.zoom.percent();
@@ -4498,11 +4499,17 @@ impl OpenMakerApp {
                     actions.push(Action::ZoomOut);
                 }
             }
+            // The Records menu's availability: a disabled Show All does
+            // nothing, so it commits no edit either.
+            let available = |step| {
+                menubar::records_command(self.browse_commands(), self.w.session.as_ref(), step)
+            };
             if browse
                 && input.consume_shortcut(&KeyboardShortcut::new(
                     Modifiers::COMMAND.plus(Modifiers::SHIFT),
                     Key::T,
                 ))
+                && available(steps::OMIT_MULTIPLE)
             {
                 actions.push(Action::Step(steps::OMIT_MULTIPLE, 0));
             }
@@ -4513,7 +4520,9 @@ impl OpenMakerApp {
                     (Key::R, steps::MODIFY_LAST_FIND),
                     (Key::S, steps::SORT_RECORDS),
                 ] {
-                    if input.consume_shortcut(&KeyboardShortcut::new(Modifiers::COMMAND, key)) {
+                    if input.consume_shortcut(&KeyboardShortcut::new(Modifiers::COMMAND, key))
+                        && available(step)
+                    {
                         actions.push(Action::Step(step, 0));
                     }
                 }
@@ -4968,6 +4977,8 @@ impl OpenMakerApp {
             create: self.w.record_capabilities.create && !self.w.document.pending,
             delete: self.delete_enabled(),
             current_record: self.delete_target().is_some(),
+            partial: self.w.found_set.map(|set| set.partial),
+            sorted: self.w.found_set.map(|set| set.sorted),
         }
     }
 
@@ -5724,6 +5735,13 @@ impl OpenMakerApp {
                 // it was ever shown: until then the window's view is the
                 // previous layout's and is not recorded for it.
                 let schema = self.w.calcs.schema().map(AsRef::as_ref);
+                // Another table's found set is unknown until its page
+                // tells it, not the table left's (Show All, Unsort).
+                if self.w.session.as_ref().is_some_and(|session| {
+                    session.layout != Some(layout_id) && !session.shares_table(layout_id, schema)
+                }) {
+                    self.w.found_set = None;
+                }
                 let key = self
                     .w
                     .session
@@ -8127,11 +8145,13 @@ impl OpenMakerApp {
                         .collect();
                     self.w.calcs.page_read(generation, table, &records);
                 }
-                // Only the page the window waits for tells its found set.
-                let primary = session.pending == Some(key);
+                // A page the window waits for tells its found set, a list
+                // row's range as well as the current record's: another
+                // user's new or deleted record changes what it leaves out.
+                let awaited = session.awaits(key);
                 match session.accept_page_with(key, result, no_access) {
                     Ok(next) => {
-                        if let Some(found) = found.filter(|_| primary) {
+                        if let Some(found) = found.filter(|_| awaited) {
                             self.w.found_set = Some(found);
                         }
                         self.request_page(ctx, next);
@@ -9605,6 +9625,197 @@ mod tests {
         app.w = window_with_records(1, &["Ada"]);
         app.windows = vec![window_with_records(2, &["Bob", "Cy"])];
         app
+    }
+
+    /// Records > Show All Records and Unsort are on only when they would
+    /// change the found set, as in FileMaker Pro 26.1.1 (script-runtime.md
+    /// 6.2): Show All for a set that leaves records out, Unsort for a
+    /// sorted one, each whatever the other condition is. The shortcuts
+    /// follow the menu, so a disabled Show All commits nothing.
+    #[test]
+    fn show_all_and_unsort_need_a_found_set_they_would_change() {
+        use crate::menu_record::{Recorder, Row};
+        use om_data::found::FoundSet;
+        let ctx = egui::Context::default();
+        let mut app = two_record_windows();
+        let menu_item = |app: &OpenMakerApp, item: &str| {
+            let mut state = None;
+            app.with_menu_context(&ctx, true, false, None, |context| {
+                menubar::menus(context, &mut Vec::new(), &mut |title, rows| {
+                    if title != "Records" {
+                        return;
+                    }
+                    let mut chosen = None;
+                    let mut menu = Recorder::new(title.into(), &mut chosen, true, false);
+                    rows(&mut menu);
+                    for row in menu.rows {
+                        match row {
+                            Row::Item { label, enabled, .. } if label == item => {
+                                state = Some(enabled);
+                            }
+                            _ => {}
+                        }
+                    }
+                });
+            });
+            state.unwrap()
+        };
+        let records_menu =
+            |app: &OpenMakerApp| (menu_item(app, "Show All Records"), menu_item(app, "Unsort"));
+        let pressed = |app: &OpenMakerApp, key, step| {
+            let mut actions = Vec::new();
+            let input = egui::RawInput {
+                events: vec![egui::Event::Key {
+                    key,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: Modifiers::COMMAND,
+                }],
+                ..Default::default()
+            };
+            ctx.run_ui(input, |ui| app.shortcuts(ui, &mut actions))
+                .drop_without_applying_deltas();
+            actions.contains(&Action::Step(step, 0))
+        };
+        let command_j = |app: &OpenMakerApp| pressed(app, Key::J, steps::SHOW_ALL);
+        let set = |found, sorted, partial| {
+            Some(FoundSet {
+                found,
+                total: 2,
+                sorted,
+                partial,
+            })
+        };
+        // (found set, Show All, Unsort); None: its size not read yet.
+        for (found_set, show_all, unsort) in [
+            (set(2, false, false), false, false),
+            (set(1, false, true), true, false),
+            (set(2, true, false), false, true),
+            (set(1, true, true), true, true),
+            // Go to List of Records naming a record twice: the table's
+            // count, and a record left out.
+            (set(2, false, true), true, false),
+            (None, true, true),
+        ] {
+            app.w.found_set = found_set;
+            assert_eq!(records_menu(&app), (show_all, unsort), "{found_set:?}");
+            assert_eq!(command_j(&app), show_all, "{found_set:?}");
+        }
+
+        // Another layout of the table keeps its found set. Another
+        // table's is unknown until its page tells it: Show All is on, and
+        // Unsort waits for a record, as Omit and Sort do.
+        let mut schema = om_data::host::CalcSchema::new("Contacts", om_data::calc::Locale::en_us());
+        schema.add_table(0x8001, "Contacts");
+        schema.add_table(0x8002, "Tasks");
+        for (layout, occurrence, table) in [
+            (1, 0xd00001, 0x8001),
+            (2, 0xd00002, 0x8001),
+            (3, 0xd00003, 0x8002),
+        ] {
+            schema.add_occurrence(occurrence, format!("Occurrence {layout}"), table);
+            schema.add_layout(layout, format!("Layout {layout}"), Some(occurrence));
+        }
+        app.w.calcs.set_schema(Some(std::sync::Arc::new(schema)));
+        let full = set(2, false, false);
+        app.w.found_set = full;
+        app.apply(&ctx, Action::SelectLayout(2));
+        assert_eq!(app.w.found_set, full);
+        app.apply(&ctx, Action::SelectLayout(3));
+        assert_eq!(app.w.found_set, None);
+        assert_eq!(records_menu(&app), (true, false), "no page yet");
+        assert!(command_j(&app));
+        // A script's found set is the table it leaves the window on; with
+        // none, the table left's goes.
+        let script_goes_to = |app: &mut OpenMakerApp, layout, found_set| {
+            let mut state = app.window_state();
+            state.layout = Some(layout);
+            let update = crate::scripting::WindowUpdate {
+                file: app.w.file_id,
+                state,
+                data_changed: false,
+                refreshed: false,
+                objects: Vec::new(),
+                scroll: Vec::new(),
+                fronted: Vec::new(),
+                originals: Default::default(),
+                found_set,
+                background: false,
+            };
+            app.apply_window(&ctx, update);
+        };
+        let found = set(1, true, true);
+        script_goes_to(&mut app, 1, Some(found));
+        assert_eq!(app.w.found_set, found);
+        script_goes_to(&mut app, 3, None);
+        assert_eq!(app.w.found_set, None);
+
+        // A list row's page tells the found set too, while the current
+        // record stays on the first page: another user added a record the
+        // sorted 50 leave out. A range asked for before a reload does not.
+        let names: Vec<String> = (1..=25).map(|n| format!("Row {n}")).collect();
+        app.w = window_with_records(1, &names.iter().map(String::as_str).collect::<Vec<_>>());
+        let session = app.w.session.as_mut().unwrap();
+        session.page.as_mut().unwrap().data.total = 50;
+        let stale = session.request_range(30).unwrap();
+        let primary = session.refresh();
+        let range = session.request_range(30).unwrap();
+        app.w.found_set = Some(FoundSet {
+            found: 50,
+            total: 50,
+            sorted: true,
+            partial: false,
+        });
+        let grown = Some(FoundSet {
+            found: 50,
+            total: 51,
+            sorted: true,
+            partial: true,
+        });
+        let epoch = app.epoch;
+        let row_page = |key| worker::Response {
+            epoch,
+            window: 1,
+            reply: Reply::Records {
+                key,
+                result: Ok(om_data::RecordPage {
+                    versions: Default::default(),
+                    fields: vec![om_data::Field {
+                        name: "Name".into(),
+                        kind: om_data::FieldKind::Text,
+                    }],
+                    records: (26..=50)
+                        .map(|id| om_data::Record {
+                            id,
+                            values: vec![Some(format!("Row {id}"))],
+                        })
+                        .collect(),
+                    total: 50,
+                }),
+                found: grown,
+                no_access: Default::default(),
+                generation: None,
+            },
+        };
+        app.on_response(&ctx, row_page(stale));
+        assert_eq!(records_menu(&app), (false, true), "range before a reload");
+        app.on_response(&ctx, row_page(range));
+        assert_eq!(app.w.found_set, grown);
+        let session = app.w.session.as_ref().unwrap();
+        assert_eq!((session.current, session.pending), (0, primary));
+        assert_eq!(records_menu(&app), (true, true));
+        assert!(command_j(&app));
+
+        // Omit Record and Sort Records, and Command-T and Command-S, need
+        // a record.
+        for (names, on) in [(&["Ada"][..], true), (&[][..], false)] {
+            app.w = window_with_records(1, names);
+            assert_eq!(menu_item(&app, "Omit Record"), on);
+            assert_eq!(menu_item(&app, "Sort Records..."), on);
+            assert_eq!(pressed(&app, Key::T, steps::OMIT_RECORD), on);
+            assert_eq!(pressed(&app, Key::S, steps::SORT_RECORDS), on);
+        }
     }
 
     #[test]
@@ -11159,6 +11370,51 @@ mod tests {
         let back = app.workspace.as_ref().unwrap();
         assert!(back.owns(1));
         assert_eq!(state(back), (false, true, None));
+    }
+
+    #[test]
+    fn a_workspace_run_brings_continue_forward_only_while_the_workspace_has_focus() {
+        let workspace = crate::script_workspace::ScriptWorkspace::viewport();
+        for (seconds, focused, raise) in [
+            (None, true, true),
+            (Some(2.0), true, false),
+            (None, false, false),
+        ] {
+            let ctx = egui::Context::default();
+            let mut app = two_record_windows();
+            let (worker, _jobs) = worker::Worker::capture_jobs();
+            app.worker = worker;
+            app.workspace = Some(crate::script_workspace::tests::drafted(app.w.file_id));
+            let mut input = egui::RawInput::default();
+            input.viewports.entry(workspace).or_default().focused = Some(true);
+            ctx.run_ui(input.clone(), |_| app.apply(&ctx, Action::RunScript(5)))
+                .drop_without_applying_deltas();
+            input.viewports.get_mut(&workspace).unwrap().focused = Some(focused);
+            input
+                .viewports
+                .entry(egui::ViewportId::ROOT)
+                .or_default()
+                .minimized = Some(true);
+            let output = ctx.run_ui(input, |_| {
+                app.on_response(
+                    &ctx,
+                    worker::Response {
+                        epoch: app.epoch,
+                        window: app.w.id,
+                        reply: Reply::Script(crate::scripting::ScriptEvent::Paused {
+                            seconds,
+                            allow_abort: true,
+                            message: None,
+                        }),
+                    },
+                );
+                app.present_window(&ctx);
+            });
+            let commands = &output.viewport_output[&egui::ViewportId::ROOT].commands;
+            assert_eq!(commands.contains(&ViewportCommand::Minimized(false)), raise);
+            assert_eq!(commands.contains(&ViewportCommand::Focus), raise);
+            output.drop_without_applying_deltas();
+        }
     }
 
     #[test]
