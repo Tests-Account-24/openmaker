@@ -694,6 +694,27 @@ visible navigation dot in Browse selects its slide panel. The dots use
 the slide control's stored sizes, insets and normal and active colors.
 Slide panel contents use their own fill and border and clip their children
 to the contents frame.
+A tab or slide control's panels are the children it lists that exist, are
+its own panel kind (tab panels of a tab control, slide panels of a slide
+control) and name it as their parent. Browse, the Layout canvas, scripted
+field traversal, `GetLayoutObjectAttribute`, Preview, Print and PDF choose
+the front panel among these only. With a malformed list (a missing id,
+another control's panel, or tab and slide panels mixed) each view chooses
+from the same panels. A listed panel that is not the control's own never
+shows through it. Browse does not draw it there. When its parent is a
+control that does not claim it, or its parent is missing, the Layout canvas
+does not draw it or what it holds either, and traversal does not enter its
+fields. A panel whose parent is a group (the first container listing it in
+the file) still draws through the group in Browse and on the canvas, even
+when a control also lists it. Reports skip one that names another parent and
+refuse a slide panel in a tab control. The order of choice still
+differs by view, as for a well-formed control: after the window's own
+choice, Browse, traversal, reports and `GetLayoutObjectAttribute` take the
+default panel before the saved current one, while the Layout canvas and a
+calculation without a window take the current one first. So with
+children 2, 3 and a missing 7, default 3 and current 2, Browse shows 3 and
+the Layout canvas 2. How FileMaker treats a malformed list is unmeasured;
+this is OpenMaker's choice.
 Browse shows no authoring part tabs or object kind captions.
 
 - Browse and the Layout canvas draw Text labels and buttons turned by a

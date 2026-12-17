@@ -1160,7 +1160,8 @@ front tab: the one picked in Browse (Preview, its page plan included, reads
 the window's choice, Print and Save Records as PDF the script's window
 snapshot; a window New Window opens starts with none picked), else, as
 Browse first shows it, its default panel, else its current one, else its
-first.
+first, among the control's own panels
+([desktop-client.md](desktop-client.md#browse-mode)).
 
 - The control's frame, then the front panel in its active state (7), what
   the panel holds, and then every tab: each at its stored left edge and
