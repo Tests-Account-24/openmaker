@@ -2264,7 +2264,11 @@ OpenMaker cannot keep the two apart
 Both edits commit or revert together. OpenMaker refuses other
 existing drafts (3), such as assignments to two fields, a
 [second insert](https://github.com/OpenMaker-Dev/openmaker/issues/2317)
-into the row or a value the user typed there. It also refuses a
+into the row after a script selects it again, or a value the user
+typed there. A second insert into the field the first left entered
+writes through that field's editor instead, as an insert into a field
+entered on a saved portal row does ([status](#status-2026-10-29)); it
+replaces the assignment as the editor's baseline. It also refuses a
 changed match key or a row whose position no longer matches its
 identity (3).
 

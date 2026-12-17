@@ -2992,6 +2992,16 @@ fn related_totals_read_the_first_draft_then_the_saved_amount_until_commit() {
             ),
         ]
     });
+    // Script 24 up to its insert, a pause for the window to show it,
+    // then a second insert into the price it left entered.
+    let mut reinsert = insert.clone();
+    reinsert.set_calculation(0, Some(&fixture::calc("14")));
+    let mut insert_again_over_assignment = insert_over_assignment[..5].to_vec();
+    insert_again_over_assignment.extend([
+        ScriptStep::new(62),
+        reinsert,
+        reading(r#""again " & Get ( LastError ) & "|" & Notes::Amount"#),
+    ]);
     let mut replace = insert.clone();
     replace.set_calculation(0, Some(&fixture::calc("9")));
     let mut units = insert.clone();
@@ -3407,6 +3417,11 @@ fn related_totals_read_the_first_draft_then_the_saved_amount_until_commit() {
             25,
             "Insert stored price over assignment",
             insert_stored_over_assignment,
+        ),
+        fixture::script(
+            26,
+            "Insert again over assigned price",
+            insert_again_over_assignment,
         ),
     ]);
     fixture::add_field(
@@ -4221,6 +4236,44 @@ fn related_totals_read_the_first_draft_then_the_saved_amount_until_commit() {
             assert_eq!(amounts(), expected);
         }
     }
+
+    // A second insert into the price, without selecting the row again,
+    // replaces the assignment as the editor's baseline. Typing the
+    // assigned 12 over it is still the user's change, and a commit
+    // stores it (inferred).
+    let shown = |app: &App, price: &str| {
+        shows_price(app, price) || shows_price(app, &format!("${price}.00"))
+    };
+    let mut expected = amounts();
+    expected[stored.unwrap()] = Some("12".into());
+    common::open_menu(&mut app, "Scripts");
+    common::click(&mut app, "Insert again over assigned price");
+    common::wait_for_label(&mut app, "assigned 51");
+    common::click(&mut app, "OK");
+    common::wait_for_label(&mut app, "Script paused");
+    common::wait_until(&mut app, "the first insert", |app| shown(app, "5"));
+    common::click(&mut app, "Continue");
+    common::wait_for_label(&mut app, "again 0|14");
+    common::click(&mut app, "OK");
+    common::wait_until(&mut app, "the second insert", |app| {
+        !app.state().script_running() && shown(app, "14")
+    });
+    app.query_all_by_role_and_label(egui::Role::TextInput, "Notes::Amount")
+        .find(|n| matches!(n.accesskit_node().value().as_deref(), Some("14" | "$14.00")))
+        .unwrap()
+        .focus();
+    app.run_steps(3);
+    type_value(&mut app, "12");
+    app.run_steps(3);
+    assert!(shows_price(&app, "12"));
+    assert!(common::unsaved(&app));
+    common::save_record(&mut app);
+    common::wait_for_label(&mut app, "Saving in state 2");
+    common::click(&mut app, "OK");
+    common::wait_until(&mut app, "the saved price", |app| {
+        app.state().is_settled() && !app.state().script_running() && !common::unsaved(app)
+    });
+    assert_eq!(amounts(), expected);
 }
 
 fn local_first_related(probe: RelatedProbe) {
