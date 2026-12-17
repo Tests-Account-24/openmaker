@@ -268,6 +268,9 @@ pub(crate) enum Check {
     /// [`apply`] holds the items of each leaf it copies whose bytes cannot
     /// prove their order to each other (`Pages::follows`).
     WriteOrder,
+    /// [`apply`] fails where it releases one page twice: a page its tree
+    /// reaches at two places, copied or dropped at both.
+    WriteOnce,
     /// A draft's net-edit walk (`diff::Outside`) holds each leaf it enters
     /// to its range.
     WalkRange,

@@ -156,6 +156,12 @@ pub(crate) fn apply_with<S: PageStore + ?Sized, E: EntryPages>(
     }
     // Every entry that changes the tree rewrites its root.
     materialize(&mut cx, &mut tree.slot, tree.level, true)?;
+    if kept(Check::WriteOnce) {
+        if let Some((number, hash)) = released_twice(&cx.released) {
+            let why = Fault::Malformed("a page its tree reaches at two places");
+            return Err(fault(number, hash, why));
+        }
+    }
     let new = write_slot(entry, out, tree.slot, tree.level)?;
     for (number, hash, how) in &cx.released {
         out.release(*number, hash, *how)?;
@@ -164,6 +170,21 @@ pub(crate) fn apply_with<S: PageStore + ?Sized, E: EntryPages>(
         page: new.page,
         hash: new.hash,
     })
+}
+
+/// A page `released` names twice, if there is one: a page the version the
+/// entry read reaches at two places, which the entry copied or dropped at
+/// both. Where a version reaches each page once, the entry releases each
+/// page once; one released twice the page store would refuse at the
+/// entry's commit, as a page it cannot free twice. Found before anything
+/// is written, it fails as malformed, naming the page, as a read that
+/// meets the page out of its range does (format section 2.6, "What a
+/// write sees"). One sort of the numbers released, a few for most entries.
+fn released_twice(released: &[(PageNo, Hash, Release)]) -> Option<(PageNo, Hash)> {
+    let mut numbers: Vec<PageNo> = released.iter().map(|r| r.0).collect();
+    numbers.sort_unstable();
+    let twice = numbers.windows(2).find(|pair| pair[0] == pair[1])?[0];
+    released.iter().find(|r| r.0 == twice).map(|r| (r.0, r.1))
 }
 
 #[cfg(test)]

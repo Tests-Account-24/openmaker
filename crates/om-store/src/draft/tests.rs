@@ -1661,11 +1661,12 @@ fn a_key_that_does_not_decode_fails_the_walk() {
 
 /// The write side's checks of #1656, all of them: left out, the write is
 /// what it was before them.
-const WRITE_CHECKS: [tree::Check; 7] = [
+const WRITE_CHECKS: [tree::Check; 8] = [
     tree::Check::WriteSeek,
     tree::Check::WriteRange,
     tree::Check::WriteEdge,
     tree::Check::WriteOrder,
+    tree::Check::WriteOnce,
     tree::Check::WalkRange,
     tree::Check::WalkOrder,
     tree::Check::WalkOnce,
@@ -2290,6 +2291,23 @@ fn review_versions() -> Vec<ReviewVersion> {
             vec![put("~f")],
             "ok, and the new version does not read: ",
             (vec![1], NOT_FOLLOWING_TEXT),
+            false,
+        ),
+        // One leaf at two places, copied at the first and dropped whole at
+        // the second.
+        (
+            "4: a leaf at two places, copied at one and dropped at the other",
+            index_of(
+                vec![
+                    leaf_of(&["k", "k/a"]),
+                    Shape::Again(vec![0]),
+                    leaf_of(&["k/u", "z"]),
+                ],
+                &["k/m", "k/t"],
+            ),
+            vec![del("k")],
+            "the page store failed: ",
+            (vec![0], "a page its tree reaches at two places"),
             false,
         ),
     ]

@@ -663,7 +663,14 @@ the draft is as it was, and no entry is made of it. The pages it enters:
   the end of the edge is the one the delete copies next, on the way to
   the last key it removed (the first, downward), held to its range as
   above. It does not enter a child a delete drops whole, nor a leaf no
-  search of its keys reaches.
+  search of its keys reaches. A page the entry copies or drops at two
+  places (one the version reaches twice) it would release twice: before
+  it writes anything, the entry fails as malformed, naming the page ("a
+  page its tree reaches at two places"). A page it copies or drops at
+  one of its places only it releases once, and the new version still
+  refers to the page at the other: an entry alone does not see that,
+  and a draft's walk only where it passes the page at both places
+  (below).
 - **A draft's net edits** (6.7, "What the walk reads"). Every leaf of
   the two versions outside the subtrees they share: those the draft
   wrote, and those of the view's version it replaced or removed, the
