@@ -965,6 +965,15 @@ and filenames have not been compared with FileMaker's PDF.
   and kept at most at 300 pixels an inch of their printed size and 8,192
   pixels a side, once per data, frame, format and turn in a document or Preview
   session. One picture pixel is one point before scaling, as in Browse.
+- Save Records as PDF and Print keep at most 512 MiB of decoded container
+  pictures, since a Page Setup scale above 100% multiplies what each one
+  holds. Past that budget the least recently used picture goes: once the
+  page that shows it is written, it is embedded and its samples are freed.
+  A picture shown again after it went is decoded again and refers to the
+  image already embedded, so the document still holds each picture once.
+  A page draws all its pictures, however large. A document within the
+  budget is written as before, byte for byte. Preview keeps every
+  container picture it showed until its pictures are cleared.
 - A container field keeps its frame when it slides: it does not shrink.
 
 For a fixed field outside a portal, Preview, PDF and Print also turn a
