@@ -5126,10 +5126,16 @@ Server engine (11.3, 11.5)
   record's cell is read: the current request's criterion, except for an
   unstored calculation or a repetition above 1
   ([#2485](https://github.com/OpenMaker-Dev/openmaker/issues/2485)). A
-  sort key read counts, a relationship's sort order among them, since the
-  order picks the related record a calculation reads. Counting the rows
+  sort key read counts where the order picks what a calculation uses, as
+  a relationship's order does for a direct reference to the first of two
+  or more related records, the active portal row's record,
+  `GetNthRecord`, `List`, `Last`, and `Max` and `Min` (which keep the
+  first of values that compare equal). It does not for a set of one
+  record, or for `Average`, `Count`, `StDev`, `StDevP`, `Sum`, `Variance`
+  and `VarianceP` over a related field, whose result is the same in any
+  order; the cells they aggregate still count. Nor does counting the rows
   of the active portal, which Replace Field Contents does again on each
-  record, does not: no step's value comes from it. FileMaker
+  record: no step's value comes from it. FileMaker
   reads these cells; the refusal is OpenMaker's (AGENTS.md rule 5), and
   what FileMaker Server does with such a cell is unmeasured. So is which
   related record comes first when a relationship sorts by such a cell,

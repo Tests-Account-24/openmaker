@@ -2624,8 +2624,9 @@ fn server_replace_field_contents_revalidates_the_portal_on_each_record() {
     // Ship's note b-note now holds a Body the server cannot read, a lone
     // surrogate, by which the portal's rows are sorted on each visit to
     // Ship. A serial replacement reads no field, so that sort refuses
-    // nothing. A calculation that reads the row's Body (b-note's, read as
-    // empty and sorted first) is refused at Ship.
+    // nothing; nor does Count of the notes' Task, the same in any order.
+    // A calculation that reads the row's Body (b-note's, read as empty and
+    // sorted first) is refused at Ship.
     let surrogate = [0x0e, 0xd8, 0].map(|b| b ^ 0x5a).to_vec();
     let note = [
         uint_segment(NOTES),
@@ -2647,11 +2648,37 @@ fn server_replace_field_contents_revalidates_the_portal_on_each_record() {
             script(id, "Replace past an unreadable sort key", steps).encode(),
         );
     }
+    let count = replaced(Vec::new(), COUNT, 3, "Count ( Notes::Task )", row);
+    let only = replaced(Vec::new(), COUNT, 3, "Length ( Notes::Task )", row);
+    for (id, steps) in [(24, count), (25, only)] {
+        root.put(
+            &[&[17], &[5], &uint_segment(id)],
+            script(id, "Replace past an unused sort key", steps).encode(),
+        );
+    }
     let file = TempFile::from_tree("psos-replace-portal-unread", &root);
     let port = server::start(&file);
     let (mut client, _) = server::logged_in(port, "client");
     assert_eq!(run(&mut client, 22), (0, "0/1/20,22,24,26".into()));
+    assert_eq!(run(&mut client, 24), (0, "0/0/1,2,0,0".into()));
     assert_eq!(run(&mut client, 23), (3, "3/0/w,Ship,alpha,".into()));
+
+    // With a-note moved to another task, b-note is Ship's only note: a
+    // single record, which its unreadable sort key puts in no order.
+    let task = [
+        uint_segment(NOTES),
+        vec![5],
+        serial::encode(3),
+        uint_segment(TASK),
+    ];
+    root.put(
+        &[&task[0], &task[1], &task[2], &task[3]],
+        text_node(&[], "other"),
+    );
+    let file = TempFile::from_tree("psos-replace-unread-single", &root);
+    let port = server::start(&file);
+    let (mut client, _) = server::logged_in(port, "client");
+    assert_eq!(run(&mut client, 25), (0, "0/0/11,4,0,0".into()));
 }
 
 /// A related sort can loop: a sort field of another table's occurrence is

@@ -228,19 +228,25 @@ impl ServerHost {
         // A key read as empty because its cell cannot be read is noted
         // ([`ServerHost::note_unread`]): the order decides which related
         // record a calculation reads, which may be the very record whose
-        // cell it was.
-        let mut keyed = Vec::with_capacity(records.len());
-        for (i, record) in records.into_iter().enumerate() {
-            // A key may evaluate a calculation or follow a relationship.
-            if i % super::ABORT_CHECK == 0 && self.aborted() {
-                return Err(ErrorCode::CANCELED);
+        // cell it was. A single record is in no order: its keys are read
+        // for their errors, unnoted.
+        let single = records.len() < 2;
+        let key = || {
+            let mut keyed = Vec::with_capacity(records.len());
+            for (i, record) in records.into_iter().enumerate() {
+                // A key may evaluate a calculation or follow a relationship.
+                if i % super::ABORT_CHECK == 0 && self.aborted() {
+                    return Err(ErrorCode::CANCELED);
+                }
+                let keys = levels
+                    .iter()
+                    .map(|level| self.level_key(occurrence, record, level))
+                    .collect::<Result<Vec<_>, _>>()?;
+                keyed.push((record, keys));
             }
-            let keys = levels
-                .iter()
-                .map(|level| self.level_key(occurrence, record, level))
-                .collect::<Result<Vec<_>, _>>()?;
-            keyed.push((record, keys));
-        }
+            Ok(keyed)
+        };
+        let mut keyed = if single { self.unnoted(key) } else { key() }?;
         let cx = self.cx();
         keyed.sort_by(|(a_id, a), (b_id, b)| {
             levels

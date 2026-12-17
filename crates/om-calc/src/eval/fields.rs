@@ -93,6 +93,14 @@ pub(super) fn is_aggregate(op: Opcode) -> bool {
     matches!(op.0, 0x7f..=0x85 | 0x87 | 0xa0 | 0xa1)
 }
 
+/// The aggregates whose result does not depend on the order of the values
+/// (`Average`, `Count`, `StDev`, `StDevP`, `Sum`, `Variance`, `VarianceP`):
+/// not `List`, nor `Max` and `Min`, which keep the first of values that
+/// compare equal.
+fn is_unordered(op: Opcode) -> bool {
+    matches!(op.0, 0x7f | 0x80 | 0x83..=0x85 | 0xa0 | 0xa1)
+}
+
 impl Solver<'_> {
     /// A field reference of the formula. Without a current record every
     /// field reference ends the evaluation with error 1224 (calc-values.md
@@ -414,9 +422,13 @@ impl Solver<'_> {
         let Some((from, record)) = self.host.relationship_origin(&self.context, occurrence) else {
             return Ok(Vec::new());
         };
-        let mut records = self
-            .host
-            .aggregate_records(from, record, occurrence, field, None)?;
+        let mut records = if is_unordered(op) {
+            self.host
+                .unordered_records(from, record, occurrence, field, None)?
+        } else {
+            self.host
+                .aggregate_records(from, record, occurrence, field, None)?
+        };
         if op == opc::LIST {
             self.host
                 .append_list_drafts(from, record, FieldId { occurrence, field }, &mut records);

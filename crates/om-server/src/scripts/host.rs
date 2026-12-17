@@ -3443,11 +3443,12 @@ impl ServerHost {
         }
     }
 
-    /// `read`, which the host makes for its own purposes (counting the
-    /// active portal's rows) and not for a step's value: a cell it reads
-    /// that cannot be read is not noted ([`Self::note_unread`]), and one a
-    /// calculation of the step read before stays noted. Not a sort's keys:
-    /// a relationship's order picks the related record a calculation reads.
+    /// `read`, which no step's value is computed from (counting the active
+    /// portal's rows, the keys of a sort whose order decides nothing): a
+    /// cell it reads that cannot be read is not noted
+    /// ([`Self::note_unread`]), and one a calculation of the step read
+    /// before stays noted. Other sorts' keys are noted: a relationship's
+    /// order picks the related record a calculation reads.
     fn unnoted<T>(&self, read: impl FnOnce() -> T) -> T {
         let noted = self.read_unreadable.get();
         let out = read();
@@ -4452,13 +4453,20 @@ impl CalcHost for ServerHost {
         record: u64,
         related: u64,
     ) -> Result<Vec<u64>, CalcError> {
-        if !self.may_view() {
-            return Err(CalcError::from_code(NO_PRIVILEGES).expect("nonzero"));
-        }
-        if record == NO_RECORD {
-            return Ok(Vec::new());
-        }
-        self.related_set(occurrence, record, related)
+        self.related_records_for(occurrence, record, related, true)
+    }
+
+    /// Their order decides nothing: a key the relationship's sort reads is
+    /// not noted ([`Self::related_set_for`]).
+    fn unordered_records(
+        &mut self,
+        occurrence: u64,
+        record: u64,
+        related: u64,
+        _field: u64,
+        _variables: Option<(&Variables, &Variables)>,
+    ) -> Result<Vec<u64>, CalcError> {
+        self.related_records_for(occurrence, record, related, false)
     }
 
     fn custom_function(&self, id: u64) -> Option<Arc<om_calc::eval::CustomFunction>> {
@@ -4534,6 +4542,25 @@ impl CalcHost for ServerHost {
 }
 
 impl ServerHost {
+    /// The records of `related` related to `record` of `occurrence` that a
+    /// step's calculation reads, its order used only when `ordered`
+    /// ([`Self::related_set_for`]); none for [`NO_RECORD`].
+    fn related_records_for(
+        &self,
+        occurrence: u64,
+        record: u64,
+        related: u64,
+        ordered: bool,
+    ) -> Result<Vec<u64>, CalcError> {
+        if !self.may_view() {
+            return Err(CalcError::from_code(NO_PRIVILEGES).expect("nonzero"));
+        }
+        if record == NO_RECORD {
+            return Ok(Vec::new());
+        }
+        self.related_set_for(occurrence, record, related, ordered)
+    }
+
     /// `Get ( selector )`: the session, its window and the server.
     fn get_value(&self, selector: u8) -> Value {
         use selector::*;
