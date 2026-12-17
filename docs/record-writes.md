@@ -2781,8 +2781,13 @@ the starting occurrence, must be as FileMaker Pro writes them. It holds:
   would never see the record: one without (`13`, hours alone; `1/2/26
   1:30 PM`, a two-digit year) refuses the write with 3. So does a
   related cell whose stored text the host cannot read (malformed bytes),
-  which is not copied as empty. A related date, time or timestamp field
-  holding text that is not of its type refuses the write with error 3
+  which is not copied as empty, also when the transaction holds the
+  related record. On OpenMaker Server that includes styled Text, which
+  its scripts cannot read yet
+  ([#1428](https://github.com/OpenMaker-Dev/openmaker/issues/1428)), so
+  a server lookup of a styled Text cell refuses with 3. A related date,
+  time or timestamp field holding text that is not of its type refuses
+  the write with error 3
   (the desktop reads it as an invalid date or as text, OpenMaker
   Server's scripts as `?`; FileMaker copies a date field's text). What
   FileMaker copies between other

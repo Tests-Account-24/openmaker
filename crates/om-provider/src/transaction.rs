@@ -64,15 +64,15 @@
 //! commit yet: related_owner.rs keeps each commit to one file.
 
 use super::records::{
-    apply_values, entered, expected_values, mod_count_value, stored_record, text_values,
+    apply_values, entered, expected_values, held_row, mod_count_value, stored_record, text_values,
     CurrentSet, Origin, MOD_COUNT, RECORD_MISSING, STALE_RECORD,
 };
 use super::*;
 use crate::preview::Stamp;
 use om_data::found::code;
 use om_data::rules::{
-    error, Entry, HeldRecords, HistoryAtCreation, RecordEnvironment, WriteContext, WriteMode,
-    Written,
+    error, Entry, HeldRecords, HeldRow, HistoryAtCreation, RecordEnvironment, WriteContext,
+    WriteMode, Written,
 };
 use om_data::runtime::TransactionOptions;
 use om_data::FieldChanges;
@@ -1471,14 +1471,16 @@ impl NativeProvider {
                     (node, later)
                 }
             };
-            let mut row = text_values(&stored_record(record, &node));
+            let mut row = held_row(&stored_record(record, &node));
             for (cell, value) in over {
+                // A held value or clearing replaces the stored cell, read or not.
+                row.unread.remove(&cell);
                 match value {
-                    Some(text) => row.insert(cell, text),
-                    None => row.remove(&cell),
+                    Some(text) => row.cells.insert(cell, text),
+                    None => row.cells.remove(&cell),
                 };
             }
-            held.hold(table, record, row);
+            held.hold_row(table, record, row);
         }
         Ok(Some(std::sync::Arc::new(held)))
     }
@@ -1489,7 +1491,7 @@ impl NativeProvider {
     fn prepared_row(
         read_tables: Option<&BTreeSet<u64>>,
         prepared: Option<&Prepared>,
-    ) -> Option<(u64, u64, BTreeMap<u64, String>)> {
+    ) -> Option<(u64, u64, HeldRow)> {
         let prepared = prepared?;
         let node = prepared.node.as_ref()?;
         read_tables
@@ -1498,7 +1500,7 @@ impl NativeProvider {
                 (
                     prepared.table.id,
                     prepared.record,
-                    text_values(&stored_record(prepared.record, node)),
+                    held_row(&stored_record(prepared.record, node)),
                 )
             })
     }
@@ -4491,7 +4493,7 @@ impl NativeProvider {
         // The last prepared record's row, put into the overlay when the next
         // record begins: its environment, which shares the overlay, is gone
         // then, so the overlay changes in place instead of being copied.
-        let mut pending: Option<(u64, u64, BTreeMap<u64, String>)> = None;
+        let mut pending: Option<(u64, u64, HeldRow)> = None;
         // Every record computed so far, as the commit writes it, the other
         // participants' among them: what a related-values list reads of
         // them (related_lists.rs), kept when a table checks one.
@@ -4505,7 +4507,7 @@ impl NativeProvider {
         while done.len() < transaction.order.len() {
             if let Some((table, record, row)) = pending.take() {
                 std::sync::Arc::make_mut(overlay.get_or_insert_with(Default::default))
-                    .hold(table, record, row);
+                    .hold_row(table, record, row);
             }
             let mut next = None;
             for key in transaction.order.iter().filter(|key| !done.contains(key)) {
@@ -4625,7 +4627,7 @@ impl NativeProvider {
                 prepared.push(ready);
                 pending = Self::prepared_row(Some(&read_tables), prepared.last());
                 if let Some((table, record, row)) = Self::prepared_row(kept, prepared.last()) {
-                    computed.hold(table, record, row);
+                    computed.hold_row(table, record, row);
                 }
                 continue;
             }
@@ -4716,12 +4718,14 @@ impl NativeProvider {
                 None => (OwnedNode::leaf(record_key, vec![write::COMMIT_NEW]), 0),
                 Some(mod_count) => {
                     if ready.changed_fields.is_empty() {
-                        // Even an unchanged dependency has a final row.
+                        // Even an unchanged dependency has a final row: its
+                        // stored one, the cells it cannot read among them.
+                        let row = held_row(&stored_record(record, &node));
                         if read_tables.contains(&table) {
-                            pending = Some((table, record, existing.clone()));
+                            pending = Some((table, record, row.clone()));
                         }
                         if lists {
-                            computed.hold(table, record, existing.clone());
+                            computed.hold_row(table, record, row);
                         }
                         continue;
                     }
@@ -4767,7 +4771,7 @@ impl NativeProvider {
             });
             pending = Self::prepared_row(Some(&read_tables), prepared.last());
             if let Some((table, record, row)) = Self::prepared_row(kept, prepared.last()) {
-                computed.hold(table, record, row);
+                computed.hold_row(table, record, row);
             }
         }
         Ok(prepared)

@@ -617,7 +617,11 @@ fn time_and_timestamp_lookups_copy_their_stored_text_in_a_local_file() {
 /// cannot key (`13`) is not stored where a Find would miss it. The index is
 /// built on demand by a Find before the write; a time and a timestamp the
 /// index keys (`13:30`, `1/2/2026 13:30`) are copied and found after
-/// reopening.
+/// reopening. In the `held` cases one transaction renames both the note
+/// and the task, and the lookup reads the note as the commit prepared it
+/// (`held-note-first`; `held-note-unchanged`, its name set to what it was)
+/// or as the transaction holds it (`held-task-first`): the commit refuses
+/// with 3 and neither record changes.
 #[test]
 fn time_lookups_refuse_what_they_cannot_copy_in_a_local_file() {
     use fixture::{BODY, NAME, NOTES, NOTES_OCCURRENCE, OCCURRENCE};
@@ -643,24 +647,43 @@ fn time_lookups_refuse_what_they_cannot_copy_in_a_local_file() {
         let page = provider.records(tasks, 0, 10).unwrap();
         Ok::<_, Option<i32>>(page.records.iter().map(|r| r.id).collect::<Vec<_>>())
     };
-    for (tag, when, made, copied) in [
+    let unread = || OwnedNode::leaf(Vec::new(), vec![0x54]);
+    for (tag, when, made, copied, held) in [
+        ("unread", text_cell("13:45:30"), unread(), None, &[][..]),
         (
-            "unread",
+            "held-note-first",
             text_cell("13:45:30"),
-            OwnedNode::leaf(Vec::new(), vec![0x54]),
+            unread(),
             None,
+            &[("Notes", "Hello"), ("Tasks", "Hello")],
+        ),
+        (
+            "held-note-unchanged",
+            text_cell("13:45:30"),
+            unread(),
+            None,
+            &[("Notes", "Hi"), ("Tasks", "Hi")],
+        ),
+        (
+            "held-task-first",
+            text_cell("13:45:30"),
+            unread(),
+            None,
+            &[("Tasks", "Hello"), ("Notes", "Hello")],
         ),
         (
             "unkeyed",
             text_cell("13"),
             text_cell("1/2/2026 13:30"),
             None,
+            &[],
         ),
         (
             "kept",
             text_cell("13:30"),
             text_cell("1/2/2026 13:30"),
             Some(("13:30", "1/2/2026 13:30")),
+            &[],
         ),
     ] {
         let path = folder.file(&format!("{tag}.fmp12"), PASSWORD, |root| {
@@ -702,21 +725,45 @@ fn time_lookups_refuse_what_they_cannot_copy_in_a_local_file() {
             Ok(vec![2]),
             "{tag}"
         );
-        let written = provider.update_record(tasks, 2, name("Hi"));
+        let notes = layout(&mut provider, "Notes");
+        let written = if held.is_empty() {
+            provider.update_record(tasks, 2, name("Hi")).map(drop)
+        } else {
+            provider
+                .begin_transaction(TransactionOptions::default())
+                .unwrap();
+            for &(table, value) in held {
+                let (layout, record, field) = match table {
+                    "Notes" => (notes, 1, "Body"),
+                    _ => (tasks, 2, "Name"),
+                };
+                let change = FieldChanges::from([(field.to_owned(), Some(value.to_owned()))]);
+                provider.update_record(layout, record, change).unwrap();
+            }
+            provider.commit_transaction(false)
+        };
         match copied {
-            None => assert_eq!(written.unwrap_err().code, Some(3), "{tag}"),
+            None => assert_eq!(written.map_err(|e| e.code), Err(Some(3)), "{tag}"),
             Some(_) => assert!(written.is_ok(), "{tag}: {written:?}"),
         }
         provider.close();
         let mut provider = opened(&path);
-        let tasks = layout(&mut provider, "Tasks");
+        let (tasks, notes) = (
+            layout(&mut provider, "Tasks"),
+            layout(&mut provider, "Notes"),
+        );
         let page = provider.records(tasks, 0, 10).unwrap();
-        let (at, made) = copied.unwrap_or(("9:30:00", "1/1/2020 12:00:00"));
+        let (named, at, made) = match copied {
+            Some((at, made)) => ("Hi", at, made),
+            None => ("Ship", "9:30:00", "1/1/2020 12:00:00"),
+        };
         assert_eq!(
-            ["NoteAt", "NoteMade"].map(|field| text(&page, 2, field)),
-            [Some(at), Some(made)],
+            ["Name", "NoteAt", "NoteMade"].map(|field| text(&page, 2, field)),
+            [Some(named), Some(at), Some(made)],
             "{tag}"
         );
+        let page = provider.records(notes, 0, 10).unwrap();
+        assert_eq!(text(&page, 1, "Body"), Some("Hi"), "{tag}");
         let at = if copied.is_some() { "13:30" } else { "9:30" };
         assert_eq!(
             find(&mut provider, tasks, "NoteAt", at),

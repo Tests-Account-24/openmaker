@@ -1980,8 +1980,8 @@ fn set_match_fields_perform_lookups() {
 /// each as its stored text (auto-entry.md, Lookups, battery s43; the copy
 /// into a Text field is inferred). A Made cell whose text cannot be read
 /// (one byte of truncated SCSU) is not copied as empty over the task's
-/// NoteMade, as "copy empty" would: Set Field fails with 3 and the task
-/// keeps every value.
+/// NoteMade, as "copy empty" would: Set Field returns 0, Commit fails with
+/// 3 and the task keeps every value.
 #[test]
 fn set_match_fields_look_up_times() {
     use om_data::field_options::{Lookup, NoMatch};

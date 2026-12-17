@@ -2116,12 +2116,35 @@ impl CalcSource for LookupSource<'_> {
 /// for repetition n), in stored text; tables in the reading file's ids.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct HeldRecords {
-    tables: BTreeMap<u64, BTreeMap<u64, Option<BTreeMap<u64, String>>>>,
+    tables: BTreeMap<u64, BTreeMap<u64, Option<HeldRow>>>,
+}
+
+/// A held record's cells ([`HeldRecords::hold_row`]).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct HeldRow {
+    /// Its cells' stored text.
+    pub cells: BTreeMap<u64, String>,
+    /// Cells it stores whose text the host could not read
+    /// ([`RecordValues::unread`]). `cells` has no text for them, but they
+    /// are not empty: a lookup that would copy one refuses the write (3).
+    pub unread: BTreeSet<u64>,
 }
 
 impl HeldRecords {
     /// Record `record` of `table` holds `row` (every cell it has).
     pub fn hold(&mut self, table: u64, record: u64, row: BTreeMap<u64, String>) {
+        self.hold_row(
+            table,
+            record,
+            HeldRow {
+                cells: row,
+                unread: BTreeSet::new(),
+            },
+        );
+    }
+
+    /// [`Self::hold`], with the cells whose text the host could not read.
+    pub fn hold_row(&mut self, table: u64, record: u64, row: HeldRow) {
         self.tables
             .entry(table)
             .or_default()
@@ -2143,7 +2166,7 @@ impl HeldRecords {
             .is_some_and(|held| held.keys().any(|id| Some(*id) != record))
     }
 
-    fn of(&self, table: u64) -> Option<&BTreeMap<u64, Option<BTreeMap<u64, String>>>> {
+    fn of(&self, table: u64) -> Option<&BTreeMap<u64, Option<HeldRow>>> {
         self.tables.get(&table).filter(|held| !held.is_empty())
     }
 }
@@ -2181,12 +2204,15 @@ impl CalcSource for HeldSource<'_> {
         record: u64,
     ) -> Result<Option<Arc<RecordValues>>, om_calc::CalcError> {
         match self.held.of(table).and_then(|held| held.get(&record)) {
-            Some(Some(row)) => Ok(Some(Arc::new(row_values(
-                self.schema,
-                table,
-                row,
-                &self.cx,
-            )))),
+            Some(Some(row)) => {
+                let mut values = row_values(self.schema, table, &row.cells, &self.cx);
+                let defs = self.schema.table(table).map(|t| &t.fields);
+                for cell in &row.unread {
+                    let (field, rep) = table_cell(defs, *cell);
+                    values.set_unread(field, rep);
+                }
+                Ok(Some(Arc::new(values)))
+            }
             Some(None) => Ok(None),
             None => self.inner.record(table, record),
         }

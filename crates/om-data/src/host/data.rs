@@ -51,10 +51,10 @@ pub struct RecordValues {
     pub unreadable_cells: Option<Arc<BTreeSet<(u64, u32)>>>,
     /// Stored cells of any type, by (field, repetition), whose text the host
     /// could not read (a truncated or malformed value). A lookup that would
-    /// copy one refuses the write (3) rather than copy it as empty. An
-    /// unreadable Text cell on the desktop is also in `unreadable_cells`,
-    /// which fails a calculation that reads it; other calculations read
-    /// these cells as empty, as a cell not stored.
+    /// copy one refuses the write (3) rather than copy it as empty. The
+    /// desktop's record reader also puts an unreadable Text cell in
+    /// `unreadable_cells`, which fails a calculation that reads it; other
+    /// calculations read these cells as empty, as a cell not stored.
     pub unread: BTreeSet<(u64, u32)>,
 }
 

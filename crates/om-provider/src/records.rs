@@ -165,6 +165,24 @@ pub(super) fn text_values(record: &om_hbam::Record) -> BTreeMap<u64, String> {
         .collect()
 }
 
+/// [`text_values`] as a held row, with the cells it leaves out because
+/// their text cannot be read (`HeldRow::unread`): a related read in a
+/// transaction must not take them for empty.
+pub(super) fn held_row(record: &om_hbam::Record) -> om_data::rules::HeldRow {
+    let mut row = om_data::rules::HeldRow::default();
+    for (id, cell) in record.cells.iter().filter(|(id, _)| **id != MOD_COUNT) {
+        match stored_cell_text(cell) {
+            Some(text) => {
+                row.cells.insert(*id, text);
+            }
+            None => {
+                row.unread.insert(*id);
+            }
+        }
+    }
+    row
+}
+
 /// A styled cell is nested because the formatting subtree follows its
 /// text chunks. Give the ordinary chunk decoder just the text for field
 /// rules and finds, leaving the stored cell intact.
