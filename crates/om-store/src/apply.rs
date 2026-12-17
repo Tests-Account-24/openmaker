@@ -2103,10 +2103,10 @@ fn plan<S: PageStore + ?Sized>(
                 (None, false) => {}
                 (Some(_), false) => return Err(Refusal::NameTaken(name.clone()).into()),
                 (None, true) => return Err(Refusal::NothingToReplace(name.clone()).into()),
-                // The file the name names goes as a `file` entry's
-                // *removed* takes it, but for its name, which the new file
-                // takes: in this one application, so that the name never
-                // lacks a file (format section 5.2).
+                // The file the name names is removed as a `file` entry's
+                // *removed* removes it, but for its name row, which the new
+                // file's takes: in this one application, so that the name
+                // never lacks a file (format section 5.2).
                 (Some(old), true) => {
                     if let Some(&group) = state.groups_in(old)?.first() {
                         return Err(Refusal::FileInGroup { group }.into());

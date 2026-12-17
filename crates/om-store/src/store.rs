@@ -2148,8 +2148,8 @@ impl Store {
     /// version, which is durable then, and appends the entry again, once.
     /// When the newest kept checkpoint is of that version already (an
     /// open that replayed and appended nothing yet), no checkpoint is
-    /// taken ([`Store::checkpoint`]), and the entry fails with the refusal
-    /// it met: one would free room only by replacing the older kept
+    /// taken ([`Store::checkpoint`]), and the entry fails for the room it
+    /// lacked: one would free room only by replacing the older kept
     /// checkpoint, the fallback, with a copy of the newest (review of
     /// #1872, round 5, finding 2). Returns where the entry went and the
     /// checkpoints taken.
