@@ -265,6 +265,9 @@ pub(crate) enum Check {
     /// holds the separators down the widened edge to the separator the
     /// join removes (`write::edge_within`).
     WriteEdge,
+    /// [`apply`] holds the items of each leaf it copies whose bytes cannot
+    /// prove their order to each other (`Pages::follows`).
+    WriteOrder,
     /// A draft's net-edit walk (`diff::Outside`) holds each leaf it enters
     /// to its range.
     WalkRange,

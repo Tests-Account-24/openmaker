@@ -644,7 +644,10 @@ the draft is as it was, and no entry is made of it. The pages it enters:
   join of a page that shrank takes in. Each leaf of the version the
   entry read, entered by a search or to copy it, is held to the range
   that version's pages give it, at every level, as a cursor reading that
-  version holds a leaf it enters. Each page the entry has not copied
+  version holds a leaf it enters; and a leaf it copies whose bytes cannot
+  prove its keys in order, each item to the one before it, as a cursor
+  stepping across the leaf compares them (the copy's searches, splits and
+  joins rely on that order). Each page the entry has not copied
   keeps where it lies in that version, so what the entry's working copy
   has made of the pages above by then does not enter into it: a delete
   widens ranges there (the children it drops whole leave their range to
@@ -688,16 +691,18 @@ does, and its net edits are the one put it made; a put of `aa` enters `a
 d` and fails. Nor does a write see what no read checks: a node without
 its parent, or keys out of order inside a leaf whose bytes cannot prove
 their order and which the write searches without copying (a cursor
-compares only the items it steps across). `tree::check` finds every
+compares only the items it steps across; a leaf the write copies it
+holds to their order, above). `tree::check` finds every
 disagreement, reading the whole tree. On a tree whose pages agree the
 checks change nothing a write does, and cost comparisons: at most two
-keys a level for each leaf entered; where a join takes in an emptied
-index page, the index pages down the edge it widens read and each of
-their separators compared; and in the walk one key where it crosses
-into a leaf and one for each item of a leaf whose bytes do not prove its
-keys' order; a shared subtree is marked passed in the lookup the walk
-makes of it anyway. A seek past a leaf that holds nothing at or
-after its key reads the next leaf, which the lookup before did not.
+keys a level for each leaf entered; one for each item of a leaf it
+copies whose bytes do not prove its keys' order; where a join takes in
+an emptied index page, the index pages down the edge it widens read and
+each of their separators compared; and in the walk one key where it
+crosses into a leaf and one for each item of a leaf whose bytes do not
+prove its keys' order; a shared subtree is marked passed in the lookup
+the walk makes of it anyway. A seek past a leaf that holds nothing at
+or after its key reads the next leaf, which the lookup before did not.
 
 ### 2.7 The shape rules
 

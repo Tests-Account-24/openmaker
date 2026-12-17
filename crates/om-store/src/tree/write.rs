@@ -35,8 +35,8 @@ use std::cmp::Ordering;
 use std::sync::Arc;
 
 use super::key;
-use super::read::{partition, KeyAt, Origin, Pages, Parent, Result, Way};
-use super::{check_edits, fault, kept, Check, Edit, Error, Node, Root};
+use super::read::{partition, KeyAt, Origin, Pages, Parent, Result, Way, NOT_FOLLOWING};
+use super::{check_edits, fault, kept, Check, Direction, Edit, Error, Node, Root};
 use crate::page::{
     self, Builder, EntryPages, Fault, Hash, Page, PageKind, PageNo, PageStore, Release,
     CHILD_FOOTPRINT, KIND_BOTH, KIND_LIST, KIND_VALUE, MAX_LEVEL, OVERFLOW_DATA, SPILL_INLINE,
@@ -533,7 +533,11 @@ fn page_of<S: PageStore + ?Sized>(
 /// entry has not touched it yet. A leaf read is held first to the range
 /// the version it was read from gives it there, as a cursor reading that
 /// version holds a leaf it enters (`Pages::in_range`), whatever the
-/// working copy has made of the pages above it since.
+/// working copy has made of the pages above it since; and, where its
+/// bytes cannot prove its keys in order (`Page::keys_ordered`), each item
+/// to the one before it (`Pages::follows`), as a cursor stepping across
+/// it compares them. The copy's searches, splits and joins rely on that
+/// order, and a leaf written from it would keep a key out of order.
 fn materialize<'a, S: PageStore + ?Sized>(
     cx: &mut Cx<'_, S>,
     slot: &'a mut Slot,
@@ -546,6 +550,17 @@ fn materialize<'a, S: PageStore + ?Sized>(
         if level == 0 && kept(Check::WriteRange) {
             cx.pages
                 .in_range(Way::from(origin.as_ref()).steps(), &page)?;
+        }
+        if level == 0 && !page.keys_ordered() && kept(Check::WriteOrder) {
+            for i in 1..page.count() {
+                if !cx
+                    .pages
+                    .follows(&page, i - 1, &page, i, Direction::Forward)?
+                {
+                    let why = Fault::Malformed(NOT_FOLLOWING);
+                    return Err(fault(page.number(), page.hash(), why));
+                }
+            }
         }
         let node = decode(&page, origin)?;
         cx.released.push((r.page, r.hash, Release::Copied));

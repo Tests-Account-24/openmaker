@@ -1661,10 +1661,11 @@ fn a_key_that_does_not_decode_fails_the_walk() {
 
 /// The write side's checks of #1656, all of them: left out, the write is
 /// what it was before them.
-const WRITE_CHECKS: [tree::Check; 6] = [
+const WRITE_CHECKS: [tree::Check; 7] = [
     tree::Check::WriteSeek,
     tree::Check::WriteRange,
     tree::Check::WriteEdge,
+    tree::Check::WriteOrder,
     tree::Check::WalkRange,
     tree::Check::WalkOrder,
     tree::Check::WalkOnce,
@@ -2280,6 +2281,15 @@ fn review_versions() -> Vec<ReviewVersion> {
             vec![del("~q")],
             "ok, and the new version does not read: ",
             (vec![0], beyond),
+            false,
+        ),
+        // A put copies a leaf of long keys out of order.
+        (
+            "3: a put copies a leaf of long keys out of order",
+            index_of(vec![leaf_of(&["a"]), leaf_of(&["~c", "~a", "~e"])], &["p"]),
+            vec![put("~f")],
+            "ok, and the new version does not read: ",
+            (vec![1], NOT_FOLLOWING_TEXT),
             false,
         ),
     ]
