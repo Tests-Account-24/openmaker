@@ -5668,10 +5668,10 @@ impl FieldSteps for ServerHost {
         let value = if target.select_all || into_container {
             value
         } else {
-            let old = self.value_of(field).unwrap_or_else(|_| Value::empty_text());
             let cx = self.cx();
             let inserted = value.to_text(&cx);
             if inserted.is_plain() {
+                let old = self.value_of(field).unwrap_or_else(|_| Value::empty_text());
                 let mut text = old.to_text(&cx).into_string();
                 text.push_str(inserted.as_str());
                 Value::text(text)
@@ -5679,7 +5679,16 @@ impl FieldSteps for ServerHost {
                 // Text with character styles keeps them after the field's
                 // own styled text: a record's field refuses it (3,
                 // [`Self::store_value`]) rather than store the text alone,
-                // and a global keeps it (#2389).
+                // and a global keeps it (#2389). A global has its value
+                // without a current record too, read as a calculation
+                // reads it; a failed read is the step's error, before
+                // anything is stored.
+                let old = match self.value_of(field) {
+                    Err(HostError::Error(ErrorCode::RECORD_MISSING)) => self
+                        .read_field(field.occurrence, NO_RECORD, field.field, field.repetition)
+                        .map_err(|e| HostError::Error(ErrorCode(e.code())))?,
+                    old => old?,
+                };
                 let mut text = old.to_text(&cx);
                 text.push(&inserted);
                 Value::Text(text)

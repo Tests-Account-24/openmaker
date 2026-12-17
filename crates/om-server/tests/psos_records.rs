@@ -2454,7 +2454,7 @@ fn a_calculation_over_a_cell_the_server_cannot_read_is_refused() {
 /// alone; a global keeps the styled value for the session
 /// ([#1990](https://github.com/OpenMaker-Dev/openmaker/issues/1990)).
 /// Insert Calculated Result appends it the same way, after a global's own
-/// styled text
+/// styled text, also with no current record
 /// ([#2389](https://github.com/OpenMaker-Dev/openmaker/issues/2389)).
 #[test]
 fn a_styled_value_is_refused_in_a_record_and_kept_in_a_global() {
@@ -2479,8 +2479,21 @@ fn a_styled_value_is_refused_in_a_record_and_kept_in_a_global() {
         insert(NAME, blue),
         set_var("$inserted", "Get ( LastError )"),
         insert(fixture::SETTING, blue),
+        set_var(
+            "$r",
+            &format!(
+                r#"$name & "|" & $global & "|" & $inserted & "|" & Get ( LastError ) & "|" & Tasks::Name & "|" & Tasks::Setting & "|" & {} & "|" & {}"#,
+                css("FF0000"),
+                css("0000FF"),
+            ),
+        ),
+        // With no current record (Show All Records, Show Omitted Only).
+        fixture::set_field(fixture::SETTING, red),
+        ScriptStep::new(23),
+        ScriptStep::new(27),
+        insert(fixture::SETTING, blue),
         exit_with(&format!(
-            r#"$name & "|" & $global & "|" & $inserted & "|" & Get ( LastError ) & "|" & Tasks::Name & "|" & Tasks::Setting & "|" & {} & "|" & {}"#,
+            r#"$r & "/" & Get ( LastError ) & "|" & Get ( FoundCount ) & "|" & Tasks::Setting & "|" & {} & "|" & {}"#,
             css("FF0000"),
             css("0000FF"),
         )),
@@ -2492,7 +2505,10 @@ fn a_styled_value_is_refused_in_a_record_and_kept_in_a_global() {
     let file = TempFile::from_tree("psos-styled-value", &root);
     let port = server::start(&file);
     let (mut client, _) = server::logged_in(port, "client");
-    assert_eq!(run(&mut client, 8).1, "3|0|3|0|Write tests|Redblue|1|1");
+    assert_eq!(
+        run(&mut client, 8).1,
+        "3|0|3|0|Write tests|Redblue|1|1/0|0|Redblue|1|1"
+    );
 }
 
 /// A new record's looked-up value read before its commit (#474) is not
