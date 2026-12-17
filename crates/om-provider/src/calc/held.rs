@@ -52,11 +52,20 @@ pub(super) fn apply(
                 continue;
             }
             for rep in 1..=field.repetitions {
-                let Some(held) = cell_key(field.id, rep).and_then(|key| cells.get(&key)) else {
+                let Some(cell) = cell_key(field.id, rep) else {
                     continue;
                 };
-                let text = held.as_deref().unwrap_or_default();
-                values.set(field.id, rep, stored_value(text, field.value_type, &cx));
+                match cells.text(cell) {
+                    Ok(Some(text)) => {
+                        values.set(field.id, rep, stored_value(&text, field.value_type, &cx))
+                    }
+                    Ok(None) => {}
+                    Err(_) => {
+                        // A failed read must not expose the saved value.
+                        Arc::make_mut(values.unavailable_fields.get_or_insert_with(Arc::default))
+                            .insert(field.id);
+                    }
+                }
             }
         }
     }

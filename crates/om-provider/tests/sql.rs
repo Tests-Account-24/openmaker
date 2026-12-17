@@ -355,10 +355,48 @@ fn executes_sql_against_the_hosted_file() {
     assert_eq!(counts(), ["2", "2"]);
     provider.borrow_mut().revert_transaction().unwrap();
     assert_eq!(counts(), ["1", "1"]);
+    let saved = [["Write tests", "3"], ["Ship", "5"]];
+    assert_eq!(page(&mut provider.borrow_mut()), saved);
+
+    // An import updates an existing row. Both the script and the page's
+    // Peers calculation must find it under its imported name. A later
+    // edit replaces just the imported Count.
+    provider
+        .borrow_mut()
+        .begin_transaction(TransactionOptions::default())
+        .unwrap();
+    let cells = [
+        (NAME, Some("Ship".into())),
+        (fixture::COUNT, Some("42".into())),
+    ]
+    .into();
+    provider
+        .borrow_mut()
+        .import_record(layout, Some(1), &cells, true)
+        .unwrap();
+    assert_eq!(counts(), ["2", "2"]);
     assert_eq!(
         page(&mut provider.borrow_mut()),
-        [["Write tests", "3"], ["Ship", "5"]]
+        [["Ship", "47"], ["Ship", "47"]]
     );
+    let change = [("Count".to_owned(), Some("4".to_owned()))].into();
+    provider
+        .borrow_mut()
+        .update_record(layout, 1, change)
+        .unwrap();
+    assert_eq!(
+        page(&mut provider.borrow_mut()),
+        [["Ship", "9"], ["Ship", "9"]]
+    );
+    // An additional imported row has no stored record to read from.
+    provider
+        .borrow_mut()
+        .import_record(layout, None, &cells, true)
+        .unwrap();
+    assert_eq!(counts(), ["3", "3"]);
+    assert_eq!(page(&mut provider.borrow_mut()), [["Ship", "51"]; 3]);
+    provider.borrow_mut().revert_transaction().unwrap();
+    assert_eq!(page(&mut provider.borrow_mut()), saved);
     provider.borrow_mut().close();
 }
 
