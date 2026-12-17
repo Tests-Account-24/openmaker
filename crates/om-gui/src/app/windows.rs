@@ -1157,9 +1157,6 @@ impl OpenMakerApp {
         // The layout the file opened on, the blank page when the account
         // may not see it (#696).
         session.open_on(opened.window.layout);
-        // A file on this computer is one wherever it was opened from: its
-        // field exits apply auto-entry (`apply_auto_entry_on_field_exit`).
-        session.destination = (opened.context.local).map(crate::file_history::SavedFile::local);
         doc.session = Some(session);
         self.window_files.insert(doc.id, doc.file_id);
         self.windows.push(doc);

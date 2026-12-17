@@ -399,11 +399,6 @@ pub(crate) struct Uncommitted {
     /// (`DataProvider::begin_record_commit`), not on the host: the commit
     /// writes it, Revert releases it (#892).
     pub session: bool,
-    /// Set in each window the desktop gives a script: the user's input
-    /// in the record's fields stays the user's where the script leaves
-    /// the text as it was. A commit, a revert or leaving the record,
-    /// which reset this, ends that input.
-    pub ui_input: bool,
     /// The provider retained an all-file no-data receipt and issued scalar values.
     pub related_recoverable: bool,
     /// The sole existing-record attachment field prepared before acquisition.
@@ -1352,9 +1347,6 @@ impl Window {
             if session {
                 self.commit_session(provider, skip_validation)?;
             }
-            // Nothing to write, but the user's input the window has
-            // without a draft (a field typed back) is committed as it is.
-            self.state.uncommitted.ui_input = false;
             if std::mem::take(&mut self.state.uncommitted.discarded_related_draft) {
                 self.early_line_totals.clear();
             }

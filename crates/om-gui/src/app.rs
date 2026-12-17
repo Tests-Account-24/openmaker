@@ -10613,7 +10613,6 @@ mod tests {
                 owner: app.w.id,
                 seconds: None,
                 allow_abort: true,
-                skips_auto_entry: None,
             });
             app.script.paused = pause;
             app.error = alert();

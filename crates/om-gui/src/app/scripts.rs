@@ -32,7 +32,7 @@ mod scroll_drafts;
 
 mod keystrokes;
 mod transfer;
-use crate::document::{FieldExit, Focused, RelatedEdit, RelatedRow, SelectedRow};
+use crate::document::{Focused, RelatedEdit, RelatedRow, SelectedRow};
 use crate::scripting::{
     Answer, Cells, CloseFileEdits, Prompt, RelatedDraft, ScriptEvent, ScriptJob, SessionContext,
     Start, Uncommitted, View, WindowState, WindowUpdate,
@@ -206,9 +206,6 @@ pub(super) struct PausedScript {
     pub owner: u32,
     pub seconds: Option<f64>,
     pub allow_abort: bool,
-    /// The file whose open transaction the script paused in skips
-    /// auto-entry.
-    pub skips_auto_entry: Option<u64>,
 }
 
 /// How a pause ends: the answer the worker waits for.
@@ -527,7 +524,7 @@ impl OpenMakerApp {
             .map(|s| self.w.document.changes(s))
             .unwrap_or_default();
         let layout = session.and_then(|s| s.layout);
-        let (record, mut uncommitted, omitted_edit) = match self.script_edits() {
+        let (record, uncommitted, omitted_edit) = match self.script_edits() {
             Some((id, open)) => (Some(id), open.clone(), None),
             None => (
                 session.and_then(|s| s.current_record()).map(|(_, r)| r.id),
@@ -538,7 +535,6 @@ impl OpenMakerApp {
                     .map(|(l, r, _)| (*l, *r, self.w.script_edit_revision)),
             ),
         };
-        uncommitted.ui_input = true;
         WindowState {
             id: self.w.id,
             hidden: self.w.hidden,
@@ -628,7 +624,6 @@ impl OpenMakerApp {
             portal,
             uncommitted,
             omitted_edit,
-            input: (layout.zip(record)).map_or(0, |(l, r)| self.w.document.input(l, r)),
             title: self.w.title.clone(),
             toolbar: self.w.show_toolbar,
             toolbar_locked: self.w.toolbar_locked,
@@ -2321,8 +2316,7 @@ impl OpenMakerApp {
     }
 
     /// A typed field can show its measured auto-entry before the record
-    /// saves. Whether that changed the field's value, or made a field
-    /// typed back to its stored value an edit ([`FieldExit::held`]).
+    /// saves. Whether that changed the field's value.
     pub(super) fn apply_auto_entry_on_field_exit(
         &mut self,
         ctx: &egui::Context,
@@ -2331,16 +2325,6 @@ impl OpenMakerApp {
         if cfg!(any(target_os = "ios", target_os = "android"))
             || self.w.mode != Mode::Browse
             || self.w.document.left_related.is_some()
-        {
-            return false;
-        }
-        // Typing while a script paused in its Open Transaction with "Skip
-        // auto-enter options" stays as typed: the transaction's save
-        // skips the rule too.
-        if self
-            .script
-            .paused
-            .is_some_and(|p| p.skips_auto_entry == Some(self.w.file_id))
         {
             return false;
         }
@@ -2370,39 +2354,20 @@ impl OpenMakerApp {
         let Some(field) = table.fields.values().find(|field| field.name == name) else {
             return false;
         };
-        // The other Dates a limit on this one reads, as the window shows them.
-        let dates: BTreeMap<u64, String> =
-            om_data::rules::typed_date_limit_inputs(field, &schema.locale)
-                .filter_map(|id| {
-                    let other = table.fields.get(&id)?;
-                    Some((id, self.w.document.value(session, &other.name)?))
-                })
-                .collect();
         let changed = self
             .w
             .document
             .apply_typed_auto_entry(layout, record.id, name, |proposed| {
                 if proposed.is_empty() && field.value_type == om_data::calc::ValueType::Text {
-                    let shown = om_data::rules::typed_text_self_default(field)
+                    return om_data::rules::typed_text_self_default(field)
                         .filter(|value| !value.is_empty())
                         .map(str::to_owned);
-                    return FieldExit { shown, held: false };
                 }
                 if schema.locale_unreadable || field.value_type != om_data::calc::ValueType::Date {
-                    return FieldExit::default();
+                    return None;
                 }
                 let today = om_data::host::session::today(om_provider::local_utc_offset());
-                let locale = &schema.locale;
-                let shown = |input: &om_data::host::FieldDef| dates.get(&input.id).cloned();
-                let limit =
-                    om_data::rules::typed_date_limit(table, field, proposed, locale, today, shown);
-                let held = limit == Some(om_data::rules::TypedDate::Held);
-                let shown = om_data::rules::typed_date_self_clamp(field, proposed, locale, today)
-                    .or(match limit {
-                        Some(om_data::rules::TypedDate::Shown(text)) => Some(text),
-                        _ => None,
-                    });
-                FieldExit { shown, held }
+                om_data::rules::typed_date_self_clamp(field, proposed, &schema.locale, today)
             });
         if changed {
             ctx.request_repaint();
@@ -2940,7 +2905,6 @@ impl OpenMakerApp {
             ScriptEvent::Paused {
                 seconds,
                 allow_abort,
-                skips_auto_entry,
                 message,
             } => {
                 self.script.end_pause();
@@ -2948,7 +2912,6 @@ impl OpenMakerApp {
                     owner: self.w.id,
                     seconds,
                     allow_abort,
-                    skips_auto_entry,
                 });
                 if let Some(message) = message {
                     self.error = Some(message);
@@ -3608,17 +3571,6 @@ impl OpenMakerApp {
                     && state.omitted_edit == Some((layout, record, self.w.script_edit_revision)))
                 .then_some((layout, record))
             });
-        // The worker keeps no drafts of a record it left: it committed or
-        // reverted those the window gave it, also behind Freeze Window. A
-        // window it has not settled since the window's snapshot is as the
-        // user left it (`Uncommitted::ui_input`), and so is what the user
-        // put in after the snapshot.
-        if let Some((layout, record)) = (previous.layout.zip(previous.record))
-            .filter(|left| state.layout.zip(state.record) != Some(*left))
-            .filter(|_| !state.uncommitted.ui_input)
-        {
-            self.w.document.settle_record(layout, record, state.input);
-        }
         if let Some((layout, record)) = state
             .layout
             .zip(state.record)
@@ -3660,9 +3612,6 @@ impl OpenMakerApp {
             } else {
                 HashMap::new()
             };
-            // The user's input the script did not commit or revert.
-            let typing =
-                (state.uncommitted.ui_input).then(|| self.w.document.take_typing(layout, record));
             self.w.document.clear_record(layout, record);
             for (field, value) in &state.drafts {
                 let original = preserved
@@ -3683,9 +3632,6 @@ impl OpenMakerApp {
                     value.clone().unwrap_or_default(),
                     scripted,
                 );
-            }
-            if let Some(typing) = typing {
-                self.w.document.keep_typing(layout, record, typing);
             }
         }
         self.w.portal = state
@@ -4630,7 +4576,6 @@ mod queued_window_tests {
                 ScriptEvent::Paused {
                     seconds: None,
                     allow_abort: true,
-                    skips_auto_entry: None,
                     message: None,
                 }
             } else {
@@ -4816,7 +4761,6 @@ mod queued_window_tests {
             owner: 1,
             seconds: Some(1.0),
             allow_abort: true,
-            skips_auto_entry: None,
         });
         (app, jobs, token, request)
     }
@@ -6347,7 +6291,6 @@ mod queued_window_tests {
                 ScriptEvent::Paused {
                     seconds: None,
                     allow_abort: true,
-                    skips_auto_entry: None,
                     message: None,
                 },
             );

@@ -140,11 +140,6 @@ pub(crate) struct WindowState {
     /// Layout, record and revision of the edit the desktop left out of
     /// this snapshot. An empty reply cannot acknowledge that edit.
     pub omitted_edit: Option<(u32, i64, u64)>,
-    /// The latest of the user's input in the record's fields when the
-    /// desktop gave the window (`DocumentState::input`): a script that
-    /// commits, reverts or leaves the record settles that input, not
-    /// what the user put in while it ran.
-    pub input: u64,
     pub title: Option<String>,
     pub toolbar: bool,
     pub toolbar_locked: bool,
@@ -270,7 +265,6 @@ impl Default for WindowState {
             portal: None,
             uncommitted: window::Uncommitted::default(),
             omitted_edit: None,
-            input: 0,
             title: None,
             toolbar: true,
             toolbar_locked: false,
@@ -833,10 +827,6 @@ pub(crate) enum ScriptEvent {
     Paused {
         seconds: Option<f64>,
         allow_abort: bool,
-        /// The file whose open transaction the script paused in skips
-        /// auto-entry ("Skip auto-enter options"): typing in its windows
-        /// keeps its text at field exit.
-        skips_auto_entry: Option<u64>,
         message: Option<String>,
     },
     /// Ask for edits when a timer expires or a refused abort resumes the script.
