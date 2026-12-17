@@ -28,8 +28,9 @@ use om_data::host::{
 pub(crate) use om_data::rules::schema::calc_schema;
 use om_data::{DataError, Record, RecordPage};
 use om_hbam::{Cell, Node};
-use om_session::Session;
+use om_session::{Session, SessionError};
 
+use crate::authoring::MAX_LIST_CATALOG_BYTES;
 use crate::library::LibraryCache;
 use crate::{
     download_node, download_records, download_tree, key_bytes, record_ids, NativeProvider,
@@ -325,6 +326,10 @@ pub(crate) struct CalcState {
     /// this connection before `calc_schema_cached` ran, reused so the schema
     /// build does not download scripts a second time.
     pub scripts_download: Option<crate::Download>,
+    /// The schema build downloads the value list catalog up to
+    /// [`MAX_LIST_CATALOG_BYTES`] and fails past it
+    /// ([`NativeProvider::bound_value_list_catalog`]).
+    pub bounded_value_lists: bool,
     /// One-shot carry of checked op86 related-query results from a
     /// `calc_data_without_scans` call that deferred a sorted or borderline
     /// read, stamped with `generation` so the follow-up `calc_data` reuses
@@ -347,16 +352,43 @@ fn names_font(cell: &Cell) -> bool {
         })
 }
 
-/// Read `[CUSTOM_FUNCTIONS]`, `[VALUE_LISTS]` and `[DATA_SOURCES]` in one
-/// `op92` `download_list` round trip, falling back to individual `download_node`
-/// reads if the host refuses the root-parent selection (for example status 200
-/// on a restricted account). Returns `(downloads, recovery_complete)`.
-fn download_calc_catalogs(session: &mut Session) -> (Vec<crate::Download>, bool) {
-    let keys = [
-        key_bytes(CUSTOM_FUNCTIONS),
-        key_bytes(VALUE_LISTS),
-        key_bytes(DATA_SOURCES),
-    ];
+/// Read `[CUSTOM_FUNCTIONS]`, `[VALUE_LISTS]` and `[DATA_SOURCES]` as
+/// [`download_catalogs`] reads them; when `bounded`, the value list catalog
+/// on its own, up to [`MAX_LIST_CATALOG_BYTES`]: a larger one fails the
+/// read. Returns `(downloads, recovery_complete)`.
+fn download_calc_catalogs(
+    session: &mut Session,
+    bounded: bool,
+) -> Result<(Vec<crate::Download>, bool), DataError> {
+    if !bounded {
+        let catalogs = [CUSTOM_FUNCTIONS, VALUE_LISTS, DATA_SOURCES];
+        return Ok(download_catalogs(session, &catalogs));
+    }
+    let (mut downloads, mut complete) =
+        download_catalogs(session, &[CUSTOM_FUNCTIONS, DATA_SOURCES]);
+    let path = vec![key_bytes(VALUE_LISTS)];
+    match session.download_at_most(&[&path[0]], MAX_LIST_CATALOG_BYTES) {
+        Ok(reply) => match crate::node_from_reply(path, reply) {
+            Ok(download) => downloads.extend(download),
+            Err(_) => complete = false,
+        },
+        Err(SessionError::TooLarge(limit)) => {
+            return Err(DataError::new(format!(
+                "The value list catalog is larger than {} MiB, so it was not read.",
+                limit >> 20
+            )))
+        }
+        Err(_) => complete = false,
+    }
+    Ok((downloads, complete))
+}
+
+/// Read the root's `catalogs` in one `op92` `download_list` round trip,
+/// falling back to individual `download_node` reads if the host refuses the
+/// root-parent selection (for example status 200 on a restricted account).
+/// Returns `(downloads, recovery_complete)`.
+fn download_catalogs(session: &mut Session, catalogs: &[u64]) -> (Vec<crate::Download>, bool) {
+    let keys: Vec<Vec<u8>> = catalogs.iter().map(|catalog| key_bytes(*catalog)).collect();
     let refs: Vec<&[u8]> = keys.iter().map(Vec::as_slice).collect();
     if let Ok(reply) = session.download_list(&[], &refs, 0) {
         if reply.status == 0 {
@@ -1444,7 +1476,8 @@ impl NativeProvider {
             Some(status) => Some(status),
             None => download_node(session, vec![key_bytes(FILE)]).ok().flatten(),
         };
-        let (catalog_downloads, recovery_complete) = download_calc_catalogs(session);
+        let (catalog_downloads, recovery_complete) =
+            download_calc_catalogs(session, self.calc.bounded_value_lists)?;
         let extra: Vec<crate::Download> = status
             .into_iter()
             .chain(catalog_downloads)

@@ -4907,6 +4907,7 @@ dependencies = [
 name = "om-author"
 version = "0.0.0"
 dependencies = [
+ "cap",
  "om-crypto",
  "om-data",
  "om-formula",

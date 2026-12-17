@@ -681,7 +681,15 @@ and named styles, padding, borders, fonts, styled text runs, static text,
 literal placeholders, merge fields, tab and slide panels, portals, popovers,
 button bars, conditional formatting and hide conditions, and field values
 from the current record page. Stored anchors resize objects within their
-containers. Record changes keep the user's selected panels. Clicking a
+containers. In a taller window the body takes the extra height. The
+[parts below the body](https://github.com/OpenMaker-Dev/openmaker/issues/2395)
+move down with their objects. A bottom anchor in a header or footer keeps
+the object at the same distance from that part's bottom. A footer button's
+popover moves with it even when the popover opens upward over the body.
+`GetLayoutObjectAttribute` reports bounds with the same placement.
+FileMaker Pro's placement in these cases is unmeasured.
+
+Record changes keep the user's selected panels. Clicking a
 visible navigation dot in Browse selects its slide panel. The dots use
 the slide control's stored sizes, insets and normal and active colors.
 Slide panel contents use their own fill and border and clip their children
@@ -3899,12 +3907,16 @@ does not open it.
 ### Script Workspace
 
 Script Workspace loads the file's scripts, with searchable script selection,
-step drafts, Run and Revert. Run runs the selected script in its file's
-window; a dialog the script shows (Show Custom Dialog, a "With dialog"
+step drafts, Run and Revert. Run starts the selected script in its file's
+window. A dialog the script shows (Show Custom Dialog, a "With dialog"
 confirmation, "Save changes to this record?", an error alert) brings that
-window in front of the workspace so it can be answered, as it does in front
-of any other window, and restores it when it is minimized. Where FileMaker
-Pro shows it is unmeasured. Another file's window stays behind, by a
+window forward and restores it if minimized. If the workspace still has
+focus at the first [indefinite pause](https://github.com/OpenMaker-Dev/openmaker/issues/442),
+the document comes forward so the user can click Continue or Cancel.
+A timed pause alone leaves the workspace in front. Where FileMaker Pro
+shows these controls is unmeasured.
+
+Another file's window stays behind, by a
 script or Window > Select Window, while the front file's
 workspace waits for a save or a read, or while its Manage Database, Manage
 Security or Manage Value Lists is open (FileMaker Pro's are modal); the
