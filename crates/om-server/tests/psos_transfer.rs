@@ -93,7 +93,6 @@ fn server_scripts_export_and_import_in_their_folders() {
         ),
     ];
     let file = TempFile::new("transfer", &scripts, true);
-    let documents = file.0.parent().unwrap().join("Documents");
     // Discovery and local opens pass a canonical path to the Windows host.
     // The script still needs an ordinary drive path for the same folder.
     #[cfg(windows)]
@@ -102,6 +101,7 @@ fn server_scripts_export_and_import_in_their_folders() {
         hosted.0 = hosted.0.canonicalize().unwrap();
         hosted
     };
+    let documents = file.0.parent().unwrap().join("Documents");
     std::fs::create_dir_all(&documents).unwrap();
     std::fs::write(documents.join(&source), "Alpha\t7\tab\rBeta\t8\ttoo long\r").unwrap();
     let port = server::start(&file);
@@ -109,15 +109,19 @@ fn server_scripts_export_and_import_in_their_folders() {
 
     let (error, result) = run(&mut client, 1);
     assert_eq!(error, 0, "{result}");
-    // Get ( DocumentsPath ) spells the folder as the server was given it,
-    // absolute and without resolving links (files.rs; on macOS the
-    // temporary directory is /var/folders, a link to /private/var/folders),
-    // and names the folder the export wrote to.
-    let shown = std::path::absolute(&documents).unwrap();
+    // Windows expands a short TEMP name when it canonicalizes the hosted
+    // file. Expect that long spelling without the verbatim drive prefix.
+    // Unix keeps the supplied path, including a link such as /var on macOS.
     #[cfg(windows)]
-    let shown = format!("/{}", shown.display().to_string().replace('\\', "/"));
+    let shown = {
+        let drive = documents.to_str().unwrap().strip_prefix(r"\\?\").unwrap();
+        format!("/{}", drive.replace('\\', "/"))
+    };
     #[cfg(not(windows))]
-    let shown = shown.display().to_string();
+    let shown = std::path::absolute(&documents)
+        .unwrap()
+        .display()
+        .to_string();
     assert_eq!(result, format!("0|{shown}/"));
     let path = result.strip_prefix("0|").unwrap();
     #[cfg(windows)]
