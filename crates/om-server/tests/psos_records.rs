@@ -1583,8 +1583,43 @@ fn server_scripts_new_records_auto_enter_their_found_set_position() {
     assert_eq!(server::records_of(&mut client, TABLE), tasks);
     assert_eq!(server::records_of(&mut client, NOTES), notes);
 
+    // Number does not replace an existing value, and record 4 holds one.
+    // Stamp auto-enters `Number & "!" & Name` (0x28).
     let mut root = numbered(0x8);
-    for (id, name, steps) in [(11, "Moved", moved), (12, "Two", two)] {
+    fixture::add_field(&mut root, TABLE, STAMP, "Stamp", 1, 1, 0, 0x28, 0);
+    let stamp = "Number & \"!\" & Name";
+    fixture::add_formula(&mut root, &names(), (TABLE, OCCURRENCE), STAMP, 5, stamp);
+    root.put(
+        &[
+            &uint_segment(TABLE),
+            &[5],
+            &serial::encode(4),
+            &uint_segment(NUMBER),
+        ],
+        text_node(&[], "saved"),
+    );
+    // Duplicate record 4, then record 3 (Last, Previous), in a
+    // transaction that omits the first record before its commit.
+    let duplicated = |to: &[u16]| {
+        let mut steps = vec![fixture::on(86, true), ScriptStep::new(23)];
+        steps.extend(to.iter().map(|choice| fixture::go_to_record(*choice)));
+        steps.extend([
+            ScriptStep::new(205),
+            ScriptStep::new(8),
+            fixture::set_field(NAME, "\"edited\""),
+            fixture::go_to_record(1),
+            ScriptStep::new(25),
+            ScriptStep::new(206),
+            exit_with("Get ( LastError )"),
+        ]);
+        steps
+    };
+    for (id, name, steps) in [
+        (11, "Moved", moved),
+        (12, "Two", two),
+        (13, "Copied", duplicated(&[2])),
+        (14, "Computed", duplicated(&[2, 3])),
+    ] {
         root.put(
             &[&[17], &[5], &uint_segment(id)],
             script(id, name, steps).encode(),
@@ -1596,7 +1631,19 @@ fn server_scripts_new_records_auto_enter_their_found_set_position() {
     let tasks = server::records_of(&mut client, TABLE);
     assert_eq!(run(&mut client, 11).1, "3");
     assert_eq!(run(&mut client, 12).1, "3");
+    // Record 3's copy has no Number: its formula reads the place it lost.
+    assert_eq!(run(&mut client, 14).1, "3");
     assert_eq!(server::records_of(&mut client, TABLE), tasks);
+    // Record 4's copy keeps its Number, whose formula never read the
+    // place, so Stamp keeps what it read of it.
+    assert_eq!(run(&mut client, 13).1, "0");
+    let after = server::records_of(&mut client, TABLE);
+    let (copy, _) = after
+        .iter()
+        .find(|(id, _)| tasks.iter().all(|(old, _)| old != id))
+        .expect("the copy committed");
+    let cells = [NUMBER, NAME, STAMP].map(|field| server::cell(&after, *copy, field));
+    assert_eq!(cells, [Some("saved"), Some("edited"), Some("saved!")]);
 }
 
 #[test]
@@ -2429,6 +2476,56 @@ fn a_calculation_over_a_cell_the_server_cannot_read_is_refused() {
     assert_eq!(run(&mut client, 8), (0, "1|0".into()));
     let records = server::records_of(&mut client, TABLE);
     assert_eq!(server::cell(&records, 1, LOG), Some("Bob\r"));
+
+    // Record 2 also holds Number, `Raw & "x"` not replacing an existing
+    // value (0x28), and Stamp reads `Number & "!" & Name`. Its copy keeps
+    // Number, whose formula never read Raw, so Stamp keeps what New
+    // Record gave it when Name changes, and nothing reads Raw.
+    fixture::add_field(&mut root, TABLE, NUMBER, "Number", 1, 1, 0, 0x28, 0);
+    names.add_field(TABLE, NUMBER, "Number");
+    fixture::add_formula(
+        &mut root,
+        &names,
+        (TABLE, OCCURRENCE),
+        NUMBER,
+        5,
+        "Raw & \"x\"",
+    );
+    let stamp = "Number & \"!\" & Name";
+    fixture::add_formula(&mut root, &names, (TABLE, OCCURRENCE), STAMP, 5, stamp);
+    root.put(
+        &[
+            &uint_segment(TABLE),
+            &[5],
+            &serial::encode(2),
+            &uint_segment(NUMBER),
+        ],
+        text_node(&[], "saved"),
+    );
+    let mut steps = vec![fixture::on(86, true)];
+    steps.extend([2, 3, 3].map(fixture::go_to_record));
+    steps.extend([
+        ScriptStep::new(8),
+        fixture::set_field(NAME, "\"edited\""),
+        ScriptStep::new(75),
+        exit_with("Get ( LastError )"),
+    ]);
+    root.put(
+        &[&[17], &[5], &uint_segment(13)],
+        script(13, "Duplicate", steps).encode(),
+    );
+    let file = TempFile::from_tree("psos-unread-cell-copied", &root);
+    let port = server::start(&file);
+    let (mut client, _) = server::logged_in(port, "client");
+    let before = server::records_of(&mut client, TABLE);
+    assert_eq!(run(&mut client, 13).1, "0");
+    let after = server::records_of(&mut client, TABLE);
+    let (copy, _) = after
+        .iter()
+        .find(|(id, _)| before.iter().all(|(old, _)| old != id))
+        .expect("the copy committed");
+    let cells = [NUMBER, NAME, STAMP].map(|field| server::cell(&after, *copy, field));
+    assert_eq!(cells, [Some("saved"), Some("edited"), Some("saved!Ship")]);
 }
 
 /// A new record's looked-up value read before its commit (#474) is not

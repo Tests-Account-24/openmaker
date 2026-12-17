@@ -325,10 +325,12 @@ comes only at the commit, it presumably sees nothing until then
     [#2041](https://github.com/OpenMaker-Dev/openmaker/issues/2041)),
     and those reading `Get ( RecordNumber )` once the record has lost its
     place, which the commit refuses too (`Get ( RecordNumber )` below).
-    One with character formatting refuses the commit (3), as the server's
-    commit refuses a formatted value it computes. Unlike the desktop's
-    New Record, the preview reads related records, so a nonempty related
-    value it gave is kept too [I]. A Set Field of a
+    A copied value whose formula does not replace it was not computed
+    from that formula's inputs, so a value computed from the copy is kept
+    [I]. One with character formatting refuses the commit (3), as the
+    server's commit refuses a formatted value it computes. Unlike the
+    desktop's New Record, the preview reads related records, so a nonempty
+    related value it gave is kept too [I]. A Set Field of a
     field that auto-enters a variable (a creation timestamp) is entered
     over again before the first commit, and an auto-entered value a step
     clears is filled again, unlike the desktop's held create

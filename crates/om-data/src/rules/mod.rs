@@ -795,6 +795,10 @@ pub struct CreationDefaults {
     /// auto-entry does not replace an existing value
     /// ([`RecordPlan::keep_entered_at_creation`]).
     entered: Arc<BTreeMap<u64, Entered>>,
+    /// The fields that kept the value the creation's write gave them (a
+    /// copied value), their auto-entered formula not evaluated since it
+    /// does not replace one ([`RecordPlan::keep_given_at_creation`]).
+    given: Arc<BTreeSet<u64>>,
     pub history: Option<HistoryAtCreation>,
 }
 
@@ -5588,6 +5592,40 @@ impl RecordPlan {
         }
     }
 
+    /// Note in `context`, after [`Self::keep_entered_at_creation`], the
+    /// fields that kept the nonempty value of `given`, what the write
+    /// creating the record set (Duplicate Record's copy), because their
+    /// auto-entered formula does not replace an existing value: the
+    /// creation did not evaluate it (`evaluated`, the fields a formula or
+    /// variable gave, [`Self::pending_row_formatted`]). What it computed
+    /// from one read the given value, not the formula's inputs, so
+    /// [`Self::forget_entered_from_cells`] and
+    /// [`Self::forget_entered_reading`] stop there.
+    pub fn keep_given_at_creation(
+        &self,
+        context: &mut WriteContext,
+        given: &BTreeMap<u64, Option<String>>,
+        evaluated: &BTreeSet<u64>,
+    ) {
+        let Some(defaults) = context.creation_defaults.as_mut() else {
+            return;
+        };
+        let kept = given
+            .iter()
+            .filter(|(_, value)| value.as_deref().is_some_and(|v| !v.is_empty()))
+            .filter_map(|(cell, _)| self.fields.get_key_value(cell))
+            .filter(|(id, field)| {
+                !evaluated.contains(id)
+                    && field.expression.is_some()
+                    && field.options.auto_entry_calculation()
+                    && !field.options.calculation_replaces_existing()
+                    && field.options.max_repetitions == 1
+            })
+            .map(|(id, _)| *id)
+            .collect();
+        defaults.given = Arc::new(kept);
+    }
+
     /// Forget in `context` the values [`Self::keep_entered_at_creation`]
     /// kept for the fields computed, directly or through other fields,
     /// from a field of `cells` (cells of the record, a repetition's too),
@@ -5595,7 +5633,9 @@ impl RecordPlan {
     /// them. OpenMaker Server's creation preview reads a copied cell whose
     /// text it cannot read as empty, where its commit refuses a formula
     /// that reads one
-    /// (<https://github.com/OpenMaker-Dev/openmaker/issues/2041>).
+    /// (<https://github.com/OpenMaker-Dev/openmaker/issues/2041>). A field
+    /// that kept its given value ([`Self::keep_given_at_creation`]) passes
+    /// on only an unreadable cell of its own.
     pub fn forget_entered_from_cells(
         &self,
         context: &mut WriteContext,
@@ -5614,15 +5654,23 @@ impl RecordPlan {
     /// operation answers ([`WriteContext`]): what OpenMaker Server's
     /// commit refuses once it cannot answer it, the record's place after
     /// the record lost it
-    /// (<https://github.com/OpenMaker-Dev/openmaker/issues/298>).
+    /// (<https://github.com/OpenMaker-Dev/openmaker/issues/298>). A field
+    /// that kept its given value ([`Self::keep_given_at_creation`]) did
+    /// not read it.
     pub fn forget_entered_reading(&self, context: &mut WriteContext, selector: u8) {
+        let given = context
+            .creation_defaults
+            .as_ref()
+            .map(|defaults| Arc::clone(&defaults.given))
+            .unwrap_or_default();
         let fields = self
             .fields
             .iter()
-            .filter(|(_, field)| {
-                field.expression.as_ref().is_some_and(|e| {
-                    context_selectors(&self.schema, &e.formula.polish).contains(&selector)
-                })
+            .filter(|(id, field)| {
+                !given.contains(id)
+                    && field.expression.as_ref().is_some_and(|e| {
+                        context_selectors(&self.schema, &e.formula.polish).contains(&selector)
+                    })
             })
             .map(|(id, _)| *id)
             .collect();
@@ -5630,7 +5678,8 @@ impl RecordPlan {
     }
 
     /// Forget the kept values of `seeds` and of every field computed from
-    /// them ([`Self::own_unknowns`]).
+    /// them ([`Self::own_unknowns`]), but for those that kept their given
+    /// value ([`Self::keep_given_at_creation`]).
     fn forget_entered(&self, context: &mut WriteContext, seeds: BTreeSet<u64>) {
         let Some(defaults) = context.creation_defaults.as_mut() else {
             return;
@@ -5638,7 +5687,7 @@ impl RecordPlan {
         if seeds.is_empty() || defaults.entered.is_empty() {
             return;
         }
-        let forgotten = self.own_unknowns(seeds);
+        let forgotten = self.own_unknowns_except(seeds, &defaults.given);
         if defaults.entered.keys().any(|id| forgotten.contains(id)) {
             Arc::make_mut(&mut defaults.entered).retain(|id, _| !forgotten.contains(id));
         }
@@ -6609,13 +6658,16 @@ impl RecordPlan {
         run: (Entry, (bool, bool), UnknownValue<'_>),
     ) -> Result<(BTreeMap<u64, String>, BTreeSet<u64>), DataError> {
         self.pending_row_formatted(mode, existing, changes, environment, run)
-            .map(|(row, unknown, _)| (row, unknown))
+            .map(|(row, unknown, _, _)| (row, unknown))
     }
 
-    /// [`Self::pending_row`], and the fields whose calculated value had
+    /// [`Self::pending_row`], the fields whose calculated value had
     /// character formatting ([`Computed::formatted`]), which the row holds
-    /// as text alone: what [`Self::keep_entered_at_creation`] takes from a
-    /// new record's creation preview.
+    /// as text alone, and the fields an auto-entered variable or a formula
+    /// gave their value ([`Computed::evaluated`]): what
+    /// [`Self::keep_entered_at_creation`] and
+    /// [`Self::keep_given_at_creation`] take from a new record's creation
+    /// preview.
     #[allow(clippy::type_complexity)]
     pub fn pending_row_formatted(
         &self,
@@ -6624,7 +6676,15 @@ impl RecordPlan {
         changes: &BTreeMap<u64, Option<String>>,
         environment: &RecordEnvironment,
         (entry, kept, unknown): (Entry, (bool, bool), UnknownValue<'_>),
-    ) -> Result<(BTreeMap<u64, String>, BTreeSet<u64>, BTreeSet<u64>), DataError> {
+    ) -> Result<
+        (
+            BTreeMap<u64, String>,
+            BTreeSet<u64>,
+            BTreeSet<u64>,
+            BTreeSet<u64>,
+        ),
+        DataError,
+    > {
         let all: BTreeSet<u64> = self.fields.keys().copied().collect();
         let mut computed =
             self.compute_inner(mode, existing, changes, environment, entry, Some(&all))?;
@@ -6657,7 +6717,8 @@ impl RecordPlan {
             .chain(&computed.deferred)
             .copied()
             .collect();
-        Ok((computed.row, self.own_unknowns(seeds), formatted))
+        let unknown = self.own_unknowns(seeds);
+        Ok((computed.row, unknown, formatted, computed.evaluated))
     }
 
     /// `seeds`, fields of the record unknown, with every field computed
@@ -6665,13 +6726,19 @@ impl RecordPlan {
     /// own table, where the record may be among those read (#1035): as the
     /// read field, or as a match or sort field there.
     fn own_unknowns(&self, seeds: BTreeSet<u64>) -> BTreeSet<u64> {
-        let mut unknown = self.computed_from(seeds);
+        self.own_unknowns_except(seeds, &BTreeSet::new())
+    }
+
+    /// [`Self::own_unknowns`], with no field of `stop` added to `seeds`.
+    fn own_unknowns_except(&self, seeds: BTreeSet<u64>, stop: &BTreeSet<u64>) -> BTreeSet<u64> {
+        let mut unknown = self.computed_from_except(seeds, stop);
         loop {
             let more: BTreeSet<u64> = self
                 .fields
                 .iter()
                 .filter(|(id, field)| {
                     !unknown.contains(id)
+                        && !stop.contains(id)
                         && field.expression.as_ref().is_some_and(|e| {
                             let Some(context) = e.formula.occurrence() else {
                                 return false;
@@ -6692,7 +6759,7 @@ impl RecordPlan {
             if more.is_empty() {
                 return unknown;
             }
-            unknown = self.computed_from(unknown.into_iter().chain(more).collect());
+            unknown = self.computed_from_except(unknown.into_iter().chain(more).collect(), stop);
         }
     }
 
@@ -6792,13 +6859,24 @@ impl RecordPlan {
 
     /// `fields` with every field computed from one, directly or through
     /// others.
-    fn computed_from(&self, mut fields: BTreeSet<u64>) -> BTreeSet<u64> {
+    fn computed_from(&self, fields: BTreeSet<u64>) -> BTreeSet<u64> {
+        self.computed_from_except(fields, &BTreeSet::new())
+    }
+
+    /// [`Self::computed_from`], with no field of `stop` added to `fields`.
+    fn computed_from_except(
+        &self,
+        mut fields: BTreeSet<u64>,
+        stop: &BTreeSet<u64>,
+    ) -> BTreeSet<u64> {
         loop {
             let more: Vec<u64> = self
                 .fields
                 .iter()
                 .filter(|(id, field)| {
-                    !fields.contains(id) && field.dependencies().any(|d| fields.contains(d))
+                    !fields.contains(id)
+                        && !stop.contains(id)
+                        && field.dependencies().any(|d| fields.contains(d))
                 })
                 .map(|(id, _)| *id)
                 .collect();

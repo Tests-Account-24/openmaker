@@ -2346,7 +2346,7 @@ impl ServerHost {
         let fields = self.schema.catalog.table(table).cloned();
         let record = self.record.as_mut().expect("the new record");
         record.preview.clear();
-        let Ok((row, unknown, formatted)) = preview else {
+        let Ok((row, unknown, formatted, evaluated)) = preview else {
             return;
         };
         let field_of = |cell: u64| match fields.as_ref().and_then(|t| t.field(cell)) {
@@ -2383,6 +2383,9 @@ impl ServerHost {
                 .map(|(cell, text)| (*cell, Some(text.clone())))
                 .collect();
             plan.keep_entered_at_creation(&mut record.context, (&entered, &formatted), &changes);
+            // A copied value its formula does not replace was not computed
+            // from that formula's inputs, nor what was computed from it.
+            plan.keep_given_at_creation(&mut record.context, &changes, &evaluated);
             // The preview read a copied cell it cannot read as empty: what
             // it computed from one is computed again at the commit, which
             // refuses it (3, `unread_cells`).
