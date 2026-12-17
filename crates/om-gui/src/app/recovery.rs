@@ -2119,7 +2119,7 @@ mod tests {
             let mut app = crate::app::tests::two_record_windows();
             app.w
                 .document
-                .put_related_edit(field, 70, Some(4), "Before", "Mine");
+                .put_related_edit(field, 70, Some(4), "Before", None, "Mine");
             app.lose_connection(&DataError::connection_lost("gone"));
             app.apply(&ctx, Action::Reconnect);
             app.reconnect.as_mut().unwrap().password = Zeroizing::new("typed".into());
@@ -2213,6 +2213,7 @@ mod tests {
             begun: None,
             matched: false,
             initial_number: None,
+            inserted_line: None,
             creation_parent: None,
             first_related_key: None,
             related_self: None,
@@ -2225,7 +2226,7 @@ mod tests {
             if !deleted {
                 app.w
                     .document
-                    .put_related_edit(field, 70, Some(4), "Before", "Mine");
+                    .put_related_edit(field, 70, Some(4), "Before", None, "Mine");
             }
             app.w.uncommitted = Some((
                 1,

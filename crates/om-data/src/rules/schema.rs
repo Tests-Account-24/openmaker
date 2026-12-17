@@ -385,9 +385,8 @@ fn layout_entry(tree: &KeyTree<'_>, raw: &om_hbam::Layout) -> Option<LayoutEntry
 /// A layout's field objects in object order (the tree depth first, each
 /// container before its contents), one per object. The object store
 /// numbers fields (and value lists [I]) by their serial ids; the catalogs
-/// by their keys' big-endian reading. Bounds are in layout coordinates; a
-/// portal's fields are placed in its first row, inside the portal's left
-/// and top borders where it draws them (FileMaker Server's `FieldBounds`).
+/// by their keys' big-endian reading. Bounds are in layout coordinates
+/// with the portal offsets reported by `FieldBounds` (layout-model.md 5.4).
 fn layout_fields(layout: &om_layout::Layout) -> Vec<LayoutField> {
     let mut fields = Vec::new();
     let mut stack: Vec<u64> = layout.objects.root.iter().rev().copied().collect();
@@ -436,8 +435,7 @@ fn layout_fields(layout: &om_layout::Layout) -> Vec<LayoutField> {
     fields
 }
 
-/// How far a portal's rows sit inside the portal: its left and top border
-/// widths, where those borders are drawn. Zero outside a portal.
+/// The portal offset for `FieldBounds`. Zero outside a portal.
 fn portal_inset(layout: &om_layout::Layout, object: &om_layout::LayoutObject) -> (f64, f64) {
     let mut parent = object.parent;
     let mut depth = 0;
@@ -446,7 +444,9 @@ fn portal_inset(layout: &om_layout::Layout, object: &om_layout::LayoutObject) ->
             break;
         };
         if container.kind() == om_layout::ObjectKind::Portal {
-            return layout.portal_row_inset(container);
+            return layout
+                .object_style(container, 1, 1)
+                .portal_field_bounds_inset();
         }
         depth += 1;
         if depth > 64 {

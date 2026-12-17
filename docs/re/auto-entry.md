@@ -324,29 +324,44 @@ related writes, hosted files and other date formats.
 
 ### Date Self with a same-table Date dependency
 
-In a local English MDY FileMaker Pro 26.1.1 file, the unindexed,
+[O] In a local English MDY FileMaker Pro 26.1.1 file, the unindexed,
 single-repetition Date `EventDate` had no validation and used replacing
 auto-entry (`0x00000088`). Its calculation was
 `Case ( IsEmpty ( Self ) ; Get ( CurrentDate ) ; Self < ReferenceDate ; ReferenceDate ; 1 ; Self )`.
-`ReferenceDate` was an ordinary unindexed Date on the same occurrence.
+`ReferenceDate` was an ordinary unindexed Date (`0x00000000`) on the
+same occurrence.
 
 - New Record stored today's date in `EventDate` while `ReferenceDate`
-  was empty. A Note-only write and Commit kept the default.
+  was empty. A Note-only write and Commit kept the default. The record
+  stayed open (state 1) through the Note and closed (0) at Commit.
 - With yesterday in `ReferenceDate`, Set Field raised an earlier
   `EventDate` to yesterday, kept an equal or later date, and restored
   today on clear. In Browse, the earlier text and the clear stayed in
-  the editor until Tab. The calculated value was visible with the
-  record still open and persisted at commit.
+  the editor until Tab, which showed yesterday and today respectively.
+  The calculated value was visible with the record still open and
+  persisted at commit.
 - Changing `ReferenceDate` to tomorrow on a committed row with an
   earlier `EventDate` raised `EventDate` to tomorrow in the same Set
   Field. Clearing `ReferenceDate` and changing only Note kept that
-  `EventDate`. In a second fixture `ReferenceDate` itself used the
-  replacing current-date clamp above. Setting it to a future date
-  produced today in both fields immediately.
+  `EventDate`.
+- In a second fixture `ReferenceDate` itself used the replacing
+  current-date clamp above (`0x00000088`). Setting it to a future date
+  produced today in both fields immediately. Setting `EventDate` to an
+  earlier date afterwards also gave today. Clearing `ReferenceDate`
+  removed its cell and kept `EventDate` at today.
 
 All sampled script steps returned 0. Closed-file inspection confirmed
-the final Date cells. The comparison covers unsorted local records and
-this one dependency. [Native comparison and closed-file evidence](https://github.com/OpenMaker-Dev/openmaker/issues/1217#issuecomment-7266203567)
+the final Date cells and no Date value indexes. The comparison covers
+unsorted local records and this one dependency. [Native comparison and closed-file evidence](https://github.com/OpenMaker-Dev/openmaker/issues/1217#issuecomment-7266203567)
+
+[I] Tab in Browse evaluates the Case once with the typed text, and
+Commit keeps the result.
+
+[U] Typing into `ReferenceDate` in Browse
+([#2313](https://github.com/OpenMaker-Dev/openmaker/issues/2313)), a
+clear of `EventDate` while `ReferenceDate` is later than today
+([#2314](https://github.com/OpenMaker-Dev/openmaker/issues/2314)),
+sorted windows, hosted files and other locales.
 
 ### A Date dependency that leaves blanks empty
 
@@ -1454,7 +1469,10 @@ wins even if its key comes later in the list.
 [U] Duplicate first keys on the related side with a global second
 target, other predicate orders and types, a global as the only target,
 an edit to the second key alone, replacement, other formulas, sorted
-relationships and hosted files.
+relationships and hosted files. Also the relationship stored from the
+related table to the local one, and a local first key with option bits
+other than index and bookkeeping ones, such as the replacement bit without a formula
+([#1444](https://github.com/OpenMaker-Dev/openmaker/issues/1444)).
 
 **Lines on the related side
 ([#1437](https://github.com/OpenMaker-Dev/openmaker/issues/1437)).**
@@ -1636,6 +1654,35 @@ A3 `2#`.
 Not measured: an unstored calculation over a related or global field, a
 chain of unstored calculations, a summary of another kind or over a
 sorted found set, and FileMaker Pro's own data entry.
+
+## A changed input before the first commit
+
+[O, FileMaker Pro 26.1.1 on macOS, a disposable local file,
+[#1451](https://github.com/OpenMaker-Dev/openmaker/issues/1451)]
+SourceTime is a Timestamp with the creation timestamp option.
+OriginalYear and LiveYear are Number fields that auto-enter
+`Year ( SourceTime )`, OriginalYear with "Do not replace existing value"
+on (option word `0x8`), LiveYear with it off (`0x88`). A script ran New
+Record, Set Field by Name on SourceTime and Commit Records, and read the
+fields after each step. Both fields held 2026 after New Record.
+
+| Set Field by Name before the first commit | OriginalYear / LiveYear |
+|---|---|
+| Clear SourceTime | 2026 / empty |
+| Set SourceTime to 1/2/2020 3:45 PM | 2026 / 2020 |
+
+Each step returned 0, and the closed file's cells agreed with the values
+read right after Set Field.
+
+- A non-replacing auto-entry keeps the nonempty value New Record gave it
+  when an input changes before the first commit, as it does after one.
+  A replacing one follows the input; clearing the input clears it.
+- [I] Set Field on the non-replacing field itself still sets it.
+
+Not measured: a non-replacing value that was empty after New Record (in
+the FileMaker Server s44 run above, A2 was filled by a Set Field before
+the first commit), formulas reading related records, lookups or
+`Random`, the user's typing, Duplicate Record and a hosted file.
 
 ## Creation Date with a calculated auto-entry value
 

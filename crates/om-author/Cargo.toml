@@ -26,6 +26,7 @@ rmcp = { version = "3.9", default-features = false, features = ["server", "trans
 tokio = { version = "1", features = ["rt", "io-std"] }
 
 [dev-dependencies]
+cap = "0.1"
 om-crypto = { path = "../om-crypto" }
 om-giop = { path = "../om-giop" }
 om-server = { path = "../om-server" }

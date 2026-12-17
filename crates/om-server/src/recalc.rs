@@ -237,9 +237,20 @@ pub(crate) fn unread_cells(record: &OwnedNode) -> impl Iterator<Item = u64> + '_
     record
         .children
         .iter()
-        .filter(|cell| cell.segment != [modcount::MOD_COUNT] && cell.child(&[0xff]).is_none())
-        .filter(|cell| !matches!(Cell::from_owned(cell).text(), Some(Ok(_))))
+        .filter(|cell| cell.segment != [modcount::MOD_COUNT] && unread(cell))
         .filter_map(|cell| be_uint(&cell.segment))
+}
+
+/// Whether `cell`, a stored field value, is one of [`unread_cells`]: no
+/// character formatting, and text the server cannot read.
+pub(crate) fn unread(cell: &OwnedNode) -> bool {
+    unread_text(cell, Cell::from_owned(cell).text().as_ref())
+}
+
+/// [`unread`] for `cell` whose text a reader already decoded as `text`
+/// ([`Cell::text`]).
+pub(crate) fn unread_text<T, E>(cell: &OwnedNode, text: Option<&Result<T, E>>) -> bool {
+    cell.child(&[0xff]).is_none() && !matches!(text, Some(Ok(_)))
 }
 
 /// What `Get` answers while record rules compute values on the server: the

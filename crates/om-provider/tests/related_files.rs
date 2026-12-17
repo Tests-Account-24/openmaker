@@ -1329,6 +1329,7 @@ fn imported_layout_rules_check_custom_function_record_context_before_writes() {
                 cells: [(NAME, Some("Script peer edit".into()))].into(),
                 fields: Default::default(),
                 typed: Default::default(),
+                entered: Default::default(),
                 skip_validation: false,
                 privilege_set: None,
                 record_number: None,
@@ -1436,6 +1437,7 @@ fn imported_layout_edits_commit_on_the_owner_and_return_fresh_calculations() {
         cells: [(COUNT, Some("41".into()))].into(),
         fields: Default::default(),
         typed: Default::default(),
+        entered: Default::default(),
         skip_validation: false,
         privilege_set: None,
         record_number: None,
@@ -1757,6 +1759,7 @@ fn imported_layout_creation_uses_the_owner_engine_and_caller_found_set() {
         cells: Default::default(),
         fields: Default::default(),
         typed: Default::default(),
+        entered: Default::default(),
         skip_validation: false,
         privilege_set: None,
         record_number: None,
@@ -2264,6 +2267,7 @@ fn a_held_related_file_record_and_its_part_stay_with_their_window() {
             cells: Default::default(),
             fields: Default::default(),
             typed: Default::default(),
+            entered: Default::default(),
             skip_validation: false,
             privilege_set: None,
             record_number: None,
@@ -2350,6 +2354,7 @@ fn writes_checked_against_a_related_files_value_list_are_refused_first() {
         cells: cells(),
         fields: Default::default(),
         typed: Default::default(),
+        entered: Default::default(),
         skip_validation: false,
         privilege_set: None,
         record_number: None,
@@ -3605,6 +3610,71 @@ fn a_refused_container_group_keeps_each_owners_bytes_and_references_on_reconnect
     assert_eq!(member(ROOT, &replacement), replacement_bytes);
 }
 
+/// Read the stored member independently of the provider's library cache.
+fn stored_attachment(host: &Host, reference: &str) -> Option<OwnedNode> {
+    let path = host
+        .handle
+        .files()
+        .into_iter()
+        .find(|f| f.name == ROOT)
+        .unwrap()
+        .path;
+    let file = om_hbam::HbamFile::open(&path).unwrap();
+    let tree = file.key_tree().unwrap();
+    let key = om_data::containers::reference(reference).unwrap();
+    tree.node(&[&uint_segment(TABLE), &[0x1f], &[5], &key])
+        .map(|n| n.to_owned_node())
+}
+
+/// The server accepts the upload but refuses Delete Record. The draft
+/// still owns the member until the user retries the delete.
+#[test]
+fn a_refused_delete_keeps_the_open_records_attachment() {
+    let mut tree = fixture::tree(&[], true);
+    fixture::add_field(&mut tree, TABLE, 90, "Attachment", 1, 6, 0, 0, 0);
+    let host = Host::new("delete-attachment", vec![(ROOT, tree)]);
+    let mut provider = host.open(ROOT);
+    let layout = fixture::LAYOUT as u32;
+    let page = provider.record_by_id(layout, 1).unwrap();
+    assert!(provider
+        .prepare_container_edit(layout, 1, page.versions.get(&1).copied(), "Attachment")
+        .unwrap());
+    let reference = provider
+        .container_reference(
+            layout,
+            "Attachment",
+            &om_data::calc::Container::file("draft.bin", b"unsaved".to_vec()),
+        )
+        .unwrap()
+        .unwrap();
+    let uploaded = || stored_attachment(&host, &reference);
+    let original = uploaded().unwrap();
+    let barrier = host.block_commit_saves(0);
+    provider.delete_record_in_script(layout, 1).unwrap_err();
+    drop(barrier);
+    assert_eq!(
+        host.captures
+            .with_opcode(om_protocol::Opcode::HostCommit)
+            .len(),
+        1
+    );
+    assert_eq!(uploaded(), Some(original));
+    assert!(provider.record_session_open());
+    assert_eq!(
+        provider
+            .owned_container_drafts()
+            .get(&(TABLE, reference.clone())),
+        Some(&1)
+    );
+    provider.delete_record_in_script(layout, 1).unwrap();
+    assert!(!provider.record_session_open());
+    assert!(uploaded().is_none());
+    let page = provider.records(layout, 0, 10).unwrap();
+    assert_eq!(page.records.len(), 1);
+    assert_eq!(page.records[0].id, 2);
+    provider.close();
+}
+
 /// Existing-record attachment entry retains its accepted baseline and same RID.
 #[test]
 fn an_existing_root_keeps_its_uploaded_attachment_without_rebasing_on_reconnect() {
@@ -3625,21 +3695,7 @@ fn an_existing_root_keeps_its_uploaded_attachment_without_rebasing_on_reconnect(
         ]
         .map(|op| host.captures.with_opcode(op).len())
     };
-    // Read fresh persisted trees independently of the provider's library cache.
-    let member = |reference: &str| {
-        let path = host
-            .handle
-            .files()
-            .into_iter()
-            .find(|f| f.name == ROOT)
-            .unwrap()
-            .path;
-        let file = om_hbam::HbamFile::open(&path).unwrap();
-        let tree = file.key_tree().unwrap();
-        let key = om_data::containers::reference(reference).unwrap();
-        tree.node(&[&uint_segment(TABLE), &[0x1f], &[5], &key])
-            .map(|n| n.to_owned_node())
-    };
+    let member = |reference: &str| stored_attachment(&host, reference);
     let reference_count = |node: &OwnedNode| {
         u32::from_be_bytes(
             node.child(&[0x12])
@@ -8953,7 +9009,12 @@ fn a_previewed_portal_row_stores_the_values_its_preview_showed() {
 
     // Reverted, then committed: the same UUID and serial, reserved once.
     // A later write of the held row, giving no record number, keeps the
-    // preview's; its changed input is computed again (8 * 2).
+    // preview's. Doubled2, which does not replace an existing value, keeps
+    // the 14 it was created with when that write changes JobKey. Inferred:
+    // FileMaker Pro kept such a value when a local script changed its
+    // input (auto-entry.md, "A changed input before the first commit"); a
+    // portal row was not measured. Seen, left out at creation, is computed
+    // at the commit.
     provider.begin_record_commit().unwrap();
     provider.write_record(&named(preview.id, Some(3))).unwrap();
     provider.revert_transaction().unwrap();
@@ -8965,7 +9026,7 @@ fn a_previewed_portal_row_stores_the_values_its_preview_showed() {
     assert_eq!(reserved(), serials + 1, "no second reservation");
     assert_eq!(
         stored(&host, RELATED, made.id),
-        [uuid.as_str(), "7", "16", "3", "50", "51"]
+        [uuid.as_str(), "7", "14", "3", "50", "51"]
     );
     // Used up by the commit.
     let again = provider.write_record(&named(preview.id, Some(3)));
@@ -9415,21 +9476,19 @@ fn a_new_record_of_another_files_layout_stores_the_values_its_preview_showed() {
 /// OpenMaker does not build, so the check is refused (3), not made in the
 /// opened file's English, where `Apfel` is the related `Äpfel`. The same
 /// when the related file's locale record does not decode: its language is
-/// unknown, not English. Num, against a list of the related file's Count,
-/// a number in language 0 too, compares by value as before: `3` is listed.
+/// unknown, not English. Num is a text field checked against Count, a
+/// number whose original spelling and numeric value can both matter.
 #[test]
 fn a_related_files_list_is_compared_in_its_own_files_language() {
     use fixture::{CODE, COUNT};
     const JOB_KEY: u64 = 30;
     const NUM: u64 = 31;
-    let german = om_calc::Locale {
-        language: om_calc::Language::from_id(25),
-        ..om_calc::Locale::en_us()
-    };
     for (tag, locale) in [
-        ("related-list-language", german.to_record()),
-        ("related-list-unreadable-locale", vec![0xff; 3]),
+        ("related-list-language", Some(om_calc::Locale::de_de())),
+        ("related-list-unreadable-locale", None),
     ] {
+        let german = locale.is_some();
+        let locale = locale.map_or_else(|| vec![0xff; 3], |locale| locale.to_record());
         let mut root = fixture::tree(&[], true);
         let mut child = fixture::tree(&[], true);
         reference(&mut root, (REMOTE, "Remote Tasks"), 1, "Related");
@@ -9497,6 +9556,8 @@ fn a_related_files_list_is_compared_in_its_own_files_language() {
         put(&mut root, 1, JOB_KEY, "7");
         put(&mut child, 1, JOB_KEY, "7");
         put(&mut child, 1, NAME, "Äpfel");
+        put(&mut child, 2, JOB_KEY, "7");
+        put(&mut child, 2, COUNT, "1,500");
         let host = Host::new(tag, vec![(ROOT, root), (RELATED, child)]);
         let mut provider = host.open(ROOT);
         provider.calc_schema().unwrap();
@@ -9509,6 +9570,19 @@ fn a_related_files_list_is_compared_in_its_own_files_language() {
             .unwrap_err();
         assert_eq!(refused.code, Some(3), "{tag}: {refused}");
         assert!(refused.message.contains("language"), "{tag}: {refused}");
+        if german {
+            // Num is Text. The German Count stores 1.5 as 1,500. A different
+            // spelling of 1.5 may have been deduplicated, but 1500 cannot be it.
+            for (text, code) in [("1500", 506), ("1,5", 3)] {
+                let error = provider
+                    .update_record(layout, 1, change("Num", text))
+                    .unwrap_err();
+                assert_eq!(error.code, Some(code), "{text}: {error}");
+            }
+            provider
+                .update_record(layout, 1, change("Num", "1,500"))
+                .unwrap();
+        }
         let num = provider.update_record(layout, 1, change("Num", "3"));
         assert!(num.is_ok(), "{tag}: {num:?}");
         provider.close();
@@ -10042,6 +10116,7 @@ fn create_through_related(provider: &mut NativeProvider) -> Result<Option<String
             cells: [(NAME, Some("Write tests".to_owned()))].into(),
             fields: Default::default(),
             typed: Default::default(),
+            entered: Default::default(),
             skip_validation: false,
             privilege_set: None,
             record_number: None,
@@ -10633,6 +10708,102 @@ fn a_save_across_files_refuses_rules_reading_each_others_changes() {
     assert_eq!(refused.code, Some(3), "{refused}");
     assert_eq!((commits_to(&host, ROOT), commits_to(&host, RELATED)), sent);
     provider.close();
+}
+
+/// A lookup of a timestamp from another file (#1975) refuses with 3 rather
+/// than clear its field. Related's Copied, a Timestamp or a Text field with
+/// "copy empty" on, looks up Root's Made through Back Tasks on Name. Root's
+/// record 1, named as the lookup matches, holds in Made one byte that does
+/// not read as text. One transaction sets Root's record 1's Count and
+/// renames Related's record 2 to match it, in either order. Related's
+/// commit reads record 1 as Root's commit will write it, and that row does
+/// not say that Made could not be read (#2487), so the lookup saw it empty
+/// and cleared Copied. Commit now refuses with 3 and nothing is stored.
+#[test]
+fn a_timestamp_lookup_across_files_refuses_rather_than_clear_its_field() {
+    use om_data::field_options::{Lookup, NoMatch};
+    const MADE: u64 = 21;
+    const COPIED: u64 = 22;
+    const STAMP: &str = "1/1/2020 12:00:00";
+    for (tag, data_type, root_first) in [
+        ("timestamp-root-first", 5, true),
+        ("timestamp-related-first", 5, false),
+        ("text-root-first", 1, true),
+        ("text-related-first", 1, false),
+    ] {
+        let mut files = portal_files_with(|related| {
+            reference(related, (BACK, "Back Tasks"), 0x8081, ROOT);
+            fixture::add_relationship(related, 9, (OCCURRENCE, NAME), 0, (BACK, NAME));
+            fixture::add_field(related, TABLE, COPIED, "Copied", 1, data_type, 0, 0x400, 0);
+            let lookup = Lookup {
+                from: OCCURRENCE,
+                to: BACK,
+                copied: MADE,
+                copy_empty: true,
+                no_match: NoMatch::DoNotCopy,
+            };
+            related.put(
+                &[
+                    &uint_segment(TABLE),
+                    &[3],
+                    &[5],
+                    &uint_segment(COPIED),
+                    &[8],
+                ],
+                OwnedNode::leaf([], lookup.encode().unwrap()),
+            );
+            put(related, 2, COPIED, STAMP);
+        });
+        {
+            let root = &mut files[0].1;
+            fixture::add_field(root, TABLE, MADE, "Made", 1, 5, 0, 0, 0);
+            put(root, 1, NAME, "match");
+            root.put(
+                &[
+                    &uint_segment(TABLE),
+                    &[5],
+                    &serial::encode(1),
+                    &uint_segment(MADE),
+                ],
+                OwnedNode::leaf(Vec::new(), vec![0x54]),
+            );
+        }
+        let host = Host::new(&format!("time-lookup-across-files-{tag}"), files);
+        let mut provider = host.open(ROOT);
+        let schema = provider.calc_schema().unwrap().unwrap();
+        let remote = schema.table_of(REMOTE).unwrap().id;
+        let layout = fixture::LAYOUT as u32;
+        let count = om_data::FieldChanges::from([("Count".to_owned(), Some("49".to_owned()))]);
+        let rename = related_write(Some(remote), Some(2), &[(NAME, "match")]);
+        provider.begin_transaction(Default::default()).unwrap();
+        if root_first {
+            provider.update_record(layout, 1, count).unwrap();
+            provider.write_record(&rename).unwrap();
+        } else {
+            provider.write_record(&rename).unwrap();
+            provider.update_record(layout, 1, count).unwrap();
+        }
+        let committed = provider.commit_transaction(false);
+        assert_eq!(committed.map_err(|e| e.code), Err(Some(3)), "{tag}");
+        provider.close();
+        let mut related = host.open(RELATED);
+        let page = related.records(layout, 0, 100).unwrap();
+        let at = |name: &str| page.fields.iter().position(|f| f.name == name).unwrap();
+        let record = page.records.iter().find(|r| r.id == 2).unwrap();
+        assert_eq!(
+            [&record.values[at("Name")], &record.values[at("Copied")]],
+            [&Some("Ship".to_owned()), &Some(STAMP.to_owned())],
+            "{tag}"
+        );
+        related.close();
+        let root = rows_of(&host, ROOT);
+        let first = root.iter().find(|row| row.0 == 1).unwrap();
+        assert_eq!(
+            (first.1.as_str(), first.2.as_str()),
+            ("match", "3"),
+            "{tag}"
+        );
+    }
 }
 
 /// The first find must carry table demand through alternative-path resolution,

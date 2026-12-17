@@ -544,17 +544,21 @@ established:
   - changing a lookup whose definition does not read, or a field that
     enters more than one kind of value;
   - a lookup OpenMaker's record rules could not perform, so the table
-    would become read-only to OpenMaker: one into another type than
-    text, number or date, with another choice than "do not copy" without
-    an exact match, with Prohibit modification, from the field's own
-    table, copying anything but a stored text, number or date field of
-    one repetition (a date field only from a date), or following more
+    would become read-only to OpenMaker: one into a container field, with
+    another choice than "do not copy" without an exact match, with
+    Prohibit modification, from the field's own table, copying anything
+    but a stored text, number, date, time or timestamp field of one
+    repetition (a date field only from a date), or following more
     than one
     relationship, one sorted by anything but the related table's own
     stored fields, by a value list's order or by Japanese text, or one
     with other than `=` predicates on stored text fields whose start side
     has no auto-entry other than a `Get ( UUID )` key (record-writes.md,
-    Lookups). In a file on this computer, a lookup refused only for its
+    Lookups). Lookups of times and timestamps, and into time and
+    timestamp fields, are refused too, although the record rules perform
+    them: no FileMaker run has shown how such a lookup is defined
+    ([#2294](https://github.com/OpenMaker-Dev/openmaker/issues/2294)).
+    In a file on this computer, a lookup refused only for its
     match fields is saved when the record rules the file's writes use
     plan its table with it, as the draft would save it: the local Number
     key matched by its text against an indexed Text calculation

@@ -526,12 +526,39 @@ impl RecordPlan {
                 return Err(unsupported());
             }
         } else if let Some((cell, text)) = supplied.next() {
-            if supplied.next().is_some() || context.sequence != WriteSequence::SingleLocalFieldStep
+            if supplied.next().is_some()
+                || context.sequence != WriteSequence::SingleLocalFieldStep
+                    && !(mode == WriteMode::Update && self.unordered_date(*cell, &limits))
             {
                 return Err(unsupported());
             }
             apply(Some((*cell, text.as_deref().unwrap_or_default())))?;
         }
         Ok(results)
+    }
+
+    /// Whether a local update without an assignment order, such as a
+    /// Browse save, may evaluate a change of `cell` alone
+    /// ([#1217](https://github.com/OpenMaker-Dev/openmaker/issues/1217)).
+    /// Only one shape is accepted: the measured Case that gives today for
+    /// a blank and otherwise at least the value of one plain Date (a Date
+    /// without auto-entry), on a `cell` no limit reads. As `cell` is the
+    /// only Date supplied, that reference is unchanged, so the result
+    /// needs just the last value of `cell` and the stored reference,
+    /// whatever the order of the field exits was.
+    fn unordered_date(&self, cell: u64, limits: &[(u64, Bounds)]) -> bool {
+        let plain = |id| {
+            self.schema
+                .table(self.table)
+                .and_then(|table| table.fields.get(&id))
+                .is_some_and(|def| def.options == 0)
+        };
+        let terminal = limits
+            .iter()
+            .all(|(_, rule)| rule.inputs().all(|input| input != cell));
+        terminal
+            && limits.iter().any(|&(id, rule)| {
+                id == cell && matches!(rule, Bounds::TodayOnBlank(lo) if plain(lo))
+            })
     }
 }

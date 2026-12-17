@@ -38,11 +38,9 @@ impl PortalGeometry {
         if !rect.is_finite() || rect.width() <= 0.0 || rect.height() <= 0.0 {
             return None;
         }
-        let border = |side: usize| super::border_width(style, side).unwrap_or(0.0);
-        let viewport = Rect::from_min_max(
-            rect.min + vec2(border(3), border(0)),
-            rect.max - vec2(border(1), border(2)),
-        );
+        let [top, right, bottom, left] = style.portal_row_insets().map(|w| w as f32);
+        let viewport =
+            Rect::from_min_max(rect.min + vec2(left, top), rect.max - vec2(right, bottom));
         if !viewport.is_positive() {
             return None;
         }
@@ -59,7 +57,7 @@ impl PortalGeometry {
             .map(|bounds| bounds.height() as f32)
             .filter(|height| height.is_finite() && *height > 0.0)
             .unwrap_or(rect.height());
-        let inner_height = (original_height - border(0) - border(2)).max(1.0);
+        let inner_height = (original_height - top - bottom).max(1.0);
         Some(Self {
             viewport,
             row_height: (inner_height / count as f32).max(1.0),
@@ -1074,17 +1072,17 @@ mod tests {
     }
 
     #[test]
-    fn the_row_viewport_insets_exactly_the_borders_the_frame_paints() {
+    fn portal_frame_lines_and_row_offsets_follow_the_resolved_style() {
         let context = egui::Context::default();
         let object = portal(5.0, 1, 0);
         let rect = Rect::from_min_size(pos2(20.0, 40.0), vec2(202.0, 102.0));
-        for (border_style, painted) in [
-            (Some(1), Some(false)),
-            (Some(5), Some(true)),
-            (None, None),
-            (Some(0), None),
-            (Some(2), None),
-            (Some(3), None),
+        for (border_style, painted, inset, bounds) in [
+            (None, false, 0.0, 0.0),
+            (Some(0), false, 2.0, 2.0),
+            (Some(1), false, 0.0, 0.0),
+            (Some(2), false, 0.0, 2.0),
+            (Some(3), true, 2.0, 2.0),
+            (Some(5), true, 2.0, 2.0),
         ] {
             let style = ResolvedStyle {
                 border_width: [Some(2.0); 4],
@@ -1102,12 +1100,13 @@ mod tests {
                 .filter(|shape| matches!(shape.shape, egui::Shape::LineSegment { .. }))
                 .count();
             output.drop_without_applying_deltas();
-            assert!(rules == 0 || rules == 4, "{border_style:?}");
-            if let Some(painted) = painted {
-                assert_eq!(rules == 4, painted, "{border_style:?}");
-            }
+            assert_eq!(rules, if painted { 4 } else { 0 }, "{border_style:?}");
+            assert_eq!(
+                style.portal_field_bounds_inset(),
+                (bounds, bounds),
+                "{border_style:?}"
+            );
             let viewport = PortalGeometry::new(&object, rect, &style).unwrap().viewport;
-            let inset = if rules == 4 { 2.0 } else { 0.0 };
             assert_eq!(
                 viewport,
                 Rect::from_min_max(rect.min + vec2(inset, inset), rect.max - vec2(inset, inset)),

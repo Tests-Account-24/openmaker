@@ -186,6 +186,8 @@ impl WorkerHost<'_> {
             None => (String::new(), None),
         };
         let dialog = ContainerFileDialog {
+            #[cfg(target_os = "windows")]
+            pictures: request.kind == InsertKind::Picture,
             title: title.into(),
             field,
             export: false,
@@ -286,6 +288,8 @@ impl WorkerHost<'_> {
                 InsertKind::AudioVideo => "Insert Audio/Video",
             };
             let dialog = ContainerFileDialog {
+                #[cfg(target_os = "windows")]
+                pictures: request.kind == InsertKind::Picture,
                 title: title.into(),
                 field: self.field_label(reference, &def.name),
                 export: false,
@@ -544,6 +548,7 @@ impl WorkerHost<'_> {
                 fields,
                 cells: open.cells.clone(),
                 typed: Default::default(),
+                entered: Default::default(),
                 skip_validation: false,
                 privilege_set: None,
                 record_number: None,
@@ -579,6 +584,7 @@ impl WorkerHost<'_> {
                     cells: draft.cells.clone(),
                     fields: Default::default(),
                     typed: draft.user_typed(),
+                    entered: draft.user_entered(),
                     skip_validation: false,
                     privilege_set: None,
                     record_number: None,
@@ -678,6 +684,8 @@ impl WorkerHost<'_> {
         let reference = Some((field.occurrence, field.field));
         let context = self.dialog_context(reference, "")?;
         let dialog = ContainerFileDialog {
+            #[cfg(target_os = "windows")]
+            pictures: false,
             title: "Export Field Contents".into(),
             field: self.field_label(reference, &context.name),
             export: true,

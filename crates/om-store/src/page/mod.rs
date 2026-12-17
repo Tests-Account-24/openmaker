@@ -413,6 +413,52 @@ impl Page {
         Page::parse(number, hash, bytes, header)
     }
 
+    /// Rebuilds a page another server sent as its region (the bytes its
+    /// hash covers, server-storage-format.md 6.8) as page `number`, with
+    /// `pointers` for the pages it refers to, in the order of
+    /// [`Page::references`], and checks it as [`Page::verify`] does: the
+    /// headers fit the page, the number of references is the region's, and
+    /// the content follows the format. The caller checks the hash against
+    /// the one the page's parent names. The region is input from the
+    /// network: nothing is allocated by a length it gives, and no byte of
+    /// it goes unchecked.
+    pub fn rebuild(number: PageNo, region: &[u8], pointers: &[PageNo]) -> Result<Page, Fault> {
+        let malformed = Fault::Malformed;
+        if region.len() < REGION_HEADER
+            || pointers.len() > PAGE_SIZE
+            || REGION_AT + region.len() + pointers.len() * 8 > PAGE_SIZE
+        {
+            return Err(malformed("a region that does not fit a page"));
+        }
+        let mut bytes = vec![0u8; PAGE_SIZE].into_boxed_slice();
+        bytes[NUMBER_AT..REGION_AT].copy_from_slice(&number.to_le_bytes());
+        bytes[REGION_AT..REGION_AT + region.len()].copy_from_slice(region);
+        let mut at = REGION_AT + region.len();
+        for n in pointers {
+            bytes[at..at + 8].copy_from_slice(&n.to_le_bytes());
+            at += 8;
+        }
+        let header = Header::read(&bytes).ok_or(malformed("a region header"))?;
+        if header.region_len != region.len() || header.refs != pointers.len() {
+            return Err(malformed("a region of another length, or other references"));
+        }
+        let hash = Hash::of(region);
+        let sum = checksum(&hash, &bytes, &header);
+        bytes[..8].copy_from_slice(&sum.to_le_bytes());
+        Page::parse(number, hash, bytes, header)
+    }
+
+    /// The number of pages a region refers to, as its header says: what a
+    /// page rebuilt from it ([`Page::rebuild`]) takes as pointers. `None`
+    /// when the region is too short to say, or says more than a page holds.
+    pub fn region_references(region: &[u8]) -> Option<usize> {
+        if region.len() < REGION_HEADER {
+            return None;
+        }
+        let refs = u16_at(region, 8);
+        (REGION_AT + region.len() + refs * 8 <= PAGE_SIZE).then_some(refs)
+    }
+
     /// Decodes a page whose bytes are known to be the ones its parent names.
     /// The content is still checked: a page can be intact and wrong.
     fn parse(number: PageNo, hash: Hash, bytes: Box<[u8]>, h: Header) -> Result<Page, Fault> {
@@ -618,6 +664,13 @@ impl Page {
     /// The page's bytes, as stored.
     pub fn bytes(&self) -> &[u8] {
         &self.bytes
+    }
+
+    /// The page's region: the bytes its hash covers, which hold no page
+    /// number. What a page travels as to another server, which rebuilds it
+    /// with numbers of its own ([`Page::rebuild`]).
+    pub fn region(&self) -> &[u8] {
+        &self.bytes[REGION_AT..REGION_AT + self.region_len]
     }
 
     /// Every page this page refers to, in order: an index page's children,
@@ -988,6 +1041,56 @@ mod tests {
         let mut long = ends(64);
         long.resize(5000, b'x');
         assert_eq!(index(&long, &[(12, Hash([3; 32]))]).unwrap_err(), malformed);
+    }
+
+    /// A page sent to another server as its region comes back, under the
+    /// receiver's own numbers, with the same hash and content, and reads
+    /// back from its bytes. Every shortened region, and every region with
+    /// one byte changed, is refused or makes a page of another hash: no
+    /// such input passes for the page, and none panics.
+    #[test]
+    fn a_page_rebuilt_from_its_region_is_the_same_page_and_damage_is_found() {
+        let (leaf, over) = leaf_with_overflow();
+        let mut index = Builder::new(PageKind::Index, 1, 9);
+        index.child(100, &leaf.hash(), 7, None);
+        let mut long = b"b\x00\x01".to_vec();
+        long.resize(5000, b'x');
+        index.child(
+            101,
+            &Hash([2; 32]),
+            4,
+            Some((5000, &long[..SPILL_INLINE], &[(102, over.hash())])),
+        );
+        let index = index.finish(3).unwrap();
+        for (page, pointers) in [(&leaf, vec![700]), (&index, vec![701, 702, 703])] {
+            let region = page.region();
+            assert_eq!(Page::region_references(region), Some(pointers.len()));
+            let again = Page::rebuild(500, region, &pointers).unwrap();
+            assert_eq!(again.hash(), page.hash());
+            assert_eq!(again.region(), region);
+            let numbers: Vec<PageNo> = again.references().iter().map(|r| r.0).collect();
+            assert_eq!(numbers, pointers);
+            let hashes = |p: &Page| p.references().into_iter().map(|r| r.1).collect::<Vec<_>>();
+            assert_eq!(hashes(&again), hashes(page));
+            Page::verify(500, &page.hash(), again.bytes().into()).unwrap();
+            // One reference more or fewer than the region names.
+            assert!(Page::rebuild(500, region, &pointers[1..]).is_err());
+            assert!(Page::rebuild(500, region, &[pointers.clone(), vec![9]].concat()).is_err());
+            for len in 0..region.len() {
+                let r = Page::rebuild(500, &region[..len], &pointers);
+                assert!(r.is_err(), "a region cut to {len} bytes was taken");
+            }
+            let mut mask = 0x5bu8;
+            for at in 0..region.len() {
+                let mut bytes = region.to_vec();
+                mask = mask.rotate_left(3) | 1;
+                bytes[at] ^= mask;
+                if let Ok(p) = Page::rebuild(500, &bytes, &pointers) {
+                    assert_ne!(p.hash(), page.hash(), "byte {at} changed and not found");
+                }
+            }
+        }
+        assert!(Page::rebuild(1, &[0u8; PAGE_SIZE], &[]).is_err());
     }
 
     #[test]

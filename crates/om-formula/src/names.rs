@@ -132,8 +132,14 @@ impl NameTable {
     /// another file's table when that file's schema was not read: it shows
     /// its name and its name finds it, but no field resolves in it.
     pub fn add_occurrence_without_table(&mut self, id: u64, name: &str) {
-        self.occurrences.insert(id, (name.to_owned(), None));
+        self.add_occurrence_for_display(id, name);
         list(&mut self.occurrence_names, fold(name), id);
+    }
+
+    /// Print a stored occurrence id while its table is unavailable.
+    /// Neither the occurrence nor its fields can be looked up by name.
+    pub fn add_occurrence_for_display(&mut self, id: u64, name: &str) {
+        self.occurrences.insert(id, (name.to_owned(), None));
     }
 
     /// Another file's occurrence `name` of base table `table`: fields

@@ -200,9 +200,23 @@ impl Scroll {
         salt: impl egui::AsIdSalt,
         selection: Option<RangeInclusive<f32>>,
     ) -> Frame {
+        self.begin_with_selection(ui, salt, selection, false)
+    }
+
+    /// Show a selection before drawing the virtualized rows. TableBuilder's
+    /// scroll_to_row would reveal the row one frame too late for Tab.
+    pub fn begin_with_selection(
+        &mut self,
+        ui: &Ui,
+        salt: impl egui::AsIdSalt,
+        selection: Option<RangeInclusive<f32>>,
+        reveal: bool,
+    ) -> Frame {
         let id = ui.make_persistent_id(egui::IdSalt::new(salt));
         let mut offset = None;
-        if !self.pending.is_empty() && !self.loading && !ui.is_sizing_pass() {
+        // Explicit Scroll Window steps take precedence.
+        let reveal = reveal && self.pending.is_empty();
+        if (reveal || !self.pending.is_empty() && !self.loading) && !ui.is_sizing_pass() {
             if let Some(metrics) = self.metrics.as_ref().filter(|m| {
                 m.id == id && (m.available_width - ui.available_width()).abs() <= f32::EPSILON
             }) {
@@ -215,6 +229,14 @@ impl Scroll {
                 let max = (metrics.height - viewport).max(0.0);
                 let mut y = current.y.clamp(0.0, max);
                 let mut move_area = false;
+                if reveal {
+                    let next = destination(y, max, viewport, 5, selection.as_ref());
+                    if next != y {
+                        self.at_end = false;
+                        move_area = true;
+                        y = next;
+                    }
+                }
                 for Queued { request, object } in self.pending.drain(..) {
                     let targets = request
                         .field
@@ -250,6 +272,12 @@ impl Scroll {
                     scroll_area::State::default().store(ui.ctx(), id);
                     offset = Some(Vec2::new(current.x, y));
                 }
+            } else if let Some(row) = selection.filter(|_| reveal) {
+                // A resize can invalidate the last measurement. The Tab
+                // needs its stops now, so start the viewport at this row.
+                self.at_end = false;
+                scroll_area::State::default().store(ui.ctx(), id);
+                offset = Some(Vec2::new(0.0, *row.start()));
             } else {
                 ui.ctx().request_repaint();
             }
@@ -271,6 +299,19 @@ impl Scroll {
             transform.map_or(origin, |transform| transform * origin),
             transform.map_or(1.0, |transform| transform.scaling),
         ));
+    }
+
+    /// The origin [`Self::origin`] set, until the scroll area finishes.
+    pub fn content_origin(&self) -> Option<(Pos2, f32)> {
+        self.origin
+    }
+
+    /// Sets an origin [`Self::content_origin`] returned, or none: an open
+    /// popover that paints after the scroll area, over parts that do not
+    /// scroll, places its fields in the content by it
+    /// (`document::navigation_parts`).
+    pub fn set_content_origin(&mut self, origin: Option<(Pos2, f32)>) {
+        self.origin = origin;
     }
 
     pub fn field(&mut self, ui: &Ui, name: &str, rect: egui::Rect) {

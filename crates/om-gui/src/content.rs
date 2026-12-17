@@ -64,13 +64,13 @@ pub(crate) fn browse(
     if matches!(view, ViewMode::Form | ViewMode::List) {
         if let crate::session::RenderState::Loaded(layout) = &session.render {
             crate::document::show(ui, session, layout, document, view, calc, actions);
-            commit_canvas_click(&background, session, document, actions);
+            commit_canvas_click(background.clicked(), session, document, actions);
             return;
         }
     }
     if view == ViewMode::Table {
         table(ui, session, document, calc, actions);
-        commit_canvas_click(&background, session, document, actions);
+        commit_canvas_click(background.clicked(), session, document, actions);
         return;
     }
     let Some(page) = loaded_page(ui, session) else {
@@ -91,12 +91,13 @@ pub(crate) fn browse(
             Geometry::Unavailable => form_view(ui, session, document, calc, actions),
         },
     }
-    commit_canvas_click(&background, session, document, actions);
+    commit_canvas_click(background.clicked(), session, document, actions);
 }
 
 /// Browse's Table view: the found set's grid, and on a drawn layout the
 /// parts its Table View Properties include around it
-/// (`document::show_table`), zoomed as Form and List view are.
+/// (`document::show_table`), zoomed as Form and List view are, but for the
+/// navigation parts (`document::navigation_parts`).
 fn table(
     ui: &mut Ui,
     session: &Session,
@@ -104,8 +105,8 @@ fn table(
     calc: Option<&crate::calc::Evaluator<'_>>,
     actions: &mut Vec<Action>,
 ) {
-    // The grid, its header, its scroll areas and the parts in the
-    // document's zoom layer.
+    // The grid, its header, its scroll areas and the header and footer
+    // parts in the document's zoom layer.
     let factor = document.zoom.factor();
     // The last column fills the width the table's previous frame
     // left: at a new zoom the table is laid out once more before it
@@ -115,6 +116,31 @@ fn table(
         ui.data_mut(|data| data.insert_temp(shown, factor));
         ui.ctx().request_discard("Table view zoom changed");
     }
+    match &session.render {
+        crate::session::RenderState::Loaded(layout) => {
+            let clicked = crate::document::navigation_parts(
+                ui,
+                (session, layout, calc),
+                document,
+                actions,
+                ViewMode::Table,
+                |ui, document, actions| zoomed_table(ui, session, document, calc, actions),
+            );
+            commit_canvas_click(clicked, session, document, actions);
+        }
+        _ => zoomed_table(ui, session, document, calc, actions),
+    }
+}
+
+/// [`table`] in the document's zoom layer.
+fn zoomed_table(
+    ui: &mut Ui,
+    session: &Session,
+    document: &mut crate::document::DocumentState,
+    calc: Option<&crate::calc::Evaluator<'_>>,
+    actions: &mut Vec<Action>,
+) {
+    let factor = document.zoom.factor();
     crate::document::zoom::show(ui, ui.available_size() / factor, factor, |ui| {
         // The canvas below the rows, in their layer (the window's
         // canvas is under it): a click there that no cell takes
@@ -142,17 +168,17 @@ fn table(
             }
             _ => grid(ui, document, actions),
         }
-        commit_canvas_click(&canvas, session, document, actions);
+        commit_canvas_click(canvas.clicked(), session, document, actions);
     });
 }
 
 fn commit_canvas_click(
-    response: &egui::Response,
+    clicked: bool,
     session: &Session,
     document: &crate::document::DocumentState,
     actions: &mut Vec<Action>,
 ) {
-    if response.clicked() && !document.pending && !document.changes(session).is_empty() {
+    if clicked && !document.pending && !document.changes(session).is_empty() {
         actions.push(Action::CommitRecord);
     }
 }
@@ -707,7 +733,7 @@ fn list_row(
     let response = response.interact(Sense::click());
     if response.clicked() {
         if selected {
-            commit_canvas_click(&response, session, document, actions);
+            commit_canvas_click(true, session, document, actions);
         } else {
             actions.push(Action::GoToRecord(index));
         }
@@ -790,9 +816,14 @@ fn table_grid(
         .with("__scroll_area");
     let stride = row_height + ui.spacing().item_spacing.y;
     let selected = session.current as f32 * stride;
-    let frame = document
-        .scroll
-        .begin(ui, salt, Some(selected..=selected + row_height));
+    // Tab chooses among the cells drawn this frame. A scrolled-away
+    // row normally draws only its active editor.
+    let frame = document.scroll.begin_with_selection(
+        ui,
+        salt,
+        Some(selected..=selected + row_height),
+        document.tab_in_progress(),
+    );
     // The widths of the columns before the last, which takes the rest: the
     // table's own, so that a divider dragged in the zoom layer measures
     // in the table's points (egui_extras' resizing reads the pointer in
@@ -800,17 +831,17 @@ fn table_grid(
     let widths_id = ui
         .scope_id()
         .with(("table column widths", page.key.layout_id));
-    // By field, so that a column keeps its width wherever its field goes.
-    let mut stored: Vec<(String, f32)> =
-        ui.data(|data| data.get_temp(widths_id)).unwrap_or_default();
+    // A width follows its field across reordering, including a turn in
+    // the last column, whose width the table chooses for itself.
+    let mut stored: egui::IdMap<f32> = ui
+        .data_mut(|data| data.remove_temp(widths_id))
+        .unwrap_or_default();
     let resizable = fields.len().saturating_sub(1);
-    let mut widths: Vec<f32> = fields[..resizable]
+    let mut widths: Vec<_> = fields
         .iter()
         .map(|field| {
-            stored
-                .iter()
-                .find(|(name, _)| *name == field.name)
-                .map_or(TABLE_COLUMN_WIDTH, |(_, width)| *width)
+            let id = widths_id.with(&field.name);
+            (id, stored.get(&id).copied().unwrap_or(TABLE_COLUMN_WIDTH))
         })
         .collect();
     let drag_scroll = table_drag_scroll(ui);
@@ -823,7 +854,7 @@ fn table_grid(
         .cell_layout(Layout::left_to_right(Align::Center))
         .column(Column::exact(36.0))
         .min_scrolled_height(0.0);
-    for width in &widths {
+    for (_, width) in &widths[..resizable] {
         table = table.column(Column::exact(*width).clip(true));
     }
     if !fields.is_empty() {
@@ -946,7 +977,7 @@ fn table_grid(
                     }
                     if row.response().clicked() {
                         if Some(index) == current_row {
-                            commit_canvas_click(&row.response(), session, document, actions);
+                            commit_canvas_click(true, session, document, actions);
                         } else {
                             actions.push(Action::GoToRecord(absolute));
                         }
@@ -982,17 +1013,18 @@ fn table_grid(
         });
     document.scroll.finish(frame, &output);
     // Over the header, after it: a cell clips what reaches past its edge.
-    for (column, (cell, width)) in header_cells.iter().zip(&mut widths).enumerate() {
-        column_divider(ui, widths_id.with(column), *cell, width);
+    for (cell, (id, width)) in header_cells.iter().zip(&mut widths[..resizable]) {
+        column_divider(ui, *id, *cell, width);
     }
-    for (field, width) in fields.iter().zip(&widths) {
-        match stored.iter_mut().find(|(name, _)| *name == field.name) {
-            Some(entry) => entry.1 = *width,
-            None => stored.push((field.name.clone(), *width)),
-        }
-    }
-    ui.data_mut(|data| data.insert_temp(widths_id, stored));
+    // Forget removed fields and retain only widths the user changed.
+    stored.clear();
+    stored.extend(
+        widths
+            .into_iter()
+            .filter(|(_, width)| *width != TABLE_COLUMN_WIDTH),
+    );
     ui.data_mut(|data| {
+        data.insert_temp(widths_id, stored);
         if let Some(id) = waiting {
             data.insert_temp(waiting_id, id);
         } else {
@@ -1040,6 +1072,19 @@ fn table_header_cell(ui: &mut Ui, text: &str) {
 /// A Table view column's width before it is dragged.
 const TABLE_COLUMN_WIDTH: f32 = 170.0;
 
+#[derive(Clone, Copy)]
+struct ColumnDrag {
+    button: egui::PointerButton,
+    origin: f32,
+    width: f32,
+}
+
+impl ColumnDrag {
+    fn width_at(self, x: f32) -> f32 {
+        (self.width + (x - self.origin)).clamp(40.0, 4000.0)
+    }
+}
+
 /// Dragging a Table view column's width wider or narrower, at the divider
 /// after its header `cell`. The drag is in the table's points, the zoom
 /// layer's when zoomed: egui gives the pointer in window points.
@@ -1049,39 +1094,100 @@ fn column_divider(ui: &mut Ui, id: egui::Id, cell: Rect, width: &mut f32) {
     let header = cell.expand2(vec2(0.0, 2.0)).y_range();
     let handle = Rect::from_x_y_ranges(x - grab..=x + grab, header);
     let response = ui.interact(handle, id, Sense::drag());
-    // The width follows the pointer from where it was pressed, so that
-    // movement that came with the press or with the release counts.
-    let from_global = ui
-        .ctx()
-        .layer_transform_from_global(ui.layer_id())
-        .unwrap_or(egui::emath::TSTransform::IDENTITY);
-    let start = id.with("drag start");
-    if response.drag_started() {
-        if let Some(origin) = ui.input(|input| input.pointer.press_origin()) {
-            let origin = (from_global * origin).x;
-            ui.data_mut(|data| data.insert_temp(start, (origin, *width)));
-        }
-    }
-    if response.dragged() || response.drag_stopped() {
-        let pointer = ui.input(|input| input.pointer.latest_pos());
-        if let (Some((origin, from)), Some(pointer)) =
-            (ui.data(|data| data.get_temp::<(f32, f32)>(start)), pointer)
-        {
-            *width = (from + (from_global * pointer).x - origin).clamp(40.0, 4000.0);
-        }
-    }
-    if response.drag_stopped() {
-        ui.data_mut(|data| data.remove::<(f32, f32)>(start));
-    }
-    if response.hovered() || response.dragged() {
+    let dragging = response.enabled() && drag_column(ui, &response, handle, width);
+    if response.hovered() || dragging {
         ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeColumn);
-        let stroke = if response.dragged() {
+        let stroke = if dragging {
             ui.visuals().widgets.active.bg_stroke
         } else {
             ui.visuals().widgets.hovered.bg_stroke
         };
         ui.painter().vline(x - 0.5, header, stroke);
     }
+}
+
+fn drag_column(ui: &Ui, response: &egui::Response, handle: Rect, width: &mut f32) -> bool {
+    let id = response.id;
+    // A release clears Response::dragged even when a second press has
+    // already grabbed the divider. The context names the final owner.
+    let owner = ui.ctx().dragged_id();
+    let mut dragging = owner == Some(id);
+    let can_grab = owner.is_none() && ui.input(|input| input.pointer.any_pressed());
+    if !dragging && !response.drag_stopped() && !can_grab {
+        return false;
+    }
+    let transform = ui
+        .ctx()
+        .layer_transform_from_global(ui.layer_id())
+        .unwrap_or_default();
+    if !dragging && !response.drag_stopped() {
+        let press = ui.input(|input| input.pointer.press_origin());
+        if !press.is_some_and(|pos| handle.contains(transform * pos)) {
+            return false;
+        }
+    }
+    let start = id.with("drag start");
+    let mut drag = if !response.drag_started() && (dragging || response.drag_stopped()) {
+        ui.data(|data| data.get_temp::<ColumnDrag>(start))
+    } else {
+        None
+    };
+    let before = *width;
+    let (press, pointer) = ui.input(|input| {
+        // Finish the old drag first, even when a move or PointerGone
+        // has changed or erased the pointer's final position.
+        let mut press = None;
+        for event in &input.events {
+            let egui::Event::PointerButton {
+                pos,
+                button,
+                pressed,
+                ..
+            } = *event
+            else {
+                continue;
+            };
+            if pressed {
+                press = Some((pos, button));
+            } else {
+                press = None;
+                if let Some(previous) = drag.take_if(|d| d.button == button) {
+                    *width = previous.width_at((transform * pos).x);
+                }
+            }
+        }
+        (press, input.pointer.latest_pos())
+    });
+    if let (None, Some((pos, button))) = (drag, press) {
+        let local = transform * pos;
+        // egui hit-tests the last pointer position. A fast drag can
+        // already be past the handle. Check the press at the divider's
+        // new position, without taking a drag from another widget.
+        let moved = handle.translate(vec2(*width - before, 0.0));
+        if can_grab
+            && moved.intersect(ui.clip_rect()).contains(local)
+            && ui.ctx().layer_id_at(pos) == Some(ui.layer_id())
+        {
+            ui.ctx().set_dragged_id(id);
+            dragging = true;
+        }
+        if dragging {
+            drag = Some(ColumnDrag {
+                button,
+                origin: local.x,
+                width: *width,
+            });
+        }
+    }
+    if let Some(drag) = drag.filter(|_| dragging) {
+        if let Some(pos) = pointer {
+            *width = drag.width_at((transform * pos).x);
+        }
+        ui.data_mut(|data| data.insert_temp(start, drag));
+    } else {
+        ui.data_mut(|data| data.remove::<ColumnDrag>(start));
+    }
+    dragging
 }
 
 /// Table view's scroll areas follow a touch drag at 100% only: zoomed, egui
@@ -2145,6 +2251,51 @@ mod tests {
 
     const TABLE: u64 = 0x8001;
     const OCCURRENCE: u64 = 0xd00001;
+
+    #[test]
+    fn a_column_drag_ends_at_its_release_even_with_more_events_in_the_frame() {
+        use egui::Event::{PointerButton, PointerGone, PointerMoved};
+
+        let at = |x| pos2(x, 20.0);
+        let button = |x, pressed| PointerButton {
+            pos: at(x),
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let drag = |tail: Vec<egui::Event>| {
+            let ctx = egui::Context::default();
+            let mut width = TABLE_COLUMN_WIDTH;
+            let mut release = vec![button(112.0, false)];
+            release.extend(tail);
+            for events in [
+                vec![PointerMoved(at(100.0))],
+                vec![button(100.0, true)],
+                vec![PointerMoved(at(110.0))],
+                vec![],
+                release,
+                vec![],
+            ] {
+                let input = egui::RawInput {
+                    events,
+                    ..Default::default()
+                };
+                ctx.run_ui(input, |ui| {
+                    let x = 100.0 + width - TABLE_COLUMN_WIDTH;
+                    let right = x - ui.spacing().item_spacing.x / 2.0;
+                    let cell = Rect::from_min_max(pos2(10.0, 10.0), pos2(right, 30.0));
+                    column_divider(ui, ui.make_persistent_id("divider"), cell, &mut width);
+                })
+                .drop_without_applying_deltas();
+            }
+            width - TABLE_COLUMN_WIDTH
+        };
+        let moved = drag(vec![PointerMoved(at(132.0))]);
+        let lifted = drag(vec![PointerGone]);
+        let grabbed = drag(vec![button(115.0, true), PointerMoved(at(118.0))]);
+        let fast = drag(vec![button(114.0, true), PointerMoved(at(134.0))]);
+        assert_eq!([moved, lifted, grabbed, fast], [12.0, 12.0, 15.0, 32.0]);
+    }
 
     fn session_and_calculations() -> (Session, Calculations) {
         let mut schema = CalcSchema::new("Jobs", Locale::en_us());

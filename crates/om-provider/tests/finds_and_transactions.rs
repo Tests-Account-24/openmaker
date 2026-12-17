@@ -3012,13 +3012,42 @@ fn finds_compute_unstored_calculations_and_skip_summaries_and_globals() {
 
 #[test]
 fn a_transaction_commits_both_tables_together_or_nothing() {
-    let file = file("transaction", &[]);
+    let file = file_with("transaction", &[], |root| {
+        fixture::add_calculated(root);
+        // An existing note already names the task the transaction creates.
+        root.put(
+            &[
+                &uint_segment(fixture::NOTES),
+                &[5],
+                &serial::encode(1),
+                &uint_segment(fixture::TASK),
+            ],
+            text_node(&[], "New"),
+        );
+    });
     let (port, ca_pem) = host(&file.0);
     let mut a = open(port, &ca_pem);
     let mut b = open(port, &ca_pem);
     let (tasks, notes) = (layout(&mut a, "Tasks"), layout(&mut a, "Notes"));
     let before = (all_records(&mut b, tasks), all_records(&mut b, notes));
     all_records(&mut a, tasks);
+
+    // A held edit: the page computes its unstored calculations and
+    // summaries over it, as the script's own reads do (#2015). Label is
+    // Name & " (" & Count & ")", Total sums Count over the found set.
+    // Revert Transaction brings the saved values back.
+    let shown = |page: &RecordPage| {
+        [(1, "Count"), (1, "Label"), (1, "Total"), (2, "Total")]
+            .map(|(id, field)| text(page, id, field).map(str::to_owned))
+    };
+    a.begin_transaction(TransactionOptions::default()).unwrap();
+    a.update_record(tasks, 1, values(&[("Count", "42")]))
+        .unwrap();
+    let held = ["42", "Write tests (42)", "47", "47"].map(|v| Some(v.to_owned()));
+    assert_eq!(shown(&all_records(&mut a, tasks)), held);
+    a.revert_transaction().unwrap();
+    let saved = ["3", "Write tests (3)", "8", "8"].map(|v| Some(v.to_owned()));
+    assert_eq!(shown(&all_records(&mut a, tasks)), saved);
 
     // Commit: a change in Tasks, a new record in each table.
     a.begin_transaction(TransactionOptions::default()).unwrap();
@@ -3031,11 +3060,17 @@ fn a_transaction_commits_both_tables_together_or_nothing() {
     // The window sees the transaction's records; the host has none yet. A
     // new one shows what New Record entered, and its stored calculation
     // follows a later change.
+    // The total includes the new record even on a page that omits it.
+    let first = a.records(tasks, 0, 1).unwrap();
+    assert_eq!(text(&first, 1, "Total"), Some("12"));
     let seen = all_records(&mut a, tasks);
     assert_eq!(text(&seen, 1, "Name"), Some("Renamed"));
     assert_eq!(text(&seen, task.id, "Name"), Some("New"));
     assert_eq!(text(&seen, task.id, "Creator"), Some(ACCOUNT));
     assert_eq!(text(&seen, task.id, "Doubled"), Some("8"));
+    assert_eq!(text(&seen, task.id, "Label"), Some("New (4)"));
+    assert_eq!(text(&seen, task.id, "Notes"), Some("1"));
+    assert_eq!(text(&seen, task.id, "Total"), Some("12"));
     assert_eq!(
         (all_records(&mut b, tasks), all_records(&mut b, notes)),
         before
@@ -3048,6 +3083,7 @@ fn a_transaction_commits_both_tables_together_or_nothing() {
     a.commit_transaction(false).unwrap();
     let after = all_records(&mut b, tasks);
     assert_eq!(text(&after, 1, "Name"), Some("Renamed"));
+    assert_eq!(text(&after, task.id, "Notes"), Some("1"));
     // Auto-enter ran at the commit.
     assert_eq!(text(&after, task.id, "Creator"), Some(ACCOUNT));
     assert_eq!(
@@ -3101,6 +3137,7 @@ fn a_windows_record_session_holds_its_new_record_apart_until_commit_or_revert() 
         cells: [(fixture::BODY, Some(body.to_owned()))].into(),
         fields: values(&[("Body", body)]),
         typed: [fixture::BODY].into(),
+        entered: Default::default(),
         skip_validation: false,
         privilege_set: None,
         record_number: None,
@@ -4265,6 +4302,7 @@ fn missing_index_validation_preserves_script_import_and_skip_options() {
                             cells,
                             fields: FieldChanges::new(),
                             typed: Default::default(),
+                            entered: Default::default(),
                             skip_validation: skip,
                             privilege_set: None,
                             record_number: None,
@@ -4551,6 +4589,7 @@ fn imports_write_every_field_type_with_the_imports_rules() {
         cells: [(DUE, Some(text.to_owned()))].into(),
         fields: FieldChanges::new(),
         typed: [DUE].into(),
+        entered: Default::default(),
         skip_validation: false,
         privilege_set: None,
         record_number: None,
@@ -4623,6 +4662,7 @@ fn script_writes_take_a_scripts_rules_in_and_out_of_transactions() {
             .collect(),
         fields: FieldChanges::new(),
         typed: Default::default(),
+        entered: Default::default(),
         skip_validation: false,
         privilege_set: None,
         record_number: None,

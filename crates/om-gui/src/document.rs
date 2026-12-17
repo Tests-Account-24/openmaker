@@ -104,6 +104,17 @@ pub(crate) struct DocumentState {
     /// this document's next paint, in its own viewport.
     popover_button_focus: Option<(u64, u64)>,
     popover_paint: PopoverPaint,
+    /// Navigation parts show over Form view's layout (`navigation_parts`),
+    /// those above it this high: its open popover paints over them, as
+    /// `lifted_popover`.
+    lift_popover: Option<f32>,
+    lifted_popover: Option<LiftedPopover>,
+    /// The wheel over the lifted popover that its own scroll areas left,
+    /// for the layout's scroll area, which has finished when the popover
+    /// paints: it takes the wheel in the next pass (`show_form`), if that
+    /// lifts the same layout's same popover. Keyed by layout id, popover
+    /// id and pass.
+    lifted_wheel: Option<((u64, u64, u64), egui::Vec2)>,
     /// The open popover's surface, as of the last frame.
     popover_surface: Option<egui::Id>,
     pub capabilities: RecordCapabilities,
@@ -234,6 +245,25 @@ pub(crate) struct DocumentState {
     /// The worker left a portal field, possibly keeping the row selected.
     /// Until the next frame only the exit trigger needs the old editor.
     pub portal_field_exit_pending: bool,
+    /// The worker left the field of the record whose editor has the
+    /// keyboard (Go to Field [], a portal row selected), and its exit
+    /// triggers ran there. The next frame releases the editor without
+    /// running them again.
+    pub local_field_exit_pending: bool,
+    /// The field a script's window update last put in `focus` in Browse.
+    /// While `focus` still names it, its editor has not taken the keyboard
+    /// yet and a script starting meanwhile on that layout and record
+    /// starts in that field. `end_frame` lets it go.
+    pub scripted_focus: Option<ScriptedFocus>,
+    /// This frame painted the current record, its records read
+    /// (`painted_current`).
+    painted_record: bool,
+    /// This frame could not tell yet whether some of what it painted
+    /// shows (`visibility_undecided`).
+    undecided: bool,
+    /// The editor of the record's own field that had the keyboard when
+    /// this window last painted.
+    field_editor: Option<egui::Id>,
     /// The related field editor whose text a script's Go to Field [Select]
     /// selects as it gets the focus.
     related_select: Option<egui::Id>,
@@ -360,6 +390,9 @@ pub(crate) struct DocumentState {
     /// Scripts run, a prompt shows or the record page loads: a waiting
     /// portal click or option set change neither goes on nor goes yet.
     pub clicks_held: bool,
+    /// A mouse press survives only while its button keeps painting.
+    previous_button: Option<egui::Id>,
+    pressed_button: Option<egui::Id>,
     /// The button bar whose segments are painting, and its active segment.
     segment_bar: Option<(u64, ActiveSegment)>,
     /// The menu of the drop-down list whose editor has the focus, when
@@ -607,6 +640,8 @@ struct FieldClickWait {
     object: u64,
     /// This frame painted its field's row or could not tell yet.
     seen: bool,
+    /// The pop-up that can open this frame and whether its parent is current.
+    ready_popup: Option<(egui::Id, bool)>,
 }
 
 /// A field with the focus or edited, and the layout object showing it
@@ -669,6 +704,20 @@ pub(crate) struct RelatedField {
     pub table: u64,
     pub row: RelatedRow,
     pub field: u64,
+}
+
+/// A field of the record a script's window update put the focus in
+/// (`DocumentState::focus`), before its editor takes it (#1527).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct ScriptedFocus {
+    pub field: String,
+    /// The layout and record the script asked on.
+    pub layout: Option<u32>,
+    pub record: Option<i64>,
+    /// The script typed into the field (an insert step, the worker's
+    /// `WindowState::typing`): a step that leaves it validates and saves
+    /// it.
+    pub typing: bool,
 }
 
 /// Field object `field` in row `row` (from 1) of its portal on record
@@ -930,6 +979,18 @@ struct RaisedPopover {
     growth: egui::Vec2,
     record_index: u64,
     portal: Option<PortalRow>,
+}
+
+/// Form view's open popover, which `navigation_parts` paints over the
+/// navigation parts: where the traversal reached it, the zoom layer's
+/// transform (moved down, `show_form`), the scrolled content's origin its
+/// fields are placed by (`scroll::Scroll::origin`), and the wheel held from
+/// the layout under it.
+struct LiftedPopover {
+    raised: RaisedPopover,
+    to_global: egui::emath::TSTransform,
+    scroll_origin: Option<(egui::Pos2, f32)>,
+    wheel: Option<egui::Vec2>,
 }
 
 impl DocumentState {
@@ -1757,6 +1818,20 @@ impl DocumentState {
         self.field_click = None;
     }
 
+    /// Finish a waiting click only after every control has handled input.
+    /// A newer choice can cancel it even if the pop-up painted first.
+    pub fn open_ready_popup(&mut self, ctx: &egui::Context) {
+        if let Some((id, current)) = self.field_click.and_then(|wait| wait.ready_popup) {
+            self.field_click = None;
+            if current {
+                self.selected_row = None;
+            }
+            ctx.memory_mut(|memory| memory.request_focus(id));
+            egui::Popup::open_id(ctx, popup::menu_id(id));
+            ctx.request_repaint();
+        }
+    }
+
     /// [`Self::cancel_pending_focus`], for a script that ended with the
     /// focus in the field the user entered: a waiting option set change
     /// of it stays (its own checks still apply when it is made).
@@ -1945,11 +2020,22 @@ impl DocumentState {
         Some(records)
     }
 
+    /// This frame painted the current record (its form, its List view row
+    /// or one of its objects), whatever it shows, with its records read:
+    /// a field a script asked for that this frame does not draw cannot
+    /// take the focus (`end_frame`).
+    fn painted_current(&mut self, session: &Session) {
+        if !session.is_loading_records() {
+            self.painted_record = true;
+        }
+    }
+
     /// What this frame paints cannot tell yet whether some of it shows (a
     /// hide condition's data, a portal's rows on their way): a waiting
     /// click's row and button, and a held related field's editor, may
     /// still show, so they keep waiting.
     fn visibility_undecided(&mut self) {
+        self.undecided = true;
         if let Some(wait) = &mut self.portal_click {
             wait.seen = true;
         }
@@ -2094,6 +2180,7 @@ impl DocumentState {
         self.seen_object = None;
         self.seen_related = None;
         self.related_editor = None;
+        self.field_editor = None;
         self.waiting_portal_set = false;
         if let Some(editor) = &mut self.editor_selection {
             editor.focused = false;
@@ -2101,23 +2188,32 @@ impl DocumentState {
     }
 
     /// The worker already ran the field's exit triggers, and selected a
-    /// whole row or left the portal (`portal_field_exit_pending`). Release
-    /// the old editor in its own viewport before it can take the row back,
-    /// without firing that exit a second time.
-    pub(crate) fn leave_portal_editor(&mut self, ctx: &egui::Context) {
-        if self.portal_field_exit_pending {
-            if let Some(id) = self.related_editor.take() {
-                ctx.memory_mut(|memory| memory.surrender_focus(id));
-            }
-            self.active = None;
+    /// whole row or left the portal (`portal_field_exit_pending`), or left
+    /// the record's own field (`local_field_exit_pending`). Release the old
+    /// editor in its own viewport before it can take the row or the field
+    /// back, without firing that exit a second time.
+    pub(crate) fn leave_exited_editor(&mut self, ctx: &egui::Context) {
+        let editor = if self.portal_field_exit_pending {
             self.active_related = None;
-            self.painted_object = None;
             self.portal_selection = None;
+            self.related_editor.take()
+        } else if self.local_field_exit_pending {
+            self.field_editor.take()
+        } else {
+            return;
+        };
+        if let Some(id) = editor {
+            ctx.memory_mut(|memory| memory.surrender_focus(id));
         }
+        self.active = None;
+        self.painted_object = None;
     }
 
     /// A frame starts: focus and edits are seen again.
     pub fn begin_frame(&mut self) {
+        self.previous_button = self.pressed_button.take();
+        self.painted_record = false;
+        self.undecided = false;
         self.row_clicked = false;
         self.left_portal = false;
         self.background_click = false;
@@ -2231,10 +2327,28 @@ impl DocumentState {
             self.seen_active = Some(selection.field.clone());
             self.seen_object = Some(selection.object);
         }
+        // A field a script asked for whose editor this frame did not draw
+        // (`focus` still names it) cannot take the focus once a frame
+        // painted the current record with what it shows decided (hidden,
+        // not on the layout); nor once another editor took the keyboard.
+        // The request goes, and a script no longer starts in that field
+        // (#1527). One its editor took is no longer waiting.
+        if let Some(requested) = self.scripted_focus.take() {
+            if self.focus.as_ref() == Some(&requested.field) {
+                let elsewhere = self.seen_active.is_some() && self.seen_active != self.active;
+                if (self.painted_record && !self.undecided) || elsewhere {
+                    self.focus = None;
+                    self.select_all = false;
+                } else {
+                    self.scripted_focus = Some(requested);
+                }
+            }
+        }
         let changed = std::mem::take(&mut self.changed);
         let painted = std::mem::replace(&mut self.painted_object, self.seen_object);
         self.active_object = self.seen_object;
         self.portal_field_exit_pending = false;
+        self.local_field_exit_pending = false;
         let was_related = std::mem::replace(&mut self.active_related, self.seen_related);
         // The focus went from one object of a field to another of it, or
         // from one related record's row to another's in one portal.
@@ -2475,6 +2589,7 @@ impl DocumentState {
         if response.has_focus() && current {
             self.seen_active = Some(field.to_owned());
             self.seen_object = object;
+            self.field_editor = Some(response.id);
             self.scroll.focused(field, response.id);
             let state = egui::TextEdit::load_state(&response.ctx, response.id);
             // A control that is not a text editor (a set's button, a pop-up
@@ -2965,12 +3080,18 @@ impl DocumentState {
         occurrence: u64,
         version: Option<u64>,
         original: &str,
+        scripted: Option<String>,
         value: &str,
     ) {
         let edit = self
             .related
             .entry(field)
             .or_insert_with(|| RelatedBuffer::new(occurrence, version, original, None));
+        // A script's value the edit replaced is its baseline: an edit back
+        // to the stored text is still a change from it. An edit that
+        // replaced none, such as a second insert after the assignment's,
+        // drops an earlier baseline, or typing it would look unchanged.
+        edit.scripted = scripted;
         edit.buffer.value = value.into();
         edit.buffer.ui_edited = true;
     }
@@ -3805,45 +3926,123 @@ fn show_document(
         // Zoomed as Form view is: its parts and records in the document's
         // zoom layer, in the layout's own coordinates.
         let factor = state.zoom.factor();
-        zoom::show(ui, ui.available_size() / factor, factor, |ui| {
-            // The canvas behind the rows, in their layer (the window's own
-            // canvas is under it): a click there that no row or field
-            // takes commits the record, as in Form view.
-            let background = ui.interact(
-                ui.max_rect(),
-                ui.scope_id().with("list_canvas"),
-                Sense::click(),
-            );
-            show_list(ui, session, document, state, calc, actions);
-            if background.clicked() && !state.pending {
-                state.left_portal = true;
-                if state.changes(session).is_empty() {
-                    state.background_click = true;
-                } else {
-                    actions.push(Action::CommitRecord);
+        let rest = |ui: &mut Ui, state: &mut DocumentState, actions: &mut Vec<Action>| {
+            zoom::show(ui, ui.available_size() / factor, factor, |ui| {
+                // The canvas behind the rows, in their layer (the window's
+                // own canvas is under it): a click there that no row or
+                // field takes commits the record, as in Form view.
+                let background = ui.interact(
+                    ui.max_rect(),
+                    ui.scope_id().with("list_canvas"),
+                    Sense::click(),
+                );
+                show_list(ui, session, document, state, calc, actions);
+                if background.clicked() {
+                    list_canvas_click(session, state, actions);
                 }
-                state.drop_portal_click();
-            }
-        });
+            });
+        };
+        let clicked = navigation_parts(
+            ui,
+            (session, document, calc),
+            state,
+            actions,
+            ViewMode::List,
+            rest,
+        );
+        if clicked {
+            list_canvas_click(session, state, actions);
+        }
         return;
     }
-    let layout = &document.layout;
-    let width = finite_size(layout.width());
-    let height = finite_size(layout.height());
     let background = state
         .layout_cache
-        .background_style(layout, 1, 1)
+        .background_style(&document.layout, 1, 1)
         .background
         .map(color)
         .unwrap_or(Color32::WHITE);
     ui.painter()
         .rect_filled(ui.max_rect(), CornerRadius::ZERO, background);
+    let rest = |ui: &mut Ui, state: &mut DocumentState, actions: &mut Vec<Action>| {
+        show_form(ui, session, document, state, calc, actions);
+    };
+    let clicked = navigation_parts(
+        ui,
+        (session, document, calc),
+        state,
+        actions,
+        ViewMode::Form,
+        rest,
+    );
+    if clicked {
+        form_canvas_click(session, state, actions);
+    }
+}
+
+/// List view's click on its canvas, where no row or field took it.
+fn list_canvas_click(session: &Session, state: &mut DocumentState, actions: &mut Vec<Action>) {
+    if state.pending {
+        return;
+    }
+    state.left_portal = true;
+    if state.changes(session).is_empty() {
+        state.background_click = true;
+    } else {
+        actions.push(Action::CommitRecord);
+    }
+    state.drop_portal_click();
+}
+
+/// Form view's (and Find mode's) click on its canvas, where no object took
+/// it.
+fn form_canvas_click(session: &Session, state: &mut DocumentState, actions: &mut Vec<Action>) {
+    state.drop_portal_click();
+    state.selected_row = None;
+    state.left_portal = true;
+    if state.find.is_none() && !state.pending {
+        if !state.changes(session).is_empty() || state.related_edited(session) {
+            actions.push(Action::CommitRecord);
+        } else {
+            // The field the click leaves can still take its default on
+            // exit: the window commits that.
+            state.background_click = true;
+        }
+    }
+}
+
+/// Form view's layout, and Find mode's request, but for the navigation
+/// parts (`navigation_parts`): zoomed, in the document's scroll area.
+fn show_form(
+    ui: &mut Ui,
+    session: &Session,
+    document: &RenderLayout,
+    state: &mut DocumentState,
+    calc: Option<&Evaluator<'_>>,
+    actions: &mut Vec<Action>,
+) {
+    let layout = &document.layout;
+    let parts: Vec<&om_layout::Part> = layout
+        .parts
+        .iter()
+        .filter(|part| !is_navigation(part))
+        .collect();
+    // Where the parts start and end in the layout: below a top navigation
+    // part, and above a bottom one.
+    let (top, bottom) = parts
+        .iter()
+        .fold((f64::INFINITY, f64::NEG_INFINITY), |(top, bottom), part| {
+            (top.min(part.top), bottom.max(part.bottom()))
+        });
+    let shift = finite_size(top);
+    let width = finite_size(layout.width());
+    let height = (finite_size(bottom) - shift).max(0.0);
     let frame = state.scroll.begin(ui, ("document", layout.id), None);
     let mut scroll = egui::ScrollArea::both();
     if let Some(offset) = frame.offset() {
         scroll = scroll.scroll_offset(offset);
     }
     let scroll = scroll.stick_to_bottom(frame.at_end());
+    let mut over_lifted = false;
     let output = scroll
         .id_salt(("document", layout.id))
         .auto_shrink([false, false])
@@ -3867,26 +4066,29 @@ fn show_document(
                 } else {
                     None
                 };
-                let origin = area.min;
+                let origin = area.min - vec2(0.0, shift);
                 let growth = vec2(
                     (area.width() - width).max(0.0),
                     (area.height() - height).max(0.0),
                 );
-                for part in &layout.parts {
+                for part in &parts {
                     let height = finite_size(part.height)
                         + if part.kind() == om_layout::PartKind::Body {
                             growth.y
                         } else {
                             0.0
                         };
-                    let below_body = layout.parts.iter().any(|body| {
-                        body.kind() == om_layout::PartKind::Body && part.top >= body.bottom()
-                    });
-                    let top = part.top as f32 + if below_body { growth.y } else { 0.0 };
+                    let top = part.top as f32
+                        + if layout.below_body(part.top) {
+                            growth.y
+                        } else {
+                            0.0
+                        };
                     let rect =
                         Rect::from_min_size(origin + vec2(0.0, top), vec2(area.width(), height));
-                    paint_box(
+                    paint_styled_box(
                         ui,
+                        (&state.layout_cache, layout),
                         rect,
                         &state.layout_cache.part_style(layout, part, 1, 1),
                         ObjectKind::Rectangle,
@@ -3895,9 +4097,19 @@ fn show_document(
                 // An open popover floats above the layout's other objects.
                 // It paints last, and only where the traversal reaches it
                 // through visible containers. The wheel over it is its own.
-                let wheel = hold_popover_wheel(ui, state.popover_surface.take());
+                let mut wheel = hold_popover_wheel(ui, state.popover_surface.take());
                 state.popover_paint = PopoverPaint::Defer(None);
-                let mut visited = BTreeSet::new();
+                // The navigation parts' objects are theirs.
+                let mut visited: BTreeSet<u64> = layout
+                    .objects
+                    .objects
+                    .iter()
+                    .filter(|object| {
+                        let placed = placed_by(&state.layout_cache, layout, object, ViewMode::Form);
+                        object.parent.is_none() && in_navigation(layout, placed)
+                    })
+                    .map(|object| object.id)
+                    .collect();
                 for &id in &layout.objects.root {
                     paint_object(
                         ui,
@@ -3932,9 +4144,32 @@ fn show_document(
                         );
                     }
                 }
-                release_popover_wheel(ui, wheel);
-                if let PopoverPaint::Defer(Some(raised)) = std::mem::take(&mut state.popover_paint)
+                let mut raised = std::mem::take(&mut state.popover_paint);
+                if let (PopoverPaint::Defer(Some(lifted)), Some(above)) =
+                    (&raised, state.lift_popover)
                 {
+                    // Under navigation parts it paints after them
+                    // (`navigation_parts`): they would hide its controls
+                    // past the viewport's edges. Zoomed, what of it lies
+                    // above the layout's top can reach past the top ones,
+                    // which stay at 100%: it moves down by that much.
+                    let down = raised_bounds(layout, state, lifted)
+                        .map_or(0.0, |rect| (-rect.top() * factor - above).max(0.0));
+                    let to_global = ui
+                        .ctx()
+                        .layer_transform_to_global(ui.layer_id())
+                        .unwrap_or_default();
+                    state.lifted_popover = Some(LiftedPopover {
+                        raised: *lifted,
+                        to_global: egui::emath::TSTransform::from_translation(vec2(0.0, down))
+                            * to_global,
+                        scroll_origin: state.scroll.content_origin(),
+                        wheel: wheel.take(),
+                    });
+                    raised = PopoverPaint::InPlace;
+                }
+                release_popover_wheel(ui, wheel);
+                if let PopoverPaint::Defer(Some(raised)) = raised {
                     visited.remove(&raised.id);
                     paint_object(
                         ui,
@@ -3951,24 +4186,55 @@ fn show_document(
                         &mut visited,
                     );
                 }
+                // Also a form with no object painted the current record.
+                state.painted_current(session);
                 state.empty_field_click = None;
                 if background.clicked() {
-                    state.drop_portal_click();
-                    state.selected_row = None;
-                    state.left_portal = true;
-                }
-                if background.clicked() && state.find.is_none() && !state.pending {
-                    if !state.changes(session).is_empty() || state.related_edited(session) {
-                        actions.push(Action::CommitRecord);
-                    } else {
-                        // The field the click leaves can still take its
-                        // default on exit: the window commits that.
-                        state.background_click = true;
-                    }
+                    form_canvas_click(session, state, actions);
                 }
             });
+            // The wheel over a popover over the navigation parts scrolls
+            // the layout by what the popover's own scroll areas leave, as
+            // under a popover where no navigation parts show. They paint
+            // after this scroll area (`navigation_parts`), so it takes what
+            // they left in the last pass, after the layout's own scroll
+            // areas, which the popover covers; only that pass's, and only
+            // if it lifted this layout's same popover.
+            let unused = state.lifted_wheel.take();
+            let pass = ui.ctx().cumulative_pass_nr();
+            let lifted = state
+                .lifted_popover
+                .as_ref()
+                .filter(|lifted| lifted.wheel.is_some());
+            over_lifted = lifted.is_some();
+            if let (Some(lifted), Some((from, unused))) = (lifted, unused) {
+                if from == (layout.id, lifted.raised.id, pass.wrapping_sub(1)) {
+                    ui.ctx()
+                        .input_mut(|input| input.smooth_scroll_delta += unused);
+                }
+            }
+            // The layout scrolls on to the bottom of a popover over the
+            // navigation parts: zoomed, what of it lies below the layout
+            // can reach past the bottom ones, which stay at 100%.
+            if let Some(lifted) = &state.lifted_popover {
+                if let Some(rect) = raised_bounds(layout, state, &lifted.raised) {
+                    let to_content = ui
+                        .ctx()
+                        .layer_transform_to_global(ui.layer_id())
+                        .unwrap_or_default()
+                        .inverse()
+                        * lifted.to_global;
+                    ui.expand_to_include_y((to_content * rect).bottom());
+                }
+            }
             frame.hold(ui);
         });
+    if over_lifted {
+        // Nor do the navigation parts' scroll areas under the popover take
+        // what the layout leaves.
+        ui.ctx()
+            .input_mut(|input| input.smooth_scroll_delta = egui::Vec2::ZERO);
+    }
     state.scroll.finish(frame, &output);
 }
 
@@ -4133,14 +4399,12 @@ fn show_list(
         .iter()
         .filter(|part| part.kind() == PartKind::Body)
         .collect();
-    // Parts are told apart by kind: their ids need not be unique.
+    // Parts are told apart by kind: their ids need not be unique. The
+    // navigation parts are `navigation_parts`'.
     let below = |part: &om_layout::Part| {
         matches!(
             part.kind(),
-            PartKind::Footer
-                | PartKind::TitleFooter
-                | PartKind::BottomNavigation
-                | PartKind::TrailingGrandSummary
+            PartKind::Footer | PartKind::TitleFooter | PartKind::TrailingGrandSummary
         )
     };
     let footer: Vec<_> = layout.parts.iter().filter(|part| below(part)).collect();
@@ -4172,6 +4436,7 @@ fn show_list(
     let width = finite_size(layout.width()).max(ui.available_width());
     for part in &layout.parts {
         if below(part)
+            || is_navigation(part)
             || matches!(
                 part.kind(),
                 PartKind::Body | PartKind::LeadingSubSummary | PartKind::TrailingSubSummary
@@ -4188,6 +4453,7 @@ fn show_list(
             state,
             calc,
             part,
+            ViewMode::List,
             rect,
             session.current,
             actions,
@@ -4300,6 +4566,7 @@ fn show_list(
                         state,
                         calc,
                         part,
+                        ViewMode::List,
                         rect,
                         index as u64,
                         actions,
@@ -4371,6 +4638,7 @@ fn show_list(
             state,
             calc,
             part,
+            ViewMode::List,
             rect,
             session.current,
             actions,
@@ -4380,12 +4648,12 @@ fn show_list(
 }
 
 /// Browse's Table view of a drawn layout: the found set's `grid` between the
-/// parts the layout's Table View Properties include, the top navigation and
-/// header parts above it and the footer and bottom navigation parts below,
-/// stacked at the window's bottom, as FileMaker Pro 26.1.1 places them
-/// (layout-model.md 4.2). They show the current record, and their web
-/// viewers one page each that follows it, as List view's header and footer
-/// do.
+/// header and footer parts the layout's Table View Properties include, the
+/// header above it and the footer below, at the window's bottom, as
+/// FileMaker Pro 26.1.1 places them (layout-model.md 4.2); the navigation
+/// parts are `navigation_parts`'. They show the current record, and their
+/// web viewers one page each that follows it, as List view's header and
+/// footer do.
 ///
 /// The grid paints first: a field focus asked by name finds its cell
 /// before a part's copy. A part's objects come after it, over it where
@@ -4407,15 +4675,14 @@ pub(crate) fn show_table(
     take_requests(ui, session, state, actions);
     let layout = &document.layout;
     let included = |part: &&om_layout::Part| {
-        layout
-            .def
-            .as_ref()
-            .is_some_and(|def| def.table_view_includes(part.kind()))
+        !is_navigation(part)
+            && layout
+                .def
+                .as_ref()
+                .is_some_and(|def| def.table_view_includes(part.kind()))
     };
     let parts: Vec<&om_layout::Part> = layout.parts.iter().filter(included).collect();
-    let below = |part: &om_layout::Part| {
-        matches!(part.kind(), PartKind::Footer | PartKind::BottomNavigation)
-    };
+    let below = |part: &om_layout::Part| part.kind() == PartKind::Footer;
     let area = ui.max_rect();
     let width = finite_size(layout.width()).max(area.width());
     let mut placed = Vec::with_capacity(parts.len());
@@ -4458,6 +4725,7 @@ pub(crate) fn show_table(
             state,
             calc,
             part,
+            ViewMode::Table,
             rect,
             session.current,
             actions,
@@ -4467,6 +4735,297 @@ pub(crate) fn show_table(
         stop.departure_only = true;
     }
     state.focus_first = focus_first;
+}
+
+fn is_navigation(part: &om_layout::Part) -> bool {
+    matches!(
+        part.kind(),
+        om_layout::PartKind::TopNavigation | om_layout::PartKind::BottomNavigation
+    )
+}
+
+/// Whether `object`, one with no parent, is in `part`: its top edge is.
+fn in_part(object: &LayoutObject, part: &om_layout::Part) -> bool {
+    object
+        .bounds
+        .as_ref()
+        .is_some_and(|bounds| bounds.top >= part.top && bounds.top < part.bottom())
+}
+
+fn in_navigation(layout: &om_layout::Layout, object: &LayoutObject) -> bool {
+    layout
+        .parts
+        .iter()
+        .any(|part| is_navigation(part) && in_part(object, part))
+}
+
+/// The object whose top edge places `object`, one with no parent, in a
+/// part (`in_part`): itself, but a popover whose button is on the other
+/// side of a navigation part's edge goes with the button's top-level
+/// object, so that it zooms and scrolls as its button does (#981). Only
+/// Form view takes one that lies in a navigation part out of it, since it
+/// paints its open popover over the parts (`LiftedPopover`); List view
+/// would clip it to its button's row.
+fn placed_by<'a>(
+    cache: &layout_cache::LayoutCache,
+    layout: &'a om_layout::Layout,
+    object: &'a LayoutObject,
+    view: ViewMode,
+) -> &'a LayoutObject {
+    let Some(button) = object.popover.as_ref().map(|popover| popover.button_key) else {
+        return object;
+    };
+    if view != ViewMode::Form && in_navigation(layout, object) {
+        return object;
+    }
+    let mut opener = cache.object(layout, button);
+    // Bounded: a malformed file's parents can form a cycle.
+    for _ in 0..layout.objects.objects.len() {
+        match opener.and_then(|opener| opener.parent) {
+            Some(parent) => opener = cache.object(layout, parent),
+            None => break,
+        }
+    }
+    match opener {
+        Some(opener)
+            if opener.parent.is_none()
+                && in_navigation(layout, opener) != in_navigation(layout, object) =>
+        {
+            opener
+        }
+        _ => object,
+    }
+}
+
+/// Browse's top and bottom navigation parts at the window's top and bottom,
+/// at 100%, while `rest` draws the rest of the layout between them, zoomed
+/// and scrolled. Claris's "Layout part types" says navigation parts cannot
+/// be scrolled or zoomed; FileMaker Pro 26.1.1 keeps them at 100% in Table
+/// view at 150%, and in place as the table scrolls sideways
+/// (layout-model.md 4.2). Form and List view follow the documentation [I:
+/// unmeasured]. Table view shows the parts its Table View Properties
+/// include, and from their fields Tab goes to the table, as from its
+/// header's (`show_table`).
+///
+/// The parts paint after the rest, in a layer over its zoom layer
+/// (`zoom::show_unzoomed`): a popover one of them opens shows over the rest
+/// of the layout, and their fields come after the rest's in paint order.
+/// Returns whether a click fell on a navigation part where none of its
+/// objects took it, which the view takes as a click on its canvas.
+pub(crate) fn navigation_parts(
+    ui: &mut Ui,
+    (session, document, calc): (&Session, &RenderLayout, Option<&Evaluator<'_>>),
+    state: &mut DocumentState,
+    actions: &mut Vec<Action>,
+    view: ViewMode,
+    rest: impl FnOnce(&mut Ui, &mut DocumentState, &mut Vec<Action>),
+) -> bool {
+    use om_layout::PartKind;
+    let layout = &document.layout;
+    let shown = |kind: PartKind| {
+        let included = view != ViewMode::Table
+            || layout
+                .def
+                .as_ref()
+                .is_some_and(|def| def.table_view_includes(kind));
+        layout
+            .parts
+            .iter()
+            .filter(move |part| included && part.kind() == kind)
+            .collect::<Vec<_>>()
+    };
+    let (top, bottom) = (
+        shown(PartKind::TopNavigation),
+        shown(PartKind::BottomNavigation),
+    );
+    let height = |parts: &[&om_layout::Part]| {
+        parts
+            .iter()
+            .map(|part| finite_size(part.height))
+            .sum::<f32>()
+    };
+    let area = ui.max_rect();
+    if top.is_empty() && bottom.is_empty() {
+        rest(ui, state, actions);
+        return false;
+    }
+    let mut strips = ui.new_child(UiBuilder::new().max_rect(area));
+    // The wheel over a popover one of them opened is the popover's, also
+    // where it covers the rest (`hold_popover_wheel`).
+    let layer = zoom::unzoomed_layer(&strips);
+    let surface = state.popover_surface.filter(|id| {
+        ui.ctx()
+            .read_response(*id)
+            .is_some_and(|response| response.layer_id == layer)
+    });
+    let wheel = hold_popover_wheel(ui, surface);
+    // The rest takes what the navigation parts leave, however little.
+    let rest_top = area.top() + height(&top);
+    let rest_bottom = (area.bottom() - height(&bottom)).max(rest_top);
+    state.lift_popover = Some(rest_top - area.top());
+    ui.scope_builder(
+        UiBuilder::new().max_rect(Rect::from_x_y_ranges(
+            area.x_range(),
+            rest_top..=rest_bottom,
+        )),
+        |ui| rest(ui, state, actions),
+    );
+    state.lift_popover = None;
+    release_popover_wheel(ui, wheel);
+    // In the layer's coordinates, whose origin is the area's.
+    let width = finite_size(layout.width()).max(area.width());
+    let mut placed = Vec::with_capacity(top.len() + bottom.len());
+    for (parts, mut y) in [(top, 0.0), (bottom, rest_bottom - area.top())] {
+        for part in parts {
+            let height = finite_size(part.height);
+            placed.push((part, Rect::from_min_size(pos2(0.0, y), vec2(width, height))));
+            y += height;
+        }
+    }
+    let stops = state.tab_stops.len();
+    let focus_first = (view == ViewMode::Table).then(|| std::mem::take(&mut state.focus_first));
+    let mut clicked = false;
+    zoom::show_unzoomed(&mut strips, area.size(), |ui| {
+        let canvas: Vec<_> = placed
+            .iter()
+            .enumerate()
+            .map(|(index, (_, rect))| {
+                ui.interact(
+                    *rect,
+                    ui.scope_id().with(("navigation_canvas", index)),
+                    Sense::click(),
+                )
+            })
+            .collect();
+        clicked = canvas.iter().any(egui::Response::clicked);
+        // As Form view's canvas gives a click to an empty field there.
+        state.empty_field_click = canvas
+            .iter()
+            .find(|response| response.clicked_by(egui::PointerButton::Primary))
+            .filter(|_| view == ViewMode::Form && session.empty_field_alert().is_some())
+            .and_then(egui::Response::interact_pointer_pos);
+        // An open popover paints over the parts' other objects, as Form
+        // view's does over the layout's. Each part and the popover paint
+        // in a child placed where it is: a Ui's own hover area spans what
+        // it holds from its top-left corner, and the layer's must not reach
+        // over the rest (`zoom::show_unzoomed`).
+        state.popover_paint = PopoverPaint::Defer(None);
+        for (part, rect) in placed {
+            paint_part(
+                &mut ui.new_child(UiBuilder::new().max_rect(rect)),
+                session,
+                document,
+                state,
+                calc,
+                part,
+                view,
+                rect,
+                session.current,
+                actions,
+            );
+        }
+        if let PopoverPaint::Defer(Some(raised)) = std::mem::take(&mut state.popover_paint) {
+            if let Some(rect) = raised_bounds(layout, state, &raised) {
+                // The rest's scrolling does not move it: it moves into the
+                // document as far as it fits, and scrolls there where it
+                // does not. The scroll area covers no more than it shows,
+                // so that it takes the pointer from nothing else.
+                let shown = Rect::from_min_size(egui::Pos2::ZERO, area.size());
+                let view = rect.translate(fit(rect, shown)).intersect(shown);
+                egui::ScrollArea::both()
+                    .id_salt(("navigation_popover", raised.id))
+                    .auto_shrink(false)
+                    .min_scrolled_width(0.0)
+                    .min_scrolled_height(0.0)
+                    .show(&mut ui.new_child(UiBuilder::new().max_rect(view)), |ui| {
+                        let placed = Rect::from_min_size(ui.max_rect().min, rect.size());
+                        ui.set_min_size(rect.size());
+                        paint_object(
+                            &mut ui.new_child(UiBuilder::new().max_rect(placed)),
+                            session,
+                            document,
+                            state,
+                            calc,
+                            raised.origin + (placed.min - rect.min),
+                            raised.growth,
+                            raised.id,
+                            raised.record_index,
+                            raised.portal,
+                            actions,
+                            &mut BTreeSet::new(),
+                        );
+                    });
+            }
+        }
+        state.empty_field_click = None;
+    });
+    // Form view's open popover, over the parts and clipped to the
+    // document's area, with the zoom layer's transform.
+    if let Some(lifted) = state.lifted_popover.take() {
+        let held = lifted.wheel.is_some();
+        release_popover_wheel(ui, lifted.wheel);
+        let raised = lifted.raised;
+        if let Some(rect) = raised_bounds(layout, state, &raised) {
+            // Its fields scroll with the layout's (Scroll Window [To
+            // Selection]); the navigation parts' do not.
+            state.scroll.set_content_origin(lifted.scroll_origin);
+            zoom::show_raised(&mut strips, lifted.to_global, area, rect, |ui| {
+                paint_object(
+                    ui,
+                    session,
+                    document,
+                    state,
+                    calc,
+                    raised.origin,
+                    raised.growth,
+                    raised.id,
+                    raised.record_index,
+                    raised.portal,
+                    actions,
+                    &mut BTreeSet::new(),
+                );
+            });
+            state.scroll.set_content_origin(None);
+        }
+        if held {
+            let key = (layout.id, raised.id, ui.ctx().cumulative_pass_nr());
+            let unused = ui
+                .ctx()
+                .input_mut(|input| std::mem::take(&mut input.smooth_scroll_delta));
+            state.lifted_wheel = Some((key, unused));
+        }
+    }
+    if let Some(focus_first) = focus_first {
+        for stop in &mut state.tab_stops[stops..] {
+            stop.departure_only = true;
+        }
+        state.focus_first = focus_first;
+    }
+    clicked
+}
+
+/// How far `rect` moves to lie in `area`: back from `area`'s right and
+/// bottom edges, but never past its left and top ones.
+fn fit(rect: Rect, area: Rect) -> egui::Vec2 {
+    let axis = |d: usize| {
+        (area.max[d] - rect.max[d])
+            .min(0.0)
+            .max(area.min[d] - rect.min[d])
+    };
+    vec2(axis(0), axis(1))
+}
+
+/// Where an open popover the traversal noted paints, in its layer.
+fn raised_bounds(
+    layout: &om_layout::Layout,
+    state: &DocumentState,
+    raised: &RaisedPopover,
+) -> Option<Rect> {
+    state
+        .layout_cache
+        .bounds(layout, raised.id, raised.growth)
+        .map(|rect| rect.translate(raised.origin.to_vec2()))
+        .filter(|rect| rect.is_finite())
 }
 
 /// Why List view shows no sub-summary parts, above its records.
@@ -4545,6 +5104,7 @@ fn paint_band(
         state,
         calc,
         part,
+        ViewMode::List,
         rect,
         index as u64,
         actions,
@@ -4566,14 +5126,20 @@ fn paint_part(
     state: &mut DocumentState,
     calc: Option<&Evaluator<'_>>,
     part: &om_layout::Part,
+    view: ViewMode,
     rect: Rect,
     record_index: u64,
     actions: &mut Vec<Action>,
 ) {
     let layout = &document.layout;
     let current = part.kind() == om_layout::PartKind::Body && record_index == session.current;
-    paint_box(
+    // Also a List view row with no object painted the current record.
+    if current {
+        state.painted_current(session);
+    }
+    paint_styled_box(
         ui,
+        (&state.layout_cache, layout),
         rect,
         &state
             .layout_cache
@@ -4583,14 +5149,22 @@ fn paint_part(
     let origin = rect.min - vec2(0.0, part.top as f32);
     let growth = vec2((rect.width() - layout.width() as f32).max(0.0), 0.0);
     let mut seen = BTreeSet::new();
-    for object in &layout.objects.objects {
-        if object.parent.is_some() {
-            continue;
-        }
-        if !object
-            .bounds
-            .as_ref()
-            .is_some_and(|bounds| bounds.top >= part.top && bounds.top < part.bottom())
+    // A navigation part's objects paint as Form view's layout does, the
+    // top-level objects in attach order and then any the file leaves out
+    // of it (layout-model.md 5.1); the parts List and Table view draw, in
+    // stored order.
+    let roots = if is_navigation(part) {
+        &layout.objects.root[..]
+    } else {
+        &[]
+    };
+    let listed: Vec<_> = roots
+        .iter()
+        .filter_map(|&id| state.layout_cache.object(layout, id))
+        .collect();
+    for object in listed.into_iter().chain(&layout.objects.objects) {
+        if object.parent.is_some()
+            || !in_part(placed_by(&state.layout_cache, layout, object, view), part)
         {
             continue;
         }
@@ -4719,14 +5293,15 @@ fn paint_portal_web_viewers(
             object.kind(),
             ObjectKind::TabControl | ObjectKind::SlideControl
         ) {
-            let panels: Vec<_> = children
-                .iter()
-                .filter_map(|id| state.layout_cache.object(layout, *id))
-                .filter(|o| matches!(o.kind(), ObjectKind::TabPanel | ObjectKind::SlidePanel))
-                .collect();
-            let active = selected_panel(state, layout, object, &panels);
-            let panel_ids: Vec<u64> = panels.iter().map(|p| p.id).collect();
-            children.retain(|id| !panel_ids.contains(id) || *id == active);
+            // Only the front panel draws, as in `paint_object`. A listed
+            // panel that is not the control's own can never be the front.
+            let active = selected_panel(state, layout, object);
+            children.retain(|&id| {
+                Some(id) == active
+                    || !state.layout_cache.object(layout, id).is_some_and(|o| {
+                        matches!(o.kind(), ObjectKind::TabPanel | ObjectKind::SlidePanel)
+                    })
+            });
         }
         pending.extend(children.iter().rev().map(|&child| (child, depth + 1)));
     }
@@ -4988,12 +5563,18 @@ fn paint_new_row(
     let editor = ui.scope_id().with(("related", field, object.id));
     let style_state = match ui.memory(|memory| memory.has_focus(editor)) {
         true => focus_state(ui, rect),
-        false => 1,
+        false => hover_state(ui, rect),
     };
     let style = state
         .layout_cache
         .formatted_style(layout, object, &[], 1, style_state);
-    paint_box(ui, rect, &style, object.kind());
+    paint_styled_box(
+        ui,
+        (&state.layout_cache, layout),
+        rect,
+        &style,
+        object.kind(),
+    );
     // A begun record a step created holds what the step set: the editor
     // starts from it.
     let mut target = target;
@@ -5105,6 +5686,70 @@ fn paint_new_row(
     {
         state.pending_cursor = Some(field_click_cursor(&value, shown, cursor));
     }
+}
+
+/// egui forgets a click after a short time or a few points of movement.
+/// Remember the primary mouse press while the same button is drawn. Its
+/// response id includes the layout, object, row index and portal row. A
+/// different record can take the same index while the mouse is down.
+fn button_activated(
+    ui: &Ui,
+    state: &mut DocumentState,
+    response: &egui::Response,
+    record: Option<u64>,
+) -> bool {
+    // Keep ordinary clicks, including keyboard and accessibility actions.
+    if response.clicked() {
+        return true;
+    }
+    if !response.enabled()
+        || state.find.is_some()
+        || state.keys_held
+        || state.clicks_held
+        || !response.interact_rect.is_positive()
+    {
+        return false;
+    }
+    let id = response.id.with((record, state.painting_unsaved));
+    let mut down = state.previous_button == Some(id);
+    if !down && !response.contains_pointer() {
+        return false;
+    }
+    // Use egui's hit order, including covering popovers. Response::hovered
+    // alone goes false during a long press, even over the button.
+    let hit = ui
+        .ctx()
+        .interaction_snapshot(|s| s.hovered.contains(&response.id));
+    let rect = to_window(ui, response.interact_rect);
+    ui.input(|input| {
+        if !input.focused || input.any_touches() {
+            return false;
+        }
+        for event in &input.events {
+            match event {
+                egui::Event::PointerButton {
+                    button: egui::PointerButton::Primary,
+                    pos,
+                    pressed,
+                    ..
+                } => {
+                    let inside = hit && rect.contains(*pos);
+                    if !pressed {
+                        return down && inside;
+                    }
+                    down = inside;
+                }
+                egui::Event::WindowFocused(false)
+                | egui::Event::PointerGone
+                | egui::Event::Touch { .. } => return false,
+                _ => {}
+            }
+        }
+        if down && input.pointer.primary_down() {
+            state.pressed_button = Some(id);
+        }
+        false
+    })
 }
 
 /// What a click on action button `object` does: `Some(None)` outside a
@@ -5271,6 +5916,28 @@ fn focus_state(ui: &Ui, rect: Rect) -> i32 {
     }
 }
 
+/// A field without the keyboard focus: Hover (2) while the pointer rests
+/// on its frame `rect` and the primary button is up, as a button hovers
+/// (`button_state`), else Normal (1). The frame is tested as
+/// `focus_state` tests it, in its layer and clip, so in a portal or List
+/// view only the row under the pointer hovers, and an object over the
+/// field in the same layer is not checked. Not a control's response: each
+/// kind of control has its own id, and a related field has a control on
+/// the current record only. A disabled `ui` (a sub-summary band) hovers
+/// nothing. Pointer input already draws a frame: nothing asks for another.
+/// A property Hover does not save falls back to Normal (layout-model.md
+/// 6.7). Whether FileMaker Pro draws a field's Hover state is unmeasured.
+fn hover_state(ui: &Ui, rect: Rect) -> i32 {
+    let hovered = ui.is_enabled()
+        && !ui.input(|i| i.pointer.primary_down())
+        && ui.rect_contains_pointer(rect);
+    if hovered {
+        2
+    } else {
+        1
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn paint_object(
     ui: &mut Ui,
@@ -5378,6 +6045,9 @@ fn paint_object_repetition(
     // adds room for auto-resizing the objects that belong to the layout.
     if !state.layout_cache.on_layout(layout, id) {
         return;
+    }
+    if portal.is_none() && record_index == session.current {
+        state.painted_current(session);
     }
     // A popover shows only while its button holds it open, and only on the
     // current record (layout-model.md 5.3).
@@ -5555,6 +6225,8 @@ fn paint_object_repetition(
         focus_state(ui, rect)
     } else if object.script_step().is_some() || object.popover_button.is_some() || segment {
         button_state(ui, button_id, active)
+    } else if object.kind() == ObjectKind::Field {
+        hover_state(ui, rect)
     } else {
         1
     };
@@ -5575,7 +6247,13 @@ fn paint_object_repetition(
         {
             paint_outer_box_shadow(ui, rect, &style);
         }
-        paint_box(ui, rect, &style, object.kind());
+        paint_styled_box(
+            ui,
+            (&state.layout_cache, layout),
+            rect,
+            &LabelTurn::frame(object, &style),
+            object.kind(),
+        );
     }
     if object.kind() == ObjectKind::Popover {
         let id = ui
@@ -5650,7 +6328,7 @@ fn paint_object_repetition(
         };
         // The button toggles its popover. In List view a row's button makes
         // its record current, where the popover then shows.
-        if response.clicked() {
+        if button_activated(ui, state, &response, record) {
             if open {
                 let opener = layout
                     .objects
@@ -5718,7 +6396,9 @@ fn paint_object_repetition(
                 record_index,
                 portal: Some(click),
             });
-        } else if response.clicked() && (!state.painting_stale || click.is_some()) {
+        } else if button_activated(ui, state, &response, record)
+            && (!state.painting_stale || click.is_some())
+        {
             // A row shown while its portal's records are read again may
             // show a record that has left the portal, at a number another
             // record has now: its click waits to find its record's row
@@ -6009,16 +6689,13 @@ fn paint_object_repetition(
             return;
         }
         ObjectKind::TabControl | ObjectKind::SlideControl => {
-            let panels: Vec<_> = object
-                .children
-                .iter()
-                .filter_map(|id| state.layout_cache.object(layout, *id))
-                .filter(|o| matches!(o.kind(), ObjectKind::TabPanel | ObjectKind::SlidePanel))
-                .collect();
+            let panels: Vec<_> = om_layout::panels::control_panels(object, |id| {
+                state.layout_cache.object(layout, id)
+            })
+            .collect();
             // Drawing a default is not a change of selection. Inserting
             // it in the map would expire session calculations on first paint.
-            let active = selected_panel(state, layout, object, &panels);
-            let mut selected = active;
+            let active = selected_panel(state, layout, object);
             let clip = ui.clip_rect();
             let contents = if !finding && object.kind() == ObjectKind::SlideControl {
                 slide::paint_contents(ui, layout, object, rect)
@@ -6028,10 +6705,11 @@ fn paint_object_repetition(
             if let Some(contents) = contents {
                 ui.set_clip_rect(clip.intersect(contents));
             }
+            // A listed panel that is not one of `panels` never draws.
             for &child in &object.children {
                 if state.layout_cache.object(layout, child).is_some_and(|o| {
                     matches!(o.kind(), ObjectKind::TabPanel | ObjectKind::SlidePanel)
-                }) && child != active
+                }) && Some(child) != active
                 {
                     continue;
                 }
@@ -6053,6 +6731,12 @@ fn paint_object_repetition(
             if contents.is_some() {
                 ui.set_clip_rect(clip);
             }
+            // With no front panel the control has no panels of its own, so
+            // there are no tabs or dots to draw.
+            let Some(active) = active else {
+                return;
+            };
+            let mut selected = active;
             if object.kind() == ObjectKind::TabControl {
                 let focus_record = session
                     .current_record()
@@ -6621,7 +7305,7 @@ fn paint_object_repetition(
                             // One player, following the current record.
                             record: None,
                             current: true,
-                            zoom: state.zoom.factor(),
+                            zoom: layer_scale(ui),
                             input,
                             hovered,
                             focus,
@@ -7186,7 +7870,7 @@ fn paint_object_repetition(
                             address,
                             record: row,
                             current: record_index == session.current,
-                            zoom: state.zoom.factor(),
+                            zoom: layer_scale(ui),
                             input,
                             hovered,
                             focus,
@@ -7260,6 +7944,30 @@ fn related_refusal(
         return None;
     }
     items_refusal(set.items())
+}
+
+/// Why related drop-down list or calendar `list` in `rect` offers nothing
+/// (`related_refusal`, reading the items only with `items`), where the
+/// pointer rests on its arrow or icon: the tooltip and accessible
+/// description of `response`, the field's click sensor, whether the
+/// field may be entered or is protected.
+fn related_arrow_refusal(
+    state: &DocumentState,
+    list: &RelatedList<'_, '_>,
+    target: &crate::calc::RelatedRecord,
+    rect: Rect,
+    response: &egui::Response,
+    items: bool,
+) {
+    let on_arrow = response
+        .hover_pos()
+        .is_some_and(|pointer| drop_down::arrow(rect).contains(pointer));
+    if !list.with_arrow || !on_arrow {
+        return;
+    }
+    if let Some(refusal) = related_refusal(state, list.set, target, items) {
+        response.clone().on_hover_text(refusal);
+    }
 }
 
 /// Why a control offers no items: they could not be read (or are still
@@ -7404,7 +8112,11 @@ fn paint_related_option_set(
             response.request_focus();
         }
     }
-    if enabled && response.clicked() && response.interact_pointer_pos().is_some() {
+    // A checkbox or radio item handles its own click. The set owns the keyboard.
+    let item_clicked = !pop_up && matches!(shown.input, Some(options::Input::Click { .. }));
+    if enabled
+        && (item_clicked || (response.clicked() && response.interact_pointer_pos().is_some()))
+    {
         response.request_focus();
     }
     // A stale row's pop-up click waits for the same related record,
@@ -7415,6 +8127,7 @@ fn paint_related_option_set(
                 field,
                 object: object.id,
                 seen: true,
+                ready_popup: None,
             });
         }
         if let Some(wait) = state
@@ -7424,10 +8137,7 @@ fn paint_related_option_set(
         {
             wait.seen = true;
             if enabled {
-                state.field_click = None;
-                response.request_focus();
-                egui::Popup::open_id(ui.ctx(), popup::menu_id(id));
-                ui.ctx().request_repaint();
+                wait.ready_popup = Some((id, current));
             }
         }
     }
@@ -7635,6 +8345,10 @@ fn related_field(
                     click,
                 });
             }
+            // Its field entry refuses the list before any item is read.
+            if let Some(list) = list {
+                related_arrow_refusal(state, list, target, rect, &response, false);
+            }
             return Some(response);
         }
         // A row shown while its portal's records are read again takes no
@@ -7648,6 +8362,7 @@ fn related_field(
                     field,
                     object: object.id,
                     seen: true,
+                    ready_popup: None,
                 });
             }
             return Some(response);
@@ -7673,17 +8388,7 @@ fn related_field(
             {
                 drop_down::open_once_read(ui, id);
             }
-            // Why the arrow offers no list, where the pointer rests on it:
-            // the field's tooltip and its accessible description.
-            if list.with_arrow
-                && response
-                    .hover_pos()
-                    .is_some_and(|pointer| drop_down::arrow(rect).contains(pointer))
-            {
-                if let Some(refusal) = related_refusal(state, list.set, target, true) {
-                    response.clone().on_hover_text(refusal);
-                }
-            }
+            related_arrow_refusal(state, list, target, rect, &response, true);
         }
         return Some(response);
     }
@@ -9465,11 +10170,15 @@ enum ButtonIconMode<'a> {
 /// Paint the available icon and return the label's bounds, if it shows,
 /// and whether there is icon content. The design canvas uses the latter
 /// to decide whether to show its outline and caption for an image-only button.
+/// A turned button (`LabelTurn`) places both upright in `frame`, its sides
+/// exchanged for a quarter turn, and turns them about its center: the icon
+/// is painted turned, and the label's bounds are where its turned text
+/// shows, for `paint_turned_text`.
 fn paint_label_icon(
     ui: &Ui,
     cache: &layout_cache::LayoutCache,
     (layout, object): (&Layout, &LayoutObject),
-    mut rect: Rect,
+    frame: Rect,
     (text, text_style, rich): (&str, &ResolvedStyle, Option<&om_layout::StyledText>),
     mode: ButtonIconMode<'_>,
     (state, border): (i32, Option<Color>),
@@ -9490,8 +10199,11 @@ fn paint_label_icon(
         (None, None) => None,
     };
     let Some((key, size, direction, calculated)) = icon else {
-        return (Some(rect), false);
+        return (Some(frame), false);
     };
+    let turn = LabelTurn::read(object).unwrap_or_default();
+    let center = frame.center();
+    let shown = |upright: Rect| turn.rect(center, upright);
     // Browse supplies its visible label. Layout keeps an authored
     // image-only button image-only even when its library key is missing.
     let label_shows = !matches!(mode, ButtonIconMode::Layout) || direction != 1;
@@ -9504,13 +10216,10 @@ fn paint_label_icon(
     } else {
         [None; 4]
     };
-    let [top, right, bottom, left] = padding.map(|p| p.unwrap_or(0.0).max(0.0) as f32);
-    rect.min += vec2(left, top);
-    rect.max -= vec2(right, bottom);
-    if !rect.is_positive() {
+    let Some(rect) = button_inner_box(&shown(frame), padding) else {
         return (None, false);
-    }
-    let full_label = label_shows.then_some(rect);
+    };
+    let full_label = label_shows.then_some(shown(rect));
     let svg = match mode {
         ButtonIconMode::Browse(svg) => svg,
         ButtonIconMode::Layout if calculated => return (full_label, false),
@@ -9529,12 +10238,7 @@ fn paint_label_icon(
         };
         Some(source)
     };
-    // Without a stored inset, leave the usual six points at the icon
-    // edge. An explicit zero allows the icon to reach that edge.
-    let edge = if direction == 5 { 1 } else { 3 };
-    let icon_inset = if padding[edge].is_none() { 6.0 } else { 0.0 };
-    let size = (size.max(1) as f32).min(rect.width()).min(rect.height());
-    let (at, label) = button_icon_and_label(rect, size, direction, has_label, icon_inset, || {
+    let (at, label) = button_icon_and_label(&rect, (size, direction), has_label, padding, || {
         let [top, right, bottom, left] = text_style.padding.map(|p| p.unwrap_or(0.0) as f32);
         ui.fonts_mut(|fonts| {
             let job = rich_text::layout_job(
@@ -9547,62 +10251,212 @@ fn paint_label_icon(
             fonts.layout_job(job).size().y + top + bottom
         })
     });
+    // The icon is square: it turns in place about its own center.
+    let at = shown(at);
     if let Some(svg) = svg {
-        paint_calculated_icon(ui, svg, at, tint);
+        paint_calculated_icon(ui, svg, at, tint, turn);
     } else if let Some(image) = library {
-        egui::Image::new(image)
+        turned_image(egui::Image::new(image), turn)
             .show_loading_spinner(false)
             .paint_at(ui, at);
     }
-    (label_shows.then_some(label), true)
+    // When the icon takes the label's width, the label's rectangle is
+    // empty or inverted: show no label, as turning would normalize it into
+    // a rectangle beside the frame.
+    let label = (label_shows && label.is_positive()).then(|| shown(label));
+    (label, true)
 }
 
-/// The icon and label's bounds. For vertical choices the
-/// label uses the whole width and the pair is centered together.
-fn button_icon_and_label(
-    rect: Rect,
-    size: f32,
-    display_type: i32,
+/// `image` turned by `turn` about its center; upright, as it was.
+fn turned_image(image: egui::Image<'_>, turn: LabelTurn) -> egui::Image<'_> {
+    if turn == LabelTurn::Upright {
+        image
+    } else {
+        image.rotate(turn.angle(), vec2(0.5, 0.5))
+    }
+}
+
+/// The space between a button's icon and the frame edge it sits against
+/// when the icon is at the left or right of the label: `inset`, but no
+/// more than the frame's `width` leaves beside the icon's `side`, so the
+/// icon stays inside a frame too narrow for both. Browse and the Layout
+/// canvas, for upright and turned buttons (in their upright layout), and
+/// reports place the icon by this rule. OpenMaker's choice: how FileMaker
+/// Pro places the icon in such a frame is unmeasured
+/// ([#2372](https://github.com/OpenMaker-Dev/openmaker/issues/2372)).
+fn button_icon_inset(inset: f64, width: f64, side: f64) -> f64 {
+    inset.min(width - side).max(0.0)
+}
+
+/// A rectangle a button's label and icon are placed in, in its painter's
+/// unit: egui's `f32` in Browse and the Layout canvas, `f64` in reports.
+/// [`button_inner_box`] and [`button_icon_and_label`] work in that unit,
+/// so each painter rounds as it did before they shared the rule: worked
+/// in `f64`, a frame at a fractional point could move Browse's label by
+/// a pixel.
+pub(crate) trait ButtonRect {
+    type Unit: ButtonUnit;
+    /// Left, top, right and bottom.
+    fn sides(&self) -> [Self::Unit; 4];
+    /// The rectangle with these sides, an inverted one kept inverted.
+    fn from_sides(sides: [Self::Unit; 4]) -> Self;
+}
+
+/// A [`ButtonRect`]'s unit.
+pub(crate) trait ButtonUnit:
+    Copy
+    + PartialOrd
+    + Into<f64>
+    + std::ops::Add<Output = Self>
+    + std::ops::Sub<Output = Self>
+    + std::ops::Div<Output = Self>
+    + std::ops::AddAssign
+    + std::ops::SubAssign
+{
+    fn of(points: f64) -> Self;
+    fn min(self, other: Self) -> Self;
+    fn max(self, other: Self) -> Self;
+}
+
+impl ButtonUnit for f32 {
+    fn of(points: f64) -> Self {
+        points as f32
+    }
+    fn min(self, other: Self) -> Self {
+        f32::min(self, other)
+    }
+    fn max(self, other: Self) -> Self {
+        f32::max(self, other)
+    }
+}
+
+impl ButtonUnit for f64 {
+    fn of(points: f64) -> Self {
+        points
+    }
+    fn min(self, other: Self) -> Self {
+        f64::min(self, other)
+    }
+    fn max(self, other: Self) -> Self {
+        f64::max(self, other)
+    }
+}
+
+impl ButtonRect for Rect {
+    type Unit = f32;
+    fn sides(&self) -> [f32; 4] {
+        [self.left(), self.top(), self.right(), self.bottom()]
+    }
+    fn from_sides([left, top, right, bottom]: [f32; 4]) -> Self {
+        Rect::from_min_max(pos2(left, top), pos2(right, bottom))
+    }
+}
+
+impl ButtonRect for om_layout::Rect {
+    type Unit = f64;
+    fn sides(&self) -> [f64; 4] {
+        [self.left, self.top, self.right, self.bottom]
+    }
+    fn from_sides([left, top, right, bottom]: [f64; 4]) -> Self {
+        om_layout::Rect {
+            left,
+            top,
+            right,
+            bottom,
+            ..Default::default()
+        }
+    }
+}
+
+/// A button's upright `frame` less its inner border's `padding` (component
+/// 2, properties 101-104: top, right, bottom, left; layout-model.md
+/// 5.6.1), where its label and icon go; `None` when the padding leaves no
+/// room, and neither shows. Only a button whose label shows reserves the
+/// padding: an image-only button passes none. Browse, the Layout canvas
+/// and Preview, PDF and Print (`report::label_and_icon`) place a button's
+/// label and icon by this and [`button_icon_and_label`].
+pub(crate) fn button_inner_box<R: ButtonRect>(frame: &R, padding: [Option<f64>; 4]) -> Option<R> {
+    let [pad_top, pad_right, pad_bottom, pad_left] =
+        padding.map(|p| R::Unit::of(p.unwrap_or(0.0).max(0.0)));
+    let [left, top, right, bottom] = frame.sides();
+    let sides = [
+        left + pad_left,
+        top + pad_top,
+        right - pad_right,
+        bottom - pad_bottom,
+    ];
+    (sides[0] < sides[2] && sides[1] < sides[3]).then(|| R::from_sides(sides))
+}
+
+/// The icon's square and the label's box in a button's `inner` box
+/// ([`button_inner_box`]), for its icon size and display type (1 image
+/// only, 2 icon above, 3 below, 5 right of the label, otherwise left). The
+/// icon's side is its size, at most the box's smaller side. Without a
+/// label it sits in the middle. For vertical choices the label uses the
+/// whole width, `label_height` high at most what the icon and an 8 point
+/// gap leave, and the pair is centered together. Beside the label, the icon
+/// sits 6 points in from its edge, or none when `padding` stores that edge
+/// (its value is already reserved), at most what [`button_icon_inset`]
+/// allows, and the label starts 4 points past it. When the icon takes the
+/// label's width, the label's box is empty or inverted: no label shows.
+pub(crate) fn button_icon_and_label<R: ButtonRect>(
+    inner: &R,
+    (icon_size, display_type): (i32, i32),
     has_label: bool,
-    icon_inset: f32,
-    label_height: impl FnOnce() -> f32,
-) -> (Rect, Rect) {
-    let mut label = rect;
-    let center = if !has_label {
-        rect.center()
+    padding: [Option<f64>; 4],
+    label_height: impl FnOnce() -> R::Unit,
+) -> (R, R) {
+    let of = R::Unit::of;
+    let [left, top, right, bottom] = inner.sides();
+    let (width, height) = (right - left, bottom - top);
+    let size = of(f64::from(icon_size.max(1))).min(width).min(height);
+    // An explicit inset, zero included, replaces the usual six points at
+    // the icon's edge; a frame too narrow for both takes the inset in.
+    let edge = if display_type == 5 { 1 } else { 3 };
+    let icon_inset = if padding[edge].is_none() { 6.0 } else { 0.0 };
+    let icon_inset = of(button_icon_inset(icon_inset, width.into(), size.into()));
+    let [mut label_left, mut label_top, mut label_right, mut label_bottom] = inner.sides();
+    let two = of(2.0);
+    let middle = ((left + right) / two, (top + bottom) / two);
+    let (x, y) = if !has_label {
+        middle
     } else {
         match display_type {
             2 | 3 => {
                 // Eight points between the icon and the label's line box
                 // in the measured standard-theme buttons (layout-model 5.6.1).
-                let available = (rect.height() - size).max(0.0);
-                let gap = available.min(8.0);
-                let height = label_height().clamp(0.0, available - gap);
-                let top = rect.center().y - (size + gap + height) / 2.0;
-                label.min.y = if display_type == 2 {
-                    top + size + gap
+                let available = (height - size).max(of(0.0));
+                let gap = available.min(of(8.0));
+                let lines = label_height().max(of(0.0)).min(available - gap);
+                let pair_top = middle.1 - (size + gap + lines) / two;
+                label_top = if display_type == 2 {
+                    pair_top + size + gap
                 } else {
-                    top
+                    pair_top
                 };
-                label.max.y = label.min.y + height;
+                label_bottom = label_top + lines;
                 let icon_top = if display_type == 2 {
-                    top
+                    pair_top
                 } else {
-                    label.max.y + gap
+                    label_bottom + gap
                 };
-                pos2(rect.center().x, icon_top + size / 2.0)
+                (middle.0, icon_top + size / two)
             }
             5 => {
-                label.max.x -= icon_inset + size + 4.0;
-                pos2(rect.right() - icon_inset - size / 2.0, rect.center().y)
+                label_right -= icon_inset + size + of(4.0);
+                (right - icon_inset - size / two, middle.1)
             }
             _ => {
-                label.min.x += icon_inset + size + 4.0;
-                pos2(rect.left() + icon_inset + size / 2.0, rect.center().y)
+                label_left += icon_inset + size + of(4.0);
+                (left + icon_inset + size / two, middle.1)
             }
         }
     };
-    (Rect::from_center_size(center, vec2(size, size)), label)
+    let half = size / two;
+    (
+        R::from_sides([x - half, y - half, x + half, y + half]),
+        R::from_sides([label_left, label_top, label_right, label_bottom]),
+    )
 }
 
 fn paint_library_image(
@@ -9640,8 +10494,9 @@ const ICON_SHOWN: std::time::Duration = std::time::Duration::from_secs(1);
 /// `om_data::host::layout::MAX_ICON_SVG`) or that the SVG worker cannot
 /// draw shows a warning sign instead, as FileMaker Pro shows a warning
 /// icon for SVG it does not support (Claris); the sign's look, and which
-/// SVG FileMaker Pro refuses, are unmeasured.
-fn paint_calculated_icon(ui: &Ui, svg: &str, rect: Rect, tint: Option<Color32>) {
+/// SVG FileMaker Pro refuses, are unmeasured. A turned button's icon is
+/// drawn turned about its center (`turn`); its warning sign stays upright.
+fn paint_calculated_icon(ui: &Ui, svg: &str, rect: Rect, tint: Option<Color32>, turn: LabelTurn) {
     use std::hash::{Hash, Hasher};
     // Form view can paint objects outside the current scroll clip.
     // Only visible icons can admit or renew a cache entry.
@@ -9734,7 +10589,7 @@ fn paint_calculated_icon(ui: &Ui, svg: &str, rect: Rect, tint: Option<Color32>) 
         warning();
         return;
     }
-    egui::Image::new(source)
+    turned_image(egui::Image::new(source), turn)
         .show_loading_spinner(false)
         .paint_at(ui, rect);
 }
@@ -9804,18 +10659,14 @@ fn svg_root_content_offset(svg: &str) -> Option<usize> {
     }
 }
 
-fn selected_panel(
-    state: &DocumentState,
-    layout: &Layout,
-    control: &LayoutObject,
-    panels: &[&LayoutObject],
-) -> u64 {
+/// None when the control has no panels of its own. Not 0: a decoded
+/// object can have id 0, and it may be another control's panel.
+fn selected_panel(state: &DocumentState, layout: &Layout, control: &LayoutObject) -> Option<u64> {
     om_data::host::layout_objects::window_panel(
         control,
         state.panels.get(&(layout.id, control.id)).copied(),
-        panels.iter().map(|p| p.id),
+        |id| state.layout_cache.object(layout, id),
     )
-    .unwrap_or(0)
 }
 
 fn tab_headers(
@@ -10552,6 +11403,19 @@ fn resized_bounds(layout: &Layout, id: u64, mut growth: egui::Vec2) -> Option<Re
     let mut rect = Rect::NOTHING;
     for object in chain.into_iter().rev() {
         let bounds = object.bounds.as_ref()?;
+        // Fixed parts keep their height. Only those below the body move.
+        if object.parent.is_none() && growth.y > 0.0 {
+            let top = layout.form_part_top(object)?;
+            if layout.below_body(top) {
+                origin.y = growth.y;
+                growth.y = 0.0;
+            } else if layout
+                .part_at(top)
+                .is_some_and(|p| p.kind() != om_layout::PartKind::Body)
+            {
+                growth.y = 0.0;
+            }
+        }
         let mut local = Rect::from_min_max(
             pos2(bounds.left as f32, bounds.top as f32),
             pos2(bounds.right as f32, bounds.bottom as f32),
@@ -10620,6 +11484,45 @@ fn paint_outer_box_shadow(ui: &Ui, rect: Rect, style: &ResolvedStyle) {
 }
 
 fn paint_box(ui: &Ui, rect: Rect, style: &ResolvedStyle, kind: ObjectKind) {
+    paint_box_with(ui, rect, style, kind, None);
+}
+
+/// [`paint_box`] with the style's image layers
+/// ([`ResolvedStyle::background_images`]) from `layout`'s library between
+/// the fill and the border, as CSS paints `background-image`.
+fn paint_styled_box(
+    ui: &Ui,
+    (cache, layout): (&layout_cache::LayoutCache, &Layout),
+    rect: Rect,
+    style: &ResolvedStyle,
+    kind: ObjectKind,
+) {
+    paint_box_with(ui, rect, style, kind, Some((cache, layout)));
+}
+
+/// The image layers of `style` that [`paint_styled_box`] draws on a `kind`
+/// frame, the first on top: those whose library item `layout` loaded. An
+/// oval draws none, as egui has no textured ellipse.
+fn background_images<'a>(
+    layout: &'a Layout,
+    style: &'a ResolvedStyle,
+    kind: ObjectKind,
+) -> impl DoubleEndedIterator<Item = u64> + 'a {
+    style
+        .background_images
+        .iter()
+        .flatten()
+        .copied()
+        .filter(move |key| kind != ObjectKind::Oval && layout.library_images.contains_key(key))
+}
+
+fn paint_box_with(
+    ui: &Ui,
+    rect: Rect,
+    style: &ResolvedStyle,
+    kind: ObjectKind,
+    library: Option<(&layout_cache::LayoutCache, &Layout)>,
+) {
     let painter = ui.painter();
     if kind == ObjectKind::Line {
         line::paint(painter, rect, 0, style);
@@ -10637,7 +11540,29 @@ fn paint_box(ui: &Ui, rect: Rect, style: &ResolvedStyle, kind: ObjectKind) {
             painter.rect_filled(rect, CornerRadius::same(radius), fill);
         }
     }
-    let border = |side| {
+    // Each layer is stretched over the frame, as a graphic's library image
+    // is: OpenMaker's choice, as background-size, -position and -repeat
+    // (properties 2 to 4) are not decoded. The last layer is painted first
+    // so that the first lies on top. Rounded corners clip the layers. An
+    // offscreen frame loads no texture: `paint_at` requests it before
+    // clipping.
+    if let Some((cache, layout)) = library {
+        if rect.is_positive() && ui.is_rect_visible(rect) {
+            for key in background_images(layout, style, kind).rev() {
+                if let Some(image) = cache.library_image(layout, key, None) {
+                    egui::Image::new(image)
+                        .show_loading_spinner(false)
+                        .corner_radius(CornerRadius::same(radius))
+                        .paint_at(ui, rect);
+                }
+            }
+        }
+    }
+    let portal_lines = (kind == ObjectKind::Portal).then(|| style.portal_line_styles());
+    let border = |side: usize| {
+        if portal_lines.is_some_and(|lines| lines[side] == Some(1)) {
+            return None;
+        }
         let width = border_width(style, side)?;
         let tint = style.border_color[side]
             .map(color)
@@ -10689,8 +11614,7 @@ pub(crate) fn omit_unstyled_borders(style: &mut ResolvedStyle) {
 
 /// The width of the rule `style` draws on `side` (top, right, bottom,
 /// left), `None` when it draws none: no positive width, or border style 0
-/// or 1 (none, layout-model.md). Painting and the space a frame takes from
-/// its contents (a portal's rows) both follow this.
+/// or 1 (none, layout-model.md). Portal frames have their own rules.
 fn border_width(style: &ResolvedStyle, side: usize) -> Option<f32> {
     let width = style.border_width[side]?.clamp(0.0, 1000.0) as f32;
     (width > 0.0 && !matches!(style.border_style[side], Some(0 | 1))).then_some(width)
@@ -10700,14 +11624,21 @@ fn paint_text(ui: &mut Ui, rect: Rect, text: &str, style: &ResolvedStyle) {
     let _ = paint_rich_text(ui, rect, text, style, None, None);
 }
 
-/// A vertical Text label is laid out horizontally, then turned about
-/// the center of its saved frame. Keep the clip in page coordinates.
+/// A turned Text label or button (local property 613, layout-model.md
+/// 6.5) is laid out upright in its saved frame, with the width and height
+/// exchanged for a quarter turn (a half turn keeps them), then turned
+/// about the frame's center: the label, a button's icon and a button's
+/// frame sides. The saved frame is what the turned object covers, so it
+/// also takes the clicks. FileMaker Pro turned Text at 900
+/// counterclockwise; buttons and 1800 follow the same rule unmeasured.
+/// Keep the clip in page coordinates.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(crate) enum LabelTurn {
     #[default]
     Upright,
     Clockwise,
     Counterclockwise,
+    Half,
 }
 
 impl LabelTurn {
@@ -10715,14 +11646,19 @@ impl LabelTurn {
         if object.rotation != 0 {
             return None;
         }
+        let turns = matches!(
+            object.kind(),
+            ObjectKind::Text | ObjectKind::Button | ObjectKind::PopoverButton
+        );
         match object
             .style
             .as_ref()
             .map_or(Some(0), om_layout::ObjectStyle::local_rotation)
         {
             Some(0) => Some(Self::Upright),
-            Some(900) if object.kind() == ObjectKind::Text => Some(Self::Counterclockwise),
-            Some(2700) if object.kind() == ObjectKind::Text => Some(Self::Clockwise),
+            Some(900) if turns => Some(Self::Counterclockwise),
+            Some(1800) if turns => Some(Self::Half),
+            Some(2700) if turns => Some(Self::Clockwise),
             _ => None,
         }
     }
@@ -10732,15 +11668,56 @@ impl LabelTurn {
             Self::Upright => 0.0,
             Self::Clockwise => std::f32::consts::FRAC_PI_2,
             Self::Counterclockwise => -std::f32::consts::FRAC_PI_2,
+            Self::Half => std::f32::consts::PI,
         }
     }
 
     pub(crate) fn point(self, center: egui::Pos2, point: egui::Pos2) -> egui::Pos2 {
-        let d = point - center;
+        if self == Self::Upright {
+            return point;
+        }
+        let (x, y) = self.offset(point.x - center.x, point.y - center.y);
+        center + vec2(x, y)
+    }
+
+    /// Where the turn takes the offset (`dx`, `dy`) from its center, the y
+    /// axis pointing down. Reports turn their page geometry by it too.
+    pub(crate) fn offset<T: std::ops::Neg<Output = T>>(self, dx: T, dy: T) -> (T, T) {
         match self {
-            Self::Upright => point,
-            Self::Clockwise => center + vec2(-d.y, d.x),
-            Self::Counterclockwise => center + vec2(d.y, -d.x),
+            Self::Upright => (dx, dy),
+            Self::Clockwise => (-dy, dx),
+            Self::Counterclockwise => (dy, -dx),
+            Self::Half => (-dx, -dy),
+        }
+    }
+
+    /// The frame `style` of turned button `object` draws, its upright
+    /// sides (top, right, bottom, left) where the turn takes them. A Text
+    /// object's frame keeps its sides, as reports draw it
+    /// (portable-pdf.md). Both are inferred.
+    pub(crate) fn frame<'a>(
+        object: &LayoutObject,
+        style: &'a ResolvedStyle,
+    ) -> Cow<'a, ResolvedStyle> {
+        let turn = match Self::read(object) {
+            Some(turn) if turn != Self::Upright && object.kind() != ObjectKind::Text => turn,
+            _ => return Cow::Borrowed(style),
+        };
+        let mut frame = style.clone();
+        frame.border_width = turn.sides(style.border_width);
+        frame.border_style = turn.sides(style.border_style);
+        frame.border_color = turn.sides(style.border_color);
+        Cow::Owned(frame)
+    }
+
+    /// Upright `sides` (top, right, bottom, left) in the order the turned
+    /// object shows them: turned counterclockwise, the right side is on top.
+    fn sides<T>(self, [top, right, bottom, left]: [T; 4]) -> [T; 4] {
+        match self {
+            Self::Upright => [top, right, bottom, left],
+            Self::Counterclockwise => [right, bottom, left, top],
+            Self::Clockwise => [left, top, right, bottom],
+            Self::Half => [bottom, left, top, right],
         }
     }
 
@@ -10934,14 +11911,23 @@ mod tests {
     #[test]
     fn button_icon_above_or_below_leaves_the_full_width_for_the_label() {
         let frame = Rect::from_min_size(pos2(20.0, 40.0), vec2(100.0, 90.0));
-        let (above, below_label) = button_icon_and_label(frame, 48.0, 2, true, 0.0, || 18.0);
-        let (below, above_label) = button_icon_and_label(frame, 48.0, 3, true, 0.0, || 18.0);
+        let place =
+            |display| button_icon_and_label(&frame, (48, display), true, [None; 4], || 18.0);
+        let ((above, below_label), (below, above_label)) = (place(2), place(3));
         assert_eq!(below_label.width(), frame.width());
         assert_eq!(above_label.width(), frame.width());
         assert_eq!(above.center().x, frame.center().x);
         assert_eq!(below.center().x, frame.center().x);
         assert_eq!(below_label.top() - above.bottom(), 8.0);
         assert_eq!(below.top() - above_label.bottom(), 8.0);
+        // Browse places in egui's f32 as it always did: in f64, this label
+        // would start at 130.8000031, a pixel right of 130.7999878 at 1.25
+        // pixels a point.
+        let frame = Rect::from_min_size(pos2(100.1, 40.0), vec2(160.0, 32.0));
+        let padding = [None, None, None, Some(10.7)];
+        let inner = button_inner_box(&frame, padding).unwrap();
+        let (_, label) = button_icon_and_label(&inner, (16, 4), true, padding, || 0.0);
+        assert_eq!(label.left(), 100.1_f32 + 10.7 + 20.0);
     }
 
     fn layout_button_icon(
@@ -10961,6 +11947,7 @@ mod tests {
             );
         }
         let object = LayoutObject {
+            object_type: 10,
             button: Some(button),
             style,
             ..Default::default()
@@ -11026,7 +12013,7 @@ mod tests {
         };
         let (label, has_icon) = layout_button_icon(frame, button, true, None);
         assert_eq!((label, has_icon), (None, true));
-        let (icon, _) = button_icon_and_label(frame, 48.0, 1, label.is_some(), 0.0, || {
+        let (icon, _) = button_icon_and_label(&frame, (48, 1), label.is_some(), [None; 4], || {
             panic!("an image-only button does not measure a label")
         });
         assert_eq!(icon.center(), frame.center());
@@ -11087,6 +12074,84 @@ mod tests {
     }
 
     #[test]
+    fn a_turned_button_turns_its_icon_side_and_frame_with_its_label() {
+        let turned = |turn| om_layout::ObjectStyle {
+            local_styles: Some(om_layout::StyleSet {
+                components: vec![om_layout::style::ComponentStyle {
+                    component: 1,
+                    state: 1,
+                    properties: vec![om_layout::Property {
+                        id: 613,
+                        int: Some(turn),
+                        ..Default::default()
+                    }],
+                    ..Default::default()
+                }],
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let button = |icon_size| om_layout::ButtonObject {
+            library_key: 7,
+            icon_size,
+            display_type: 4,
+            ..Default::default()
+        };
+        // Upright, the 100 by 90 frame is 90 by 100 with the icon at the
+        // left: the left side shows at the bottom turned counterclockwise
+        // (900), at the top clockwise (2700). Its icon, gap and inset take
+        // 18 points there.
+        let frame = button_frame();
+        for (turn, label, border) in [(900, 40.0..=112.0, 2), (2700, 58.0..=130.0, 0)] {
+            let object = LayoutObject {
+                object_type: 10,
+                style: Some(turned(turn)),
+                ..Default::default()
+            };
+            let (shown, icon) = layout_button_icon(frame, button(8), true, Some(turned(turn)));
+            assert!(icon);
+            assert_eq!(
+                shown,
+                Some(Rect::from_x_y_ranges(frame.x_range(), label)),
+                "{turn}"
+            );
+            let mut upright = ResolvedStyle::default();
+            upright.border_width[3] = Some(2.0);
+            let turned = LabelTurn::frame(&object, &upright);
+            assert_eq!(turned.border_width[border], Some(2.0), "{turn}");
+        }
+        // Too narrow for a label beside its icon, inset and gap, the button
+        // shows none, as it does upright. Turning the inverted label would
+        // place it beside the frame. The inset shrinks so that the icon
+        // stays inside the frame, upright too: a 20 by 40 button's 20 point
+        // icon fills its width
+        // ([#2372](https://github.com/OpenMaker-Dev/openmaker/issues/2372)).
+        for (turn, size, icon) in [
+            (900, vec2(40.0, 22.0), 16),
+            (2700, vec2(40.0, 22.0), 16),
+            (1800, vec2(22.0, 40.0), 16),
+            (0, vec2(20.0, 40.0), 20),
+        ] {
+            let frame = Rect::from_min_size(pos2(100.0, 100.0), size);
+            assert_eq!(
+                layout_button_icon(frame, button(icon), true, Some(turned(turn))),
+                (None, true),
+                "{turn}"
+            );
+            let object = LayoutObject {
+                object_type: 10,
+                style: Some(turned(turn)),
+                ..Default::default()
+            };
+            let upright = LabelTurn::read(&object)
+                .unwrap()
+                .rect(frame.center(), frame);
+            let (at, _) = button_icon_and_label(&upright, (icon, 4), true, [None; 4], || 0.0);
+            assert!(upright.contains_rect(at), "{turn}: {at:?}");
+        }
+    }
+
+    #[test]
     fn clipped_calculated_icons_do_not_claim_visible_cache_slots() {
         let ctx = egui::Context::default();
         ctx.run_ui(egui::RawInput::default(), |ui| {
@@ -11094,11 +12159,17 @@ mod tests {
             ui.set_clip_rect(clip);
             let outside = clip.translate(vec2(0.0, 40.0));
             for icon in 0..MAX_CALCULATED_ICONS {
-                paint_calculated_icon(ui, &format!("<svg>{icon}</svg>"), outside, None);
+                paint_calculated_icon(
+                    ui,
+                    &format!("<svg>{icon}</svg>"),
+                    outside,
+                    None,
+                    LabelTurn::Upright,
+                );
             }
             let id = egui::Id::unique("openmaker calculated icons");
             assert!(ui.data(|data| data.get_temp::<CalculatedIcons>(id).is_none()));
-            paint_calculated_icon(ui, "<svg/>", clip.shrink(10.0), None);
+            paint_calculated_icon(ui, "<svg/>", clip.shrink(10.0), None, LabelTurn::Upright);
             assert_eq!(
                 ui.data(|data| data.get_temp::<CalculatedIcons>(id).unwrap().0.len()),
                 1
@@ -11179,7 +12250,7 @@ mod tests {
                 let band = part.translate(vec2(0.0, 60.0));
                 container::paint_note(ui, band, "Media note");
                 let icon = Rect::from_min_size(pos2(4.0, 90.0), vec2(20.0, 20.0));
-                paint_calculated_icon(ui, "", icon, None);
+                paint_calculated_icon(ui, "", icon, None, LabelTurn::Upright);
             })
         };
         assert_rasterized_at_the_zoom(
@@ -11258,6 +12329,7 @@ mod tests {
             },
             object: 7,
             seen: true,
+            ready_popup: None,
         };
         state.field_click = Some(wait);
         state.begin_frame();
@@ -11532,6 +12604,47 @@ mod tests {
         assert_eq!(
             resized_bounds(&layout, 2, vec2(80.0, 60.0)),
             Some(Rect::from_min_max(pos2(100.0, 100.0), pos2(200.0, 150.0)))
+        );
+    }
+
+    #[test]
+    fn a_footer_moves_with_the_body_but_does_not_grow_with_it() {
+        let layout = Layout {
+            parts: vec![
+                om_layout::Part {
+                    part_type: 4,
+                    height: 20.0,
+                    ..Default::default()
+                },
+                om_layout::Part {
+                    part_type: 7,
+                    top: 20.0,
+                    height: 100.0,
+                    ..Default::default()
+                },
+            ],
+            objects: om_layout::ObjectStore {
+                objects: vec![
+                    object(1, None, 0x30000000),
+                    object(2, None, 0xf0000000),
+                    object(3, Some(2), 0xc0000000),
+                ],
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let bounds = |id| resized_bounds(&layout, id, vec2(80.0, 60.0)).unwrap();
+        assert_eq!(
+            bounds(1),
+            Rect::from_min_max(pos2(10.0, 80.0), pos2(110.0, 130.0))
+        );
+        assert_eq!(
+            bounds(2),
+            Rect::from_min_max(pos2(10.0, 80.0), pos2(190.0, 130.0))
+        );
+        assert_eq!(
+            bounds(3),
+            Rect::from_min_max(pos2(100.0, 100.0), pos2(200.0, 150.0))
         );
     }
 

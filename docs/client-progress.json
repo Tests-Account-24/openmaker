@@ -70,9 +70,8 @@
       "previous_status": "Partial",
       "status": "Partial",
       "scope": "A local file opens through a private embedded host with the file's own accounts: the three built-in privilege sets, and custom sets whose every member OpenMaker enforces. Edits are saved atomically; File Options sign-in and password changes work; related and script-opened local files share the engine ([local files](re/local-files.md#4-implementation-notes-openmaker), [privilege sets](desktop-client.md#privilege-sets)).",
-      "remaining": "Refused: [Guest] and external accounts, custom sets limited by a calculation [#220](https://github.com/OpenMaker-Dev/openmaker/issues/220), encrypted files [#58](https://github.com/OpenMaker-Dev/openmaker/issues/58), sharing [#61](https://github.com/OpenMaker-Dev/openmaker/issues/61), Save a Copy [#63](https://github.com/OpenMaker-Dev/openmaker/issues/63), Recover [#64](https://github.com/OpenMaker-Dev/openmaker/issues/64) and conversion [#65](https://github.com/OpenMaker-Dev/openmaker/issues/65) ([what is refused](re/local-files.md#6-refused-or-not-supported-yet)). Files open read-only on Windows [#30](https://github.com/OpenMaker-Dev/openmaker/issues/30). Related files are found only by plain name in the same folder [#59](https://github.com/OpenMaker-Dev/openmaker/issues/59), and one that refuses the first file's account is asked for another only from a layout, Open File or Go to Related Record; Perform Script and external triggers still fail with error 212 [#60](https://github.com/OpenMaker-Dev/openmaker/issues/60).",
+      "remaining": "Refused: [Guest] and external accounts, custom sets limited by a calculation [#220](https://github.com/OpenMaker-Dev/openmaker/issues/220), encrypted files [#58](https://github.com/OpenMaker-Dev/openmaker/issues/58), sharing [#61](https://github.com/OpenMaker-Dev/openmaker/issues/61), Save a Copy [#63](https://github.com/OpenMaker-Dev/openmaker/issues/63), Recover [#64](https://github.com/OpenMaker-Dev/openmaker/issues/64) and conversion [#65](https://github.com/OpenMaker-Dev/openmaker/issues/65) ([what is refused](re/local-files.md#6-refused-or-not-supported-yet)). Related files are found only by plain name in the same folder [#59](https://github.com/OpenMaker-Dev/openmaker/issues/59), and one that refuses the first file's account is asked for another only from a layout, Open File or Go to Related Record; Perform Script and external triggers still fail with error 212 [#60](https://github.com/OpenMaker-Dev/openmaker/issues/60).",
       "issues": [
-        30,
         58,
         59,
         60,
@@ -144,9 +143,8 @@
       "previous_status": "Unverified",
       "status": "Unverified",
       "scope": "OpenMaker targets FileMaker Pro and FileMaker Server 26.0.3. Its tests run mostly on Linux under Xvfb, and an Ubuntu 24.04 package can be built ([packages](development.md#packages-for-ubuntu-2404)). No host, OS and version matrix has been recorded.",
-      "remaining": "Record supported host versions and OS builds with repeatable smoke runs. Local files are read-only on Windows [#30](https://github.com/OpenMaker-Dev/openmaker/issues/30). Packages exist only for Ubuntu 24.04 on amd64, and none installs OpenMaker Server as a service [#31](https://github.com/OpenMaker-Dev/openmaker/issues/31).",
+      "remaining": "Record supported host versions and OS builds with repeatable smoke runs. Packages exist only for Ubuntu 24.04 on amd64, and none installs OpenMaker Server as a service [#31](https://github.com/OpenMaker-Dev/openmaker/issues/31).",
       "issues": [
-        30,
         31
       ],
       "docs": [
@@ -191,8 +189,8 @@
       "feature": "Entry rules and auto-entry",
       "previous_status": "Implemented",
       "status": "Implemented",
-      "scope": "Auto-enter, validation with calculated custom messages, and serial numbers reserved on the host (op72). Exact-match lookups copy text, numbers and dates through one relationship, also one sorted by the related table's own fields and one with calculated match keys ([limits](record-writes.md#limits), [lookups](re/auto-entry.md#lookups)).",
-      "remaining": "Other lookup forms (next lower or higher value, constants, several relationships, other sorts, times and timestamps) and entry from the last visited record make a table read-only [#39](https://github.com/OpenMaker-Dev/openmaker/issues/39); Relookup Field Contents runs in desktop and server scripts and from the desktop Records menu [#87](https://github.com/OpenMaker-Dev/openmaker/issues/87). It commits the active record first [#624](https://github.com/OpenMaker-Dev/openmaker/issues/624). OpenMaker Server refuses an import into a record whose relookup the transaction holds [#647](https://github.com/OpenMaker-Dev/openmaker/issues/647). A looked-up value appears when the record is written, not on Tab, and lookups fired by scripts and imports are unmeasured.",
+      "scope": "Auto-enter, validation with calculated custom messages, and serial numbers reserved on the host (op72). Exact-match lookups copy text, numbers, dates, times and timestamps through one relationship, also one sorted by the related table's own fields and one with calculated match keys ([limits](record-writes.md#limits), [lookups](re/auto-entry.md#lookups)).",
+      "remaining": "Other lookup forms (next lower or higher value, constants, several relationships, other sorts) and entry from the last visited record make a table read-only [#39](https://github.com/OpenMaker-Dev/openmaker/issues/39); Relookup Field Contents runs in desktop and server scripts and from the desktop Records menu [#87](https://github.com/OpenMaker-Dev/openmaker/issues/87). It commits the active record first [#624](https://github.com/OpenMaker-Dev/openmaker/issues/624). OpenMaker Server refuses an import into a record whose relookup the transaction holds [#647](https://github.com/OpenMaker-Dev/openmaker/issues/647). A looked-up value appears when the record is written, not on Tab, and lookups fired by scripts and imports are unmeasured.",
       "issues": [
         39,
         87,
@@ -244,7 +242,7 @@
       "previous_status": "Partial",
       "status": "Partial",
       "scope": "Stored containers are read, replaced from the Insert menu and scripts, also in portal rows, and exported byte for byte. Browse draws pictures and a PDF's first page, an interactive container shows every page of a PDF, and Preview and PDF print pictures ([Browse mode](desktop-client.md#browse-mode), [container fields in reports](portable-pdf.md#container-fields)).",
-      "remaining": "Insert asks for a typed path instead of a file dialog on Linux and Windows (the system's open panel on macOS), and \"Store only a reference\" is not available [#50](https://github.com/OpenMaker-Dev/openmaker/issues/50); externally stored data is not read [#9](https://github.com/OpenMaker-Dev/openmaker/issues/9); Table view draws no pictures; audio and video play only in a `web-viewer` build.",
+      "remaining": "Insert asks for a typed path when the system file dialog is unavailable, and \"Store only a reference\" is not available [#50](https://github.com/OpenMaker-Dev/openmaker/issues/50); externally stored data is not read [#9](https://github.com/OpenMaker-Dev/openmaker/issues/9); Table view draws no pictures; audio and video play only in a `web-viewer` build.",
       "issues": [
         9,
         50
@@ -292,7 +290,7 @@
       "previous_status": "Implemented",
       "status": "Implemented",
       "scope": "Find mode on the designed layout with several requests, omit, constrain and extend, and value-list criteria; Quick Find, Omit Multiple, Modify Last Find and the dialog for a find that matches nothing ([Find mode](desktop-client.md#find-mode), [Quick Find](desktop-client.md#quick-find)).",
-      "remaining": "Finds key text criteria in English [#239](https://github.com/OpenMaker-Dev/openmaker/issues/239), and other index languages need the host's index [#46](https://github.com/OpenMaker-Dev/openmaker/issues/46). A find with more than 255 index finders fails [#124](https://github.com/OpenMaker-Dev/openmaker/issues/124); a criterion over 10,000 characters is refused (OpenMaker's limit). Result ids of mixed requests and Quick Find's word rules are not compared with FileMaker.",
+      "remaining": "Finds key text criteria in English [#239](https://github.com/OpenMaker-Dev/openmaker/issues/239), and other index languages need the host's index [#46](https://github.com/OpenMaker-Dev/openmaker/issues/46). A criterion over 10,000 characters is refused (OpenMaker's limit). Result ids of mixed requests and Quick Find's word rules are not compared with FileMaker.",
       "issues": [
         46,
         124,
@@ -408,7 +406,7 @@
       "feature": "Script flow / variables / calls",
       "previous_status": "Implemented",
       "status": "Implemented",
-      "scope": "The runtime runs control flow, variables, parameters and results, nested and queued calls, error capture and host actions; it replays 256 of 258 probe runs of FileMaker Server's script engine ([status](scripting.md#status-2026-10-29)). Of the 212 named steps that FileMaker Pro 26.1.1 runs on macOS or Windows, the desktop scorecard counts 136 handlers plus Enable Touch Keyboard on Windows. This static check probes one step at a time with a valid choice for Show/Hide and Save a Copy as. A particular option, target or platform can still return error 3.",
+      "scope": "The runtime runs control flow, variables, parameters and results, nested and queued calls, error capture and host actions; it replays 256 of 258 probe runs of FileMaker Server's script engine ([status](scripting.md#status-2026-10-29)). Of the 212 named steps that FileMaker Pro 26.1.1 runs on macOS or Windows, the desktop scorecard counts 136 handlers plus Enable Touch Keyboard and Send Event on Windows. This static check probes one step at a time with a valid choice for Show/Hide and Save a Copy as. A particular option, target or platform can still return error 3.",
       "remaining": "A step without an implementation stops the script with error 3 ([scripts](desktop-client.md#scripts)). Native traces of pause, abort and event order are not compared. Several desktop behaviors are inferred [#105](https://github.com/OpenMaker-Dev/openmaker/issues/105).",
       "issues": [
         105

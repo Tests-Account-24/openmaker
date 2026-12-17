@@ -69,6 +69,16 @@ use super::{data_error, note_failure, Act, PortalTarget, WorkerHost, BEGUN_RECOR
 use crate::scripting::PortalIdentity as Row;
 use crate::worker::{LineParent, LinePreview};
 
+/// Whether the account's set (a related file's own, for its table)
+/// limits which records of base table `table` it may view.
+pub(super) fn limits_viewing(schema: &CalcSchema, table: u64) -> bool {
+    let (access, id) = match schema.table_context(table) {
+        None => (schema.authenticated_account.set_access.as_ref(), table),
+        Some(file) => (file.account_info.set_access.as_ref(), file.file_id(table)),
+    };
+    access.is_some_and(|access| !access.views_every_record_id(id))
+}
+
 // The measured price has a lookup. Only auto-enter calculations take
 // the separate default path here (script-runtime.md 13.24).
 pub(super) fn plain_number(schema: &CalcSchema, related: u64, field: u64) -> bool {
@@ -350,24 +360,32 @@ impl WorkerHost<'_> {
             }
             // Replacing an assignment on a line the user began is another
             // entry in that editor, with the same pending match and key.
+            // So is another insert into the field an insert began a line
+            // with on the creation row (script-runtime.md 13.24, #2017),
+            // whether or not the window has shown that line yet. Only that
+            // field: the window marks every cell the user edits as typed.
             Row::New(id)
                 if access.can_create_in_table(key.table)
                     && access.modifies_field_id(key.table, key.field) =>
             {
                 index = state.uncommitted.draft_index(id)?;
                 let draft = drafts.get(index)?;
+                let assigned = draft.begun.is_some()
+                    && draft.assigned_inputs.contains_key(&field.field)
+                    && draft
+                        .first_totals
+                        .get(&field.field)
+                        .is_some_and(|t| t.assigned);
                 if draft.deleted
                     || draft.record.is_some()
-                    || draft.begun.is_none()
                     || draft.prepared.is_some()
                     || draft.occurrence != field.occurrence
                     || !key.matches(draft)
                     || !draft.typed.contains(&field.field)
-                    || !draft.assigned_inputs.contains_key(&field.field)
-                    || !draft
-                        .first_totals
-                        .get(&field.field)
-                        .is_some_and(|t| t.assigned)
+                    || !(assigned
+                        || draft
+                            .inserted_line
+                            .is_some_and(|line| line.field == field.field))
                 {
                     return None;
                 }
@@ -375,6 +393,13 @@ impl WorkerHost<'_> {
             }
             // A prior Set Field can supply a different Number on the
             // same line. Preserve its draft, key and accepted version.
+            // Set Field's nonempty assignment to this same plain Number is
+            // the editor's baseline for the insert, which FileMaker Pro
+            // 26.1.1 accepted (13.24). A default there is unmeasured. So
+            // is a clear: Average could then need the clear's Sum reading
+            // with the entry's Count, which a saved row's single
+            // contribution cannot give
+            // ([#1869](https://github.com/OpenMaker-Dev/openmaker/issues/1869)).
             Row::Record(id) if access.edits_every_record_id(key.table) => {
                 if let Some((i, draft)) = drafts
                     .iter()
@@ -390,19 +415,25 @@ impl WorkerHost<'_> {
                         || !draft.inserted.is_empty()
                         || draft.related_self.is_some()
                         || draft.cells.len() != 1
-                        || draft.cells.contains_key(&field.field)
                     {
                         return None;
                     }
                     let prior = *draft.cells.keys().next()?;
                     let input = self.schema()?.field(field.occurrence, prior)?;
+                    let same = prior == field.field;
+                    let assigned = draft.cells.get(&prior);
                     if input.class != FieldClass::Data
                         || input.global
                         || input.repetitions != 1
                         || input.value_type != om_data::calc::ValueType::Number
                         || input.validation_options != 0
                         || (input.auto_enter.is_some()
-                            && !om_data::rules::named_number_default(input))
+                            && (same || !om_data::rules::named_number_default(input)))
+                        || (same
+                            && (draft.assigned_inputs.get(&prior) != assigned
+                                || assigned
+                                    .and_then(Option::as_deref)
+                                    .is_none_or(str::is_empty)))
                         || !access.modifies_field_id(key.table, prior)
                     {
                         return None;
@@ -724,17 +755,9 @@ impl WorkerHost<'_> {
         ))
     }
 
-    /// Whether the account's set (a related file's own, for its table)
-    /// limits which records of base table `table` it may view.
     fn limits_viewing(&self, table: u64) -> bool {
-        let Some(schema) = self.schema() else {
-            return false;
-        };
-        let (access, id) = match schema.table_context(table) {
-            None => (schema.authenticated_account.set_access.as_ref(), table),
-            Some(file) => (file.account_info.set_access.as_ref(), file.file_id(table)),
-        };
-        access.is_some_and(|access| !access.views_every_record_id(id))
+        self.schema()
+            .is_some_and(|schema| limits_viewing(schema, table))
     }
 
     /// A click on a button in row `clicked` of a portal (the window's row,
@@ -1746,6 +1769,7 @@ impl WorkerHost<'_> {
                     begun: None,
                     matched: false,
                     initial_number: None,
+                    inserted_line: None,
                     creation_parent: None,
                     first_related_key: None,
                     related_self: None,
@@ -1824,12 +1848,23 @@ impl WorkerHost<'_> {
     }
 
     /// A saved Number first read after Set Field contributes the assignment,
-    /// including a clear. Editor input still uses the saved value (13.24).
+    /// including a clear. Editor input still uses the saved value (13.24),
+    /// except an insert over that assignment: after Set Field changed 7 to
+    /// 11 and Insert Calculated Result entered 17, the first Min gave 17
+    /// in FileMaker Pro 26.1.1 while Sum kept its reading of 11
+    /// ([#1869](https://github.com/OpenMaker-Dev/openmaker/issues/1869)).
     pub(super) fn saved_input(&self, draft: &RelatedDraft, field: u64) -> Option<String> {
-        if self.elevated || self.report_record.is_some() || draft.typed.contains(&field) {
+        if self.elevated || self.report_record.is_some() {
             return None;
         }
-        let value = draft.assigned_inputs.get(&field)?;
+        let assigned = draft.assigned_inputs.get(&field)?;
+        let value = if !draft.typed.contains(&field) {
+            assigned
+        } else if draft.inserted.contains_key(&field) {
+            draft.cells.get(&field)?
+        } else {
+            return None;
+        };
         let access = self.schema()?.authenticated_account.set_access.as_ref()?;
         access
             .modifies_field_id(draft.table, field)
@@ -2091,6 +2126,7 @@ impl WorkerHost<'_> {
                         begun: None,
                         matched: false,
                         initial_number: None,
+                        inserted_line: None,
                         creation_parent: None,
                         first_related_key: None,
                         related_self,
@@ -2150,6 +2186,7 @@ impl WorkerHost<'_> {
                         begun: None,
                         matched: true,
                         initial_number,
+                        inserted_line: None,
                         creation_parent: parent,
                         first_related_key: first_related.map(|(key, _)| key),
                         related_self: None,
@@ -2678,12 +2715,7 @@ impl WorkerHost<'_> {
                 return None;
             }
             let stored = self.stored_values(parent, record)?;
-            if stored.no_access
-                || stored
-                    .unavailable_fields
-                    .as_ref()
-                    .is_some_and(|fields| fields.contains(&source.id))
-            {
+            if stored.no_access || stored.unavailable(source.id) {
                 return None;
             }
             stored.get(source.id, 1)?.clone()
@@ -4005,6 +4037,7 @@ impl WorkerHost<'_> {
             cells: draft.cells.clone(),
             fields: om_data::FieldChanges::new(),
             typed: draft.user_typed(),
+            entered: draft.user_entered(),
             skip_validation: false,
             privilege_set: set.clone(),
             record_number: numbers.get(&index).copied(),

@@ -113,43 +113,35 @@ impl Settings {
 /// The same unrotated sheet, orientation and scale editor works on a
 /// file preference in Page Setup and on a private copy in Print.
 pub(crate) fn paper_controls(ui: &mut egui::Ui, paper: &mut PaperSettings) {
-    let sizes = [
-        ("US Letter", 612.0, 792.0),
-        ("US Legal", 612.0, 1008.0),
-        ("Tabloid", 792.0, 1224.0),
-        ("A4", 595.2756, 841.8898),
-        ("A3", 841.8898, 1190.5512),
-        ("A5", 419.5276, 595.2756),
-    ];
-    let selected = sizes
-        .iter()
-        .find(|(_, w, h)| (paper.width - w).abs() < 0.1 && (paper.height - h).abs() < 0.1)
-        .map_or("Custom", |s| s.0);
+    // A stored sheet within half a point of a paper shows as it, so a
+    // file holding the exact ISO A4 an earlier OpenMaker stored still
+    // shows A4; the sheet changes only when a paper is chosen.
+    let selected = paper.paper().map_or("Custom", |p| p.name);
     egui::ComboBox::from_label("Paper size")
         .selected_text(selected)
         .show_ui(ui, |ui| {
-            for (name, width, height) in sizes {
-                if ui.selectable_label(selected == name, name).clicked() {
-                    paper.width = width;
-                    paper.height = height;
+            for choice in &om_layout::paper::PAPERS {
+                if ui
+                    .selectable_label(selected == choice.name, choice.name)
+                    .clicked()
+                {
+                    paper.width = choice.width;
+                    paper.height = choice.height;
                 }
             }
         });
     ui.horizontal(|ui| {
+        fn sheet(side: &mut f64) -> egui::DragValue<'_> {
+            egui::DragValue::new(side).speed(1.0).range(72.0..=14400.0)
+        }
         let width_label = ui.label("Width (pt)");
-        ui.add(
-            egui::DragValue::new(&mut paper.width)
-                .speed(1.0)
-                .range(72.0..=14400.0),
-        )
-        .labelled_by(width_label.id);
+        if let Some(width) = edited(ui, width_label.id, paper.width, sheet) {
+            paper.width = width;
+        }
         let height_label = ui.label("Height (pt)");
-        ui.add(
-            egui::DragValue::new(&mut paper.height)
-                .speed(1.0)
-                .range(72.0..=14400.0),
-        )
-        .labelled_by(height_label.id);
+        if let Some(height) = edited(ui, height_label.id, paper.height, sheet) {
+            paper.height = height;
+        }
     });
     ui.label("Custom dimensions: 72 points = 1 inch; enter unrotated sheet dimensions.");
     ui.horizontal(|ui| {
@@ -158,30 +150,42 @@ pub(crate) fn paper_controls(ui: &mut egui::Ui, paper: &mut PaperSettings) {
         ui.selectable_value(&mut paper.orientation, Orientation::Landscape, "Landscape");
     });
     ui.horizontal(|ui| {
-        // Edited as a percentage; only an edit writes it back, so a stored
-        // f32 scale (0.6 reads 0.6000000238) is kept as it is. Leaving the
-        // field reparses what it shows, two decimals ("60", "59.38" for
-        // 59.375), which is no edit.
+        // Edited as a percentage.
         let label = ui.label("Scale");
-        let stored = paper.scale * 100.0;
-        let shown = format!("{stored:.2}").parse().unwrap_or(stored);
-        let mut percent = stored;
-        let edit = ui
-            .add(
-                egui::DragValue::new(&mut percent)
-                    .speed(1.0)
-                    .range(
-                        *om_layout::paper::SCALES.start() * 100.0
-                            ..=*om_layout::paper::SCALES.end() * 100.0,
-                    )
-                    .max_decimals(2)
-                    .suffix(" %"),
-            )
-            .labelled_by(label.id);
-        if edit.changed() && percent != shown && percent != stored {
+        let percent = edited(ui, label.id, paper.scale * 100.0, |percent| {
+            egui::DragValue::new(percent)
+                .speed(1.0)
+                .range(
+                    *om_layout::paper::SCALES.start() * 100.0
+                        ..=*om_layout::paper::SCALES.end() * 100.0,
+                )
+                .suffix(" %")
+        });
+        if let Some(percent) = percent {
             paper.scale = percent / 100.0;
         }
     });
+}
+
+/// `drag` on a copy of `stored`, labelled by `label`: the value an edit
+/// gives, if any. Only an edit writes a value back, so a stored one is kept
+/// as it is: an ISO A4 an earlier OpenMaker saved (595.2756 x 841.8898),
+/// or an f32 scale (0.6 reads 0.6000000238). The field shows at most two
+/// decimals ("595.28", "60"), and leaving it reparses what it shows, which
+/// is no edit.
+fn edited(
+    ui: &mut egui::Ui,
+    label: egui::Id,
+    stored: f64,
+    drag: impl FnOnce(&mut f64) -> egui::DragValue<'_>,
+) -> Option<f64> {
+    let text = |value: f64| egui::emath::format_with_decimals_in_range(value, 0..=2);
+    let shown = text(stored).parse().unwrap_or(stored);
+    let mut value = stored;
+    let edit = ui
+        .add(drag(&mut value).custom_formatter(move |value, _| text(value)))
+        .labelled_by(label);
+    (edit.changed() && value != shown && value != stored).then_some(value)
 }
 
 pub(crate) fn dialog(
@@ -235,6 +239,12 @@ pub(crate) mod tests {
     /// macOS saved: the sheet is still upright, and the printable size is
     /// the page's own, 734 x 576 (#817).
     const STORED_LETTER_LANDSCAPE: &[u8] = b"Comm\x00\x00\x00\x1d\x02\x3f\x80\x00\x00\xc1\x90\x00\x00\xc1\x90\x00\x00\x44\x14\x80\x00\x44\x41\x80\x00\x44\x37\x80\x00\x44\x10\x00\x00";
+
+    /// The `Comm` chunk FileMaker Pro 26 for macOS stored for A4 portrait
+    /// at 100% with Any Printer (#876's run L): the sheet -18, -18 to 577,
+    /// 824, so 595 x 842, around a 559 x 783 printable area, the bottom
+    /// margin 41 points.
+    const STORED_A4: &[u8] = b"Comm\x00\x00\x00\x1d\x00\x3f\x80\x00\x00\xc1\x90\x00\x00\xc1\x90\x00\x00\x44\x10\x40\x00\x44\x4e\x00\x00\x44\x0b\xc0\x00\x44\x43\xc0\x00";
 
     /// `format` (one `Comm` chunk first) turned landscape the way FileMaker
     /// stores it: the orientation byte, and the printable size swapped.
@@ -317,6 +327,48 @@ pub(crate) mod tests {
         let back = Settings::restored(&a4.common_format()).unwrap().paper;
         assert_eq!((back.orientation, back.scale), (a4.orientation, a4.scale));
         assert!((back.width - a4.width).abs() < 0.001 && (back.height - a4.height).abs() < 0.001);
+        // FileMaker Pro's A4 is Page Setup's A4, and OpenMaker saves it as
+        // Pro does. The exact ISO A4 an earlier OpenMaker saved still
+        // shows as A4.
+        let pro_a4 = Settings::restored(STORED_A4).unwrap().paper;
+        assert_eq!(pro_a4.paper().map(|p| p.name), Some("A4"));
+        assert_eq!(pro_a4.common_format(), STORED_A4);
+        assert_eq!(a4.paper().map(|p| p.name), Some("A4"));
+        // Each other paper's `Comm` is the one Pro stores for it, a custom
+        // paper's too: the sheet within the paper's printer margins
+        // (file-format.md 3.8, runs A and P).
+        for (name, (width, height), printable) in [
+            ("US Legal", (612.0, 1008.0), [576.0, 950.0]),
+            ("Tabloid", (792.0, 1224.0), [756.0, 1188.0]),
+            ("A3", (842.0, 1191.0), [806.0, 1155.0]),
+            ("A5", (420.0, 595.0), [384.0, 559.0]),
+            ("Custom", (500.0, 700.0), [464.0, 664.0]),
+        ] {
+            let paper = PaperSettings {
+                width,
+                height,
+                ..PaperSettings::default()
+            };
+            let mut pro = STORED_LETTER.to_vec();
+            for (at, value) in [21, 25, 29, 33].into_iter().zip(
+                [width as f32 - 18.0, height as f32 - 18.0]
+                    .into_iter()
+                    .chain(printable),
+            ) {
+                pro[at..at + 4].copy_from_slice(&value.to_be_bytes());
+            }
+            assert_eq!(paper.paper().map_or("Custom", |p| p.name), name);
+            assert_eq!(paper.common_format()[..], pro[..], "{name}");
+        }
+        // A sheet is the paper it reads back as: 595.49999 wide stores the
+        // right edge 577.5 and reads back 595.5, no A4 either way.
+        let edge = PaperSettings {
+            width: 595.49999,
+            height: 842.0,
+            ..PaperSettings::default()
+        };
+        let back = Settings::restored(&edge.common_format()).unwrap().paper;
+        assert_eq!((edge.paper(), back.paper()), (None, None));
         // The same at 60% and 40%: FileMaker Pro stores the printable size
         // divided by the scale, 1223.33 x 960 and 1835 x 1440 (#817).
         for (scale, printable) in [(0.6, (1223.33, 960.0)), (0.4, (1835.0, 1440.0))] {
@@ -379,9 +431,11 @@ pub(crate) mod tests {
         let mut landscape = settings.paper.clone();
         landscape.orientation = Orientation::Landscape;
         // Stored margins apply only with "Use fixed page margins" on, flag
-        // 0x40 (#609): off, the page uses the printer's.
+        // 0x40 (#609): off, the page uses the printer's, A4's for this
+        // sheet within half a point of it.
         let page = landscape.for_layout(&layout).unwrap();
-        assert_eq!(page.margins, om_layout::paper::printer_margins());
+        let m = page.margins;
+        assert_eq!((m.top, m.left, m.bottom, m.right), (18.0, 18.0, 41.0, 18.0));
         layout.def.as_mut().unwrap().flags |= om_layout::paper::FIXED_PAGE_MARGINS;
         let page = landscape.for_layout(&layout).unwrap();
         let m = page.margins;

@@ -2659,7 +2659,11 @@ impl SchemaDraft {
             return cannot("it copies only an exact match (\"do not copy\" otherwise).");
         }
         // The copied text is stored as it is (auto-entry.md, Lookups,
-        // battery s43), for the pairs `rules::typed_copy` reads exactly.
+        // battery s43), for the pairs FileMaker Server's engine was seen to
+        // define (run t02). The record rules also perform lookups of times
+        // and timestamps (`rules::typed_copy`), whose definition no run has
+        // shown
+        // ([#2294](https://github.com/OpenMaker-Dev/openmaker/issues/2294)).
         let into = definition[1];
         if ![FieldKind::Text, FieldKind::Number, FieldKind::Date]
             .iter()
@@ -9262,9 +9266,11 @@ mod tests {
     /// number, Date from a date, Text from a number and from a date, Number
     /// from text), made through Create and Options for Field, come out key
     /// for key as the engine wrote them, but each lookup's `08` in FileMaker
-    /// Pro's own padding and the `0c` of the Auto-Enter tab. A timestamp
-    /// field, text into a date field, and a timestamp copied are refused:
-    /// OpenMaker does not read those as their stored text (`rules::typed_copy`).
+    /// Pro's own padding and the `0c` of the Auto-Enter tab. Text into a
+    /// date field is refused, as the record rules refuse it
+    /// (`rules::typed_copy`), and so are a timestamp field and a timestamp
+    /// copied, which no engine run has defined
+    /// ([#2294](https://github.com/OpenMaker-Dev/openmaker/issues/2294)).
     #[test]
     fn typed_lookups_are_written_as_the_engine_writes_them() {
         use crate::field_options::{Lookup, NoMatch};

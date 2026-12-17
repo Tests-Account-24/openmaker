@@ -11,16 +11,19 @@
 //!   it was read: 306), and the lock is held until the transaction ends.
 //! - The values set are held here, not uploaded. Record pages show them in
 //!   every window of the file: new records join the table, deleted ones
-//!   leave it and held cells replace stored ones, but a page's unstored
-//!   calculations and summaries are computed from the stored values first.
+//!   leave it and held cells replace stored ones.
 //!   Calculation data (`DataProvider::calc_data`, what a script's
 //!   calculations read) has the held new records in every window
 //!   (calc.rs, `overlay_held_new`) and the held edits only in the window
 //!   the transaction was opened in (`overlay_held_edits`); another window
-//!   reads the saved values. Finds run on the host and see its committed
-//!   records only, and so do the related sets of an edited record; its
-//!   stored calculations keep their stored values until Commit
-//!   Transaction computes them.
+//!   reads the saved values of existing records. A page's unstored
+//!   calculations and summaries and a script's ExecuteSQL read the same
+//!   held values. Table reads include new records and skip deleted ones
+//!   even across tables. Index lookups also include records whose indexed
+//!   field has a held edit (calc/held.rs).
+//!   Finds run on the host and see its committed records only, and so do
+//!   the related sets of an edited record; its stored calculations keep
+//!   their stored values until Commit Transaction computes them.
 //!
 //! Commit Transaction applies the record rules (`om_data::rules`) to every
 //! held record with the transaction's options: auto-enter (unless "Skip
@@ -59,20 +62,21 @@
 //! commit yet: related_owner.rs keeps each commit to one file.
 
 use super::records::{
-    apply_values, entered, expected_values, mod_count_value, stored_record, text_values,
+    apply_values, entered, expected_values, held_row, mod_count_value, stored_record, text_values,
     CurrentSet, Origin, MOD_COUNT, RECORD_MISSING, STALE_RECORD,
 };
 use super::*;
 use crate::preview::Stamp;
 use om_data::found::code;
 use om_data::rules::{
-    error, Entry, HeldRecords, HistoryAtCreation, RecordEnvironment, WriteContext, WriteMode,
-    Written,
+    error, Entry, HeldRecords, HeldRow, HistoryAtCreation, RecordEnvironment, WriteContext,
+    WriteMode, Written,
 };
 use om_data::runtime::TransactionOptions;
 use om_data::FieldChanges;
 use om_hbam::OwnedNode;
 use om_protocol::write;
+use std::borrow::Cow;
 
 /// Whose transaction it is (#1006): a window's commit of a record with its
 /// related records, or a script's Open Transaction. Both commit alike
@@ -336,6 +340,11 @@ pub(crate) struct Held {
     /// Commit Transaction checks them against a related-values list by a
     /// user's rules (#1074). A script's later write of one takes it out.
     typed: BTreeSet<u64>,
+    /// The cells of `typed` holding the user's own entry
+    /// (`ScriptWrite::entered`): only these replace a stored cell whose
+    /// text the host could not read ([`Entry::entered_cells`]). A script's
+    /// later write of one takes it out.
+    entered: BTreeSet<u64>,
     /// Caller inputs before serials and generated creation values are merged.
     /// None means their provenance was not captured (for example an import).
     supplied: Option<BTreeSet<u64>>,
@@ -360,23 +369,81 @@ impl Held {
         }
     }
 
+    /// The cells of [`Self::shown`] its commit reads as a user's typing
+    /// ([`om_data::rules::RecordPlan::typed_text`]): those its edits set, not a
+    /// new record's values computed when it was held, which are stored text
+    /// already. None when a script changed it: its commit stores a script's
+    /// text as it is ([`Entry::script`]).
+    fn typed_cells(&self) -> BTreeSet<u64> {
+        let computed = self.created.as_ref().map(|created| &created.proposed_self);
+        match &self.change {
+            _ if self.script => BTreeSet::new(),
+            Change::New(cells)
+            | Change::Edit { values: cells, .. }
+            | Change::Imported { later: cells, .. } => cells
+                .keys()
+                .filter(|cell| computed.is_none_or(|computed| !computed.contains(cell)))
+                .copied()
+                .collect(),
+            Change::Deleted => BTreeSet::new(),
+        }
+    }
+
+    /// Cells a calculation can read without a stored record. An import
+    /// keeps the encoded cells it will write, then any edits made since.
+    fn new_cells(&self) -> Option<Cells> {
+        match self.shown() {
+            Change::New(values) => Some(values),
+            Change::Imported {
+                mod_count: None,
+                cells,
+                later,
+                ..
+            } => {
+                let mut values = later;
+                for (cell, bytes) in cells {
+                    if let std::collections::btree_map::Entry::Vacant(entry) = values.entry(cell) {
+                        entry.insert(
+                            bytes
+                                .as_deref()
+                                .map(om_scsu::decode_scsu)
+                                .transpose()
+                                .ok()?,
+                        );
+                    }
+                }
+                Some(values)
+            }
+            _ => None,
+        }
+    }
+
     /// The context it is held with after a later change that supplies
     /// `context` (`NativeProvider::hold`). A record written from a preview
     /// keeps the context the preview drew (preview.rs), as its clock and
     /// UUID: the change gives only a record number, when it gives one. A
     /// new record keeps what it read at creation ([`kept_from_creation`]).
     fn later_context(&self, context: WriteContext) -> WriteContext {
-        if self.preview.is_some() {
-            return WriteContext {
+        use om_data::rules::WriteSequence;
+        let mut context = if self.preview.is_some() {
+            WriteContext {
                 record_number: context.record_number.or(self.context.record_number),
                 styled: context.styled,
                 ..self.context.clone()
-            };
+            }
+        } else if matches!(self.change, Change::New(_)) {
+            kept_from_creation(&self.context, context)
+        } else {
+            context
+        };
+        // Entry preparation can hold a lock with no cells yet. Any
+        // previous actual write makes the sequence unmeasured.
+        if context.sequence == WriteSequence::SingleLocalFieldStep
+            && !matches!(&self.change, Change::Edit { values, .. } if values.is_empty())
+        {
+            context.sequence = WriteSequence::Local;
         }
-        match self.change {
-            Change::New(_) => kept_from_creation(&self.context, context),
-            _ => context,
-        }
+        context
     }
 }
 
@@ -407,7 +474,8 @@ pub(crate) fn kept_from_creation(created: &WriteContext, context: WriteContext) 
 
 /// The `Get ( CurrentTimeUTCMilliseconds )` samples one write of a record
 /// draws (#2032), in a private copy of the log the record keeps (a held new
-/// record's, a preview's, or a new record's fresh one). The write's
+/// record's, for one written from a preview a copy of the preview's of its
+/// own, or a new record's fresh one). The write's
 /// related-value-list check and the values the write holds compute with
 /// this one copy, so the check judges the values the write holds. The
 /// record keeps the samples only once the write succeeded
@@ -463,6 +531,71 @@ struct Draws {
 /// n` for repetition n; stored text, `None` empty.
 type Cells = BTreeMap<u64, Option<String>>;
 
+/// A held record as a write's reads see it ([`Held::shown`]), with the
+/// cells its commit reads as a user's typing ([`Held::typed_cells`]).
+type HeldChange = ((u64, u64), Change, BTreeSet<u64>);
+
+/// Changes to a table's record list in the transactions this window sees.
+/// An edit to an existing record leaves both sets unchanged.
+#[derive(Default)]
+pub(crate) struct HeldIds {
+    pub(crate) created: RidList,
+    pub(crate) deleted: RidList,
+}
+
+impl HeldIds {
+    pub(crate) fn apply(&self, mut all: RidList) -> RidList {
+        all |= &self.created;
+        if self.deleted.is_empty() {
+            all
+        } else {
+            all.and_not(&self.deleted)
+        }
+    }
+}
+
+/// Changes over a saved record. Import Records keeps encoded text for
+/// the write. Subsequent edits, including clears, take precedence.
+pub(crate) struct EditedCells<'a> {
+    imported: Option<&'a EncodedChanges>,
+    values: &'a Cells,
+}
+
+impl Held {
+    fn edits(&self) -> Option<EditedCells<'_>> {
+        let (imported, values) = match &self.change {
+            Change::Edit { values, .. } => (None, values),
+            Change::Imported {
+                mod_count: Some(_),
+                cells,
+                later,
+                ..
+            } => (Some(cells), later),
+            _ => return None,
+        };
+        Some(EditedCells { imported, values })
+    }
+}
+
+impl EditedCells<'_> {
+    fn contains(&self, cell: &u64) -> bool {
+        self.values.contains_key(cell)
+            || self.imported.is_some_and(|cells| cells.contains_key(cell))
+    }
+
+    /// No entry leaves the saved value alone. A clear supplies empty text.
+    pub(crate) fn text(&self, cell: u64) -> Result<Option<Cow<'_, str>>, om_scsu::DecodeError> {
+        if let Some(value) = self.values.get(&cell) {
+            return Ok(Some(Cow::Borrowed(value.as_deref().unwrap_or_default())));
+        }
+        match self.imported.and_then(|cells| cells.get(&cell)) {
+            Some(Some(bytes)) => om_scsu::decode_scsu(bytes).map(|s| Some(Cow::Owned(s))),
+            Some(None) => Ok(Some(Cow::Borrowed(""))),
+            None => Ok(None),
+        }
+    }
+}
+
 /// The held records of the transactions a window's calculations read
 /// ([`NativeProvider::held_edits`]), in the order a page applies them
 /// ([`NativeProvider::overlay_page`]): a later one's cells win.
@@ -476,13 +609,30 @@ impl<'a> HeldEdits<'a> {
     /// The cells held over existing record `key`, in that order. A lookup
     /// per record, so that an answer costs what it reads, not every record
     /// the transaction holds.
-    pub(crate) fn of(&self, key: (u64, u64)) -> impl Iterator<Item = &'a Cells> + '_ {
+    pub(crate) fn of(&self, key: (u64, u64)) -> impl Iterator<Item = EditedCells<'a>> + '_ {
         self.0
             .iter()
-            .filter_map(move |held| match &held.get(&key)?.change {
-                Change::Edit { values, .. } => Some(values),
-                _ => None,
-            })
+            .filter_map(move |held| held.get(&key)?.edits())
+    }
+
+    /// The existing records of `table` held with a value in one of
+    /// `cells`, in record order, a record once per transaction holding
+    /// it: those whose values there may differ from the host's.
+    pub(crate) fn editing<'s>(
+        &'s self,
+        table: u64,
+        cells: &'s [u64],
+    ) -> impl Iterator<Item = u64> + 's {
+        self.0.iter().flat_map(move |held| {
+            held.range((table, 0)..=(table, u64::MAX))
+                .filter_map(move |(&(_, record), held)| {
+                    let edits = held.edits()?;
+                    cells
+                        .iter()
+                        .any(|cell| edits.contains(cell))
+                        .then_some(record)
+                })
+        })
     }
 }
 
@@ -790,42 +940,42 @@ impl NativeProvider {
             .map(|h| &h.change)
     }
 
-    /// `all`, the host's record ids of `table`, with the transaction's new
-    /// records and without its deleted ones.
-    pub(crate) fn with_held(&self, table: u64, all: RidList) -> RidList {
-        let mut all = all;
-        let mut deleted = RidList::new();
+    /// A page can query any table, including one held in a related file.
+    pub(crate) fn has_held_records(&self) -> bool {
+        self.shown_transactions().any(|t| !t.held.is_empty())
+            || !self.owner_transaction.unstaged()
+            || self
+                .record_sessions
+                .get(&self.window)
+                .is_some_and(|s| !s.owner.unstaged())
+    }
+
+    pub(crate) fn local_held_ids(&self, table: u64) -> HeldIds {
+        let mut ids = HeldIds::default();
         let held = self
             .shown_transactions()
-            .flat_map(|transaction| &transaction.held);
-        for ((t, record), held) in held {
-            if *t != table {
-                continue;
-            }
+            .flat_map(|transaction| transaction.held.range((table, 0)..=(table, u64::MAX)));
+        for ((_, record), held) in held {
             match held.change {
                 Change::New(_)
                 | Change::Imported {
                     mod_count: None, ..
                 } => {
-                    all.insert(*record);
+                    ids.created.insert(*record);
                 }
                 Change::Deleted => {
-                    deleted.insert(*record);
+                    ids.deleted.insert(*record);
                 }
                 Change::Edit { .. } | Change::Imported { .. } => {}
             }
         }
-        all.and_not(&deleted)
+        ids
     }
 
-    /// `all`, the host's record ids of imported table `table`, with the
-    /// records the open transaction holds of it in its related file
-    /// (`write_routed_related`, the window's record session's new record of
-    /// a related file's layout among them): its new ones in, its deleted
-    /// ones out.
-    pub(crate) fn with_routed_held(&self, table: u64, all: RidList) -> RidList {
-        let mut all = all;
-        let mut deleted = RidList::new();
+    /// Include records held in a related file for an imported table,
+    /// including the window's own record session set aside for a script.
+    pub(crate) fn held_ids(&self, table: u64) -> HeldIds {
+        let mut ids = self.local_held_ids(table);
         let aside = self
             .record_sessions
             .get(&self.window)
@@ -833,12 +983,16 @@ impl NativeProvider {
             .flat_map(|session| session.owner.held_of(table));
         for (record, _, new, gone) in self.owner_transaction.held_of(table).chain(aside) {
             if gone {
-                deleted.insert(record);
+                ids.deleted.insert(record);
             } else if new {
-                all.insert(record);
+                ids.created.insert(record);
             }
         }
-        all.and_not(&deleted)
+        // A related file can report both the creation and the later deletion.
+        if !ids.deleted.is_empty() {
+            ids.created = ids.created.and_not(&ids.deleted);
+        }
+        ids
     }
 
     /// Where `record` of imported table `table` is held as new by its
@@ -888,10 +1042,7 @@ impl NativeProvider {
     /// among them (`held_new_cells` there).
     pub(crate) fn routed_new_cells(&self, table: u64, record: u64) -> Option<Cells> {
         match self.routed_new(table, record)? {
-            (wire, Some(part)) => match part.held.get(&(wire, record)).map(Held::shown) {
-                Some(Change::New(cells)) => Some(cells),
-                _ => None,
-            },
+            (wire, Some(part)) => part.held.get(&(wire, record))?.new_cells(),
             (wire, None) => {
                 let route = self.external.route(table)?;
                 self.external
@@ -1118,6 +1269,24 @@ impl NativeProvider {
         deleted
     }
 
+    /// Committing the entire session would save unrelated drafts. Reverting
+    /// it first would give back their uploads even if the deletion fails.
+    pub(crate) fn delete_with_drafts(&mut self, table: u64, record: u64) -> Result<(), DataError> {
+        self.refuse_imported_table(table)?;
+        let txn = self.transaction_id()?;
+        self.leave_recovery_for_delete()?;
+        self.invalidate_calc_data();
+        let stored = self.delete_locked(table, record, txn)?;
+        // The record is gone. A cleanup failure must not return its drafts
+        // to the window as if the host had refused the deletion.
+        if let Err(error) = om_data::DataProvider::revert_record_session(self) {
+            log::warn!("ending the deleted record's session failed: {error}");
+        }
+        self.release_members(table, stored);
+        self.calc.page.invalidate_record(table, record);
+        Ok(())
+    }
+
     /// The open transaction's kind.
     pub(crate) fn transaction_kind(&self) -> Option<TransactionKind> {
         self.transaction.as_ref().map(|t| t.kind)
@@ -1153,6 +1322,7 @@ impl NativeProvider {
             keep_written: false,
             imported: false,
             mapped_cells: None,
+            entered_cells: None,
             relookup: None,
         }
     }
@@ -1177,26 +1347,17 @@ impl NativeProvider {
         if let Some(transaction) = &mut self.transaction {
             let before = transaction.held.get(&(table, record));
             let script = script || before.is_some_and(|h| h.script);
-            let mut context = match before {
+            let context = match before {
                 Some(held) => held.later_context(context),
                 None => context,
             };
-            // Entry preparation can hold a lock with no cells yet. Any
-            // previous actual write makes the sequence unmeasured.
-            let prior_write = before.is_some_and(
-                |held| !matches!(&held.change, Change::Edit { values, .. } if values.is_empty()),
-            );
-            if prior_write
-                && context.sequence == om_data::rules::WriteSequence::SingleLocalFieldStep
-            {
-                context.sequence = om_data::rules::WriteSequence::Local;
-            }
             let held = Held {
                 script,
                 context,
                 preview: before.and_then(|h| h.preview),
                 created: before.and_then(|h| h.created.clone()),
                 typed: before.map(|h| h.typed.clone()).unwrap_or_default(),
+                entered: before.map(|h| h.entered.clone()).unwrap_or_default(),
                 supplied: match &change {
                     Change::Edit { values, .. } => Some(values.keys().copied().collect()),
                     _ => before.and_then(|h| h.supplied.clone()),
@@ -1212,12 +1373,12 @@ impl NativeProvider {
 
     /// The changes `transaction` holds of records of `tables`, for
     /// [`Self::held_records`].
-    fn held_of(transaction: &Transaction, tables: &BTreeSet<u64>) -> Vec<((u64, u64), Change)> {
+    fn held_of(transaction: &Transaction, tables: &BTreeSet<u64>) -> Vec<HeldChange> {
         transaction
             .held
             .iter()
             .filter(|((table, _), _)| tables.contains(table))
-            .map(|(key, held)| (*key, held.shown()))
+            .map(|(key, held)| (*key, held.shown(), held.typed_cells()))
             .collect()
     }
 
@@ -1243,7 +1404,7 @@ impl NativeProvider {
             (Some(transaction), None) => transaction
                 .held
                 .iter()
-                .map(|(key, held)| (*key, held.shown()))
+                .map(|(key, held)| (*key, held.shown(), held.typed_cells()))
                 .collect(),
             (None, _) => Vec::new(),
         };
@@ -1307,10 +1468,7 @@ impl NativeProvider {
         let held = self
             .shown_transactions()
             .find_map(|transaction| transaction.held.get(&(table, record)))?;
-        match held.shown() {
-            Change::New(cells) => Some(cells),
-            _ => None,
-        }
+        held.new_cells()
     }
 
     /// The edits of existing records the current window's calculations
@@ -1349,20 +1507,27 @@ impl NativeProvider {
     /// see them (`HeldRecords`, #187): a new record's held cells (the
     /// serial numbers New Record took among them), an edited or imported
     /// one's stored record with what is held over it, a deleted one
-    /// deleted. Nothing is committed; `None` when there are none.
+    /// deleted. Typed cells are read by the rules known before Commit
+    /// (`held_entry`); the commit reads them again with its own. Nothing
+    /// is committed; `None` when there are none.
     fn held_records(
         &mut self,
-        changes: Vec<((u64, u64), Change)>,
+        changes: Vec<HeldChange>,
     ) -> Result<Option<std::sync::Arc<HeldRecords>>, DataError> {
-        self.held_records_over(None, changes)
+        self.held_records_over(None, changes, self.held_entry())
     }
 
     /// [`Self::held_records`] over `base`, records of other tables held
-    /// elsewhere (another participant's in the same save, #1167).
+    /// elsewhere (another participant's in the same save, #1167), with
+    /// typed cells read by the rules `entry` checks. At Commit they are the
+    /// commit's own: its "Skip data entry validation" decides whether a
+    /// four-digit-year rule refuses `1/2/26` or the year is completed, so
+    /// the row holds what the commit stores.
     fn held_records_over(
         &mut self,
         base: Option<&HeldRecords>,
-        changes: Vec<((u64, u64), Change)>,
+        changes: Vec<HeldChange>,
+        entry: Entry,
     ) -> Result<Option<std::sync::Arc<HeldRecords>>, DataError> {
         if changes.is_empty() {
             return Ok(base
@@ -1370,7 +1535,9 @@ impl NativeProvider {
                 .map(|base| std::sync::Arc::new(base.clone())));
         }
         let mut held = base.cloned().unwrap_or_default();
-        for ((table, record), change) in changes {
+        // The rules of the tables with typed cells, planned once each.
+        let mut plans = BTreeMap::new();
+        for ((table, record), change, typed) in changes {
             let (node, over) = match change {
                 Change::Deleted => {
                     held.delete(table, record);
@@ -1406,14 +1573,43 @@ impl NativeProvider {
                     (node, later)
                 }
             };
-            let mut row = text_values(&stored_record(record, &node));
+            let mut row = held_row(&stored_record(record, &node));
             for (cell, value) in over {
+                // The row holds what the commit stores: a user's typing as
+                // data entry reads it, so white space alone is empty in a
+                // date, time or timestamp field and `1/2/26` has its year.
+                let value = match value {
+                    Some(text) if typed.contains(&cell) => {
+                        let plan = match plans.entry(table) {
+                            std::collections::btree_map::Entry::Occupied(plan) => plan.into_mut(),
+                            std::collections::btree_map::Entry::Vacant(slot) => {
+                                slot.insert(self.table_plan(table)?.1)
+                            }
+                        };
+                        match plan.typed_text(cell, &text, entry) {
+                            Ok(stored) => Some(stored),
+                            // Text the commit refuses (500, 501) replaces
+                            // nothing.
+                            Err(_) if row.unread.contains(&cell) => continue,
+                            Err(_) => Some(text),
+                        }
+                    }
+                    value => value,
+                };
+                // The commit compares a held value with the stored text it
+                // read, which has none for an unread cell, and drops an empty
+                // one as unchanged (`changed_values`): the cell keeps its
+                // stored bytes. Only a value that is not empty replaces it.
+                if row.unread.contains(&cell) && value.as_deref().is_none_or(str::is_empty) {
+                    continue;
+                }
+                row.unread.remove(&cell);
                 match value {
-                    Some(text) => row.insert(cell, text),
-                    None => row.remove(&cell),
+                    Some(text) => row.cells.insert(cell, text),
+                    None => row.cells.remove(&cell),
                 };
             }
-            held.hold(table, record, row);
+            held.hold_row(table, record, row);
         }
         Ok(Some(std::sync::Arc::new(held)))
     }
@@ -1424,7 +1620,7 @@ impl NativeProvider {
     fn prepared_row(
         read_tables: Option<&BTreeSet<u64>>,
         prepared: Option<&Prepared>,
-    ) -> Option<(u64, u64, BTreeMap<u64, String>)> {
+    ) -> Option<(u64, u64, HeldRow)> {
         let prepared = prepared?;
         let node = prepared.node.as_ref()?;
         read_tables
@@ -1433,7 +1629,7 @@ impl NativeProvider {
                 (
                     prepared.table.id,
                     prepared.record,
-                    text_values(&stored_record(prepared.record, node)),
+                    held_row(&stored_record(prepared.record, node)),
                 )
             })
     }
@@ -1716,6 +1912,12 @@ impl NativeProvider {
                 .map(|(_, reuse)| &reuse.stamp)
                 .or(draws.stamp.as_ref()),
         )?;
+        // What its auto-entries that do not replace an existing value
+        // entered now stays through its later edits and at its commit
+        // (auto-entry.md, "A changed input before the first commit"): its
+        // context keeps it (`kept_from_creation`).
+        let entered = (&created.values, &created.formatted);
+        plan.keep_entered_at_creation(&mut context, entered, &cells);
         if plan.has_commit_history() {
             context.creation_defaults.get_or_insert_default().history =
                 Some(HistoryAtCreation::Empty);
@@ -1836,13 +2038,9 @@ impl NativeProvider {
         // A new record's values computed again over its changed cells, as
         // the commit will: a stored calculation follows the typed inputs.
         let created = match &change {
-            Change::New(cells) => self.created_again(
-                (table.id, record),
-                cells,
-                script,
-                context.assignments.clone(),
-                clock,
-            )?,
+            Change::New(cells) => {
+                self.created_again((table.id, record), cells, script, &context, clock)?
+            }
             _ => None,
         };
         self.hold(table.id, record, change, script, context);
@@ -1906,7 +2104,7 @@ impl NativeProvider {
         key: (u64, u64),
         cells: &Cells,
         script: bool,
-        assignments: Option<om_data::ScriptAssignments>,
+        context: &WriteContext,
         clock: Option<&ClockDraft>,
     ) -> Result<Option<crate::preview::Created>, DataError> {
         let Some(transaction) = &self.transaction else {
@@ -1919,10 +2117,9 @@ impl NativeProvider {
             return Ok(None);
         };
         let stamp = created.stamp.clone();
-        let context = WriteContext {
-            assignments,
-            ..ClockDraft::drawn(clock, held.context.clone())
-        };
+        // Recompute with the context Commit will use. The previous step
+        // may have run under a different privilege set or on another layout.
+        let context = ClockDraft::drawn(clock, held.later_context(context.clone()));
         let script = script || held.script;
         let serials = transaction.serials.get(&key).cloned().unwrap_or_default();
         let (_, plan) = self.table_plan(key.0)?;
@@ -1949,7 +2146,7 @@ impl NativeProvider {
         &mut self,
         table: u64,
         record: Option<i64>,
-        (cells, typed): (&Cells, &BTreeSet<u64>),
+        (cells, typed, entered): (&Cells, &BTreeSet<u64>, &BTreeSet<u64>),
         origin: Origin,
     ) -> Result<Record, DataError> {
         self.refuse_imported_table(table)?;
@@ -1972,7 +2169,17 @@ impl NativeProvider {
         if let Some(id) = record.and_then(|id| u64::try_from(id).ok()) {
             self.unpark(table.id, id);
         }
-        let context = self.origin_context(&plan, origin)?;
+        let mut context = self.origin_context(&plan, origin)?;
+        // A record written from a preview draws into a copy of the
+        // preview's clock samples of its own, which it keeps through its
+        // edits and commit: a reverted or refused attempt leaves the
+        // preview's samples, those it showed included, for the next one
+        // (#2162).
+        if prepared.is_some() {
+            if let Some(clock) = &mut context.creation_utc_clock {
+                *clock = clock.private_copy();
+            }
+        }
         let draws =
             self.preflight_held(&table, &plan, (record, prepared), cells, entry, &context)?;
         let held = match record {
@@ -1994,14 +2201,17 @@ impl NativeProvider {
             ),
         }?;
         ClockDraft::keep(draws.clock);
-        // Which of its held cells the user typed, as this write leaves them.
+        // Which of its held cells the user typed or entered, as this write
+        // leaves them.
         let key = (table.id, u64::try_from(held.id).unwrap_or_default());
         if let Some(held) = self.transaction.as_mut().and_then(|t| t.held.get_mut(&key)) {
             for cell in cells.keys() {
-                match typed.contains(cell) {
-                    true => held.typed.insert(*cell),
-                    false => held.typed.remove(cell),
-                };
+                for (marked, set) in [(typed, &mut held.typed), (entered, &mut held.entered)] {
+                    match marked.contains(cell) {
+                        true => set.insert(*cell),
+                        false => set.remove(cell),
+                    };
+                }
             }
         }
         Ok(held)
@@ -4328,6 +4538,7 @@ impl NativeProvider {
             keep_written: false,
             imported: false,
             mapped_cells: None,
+            entered_cells: None,
             relookup: None,
         };
         let environment = self.record_environment()?;
@@ -4359,7 +4570,7 @@ impl NativeProvider {
         // Over the other participants' records, final once prepared: their
         // tables are related files', never this file's own (#1167).
         let mut overlay =
-            self.held_records_over(others, Self::held_of(transaction, &read_tables))?;
+            self.held_records_over(others, Self::held_of(transaction, &read_tables), entry)?;
         // Literal held cells are already visible. Only values the rules
         // may still compute are unknown until their immutable row is ready.
         let mut inputs = BTreeMap::new();
@@ -4425,7 +4636,7 @@ impl NativeProvider {
         // The last prepared record's row, put into the overlay when the next
         // record begins: its environment, which shares the overlay, is gone
         // then, so the overlay changes in place instead of being copied.
-        let mut pending: Option<(u64, u64, BTreeMap<u64, String>)> = None;
+        let mut pending: Option<(u64, u64, HeldRow)> = None;
         // Every record computed so far, as the commit writes it, the other
         // participants' among them: what a related-values list reads of
         // them (related_lists.rs), kept when a table checks one.
@@ -4439,7 +4650,7 @@ impl NativeProvider {
         while done.len() < transaction.order.len() {
             if let Some((table, record, row)) = pending.take() {
                 std::sync::Arc::make_mut(overlay.get_or_insert_with(Default::default))
-                    .hold(table, record, row);
+                    .hold_row(table, record, row);
             }
             let mut next = None;
             for key in transaction.order.iter().filter(|key| !done.contains(key)) {
@@ -4462,6 +4673,7 @@ impl NativeProvider {
                 let entry = Entry {
                     script: held.script,
                     keep_written: held.script && *mode == WriteMode::Create,
+                    entered_cells: Some(&held.entered),
                     ..entry
                 };
                 if self.held_reads_ready(
@@ -4525,9 +4737,12 @@ impl NativeProvider {
             if let Some(created) = &held.created {
                 created.stamp.apply(&mut environment);
             }
+            // The user's own entry in a held script write
+            // (`Held::entered`).
             let entry = Entry {
                 script: held.script,
                 keep_written: held.script && matches!(held.change, Change::New(_)),
+                entered_cells: Some(&held.entered),
                 ..entry
             };
             if let Change::Imported {
@@ -4559,7 +4774,7 @@ impl NativeProvider {
                 prepared.push(ready);
                 pending = Self::prepared_row(Some(&read_tables), prepared.last());
                 if let Some((table, record, row)) = Self::prepared_row(kept, prepared.last()) {
-                    computed.hold(table, record, row);
+                    computed.hold_row(table, record, row);
                 }
                 continue;
             }
@@ -4650,12 +4865,14 @@ impl NativeProvider {
                 None => (OwnedNode::leaf(record_key, vec![write::COMMIT_NEW]), 0),
                 Some(mod_count) => {
                     if ready.changed_fields.is_empty() {
-                        // Even an unchanged dependency has a final row.
+                        // Even an unchanged dependency has a final row: its
+                        // stored one, the cells it cannot read among them.
+                        let row = held_row(&stored_record(record, &node));
                         if read_tables.contains(&table) {
-                            pending = Some((table, record, existing.clone()));
+                            pending = Some((table, record, row.clone()));
                         }
                         if lists {
-                            computed.hold(table, record, existing.clone());
+                            computed.hold_row(table, record, row);
                         }
                         continue;
                     }
@@ -4701,7 +4918,7 @@ impl NativeProvider {
             });
             pending = Self::prepared_row(Some(&read_tables), prepared.last());
             if let Some((table, record, row)) = Self::prepared_row(kept, prepared.last()) {
-                computed.hold(table, record, row);
+                computed.hold_row(table, record, row);
             }
         }
         Ok(prepared)

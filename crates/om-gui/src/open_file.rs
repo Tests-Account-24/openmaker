@@ -1030,10 +1030,8 @@ mod tests {
         let shown = lookalike.display().to_string();
         assert_eq!(shown, bad.display().to_string());
         // Rows: the two folders, then the files; the lookalikes sort first.
-        // The bundled fonts have no U+FFFD: it is drawn as a box.
         let mut open = Harness::builder()
             .with_context_setup(crate::theme::install)
-            .allow_missing_glyphs()
             .build_ui_state(
                 |ui, (dialog, action): &mut (OpenFileDialog, Option<ChooserAction>)| {
                     if let Some(chosen) = dialog.show(ui.ctx()) {
@@ -1044,7 +1042,6 @@ mod tests {
             );
         let mut save = Harness::builder()
             .with_context_setup(crate::theme::install)
-            .allow_missing_glyphs()
             .build_ui_state(
                 |ui, chooser: &mut SaveChooser| {
                     chooser.show(ui);

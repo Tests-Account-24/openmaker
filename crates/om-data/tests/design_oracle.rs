@@ -266,6 +266,7 @@ fn layout_objects_answer_as_filemaker_server() {
                 row,
                 &mut NoRecord,
             )
+            .unwrap()
             .to_text(&cx)
             .into_string();
             let expected = unescape(expected);

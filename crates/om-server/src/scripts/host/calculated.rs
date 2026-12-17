@@ -130,7 +130,10 @@ impl ServerHost {
     /// it references is unless it evaluates always ([`Self::evaluates_always`],
     /// calc-values.md 8.8), a summary over the found set, anything else as
     /// stored. The calculation is read as a reference to the field, which
-    /// the evaluator computes with those rules.
+    /// the evaluator computes with those rules. A calculation that the
+    /// script's abort or time limit stopped (error 1, a related read or a
+    /// loop) is error 1, for the caller to stop with too; with any other
+    /// error it is its value, `?` or what the formula made of the error.
     pub(super) fn read_field(
         &self,
         occurrence: u64,
@@ -155,7 +158,11 @@ impl ServerHost {
             repetition,
             ..Context::record(occurrence, record)
         };
-        Ok(evaluate(&reference, &mut Reader::new(self), &context).value)
+        let evaluation = evaluate(&reference, &mut Reader::new(self), &context);
+        if evaluation.error == Some(CalcError::CANCELED) {
+            return Err(CalcError::CANCELED);
+        }
+        Ok(evaluation.value)
     }
 
     /// Whether unstored calculation `field` is evaluated when every field it
@@ -546,6 +553,17 @@ impl CalcHost for Reader<'_> {
         related: u64,
     ) -> Result<Vec<u64>, CalcError> {
         CalcHost::related_records(self.host, occurrence, record, related)
+    }
+
+    fn unordered_records(
+        &mut self,
+        occurrence: u64,
+        record: u64,
+        related: u64,
+        field: u64,
+        _variables: Option<(&Variables, &Variables)>,
+    ) -> Result<Vec<u64>, CalcError> {
+        self.host.unordered_set(occurrence, record, related, field)
     }
 
     fn found_record(&self, occurrence: u64, index: usize) -> Result<Option<u64>, CalcError> {

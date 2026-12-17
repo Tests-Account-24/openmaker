@@ -258,6 +258,7 @@ fn related_read_only_rights_do_not_inherit_roots_edit_permission() {
         cells: [(fixture::COUNT, Some("99".into()))].into(),
         fields: Default::default(),
         typed: [fixture::COUNT].into(),
+        entered: Default::default(),
         skip_validation: false,
         privilege_set: None,
         record_number: None,

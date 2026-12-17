@@ -174,6 +174,8 @@ impl WorkerHost<'_> {
                 request.options.current_record,
                 request.paper.as_ref(),
                 crate::report::PdfView::default(),
+                // The sheet, which the printer prints at its actual size.
+                crate::report::PdfPage::Sheet,
             )
             .map_err(|e| {
                 if matches!(e, HostError::Error(ErrorCode(401))) {

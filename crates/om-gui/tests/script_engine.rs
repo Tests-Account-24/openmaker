@@ -1135,6 +1135,61 @@ fn note(state: &Arc<Mutex<State>>) -> Option<String> {
     state.lock().unwrap().rows[0].values[2].clone()
 }
 
+/// A script cannot launch an application without the user's choice, even
+/// with error capture on. Each source names the same disposable document.
+#[cfg(windows)]
+#[test]
+fn send_event_asks_before_opening_a_document() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("Event check.txt");
+    std::fs::write(&file, b"document").unwrap();
+    let native = file.to_str().unwrap();
+    let path = native.replace('\\', "/");
+    let mut event = step(57);
+    event.set_number(0, Some(i32::from_be_bytes(*b"aevt")));
+    event.set_number(1, Some(i32::from_be_bytes(*b"odoc")));
+    event.set_number_bool(5, Some(true));
+    let mut document = event.clone();
+    document.set_number_u16(3, Some(0));
+    document.set_path_list("file:$path").unwrap();
+    let mut calculated = event.clone();
+    calculated.set_number_u16(3, Some(1));
+    calculated.set_calculation(0, Some(&calc("Quote ( $native )")));
+    event.set_number_u16(3, Some(2));
+    event.set_text(7, Some(native));
+    let mut quoted = event.clone();
+    quoted.set_text(7, Some(&format!(r#""{native}""#)));
+    let steps = vec![
+        capture_errors(),
+        set_variable("$path", &format!(r#""/{path}""#)),
+        set_variable("$native", &format!(r#""{path}""#)),
+        event,
+        set_variable("$unquoted", "Get ( LastError )"),
+        quoted,
+        set_variable("$quoted", "Get ( LastError )"),
+        document,
+        set_variable("$document", "Get ( LastError )"),
+        calculated,
+        set_field(
+            "Note",
+            r#"$unquoted & "/" & $quoted & "/" & $document & "/" & Get ( LastError )"#,
+        ),
+        step(75),
+    ];
+    let (mut app, state) = open_with(State {
+        calc_schema: true,
+        scripts: extra(vec![script(150, "Open document", steps)]),
+        ..Default::default()
+    });
+    run(&mut app, "Open document");
+    for _ in 0..3 {
+        common::wait_for_label(&mut app, "Send Event");
+        common::click(&mut app, "Cancel");
+    }
+    wait_idle(&mut app);
+    assert_eq!(note(&state).as_deref(), Some("100/1/1/1"));
+}
+
 #[test]
 fn custom_dialogs_store_inputs_and_the_chosen_button() {
     let (mut app, state) = open(Vec::new());
