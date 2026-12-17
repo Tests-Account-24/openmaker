@@ -1424,6 +1424,9 @@ fn fields_the_page_withholds_or_makes_view_only_score_refused() {
     let mut listed = schema.clone();
     listed.add_value_list(value_list(1, ValueSource::Custom(vec!["Open".into()])));
     listed.add_value_list(value_list(2, ValueSource::Custom(Vec::new())));
+    listed.add_value_list(value_list(4, ValueSource::Custom(vec!["-".into()])));
+    let divided = ValueSource::Custom(vec!["-".into(), "Open".into()]);
+    listed.add_value_list(value_list(5, divided));
     let names = om_data::specs::SpecField {
         occurrence: Some(tasks),
         field: NAME,
@@ -1458,6 +1461,8 @@ fn fields_the_page_withholds_or_makes_view_only_score_refused() {
         (1, &listed),
         (2, &listed),
         (3, &listed),
+        (4, &listed),
+        (5, &listed),
         (0, &listed),
         (1, &hidden),
     ] {
