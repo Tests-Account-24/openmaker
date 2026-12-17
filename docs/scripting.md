@@ -760,7 +760,10 @@ and OnWindowTransaction, as FileMaker Server's engine answered them
   [#1990](https://github.com/OpenMaker-Dev/openmaker/issues/1990),
   [#2390](https://github.com/OpenMaker-Dev/openmaker/issues/2390);
   inferred, FileMaker is unmeasured). Before the commit a script reads
-  that text with its styles, and a stored calculation of it returns 3
+  that text with its styles. A stored Text calculation or auto-entered
+  Text formula the commit computes from it, and styled text an
+  auto-entered value replaces at the commit, return 3 instead; the
+  refusal is conservative, covering results with no styles too
   ([#2391](https://github.com/OpenMaker-Dev/openmaker/issues/2391);
   FileMaker is unmeasured).
 - In a desktop script calculation, a direct reference to a record's

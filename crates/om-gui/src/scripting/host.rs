@@ -2911,7 +2911,7 @@ impl<'a> WorkerHost<'a> {
                 let stored_styles: Vec<_> = values
                     .values
                     .iter()
-                    .filter(|(_, value)| !value.to_text(&cx).is_plain())
+                    .filter(|(_, value)| has_styles(value))
                     .map(|(key, value)| (*key, value.clone()))
                     .collect();
                 let write = self.own_cells(table, record);
@@ -2978,6 +2978,7 @@ impl<'a> WorkerHost<'a> {
                         .collect();
                     apply_cells(&mut values, table, &typed, &cx);
                 }
+                let computed = pending.is_some();
                 if let Some(pending) = pending {
                     let self_values = pending
                         .proposed_self
@@ -2986,7 +2987,8 @@ impl<'a> WorkerHost<'a> {
                         .collect();
                     apply_cells(&mut values, table, &self_values, &cx);
                 }
-                keep_styles(&mut values, table, stored_styles, &styles, &cx);
+                let styled = (&styles, computed);
+                keep_styles(&mut values, table, stored_styles, styled, &cx);
                 out.push((table.id, record, Arc::new(values)));
             }
         }
@@ -4291,14 +4293,16 @@ fn cell_field(
 /// (#2391): `stored`, its stored values with styles, where it still holds
 /// their text, which a commit leaves as stored; over them `styled`, the
 /// styled text script steps gave its cells
-/// ([`super::window::Uncommitted::kept_styles`]). A styled cell a formula
-/// replaced, which the commit computes from the styled text and a preview
-/// from the text alone, is unavailable (3).
+/// ([`super::window::Uncommitted::kept_styles`]). A styled cell the
+/// commit's rules may replace is unavailable (3): one the provider's
+/// pending computation marks so (`RecordPlan::styled_from`) or gives other
+/// text, and with no such computation (`computed` false), one of a field
+/// that enters values of its own.
 fn keep_styles(
     values: &mut om_data::host::RecordValues,
     table: &om_data::host::TableDef,
     stored: Vec<((u64, u32), Value)>,
-    styled: &std::collections::BTreeMap<u64, om_data::calc::Text>,
+    (styled, computed): (&std::collections::BTreeMap<u64, om_data::calc::Text>, bool),
     cx: &Ctx,
 ) {
     for (key, value) in stored {
@@ -4314,7 +4318,8 @@ fn keep_styles(
             continue;
         };
         let held = values.get(field.id, repetition).map(|v| v.to_text(cx));
-        if held.as_ref().map_or("", |held| held.as_str()) == text.as_str() {
+        let kept = computed || !om_data::host::session::auto_enters(field);
+        if kept && held.as_ref().map_or("", |held| held.as_str()) == text.as_str() {
             let value = om_data::host::stored_text(text.clone(), field.value_type, cx);
             values.set(field.id, repetition, value);
         } else {
@@ -4322,6 +4327,20 @@ fn keep_styles(
             fields.get_or_insert_default().insert(field.id);
             values.unavailable_fields = fields.map(Arc::new);
         }
+    }
+}
+
+/// Whether `value`'s text has character styles, read without copying it.
+fn has_styles(value: &Value) -> bool {
+    match value {
+        Value::Text(text)
+        | Value::NumberText(_, text)
+        | Value::DateText(_, text)
+        | Value::TimeText(_, text)
+        | Value::TimestampText(_, text)
+        | Value::InvalidDate(text) => !text.is_plain(),
+        Value::Container(container) => !container.text.is_plain(),
+        _ => false,
     }
 }
 

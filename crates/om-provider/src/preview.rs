@@ -227,6 +227,8 @@ struct Operation {
     single_field_step: bool,
     assignments: Option<om_data::ScriptAssignments>,
     assigned_history: Option<om_data::rules::HistoryAssignment>,
+    /// The window's own record's styled text (`ScriptWrite::styled`).
+    styled: BTreeMap<u64, om_data::calc::Text>,
 }
 
 /// The fields of the window's unsaved records whose values may not be what
@@ -354,6 +356,7 @@ impl NativeProvider {
                         single_field_step: false,
                         assignments: None,
                         assigned_history: None,
+                        styled: BTreeMap::new(),
                     };
                     // Held records of the opened file's tables the owner
                     // reads are read too.
@@ -416,6 +419,7 @@ impl NativeProvider {
                             single_field_step: false,
                             assignments: None,
                             assigned_history: None,
+                            styled: BTreeMap::new(),
                         };
                         let none = BTreeSet::new();
                         owner.pending_overlay((Some(wire), &none), &rows, operation, unknown)?
@@ -462,6 +466,7 @@ impl NativeProvider {
                     single_field_step: false,
                     assignments: None,
                     assigned_history: None,
+                    styled: BTreeMap::new(),
                 };
                 let (none, unknown) = (BTreeSet::new(), Unknown::new());
                 self.pending_overlay((Some(table), &none), &all, operation, unknown)?
@@ -647,6 +652,7 @@ impl NativeProvider {
             single_field_step: false,
             assignments: None,
             assigned_history: None,
+            styled: BTreeMap::new(),
         };
         let computed = self.pending_overlay((None, &reading), &[], operation, elsewhere)?;
         let owner_of = |root: u64| {
@@ -701,11 +707,6 @@ impl NativeProvider {
         }
         let mut affected = BTreeSet::new();
         let mut proposed_self = BTreeSet::new();
-        // Text fields whose formulas the commit computes from a script
-        // step's styled text: computed here from its text alone, they are
-        // unknown, and a read fails with 3 rather than show no styles
-        // (#2391).
-        let mut styled_from = BTreeSet::new();
         if !write.cells.is_empty() {
             let (_, plan) = self.table_plan(table)?;
             affected.extend(plan.replacing_groups_assigned(&write.cells));
@@ -716,8 +717,11 @@ impl NativeProvider {
                 .then_some(*cell)
             }));
             affected.extend(&proposed_self);
-            styled_from = plan.styled_from(write.styled.keys());
-            affected.extend(&styled_from);
+            // What its rules compute over or from a script step's styled
+            // text, unknown when they give it a value (`pending_row`): a
+            // read fails with 3 rather than show it without the commit's
+            // styles (#2391).
+            affected.extend(plan.styled_from(write.styled.keys()));
         }
         let unavailable = || {
             (!affected.is_empty()).then(|| om_data::PendingValues {
@@ -757,6 +761,7 @@ impl NativeProvider {
                 .assignments
                 .clone()
                 .filter(|_| write.table.is_none() && write.typed.is_empty()),
+            styled: write.styled.clone(),
         };
         let at = all.len() - 1;
         let computed = self.pending_computed(
@@ -766,7 +771,7 @@ impl NativeProvider {
             Unknown::new(),
             Some(at),
         );
-        let (row, mut unknown) = match computed {
+        let (row, unknown) = match computed {
             Ok(Some((_, Some(values)))) => values,
             Ok(_) => return Ok(unavailable()),
             Err(_) if !affected.is_empty() => return Ok(unavailable()),
@@ -781,7 +786,6 @@ impl NativeProvider {
                 values.entry(*cell).or_insert(None);
             }
         }
-        unknown.extend(styled_from);
         let unavailable = affected.intersection(&unknown).copied().collect();
         proposed_self.retain(|cell| !unknown.contains(cell));
         for cell in &proposed_self {
@@ -961,13 +965,16 @@ impl NativeProvider {
         // be what its commit saves, even after the window discards the
         // change read (#2032). A value needing a sample not drawn yet is
         // unknown until a write draws it.
-        let context = WriteContext {
+        let mut context = WriteContext {
             creation_utc_clock: context
                 .creation_utc_clock
                 .as_ref()
                 .map(om_data::rules::CreationUtcClock::replay_only),
             ..context
         };
+        if is_own {
+            context.styled = operation.styled.clone();
+        }
         let mut environment = self.rule_environment(record.table, &plan, context)?;
         environment.serials = serials;
         if let Some(stamp) = &stamp {

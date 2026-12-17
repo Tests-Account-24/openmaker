@@ -5036,7 +5036,10 @@ fn field_steps_rewrite_dates_and_stamps_and_duplicate_keeps_a_time_only_stamp() 
 /// while another field's change is held, so writing either back keeps it;
 /// a stored calculation of it, computed then from its text alone, reads
 /// as error 3
-/// ([#2391](https://github.com/OpenMaker-Dev/openmaker/issues/2391)).
+/// ([#2391](https://github.com/OpenMaker-Dev/openmaker/issues/2391)). So
+/// does styled text an auto-entered value replaces at Commit, a replacing
+/// formula's (even of the same text) or the account name: a Set Field
+/// reading it returns 3 and leaves its field empty.
 #[test]
 fn set_field_saves_a_color_or_size_and_refuses_other_styles() {
     use fixture::{BODY, COUNT, NAME, NOTES, NOTES_OCCURRENCE, SETTING, TABLE, TASK};
@@ -5049,6 +5052,8 @@ fn set_field_saves_a_color_or_size_and_refuses_other_styles() {
     const WHO: u64 = 43;
     const OTHER: u64 = 44;
     const COPY: u64 = 45;
+    const AUTO: u64 = 46;
+    const TARGET: u64 = 47;
     let folder = Folder::new("styled-set-field");
     let mut commit = om_scripts::ScriptStep::new(75);
     commit.flags |= om_scripts::flag::NO_INTERACT;
@@ -5073,6 +5078,11 @@ fn set_field_saves_a_color_or_size_and_refuses_other_styles() {
             // A stored calculation of it, computed before Commit from its
             // text alone, is not read.
             fixture::set_variable("$copy", r#"EvaluationError ( GetField ( "Tasks::Copy" ) )"#),
+            // Auto's replacing formula enters Note's red text over this
+            // green one at Commit.
+            fixture::set_field(AUTO, r#"TextColor ( "Overdue!" ; RGB ( 0 ; 128 ; 0 ) )"#),
+            fixture::set_field(TARGET, r#"GetField ( "Tasks::Auto" ) & "!""#),
+            error("$auto"),
             fixture::set_field(BIG, r#"TextSize ( "Big" ; 24 )"#),
             error("$big"),
             fixture::set_field(LOUD, r#"TextStyleAdd ( "Loud" ; Bold )"#),
@@ -5092,6 +5102,8 @@ fn set_field_saves_a_color_or_size_and_refuses_other_styles() {
             fixture::set_field(NAME, r#""Plain""#),
             // Replaced by the account name, "Admin", on commit.
             fixture::set_field(WHO, r#"TextColor ( "Hello" ; RGB ( 255 ; 0 ; 0 ) )"#),
+            fixture::set_field(TARGET, r#"GetField ( "Tasks::Who" ) & "!""#),
+            error("$who"),
             fixture::set_field(SETTING, "Tasks::Setting"),
             error("$global"),
             commit.clone(),
@@ -5109,7 +5121,7 @@ fn set_field_saves_a_color_or_size_and_refuses_other_styles() {
             fixture::set_field(NOTE, r#"TextColor ( "New" ; RGB ( 255 ; 0 ; 0 ) )"#),
             commit,
             show(
-                r#"$red & "|" & $css & "|" & $again & "|" & $copy & "|" & $stored & "|" & $big & "|" & $bold & "|" & $number & "|" & $related & "|" & $restyled & "|" & $global & "|" & PatternCount ( GetAsCSS ( Tasks::Setting ) ; "FF0000" ) & "|" & $saved & "|" & Get ( LastError )"#,
+                r#"$red & "|" & $css & "|" & $again & "|" & $copy & "|" & $auto & "|" & $stored & "|" & $big & "|" & $bold & "|" & $number & "|" & $related & "|" & $restyled & "|" & $who & "|" & $global & "|" & PatternCount ( GetAsCSS ( Tasks::Setting ) ; "FF0000" ) & "|" & $saved & "|" & Get ( LastError )"#,
             ),
         ],
     );
@@ -5121,23 +5133,28 @@ fn set_field_saves_a_color_or_size_and_refuses_other_styles() {
         (BIG, "Big"),
         (LOUD, "Loud"),
         (OTHER, "Other"),
+        (TARGET, "Target"),
     ] {
         fixture::add_field(&mut root, TABLE, id, name, 1, 1, 0, 0, 0);
     }
+    // Auto enters Note, replacing an existing value.
+    fixture::add_field(&mut root, TABLE, AUTO, "Auto", 1, 1, 0, 0x88, 0);
     // Modification account name (variable 9).
     fixture::add_field(&mut root, TABLE, WHO, "Who", 1, 1, 9, 0x1, 0);
     // Copy, a stored Text calculation of Note.
     fixture::add_field(&mut root, TABLE, COPY, "Copy", 2, 1, 0, 0, 0);
     let mut names = fixture::names();
     names.add_field(TABLE, NOTE, "Note");
-    fixture::add_formula(
-        &mut root,
-        &names,
-        (TABLE, fixture::OCCURRENCE),
-        COPY,
-        5,
-        "Note",
-    );
+    for field in [COPY, AUTO] {
+        fixture::add_formula(
+            &mut root,
+            &names,
+            (TABLE, fixture::OCCURRENCE),
+            field,
+            5,
+            "Note",
+        );
+    }
     let red = vec![0, 4, 0, 0, 0, 0, 0, 12, 255, 0, 0, 255, 0];
     // "Red" stored in red: the text's byte and character counts, its
     // SCSU bytes and one run of the style.
@@ -5195,7 +5212,7 @@ fn set_field_saves_a_color_or_size_and_refuses_other_styles() {
     wait_open(&mut app);
     common::open_menu(&mut app, "Scripts");
     common::click(&mut app, "Style");
-    common::wait_for_label(&mut app, "0|1|0|3|1|0|3|3|3|3|3|1|0|0");
+    common::wait_for_label(&mut app, "0|1|0|3|3|1|0|3|3|3|3|3|3|1|0|0");
     common::click(&mut app, "OK");
     let file = om_hbam::HbamFile::open(folder.file()).unwrap();
     let rows = file.records(TABLE).unwrap();
@@ -5217,8 +5234,10 @@ fn set_field_saves_a_color_or_size_and_refuses_other_styles() {
         styled(0, NOTE),
         ("Overdue!?".into(), vec![(0..7, red.clone()), (7..9, plain)])
     );
-    // The commit computed Copy with Note's styles.
+    // The commit computed Copy and Auto with Note's styles.
     assert_eq!(styled(0, COPY), styled(0, NOTE));
+    assert_eq!(styled(0, AUTO), styled(0, NOTE));
+    assert!(!rows[0].cells.contains_key(&TARGET));
     assert_eq!(styled(0, BIG), ("Big".into(), vec![(0..3, size)]));
     assert_eq!(styled(0, NAME), ("Plain".into(), Vec::new()));
     assert_eq!(styled(0, WHO), (fixture::ACCOUNT.into(), Vec::new()));

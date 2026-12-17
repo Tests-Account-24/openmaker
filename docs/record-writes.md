@@ -581,8 +581,9 @@ record as that commit would: the same pending computation as above
 (`pending_one`), the record after the others. It answers every cell the
 commit would store, the window's own cells included, and the fields whose
 values the commit may not store (a modification timestamp, `Random`, a
-value read from another record's unknown one, a Text formula reading a
-script step's styled text, and what is computed from one). A script
+value read from another record's unknown one, and what is computed from
+one; and a value its rules give over a script step's styled text or a
+Text formula they evaluate from it, `RecordPlan::styled_from`). A script
 reading a stored calculation of the record before the commit can read it
 from there, and an unknown field as before (Scripts lane).
 Nothing is sent or reserved. There is no answer for another file's table, a
@@ -1563,11 +1564,19 @@ it: with these styles, or, for a cell stored with styles whose text the
 window leaves as it is, with the stored ones. So
 `Set Field [ Notes ; Notes & "!" ]` keeps them
 ([#2391](https://github.com/OpenMaker-Dev/openmaker/issues/2391)). A
-stored Text calculation or auto-entered formula that reads the styled
-text is computed before the commit from the text alone
-(`RecordPlan::styled_from`), so reading it returns 3 until the commit
-computes it with the styles. FileMaker is unmeasured for these reads
-before Commit. The step returns 3 and leaves the field as it was for a
+Text formula, a stored calculation or an auto-entry, that the commit
+evaluates from the styled text is computed before the commit from the
+text alone (`RecordPlan::styled_from`), so reading it returns 3 until the
+commit computes it with the styles. So does a styled cell an auto-entered
+value replaces at the commit, such as a modification account name or a
+replacing formula's result, even of the same text. A formula the commit
+does not evaluate, such as an auto-entry that does not replace its
+field's value, keeps that value. The refusal is conservative: it also
+covers a formula whose result has no styles, and, when the window holds
+a related record to delete (the pending computation then gives no
+answer), every styled cell of a field with an auto-entered value or a
+lookup. FileMaker is unmeasured for these reads before Commit. The step
+returns 3 and leaves the field as it was for a
 style these rules refuse, for the stored text in other styles, and for
 styled text into a global, a related field or a non-Text field, a
 container field among them, or inside a script's transaction

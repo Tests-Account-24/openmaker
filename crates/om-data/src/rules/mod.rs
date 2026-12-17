@@ -2776,6 +2776,8 @@ struct Computed {
     /// commit ([`RecordPlan::pending_row`]). Its formula read nothing else,
     /// so a commit's check of what it read passes it over.
     probed: BTreeSet<u64>,
+    /// The fields a replacing formula emptied, its inputs all empty.
+    cleared: BTreeSet<u64>,
 }
 
 /// A stored formula and the fields of its context occurrence it reads.
@@ -6790,7 +6792,8 @@ impl RecordPlan {
     /// computed from one, whether evaluated now or not (an input that comes
     /// out the same now may not at its commit). A source not evaluated now
     /// (a creation date an edit keeps, an auto-entered value a write keeps)
-    /// is the stored value.
+    /// is the stored value. So is a field its rules give a value over or
+    /// from the styled text of `environment` ([`Self::styled_from`]).
     pub fn pending_row(
         &self,
         mode: WriteMode,
@@ -6830,7 +6833,19 @@ impl RecordPlan {
             .chain(&computed.deferred)
             .copied()
             .collect();
-        Ok((computed.row, self.own_unknowns(seeds)))
+        let mut unknown = self.own_unknowns(seeds);
+        // A rule's value over a script step's styled text, such as a
+        // modification account name or a replacing formula's result, or a
+        // Text formula's from it: its commit stores runs a preview, reading
+        // text alone, does not know (#2391). A field no rule gives a value,
+        // a skipped auto-entry among them, keeps the one it has.
+        let styled = self.styled_from(environment.context.styled.keys());
+        unknown.extend(
+            styled
+                .into_iter()
+                .filter(|id| computed.evaluated.contains(id) || computed.cleared.contains(id)),
+        );
+        Ok((computed.row, unknown))
     }
 
     /// `seeds`, fields of the record unknown, with every field computed
@@ -6963,16 +6978,21 @@ impl RecordPlan {
             .collect()
     }
 
-    /// The stored Text fields whose stored or auto-entered formula reads
-    /// one of `cells`, directly or through other such fields, the fields
-    /// of `cells` left out. A write's formulas read the character styles a
-    /// script step gave `cells` (#1990, [`WriteContext::styled`]), which
-    /// a preview, reading text alone, does not show (#2391).
+    /// The fields whose value at a write's commit its rules may compute
+    /// over or from the character styles a script step gave `cells`
+    /// (#1990, [`WriteContext::styled`]), which a preview, reading text
+    /// alone, does not show (#2391): the fields of `cells` with an
+    /// auto-entered value or a lookup, which may replace the styled text,
+    /// and the stored Text fields whose stored or auto-entered formula
+    /// reads one of `cells`, directly or through other such fields.
     pub fn styled_from<'a>(&self, cells: impl IntoIterator<Item = &'a u64>) -> BTreeSet<u64> {
         let given: BTreeSet<u64> = cells
             .into_iter()
             .filter_map(|cell| Some(self.cell_field(*cell)?.0))
             .collect();
+        if given.is_empty() {
+            return given;
+        }
         let mut from = given.clone();
         loop {
             let more: Vec<u64> = self
@@ -6993,7 +7013,7 @@ impl RecordPlan {
             }
             from.extend(more);
         }
-        from.retain(|id| !given.contains(id));
+        from.retain(|id| !given.contains(id) || self.fields.get(id).is_some_and(|f| !f.given()));
         from
     }
 
@@ -7192,6 +7212,7 @@ impl RecordPlan {
         let mut deferred = BTreeSet::new();
         let mut evaluated = BTreeSet::new();
         let mut probed = BTreeSet::new();
+        let mut cleared = BTreeSet::new();
         let mut supplied_dependencies = None;
         let (mut row, mut dirty) = self.written(existing, changes, entry)?;
         if !entry.skip_auto_enter {
@@ -7272,6 +7293,7 @@ impl RecordPlan {
                 deferred,
                 evaluated,
                 probed,
+                cleared: BTreeSet::new(),
             });
         }
         // Cells an auto-entered variable replaced, whose plain value drops
@@ -7944,6 +7966,7 @@ impl RecordPlan {
                         continue;
                     }
                     formatting.remove(id);
+                    cleared.insert(*id);
                     String::new()
                 }
                 Err(_) if !validate => {
@@ -8124,6 +8147,7 @@ impl RecordPlan {
             deferred,
             evaluated,
             probed,
+            cleared,
         })
     }
 
