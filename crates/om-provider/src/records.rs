@@ -2198,7 +2198,10 @@ impl NativeProvider {
         skip_validation: bool,
         context: WriteContext,
     ) -> Result<Record, DataError> {
-        let entry = script_entry(skip_validation, record.is_none());
+        let entry = Entry {
+            typed_cells: Some(typed),
+            ..script_entry(skip_validation, record.is_none())
+        };
         let mut environment = self.rule_environment(table.id, plan, context)?;
         if let Some(id) = prepared {
             if plan.has_global_auto_entry(entry) {

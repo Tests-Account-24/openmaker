@@ -284,28 +284,38 @@ impl Marks {
     }
 
     /// A cell whose text the host could not read under a key it would not
-    /// replace ([`StoredCell::Misplaced`]) that `changes` give a value.
-    pub(super) fn misplaced(&self, changes: &BTreeMap<u64, Option<String>>) -> Option<u64> {
+    /// replace ([`StoredCell::Misplaced`]) that the write gives a value:
+    /// one in `dirty` that `row` holds a value for.
+    pub(super) fn misplaced(
+        &self,
+        row: &BTreeMap<u64, String>,
+        dirty: &BTreeSet<u64>,
+    ) -> Option<u64> {
         self.misplaced
             .iter()
             .copied()
-            .find(|cell| gives(changes, *cell))
+            .find(|cell| dirty.contains(cell) && row.get(cell).is_some_and(|v| !v.is_empty()))
     }
 
     /// The cells whose text the host could not read that the user typed a
-    /// value over in `changes`, which [`Self::unread`] then reads as the
-    /// write's row holds them: the value replaces the stored text
+    /// value over in `changes`, those `typed` says hold the user's own
+    /// entry, which [`Self::unread`] then reads as the write's row holds
+    /// them: the value replaces the stored text
     /// (<https://github.com/OpenMaker-Dev/openmaker/issues/2042>). Only a
     /// user's own entry: a script step's value may have been computed from
     /// the cell read as empty
     /// (<https://github.com/OpenMaker-Dev/openmaker/issues/2235>). An empty
     /// value does not count: the host has no stored text to compare it
     /// with, so it writes no change, and the cell keeps its stored text.
-    pub(super) fn type_over(&mut self, changes: &BTreeMap<u64, Option<String>>) -> BTreeSet<u64> {
-        let typed = self.unknown.difference(&self.misplaced);
-        self.typed = typed
+    pub(super) fn type_over(
+        &mut self,
+        changes: &BTreeMap<u64, Option<String>>,
+        typed: impl Fn(u64) -> bool,
+    ) -> BTreeSet<u64> {
+        let replaceable = self.unknown.difference(&self.misplaced);
+        self.typed = replaceable
             .copied()
-            .filter(|cell| gives(changes, *cell))
+            .filter(|cell| typed(*cell) && gives(changes, *cell))
             .collect();
         self.typed.clone()
     }
@@ -519,8 +529,12 @@ mod tests {
         assert_eq!(unknown, Err(Unwritable::Unknown));
         let changes = [8, 9].map(|cell| (cell, Some("typed".to_owned())));
         let changes = BTreeMap::from(changes);
-        assert_eq!(marks.type_over(&changes), BTreeSet::from([8]));
-        assert_eq!(marks.misplaced(&changes), Some(9));
+        // Not a value that is not the user's own entry: a step's.
+        assert_eq!(marks.type_over(&changes, |cell| cell != 8), BTreeSet::new());
+        assert_eq!(marks.type_over(&changes, |_| true), BTreeSet::from([8]));
+        let row = BTreeMap::from([8, 9].map(|cell| (cell, "typed".to_owned())));
+        let dirty = BTreeSet::from([8, 9]);
+        assert_eq!(marks.misplaced(&row, &dirty), Some(9));
         let replaced = marks.written(Some(&formatting), 8, x, ("", &typed), true);
         assert_eq!(replaced, Ok(None));
     }

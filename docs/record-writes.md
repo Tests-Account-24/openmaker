@@ -1525,11 +1525,16 @@ These return error 3 and write nothing:
   inputs, which its helper reads by name; and a repeated filename, whose
   cell and source are checked in the repetition that changes, a clear
   included. Any other formula that names a repeating field is refused
-  when any of its repetitions is unreadable. A value the user types over
-  the cell replaces that text, and the write's formulas read the value,
-  the cell's own replacing auto-entry included: typing over the cell
-  repairs it
-  ([#2042](https://github.com/OpenMaker-Dev/openmaker/issues/2042)). A
+  when any of its repetitions is unreadable. A value the user enters
+  over the cell in Browse mode, typed, pasted or picked from a value
+  list, replaces that text, and the write's formulas read the value,
+  the cell's own replacing auto-entry included: entering a value over
+  the cell repairs it
+  ([#2042](https://github.com/OpenMaker-Dev/openmaker/issues/2042)).
+  That holds for every value of a user's own write, and for the cells a
+  script's write names as the user's entry (`ScriptWrite::typed`), as
+  the window saves a prepared edit, a portal row or a later repetition.
+  The ordered Date rules still refuse the cell. A
   script step's value does not, literal or not, on the desktop or on
   OpenMaker Server: the step's own expression may have read the cell as
   empty ([#2235](https://github.com/OpenMaker-Dev/openmaker/issues/2235)).
@@ -1543,7 +1548,8 @@ These return error 3 and write nothing:
   with one is unmeasured;
 - any write that gives a value to such a cell stored under a key in
   another form than its field id's own (`00 28` for field 40), or beside
-  another key for the same field: the reader takes both as the field,
+  another key for the same field, a value the rules enter included (a
+  modification auto-entry): the reader takes both as the field,
   but the write would replace only the own form's key, leaving the
   stored node beside the new one;
 - a lookup that would replace formatted text, since the copied value's

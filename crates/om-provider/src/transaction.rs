@@ -1231,6 +1231,7 @@ impl NativeProvider {
             keep_written: false,
             imported: false,
             mapped_cells: None,
+            typed_cells: None,
             relookup: None,
         }
     }
@@ -4394,6 +4395,7 @@ impl NativeProvider {
             keep_written: false,
             imported: false,
             mapped_cells: None,
+            typed_cells: None,
             relookup: None,
         };
         let environment = self.record_environment()?;
@@ -4528,6 +4530,7 @@ impl NativeProvider {
                 let entry = Entry {
                     script: held.script,
                     keep_written: held.script && *mode == WriteMode::Create,
+                    typed_cells: Some(&held.typed),
                     ..entry
                 };
                 if self.held_reads_ready(
@@ -4591,9 +4594,12 @@ impl NativeProvider {
             if let Some(created) = &held.created {
                 created.stamp.apply(&mut environment);
             }
+            // The user's typing in a held script write is the user's own
+            // entry (`Held::typed`).
             let entry = Entry {
                 script: held.script,
                 keep_written: held.script && matches!(held.change, Change::New(_)),
+                typed_cells: Some(&held.typed),
                 ..entry
             };
             if let Change::Imported {

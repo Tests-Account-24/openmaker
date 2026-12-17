@@ -329,6 +329,13 @@ pub struct Entry<'a> {
     /// Cells this import maps when `changes` also contains earlier staged
     /// values. By default all cells in `changes` are explicitly set.
     pub mapped_cells: Option<&'a BTreeSet<u64>>,
+    /// The cells of a script's write that hold the user's own entry
+    /// (`ScriptWrite::typed`): a Browse save of a prepared edit, a portal
+    /// row's or a later repetition's. A value entered there over a stored
+    /// cell whose text the host could not read replaces it, as a user's
+    /// own write does (`formatting::Marks::type_over`). The write's other
+    /// values, a step's or an import's, do not.
+    pub typed_cells: Option<&'a BTreeSet<u64>>,
     /// Relookup Field Contents through this stored calculation match field
     /// ([`RecordPlan::relookup_through`]): the lookups matching through it
     /// fire as a write of the field would fire them, with the stored value
@@ -348,6 +355,7 @@ impl Entry<'_> {
             keep_written: false,
             imported: false,
             mapped_cells: None,
+            typed_cells: None,
             relookup: None,
         }
     }
@@ -365,8 +373,15 @@ impl Entry<'_> {
             keep_written: true,
             imported: true,
             mapped_cells: None,
+            typed_cells: None,
             relookup: None,
         }
+    }
+
+    /// Whether the value a write gives `cell` is the user's own entry:
+    /// any value of a user's write, the typed cells of a script's.
+    fn user_entered(&self, cell: u64) -> bool {
+        !self.script || self.typed_cells.is_some_and(|cells| cells.contains(&cell))
     }
 
     /// Whether auto-enter leaves `cell`, which the write sets in `changes`,
@@ -7077,18 +7092,15 @@ impl RecordPlan {
         // a value over, which the formulas read
         // (https://github.com/OpenMaker-Dev/openmaker/issues/2042). One a rule
         // empties again is refused below: the host would keep its stored
-        // text. A script's value is not trusted (`Marks::type_over`).
+        // text. A script step's value is not trusted, only the cells a
+        // script's write names as the user's entry (`Entry::typed_cells`).
         let mut replaced = BTreeSet::new();
         if let Some(marks) = session.marks.as_mut() {
-            if let Some(cell) = marks.misplaced(changes) {
-                let field = self.cell_field(cell).map_or(cell, |(field, _)| field);
-                let name = self.fields.get(&field).map_or("", |f| f.name.as_str());
-                let message = formatting::Unwritable::Misplaced.message(name);
-                return Err(DataError::with_code(error::UNAVAILABLE, message));
-            }
-            if !entry.script {
-                replaced = marks.type_over(changes);
-            }
+            // A value the write or the auto-entry above gives such a cell
+            // under a key the host would not replace, before the formulas
+            // run; the final row is checked again below.
+            self.refuse_misplaced(marks, &row, &dirty)?;
+            replaced = marks.type_over(changes, |cell| entry.user_entered(cell));
         }
         let mut formatting = BTreeMap::new();
         let mut formatted = BTreeSet::new();
@@ -7638,6 +7650,9 @@ impl RecordPlan {
             let field = self.cell_field(*cell).map_or(*cell, |(field, _)| field);
             return Err(self.unknown_text(field));
         }
+        if let Some(marks) = &session.marks {
+            self.refuse_misplaced(marks, &row, &dirty)?;
+        }
         if let Some(previous) = previous {
             if !deferred.contains(&previous) && !passed_over.contains(&previous) {
                 session.settled.insert(previous);
@@ -7754,6 +7769,26 @@ impl RecordPlan {
             evaluated,
             probed,
         })
+    }
+
+    /// Error 3 when the write gives a value to a stored cell whose text the
+    /// host could not read under a key it would not replace
+    /// ([`formatting::StoredCell::Misplaced`]): a cell `dirty` names that
+    /// `row` holds a value for, entered by the user, a script or the rules.
+    /// The host would leave the stored node beside the new one.
+    fn refuse_misplaced(
+        &self,
+        marks: &formatting::Marks,
+        row: &BTreeMap<u64, String>,
+        dirty: &BTreeSet<u64>,
+    ) -> Result<(), DataError> {
+        let Some(cell) = marks.misplaced(row, dirty) else {
+            return Ok(());
+        };
+        let field = self.cell_field(cell).map_or(cell, |(field, _)| field);
+        let name = self.fields.get(&field).map_or("", |f| f.name.as_str());
+        let message = formatting::Unwritable::Misplaced.message(name);
+        Err(DataError::with_code(error::UNAVAILABLE, message))
     }
 
     /// The field and repetition a cell id names: the field itself, or
