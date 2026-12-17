@@ -363,7 +363,9 @@ pub trait CalcHost {
     /// `Variance`, `VarianceP`) over a stored or global field: a host can
     /// tell that the relationship's sort decides nothing here. Not over an
     /// unstored calculation, whose evaluations can depend on their order.
-    /// By default the same rows.
+    /// The storage is what [`Self::field`] said, so a host that
+    /// reports a field it cannot evaluate as stored checks `field`'s own
+    /// definition before it drops the order. By default the same rows.
     fn unordered_records(
         &mut self,
         occurrence: u64,

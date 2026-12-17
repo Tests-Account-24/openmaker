@@ -2224,15 +2224,19 @@ fn an_entered_value_a_replacing_calculation_empties_reads_as_stored() {
 /// sort read record 1's Memo as empty to put record 2's `a` first. So does
 /// Set Field of Memo to `Count ( Mates::Seen )`, where Seen, an unstored
 /// calculation, is 1 only when the first of the names its evaluations
-/// collect in `$seen` is record 1's: the order decides the count. In Find
-/// mode the insert appends to the request's criterion and succeeds.
+/// collect in `$seen` is record 1's: the order decides the count. So does
+/// Count of Muddled, Seen's twin whose compiled formula does not decode:
+/// still an unstored calculation, it is not taken for a stored field. In
+/// Find mode the insert appends to the request's criterion and succeeds.
 /// Setting Name there, which reads no such cell, still commits.
 #[test]
 fn a_calculation_over_a_cell_the_server_cannot_read_is_refused() {
     const LOG: u64 = 47;
+    const MUDDLED: u64 = 49;
     const MATES: u64 = 0xd0_004f;
     let mut names = names();
     names.add_field(TABLE, LOG, "Log");
+    names.add_field(TABLE, MUDDLED, "Muddled");
     names.add_occurrence(MATES, "Mates", TABLE);
     let mut root = tree();
     // Auto-entered calculation (0x8) that replaces an existing value (0x80).
@@ -2271,15 +2275,23 @@ fn a_calculation_over_a_cell_the_server_cannot_read_is_refused() {
         let field = uint_segment(field);
         root.put(&[&key[0], &key[1], &key[2], &field], text_node(&[], text));
     }
-    // Seen, an unstored (0x2_0000) Number calculation.
-    fixture::add_field(&mut root, TABLE, SEEN, "Seen", 2, 2, 0, 0x2_0000, 0);
-    fixture::add_formula(
-        &mut root,
-        &names,
-        (TABLE, OCCURRENCE),
-        SEEN,
-        5,
-        "Let ( $seen = $seen & Name ; If ( Left ( $seen ; 1 ) = \"W\" ; 1 ; \"\" ) )",
+    // Seen, an unstored (0x2_0000) Number calculation, and Muddled, the
+    // same with its compiled formula (child 6) damaged.
+    for (field, name) in [(SEEN, "Seen"), (MUDDLED, "Muddled")] {
+        fixture::add_field(&mut root, TABLE, field, name, 2, 2, 0, 0x2_0000, 0);
+        fixture::add_formula(
+            &mut root,
+            &names,
+            (TABLE, OCCURRENCE),
+            field,
+            5,
+            "Let ( $seen = $seen & Name ; If ( Left ( $seen ; 1 ) = \"W\" ; 1 ; \"\" ) )",
+        );
+    }
+    let muddled = [uint_segment(TABLE), uint_segment(MUDDLED)];
+    root.put(
+        &[&muddled[0], &[3], &[5], &muddled[1], &[5], &[6]],
+        OwnedNode::leaf(Vec::new(), vec![0xff]),
     );
     fixture::add_occurrence(&mut root, MATES, "Mates", TABLE);
     fixture::add_relationship(
@@ -2325,6 +2337,7 @@ fn a_calculation_over_a_cell_the_server_cannot_read_is_refused() {
         (14, serial),
         (16, set_memo("Mates::Memo & \"suffix\"")),
         (17, set_memo("Count ( Mates::Seen )")),
+        (18, set_memo("Count ( Mates::Muddled )")),
     ] {
         let steps = vec![
             fixture::on(86, true),
@@ -2398,7 +2411,7 @@ fn a_calculation_over_a_cell_the_server_cannot_read_is_refused() {
         assert_eq!(stored(&mut client, record, LOG), kept, "{record}");
     }
     let memo = Some(om_hbam::Cell::from_owned(&memo));
-    for script in [12, 13, 14, 16, 17] {
+    for script in [12, 13, 14, 16, 17, 18] {
         assert_eq!(run(&mut client, script), (0, "3|0".into()), "{script}");
         assert_eq!(stored(&mut client, 1, MEMO), memo, "{script}");
     }

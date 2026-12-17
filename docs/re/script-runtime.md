@@ -5136,11 +5136,17 @@ Server engine (11.3, 11.5)
   the same in any order; the cells they aggregate still count. Over an
   unstored calculation it does: each related record's value is evaluated
   in the set's order and can see the variables the evaluation before it
-  set, so the order can change even a `Count`. Nor does counting the rows
-  of the active portal, which Replace Field Contents does again on each
-  record: no step's value comes from it. FileMaker
-  reads these cells; the refusal is OpenMaker's (AGENTS.md rule 5), and
-  what FileMaker Server does with such a cell is unmeasured. So is which
+  set, so the order can change even a `Count`. So it does for a
+  calculation the schema marks unstored or global whose formula does not
+  decode (a damaged compiled formula, or one nested past the decoder's
+  limit), which is read as stored, and for a field whose definition the
+  server cannot read: only a definition known to hold its value, a data
+  field (global or not) or a stored calculation, lifts the order. Nor
+  does counting the rows of the active portal, which Replace Field
+  Contents does again on each record: no step's value comes from it.
+  FileMaker reads these cells; the refusal is OpenMaker's (AGENTS.md
+  rule 5), and what FileMaker Server does with such a cell is
+  unmeasured. So is which
   related record comes first when a relationship sorts by such a cell,
   read as empty here. Not covered: a value read in an earlier step and
   carried in a variable, a script parameter or a script result, and a

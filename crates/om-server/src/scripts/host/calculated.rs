@@ -560,11 +560,10 @@ impl CalcHost for Reader<'_> {
         occurrence: u64,
         record: u64,
         related: u64,
-        _field: u64,
+        field: u64,
         _variables: Option<(&Variables, &Variables)>,
     ) -> Result<Vec<u64>, CalcError> {
-        self.host
-            .related_records_for(occurrence, record, related, false)
+        self.host.unordered_set(occurrence, record, related, field)
     }
 
     fn found_record(&self, occurrence: u64, index: usize) -> Result<Option<u64>, CalcError> {

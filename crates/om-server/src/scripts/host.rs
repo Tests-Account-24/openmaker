@@ -4456,17 +4456,15 @@ impl CalcHost for ServerHost {
         self.related_records_for(occurrence, record, related, true)
     }
 
-    /// Their order decides nothing: a key the relationship's sort reads is
-    /// not noted ([`Self::related_set_for`]).
     fn unordered_records(
         &mut self,
         occurrence: u64,
         record: u64,
         related: u64,
-        _field: u64,
+        field: u64,
         _variables: Option<(&Variables, &Variables)>,
     ) -> Result<Vec<u64>, CalcError> {
-        self.related_records_for(occurrence, record, related, false)
+        self.unordered_set(occurrence, record, related, field)
     }
 
     fn custom_function(&self, id: u64) -> Option<Arc<om_calc::eval::CustomFunction>> {
@@ -4542,6 +4540,41 @@ impl CalcHost for ServerHost {
 }
 
 impl ServerHost {
+    /// The records of `related` related to `record` of `occurrence` whose
+    /// `field` an aggregate no order changes reads
+    /// ([`CalcHost::unordered_records`]). Their order decides nothing, and
+    /// a key the relationship's sort reads is not noted, only when `field`
+    /// holds its value ([`Self::holds_its_value`]); otherwise the set is
+    /// read in its order.
+    fn unordered_set(
+        &self,
+        occurrence: u64,
+        record: u64,
+        related: u64,
+        field: u64,
+    ) -> Result<Vec<u64>, CalcError> {
+        let ordered = !self.holds_its_value(related, field);
+        self.related_records_for(occurrence, record, related, ordered)
+    }
+
+    /// Whether the definition of `field` of `occurrence` is known to hold
+    /// its value rather than compute it when read: a data field, stored or
+    /// global, or a stored calculation. Not a summary, nor a field the
+    /// calculation schema lacks, nor an unstored or global calculation,
+    /// even one whose formula did not decode, which [`Self::field_info`]
+    /// then reads as stored: the schema still says it is evaluated.
+    fn holds_its_value(&self, occurrence: u64, field: u64) -> bool {
+        let def = self
+            .schema
+            .calc()
+            .and_then(|calc| calc.field(occurrence, field));
+        def.is_some_and(|def| match def.class {
+            om_data::host::FieldClass::Data => true,
+            om_data::host::FieldClass::Calculation => !def.is_unstored_calculation(),
+            om_data::host::FieldClass::Summary => false,
+        })
+    }
+
     /// The records of `related` related to `record` of `occurrence` that a
     /// step's calculation reads, its order used only when `ordered`
     /// ([`Self::related_set_for`]); none for [`NO_RECORD`].
