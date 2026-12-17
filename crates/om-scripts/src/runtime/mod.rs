@@ -48,12 +48,12 @@ pub use calc::selector;
 pub use debug::{DebugCommand, DebugFrame, DebugStop};
 pub use error::{confirm_alert, map_error, never_suppressed, ErrorCode};
 pub use host::{
-    serial_text, Accounts, AlertChoice, Arg, Bar, Bounds, Clipboard, CommitOptions, CustomDialog,
-    DialogButton, DialogInput, DialogResponse, Dialogs, Encoding, ErrorAlert, ErrorLogEntry,
-    FieldRef, Fields, FileId, FileSource, Files, FindKind, FoundSets, HostError, HostResult,
-    InsertFile, InsertKind, InsertTarget, LayoutTarget, Mail, MailVia, Mode, Navigation, Network,
-    NewWindow, OnTimer, PauseEnd, Platform, RecordList, RecordMove, Records, RelatedRecords,
-    Replacement, ScriptAccess, ScriptHost, ServerCallbackCall, ServerScriptCall,
+    selection_range, serial_text, Accounts, AlertChoice, Arg, Bar, Bounds, Clipboard,
+    CommitOptions, CustomDialog, DialogButton, DialogInput, DialogResponse, Dialogs, Encoding,
+    ErrorAlert, ErrorLogEntry, FieldRef, Fields, FileId, FileSource, Files, FindKind, FoundSets,
+    HostError, HostResult, InsertFile, InsertKind, InsertTarget, LayoutTarget, Mail, MailVia, Mode,
+    Navigation, Network, NewWindow, OnTimer, PauseEnd, Platform, RecordList, RecordMove, Records,
+    RelatedRecords, Replacement, ScriptAccess, ScriptHost, ServerCallbackCall, ServerScriptCall,
     ServerScriptResult, SmtpOptions, StepArg, StepCall, StepVariables, TransactionOptions,
     TransferCall, UrlRequest, UrlResponse, Visibility, WindowId, WindowOptions, WindowStyle,
     WindowTarget, Windows,

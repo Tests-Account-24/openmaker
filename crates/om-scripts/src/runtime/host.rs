@@ -644,6 +644,35 @@ pub fn serial_text(initial: &str, increment: i64, index: u64) -> Option<String> 
     ))
 }
 
+/// Set Selection (130)'s range in a field holding `length` characters:
+/// the 1-based start and the size `Get ( ActiveSelectionStart )` and
+/// `Get ( ActiveSelectionSize )` read for the requested `start` and `end`
+/// (inclusive). FileMaker Pro 26.1.1 kept the range inside the text
+/// (script-runtime.md 13.24,
+/// [#1695](https://github.com/OpenMaker-Dev/openmaker/issues/1695)): an
+/// end past the text stops at its last character, a start past it puts
+/// the insertion point after the text, and an end before the start puts
+/// it at the start. In an empty field every range is the insertion point
+/// at 1, and the host answers error 5 (`ErrorCode::INVALID`).
+///
+/// A start of 0 puts the insertion point after the requested end, within
+/// the text. That rule is inferred from one measured range (0 through 2
+/// of 28 characters gave start 3, size 0). A negative start counts as 1,
+/// as OpenMaker did before; FileMaker's answer for it is unmeasured.
+/// Characters are Unicode scalar values, as the desktop's field editor
+/// counts them; FileMaker's unit (UTF-16 units or graphemes) is
+/// unmeasured.
+pub fn selection_range(start: i64, end: i64, length: u64) -> (u64, u64) {
+    let after_text = length.saturating_add(1);
+    if start == 0 {
+        let caret = u64::try_from(end.saturating_add(1)).unwrap_or(0);
+        return (caret.clamp(1, after_text), 0);
+    }
+    let start = u64::try_from(start).unwrap_or(1).min(after_text);
+    let end = u64::try_from(end).unwrap_or(0).min(length);
+    (start, end.saturating_add(1).saturating_sub(start))
+}
+
 /// Data file encodings (Write to / Read from Data File).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Encoding {
@@ -1229,7 +1258,9 @@ pub trait Fields {
     fn select_all(&mut self) -> HostResult {
         Err(HostError::Unsupported)
     }
-    /// Set Selection (130): 1-based start and end positions.
+    /// Set Selection (130): 1-based start and end positions, as the
+    /// step's calculations gave them; [`selection_range`] is the range
+    /// they select.
     fn set_selection(&mut self, _field: Option<FieldRef>, _start: i64, _end: i64) -> HostResult {
         Err(HostError::Unsupported)
     }
@@ -1817,6 +1848,32 @@ mod window_style_tests {
         assert_eq!(of(0x0037_0608).style, WindowStyle::Unknown(0x08));
         // No word is FileMaker's default, a document window.
         assert_eq!(WindowOptions::from_word(None).style, WindowStyle::Document);
+    }
+}
+
+#[cfg(test)]
+mod selection_tests {
+    use super::selection_range;
+
+    /// FileMaker Pro 26.1.1's answers in a 28-character Text field and an
+    /// empty one (script-runtime.md 13.24): requested start and
+    /// end, then `Get ( ActiveSelectionStart )` and `Get (
+    /// ActiveSelectionSize )` after the step.
+    #[test]
+    fn set_selection_keeps_the_range_inside_the_text() {
+        let measured = [
+            (1, 2, (1, 2), (1, 0)),
+            (27, 30, (27, 2), (1, 0)),
+            (29, 29, (29, 0), (1, 0)),
+            (30, 35, (29, 0), (1, 0)),
+            (2, 1, (2, 0), (1, 0)),
+            (0, 2, (3, 0), (1, 0)),
+            (1, 0, (1, 0), (1, 0)),
+        ];
+        for (start, end, full, empty) in measured {
+            assert_eq!(selection_range(start, end, 28), full, "{start} to {end}");
+            assert_eq!(selection_range(start, end, 0), empty, "{start} to {end}");
+        }
     }
 }
 

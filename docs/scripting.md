@@ -695,11 +695,26 @@ and OnWindowTransaction, as FileMaker Server's engine answered them
   A later move to an edit box does not carry it over (inferred).
   [Set Selection](https://github.com/OpenMaker-Dev/openmaker/issues/1691)
   also reveals a field of the layout's own table and selects the
-  requested text when the editor gets focus. For an empty field or
-  a range past the end, the step can report success and a larger
-  selection than the editor shows. With start 0 and end 2 it selects
-  the first two characters where Pro placed the caret at 3
-  ([#1695](https://github.com/OpenMaker-Dev/openmaker/issues/1695)).
+  requested text when the editor gets focus. With a named field, or
+  with no field while a field of the layout's own table has the focus
+  in its first repetition, it keeps the range inside the field's text,
+  as Pro does ([#1695](https://github.com/OpenMaker-Dev/openmaker/issues/1695)).
+  With no field while the focus is in a portal row or a later
+  repetition, the step leaves the selection as it is and returns 0, as
+  before. A field whose value cannot be read returns the read's error,
+  not 5, and leaves the focus, the selection and the tab panels as
+  they were.
+  An end past the text stops at its last character, and a start past
+  it puts the insertion point after the text. In an empty field the
+  step returns 5 with the insertion point at 1. The field still takes
+  the focus, as [script-runtime.md 13.24](re/script-runtime.md#1324-portal-rows-s35-portals)
+  reports for the range 1 through 2; the other ranges did not record it. A start of 0 puts
+  the insertion point after the requested end, a rule inferred from
+  one trial (0 through 2 gave 3). A negative start counts as 1
+  (unmeasured). Characters are counted as Unicode scalar values, as
+  the editor counts them; Pro's unit is unmeasured. Whether an empty
+  field's options affect error 5, and what Insert Text does after
+  the selection is read, were not measured.
   In Browse, Go to Next Field and Go to Previous Field follow the
   layout's stored field order on the visible panels. For tab and slide
   controls, both steps use the window's selection. Without a valid
