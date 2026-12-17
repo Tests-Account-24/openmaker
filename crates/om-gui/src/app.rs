@@ -395,11 +395,13 @@ impl LayoutTool {
     /// (Claris: "Click the tool for the type of object to select, then
     /// choose Edit menu > Select All"). Only the Selection and Rectangle
     /// tools were measured. Without sub-tools, Shape Tools stands for the
-    /// Rectangle tool. Charts, web viewers and plug-in objects share one
-    /// stored kind, and the Panel tools' controls are selected through
-    /// their panels, so those tools have no Select All here.
+    /// Rectangle tool. The Chart and Web Viewer tools select their own
+    /// external type, not each other's or plug-in objects (inferred from
+    /// "the same type"). Panel Tools has no Select All here: whether it
+    /// selects the controls or their panels is unmeasured, and Select All
+    /// represents a control by its panels.
     fn select_all_filter(self) -> Option<om_data::layout_selection::SelectAll> {
-        use om_data::layout_selection::SelectAll;
+        use om_data::layout_selection::{ExternalType, SelectAll};
         use om_layout::ObjectKind;
         match self {
             Self::Selection => Some(SelectAll::Layout),
@@ -408,7 +410,9 @@ impl LayoutTool {
             Self::Field => Some(SelectAll::Kind(ObjectKind::Field)),
             Self::Button => Some(SelectAll::Kind(ObjectKind::Button)),
             Self::Portal => Some(SelectAll::Kind(ObjectKind::Portal)),
-            Self::Panel | Self::Chart | Self::WebViewer | Self::FormatPainter | Self::Part => None,
+            Self::Chart => Some(SelectAll::External(ExternalType::Chart)),
+            Self::WebViewer => Some(SelectAll::External(ExternalType::WebViewer)),
+            Self::Panel | Self::FormatPainter | Self::Part => None,
         }
     }
 }

@@ -56,8 +56,8 @@ use std::cell::{Cell, RefCell};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use om_calc::eval::{
-    default_call, evaluate, CalcHost, CalcLimits, Context, CustomFunction, FieldId, FieldInfo,
-    HostFunction, Lcg, LookupDirection, Pending, VarScope, Variables,
+    default_call, evaluate, CalcHost, CalcLimits, Context, CustomFunction, Evaluation, FieldId,
+    FieldInfo, HostFunction, Lcg, LookupDirection, Pending, VarScope, Variables,
 };
 use om_calc::{CalcError, Ctx, Date, Locale, Value};
 use om_formula::{Expr, Names};
@@ -122,6 +122,35 @@ pub fn read_field(
     field: u64,
     repetition: u32,
 ) -> Value {
+    field_reference(host, occurrence, record, field, repetition).value
+}
+
+/// [`read_field`], but a read the host stopped (error 1,
+/// [`CalcError::CANCELED`]: on OpenMaker Server the script's stop or time
+/// limit in a related read an unstored calculation made) is that error
+/// rather than `?`, for an answer the stop ends: a field object's content
+/// for `GetLayoutObjectAttribute`.
+pub fn read_field_unless_stopped(
+    host: &mut dyn CalcHost,
+    occurrence: u64,
+    record: u64,
+    field: u64,
+    repetition: u32,
+) -> Result<Value, CalcError> {
+    let evaluation = field_reference(host, occurrence, record, field, repetition);
+    match evaluation.error {
+        Some(e) if e == CalcError::CANCELED => Err(e),
+        _ => Ok(evaluation.value),
+    }
+}
+
+fn field_reference(
+    host: &mut dyn CalcHost,
+    occurrence: u64,
+    record: u64,
+    field: u64,
+    repetition: u32,
+) -> Evaluation {
     // The reference reads repetition `repetition` of a repeating field in
     // that repetition's context (calc-values.md 8.6).
     let reference = Expr::Field(om_formula::Field::new(occurrence, field, true));
@@ -129,7 +158,7 @@ pub fn read_field(
         repetition,
         ..Context::record(occurrence, record)
     };
-    evaluate(&reference, host, &context).value
+    evaluate(&reference, host, &context)
 }
 
 /// Unstored calculations and summaries the host reads itself (a summary's
@@ -1262,7 +1291,7 @@ impl CalcHost for FileHost<'_> {
             HostFunction::Named(name) if name.eq_ignore_ascii_case("GetLayoutObjectAttribute") => {
                 self.reads.session = true;
                 let (schema, session) = (self.file.schema, self.session);
-                return Ok(layout_objects::answer(self, schema, session, args, context));
+                return layout_objects::answer(self, schema, session, args, context);
             }
             // Inside a layout object's calculation that object's UUID,
             // elsewhere error 10 (calc-functions.md 6.3 O5).

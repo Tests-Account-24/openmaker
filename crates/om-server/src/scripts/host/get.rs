@@ -109,6 +109,18 @@ pub(super) struct Focus {
     pub typed: bool,
 }
 
+/// A read's value, or `None` when it failed, except a read the script's
+/// stop or time limit cut short (error 1, [`CalcError::CANCELED`]), which
+/// is that error: the calculation that asked ends with it, as after any
+/// related read stopped (script-runtime.md, "Long work inside one step").
+pub(super) fn unless_stopped<T>(read: Result<T, CalcError>) -> Result<Option<T>, CalcError> {
+    match read {
+        Ok(value) => Ok(Some(value)),
+        Err(e) if e == CalcError::CANCELED => Err(e),
+        Err(_) => Ok(None),
+    }
+}
+
 impl ServerHost {
     /// The selectors FileMaker Server's script engine answers for the
     /// session itself; `None` for the rest.
@@ -134,7 +146,7 @@ impl ServerHost {
             | ACTIVE_FIELD_CONTENTS
             | ACTIVE_SELECTION_START
             | ACTIVE_SELECTION_SIZE
-            | ACTIVE_LAYOUT_OBJECT_NAME => Some(Ok(self.focus_answer(selector))),
+            | ACTIVE_LAYOUT_OBJECT_NAME => Some(self.focus_answer(selector)),
             // "Function not available": no printers on the server.
             PRINTER_NAME => Some(Err(CalcError::from_code(1223).expect("nonzero"))),
             SCREEN_DEPTH => number(SCREEN_BITS),
@@ -291,19 +303,21 @@ impl ServerHost {
 
     /// The focus selectors: the field's name and occurrence, its text (in
     /// Find mode the request's criterion), the insertion point after it,
-    /// the object's name; empty without a focus.
-    fn focus_answer(&self, selector: u8) -> Value {
+    /// the object's name; empty without a focus. A related read the
+    /// script's stop cut short ends the calculation with error 1 rather
+    /// than reading as no text ([`unless_stopped`]).
+    fn focus_answer(&self, selector: u8) -> Result<Value, CalcError> {
         let Some(focus) = &self.focus else {
             // A portal active without a field entered is the active object.
             let portal = self.window.as_ref().and_then(|w| w.portal.as_ref());
-            return match (selector, portal) {
+            return Ok(match (selector, portal) {
                 (ACTIVE_LAYOUT_OBJECT_NAME, Some(row)) => Value::text(&row.name),
                 _ => Value::empty_text(),
-            };
+            });
         };
-        let contents = || -> String {
+        let contents = || -> Result<String, CalcError> {
             let Some(window) = self.window.as_ref() else {
-                return String::new();
+                return Ok(String::new());
             };
             let record = match window.mode {
                 Mode::Find => NO_RECORD,
@@ -316,28 +330,30 @@ impl ServerHost {
             } else {
                 match self.active_row_record(window.occurrence, record, focus.occurrence) {
                     Ok(Some(Some(related))) => related,
-                    Ok(Some(None)) | Err(_) => return String::new(),
-                    Ok(None) => match self
-                        .related_set(window.occurrence, record, focus.occurrence)
-                        .ok()
-                        .and_then(|records| records.first().copied())
+                    Err(e) if e == CalcError::CANCELED => return Err(e),
+                    Ok(Some(None)) | Err(_) => return Ok(String::new()),
+                    Ok(None) => match unless_stopped(self.related_set(
+                        window.occurrence,
+                        record,
+                        focus.occurrence,
+                    ))?
+                    .and_then(|records| records.first().copied())
                     {
                         Some(related) => related,
-                        None => return String::new(),
+                        None => return Ok(String::new()),
                     },
                 }
             };
-            let value = self
-                .field_value(
-                    focus.occurrence,
-                    record,
-                    focus.field,
-                    focus.repetition.max(1),
-                )
-                .unwrap_or_else(|_| Value::empty_text());
-            om_calc::eval::display(&value, self)
+            let value = unless_stopped(self.field_value(
+                focus.occurrence,
+                record,
+                focus.field,
+                focus.repetition.max(1),
+            ))?
+            .unwrap_or_else(Value::empty_text);
+            Ok(om_calc::eval::display(&value, self))
         };
-        match selector {
+        Ok(match selector {
             ACTIVE_FIELD_NAME => Value::text(
                 self.schema
                     .field(focus.occurrence, focus.field)
@@ -350,12 +366,12 @@ impl ServerHost {
                     .occurrence_name(focus.occurrence)
                     .unwrap_or_default(),
             ),
-            ACTIVE_FIELD_CONTENTS => Value::text(contents()),
-            ACTIVE_SELECTION_START => Value::number(contents().chars().count() as i64 + 1),
+            ACTIVE_FIELD_CONTENTS => Value::text(contents()?),
+            ACTIVE_SELECTION_START => Value::number(contents()?.chars().count() as i64 + 1),
             ACTIVE_SELECTION_SIZE => Value::number(0),
             ACTIVE_LAYOUT_OBJECT_NAME => Value::text(&focus.object),
             _ => Value::empty_text(),
-        }
+        })
     }
 
     /// `Get ( ModifiedFields )` of the open record of `table`: the cells
@@ -1219,5 +1235,140 @@ mod tests {
             }
             host.close();
         }
+    }
+}
+
+#[cfg(test)]
+mod stopped_reads {
+    //! A related read the script's stop cuts short ends the calculation
+    //! that asked for the focused field's contents or a field object's
+    //! content with `?` and error 1, as every other related read does
+    //! (script-runtime.md, "Long work inside one step").
+    use om_calc::eval::{evaluate_text, CalcHost, Context};
+    use om_calc::Ctx;
+    use om_hbam::slot::uint_segment;
+    use om_hbam::{serial, OwnedNode};
+    use om_layout::encode;
+
+    use super::Focus;
+    use crate::scripts::{fixture, tests, AbortReason, Control};
+
+    /// Layout objects: Notes::Body, related to Tasks by Name = Task, and
+    /// Tasks::Notes, the unstored `Count ( Notes::Body )`.
+    const RELATED: u64 = 1;
+    const COUNTED: u64 = 2;
+
+    #[test]
+    fn a_stopped_related_read_ends_the_focus_and_object_answers() {
+        let mut root = fixture::tree(&[], true);
+        fixture::add_calculated(&mut root);
+        let rect = |left: f64| om_layout::Rect {
+            top: 50.0,
+            left,
+            bottom: 70.0,
+            right: left + 100.0,
+            other: Vec::new(),
+        };
+        // Field specs store the occurrence's key as its serial value.
+        let table_key = |occurrence| serial::decode(&uint_segment(occurrence)).unwrap();
+        let objects = [
+            encode::field_object(
+                RELATED,
+                &rect(20.0),
+                table_key(fixture::NOTES_OCCURRENCE),
+                fixture::BODY,
+            ),
+            encode::field_object(
+                COUNTED,
+                &rect(200.0),
+                table_key(fixture::OCCURRENCE),
+                fixture::NOTE_COUNT,
+            ),
+        ];
+        let layout = uint_segment(fixture::LAYOUT);
+        root.put(
+            &[&[4], &[5], &layout, &[7]],
+            OwnedNode::leaf(
+                Vec::new(),
+                encode::append_to_store(&[], &[RELATED, COUNTED], &objects),
+            ),
+        );
+        for (id, name) in [(RELATED, "Note"), (COUNTED, "Counted")] {
+            root.put(
+                &[&[4], &[5], &layout, &[5], &serial::encode(id), &[0x10]],
+                om_scripts::text_node(&[], name),
+            );
+        }
+        let file = fixture::TempFile::from_tree("stopped-focus-answers", &root);
+        let shared = tests::shared(&file);
+        let mut host = tests::session(&shared);
+        let context = {
+            let window = host.window.as_ref().unwrap();
+            Context::record(window.occurrence, window.record().unwrap())
+        };
+        let focus = |occurrence, field, object: &str, id| Focus {
+            occurrence,
+            field,
+            object: object.into(),
+            object_id: Some(id),
+            repetition: 1,
+            typed: false,
+        };
+        let run = |host: &mut super::ServerHost, formula: &str| {
+            let evaluation = evaluate_text(formula, host, &context);
+            let cx = Ctx::new(host.locale(), host.today());
+            (
+                evaluation.value.to_text(&cx).into_string(),
+                evaluation.code(),
+            )
+        };
+        // Before the stop: no note relates to the task.
+        host.focus = Some(focus(
+            fixture::NOTES_OCCURRENCE,
+            fixture::BODY,
+            "Note",
+            RELATED,
+        ));
+        assert_eq!(
+            run(&mut host, "Get ( ActiveFieldContents )"),
+            (String::new(), 0)
+        );
+        assert_eq!(
+            run(
+                &mut host,
+                "GetLayoutObjectAttribute ( \"Note\" ; \"content\" )"
+            ),
+            (String::new(), 0)
+        );
+        let stopped = Control::unlimited();
+        stopped.abort(AbortReason::TimeLimit);
+        host.set_control(stopped);
+        // The related field's read of its related set, and the same read
+        // inside the evaluation of the unstored count.
+        for object in ["Note", "Counted"] {
+            let formula = format!(
+                "EvaluationError ( GetLayoutObjectAttribute ( \"{object}\" ; \"content\" ) )"
+            );
+            assert_eq!(run(&mut host, &formula), ("?".into(), 1), "{formula}");
+        }
+        for focused in [
+            focus(fixture::NOTES_OCCURRENCE, fixture::BODY, "Note", RELATED),
+            focus(fixture::OCCURRENCE, fixture::NOTE_COUNT, "Counted", COUNTED),
+        ] {
+            host.focus = Some(focused);
+            for formula in [
+                "Get ( ActiveFieldContents )",
+                "EvaluationError ( Get ( ActiveFieldContents ) )",
+                "Get ( ActiveSelectionStart )",
+            ] {
+                assert_eq!(
+                    run(&mut host, formula),
+                    ("?".into(), 1),
+                    "{formula} in {:?}",
+                    host.focus
+                );
+            }
+        }
+        host.close();
     }
 }

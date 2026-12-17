@@ -171,7 +171,6 @@ impl Layout {
                 .collect(),
         };
         let mut layout = Self::decode(&raw)?;
-        layout.library_images = library::decode_images(tree, &layout.objects);
         // Modern files keep the effective view flags in the layout's catalog
         // member key 0xf1, not in `LayoutDef.flags` (layout-model.md 4.1,
         // 4.2); the protobuf's usual zero would lose the default and allowed
@@ -357,6 +356,9 @@ impl Layout {
                 }
             }
         }
+        // After the theme and the objects' conditional formats: their
+        // styles can show library images too.
+        layout.library_images = library::decode_images(tree, &layout);
         Ok(Some(layout))
     }
 
@@ -468,8 +470,10 @@ impl Layout {
         if !enabled(0x02) {
             resolved.color = None;
         }
+        // Inferred: an image fill belongs to the fill option.
         if !enabled(0x04) {
             resolved.background = None;
+            resolved.background_images = None;
         }
         if !enabled(0x10) {
             resolved.font_size = None;

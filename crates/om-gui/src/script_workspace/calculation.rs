@@ -8,7 +8,7 @@
 //! with its Description panel; at the bottom the calculation field's
 //! options where they apply (not for script steps), Cancel and OK.
 //!
-//! OK compiles the text with `om-formula`. A formula that does not compile
+//! OK compiles edits with `om-formula`. A formula that does not compile
 //! keeps the dialog open: FileMaker's alert for the error, then the
 //! error's range selected in the editor.
 //!
@@ -47,7 +47,8 @@ use syntax::Insertion;
 
 /// The answer of the dialog.
 pub(crate) enum CalcOutcome {
-    Cancel,
+    /// Cancel, or OK on an existing step calculation without any edits.
+    Keep,
     Ok(Calculation),
 }
 
@@ -200,10 +201,11 @@ pub(crate) struct SpecifyCalculation {
     title: String,
     /// The editor's text (line breaks as LF, syntax::to_editor).
     text: String,
-    /// The text as opened, and the source it shows: OK on unchanged text
-    /// compiles the source exactly as it was printed.
+    /// The source as opened and the corresponding text and context shown.
     opened: String,
     opened_source: String,
+    opened_context: Option<u64>,
+    existing_step: bool,
     names: Option<Arc<CalcSchema>>,
     /// The context popup: the occurrence unqualified names compile against.
     context: Option<u64>,
@@ -278,6 +280,8 @@ impl SpecifyCalculation {
             opened: text.clone(),
             text,
             opened_source: source,
+            opened_context: context,
+            existing_step: calculation.is_some(),
             names,
             context,
             field: None,
@@ -348,10 +352,14 @@ impl SpecifyCalculation {
         })
     }
 
-    /// OK: the editor's text compiled. Unchanged text compiles exactly the
-    /// source it was opened with, so the stored streams come back the same.
-    fn accept(&self) -> Result<Calculation, CompileError> {
+    /// A stored token can carry more precision than its printed literal.
+    /// Leave the entire step alone unless the text or its context changed.
+    /// Field options can change independently of both.
+    fn accept(&self) -> Result<CalcOutcome, CompileError> {
         let source = if self.text == self.opened {
+            if self.existing_step && self.field.is_none() && self.context == self.opened_context {
+                return Ok(CalcOutcome::Keep);
+            }
             self.opened_source.clone()
         } else {
             syntax::to_source(&self.text)
@@ -365,7 +373,7 @@ impl SpecifyCalculation {
         if let (Some(_), Some(occurrence)) = (&self.field, self.context) {
             calc.context = Some(om_data::formula::Key::from_id(occurrence).0);
         }
-        Ok(calc)
+        Ok(CalcOutcome::Ok(calc))
     }
 
     /// Insert at the editor's selection and give the editor the focus.
@@ -492,7 +500,7 @@ impl SpecifyCalculation {
             && !modal.any_popup_open
             && ctx.input(|i| i.key_pressed(Key::Escape))
         {
-            outcome = Some(CalcOutcome::Cancel);
+            outcome = Some(CalcOutcome::Keep);
         }
         outcome
     }
@@ -1247,11 +1255,11 @@ impl SpecifyCalculation {
         );
         let cancel = ok.translate(vec2(-91.0, 0.0));
         if push_button(ui, cancel, "Cancel", false, true).clicked() {
-            *outcome = Some(CalcOutcome::Cancel);
+            *outcome = Some(CalcOutcome::Keep);
         }
         if push_button(ui, ok, "OK", true, true).clicked() {
             match self.accept() {
-                Ok(calc) => *outcome = Some(CalcOutcome::Ok(calc)),
+                Ok(answer) => *outcome = Some(answer),
                 Err(error) => {
                     self.pending = Some(Pending {
                         selection: error.range.clone(),
@@ -1561,14 +1569,17 @@ mod tests {
         Arc::new(schema)
     }
 
-    /// Compile as FileMaker would have stored the formula, open it in the
-    /// dialog, OK it unchanged.
-    fn reopened(source: &str, occurrence: Option<u64>) -> (Calculation, Calculation, String) {
+    fn reopened(source: &str, occurrence: Option<u64>) -> SpecifyCalculation {
         let names = schema();
         let stored = compile_in(source, Some(&names), occurrence, false).unwrap();
-        let dialog = SpecifyCalculation::new("t".into(), Some(&stored), Some(names));
-        let text = dialog.text.clone();
-        (stored, dialog.accept().unwrap(), text)
+        SpecifyCalculation::new("t".into(), Some(&stored), Some(names))
+    }
+
+    fn accepted_edit(dialog: &SpecifyCalculation) -> Calculation {
+        let CalcOutcome::Ok(calc) = dialog.accept().unwrap() else {
+            panic!("expected a replacement calculation");
+        };
+        calc
     }
 
     #[test]
@@ -1579,15 +1590,40 @@ mod tests {
             "/* the initial */ Left ( Contacts::First Name ; 1 ) & \"a\"\"b\" & ¶ & 1.50 // done",
             "Let ( [ x = 1e3 ; $y = \"\\\\server\" ] ; x & $y )  ",
         ] {
-            let (stored, okayed, text) = reopened(source, None);
-            assert_eq!(okayed, stored, "{source}");
-            assert!(!text.contains('\r'), "{text:?}");
+            let dialog = reopened(source, None);
+            assert!(matches!(dialog.accept(), Ok(CalcOutcome::Keep)), "{source}");
+            assert!(!dialog.text.contains('\r'), "{source}");
         }
         // Unqualified fields compile against the occurrence they were
         // stored with, which the context popup opens on.
-        let (stored, okayed, text) = reopened("First Name & \" \" & Last Name", Some(0xd00003));
-        assert_eq!(text, "First Name & \" \" & Last Name");
-        assert_eq!(okayed, stored);
+        let mut dialog = reopened("First Name", Some(0xd00003));
+        assert_eq!(dialog.text, "First Name");
+        assert!(matches!(dialog.accept(), Ok(CalcOutcome::Keep)));
+        dialog.context = Some(0xd00002);
+        assert_eq!(
+            accepted_edit(&dialog),
+            compile_in("First Name", Some(&schema()), Some(0xd00002), false).unwrap()
+        );
+
+        // The printed zero omits some or all of the stored precision (calc-encoding.md 2.2).
+        use om_data::formula::{formatted, polish, Decimal, Expr, Number, FORMAT_FLOAT};
+        let zero = Number::Decimal(Decimal {
+            negative: false,
+            whole: vec![],
+            fraction: vec![0; 90],
+            precision: 1000,
+        });
+        let stored = Calculation::new(
+            Some(formatted::encode(&[Token::Number(
+                zero.clone(),
+                FORMAT_FLOAT,
+            )])),
+            polish::encode(&Expr::Number(zero)),
+        );
+        let mut dialog = SpecifyCalculation::new("t".into(), Some(&stored), None);
+        assert!(matches!(dialog.accept(), Ok(CalcOutcome::Keep)));
+        dialog.text = "42".into();
+        assert_eq!(accepted_edit(&dialog), compile("42", None).unwrap());
     }
 
     #[test]
@@ -1595,7 +1631,7 @@ mod tests {
         let names = schema();
         let mut dialog = SpecifyCalculation::new("t".into(), None, Some(names.clone()));
         dialog.text = "Abs (\n  -1\n)".into();
-        let calc = dialog.accept().unwrap();
+        let calc = accepted_edit(&dialog);
         assert_eq!(
             calc,
             compile_in("Abs (\r  -1\r)", Some(&names), None, false).unwrap()
@@ -1604,7 +1640,7 @@ mod tests {
         // The context popup reads unqualified names.
         dialog.text = "First Name".into();
         dialog.context = Some(0xd00003);
-        let calc = dialog.accept().unwrap();
+        let calc = accepted_edit(&dialog);
         let reference =
             om_data::formula::formatted::decode(calc.formatted.as_deref().unwrap()).unwrap();
         assert_eq!(reference, [Token::Field(Field::new(0xd00003, 1, false))]);
@@ -1654,7 +1690,7 @@ mod tests {
         let mut dialog = SpecifyCalculation::new("t".into(), None, Some(names))
             .for_field(0xd00002, options.clone());
         dialog.text = "Left ( First Name ; 1 )".into();
-        let calc = dialog.accept().unwrap();
+        let calc = accepted_edit(&dialog);
         assert_eq!(calc.context, Some(vec![3, 0xd0, 0, 2]));
         dialog.repetitions = "3".into();
         assert_eq!(

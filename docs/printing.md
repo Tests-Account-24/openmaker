@@ -19,7 +19,9 @@ orientation and 1% to 1000% scale as [Page Setup](page-setup.md).
 Changing them leaves the file's paper settings, [Preview](preview.md)
 and the stored script unchanged. Print applies the scale once when
 building the [vector PDF](portable-pdf.md), before counting physical
-pages. Layout margins and the usual report checks still apply. Print
+pages. Its pages are the sheet, with the layout scaled onto them, where
+Save Records as PDF's are in layout points ([Page Setup](page-setup.md));
+how FileMaker Pro prints at a scale is unmeasured. Layout margins and the usual report checks still apply. Print
 keeps the found-set order and current Browse record.
 [Title and grand-summary sections](report-sections.md) use that same
 plan, including grand-only pages. Print submits the complete PDF

@@ -521,12 +521,14 @@ and OnWindowTransaction, as FileMaker Server's engine answered them
   window itself made, which [joins the transaction](https://github.com/OpenMaker-Dev/openmaker/issues/282).
   Record pages differ: every window's Browse display shows
   [the staged values](https://github.com/OpenMaker-Dev/openmaker/issues/2014).
-  A page computes its [unstored calculations and summaries](https://github.com/OpenMaker-Dev/openmaker/issues/2015)
-  over the staged values in the window that opened the transaction and
-  over the saved ones in another window, as that window's script
-  calculations do. That FileMaker Pro's Browse computes them so is
-  inferred. A page does not yet compute them over a record
-  [created in the transaction](https://github.com/OpenMaker-Dev/openmaker/issues/2376).
+  For existing records, a page computes [unstored calculations and summaries](https://github.com/OpenMaker-Dev/openmaker/issues/2015)
+  over staged values in the window that opened the transaction and
+  saved values in another window, as that window's script calculations
+  do. A page reads records [created in the transaction](https://github.com/OpenMaker-Dev/openmaker/issues/2376)
+  from the transaction, including new imports. In any window whose
+  found set includes them, they show their unstored calculations and
+  count toward summaries even when offscreen. This Browse behavior
+  is inferred and has not been measured in FileMaker Pro.
   For an existing record edited in that transaction, a script's
   [indexed `ExecuteSQL` query](https://github.com/OpenMaker-Dev/openmaker/issues/2382)
   checks the staged value in the window that opened the transaction,
