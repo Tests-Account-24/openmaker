@@ -3,7 +3,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use om_hbam::{serial, KeyTree};
 
-use crate::{LayoutObject, ObjectStore};
+use crate::{Layout, LayoutObject, ObjectStyle, StyleSet};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LibraryImageFormat {
@@ -62,38 +62,85 @@ pub fn library_keys(object: &LayoutObject) -> impl Iterator<Item = u64> {
     .filter(|key| *key != 0)
 }
 
-pub(crate) fn decode_images(
-    tree: &KeyTree<'_>,
-    objects: &ObjectStore,
-) -> BTreeMap<u64, LibraryImage> {
+/// The library items `layout` shows or its style cascade can draw: its
+/// objects' [`library_keys`], and the images ([`StyleSet::library_images`],
+/// at most 16 a property) in its objects' styles and conditional formats,
+/// its parts' styles, its own styles and its theme's.
+fn shown_keys(layout: &Layout) -> BTreeSet<u64> {
+    fn local(style: &Option<ObjectStyle>) -> Option<&StyleSet> {
+        style.as_ref()?.local_styles.as_ref()
+    }
+    let mut styles = Vec::new();
+    for object in &layout.objects.objects {
+        styles.extend(local(&object.style));
+        let conditions = object.calcs.conditions.iter();
+        styles.extend(conditions.filter_map(|format| local(&format.condition.style)));
+    }
+    for part in &layout.parts {
+        styles.extend([&part.style, &part.alt_style].into_iter().filter_map(local));
+    }
+    let def = layout.def.as_ref();
+    if let Some(def) = def {
+        let own = [&def.background_style, &def.box_style, &def.table_grid_style];
+        styles.extend(own.into_iter().filter_map(local));
+    }
+    let themes = def.and_then(|def| def.local_styles.as_ref());
+    for theme in themes.into_iter().chain([&layout.theme_styles]) {
+        let sets = theme.type_styles.iter().chain(&theme.custom_styles);
+        styles.extend(sets.filter_map(|set| set.styles.as_ref()));
+    }
+    layout
+        .objects
+        .objects
+        .iter()
+        .flat_map(library_keys)
+        .chain(styles.into_iter().flat_map(StyleSet::library_images))
+        .collect()
+}
+
+pub(crate) fn decode_images(tree: &KeyTree<'_>, layout: &Layout) -> BTreeMap<u64, LibraryImage> {
     let Some(library) = tree.at(&[31, 5]) else {
         return BTreeMap::new();
     };
-    let keys: BTreeSet<_> = objects.objects.iter().flat_map(library_keys).collect();
-    keys.into_iter()
-        .filter_map(|key| {
-            let member = library.child(&serial::encode(key))?;
-            // DBLibraryMember stores each binary stream directly under its member
-            // using the four-byte QuadChar as the key. Chunked HBAM values are
-            // assembled here before passing their exact image bytes to the view.
-            // Prefer a vector original to any raster preview present in the file.
-            let image = member
-                .get(u64::from(u32::from_be_bytes(*b"SVG ")))
-                .and_then(|node| node.assembled())
-                .and_then(|data| decode_stream(&data))
-                .or_else(|| {
-                    member
-                        .children
-                        .iter()
-                        .filter_map(|node| {
-                            let data = node.assembled()?;
-                            decode_stream(&data)
-                        })
-                        .next()
-                })?;
-            Some((key, image))
-        })
-        .collect()
+    let mut keys = shown_keys(layout);
+    // One pass over the members, not a search for each key: a layout's
+    // styles can name many. It ends once every key is found, so a layout
+    // that shows no library image decodes no member.
+    let mut images = BTreeMap::new();
+    for member in &library.children {
+        if keys.is_empty() {
+            break;
+        }
+        let Some(key) = serial::decode(member.segment.0) else {
+            continue;
+        };
+        // The first member with the key, as a search would find.
+        if !keys.remove(&key) {
+            continue;
+        }
+        // DBLibraryMember stores each binary stream directly under its member
+        // using the four-byte QuadChar as the key. Chunked HBAM values are
+        // assembled here before passing their exact image bytes to the view.
+        // Prefer a vector original to any raster preview present in the file.
+        let image = member
+            .get(u64::from(u32::from_be_bytes(*b"SVG ")))
+            .and_then(|node| node.assembled())
+            .and_then(|data| decode_stream(&data))
+            .or_else(|| {
+                member
+                    .children
+                    .iter()
+                    .filter_map(|node| {
+                        let data = node.assembled()?;
+                        decode_stream(&data)
+                    })
+                    .next()
+            });
+        if let Some(image) = image {
+            images.insert(key, image);
+        }
+    }
+    images
 }
 
 fn decode_stream(data: &[u8]) -> Option<LibraryImage> {
@@ -136,7 +183,8 @@ fn decode_stream(data: &[u8]) -> Option<LibraryImage> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{ButtonObject, Layout};
+    use crate::style::{ComponentStyle, Property, TypeStyle};
+    use crate::{ButtonObject, RawField, RawValue};
     use om_hbam::{KeySegment, Node};
 
     fn node<'a>(key: &'a [u8], value: Option<&'a [u8]>, children: Vec<Node<'a>>) -> Node<'a> {
@@ -177,6 +225,10 @@ mod tests {
                                 )],
                             ),
                             node(&[2], None, vec![node(b"SVG ", Some(b"<svg/>"), vec![])]),
+                            node(&[3], None, vec![node(b"SVG ", Some(b"<svg/>"), vec![])]),
+                            node(&[4], None, vec![node(b"SVG ", Some(b"<svg/>"), vec![])]),
+                            node(&[5], None, vec![node(b"SVG ", Some(b"<svg/>"), vec![])]),
+                            node(&[6], None, vec![node(b"SVG ", Some(b"<svg/>"), vec![])]),
                             node(
                                 &[0x80, 0x48],
                                 None,
@@ -187,25 +239,83 @@ mod tests {
                 )],
             ),
         };
-        let objects = ObjectStore {
-            objects: [1, 200]
-                .into_iter()
-                .map(|library_key| LayoutObject {
-                    button: Some(ButtonObject {
-                        library_key,
-                        ..Default::default()
-                    }),
+        // A style's image alone: an object's background image
+        // (`backgroundImageVal`, field 18) and the theme's border image
+        // (`imageVal`, 12). An image that does not read, one without a
+        // member, one whose type is none (0) and one whose last key is 0
+        // show none; member 2 is not referenced. Member 6 is only the 17th
+        // layer of a second object, past the cap.
+        let styles = |field, images: &[&[u8]]| StyleSet {
+            components: vec![ComponentStyle {
+                component: 1,
+                state: 1,
+                properties: vec![Property {
+                    id: 1,
+                    other: images
+                        .iter()
+                        .map(|image| RawField {
+                            number: field,
+                            value: RawValue::Bytes(image.to_vec()),
+                        })
+                        .collect(),
                     ..Default::default()
-                })
-                .collect(),
+                }],
+                ..Default::default()
+            }],
             ..Default::default()
         };
-        let images = decode_images(&tree, &objects);
-        assert_eq!(images.len(), 2);
+        let mut layout = Layout::default();
+        layout.objects.objects = [1, 200]
+            .into_iter()
+            .map(|library_key| LayoutObject {
+                button: Some(ButtonObject {
+                    library_key,
+                    ..Default::default()
+                }),
+                ..Default::default()
+            })
+            .collect();
+        layout.objects.objects.push(LayoutObject {
+            style: Some(ObjectStyle {
+                local_styles: Some(styles(
+                    18,
+                    &[
+                        &[0x08, 0x02, 0x18, 0x03],
+                        &[0x18],
+                        &[0x08, 0x00, 0x18, 0x05],
+                        &[0x18, 0x05, 0x18, 0x00],
+                        &[0x18, 9],
+                    ],
+                )),
+                ..Default::default()
+            }),
+            ..Default::default()
+        });
+        let mut layers: Vec<&[u8]> = vec![&[0x18, 0x03]; 16];
+        layers.push(&[0x18, 0x06]);
+        layout.objects.objects.push(LayoutObject {
+            style: Some(ObjectStyle {
+                local_styles: Some(styles(18, &layers)),
+                ..Default::default()
+            }),
+            ..Default::default()
+        });
+        layout.theme_styles.custom_styles.push(TypeStyle {
+            styles: Some(styles(12, &[&[0x18, 0x04]])),
+            ..Default::default()
+        });
+        let images = decode_images(&tree, &layout);
+        assert_eq!(images.keys().copied().collect::<Vec<_>>(), [1, 3, 4, 200]);
         assert_eq!(images[&200].format, LibraryImageFormat::Svg);
         assert_eq!(images[&200].data, b"<svg/>");
+        assert_eq!(images[&3].data, b"<svg/>");
         assert_eq!(images[&1].format, LibraryImageFormat::Svg);
         assert_eq!(images[&1].data, svg);
+        // The cascade gives Browse the object's layers that read, in
+        // order; a key without a member draws nothing.
+        let drawn = |index| layout.object_style(&layout.objects.objects[index], 1, 1);
+        assert_eq!(drawn(2).background_images, Some(vec![3, 9]));
+        assert_eq!(drawn(3).background_images, Some(vec![3; 16]));
     }
 
     #[test]

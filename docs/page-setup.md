@@ -6,11 +6,44 @@ Legal, Tabloid, A3/A4/A5, custom width/height in points (72 points = one inch), 
 portrait/landscape. Custom dimensions are the unrotated sheet, 1–200 inches on each
 axis. Landscape swaps the axes once. A layout prints within its stored fixed margins
 when Layout Setup's "Use fixed page margins" is checked, and otherwise within
-OpenMaker's printer margins, 18 / 40 / 18 / 18 points (top, bottom, left,
-right) for every paper ([portable PDF](portable-pdf.md#supported-layout-and-output-contract), #609).
-FileMaker Pro for macOS with Any Printer uses a 41-point bottom margin
-on A4 and 18 points on A3, A5 and Tabloid in the measured setups
-([file format](re/file-format.md) 3.8).
+the printer's margins ([portable PDF](portable-pdf.md#supported-layout-and-output-contract), #609).
+
+Each paper is FileMaker Pro for macOS's with "Format For" Any Printer
+(`om_layout::paper::PAPERS`; [file format](re/file-format.md) 3.8,
+[#960](https://github.com/OpenMaker-Dev/openmaker/issues/960)): the sheet
+in whole points, and the printer's margins on it, top, bottom, left and
+right:
+
+| Paper | Sheet, points | Printer's margins, points |
+|---|---|---|
+| US Letter | 612 x 792 | 18 / 40 / 18 / 18 |
+| US Legal | 612 x 1008 | 18 / 40 / 18 / 18 |
+| Tabloid | 792 x 1224 | 18 / 18 / 18 / 18 |
+| A4 | 595 x 842 | 18 / 41 / 18 / 18 |
+| A3 | 842 x 1191 | 18 / 18 / 18 / 18 |
+| A5 | 420 x 595 | 18 / 18 / 18 / 18 |
+| any other sheet (Custom) | as entered | 18 / 18 / 18 / 18 |
+
+Pro stored each of these at Page Setup's OK [O]. That Pro prints within
+them on papers other than US Letter is inferred: only US Letter's output
+was compared. A sheet within half a point of a paper's size each way is
+that paper, for the dialog's paper name, its margins and the printer's
+media. The printer's media is chosen from the sheet's two sides in either
+order, so a custom 842 x 595 portrait sheet keeps a custom paper's
+margins but asks CUPS for A4 stock, the same physical sheet. The sheet is measured as the page format stores it, its right and
+bottom edges as f32s, so it is the same paper after a save and a reopen.
+So the exact ISO sizes earlier OpenMaker versions offered and saved
+(595.2756 x 841.8898 for A4) still show as A4, A3 and A5. Such a sheet keeps
+its own size until a paper is chosen in the dialog or a size typed:
+Width, Height and Scale show at most two decimals, and leaving one
+without typing is no edit. FileMaker Pro shows such a sheet under the paper's
+name too, and stores it as a custom paper at its next OK.
+The margins do not turn with a landscape page, which Pro's do
+([#2226](https://github.com/OpenMaker-Dev/openmaker/issues/2226)).
+Layout Setup's margin fields show the printer's margins for the file
+session's paper with "Use fixed page margins" off, as Pro's do
+([layout model](re/layout-model.md) 4.2).
+
 Page Setup does not edit margins or layout metadata; a layout's fixed
 page margins are Layout Setup's (Printing tab; [desktop
 client](desktop-client.md), "Layout Setup"). A paper choice can leave a
@@ -26,20 +59,45 @@ FileMaker stores a scaled setup: the sheet as it is, and the printable size
 divided by the scale (script-steps.md 11.6). Preview draws the page at the
 sheet's size with the layout scaled on it: up to 100% its text is laid out
 at the size it prints; above 100% the layout is drawn at its own size and
-magnified, as zooming in does. Save Records as PDF writes the sheet as each
-page's media box and scales the page's content onto it; Print sends that
-PDF on the sheet. Pictures, SVGs and button icons are sampled for the size
-they print at. The printer's margins scale with the page, so they stay
-18 / 40 / 18 / 18 points on paper. Inferred, unverified parity
+magnified, as zooming in does.
+
+Save Records as PDF writes each page in layout points, as FileMaker Pro 26
+does: the sheet divided by the scale, in the page's orientation, with the
+layout drawn at its own size and no scaling in the content. The printer's
+margins are divided by the scale too, so they stay the same on paper. US
+Letter landscape at 50% gives a 1584 x 1224 page whose printable area
+starts 36 points from its left and top edges, as in FileMaker Pro's PDFs
+([#954](https://github.com/OpenMaker-Dev/openmaker/issues/954),
+[file format](re/file-format.md) 3.8). A separate Pro export of US Letter
+landscape at 90% gave an 880 x 680 page whose clip starts 20 points from
+the left (18 divided by 0.9; the
+[#1409](https://github.com/OpenMaker-Dev/openmaker/issues/1409) runs in
+[layout model](re/layout-model.md)). Other papers and scales are inferred
+to follow the same rule. Pro's printable area ends 80 points from the
+right and 36 from the bottom, OpenMaker's 36 and 80: its landscape
+margins do not turn
+([#2226](https://github.com/OpenMaker-Dev/openmaker/issues/2226)).
+Pictures, SVGs and button icons are sampled for the size they print at on
+the sheet: container pictures up to 300 pixels an inch, SVGs and icons up
+to 288, each capped at 8,192 pixels a side; a picture with fewer pixels
+keeps the ones it has. How FileMaker samples them is unmeasured. At very
+small scales the page passes 14,400 points a side (US Letter portrait
+below about 5.5%), the page-size limit some PDF readers document, Acrobat
+among them, so such a PDF may show cut off there; how FileMaker Pro
+writes pages that large is unmeasured.
+
+Print keeps each page on the sheet: it sends a PDF whose media box is the
+sheet, with the layout scaled onto it, and asks the printer for no further
+scaling ([printing](printing.md)). At 100%, for the same records, it is
+the same PDF as Save Records as PDF's with its default Page Only initial
+view, byte for byte (a saved PDF with another initial view also names that
+view). How FileMaker Pro prints at a scale is
+unmeasured. Inferred, unverified parity
 ([#871](https://github.com/OpenMaker-Dev/openmaker/issues/871)): the 1%–1000%
 bounds are OpenMaker's (FileMaker Pro's are unmeasured; Claris documents scale
 only as a macOS Page Setup option), and so are a layout's fixed page margins
 scaling with the page and how Preview shows a scaled page;
-FileMaker's Preview was not compared. FileMaker Pro's Save Records as
-PDF differs: it writes the page in layout points, the sheet divided by
-the scale (1584 x 1224 for US Letter landscape at 50%), with no scaling
-in the content ([#954](https://github.com/OpenMaker-Dev/openmaker/issues/954),
-[file format](re/file-format.md) 3.8).
+FileMaker's Preview was not compared.
 
 Accepted paper settings belong to the open **file session**, apply to every
 layout and window of that file, and are inherited by new windows. Other files,
@@ -104,10 +162,26 @@ Nothing is written when:
 
 In each of these cases the setup is the session's. A save that is refused
 or fails is logged.
-The `Comm` carries OpenMaker's sheet sizes and printer margins, 18 / 40 /
-18 / 18, which Pro reads as they are. Pro resaves OpenMaker's A4, A3 and A5,
-which are not its own sizes, as custom papers of the same size at its next
-OK ([#960](https://github.com/OpenMaker-Dev/openmaker/issues/960)). How
+The `Comm` holds the sheet and the printer's margins on it (the table
+above). It is byte for byte the `Comm` FileMaker Pro for macOS stored
+with Any Printer for the settings that were measured
+([file format](re/file-format.md) 3.8,
+[#817](https://github.com/OpenMaker-Dev/openmaker/issues/817)): each
+paper and a 500 x 700 custom paper, portrait at 100%; A4 landscape at
+100% and 50%; and US Letter landscape at 100% and 40%. US Letter
+landscape at 60% matches #817's rounded dimensions, but its printable
+f32 bytes depend on how 60% was entered (typed or restored), so a byte
+for byte match there is not shown. That other orientations and scales
+match is inferred from the same rule.
+
+A sheet near a paper's size, but not on it, gets that paper's margins.
+This is OpenMaker's choice: Pro stores such a sheet as a custom paper,
+with 18 points on every side. So the ISO-size A4 an earlier OpenMaker
+saved keeps its size, and an OK that changes only its scale or
+orientation writes it with A4's 41 points at the bottom (559.28 x 782.89
+printable at 100%), while Pro's OK stored the same sheet with 18
+(559.28 x 805.89; file-format.md 3.8, run P). Choosing A4 writes Pro's
+A4. How
 FileMaker Pro for Windows reads a page setup without its own record is
 unmeasured ([#955](https://github.com/OpenMaker-Dev/openmaker/issues/955)).
 
@@ -138,8 +212,11 @@ the page's own, so landscape stores it turned, and divided by the scale
 common chunk a FileMaker Pro 26 for macOS file stored at `[2, 87]` reads this
 way as US Letter portrait (the sheet -18, -18 to 594, 774 around a 576 x 734
 printable area), and one a Print Setup step stored as US Letter landscape (the
-same sheet around 734 x 576), so the big-endian float order holds for native
-bytes; other papers are still synthetic. The landscape chunk at 60% and 40%
+same sheet around 734 x 576), and the A4 portrait chunk Pro stored in
+run L of file-format.md 3.8 (the sheet -18, -18 to 577, 824 around
+559 x 783), which reads as A4 and re-encodes byte for byte. So the big-endian float order
+holds for native bytes. The other papers' chunks in the tests are built
+from the values file-format.md 3.8 measured. The landscape chunk at 60% and 40%
 is built from it the way [#817](https://github.com/OpenMaker-Dev/openmaker/issues/817)
 shows FileMaker stores those: the printable
 size 1223.33 x 960 and 1835 x 1440.
@@ -149,7 +226,8 @@ The tagged stream's big-endian u32 lengths follow the existing
 `docs/re/script-steps.md` 11.0/11.6. Common f32 values use big-endian order, inferred
 from the Swap-stream convention and the existing BE paragraph-style f32 decoder
 in `om-layout/src/rich_text.rs`. Native chunks confirm it: the US Letter
-portrait and landscape chunks above. No other native paper was compared.
+portrait and landscape chunks and the A4 chunk above. No other native paper's
+bytes were compared.
 Original key `87` bytes, including opaque `M_PM`, `M_PD`, `MMod`, printer names and
 unknown chunks, remain intact in the script codec and session source record. UI
 edits change the portable paper preference, not those source bytes. Undecoded
@@ -162,15 +240,19 @@ as Page Setup leaves it in FileMaker Pro.
 Four focused new checks cover literal common-format decoding/preservation/refusal,
 script restore + external-file ownership + vector PDF output, cancellation and
 invalid-restore preservation of dirty records, and actual menu/toolbar dialog
-accept/reopen with Preview repagination. The existing Preview isolation test also
+accept/reopen with Preview repagination, in a file storing an earlier
+OpenMaker's ISO A4: leaving Width, Height and Scale without typing saves
+nothing, and choosing A4 saves Pro's. The existing Preview isolation test also
 checks cached-plan replacement, same-file/new-window inheritance and peer-file
 isolation while retaining its stale-range/reload-error checks. These use the
 existing synthetic report/provider and literal synthetic page-format bytes, and
 the decoder check also reads the two native US Letter `Comm` chunks, portrait and
-landscape, and the landscape one at 60% and 40%. The synthetic landscape formats
-are turned the way FileMaker stores them, with the printable size swapped. A
+landscape, the landscape one at 60% and 40%, and the native A4 chunk. The
+synthetic landscape formats are turned the way FileMaker stores them, with the printable size swapped. A
 scale check saves the nine-record fixture as PDF on A4 at 100% (three pages)
-and, after Print Setup restores 50%, on one A4 page with its content scaled.
+and, after Print Setup restores 50%, on one page twice A4's size, then on US
+Letter landscape at 50%, the page FileMaker Pro wrote. A Print at 50% from
+the dialog keeps the US Letter sheet with the content scaled onto it.
 
 A4 landscape produces five physical pages for the nine-record fixture; both
 Preview and PDF use that plan, including report page-number calculations. Existing

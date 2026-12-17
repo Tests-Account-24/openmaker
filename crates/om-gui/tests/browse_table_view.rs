@@ -129,4 +129,14 @@ fn a_table_wider_than_the_window_scrolls_sideways_to_its_last_column() {
         shown(editor(&app, &cell(1, COLUMNS)).rect()),
         "the cell Tab entered is in the window"
     );
+
+    // Scroll the current row out of view. Tab still wraps to its first
+    // column and takes the text typed with it to that cell.
+    wheel(&mut app, vec2(0.0, -4000.0), egui::Modifiers::NONE);
+    assert!(app.query(By::new().value(&cell(1, 1))).is_none());
+    app.key_press(egui::Key::Tab);
+    app.event(egui::Event::Text("x".into()));
+    app.run_steps(14);
+    let entered = editor(&app, "R1 C1x");
+    assert!(entered.is_focused() && shown(entered.rect()));
 }

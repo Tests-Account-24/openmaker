@@ -479,6 +479,7 @@ impl CalcSource for WindowRows<'_> {
 
 fn check_access(row: &super::RecordValues) -> Result<(), CalcError> {
     if row.no_access
+        || row.unreadable_cells.is_some()
         || row
             .unavailable_fields
             .as_ref()

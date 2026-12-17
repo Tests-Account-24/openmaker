@@ -82,18 +82,34 @@ pub fn field_id(reference: &str, file: &str) -> Result<(u64, u64), AuthorError> 
         })
 }
 
+/// The custom menu id `reference` (`custom_menu:1@Tasks.fmp12`) names in
+/// `file`, the file connected to.
+pub fn custom_menu_id(reference: &str, file: &str) -> Result<u64, AuthorError> {
+    id_of("custom_menu", "custom_menu:1", reference, file)
+}
+
 /// The layout and object key `reference` (`layout_object:1.4@File.fmp12`)
 /// names in `file`, the file connected to.
 pub fn layout_object_id(reference: &str, file: &str) -> Result<(u64, u64), AuthorError> {
-    let id = text_of("layout_object", "layout_object:1.4", reference, file)?;
+    layout_and_key("layout_object", reference, file)
+}
+
+/// The layout and the key of an object of its table view `reference`
+/// (`table_view_object:1.4@File.fmp12`) names in `file`, the file
+/// connected to.
+pub fn table_view_object_id(reference: &str, file: &str) -> Result<(u64, u64), AuthorError> {
+    layout_and_key("table_view_object", reference, file)
+}
+
+fn layout_and_key(wanted: &str, reference: &str, file: &str) -> Result<(u64, u64), AuthorError> {
+    let example = format!("{wanted}:1.4");
+    let id = text_of(wanted, &example, reference, file)?;
     id.split_once('.')
         .and_then(|(layout, object)| Some((layout.parse().ok()?, object.parse().ok()?)))
         .ok_or_else(|| {
             AuthorError::new(
                 ErrorKind::InvalidRequest,
-                format!(
-                    "“{reference}” has no layout and object key, as layout_object:1.4@{file} has."
-                ),
+                format!("“{reference}” has no layout and object key, as {example}@{file} has."),
             )
         })
 }

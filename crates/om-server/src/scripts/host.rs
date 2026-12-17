@@ -1082,6 +1082,8 @@ pub(crate) struct ServerHost {
     /// The data files the session has open ([`files`]), closed when it
     /// ends.
     data_files: files::DataFiles,
+    #[cfg(windows)]
+    temporary: files::Temporary,
     /// Each table's record rules, read when the session first writes to it.
     plans: HashMap<u64, Result<Arc<RecordPlan>, DataError>>,
     /// How deep unstored calculations and summaries are being read inside
@@ -1162,6 +1164,8 @@ impl ServerHost {
             control: Control::unlimited(),
             calc_limits: SCRIPT_CALC_LIMITS,
             data_files: files::DataFiles::default(),
+            #[cfg(windows)]
+            temporary: files::Temporary::default(),
             plans: HashMap::new(),
             reading: Cell::new(0),
             pending: containers::Pending::default(),
@@ -3402,9 +3406,12 @@ impl ServerHost {
                     if self.aborted() {
                         return Err(canceled());
                     }
-                    Ok(self
-                        .read_field(occurrence, record, evaluated[i].0, 1)
-                        .unwrap_or_else(|_| Value::invalid()))
+                    // A stop inside the calculation ends the find; any
+                    // other error tests `?`.
+                    match self.read_field(occurrence, record, evaluated[i].0, 1) {
+                        Err(e) if e == CalcError::CANCELED => Err(canceled()),
+                        read => Ok(read.unwrap_or_else(|_| Value::invalid())),
+                    }
                 },
             )?;
             matched = kept.into_iter().collect();
@@ -3861,8 +3868,11 @@ fn texts(node: &OwnedNode) -> BTreeMap<u64, String> {
 /// for the rules to refuse with error 3 a calculation that reads or
 /// replaces one, rather than read it as empty and write over its bytes
 /// (<https://github.com/OpenMaker-Dev/openmaker/issues/2041>). The stored record's are marked as the desktop client
-/// marks them, even where a step gave the cell a value since
-/// (<https://github.com/OpenMaker-Dev/openmaker/issues/2042>); the open record's add a cell Duplicate Record copied.
+/// marks them, even where a step gave the cell a value since: the rules
+/// read a cell as the write's value only for a user's typed entry
+/// (<https://github.com/OpenMaker-Dev/openmaker/issues/2042>), and a step's
+/// expression may have read the cell as empty
+/// (<https://github.com/OpenMaker-Dev/openmaker/issues/2235>). The open record's add a cell Duplicate Record copied.
 /// `None` when there is no such cell.
 fn unread_cells<'a>(
     records: impl IntoIterator<Item = &'a OwnedNode>,
@@ -5729,7 +5739,7 @@ impl FieldSteps for ServerHost {
         }
         // A write may have changed the original record's join key, even
         // if a later write failed.
-        self.revalidate_portal();
+        let _ = self.revalidate_portal();
         result
     }
 }
@@ -5748,7 +5758,7 @@ impl ServerHost {
             return Err(ErrorCode::CANCELED.into());
         }
         self.open_current()?;
-        self.revalidate_portal();
+        let _ = self.revalidate_portal();
         let value = match with {
             Replacement::CurrentContents => current.cloned().unwrap_or_else(Value::empty_text),
             Replacement::Serial {
@@ -6332,7 +6342,7 @@ impl ServerHost {
     fn resume_window(&mut self, window: Parked) {
         self.unpark(window);
         self.prune_found_set();
-        self.revalidate_portal();
+        let _ = self.revalidate_portal();
     }
 }
 

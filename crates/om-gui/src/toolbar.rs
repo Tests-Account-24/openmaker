@@ -75,7 +75,7 @@ pub(crate) struct ToolbarContext<'a> {
 impl ToolbarContext<'_> {
     /// A find or omit left part of the table out.
     fn partial(&self) -> bool {
-        self.found_set.is_some_and(|f| f.found < f.total)
+        self.found_set.is_some_and(|f| f.partial)
     }
 
     /// The found-set line: Total or Found, Sorted or Unsorted.
@@ -160,7 +160,7 @@ fn browse(
         column(bar, 335.0, 76.0),
         Icon::ShowAll,
         "Show All",
-        context.partial() && context.records.allows(steps::SHOW_ALL),
+        context.records.allows(steps::SHOW_ALL),
         false,
     )
     .on_disabled_hover_text(disabled_reason("All records are already showing"))

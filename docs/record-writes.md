@@ -70,7 +70,13 @@ FileMaker Pro's order:
   disconnects.
 - An edit is refused when the record's modification count, from the lock
   and from the stored `fc`, differs from the count read when the record was
-  displayed. In a desktop script, a successful single-file record session
+  displayed. A missing `fc` means zero. If a stored count is malformed,
+  OpenMaker still displays that record and its neighbors. It leaves the
+  record's version unknown and refuses edits and deletes with error 306
+  while the count is unreadable, even if the lock would report zero.
+  Other records keep their own version checks. FileMaker Pro's behavior
+  with a malformed count is unmeasured.
+- In a desktop script, a successful single-file record session
   advances the current record's version to the count verified on readback
   for that table and record. This lets a second Set Field after Commit
   Records edit the same record. A refresh, a write to a different record,
@@ -356,7 +362,11 @@ before the record commit writes it.
   store with a value other than the write's own. A preview call naming an
   earlier preview (`ScriptWrite::prepared`) computes it again over the
   cells it gives now, as after a trigger changed one or a vetoed commit:
-  the same id, with what it drew, nothing reserved again.
+  the same id, with what it drew, nothing reserved again. A
+  `Get ( CurrentTimeUTCMilliseconds )` sample it draws then is not the
+  record's until a write or its commit takes it (see the clock paragraph
+  under Limits,
+  [#2162](https://github.com/OpenMaker-Dev/openmaker/issues/2162)).
 - **Values read from other records** (a lookup, a related field, a
   self-join's too, an aggregate of related records, and every field
   computed from one) depend on the window's unsaved records. Before the
@@ -474,13 +484,18 @@ before the record commit writes it.
   afresh at each commit and gives none where a trigger changed it out of
   the measured shape, so a formula reading it is refused with 3 as without
   a preview, never given the preview's number. Outside a transaction the
-  write uses the snapshot up when it sends op71; a refusal before that
-  (a related value list, a privilege) leaves it. In a transaction the held
+  write consumes the snapshot when it sends op71. A refusal before then
+  leaves the snapshot available for a retry. The retry replays the
+  preview's clock samples, those it showed included, excluding any [drawn
+  only by the refused
+  write](https://github.com/OpenMaker-Dev/openmaker/issues/2346).
+  FileMaker Pro's behavior here is unmeasured. In a transaction the held
   record takes the serial numbers at New Record (`hold_new`) and keeps the
   clock, UUID and context for Commit Transaction, also when a later write
   of the transaction changes it (which gives only a record number, when it
-  gives one); a commit that submits uses the preview up, and a reverted or
-  refused one leaves it for the next attempt.
+  gives one). It draws into a copy of the preview's clock samples of its
+  own, so a commit that submits uses the preview up, and a reverted or
+  refused one leaves it, its samples as they were, for the next attempt.
 - **Op71 in a transaction.** The held write sends op71 as New Record does;
   a formula the preview left out is refused by Commit Transaction, before
   op14 or op70, as for any held record (the id stays used).
@@ -566,15 +581,20 @@ before the record commit writes it.
   reach the session (`take_typed_globals`), nothing is previewed and an
   earlier preview's values aren't shown, since the preview would read the
   global's value before it.
-  The script reads a row's fields as typed over the preview, Browse shows
-  the row that way, and the commit's write names the preview. A row whose
-  cells, or whose other unsaved records, changed since (a refused commit,
-  then an edit) is computed again under the same preview; one the provider no longer holds is previewed anew, and a
-  commit naming one is written once more without it. Revert Record, and
-  Delete Portal Row of the row, discard its preview. A Tab or a click into
-  another field and a step's Commit Records preview nothing; neither does
-  a commit without an OnObjectSave trigger: an OnRecordCommit script then
-  still reads the row's auto-entered fields empty.
+  The script and Browse show the typed values over the preview. The
+  commit names that preview. After a refused commit, changing the row
+  or another unsaved record it reads causes the provider to compute the
+  preview again under the same ID. If the provider no longer holds the
+  preview, the row gets a new preview or the commit retries without it.
+  Revert Record and Delete Portal Row discard the row's preview.
+  A [found-set change](https://github.com/OpenMaker-Dev/openmaker/issues/534)
+  that drops the draft also releases its preview, even when a scripted
+  find leaves the found set empty. A manual find with no matches keeps
+  both. Serial numbers already issued stay used.
+  Tab, a click into another field and the Commit Records step do not
+  preview the row. A commit without an OnObjectSave trigger also skips
+  the preview, so OnRecordCommit still reads the row's auto-entered
+  fields as empty.
 - **Unmeasured.** When FileMaker computes a begun portal row's auto-entered
   values and match fields relative to OnObjectSave in an ordinary commit is
   measured only for `Get ( RecordNumber )` ([#277](https://github.com/OpenMaker-Dev/openmaker/issues/277)'s native cases); that a
@@ -1236,10 +1256,42 @@ it. A write's related-value-list check and the values the write holds
 draw from one copy of the record's samples, which the record keeps only
 when the write succeeds: the check judges the samples the write holds,
 and a refused or failed change leaves no sample for a later edit to save
-([#2032](https://github.com/OpenMaker-Dev/openmaker/issues/2032)). What
+([#2032](https://github.com/OpenMaker-Dev/openmaker/issues/2032)). A new
+record's first preview draws the record's samples, as New Record does. A
+preview computed again (`ScriptWrite::prepared`) draws into a copy of
+them, and the record keeps what it drew only as what the window shows.
+The next evaluation of a field that can draw, by the write naming the
+preview, by its commit or by the next preview, takes the sample shown
+for each call it makes instead of drawing a new one, and drops the ones
+shown for calls it does not make. A field left unevaluated because its
+inputs are all empty keeps the samples shown for it, and a later edit
+that makes the call takes them. A field whose calculation failed in the
+preview is left out of it, but the samples it drew are shown, and a
+write making the same call takes them. A field the write leaves to its
+commit, as one reading a related record, keeps the samples shown for it
+until the commit evaluates it. Each write naming the preview draws into a
+copy of the preview's samples of its own, which a held record keeps
+through its edits and commit: a refused write, or a held record reverted
+or refused at its commit, leaves the samples the preview drew and showed
+for the next attempt. Pending reads and the kept stamp
+described below never read a shown sample. So a change written as the
+window showed it stores the value shown, and a sample drawn only for a
+change that is never written is not saved: when the source of that stamp
+was blank at the first preview, a preview computed again that sets it,
+followed by a write that clears it, leaves the stamp empty
+([#2162](https://github.com/OpenMaker-Dev/openmaker/issues/2162)). A
+shown sample is matched by field and call index within the last
+successful preview of the record, whatever branch or input made the
+call. So a write making a different call at the same index takes it
+too: with a formula that makes no call for input C, returns the clock
+for A and the clock plus 100 for B, a preview of C, a preview computed
+again for A, and a write of B save A's sample plus 100. Another preview
+of C before the write leaves nothing shown, and the write draws a new
+sample. This is OpenMaker's choice. Whether FileMaker counts a value the
+window showed but never wrote as drawn is unmeasured, as is what
 FileMaker shows for such a field between edits of an uncommitted new
-record is unmeasured. Applying the same sampling to duplicate, import
-and portal creations is inferred.
+record. Applying the same sampling to duplicate, import and portal
+creations is inferred.
 Evaluating a clock-dependent rule again on an existing record, and
 clock reads in hosted writes, validation and stored calculations, are
 outside this support.
@@ -1540,11 +1592,39 @@ These return error 3 and write nothing:
   inputs, which its helper reads by name; and a repeated filename, whose
   cell and source are checked in the repetition that changes, a clear
   included. Any other formula that names a repeating field is refused
-  when any of its repetitions is unreadable. A value the write gives that
-  cell does not lift the refusal while such a calculation runs
+  when any of its repetitions is unreadable. A value the user enters
+  over the cell in Browse mode, typed, pasted or picked from a value
+  list, replaces that text, and the write's formulas read the value,
+  the cell's own replacing auto-entry included: entering a value over
+  the cell repairs it
   ([#2042](https://github.com/OpenMaker-Dev/openmaker/issues/2042)).
-  These forms have not been seen in FileMaker Pro's output, and what it
-  does with one is unmeasured;
+  That holds for every value of a user's own write, and for the cells a
+  script's write names as the user's own entry (`ScriptWrite::entered`),
+  as the window saves a prepared edit, a portal row or a later
+  repetition. The ordered Date rules still refuse the cell. A
+  script step's value does not, literal or not, on the desktop or on
+  OpenMaker Server: the step's own expression may have read the cell as
+  empty ([#2235](https://github.com/OpenMaker-Dev/openmaker/issues/2235)).
+  Nor does an insert's on the selected portal row (Insert Calculated
+  Result, or Insert Text into a Number), which the entry rules check as
+  the user's entry (`ScriptWrite::typed`, script-runtime.md 13.24), until
+  the user types another value over it. Nor does a step's value that
+  replaces what the user typed into the same cell, as a Set Field on a
+  self-join's row of the window's own record does.
+  The refusal also stays for the field's other repetitions, and for an
+  empty value: OpenMaker has no stored text to compare it with, so it
+  writes no change, and the cell keeps its bytes
+  ([#2264](https://github.com/OpenMaker-Dev/openmaker/issues/2264)). A
+  rule that empties a typed value is refused for the same reason. A
+  lookup does not fire over a value the write gives its field. These
+  forms have not been seen in FileMaker Pro's output, and what it does
+  with one is unmeasured;
+- any write that gives a value to such a cell stored under a key in
+  another form than its field id's own (`00 28` for field 40), or beside
+  another key for the same field, a value the rules enter included (a
+  modification auto-entry): the reader takes both as the field,
+  but the write would replace only the own form's key, leaving the
+  stored node beside the new one;
 - a lookup that would replace formatted text, since the copied value's
   formatting is not read, or text OpenMaker cannot read exactly.
 
@@ -1699,7 +1779,7 @@ for the unsupported operation.
 "Include only related values starting from", file-metadata.md 6.4) is
 checked by the desktop at the commit (`om-provider` `related_lists.rs`).
 - **How:** the list is computed as a choice list computes it
-  (`FileCalc::value_list_entries`, with the session's global values) for
+  (`FileCalc::typed_value_list_items`, with the session's globals) for
   the record as the write leaves it. A changed value not among its values
   is refused with 506. Text compares as the list's field keys it in its
   value index, its index language's form, language 0 being that of the
@@ -1713,12 +1793,13 @@ checked by the desktop at the commit (`om-provider` `related_lists.rs`).
   groups together (case or accents in Unicode raw or standard, `v` and `w`
   in a Swedish file). If a text value matches only by calculation equality,
   the check returns 3 because deduplication may have dropped an exact match.
-  This comparison reads the candidate in the listed field's locale and
-  uses the list owner's collation. The check reparses each rendered list
-  item in the list owner's locale, which can misread a number retaining
-  its original spelling. For example, a US list can read a German `1,500`
-  as 1500 and return 3 for that candidate instead of 506
-  ([#634](https://github.com/OpenMaker-Dev/openmaker/issues/634)). A refusal
+  This comparison reads the candidate in the listed field's locale,
+  keeps the typed value the list used to group its items and uses the
+  list owner's collation. For example, when a US list offers a German
+  number stored as `1,500`, a text field accepts that spelling. Entering
+  `1,5` gives 3 because both spellings mean 1.5. Entering `1500` gives
+  [506](https://github.com/OpenMaker-Dev/openmaker/issues/634) if no
+  other item matches. FileMaker's behavior here is unmeasured. A refusal
   with 3 ends an import (scripting.md). A numeric destination's miss
   returns 506 and skips the row, even if the stored text compares equal.
 - **An existing record** is among its own related records with its
@@ -1854,7 +1935,12 @@ never reads it as empty:
   set, so a formula reading it refuses the import's write. A write routed
   into another file's table answers no layout number there, and reads
   that file's own account set and clock: the calling script's full access
-  is its own file's.
+  is its own file's. For a [new record held through later edits](https://github.com/OpenMaker-Dev/openmaker/issues/1982),
+  the values shown after each edit and the first commit use the same
+  layout number, privilege set and host timestamp. OpenMaker takes them
+  from the latest write to that record, or from its preview if it had
+  one. A non-replacing auto-entry still keeps the value it entered at
+  creation as described above. FileMaker's timing here is unmeasured.
 - OpenMaker Server's scripts: their session's own answers (its window's
   layout, [Full Access] in a step running with full access, the server's
   clock).
@@ -3034,22 +3120,37 @@ application creation plan.
   `0x00000008` can directly read another table's stored Number data
   field in the same file. For the
   [measured unsorted join](re/auto-entry.md#calculations-over-related-fields)
-  the first equality alone selects the record. It joins an ordinary
-  Text field without auto-entry to a stored Text data field. The second
+  the first equality alone selects the record. It joins a Text data
+  field of the written table to a stored Text data field. The second
   joins an indexed stored Text calculation (`0x80000000`) to an
   unvalidated global Text data field that auto-enters a constant
   (`0x00010004`). These three option words must match exactly. A plain
   global or extra index or bookkeeping bits on those fields still
   prevent planning the write. All fields have one repetition.
-  A line of the first key can match a line of the related field.
-  The second key can be empty or span lines. It does not trigger
-  auto-entry on its own. That trigger choice, edits, imports, other
+  The write selects by the first equality only where
+  [ordinary client reads](desktop-client.md#browse-mode) do, so that
+  they return the Number it saved: the relationship is stored from the
+  written table's occurrence to the related one, and the first key has
+  no option bits but index and bookkeeping ones. The trials covered only
+  that shape. Neither a relationship stored the other way round nor a
+  first key with another bit (the replacement bit without a formula, for
+  one) has been measured: reads keep both equalities for them
+  ([#1444](https://github.com/OpenMaker-Dev/openmaker/issues/1444)).
+  The table stays writable. A write that evaluates the auto-entry is
+  refused with 3 naming the related global: creation with either key
+  filled, or an edit to either key that leaves a key filled while the
+  Number is empty. Other edits save, and a saved Number stays, since
+  the auto-entry does not replace it. That either key triggers it for
+  these shapes is OpenMaker's choice, since either may decide the
+  record. In the measured shape a line of the first key can match a
+  line of the related field, and the second key can be empty or span
+  lines. It does not trigger auto-entry on its own. That trigger
+  choice, edits, imports, other
   calculations producing the second key and the first match among
   duplicates are inferred. Only saved values were compared.
   Hosted and routed writes, Server and Go still refuse this rule.
-  [Ordinary client reads](desktop-client.md#browse-mode) also use the first
-  equality alone for the measured relationship. The write planner
-  still checks both stored predicates for each calculation.
+  The write planner still checks both stored predicates for each other
+  calculation.
 - **In a related file** (#1139). For a table of the opened file, the
   related files read by its stored calculations, auto-entered and
   validation calculations, looked-up values and validation value lists

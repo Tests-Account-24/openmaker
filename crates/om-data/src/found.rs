@@ -18,7 +18,7 @@
 //! architecture.md 7); summary and global fields are never criteria.
 
 use std::cmp::Ordering;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use om_collate::DateOrder;
 use om_hbam::DataType;
@@ -182,6 +182,10 @@ pub struct FoundSet {
     /// Every record of the table.
     pub total: u64,
     pub sorted: bool,
+    /// The found set leaves out a record of the table: Show Omitted Only
+    /// would show one. Not `found < total`: an explicit list (Go to List of
+    /// Records) can name a record twice and so match the table's count.
+    pub partial: bool,
 }
 
 /// One table's found set over records held in memory.
@@ -337,15 +341,23 @@ impl MemoryFoundSet {
                 self.sort.clear();
             }
         }
-        let found = self.select(fields, all).len() as u64;
+        let summary = self.summary(fields, all);
         if no_match {
             return Err(no_records());
         }
-        Ok(FoundSet {
-            found,
+        Ok(summary)
+    }
+
+    /// The found set's size and sort over `all`.
+    pub fn summary(&self, fields: &[Field], all: &[Record]) -> FoundSet {
+        let rows = self.select(fields, all);
+        let distinct: HashSet<i64> = rows.iter().map(|r| r.id).collect();
+        FoundSet {
+            found: rows.len() as u64,
             total: all.len() as u64,
             sorted: self.is_sorted(),
-        })
+            partial: distinct.len() < all.len(),
+        }
     }
 }
 

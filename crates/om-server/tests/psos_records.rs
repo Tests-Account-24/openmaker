@@ -69,6 +69,9 @@ const MATCHED: u64 = 7;
 const AMOUNT: u64 = 8;
 const BY_GLOBAL: u64 = 0xd0_0048;
 const BY_INDEXED: u64 = 0xd0_0049;
+/// Tasks::Log, the text field of
+/// `a_calculation_over_a_cell_the_server_cannot_read_is_refused`.
+const LOG: u64 = 47;
 /// The occurrence of Notes related by Tasks::Setting = Task, of
 /// `a_stored_global_match_field_relates_until_the_session_sets_it` and
 /// `an_unreadable_global_key_gives_3_and_repetitions_above_255_relate`.
@@ -76,9 +79,9 @@ const BY_SETTING: u64 = 0xd0_004a;
 /// Tasks::SourceTime (a creation Timestamp), OriginalYear and LiveYear
 /// (Numbers auto-entering `Year ( SourceTime )`, the first without
 /// replacing an existing value), where a test adds them.
-const SOURCE_TIME: u64 = 47;
-const ORIGINAL_YEAR: u64 = 48;
-const LIVE_YEAR: u64 = 49;
+const SOURCE_TIME: u64 = 51;
+const ORIGINAL_YEAR: u64 = 52;
+const LIVE_YEAR: u64 = 53;
 
 fn names() -> NameTable {
     let mut names = fixture::names();
@@ -98,6 +101,7 @@ fn names() -> NameTable {
     names.add_field(NOTES, GATE, "Gate");
     names.add_field(NOTES, MATCHED, "Matched");
     names.add_field(NOTES, AMOUNT, "Amount");
+    names.add_field(TABLE, LOG, "Log");
     names.add_field(TABLE, SOURCE_TIME, "SourceTime");
     names.add_field(TABLE, ORIGINAL_YEAR, "OriginalYear");
     names.add_field(TABLE, LIVE_YEAR, "LiveYear");
@@ -2367,18 +2371,20 @@ fn an_entered_value_a_replacing_calculation_empties_reads_as_stored() {
 /// record 3 an 8-byte header and one chunk, the header counting one byte
 /// more than the chunk holds, and on record 4 a lone surrogate, which is
 /// not masked SCSU. Set Field into Name fails at the commit with 3, and
-/// Log keeps its bytes. So does a duplicate of record 4, which holds the
-/// copied bytes. Record 1, whose Log is empty, takes the value. Record 2
-/// holds the lone surrogate in Raw, a field with no rules, and its
-/// duplicate fails too: Stamp, absent there, auto-enters `Raw & "!"`
-/// without replacing an existing value (0x28), and the value New Record
-/// computed reading the copied Raw as empty is not kept for the commit.
+/// Log keeps its bytes. So does Set Field into Log, whether its value
+/// reads Log or is a literal: the rules do not read a step's value as the
+/// cell's, since its expression may have read the cell as empty
+/// (<https://github.com/OpenMaker-Dev/openmaker/issues/2235>). So does a
+/// duplicate of record 4, which holds the copied bytes. Record 1, whose
+/// Log is empty, takes the value. Record 2 holds the lone surrogate in
+/// Raw, a field with no rules, and its duplicate fails too: Stamp, absent
+/// there, auto-enters `Raw & "!"` without replacing an existing value
+/// (0x28), and the value New Record computed reading the copied Raw as
+/// empty is not kept for the commit.
 #[test]
 fn a_calculation_over_a_cell_the_server_cannot_read_is_refused() {
-    const LOG: u64 = 47;
     const RAW: u64 = 50;
     let mut names = names();
-    names.add_field(TABLE, LOG, "Log");
     names.add_field(TABLE, RAW, "Raw");
     let mut root = tree();
     // Auto-entered calculation (0x8) that replaces an existing value (0x80).
@@ -2419,12 +2425,19 @@ fn a_calculation_over_a_cell_the_server_cannot_read_is_refused() {
         let key = [uint_segment(TABLE), vec![5], serial::encode(record)];
         root.put(&[&key[0], &key[1], &key[2], &cell.segment], cell.clone());
     }
-    // Go to Record First, Last, and Last then Previous.
-    for (id, to) in [(8, &[1][..]), (9, &[2, 3]), (10, &[2])] {
+    // Go to Record First, Last, and Last then Previous, and set a field.
+    let bob = (NAME, "\"Bob\"");
+    for (id, to, (field, value)) in [
+        (8, &[1][..], bob),
+        (9, &[2, 3], bob),
+        (10, &[2], bob),
+        (12, &[2, 3], (LOG, "Log & \"suffix\"")),
+        (13, &[2], (LOG, "\"Typed\"")),
+    ] {
         let mut steps = vec![fixture::on(86, true)];
         steps.extend(to.iter().map(|choice| fixture::go_to_record(*choice)));
         steps.extend([
-            fixture::set_field(NAME, "\"Bob\""),
+            set_field(field, 1, value),
             ScriptStep::new(75),
             exit_with("Get ( RecordID ) & \"|\" & Get ( LastError )"),
         ]);
@@ -2434,7 +2447,7 @@ fn a_calculation_over_a_cell_the_server_cannot_read_is_refused() {
         );
     }
     // Duplicate record 4, then record 2 (Last, Previous, Previous).
-    for (id, to) in [(11, &[2][..]), (12, &[2, 3, 3])] {
+    for (id, to) in [(11, &[2][..]), (14, &[2, 3, 3])] {
         let mut steps = vec![fixture::on(86, true)];
         steps.extend(to.iter().map(|choice| fixture::go_to_record(*choice)));
         steps.extend([
@@ -2461,14 +2474,19 @@ fn a_calculation_over_a_cell_the_server_cannot_read_is_refused() {
         let log = tree.node(&path).and_then(|n| n.child(&uint_segment(LOG)));
         log.map(om_hbam::Cell::from_node)
     };
-    for (script, record, cell) in [(9, 3, &chunked), (10, 4, &undecodable)] {
+    for (script, record, cell) in [
+        (9, 3, &chunked),
+        (10, 4, &undecodable),
+        (12, 3, &chunked),
+        (13, 4, &undecodable),
+    ] {
         let kept = Some(om_hbam::Cell::from_owned(cell));
         assert_eq!(stored(&mut client, record), kept, "{record}");
         assert_eq!(run(&mut client, script).1, format!("{record}|3"));
         assert_eq!(stored(&mut client, record), kept, "{record}");
     }
     assert_eq!(run(&mut client, 11).1, "3");
-    assert_eq!(run(&mut client, 12).1, "3");
+    assert_eq!(run(&mut client, 14).1, "3");
     let records = server::records_of(&mut client, TABLE);
     assert_eq!(records.len(), 4);
     assert_eq!(server::cell(&records, 3, NAME), Some("alpha"));
@@ -2511,14 +2529,14 @@ fn a_calculation_over_a_cell_the_server_cannot_read_is_refused() {
         exit_with("Get ( LastError )"),
     ]);
     root.put(
-        &[&[17], &[5], &uint_segment(13)],
-        script(13, "Duplicate", steps).encode(),
+        &[&[17], &[5], &uint_segment(15)],
+        script(15, "Duplicate", steps).encode(),
     );
     let file = TempFile::from_tree("psos-unread-cell-copied", &root);
     let port = server::start(&file);
     let (mut client, _) = server::logged_in(port, "client");
     let before = server::records_of(&mut client, TABLE);
-    assert_eq!(run(&mut client, 13).1, "0");
+    assert_eq!(run(&mut client, 15).1, "0");
     let after = server::records_of(&mut client, TABLE);
     let (copy, _) = after
         .iter()

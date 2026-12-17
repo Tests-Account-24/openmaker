@@ -1329,6 +1329,7 @@ fn imported_layout_rules_check_custom_function_record_context_before_writes() {
                 cells: [(NAME, Some("Script peer edit".into()))].into(),
                 fields: Default::default(),
                 typed: Default::default(),
+                entered: Default::default(),
                 skip_validation: false,
                 privilege_set: None,
                 record_number: None,
@@ -1435,6 +1436,7 @@ fn imported_layout_edits_commit_on_the_owner_and_return_fresh_calculations() {
         cells: [(COUNT, Some("41".into()))].into(),
         fields: Default::default(),
         typed: Default::default(),
+        entered: Default::default(),
         skip_validation: false,
         privilege_set: None,
         record_number: None,
@@ -1755,6 +1757,7 @@ fn imported_layout_creation_uses_the_owner_engine_and_caller_found_set() {
         cells: Default::default(),
         fields: Default::default(),
         typed: Default::default(),
+        entered: Default::default(),
         skip_validation: false,
         privilege_set: None,
         record_number: None,
@@ -2261,6 +2264,7 @@ fn a_held_related_file_record_and_its_part_stay_with_their_window() {
             cells: Default::default(),
             fields: Default::default(),
             typed: Default::default(),
+            entered: Default::default(),
             skip_validation: false,
             privilege_set: None,
             record_number: None,
@@ -2346,6 +2350,7 @@ fn writes_checked_against_a_related_files_value_list_are_refused_first() {
         cells: cells(),
         fields: Default::default(),
         typed: Default::default(),
+        entered: Default::default(),
         skip_validation: false,
         privilege_set: None,
         record_number: None,
@@ -9466,21 +9471,19 @@ fn a_new_record_of_another_files_layout_stores_the_values_its_preview_showed() {
 /// OpenMaker does not build, so the check is refused (3), not made in the
 /// opened file's English, where `Apfel` is the related `Äpfel`. The same
 /// when the related file's locale record does not decode: its language is
-/// unknown, not English. Num, against a list of the related file's Count,
-/// a number in language 0 too, compares by value as before: `3` is listed.
+/// unknown, not English. Num is a text field checked against Count, a
+/// number whose original spelling and numeric value can both matter.
 #[test]
 fn a_related_files_list_is_compared_in_its_own_files_language() {
     use fixture::{CODE, COUNT};
     const JOB_KEY: u64 = 30;
     const NUM: u64 = 31;
-    let german = om_calc::Locale {
-        language: om_calc::Language::from_id(25),
-        ..om_calc::Locale::en_us()
-    };
     for (tag, locale) in [
-        ("related-list-language", german.to_record()),
-        ("related-list-unreadable-locale", vec![0xff; 3]),
+        ("related-list-language", Some(om_calc::Locale::de_de())),
+        ("related-list-unreadable-locale", None),
     ] {
+        let german = locale.is_some();
+        let locale = locale.map_or_else(|| vec![0xff; 3], |locale| locale.to_record());
         let mut root = fixture::tree(&[], true);
         let mut child = fixture::tree(&[], true);
         reference(&mut root, (REMOTE, "Remote Tasks"), 1, "Related");
@@ -9548,6 +9551,8 @@ fn a_related_files_list_is_compared_in_its_own_files_language() {
         put(&mut root, 1, JOB_KEY, "7");
         put(&mut child, 1, JOB_KEY, "7");
         put(&mut child, 1, NAME, "Äpfel");
+        put(&mut child, 2, JOB_KEY, "7");
+        put(&mut child, 2, COUNT, "1,500");
         let host = Host::new(tag, vec![(ROOT, root), (RELATED, child)]);
         let mut provider = host.open(ROOT);
         provider.calc_schema().unwrap();
@@ -9560,6 +9565,19 @@ fn a_related_files_list_is_compared_in_its_own_files_language() {
             .unwrap_err();
         assert_eq!(refused.code, Some(3), "{tag}: {refused}");
         assert!(refused.message.contains("language"), "{tag}: {refused}");
+        if german {
+            // Num is Text. The German Count stores 1.5 as 1,500. A different
+            // spelling of 1.5 may have been deduplicated, but 1500 cannot be it.
+            for (text, code) in [("1500", 506), ("1,5", 3)] {
+                let error = provider
+                    .update_record(layout, 1, change("Num", text))
+                    .unwrap_err();
+                assert_eq!(error.code, Some(code), "{text}: {error}");
+            }
+            provider
+                .update_record(layout, 1, change("Num", "1,500"))
+                .unwrap();
+        }
         let num = provider.update_record(layout, 1, change("Num", "3"));
         assert!(num.is_ok(), "{tag}: {num:?}");
         provider.close();
@@ -10093,6 +10111,7 @@ fn create_through_related(provider: &mut NativeProvider) -> Result<Option<String
             cells: [(NAME, Some("Write tests".to_owned()))].into(),
             fields: Default::default(),
             typed: Default::default(),
+            entered: Default::default(),
             skip_validation: false,
             privilege_set: None,
             record_number: None,

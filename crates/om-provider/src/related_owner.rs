@@ -548,7 +548,7 @@ impl NativeProvider {
             if let Some(id) = id {
                 owner.mod_counts.remove(&(wire, id));
                 if let Some(seen) = seen {
-                    owner.mod_counts.insert((wire, id), seen);
+                    owner.saw_version((wire, id), seen);
                 }
             }
             Ok((operation(owner, wire)?, wire))
@@ -1678,9 +1678,15 @@ impl NativeProvider {
                 Ok(held
                     .iter()
                     .map(|held| {
-                        (!held.deleted)
-                            .then(|| owner.mod_counts.get(&(held.wire, held.record)).copied())
-                            .flatten()
+                        if held.deleted {
+                            None
+                        } else {
+                            owner
+                                .mod_counts
+                                .get(&(held.wire, held.record))
+                                .copied()
+                                .flatten()
+                        }
                     })
                     .collect::<Vec<_>>())
             })
@@ -2004,12 +2010,15 @@ fn routed_write(
                 &table,
                 &plan,
                 (write.record, write.prepared, om_data::RecordCreation::Other),
-                (&cells, &write.typed),
+                (&cells, &write.typed, &write.entered),
                 write.skip_validation,
                 context,
             )
         }
-        None => owner.hold_script(wire, write.record, (&cells, &write.typed), owner_context),
+        None => {
+            let cells = (&cells, &write.typed, &write.entered);
+            owner.hold_script(wire, write.record, cells, owner_context)
+        }
     }
 }
 

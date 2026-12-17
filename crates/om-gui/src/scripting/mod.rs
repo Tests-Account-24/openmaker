@@ -498,8 +498,10 @@ pub(crate) struct WindowUpdate {
     /// The current record's stored values of the drafted fields, so the UI
     /// can show the drafts before its page arrives.
     pub originals: FieldChanges,
-    /// A find, omit or sort changed the found set.
-    pub found_set: Option<om_data::found::FoundSet>,
+    /// A find, omit or sort changed the found set: its size and sort, or
+    /// `None` when the window went to another table's layout since, which
+    /// that size does not describe.
+    pub found_set: Option<Option<om_data::found::FoundSet>>,
     /// A window the script does not work in now (Set Window Title of a
     /// named window, the window Select Window or New Window leaves): the
     /// UI shows the change where the window is, without bringing it to
@@ -733,10 +735,10 @@ pub(crate) enum Answer {
     CloseWindow(Result<(), String>),
     /// Whether the target file's windows can close without losing a layout draft.
     CloseFile(Result<(), String>),
-    /// Continue a paused script from the window as the user left it.
-    Resume(Box<WindowState>),
-    /// The script's window when a pause ends, if still open.
-    PauseWindow(Option<Box<WindowState>>),
+    /// Continue from the chosen window, with its file's other windows.
+    Resume(Box<WindowState>, Vec<WindowState>),
+    /// The paused window, if still open, and its file's other windows.
+    PauseWindow(Option<Box<WindowState>>, Vec<WindowState>),
     /// Cancel with the paused window's edits, if it is still open.
     CancelPause(Option<Box<WindowState>>),
 }

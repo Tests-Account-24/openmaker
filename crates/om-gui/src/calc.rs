@@ -129,6 +129,20 @@ pub(crate) fn field_denied(schema: &CalcSchema, spec: &FieldSpec, portal: Option
     access.is_some_and(|access| access.hides_field_id(ids.0, ids.1))
 }
 
+/// Whether the account's custom set gives the records through layout
+/// `layout` no access ([`Evaluator::layout_masked`], which calls it; the
+/// scorecard reads it too).
+pub(crate) fn layout_masked(schema: &CalcSchema, layout: u64) -> bool {
+    schema
+        .authenticated_account
+        .set_access
+        .as_ref()
+        .is_some_and(|access| {
+            access.shows_layout(layout)
+                && access.layout_records(layout) == om_data::host::privilege_set::AccessLevel::No
+        })
+}
+
 type ObjectKey = (u64, u64, u64, Option<PortalRow>);
 
 /// A field's list as a hosted file's host lists it: asked for when a control
@@ -3564,15 +3578,7 @@ impl<'a> Evaluator<'a> {
     /// `<No Access>`, while a script still reads and writes the record as
     /// the table's rules allow (#707's reading).
     pub fn layout_masked(&self) -> bool {
-        self.schema
-            .authenticated_account
-            .set_access
-            .as_ref()
-            .is_some_and(|access| {
-                access.shows_layout(self.layout)
-                    && access.layout_records(self.layout)
-                        == om_data::host::privilege_set::AccessLevel::No
-            })
+        layout_masked(self.schema, self.layout)
     }
 
     /// Whether field `spec` of the creation row of a portal of

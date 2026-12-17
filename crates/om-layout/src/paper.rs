@@ -1,18 +1,65 @@
 //! File-scoped paper preferences, independent of layout margins and renderer.
 use crate::{pagination::PageSize, Layout, Rect};
 
-/// The printable margins a layout prints within when Layout Setup's "Use
-/// fixed page margins" is off: the printer's. FileMaker Pro 26 for macOS
-/// prints the starter layouts, which have it off, at these (top 18, bottom 40,
-/// left and right 18 points) on US Letter with Any Printer (layout-model.md
-/// 4.1). OpenMaker has no printer and uses them for every paper.
-pub fn printer_margins() -> Rect {
-    Rect {
-        top: 18.0,
-        left: 18.0,
-        bottom: 40.0,
-        right: 18.0,
-        ..Rect::default()
+/// A paper Page Setup names, as FileMaker Pro 26 for macOS stores it with
+/// "Format For" Any Printer (file-format.md 3.8): the upright sheet in
+/// whole points, and the printer's bottom margin on it. The printer's
+/// other margins are [`SIDE_MARGIN`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Paper {
+    pub name: &'static str,
+    pub width: f64,
+    pub height: f64,
+    pub bottom_margin: f64,
+}
+
+/// The printer's top, left and right margins on every paper, in points
+/// (file-format.md 3.8).
+const SIDE_MARGIN: f64 = 18.0;
+
+/// Page Setup's papers, in its menu's order. Every size and margin is
+/// what Pro stored for it at Page Setup's OK [O,
+/// [#960](https://github.com/OpenMaker-Dev/openmaker/issues/960)]: its A4,
+/// A3 and A5 are the ISO sizes rounded to whole points.
+pub const PAPERS: [Paper; 6] = [
+    Paper::new("US Letter", 612.0, 792.0, 40.0),
+    Paper::new("US Legal", 612.0, 1008.0, 40.0),
+    Paper::new("Tabloid", 792.0, 1224.0, 18.0),
+    Paper::new("A4", 595.0, 842.0, 41.0),
+    Paper::new("A3", 842.0, 1191.0, 18.0),
+    Paper::new("A5", 420.0, 595.0, 18.0),
+];
+
+impl Paper {
+    const fn new(name: &'static str, width: f64, height: f64, bottom_margin: f64) -> Self {
+        Self {
+            name,
+            width,
+            height,
+            bottom_margin,
+        }
+    }
+
+    /// The paper an upright `width` x `height` sheet is: the one it is
+    /// within half a point of each way. So the exact ISO sizes OpenMaker
+    /// offered before, 595.2756 x 841.8898 for A4, still read as the papers
+    /// they round to, as Pro too names them (file-format.md 3.8; Pro then
+    /// stores them as custom papers at its next OK). No two papers are
+    /// within a point of each other.
+    ///
+    /// The sheet is measured as a page format stores it, its right and
+    /// bottom edges f32s [`SIDE_MARGIN`] inside its width and height
+    /// ([`PaperSettings::common_format`]), so a sheet names the paper it
+    /// reads back as, and keeps that paper's margins across a save and a
+    /// reopen: 595.49999 wide stores the edge 577.5 and reads back 595.5,
+    /// so it is no A4 before the save either. The sheet itself is not
+    /// rounded.
+    pub fn of(width: f64, height: f64) -> Option<&'static Paper> {
+        let stored = |side: f64| f64::from((side - SIDE_MARGIN) as f32) + SIDE_MARGIN;
+        let (width, height) = (stored(width), stored(height));
+        PAPERS
+            .iter()
+            .find(|p| (width - p.width).abs() < 0.5 && (height - p.height).abs() < 0.5)
     }
 }
 
@@ -80,18 +127,44 @@ impl PaperSettings {
         Ok(())
     }
 
+    /// The paper Page Setup names this sheet, if any ([`Paper::of`]).
+    pub fn paper(&self) -> Option<&'static Paper> {
+        Paper::of(self.width, self.height)
+    }
+
+    /// The printable margins a layout prints within on this sheet when
+    /// Layout Setup's "Use fixed page margins" is off: the printer's, in
+    /// sheet points. FileMaker Pro 26 for macOS with Any Printer stores
+    /// them in the page setup, prints the starter layouts, which have the
+    /// box off, within them on US Letter, and shows them in Layout Setup
+    /// (layout-model.md 4.1, 4.2): 18 points, with the bottom one the
+    /// paper's ([`PAPERS`]), and 18 for a custom paper (file-format.md
+    /// 3.8). They are the same in either orientation, which Pro's are not
+    /// ([#2226](https://github.com/OpenMaker-Dev/openmaker/issues/2226)).
+    pub fn printer_margins(&self) -> Rect {
+        Rect {
+            top: SIDE_MARGIN,
+            left: SIDE_MARGIN,
+            bottom: self
+                .paper()
+                .map_or(SIDE_MARGIN, |paper| paper.bottom_margin),
+            right: SIDE_MARGIN,
+            ..Rect::default()
+        }
+    }
+
     /// This setup as the `Comm` chunk of a page format (script-steps.md
     /// 11.6, file-format.md 3.8): the tag, its u32 length 29, the
     /// orientation (0 portrait, 2 landscape), then big-endian f32s: the
     /// scale, the sheet upright around the printable origin (left, top,
     /// right, bottom), and the printable size in the page's orientation,
     /// divided by the scale. The printable area is inside the
-    /// [`printer_margins`], so US Letter gives the bytes FileMaker Pro for
-    /// macOS stores with Any Printer, in either orientation. Other papers
-    /// keep OpenMaker's own sheet and margins, which Pro reads as they are
-    /// (its A4 is 595 x 842, with a 41-point bottom margin; #960).
+    /// [`Self::printer_margins`], so each of [`PAPERS`] gives the bytes
+    /// FileMaker Pro for macOS stores for it with Any Printer, and another
+    /// sheet the ones Pro stores for a custom paper of its size at Page
+    /// Setup's OK. Pro reads any of them whole.
     pub fn common_format(&self) -> [u8; 37] {
-        let m = printer_margins();
+        let m = self.printer_margins();
         let (across, down) = (
             self.width - m.left - m.right,
             self.height - m.top - m.bottom,
@@ -178,7 +251,7 @@ impl PaperSettings {
                 }
             }
             None => {
-                let m = printer_margins();
+                let m = self.printer_margins();
                 Rect {
                     top: m.top / self.scale,
                     left: m.left / self.scale,

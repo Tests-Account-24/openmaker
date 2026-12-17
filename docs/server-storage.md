@@ -1103,9 +1103,11 @@ A walk writes pages at offsets. Before writing, Unix checks for
 `O_APPEND` and Windows checks the access granted to the open handle.
 Windows refuses a handle with `FILE_APPEND_DATA` but no `FILE_WRITE_DATA`.
 If the query fails, the export stops with the I/O error. The export starts
-at the first byte and checks the final length. Windows has no folder
-descriptors here. Exports to a folder and backups remain unsupported
-on Windows. Memory is what the kernel's copy takes, or what the writer
+at the first byte and checks the final length. On Windows the backup
+writer creates each file exclusively through its open directory handle
+inside the unfinished backup. It flushes the file and its directory.
+Other Windows folder exports remain unsupported.
+Memory is what the kernel's copy takes, or what the writer
 and reader hold (a few pages and the open key path) and a page of the
 view's walk. It does not grow with file size.
 
@@ -1610,10 +1612,14 @@ hosted, as the other causes are: a file whose permissions change while it
 is hosted is served as it was hosted until it is closed and opened again
 or the server restarts (a file made unwritable is still replaced by the
 next save; a folder made unwritable fails the next save, as any save that
-cannot write its copy does). On Windows the entry has no identity here, so
-it is not verified to be the file loaded, and only the read-only attributes
-of the file and of its folder are looked at; the access control lists are
-not read ([#851](https://github.com/OpenMaker-Dev/openmaker/issues/851)).
+cannot write its copy does). On Windows the hosted file check uses the
+file's read-only attribute and does not verify its identity or file access
+control list ([#851](https://github.com/OpenMaker-Dev/openmaker/issues/851)).
+For both hosted and local files, Windows checks the right to
+create a file in the folder when OpenMaker opens the directory requesting
+`FILE_ADD_FILE`. This creates no entry and works even when the folder
+itself has the read-only attribute. The check has not been verified with
+backup or restore privileges enabled.
 Serving read-only a file the server's user may not write is what FileMaker
 Server does [O]: FileMaker Server 26.0.3 opened a file of mode 444 owned by
 its user with event 18 `Opened database "<name>" read only.`, listed it
@@ -3280,10 +3286,14 @@ rule 4 (section 2), and `submit` reads it for every operation
   does everything that follows from it (a commit's records are released);
   and the file takes no more changes (below).
 
-On Windows the server opens the directory for writing with
-`FILE_FLAG_BACKUP_SEMANTICS` and calls `sync_all` on that handle. If the
-open or the flush fails, the outcome is unknown even when flushing the
-file itself succeeded.
+On Windows the server reopens the directory by path with
+`FILE_FLAG_BACKUP_SEMANTICS` and requests the same `FILE_ADD_FILE`
+right as the check at open. In a local Windows trial, a directory that
+allowed new files but denied new subdirectories could be flushed with
+this right. Asking for generic write access failed with error 5.
+If opening the directory or calling `sync_all` fails, the outcome is
+unknown even when flushing the file itself succeeded. Durability across
+a crash has not been measured on Windows.
 
 After the rename nothing takes the change back. The save records that it
 replaced the file, and that its outcome is unknown until the folder's
