@@ -39,8 +39,9 @@ struct Server {
     /// reads a row's Stamped through ExecuteSQL, PanelLength (18), the
     /// length of `Get ( TriggerCurrentPanel )`, Secret (19), stored and
     /// unavailable on every row, Remembered (21), which keeps Restamped's
-    /// query in `$$remember`, and First (23), the first record's Numbered
-    /// (22, `Get ( RecordNumber )`).
+    /// query in `$$remember`, FirstCaption (23), the first record's Text
+    /// and Numbered (22, `Get ( RecordNumber )`), and Recorded (24), which
+    /// keeps the row's `Get ( RecordID )` in `$$remember`.
     report_variables: bool,
     scripts: BTreeMap<String, Vec<Script>>,
     rows: BTreeMap<String, String>,
@@ -241,9 +242,15 @@ impl Provider {
                 (22, "Numbered", ValueType::Number, "Get ( RecordNumber )"),
                 (
                     23,
-                    "First",
-                    ValueType::Number,
-                    "GetNthRecord ( Numbered ; 1 )",
+                    "FirstCaption",
+                    ValueType::Text,
+                    r#"GetNthRecord ( Text ; 1 ) & " / record " & GetNthRecord ( Numbered ; 1 )"#,
+                ),
+                (
+                    24,
+                    "Recorded",
+                    ValueType::Text,
+                    r#"Let ( $$remember = Get ( RecordID ) ; "Safe" )"#,
                 ),
             ] {
                 let mut cx = om_data::formula::Context::new(schema.names());

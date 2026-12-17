@@ -1771,20 +1771,10 @@ fn sliding_address_blocks_close_up_and_resize_parts_in_pdf_print_and_preview_pag
     // ScriptName )` through ExecuteSQL, where the script does not answer:
     // a condition reading Self refuses, as it would with the query in its
     // own formula. Remembered keeps that query's answer in `$$remember`,
-    // which a condition then reads instead of Self. First is the first
-    // record's `Get ( RecordNumber )`, which the printed text answers with
-    // the report row's number, so on row 2 it prints 2 where the checked
-    // host's Self would be 1.
-    for (key, rule) in [
-        (17, r#"Get ( ScriptName ) = "Run" and Self = "by:Run""#),
-        (
-            21,
-            r#"If ( Get ( ScriptName ) = "Run" ; $$remember = "by:Run" ; Self = "other" )"#,
-        ),
-        (23, "Self = 1"),
-    ] {
-        let mut queried = sliding_document();
-        let notes = (queried.layout.objects.objects.iter_mut())
+    // which a condition then reads instead of Self.
+    let bound = |key, rule: &str| {
+        let mut document = sliding_document();
+        let notes = (document.layout.objects.objects.iter_mut())
             .find(|o| o.id == 55)
             .unwrap();
         let spec = notes
@@ -1796,9 +1786,18 @@ fn sliding_address_blocks_close_up_and_resize_parts_in_pdf_print_and_preview_pag
             .unwrap();
         spec.field_key = key;
         notes.calcs.conditions[0].formula = Some(conditional_formula(rule));
+        document
+    };
+    for (key, rule) in [
+        (17, r#"Get ( ScriptName ) = "Run" and Self = "by:Run""#),
+        (
+            21,
+            r#"If ( Get ( ScriptName ) = "Run" ; $$remember = "by:Run" ; Self = "other" )"#,
+        ),
+    ] {
         {
             let mut server = c.server.lock().unwrap();
-            server.refresh_render = Some(queried);
+            server.refresh_render = Some(bound(key, rule));
             server.report_variables = true;
         }
         c.session.s.file.schema = None;
@@ -1819,7 +1818,7 @@ fn sliding_address_blocks_close_up_and_resize_parts_in_pdf_print_and_preview_pag
     left.layout.objects.objects[2].flags |= om_layout::sliding::LEFT;
     c.server.lock().unwrap().refresh_render = Some(left);
     c.session.s.file.rendered.clear();
-    c.run_in(state);
+    c.run_in(state.clone());
     assert!(c.result().starts_with("3|3|3|"), "{}", c.result());
     assert!(crate::scripting::host::last_failure()
         .as_deref()
@@ -1833,6 +1832,33 @@ fn sliding_address_blocks_close_up_and_resize_parts_in_pdf_print_and_preview_pag
         .events
         .iter()
         .any(|e| e.ends_with(":write") || e.contains(":found:")));
+
+    // A format reads the variables its field's one evaluation leaves,
+    // whether or not it reads Self: Recorded keeps each row's `Get (
+    // RecordID )` in `$$remember`, so every row's Notes prints at 10 pt.
+    let mut recorded = bound(24, "$$remember = Get ( RecordID )");
+    let notes = (recorded.layout.objects.objects.iter_mut())
+        .find(|o| o.id == 55)
+        .unwrap();
+    notes.flags &= !om_layout::sliding::RESIZE_PART;
+    {
+        let mut server = c.server.lock().unwrap();
+        server.refresh_render = Some(recorded);
+        server.report_variables = true;
+    }
+    c.session.s.file.schema = None;
+    c.session.s.file.rendered.clear();
+    c.run_in(state);
+    assert!(c.result().starts_with("0|0|0|"), "{}", c.result());
+    let text = String::from_utf8_lossy(&std::fs::read(&path).unwrap()).into_owned();
+    let size = |at: usize| {
+        let set = text[..at].rfind(" Tf").unwrap();
+        text[..set].rsplit(' ').next().unwrap()
+    };
+    let sizes: Vec<_> = (text.match_indices(&shown_text("Safe")))
+        .map(|(at, _)| size(at))
+        .collect();
+    assert_eq!(sizes, ["10"; 9]);
 }
 
 /// Sliding left closes up a line, as Claris describes it: a field set to
@@ -2730,10 +2756,16 @@ fn conditional_formatting_and_hide_conditions_follow_the_printed_record() {
     // nor the report answers still refuses, keeping the last PDF, also
     // where a calculation field that ExecuteSQL reads asks for it: the
     // query evaluates that field on a host with no script answers.
+    // The names, or the first record's name with the report row's number
+    // (FirstCaption), which is never row 2's.
     let rows = |path: &std::path::Path| {
         let pdf = String::from_utf8_lossy(&std::fs::read(path).unwrap()).into_owned();
+        assert!(text_origins(&pdf, 3, "Row 07 - café / record 2").is_empty());
         (1..=9)
-            .map(|n| text_origins(&pdf, 3, &format!("Row {n:02} - café")).len())
+            .map(|n| {
+                text_origins(&pdf, 3, &format!("Row {n:02} - café")).len()
+                    + text_origins(&pdf, 3, &format!("Row 07 - café / record {n}")).len()
+            })
             .sum::<usize>()
     };
     let window = || WindowState {
@@ -2745,54 +2777,84 @@ fn conditional_formatting_and_hide_conditions_follow_the_printed_record() {
     let scripted = output.join("scripted.pdf");
     // A parameter calculated from a field the account cannot read is no
     // answer, read directly or copied into a variable, and neither is the
-    // field's own read (`IsValid` would answer 0).
+    // field's own read (`IsValid` would answer 0). Self is the text that
+    // prints, which the checked host would answer otherwise for
+    // FirstCaption on object 3. Remembered on object 4 keeps a
+    // query's answer without the script's in `$$remember`: once it has,
+    // no checked condition takes the variables for FileMaker's.
     let failed = r#"Rows::Secret & "arg""#;
-    for (parameter, source, error, printed) in [
+    for (parameter, source, bind, error, printed) in [
         (
             r#""Private""#,
             r#"Get ( ScriptName ) = "Report" and Get ( ScriptParameter ) = "Private""#,
+            None,
             "0",
             0,
         ),
         (
             r#""Private""#,
             r#"Get ( ScriptName ) = "Report" and GetValue ( ExecuteSQL ( "SELECT \"Stamped\" FROM \"Rows\"" ; "" ; "" ) ; 1 ) = "by:Report""#,
+            None,
             "3",
             0,
         ),
         (
             r#""Private""#,
             r#"Get ( ScriptName ) = "Run" or Get ( ScriptParameter ) = "Public""#,
+            None,
             "0",
             9,
         ),
         (
             r#""Private""#,
             r#"Get ( TriggerKeystroke ) = "Private""#,
+            None,
             "3",
             9,
         ),
         (
             failed,
             r#"Get ( ScriptName ) = "Report" and Get ( ScriptParameter ) = "Private""#,
+            None,
             "3",
             9,
         ),
         (
             failed,
             r#"Get ( ScriptName ) = "Report" and $copy = "Private""#,
+            None,
             "3",
             9,
         ),
         (
             r#""Private""#,
             r#"Get ( ScriptName ) = "Report" and IsValid ( Rows::Secret )"#,
+            None,
             "3",
             9,
         ),
+        (
+            r#""Private""#,
+            r#"Get ( ScriptName ) = "Report" and Self = "Row 07 - café / record 2""#,
+            Some((2, 23)),
+            "0",
+            8,
+        ),
+        (
+            r#""Private""#,
+            r#"Get ( ScriptName ) = "Report" and $$remember = "by:Report""#,
+            Some((3, 21)),
+            "3",
+            8,
+        ),
     ] {
         let mut report = conditional_document();
-        report.layout.objects.objects[2].calcs.hide = Some(conditional_formula(source));
+        let objects = &mut report.layout.objects.objects;
+        objects[2].calcs.hide = Some(conditional_formula(source));
+        if let Some((object, key)) = bind {
+            let field = objects[object].field_obj.as_mut().unwrap();
+            field.field_spec.as_mut().unwrap().field_key = key;
+        }
         let names = Arc::new(Mutex::new(Server {
             report_variables: true,
             ..Default::default()

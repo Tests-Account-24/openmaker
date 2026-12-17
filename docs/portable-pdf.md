@@ -143,8 +143,8 @@ read.
   directly, also take the script's `Get` answers, such as
   `Get ( ScriptName )`. A calculation field that ExecuteSQL or a summary
   evaluates runs on a host of its own without them: in a hide condition
-  or a shrinking field's format (also through the field's `Self`) such a
-  read refuses output. In the report's text the selector takes the
+  or a shrinking field's format (also through an object's `Self`, or a
+  variable a printed object assigned) such a read refuses output. In the report's text the selector takes the
   session's answer outside a script: empty for most, and panel 0 (`"0\r"`)
   for `Get ( TriggerCurrentPanel )` and `Get ( TriggerTargetPanel )`, also
   inside a trigger ([Hide object when](#hide-object-when)). A Print a
@@ -1234,10 +1234,14 @@ FileMaker Pro in one trailing grand summary (layout-model.md 5.8).
 Other record contexts, spacing elsewhere, sorted rows, field objects,
 `Self`, row numbers, Preview and physical printing are inferred.
 
-Each hide condition reads a snapshot of the report's variables.
-Assignments within that evaluation stay local to it. This lets a
-calculation that waits for data run again without applying side effects
-twice. FileMaker's handling of these assignments is unmeasured.
+Each hide condition reads a snapshot of the report's variables as they
+were before its object. Assignments within that evaluation stay local to
+it. This lets a calculation that waits for data run again without
+applying side effects twice. In PDF and Print output, a condition that
+may read `Self` takes it from the one evaluation of the object that also
+prints it: `Self` is the text, or a field object's value, that prints. If
+the object hides, that evaluation's assignments are undone. FileMaker's
+handling of these assignments is unmeasured.
 
 When a script step saves or prints the report, the conditions (with a
 shrinking field's conditional formats and the report's other
@@ -1271,8 +1275,12 @@ the script answers as unknown, even one its session answers otherwise:
 in a trigger, `Get ( TriggerCurrentPanel )` and
 `Get ( TriggerTargetPanel )` would give the answers outside any trigger.
 An unstored calculation field the condition reads directly evaluates on
-the condition's own host and takes the script's answers. A shrinking
-field's conditional formats read its `Self` on that host too
+the condition's own host and takes the script's answers. `Self` keeps
+what its evaluation read: an unknown answer there, or a failed field
+read, leaves a condition that reads `Self` unknown. When the evaluation
+of any printed object reads an unknown answer and assigns a variable,
+every later hide condition and checked conditional format of the report
+is unknown, whether or not it reads that variable
 ([conditional formatting](#conditional-formatting)).
 
 Preview waits for pending reads. A failed read, an unknown answer
@@ -1326,14 +1334,10 @@ shows them, record by record:
   the same snapshot and read checks as hide conditions.
   A failed read or an unknown answer, including an unavailable script
   selector, stops output with error 3 even if the formula returns a value.
-  When a condition may read `Self`, the field's text is read once for both
-  the format and the printing, and the conditions start from the
-  variables as they were before it. The checked host reads `Self` again.
-  As in Browse, what that read besides data counts only for a condition
-  that reads `Self`, but if it also set a variable, the format refuses.
-  A `Self` other than the value that prints also counts as unknown: a
-  volatile function, or `Get ( RecordNumber )` inside `GetNthRecord`,
-  which the printed text answers with the report row's number.
+  In PDF and Print output each object is evaluated once for its formats
+  and its printing: the conditions read its value as `Self`, with what
+  that evaluation read, and the variables as it leaves them, whether or
+  not they read `Self`.
 
 Refused (error 3, before any output file or print job):
 

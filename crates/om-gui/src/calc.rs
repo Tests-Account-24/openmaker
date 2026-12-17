@@ -3114,7 +3114,7 @@ impl<'a> Evaluator<'a> {
         let (result, reads) = self
             .report_eval(context.page as u64)
             .with_host_reads(|host| {
-                visibility::hidden(host, object, self.occurrence, record, context)
+                visibility::hidden(host, object, self.occurrence, record, context, None)
             })
             .ok_or_else(|| ReportError {
                 code: -1,

@@ -371,6 +371,26 @@ impl<'a> FileCalc<'a> {
         }
     }
 
+    /// This data for a host with `Get` answers of its own that prints a
+    /// script step's report (a client's): what the calculations evaluated
+    /// on hosts of their own (a summary's inputs, a field ExecuteSQL reads)
+    /// read besides data goes to `reads`, and their read of a selector
+    /// `script` answers counts as unknown, as for [`FileHost::answer_script`].
+    pub fn reporting<'b>(
+        self,
+        reads: &'b Cell<HostReads>,
+        script: Option<&'b om_scripts::runtime::ScriptState>,
+    ) -> FileCalc<'b>
+    where
+        'a: 'b,
+    {
+        FileCalc {
+            reads: Some(reads),
+            script,
+            ..self
+        }
+    }
+
     fn record_reads(&self, reads: HostReads) {
         if let Some(target) = self.reads {
             target.set(target.get().union(reads));
@@ -991,16 +1011,6 @@ impl<'a> FileHost<'a> {
     /// Include nested summary inputs and cached summary dependencies.
     pub fn read_provenance(&self) -> HostReads {
         self.reads.union(self.nested_reads.get())
-    }
-
-    /// What the evaluations so far read ([`Self::read_provenance`]),
-    /// leaving none: a caller that reads an object's Self first keeps
-    /// those reads for [`Self::self_reads`], as Browse does.
-    pub fn take_reads(&mut self) -> HostReads {
-        let reads = self.read_provenance();
-        self.reads = HostReads::default();
-        self.nested_reads.set(HostReads::default());
-        reads
     }
 
     /// Answer the `Get` selectors of the script whose step evaluates here
