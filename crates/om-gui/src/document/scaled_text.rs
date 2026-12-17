@@ -197,8 +197,8 @@ pub(super) fn layout_galley(fonts: &mut FontsView<'_>, job: LayoutJob, scale: f3
     let Some(forced_job) = force_logical_rows(&scaled_job, &original) else {
         return original;
     };
-    let edges = edges(&original);
     let sections = sections(&logical_job, &original);
+    let reshaped = reshaped(&original, &sections);
     let sizes: Vec<u32> = (sections.iter())
         .map(|&at| scaled_job.sections[at].format.font_id.size.to_bits())
         .collect();
@@ -217,7 +217,7 @@ pub(super) fn layout_galley(fonts: &mut FontsView<'_>, job: LayoutJob, scale: f3
     let Some(atlas) = CACHE.with(|cache| {
         admit(&mut cache.borrow_mut(), &marker, data, before, |atlas| {
             let fits = |atlas: &Atlas, used: f32| {
-                let needed = demand(&original, &edges, &sizes, scale, side, atlas) / side;
+                let needed = demand(&original, &reshaped, &sizes, scale, side, atlas) / side;
                 needed == 0.0 || used + needed <= atlas.limit
             };
             if fits(atlas, before) {
@@ -227,7 +227,7 @@ pub(super) fn layout_galley(fonts: &mut FontsView<'_>, job: LayoutJob, scale: f3
                 fonts,
                 &logical_job,
                 &original,
-                &edges,
+                &reshaped,
                 &sections,
                 atlas.limit,
             );
@@ -263,11 +263,11 @@ pub(super) fn layout_galley(fonts: &mut FontsView<'_>, job: LayoutJob, scale: f3
             return;
         }
         // Glyph for glyph, the zoomed rasters are the 100% ones' when the
-        // text is.
+        // text is, but for glyphs that may have been shaped otherwise.
         let plain = original.rows.iter().flat_map(|row| &row.glyphs);
         let zoomed = scaled.rows.iter().flat_map(|row| &row.glyphs);
-        for (((a, b), &edge), &size) in plain.zip(zoomed).zip(&edges).zip(&sizes) {
-            if !edge && !a.uv_rect.is_nothing() && !b.uv_rect.is_nothing() {
+        for (((a, b), &reshaped), &size) in plain.zip(zoomed).zip(&reshaped).zip(&sizes) {
+            if !reshaped && !a.uv_rect.is_nothing() && !b.uv_rect.is_nothing() {
                 atlas.join((size, a.uv_rect.min), (size, b.uv_rect.min), true);
             }
         }
@@ -408,11 +408,11 @@ fn admit(
     fit(atlas).then_some(atlas.id)
 }
 
-/// Sets of `original`'s 100% rasters (glyphs not next to a wrap, `edges`)
-/// that are one glyph at different subpixel offsets: a character's own
-/// glyph, which laying the character out alone at each offset finds. It is
-/// looked for where it saves most, for characters drawn more often than
-/// there are offsets, from more than one 100% raster, most drawn first.
+/// Sets of `original`'s 100% rasters (of glyphs not [`reshaped`]) that are
+/// one glyph at different subpixel offsets: a character's own glyph, which
+/// laying the character out alone at each offset finds. It is looked for
+/// where it saves most, for characters drawn more often than there are
+/// offsets, from more than one 100% raster, most drawn first.
 ///
 /// A character laid out alone may be rasterized anew, so each is laid out
 /// only while a raster of the largest size epaint keeps still fits in the
@@ -423,14 +423,14 @@ fn alike(
     fonts: &mut FontsView<'_>,
     job: &LayoutJob,
     original: &Galley,
-    edges: &[bool],
+    reshaped: &[bool],
     sections: &[usize],
     limit: f32,
 ) -> Vec<(usize, Vec<[u16; 2]>)> {
     let mut seen: HashMap<_, (usize, Vec<_>)> = HashMap::new();
     let glyphs = original.rows.iter().flat_map(|row| &row.glyphs);
-    for ((glyph, &edge), &section) in glyphs.zip(edges).zip(sections) {
-        if !edge && !glyph.uv_rect.is_nothing() {
+    for ((glyph, &reshaped), &section) in glyphs.zip(reshaped).zip(sections) {
+        if !reshaped && !glyph.uv_rect.is_nothing() {
             let (count, rasters) = seen.entry((section, glyph.chr)).or_default();
             *count += 1;
             if !rasters.contains(&glyph.uv_rect.min) {
@@ -490,18 +490,26 @@ fn sections(job: &LayoutJob, galley: &Galley) -> Vec<usize> {
     sections
 }
 
-/// Whether each of `galley`'s glyphs, in order, is next to a line break the
-/// text wrapped at: it was shaped with the other row's glyphs beside it,
-/// and the zoomed layout's forced rows are shaped apart.
-fn edges(galley: &Galley) -> Vec<bool> {
-    let mut edges = Vec::new();
+/// Whether each of `galley`'s glyphs, in order, may be another glyph in the
+/// zoomed layout's forced rows than its 100% raster shows, given the section
+/// each is in. epaint shapes a section's text between hard line breaks as a
+/// whole (`text_layout.rs`), and a font's contextual forms and ligatures
+/// reach across spaces, by as far as the font says (Inter raises `+`
+/// between capitals). The forced rows shape such text on either side of a
+/// line it wrapped at apart, so any glyph of it may change. Other text is
+/// shaped from the same characters with the same neighbors both times.
+fn reshaped(galley: &Galley, sections: &[usize]) -> Vec<bool> {
+    let (mut texts, mut paragraph) = (Vec::new(), 0);
     for (index, row) in galley.rows.iter().enumerate() {
-        let after = index > 0 && !galley.rows[index - 1].ends_with_newline;
-        let before = index + 1 < galley.rows.len() && !row.ends_with_newline;
-        let last = row.glyphs.len().saturating_sub(1);
-        edges.extend((0..row.glyphs.len()).map(|at| (at == 0 && after) || (at == last && before)));
+        texts.extend(std::iter::repeat_n((paragraph, index), row.glyphs.len()));
+        paragraph += usize::from(row.ends_with_newline);
     }
-    edges
+    let texts: Vec<_> = (texts.into_iter().zip(sections))
+        .map(|((paragraph, row), &section)| ((section, paragraph), row))
+        .collect();
+    (texts.chunk_by(|a, b| a.0 == b.0))
+        .flat_map(|text| std::iter::repeat_n(text[0].1 != text[text.len() - 1].1, text.len()))
+        .collect()
 }
 
 /// The most atlas height, in texels, laying out `original`'s glyphs zoomed
@@ -513,8 +521,8 @@ fn edges(galley: &Galley) -> Vec<bool> {
 /// its 100% raster's position does ([`Atlas::join`]). The glyphs drawn from
 /// one 100% raster to one size are zoomed to at most one raster per
 /// subpixel offset, less those of that outline already in the atlas. Glyphs
-/// next to a line break the text wrapped at ([`edges`]) are each counted as
-/// a new raster.
+/// that may be shaped otherwise zoomed ([`reshaped`]) are each counted as a
+/// new raster, as large as their own 100% raster zoomed.
 ///
 /// A glyph's raster spans its outline's bounds rounded out to whole texels,
 /// and hinting may move each edge by a texel: zoomed, it is at most `scale`
@@ -525,7 +533,7 @@ fn edges(galley: &Galley) -> Vec<bool> {
 /// rasters stacked.
 fn demand(
     original: &Galley,
-    edges: &[bool],
+    reshaped: &[bool],
     sizes: &[u32],
     scale: f32,
     side: f32,
@@ -538,20 +546,20 @@ fn demand(
     let mut groups: HashMap<Result<usize, Raster>, (usize, [f32; 2])> = HashMap::new();
     let mut alone = Vec::new();
     let glyphs = original.rows.iter().flat_map(|row| &row.glyphs);
-    for ((glyph, &edge), &size) in glyphs.zip(edges).zip(sizes) {
+    for ((glyph, &reshaped), &size) in glyphs.zip(reshaped).zip(sizes) {
         let uv = glyph.uv_rect;
         if uv.is_nothing() {
             // Inkless, or past epaint's limit already: zoomed in, it stays
             // so; zoomed out, it is counted as three ems, a color glyph's
             // canvas.
-            if !glyph.chr.is_whitespace() && (scale < 1.0 || edge) {
+            if !glyph.chr.is_whitespace() && (scale < 1.0 || reshaped) {
                 let ems = glyph.font_height * original.pixels_per_point * 3.0;
                 alone.push([(ems * scale + 4.0).min(most); 2]);
             }
             continue;
         }
         let texels = [0, 1].map(|axis| zoom(uv.max[axis] - uv.min[axis]));
-        if edge {
+        if reshaped {
             alone.push(texels);
             continue;
         }
@@ -636,7 +644,7 @@ mod tests {
             text::{Fonts, ViewportKey},
             TextOptions,
         },
-        text::CharIndex,
+        text::{CharIndex, TextFormat},
         FontFamily, FontId, Vec2,
     };
     use om_layout::ResolvedStyle;
@@ -895,7 +903,8 @@ mod tests {
     /// One pass's zoomed text: `plain` laid out first at 100% (as Preview
     /// lays out its page to find the glyphs that show), then `jobs` zoomed
     /// by `scale`. The galleys drawn, once no glyph was written over
-    /// another, drawn or not: the atlas did not overflow.
+    /// another, drawn or not: the atlas did not overflow. With all of
+    /// `jobs` laid out first, the zoomed text also kept to its budget.
     fn pass(
         fonts: &mut FontsView<'_>,
         plain: &[LayoutJob],
@@ -905,12 +914,22 @@ mod tests {
         for job in plain {
             fonts.layout_job(job.clone());
         }
+        let first = fonts.font_atlas_fill_ratio();
         let drawn: Vec<_> = (jobs.iter())
             .map(|job| layout_galley(fonts, job.clone(), scale))
             .collect();
         let fill = fonts.font_atlas_fill_ratio();
         assert!(fill < 1.0, "the atlas overflowed");
+        // Needing exactly its side, the atlas doubles and reports half.
+        let [width, height] = fonts.font_image_size();
+        assert!(height <= width, "the atlas grew to {height} by {width}");
         assert_eq!(overlap(&drawn), None, "atlas {fill} full");
+        if plain == jobs {
+            assert!(
+                fill <= first.max(ZOOMED_LIMIT),
+                "atlas {first} → {fill} full"
+            );
+        }
         drawn
     }
 
@@ -1044,6 +1063,38 @@ mod tests {
         let close = [runs(12.999996), runs(12.999997)].concat();
         let mut fonts = atlas(2048);
         pass(&mut fonts.with_pixels_per_point(2.5), &close, &close, 3.0);
+
+        // Inter raises an operator between capitals. Wrapped before the
+        // last `I`, the zoomed layout's rows shape `I + ` apart from it and
+        // the plus is plain, another glyph than the one its 100% raster
+        // shows; unwrapped, the same 100% raster is the raised plus zoomed.
+        // A space at a size of its own before each moves the rest to
+        // another subpixel offset.
+        let spaced = |space: f32, text: &str, width: f32| {
+            let mut job = LayoutJob::default();
+            job.wrap.max_width = width;
+            for (text, size) in [(" ", space), (text, 40.0)] {
+                job.append(
+                    text,
+                    0.0,
+                    TextFormat::simple(FontId::proportional(size), Color32::BLACK),
+                );
+            }
+            job
+        };
+        let operators = |width| {
+            ("+×<>±÷≈=−".chars()).flat_map(move |op| {
+                ([3.08, 3.17, 3.26, 3.35].into_iter())
+                    .map(move |space| spaced(space, &format!("I {op} I"), width))
+            })
+        };
+        let raised: Vec<_> = ((0..16).map(|k| spaced(2.0 + k as f32 * 0.09, "I", f32::INFINITY)))
+            .chain(operators(62.0))
+            .chain(glyphs(letters(), 13.0))
+            .chain(operators(f32::INFINITY))
+            .collect();
+        let mut fonts = atlas(2048);
+        pass(&mut fonts.with_pixels_per_point(2.5), &raised, &raised, 4.0);
 
         // Characters each drawn five times at two offsets, in an atlas half
         // full of them: laying each out alone would rasterize more than

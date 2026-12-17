@@ -1632,26 +1632,38 @@ ordinary glyph is found at each position by laying the character out alone,
 so its 100% rasters count as one. That can rasterize the glyph anew, so it
 is done only while a raster of the largest size epaint keeps (1024 texels)
 still fits within the budget: a job that stays soft keeps its 100% rasters
-intact. Each raster is no larger than its 100% raster times the zoom and a
-few texels, and they are packed as epaint packs them. Past the budget, text
-keeps its 100% raster, which the layer scales: soft.
+intact. epaint shapes a section's text between hard line breaks as a whole,
+and the zoomed layout shapes each of its lines apart to keep the line
+breaks, so where the text wrapped any glyph of that text may come out as
+another (Inter raises `+` between capitals; wrapped before the second `I`,
+`I + I` gets a plain plus), however far from the wrap. Each glyph of such
+text counts as a raster of its own and says nothing about what any 100%
+raster zooms to. A long wrapped paragraph therefore costs a raster per
+character: on a 2048-texel atlas a 17-line, 12 pt field is zoomed at 200%
+and stays soft at 300% and 400%, and on 4096 it is zoomed at 400%. Each
+raster is no larger than its 100% raster times the zoom and a few texels,
+and they are packed as epaint packs them. For a glyph shaped otherwise
+across a wrap, that size is assumed (a contextual form about as large as
+the form it replaces), not known. Past the budget, text keeps its 100%
+raster, which the layer scales: soft.
 
-Zoomed text never takes the atlas past 80%: OpenMaker draws a window before
-the windows it shows, and a clear at their pass would drop the rasters of
-text the first window has not painted yet. The budget is kept once per atlas
-across windows and pixel densities. An atlas is told apart by its fonts'
-font data, which `theme::fonts` makes anew for each egui context; two
-contexts given clones of one set of definitions would share one budget, and
-either could count the other's zoomed rasters as its own. The 10% up to the
-clear is for text laid out at 100% later in the pass, so a frame drawn again
-holds the atlas; a frame that took an atlas past the clear anyway zooms less
-in the next one, by what its 100% text took up to its last zoomed text (100%
-text after that is not seen, and such a frame can clear the atlas each
-time). The last 30% is that text's room before an overflow, so zoomed text
-corrupts no glyph only while a pass lays out no more 100% text than that
-after its zoomed text. A caller with more, such as a page of large text,
-lays it out first, as an option set does with its labels. Text past the
-budget stays soft until epaint clears the atlas for other text.
+Within that assumption, zoomed text never takes the atlas past 80%:
+OpenMaker draws a window before the windows it shows, and a clear at their
+pass would drop the rasters of text the first window has not painted yet.
+The budget is kept once per atlas across windows and pixel densities. An
+atlas is told apart by its fonts' font data, which `theme::fonts` makes anew
+for each egui context; two contexts given clones of one set of definitions
+would share one budget, and either could count the other's zoomed rasters as
+its own. The 10% up to the clear is for text laid out at 100% later in the
+pass, so a frame drawn again holds the atlas; a frame that took an atlas
+past the clear anyway zooms less in the next one, by what its 100% text took
+up to its last zoomed text (100% text after that is not seen, and such a
+frame can clear the atlas each time). The last 30% is that text's room
+before an overflow, so zoomed text corrupts no glyph only while a pass lays
+out no more 100% text than that after its zoomed text. A caller with more,
+such as a page of large text, lays it out first, as an option set does with
+its labels. Text past the budget stays soft until epaint clears the atlas
+for other text.
 
 List view draws its header, records and footer in the same zoomed layer,
 in the layout's coordinates, so its rows scroll and take clicks as at 100%.
