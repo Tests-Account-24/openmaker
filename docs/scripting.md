@@ -641,7 +641,8 @@ and OnWindowTransaction, as FileMaker Server's engine answered them
   With no field while the focus is in a portal row or a later
   repetition, the step leaves the selection as it is and returns 0, as
   before. A field whose value cannot be read returns the read's error,
-  not 5.
+  not 5, and leaves the focus, the selection and the tab panels as
+  they were.
   An end past the text stops at its last character, and a start past
   it puts the insertion point after the text. In an empty field the
   step returns 5 with the insertion point at 1. The field still takes

@@ -1847,6 +1847,14 @@ impl<'a> WorkerHost<'a> {
                     self.commit_window()?;
                     self.s.file.window.state.portal = None;
                 }
+                // Set Selection fits its range to the target's text. Read
+                // it before anything changes, so a failed read leaves the
+                // editor's selection and the tab panels as they were.
+                let request = selection.filter(|_| reveal_on == self.s.file.window.state.layout);
+                let length = request
+                    .and(field.as_deref())
+                    .map(|name| self.field_text_length(name))
+                    .transpose()?;
                 // A later Insert must never inherit the previous editor's
                 // select-all flag. Only change it once the move is allowed.
                 self.s.file.window.state.select = select;
@@ -1865,11 +1873,6 @@ impl<'a> WorkerHost<'a> {
                         self.s.file.window.state.select = true;
                     }
                 }
-                let request = selection.filter(|_| reveal_on == self.s.file.window.state.layout);
-                let length = request
-                    .and(field.as_deref())
-                    .map(|name| self.field_text_length(name))
-                    .transpose()?;
                 let range = request
                     .zip(length)
                     .map(|((start, end), length)| selection_range(start, end, length));
