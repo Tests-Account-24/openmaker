@@ -3944,6 +3944,13 @@ script's steps:
   - The file's own reads of its scripts (on opening, on reconnecting)
     update its windows, not the workspace.
 
+Step targets and calculations can [show the table occurrence's name](https://github.com/OpenMaker-Dev/openmaker/issues/1946)
+before a related file opens. For example, a stored reference reads
+`Line Tasks::<Field Missing>` until the related file supplies its field
+names. The occurrence name comes from the current file. Typing it into
+a calculation still cannot resolve the reference until the table is
+available. FileMaker Pro's wording when the file cannot open is unmeasured.
+
 Manage Database has Tables, Fields and Relationships tabs
 ([schema-manager.md](schema-manager.md)).
 

@@ -541,8 +541,13 @@ impl CalcSchema {
             .insert(id, OccurrenceDef { id, name, table });
     }
 
-    /// An occurrence of another file's table.
+    /// This file names the occurrence even before the other file opens.
+    /// Only binding its table makes the name available to the compiler.
     pub fn add_external_occurrence(&mut self, occurrence: ExternalOccurrence) {
+        if !self.occurrences.contains_key(&occurrence.id) {
+            self.names
+                .add_occurrence_for_display(occurrence.id, &occurrence.name);
+        }
         self.external.insert(occurrence.id, occurrence);
     }
 
