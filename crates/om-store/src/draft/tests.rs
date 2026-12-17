@@ -2214,6 +2214,19 @@ fn review_versions() -> Vec<ReviewVersion> {
             (vec![1], outside),
             false,
         ),
+        // A later edit's backward search steps back, below the root the
+        // entry copied, into a leaf below its separator (S3's version).
+        (
+            "2: a later edit's backward search below the copied root",
+            index_of(
+                vec![leaf_of(&["a", "k"]), leaf_of(&["k/b"]), leaf_of(&["z"])],
+                &["k/c", "k/d"],
+            ),
+            vec![put("b"), del("k")],
+            "ok: a b z",
+            (vec![1], outside),
+            false,
+        ),
         // The edge a join widens, through an index page an earlier put of
         // the entry copied.
         (
@@ -2282,6 +2295,31 @@ fn review_versions() -> Vec<ReviewVersion> {
             vec![del("~q")],
             "ok, and the new version does not read: ",
             (vec![0], beyond),
+            false,
+        ),
+        // The same a level down: every separator of an index page down
+        // the edge that the entry has not copied.
+        (
+            "2: 1(b) a separator past the fence before the last, a level down",
+            index_of(
+                vec![
+                    index_of(
+                        vec![
+                            above(leaf_of(&["a"])),
+                            index_of(
+                                vec![leaf_of(&["~n"]), leaf_of(&["~x"]), leaf_of(&["~c"])],
+                                &["~y", "~b"],
+                            ),
+                        ],
+                        &["b"],
+                    ),
+                    above(above(leaf_of(&["~q"]))),
+                ],
+                &["~m"],
+            ),
+            vec![del("~q")],
+            "ok, and the new version does not read: ",
+            (vec![0, 1], beyond),
             false,
         ),
         // A put copies a leaf of long keys out of order.
