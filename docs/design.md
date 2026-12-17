@@ -265,8 +265,39 @@ popovers a smaller one (offset 4, blur 14, black at 18%).
 
 - **Push button.** `CONTROL_BG` face, `BUTTON_BORDER` outline, `TEXT`
   label, `CONTROL_RADIUS`. Hover lightens nothing but the outline; pressed
-  fills `HOVER_FILL`. Keyboard focus adds a 2 pt `FOCUS_RING` ring 2 pt
-  outside the button.
+  fills `HOVER_FILL`. Keyboard focus adds the focus ring.
+- **Focus ring.** A 2 pt `FOCUS_RING` ring 2 pt outside a control, its
+  corners following the control's (`widgets::focus_ring`), drawn while the
+  control has the keyboard focus: push buttons (Specify Calculation's and
+  the step dialogs' too), the options half of a split toolbar button and
+  Home's controls around their shape; a frameless toolbar button around
+  its column, widened where needed so its sides stay 3 pt clear of the
+  caption, or around its glyph only, above the captions, where Layout
+  mode's tool palette runs into Manage's or Inspector's column in a narrow
+  window. Where there is room, that ring keeps 1.5 pt or more of the
+  toolbar between itself and the palette's last glyph, or the active
+  tool's highlight, moving its left side in as far as the glyph allows;
+  where it still does not fit, Manage rings its chevron alone. In a
+  narrower window (below about 908 pt, or 922 pt with Part Tool active),
+  where the palette runs on over Manage's and Inspector's icons
+  ([#2492](https://github.com/OpenMaker-Dev/openmaker/issues/2492)), no
+  ring keeps that gap. Where Manage's chevron ring then comes within half
+  a point of the active tool's highlight, which is `FOCUS_RING`'s own
+  color, or lies inside it, the ring gets 1 pt `CONTROL_BG` bands either
+  side, as a segment's does, so it still shows. Inspector has no chevron
+  and keeps its full glyph ring, drawn over the palette.
+  The layout bar leaves 4.5 pt above and below its 16 pt controls, too
+  little for that ring, which reaches the bar's rules. There a button's, a
+  pop-up's or a segment's ring straddles the control's edge
+  (`widgets::bar_focus_ring`), 2.5 pt clear of each rule, and a glyph
+  toggle's is 1 pt outside its glyph, 1 pt clear of each rule. A segment's
+  ring also has 1 pt `CONTROL_BG` bands either side, which keep it 3:1
+  where it crosses a selected segment's `ICON` fill (1.1:1 there without
+  them).
+  egui gives such a control the focus from Tab or a request (assistive
+  technology's included), not from a click: clicking a control that does
+  not have the focus shows no ring, but clicking the focused one keeps
+  the focus and its ring, until a click elsewhere, Escape or Tab moves it.
 - **Default button.** `DEFAULT_BUTTON` fill with an `ON_ACCENT` label and no
   outline, flat as macOS draws it since macOS 11. One per dialog, the
   Return-key action, at the trailing end.
@@ -328,9 +359,12 @@ popovers a smaller one (offset 4, blur 14, black at 18%).
   ([#267](https://github.com/OpenMaker-Dev/openmaker/issues/267)).
 - **Fixed accent.** The accent does not follow the accent color or the
   Increase Contrast setting chosen in macOS's System Settings.
-- **Focus ring unmeasured.** FileMaker Pro draws AppKit's focus ring; its
-  color, width and contrast were not measured. `FOCUS_RING`, its 2 pt
-  width and the 3:1 target are OpenMaker's own.
+- **Focus ring unmeasured.** FileMaker Pro on macOS draws AppKit's focus
+  ring around a focused button or pop-up, when macOS's keyboard navigation
+  setting lets Tab reach it; its color, width and contrast were not
+  measured, nor which of Specify Calculation's, the step dialogs' and the
+  bars' controls Tab reaches in Pro. `FOCUS_RING`, its 2 pt width and the
+  3:1 target are OpenMaker's own.
 - **Not Liquid Glass.** FileMaker Pro 26.1.1 supports macOS 27's Liquid
   Glass look (`docs/re/client-ui.md`); OpenMaker draws opaque surfaces.
 - **Blues differ from the captures.** The captures show
