@@ -1868,7 +1868,7 @@ fn decode_container_picture(
 #[derive(Default)]
 pub(crate) struct Pictures(
     RefCell<BTreeMap<PictureKey, DecodedPicture>>,
-    RefCell<BTreeMap<ContainerKey, ContainerPicture>>,
+    RefCell<ContainerCache>,
     RefCell<BTreeMap<IconKey, DecodedPicture>>,
     /// Where SVG pictures and icons are drawn apart
     /// ([`Pictures::drawn_apart`]).
@@ -2150,9 +2150,91 @@ impl std::fmt::Debug for Pictures {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_set()
             .entries(self.0.borrow().keys())
-            .entries(self.1.borrow().keys())
+            .entries(self.1.borrow().shown.keys())
             .entries(self.2.borrow().keys())
             .finish()
+    }
+}
+
+/// The decoded container samples a report document keeps, in bytes
+/// ([`ContainerCache`]).
+const CONTAINER_BUDGET: usize = 512 << 20;
+
+/// Container pictures decoded for one owner. Past `budget` bytes of
+/// samples the least recently used go first, and a picture larger than the
+/// budget is shown but not kept. A document embeds a picture that has gone
+/// once its page is written ([`render_planned`]), so it keeps about the
+/// budget however many pictures it prints, and at any Page Setup scale,
+/// which multiplies what each one holds ([`decode_container_picture`]).
+struct ContainerCache {
+    /// Each picture and its last use.
+    shown: BTreeMap<ContainerKey, (ContainerPicture, u64)>,
+    /// The keys by last use, least recent first.
+    order: BTreeMap<u64, ContainerKey>,
+    uses: u64,
+    /// The samples `shown` holds, in bytes.
+    held: usize,
+    budget: usize,
+}
+
+impl Default for ContainerCache {
+    fn default() -> Self {
+        ContainerCache::with_budget(CONTAINER_BUDGET)
+    }
+}
+
+impl ContainerCache {
+    fn with_budget(budget: usize) -> Self {
+        ContainerCache {
+            shown: BTreeMap::new(),
+            order: BTreeMap::new(),
+            uses: 0,
+            held: 0,
+            budget,
+        }
+    }
+
+    fn bytes(shown: &ContainerPicture) -> usize {
+        shown.as_ref().map_or(0, |(picture, _)| picture.rgba.len())
+    }
+
+    /// The picture kept for `key`, now the most recently used.
+    fn get(&mut self, key: &ContainerKey) -> Option<&ContainerPicture> {
+        let (shown, used) = self.shown.get_mut(key)?;
+        self.order.remove(used);
+        self.uses += 1;
+        *used = self.uses;
+        self.order.insert(self.uses, *key);
+        Some(shown)
+    }
+
+    fn insert(&mut self, key: ContainerKey, shown: ContainerPicture) {
+        if let Some((old, used)) = self.shown.remove(&key) {
+            self.order.remove(&used);
+            self.held -= Self::bytes(&old);
+        }
+        let bytes = Self::bytes(&shown);
+        if bytes > self.budget {
+            return;
+        }
+        while self.held + bytes > self.budget {
+            let Some((_, oldest)) = self.order.pop_first() else {
+                break;
+            };
+            if let Some((gone, _)) = self.shown.remove(&oldest) {
+                self.held -= Self::bytes(&gone);
+            }
+        }
+        self.uses += 1;
+        self.order.insert(self.uses, key);
+        self.held += bytes;
+        self.shown.insert(key, (shown, self.uses));
+    }
+
+    fn clear(&mut self) {
+        self.shown.clear();
+        self.order.clear();
+        self.held = 0;
     }
 }
 
@@ -2285,11 +2367,34 @@ impl Pictures {
     pub fn drawn_apart() -> Pictures {
         Pictures(
             Default::default(),
-            Default::default(),
+            // Preview keeps every container picture it showed until its
+            // pictures are cleared.
+            RefCell::new(ContainerCache::with_budget(usize::MAX)),
             Default::default(),
             Some(Drawing::default()),
             true,
         )
+    }
+
+    /// A document's pictures keeping at most `budget` bytes of container
+    /// samples.
+    #[cfg(test)]
+    pub(crate) fn with_container_budget(budget: usize) -> Pictures {
+        Pictures {
+            1: RefCell::new(ContainerCache::with_budget(budget)),
+            ..Pictures::default()
+        }
+    }
+
+    /// The container samples kept, in bytes.
+    #[cfg(test)]
+    pub(crate) fn container_bytes(&self) -> usize {
+        let cache = self.1.borrow();
+        cache
+            .shown
+            .values()
+            .map(|(shown, _)| ContainerCache::bytes(shown))
+            .sum()
     }
 
     /// The scale pictures are sampled for on a page printed at `scale`
@@ -2397,7 +2502,7 @@ impl Pictures {
             print_scale.to_bits(),
             clockwise,
         );
-        if let Some(shown) = self.1.borrow().get(&key) {
+        if let Some(shown) = self.1.borrow_mut().get(&key) {
             return Some(shown.clone());
         }
         let shown = decode_container_picture(bytes, format, size, print_scale, clockwise);
@@ -6296,6 +6401,19 @@ pub fn render_pdf_viewed(
     page: PdfPage,
 ) -> Result<PdfReport, ReportError> {
     let plan = plan_report_with(layout, records, paper, breaks, content)?;
+    // Every page decodes and embeds a library picture once, by document.
+    render_planned(layout, plan, content, view, page, &Pictures::default())
+}
+
+/// [`render_pdf_viewed`] of `plan`, its pictures decoded in `pictures`.
+pub(crate) fn render_planned(
+    layout: &Layout,
+    plan: ReportPlan,
+    content: &mut impl ReportContent,
+    view: PdfView,
+    page: PdfPage,
+    pictures: &Pictures,
+) -> Result<PdfReport, ReportError> {
     let mut pdf = Pdf::new();
     // OpenMaker's mark, which appending to a PDF looks for (`pdf_worker::MARKER`).
     pdf.set_binary_marker(om_data::calc::functions::pdf_worker::MARKER);
@@ -6314,9 +6432,9 @@ pub fn render_pdf_viewed(
     }
     catalog.finish();
     let mut maps: [BTreeMap<u16, char>; ReportFace::ALL.len()] = Default::default();
-    // Every page decodes and embeds a library picture once, by document.
-    let pictures = Pictures::default();
     let mut images = Vec::new();
+    // The pictures embedded before the end, by index in `images`.
+    let mut embedded = BTreeSet::new();
     let image_ref = |index: usize| Ref::new(20 + (plan.pages.len() + index) as i32 * 2);
     let h = plan.paper.height;
     // Pages are drawn in layout points. Save Records as PDF's media box is
@@ -6334,7 +6452,7 @@ pub fn render_pdf_viewed(
     let mut resources = Vec::with_capacity(plan.pages.len());
     for index in 0..plan.pages.len() {
         let stream = Ref::new(21 + index as i32 * 2);
-        let scene = prepare_page(layout, &plan, index, &pictures, content)?;
+        let scene = prepare_page(layout, &plan, index, pictures, content)?;
         let mut alphas = BTreeSet::new();
         let mut bytes = Vec::new();
         if scale != 1.0 {
@@ -6357,6 +6475,21 @@ pub fn render_pdf_viewed(
             .map(|picture| image_index(&mut images, picture))
             .collect();
         resources.push((used, alphas));
+        // A picture only `images` still holds, one the pictures' cache let
+        // go past its budget ([`ContainerCache`]), is on no later page: it
+        // is embedded now and its samples freed. The others wait for the
+        // end, as every picture of a document within the budget does.
+        drop(scene);
+        for (index, picture) in images.iter_mut().enumerate() {
+            if embedded.contains(&index) {
+                continue;
+            }
+            if let Some(picture) = Arc::get_mut(picture) {
+                embed_picture(&mut pdf, image_ref(index), picture)?;
+                picture.rgba = Vec::new();
+                embedded.insert(index);
+            }
+        }
     }
     // One graphics state object per opacity the document uses, after the
     // pictures' objects (each picture takes two).
@@ -6427,7 +6560,9 @@ pub fn render_pdf_viewed(
         embed(&mut pdf, face, font_ref(face), &maps[face.index()]);
     }
     for (index, picture) in images.iter().enumerate() {
-        embed_picture(&mut pdf, image_ref(index), picture)?;
+        if !embedded.contains(&index) {
+            embed_picture(&mut pdf, image_ref(index), picture)?;
+        }
     }
     Ok(PdfReport {
         plan,

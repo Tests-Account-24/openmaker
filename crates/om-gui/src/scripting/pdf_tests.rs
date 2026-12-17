@@ -6409,6 +6409,33 @@ fn container_fields_print_pictures_by_graphic_format_and_files_by_name() {
     assert_eq!(at(center, frame.bottom - 10.0), [0, 0, 255, 255]);
     // The rest of the frame stays the field's own.
     assert_eq!(at(image.left + 5.0, clip.top + 2.0), [255, 255, 255, 255]);
+    let images = |bytes: &[u8]| {
+        String::from_utf8_lossy(bytes)
+            .matches("/Subtype /Image")
+            .count()
+    };
+    assert_eq!(images(&report.bytes), 2);
+
+    // Past the container budget (here one of the two 40 x 20 pictures, then
+    // none) the cache lets the older picture go and the document embeds it
+    // once its page is written: the cache keeps no more than the budget,
+    // and the page prints both pictures as before
+    // ([#930](https://github.com/OpenMaker-Dev/openmaker/issues/930)).
+    for budget in [40 * 20 * 4, 0] {
+        let pictures = Pictures::with_container_budget(budget);
+        let bounded = crate::report::render_planned(
+            layout,
+            report.plan.clone(),
+            &mut Containers,
+            Default::default(),
+            Default::default(),
+            &pictures,
+        )
+        .unwrap();
+        assert_eq!(pictures.container_bytes(), budget);
+        assert_eq!(images(&bounded.bytes), 2);
+        assert!(self::raster(&bounded.bytes, 0) == raster, "{budget}");
+    }
 }
 
 /// [`document`] with Signed (7, `$$signer & " / " & $who`) and Queried
