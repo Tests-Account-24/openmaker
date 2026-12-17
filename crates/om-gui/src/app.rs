@@ -35,6 +35,7 @@ pub mod mobile;
 mod portal_clicks;
 mod recovery;
 mod scripts;
+mod trackpad;
 mod web_viewers;
 mod window_styles;
 pub use window_styles::CardFrame;
@@ -183,6 +184,47 @@ fn edits_text(event: &egui::Event) -> bool {
             | egui::Event::Ime(_)
             | egui::Event::Key { pressed: true, .. }
     )
+}
+
+/// The keys that move to another field depend on the field's options.
+#[derive(Clone, Copy)]
+struct FieldTraversal {
+    enter: bool,
+    return_key: bool,
+}
+
+impl FieldTraversal {
+    fn matches(self, event: &egui::Event) -> bool {
+        crate::document::tab_key(event).is_some()
+            || (self.enter && crate::keypad::is_enter_press(event))
+            || (self.return_key && crate::keypad::is_return_press(event))
+    }
+}
+
+/// Insert has first claim on Command-minus and Shift-Command-N while
+/// editing. The input queue and the menu dispatcher must agree on them.
+fn insert_shortcut(event: &egui::Event) -> Option<u16> {
+    let egui::Event::Key {
+        key,
+        pressed: true,
+        modifiers,
+        ..
+    } = event
+    else {
+        return None;
+    };
+    let (required, step) = match key {
+        Key::Minus => (Modifiers::COMMAND, steps::INSERT_CURRENT_DATE),
+        Key::Semicolon => (Modifiers::COMMAND, steps::INSERT_CURRENT_TIME),
+        Key::N => (
+            Modifiers::COMMAND.plus(Modifiers::SHIFT),
+            steps::INSERT_CURRENT_USER_NAME,
+        ),
+        Key::I => (Modifiers::COMMAND, steps::INSERT_FROM_INDEX),
+        Key::Quote => (Modifiers::COMMAND, steps::INSERT_FROM_LAST_VISITED),
+        _ => return None,
+    };
+    modifiers.matches_logically(required).then_some(step)
 }
 
 /// A menu step on the field entered: a menu shown outside egui (the macOS
@@ -354,11 +396,13 @@ impl LayoutTool {
     /// (Claris: "Click the tool for the type of object to select, then
     /// choose Edit menu > Select All"). Only the Selection and Rectangle
     /// tools were measured. Without sub-tools, Shape Tools stands for the
-    /// Rectangle tool. Charts, web viewers and plug-in objects share one
-    /// stored kind, and the Panel tools' controls are selected through
-    /// their panels, so those tools have no Select All here.
+    /// Rectangle tool. The Chart and Web Viewer tools select their own
+    /// external type, not each other's or plug-in objects (inferred from
+    /// "the same type"). Panel Tools has no Select All here: whether it
+    /// selects the controls or their panels is unmeasured, and Select All
+    /// represents a control by its panels.
     fn select_all_filter(self) -> Option<om_data::layout_selection::SelectAll> {
-        use om_data::layout_selection::SelectAll;
+        use om_data::layout_selection::{ExternalType, SelectAll};
         use om_layout::ObjectKind;
         match self {
             Self::Selection => Some(SelectAll::Layout),
@@ -367,7 +411,9 @@ impl LayoutTool {
             Self::Field => Some(SelectAll::Kind(ObjectKind::Field)),
             Self::Button => Some(SelectAll::Kind(ObjectKind::Button)),
             Self::Portal => Some(SelectAll::Kind(ObjectKind::Portal)),
-            Self::Panel | Self::Chart | Self::WebViewer | Self::FormatPainter | Self::Part => None,
+            Self::Chart => Some(SelectAll::External(ExternalType::Chart)),
+            Self::WebViewer => Some(SelectAll::External(ExternalType::WebViewer)),
+            Self::Panel | Self::FormatPainter | Self::Part => None,
         }
     }
 }
@@ -1140,10 +1186,14 @@ pub struct OpenMakerApp {
     /// in it: Shift or Option was held as File > Open was chosen.
     open_file_asking: bool,
     viewport_windows: crate::web_viewer::ViewportWindows,
-    /// The layer of the viewport being drawn: the root's background, or the
-    /// egui window an embedded viewport is shown in. Web viewers hide under
-    /// what egui paints above it (`web_viewers.rs`).
-    viewport_layer: egui::LayerId,
+    /// The layer the window being drawn paints in: its viewport's (the
+    /// root's background, or the egui window an embedded viewport is shown
+    /// in), or a card's own layer (`window_styles.rs`). Web viewers hide
+    /// under what egui paints above it (`web_viewers.rs`).
+    window_layer: egui::LayerId,
+    /// The close box of the card being drawn, in window points: native web
+    /// views are kept out of it (`web_viewers.rs`).
+    card_close_box: Option<egui::Rect>,
     /// Open the form's file when the app first draws (`open_on_launch`).
     open_on_launch: bool,
     /// The reconnect of a file whose connection was lost (recovery.rs).
@@ -1266,7 +1316,8 @@ impl OpenMakerApp {
             file_panel: None,
             open_file_asking: false,
             viewport_windows: Default::default(),
-            viewport_layer: egui::LayerId::background(),
+            window_layer: egui::LayerId::background(),
+            card_close_box: None,
             open_on_launch: false,
             reconnect: None,
             open_file: None,
@@ -1503,6 +1554,9 @@ impl OpenMakerApp {
             ctx.options_mut(|options| options.zoom_with_keyboard = false);
             // Keys go to the keystroke triggers before egui sees them.
             ctx.add_plugin(scripts::KeyGate::default());
+            if self.mobile.is_none() {
+                ctx.add_plugin(trackpad::TrackpadScroll::default());
+            }
             // A dialog reopened by a quick click comes in front of the one
             // it was opened from.
             ctx.add_plugin(crate::widgets::RaiseOpened::default());
@@ -2027,12 +2081,17 @@ impl OpenMakerApp {
                 && self.w.connection_lost.is_none()
                 && self.w.layout_workspace.has_changes()
                 && !self.w.layout_workspace.edits_held(),
-            layout_revert: self.w.mode == Mode::Layout
-                && self.w.session.as_ref().is_some_and(|session| {
-                    let workspace = &self.w.layout_workspace;
-                    !workspace.edits_held()
-                        && (workspace.has_changes() || workspace.draft_edits(session).1)
-                }),
+            layout_revert: self.w.session.as_ref().is_some_and(|session| {
+                let workspace = &self.w.layout_workspace;
+                if workspace.edits_held() {
+                    return false;
+                }
+                if self.w.mode == Mode::Layout {
+                    workspace.has_changes() || workspace.draft_edits(session).1
+                } else {
+                    self.w.connection_lost.is_some() && workspace.has_changes()
+                }
+            }),
             layout_history: if input {
                 self.layout_history_commands(ctx)
             } else {
@@ -2250,9 +2309,10 @@ impl OpenMakerApp {
             }
         }
         self.w.document.begun_rows = begun;
-        // A script that selected a whole row or left the portal: the old
-        // editor must not take its row back in this frame.
-        self.w.document.leave_portal_editor(&ctx);
+        // A script that selected a whole row, left the portal or left the
+        // record's own field: the old editor must not take its row or its
+        // field back in this frame.
+        self.w.document.leave_exited_editor(&ctx);
         self.take_keystrokes(&ctx);
         let scroll_context = self.scroll_context();
         let zoom = self.w.document.zoom.percent();
@@ -2838,6 +2898,7 @@ impl OpenMakerApp {
         {
             self.w.document.drop_portal_click();
         }
+        self.w.document.open_ready_popup(&ctx);
 
         let action_for_dispatch = |action| match action {
             Action::MenuFieldExit(action) => *action,
@@ -3264,7 +3325,7 @@ impl OpenMakerApp {
         // own may not be seen (a Wayland session). They were read as the
         // command was chosen, before any close of the front file.
         let asking = matches!(launch, Launch::OpenFile { asking: true })
-            || ctx.input(|i| i.modifiers.shift || i.modifiers.alt);
+            || crate::file_panel::asks_for_account(ctx);
         let wake = ctx.clone();
         let shown =
             crate::file_panel::FilePanel::show(request, parent, move || wake.request_repaint());
@@ -3319,7 +3380,7 @@ impl OpenMakerApp {
     fn open_chosen(&mut self, ctx: &egui::Context, path: std::path::PathBuf, asking: bool) {
         self.open_file = None;
         if self.status == ConnectStatus::Idle && self.w.session.is_none() {
-            let ask = asking || ctx.input(|i| i.modifiers.shift || i.modifiers.alt);
+            let ask = asking || crate::file_panel::asks_for_account(ctx);
             self.open_local_with(
                 ctx,
                 om_data::LocalFile {
@@ -4096,6 +4157,19 @@ impl OpenMakerApp {
             .and_then(|object| object.field_obj.as_ref())
     }
 
+    fn field_traversal(&self, enter_keys: bool) -> FieldTraversal {
+        let field = self.active_field_object();
+        FieldTraversal {
+            enter: enter_keys && field.is_some_and(om_layout::FieldObject::next_object_on_enter),
+            return_key: field.is_some_and(om_layout::FieldObject::next_object_on_return),
+        }
+    }
+
+    fn insert_shortcuts_enabled(&self) -> bool {
+        self.text_field_entered()
+            && self.menu_commands() != om_data::host::privilege_set::MenuCommands::Minimum
+    }
+
     fn shortcuts(&self, ui: &Ui, actions: &mut Vec<Action>) {
         let open = self.w.session.is_some();
         // Document shortcuts must not act through dialogs or while searching
@@ -4120,8 +4194,7 @@ impl OpenMakerApp {
         let mut record_move = Vec::new();
         // Insert's shortcuts, into the field entered (the menu's own
         // availability: Editing only keeps them too).
-        let inserts = self.text_field_entered()
-            && self.menu_commands() != om_data::host::privilege_set::MenuCommands::Minimum;
+        let inserts = self.insert_shortcuts_enabled();
         // Copy with no field entered or other widget typing: the record's
         // (Edit > Copy's availability).
         let record_copy = browse
@@ -4143,17 +4216,9 @@ impl OpenMakerApp {
         let enter_keys = browse
             && !egui::Popup::is_any_open(ui.ctx())
             && (self.w.document.active.is_some() || !typing);
-        let field = self.active_field_object();
-        // Return goes on as the field that receives it draws
-        // (`document::return_goes_on`).
-        let enter_goes_next =
-            enter_keys && field.is_some_and(om_layout::FieldObject::next_object_on_enter);
-        let return_goes_next = field.is_some_and(om_layout::FieldObject::next_object_on_return);
-        let traverses_fields = |event: &egui::Event| {
-            crate::document::tab_key(event).is_some()
-                || (enter_goes_next && crate::keypad::is_enter_press(event))
-                || (return_goes_next && crate::keypad::is_return_press(event))
-        };
+        let traversal = self.field_traversal(enter_keys);
+        let enter_goes_next = traversal.enter;
+        let traverses_fields = |event: &egui::Event| traversal.matches(event);
         // A commit or record key after typing in the same frame waited for
         // this one: the editor has applied the typing (below). It goes back
         // only in the next frame, and only to the file, mode, layout, record
@@ -4324,30 +4389,15 @@ impl OpenMakerApp {
                     || input.events.iter().any(traverses_fields)
                     || self.has_pending_keystroke(traverses_fields);
                 // Before New Record: egui's match of Command-N ignores Shift.
-                for (modifiers, key, step) in [
-                    (Modifiers::COMMAND, Key::Minus, steps::INSERT_CURRENT_DATE),
-                    (
-                        Modifiers::COMMAND,
-                        Key::Semicolon,
-                        steps::INSERT_CURRENT_TIME,
-                    ),
-                    (
-                        Modifiers::COMMAND.plus(Modifiers::SHIFT),
-                        Key::N,
-                        steps::INSERT_CURRENT_USER_NAME,
-                    ),
-                    (Modifiers::COMMAND, Key::I, steps::INSERT_FROM_INDEX),
-                    (
-                        Modifiers::COMMAND,
-                        Key::Quote,
-                        steps::INSERT_FROM_LAST_VISITED,
-                    ),
-                ] {
-                    if input.consume_shortcut(&KeyboardShortcut::new(modifiers, key)) && !traversing
-                    {
+                input.events.retain(|event| {
+                    let Some(step) = insert_shortcut(event) else {
+                        return true;
+                    };
+                    if !traversing {
                         actions.push(Action::FieldMenuStep(step, 0, Box::new(target.clone())));
                     }
-                }
+                    false
+                });
             }
             // With no field entered, Copy copies the record, as Edit > Copy
             // does then (`menubar::edit_menu`).
@@ -5608,7 +5658,7 @@ impl OpenMakerApp {
             Action::ShowOpenFile => {
                 // Read now: a close of the front file comes first, and the
                 // keys may be let go meanwhile.
-                let asking = ctx.input(|i| i.modifiers.shift || i.modifiers.alt);
+                let asking = crate::file_panel::asks_for_account(ctx);
                 self.launch(ctx, Launch::OpenFile { asking });
             }
             Action::ShowHome(tab) => self.launch(ctx, Launch::Home(tab)),
@@ -6226,14 +6276,26 @@ impl OpenMakerApp {
                 .filter(|d| d.file_id == file)
                 .map(|d| d.id),
         );
-        self.windows.retain(|d| d.file_id != file);
+        // Quit can close a hidden file behind Home. Drop the placeholder
+        // too so the last close leaves a fresh first window for a new file.
+        self.windows
+            .retain(|d| d.file_id != file && d.id != windows::HOME);
         let remaining = self
             .front_before_swap
             .and_then(|id| self.windows.iter().position(|d| d.id == id))
             .or_else(|| self.windows.iter().rposition(|d| !d.hidden));
-        self.w = remaining
-            .map(|i| self.windows.remove(i))
-            .unwrap_or_else(|| windows::Doc::new(windows::FIRST));
+        self.w = if let Some(i) = remaining {
+            self.windows.remove(i)
+        } else if self.windows.is_empty() {
+            windows::Doc::new(windows::FIRST)
+        } else {
+            // The first file (0) and its first window (1) can both be
+            // hidden. Home must neither answer Show Window for them nor
+            // count as another window of that file when Quit closes it.
+            let mut home = windows::Doc::new(windows::HOME);
+            home.file_id = u64::MAX;
+            home
+        };
         self.opening = None;
         self.status = ConnectStatus::Idle;
         if self.w.session.is_none() {
@@ -7248,6 +7310,7 @@ impl OpenMakerApp {
             (name, occurrence),
             def,
             in_menus,
+            &session.paper.clone().unwrap_or_default(),
         ));
     }
 
@@ -7484,8 +7547,7 @@ impl OpenMakerApp {
                 Err(PollError::Stopped) => {
                     if !self.worker_stopped {
                         self.worker_stopped = true;
-                        self.script.closing_windows.clear();
-                        self.script.closing_peer = None;
+                        self.stop_worker_scripts();
                         // No answer will come for what waits on one.
                         self.part_setup = None;
                         // Hidden windows too, which Quit counts.
@@ -9981,16 +10043,27 @@ mod tests {
         for (how, blank, close_box) in [
             ("Quit", false, false),
             ("Quit behind Home", true, false),
+            ("Show Window then Quit", true, false),
             ("the close box behind Home", true, true),
             ("Close File during Quit", false, false),
         ] {
             let ctx = egui::Context::default();
             let mut app = two_record_windows();
-            app.w.file_id = 1;
-            app.windows[0].file_id = 2;
-            app.windows[0].hidden = true;
+            app.windows[0].file_id = 1;
             if blank {
-                app.w = windows::Doc::new(windows::FIRST);
+                // The second file hides the first, then closes. Home
+                // must leave the first window reachable by its id.
+                app.w.hidden = true;
+                assert!(app.bring_to_front(2));
+                app.apply(&ctx, Action::CloseFile);
+                assert!(!app.is_open());
+                if how == "Show Window then Quit" {
+                    app.apply(&ctx, Action::SelectWindow(windows::FIRST));
+                    assert!(app.is_open());
+                    assert_eq!(app.window_ids(), [windows::FIRST]);
+                }
+            } else {
+                app.windows[0].hidden = true;
             }
             if close_box {
                 let mut input = egui::RawInput::default();
@@ -10009,6 +10082,7 @@ mod tests {
                 app.apply(&ctx, Action::Quit);
             }
             assert!(app.docs().all(|doc| doc.session.is_none()), "{how}");
+            assert_eq!((app.w.id, app.w.file_id), (windows::FIRST, 0), "{how}");
             assert!(app.quit_ready || app.quit_waiting.is_some(), "{how}");
         }
     }
@@ -10147,6 +10221,11 @@ mod tests {
 
     #[test]
     fn reverting_a_disconnected_layout_draft_allows_close() {
+        check_offline_layout_revert(Mode::Layout);
+        check_offline_layout_revert(Mode::Browse);
+    }
+
+    fn check_offline_layout_revert(mode: Mode) {
         let ctx = egui::Context::default();
         let mut app = OpenMakerApp::new(Box::new(om_data::mock::MockProvider::new()));
         app.w = window_with_records(1, &["Ada"]);
@@ -10166,11 +10245,31 @@ mod tests {
             },
         );
         let commands = |app: &OpenMakerApp| {
-            app.with_menu_context(&ctx, true, false, None, |menu| {
-                (menu.layout_edit, menu.layout_revert)
-            })
+            use crate::menu_record::{Recorder, Row};
+            let mut items = Vec::new();
+            app.with_menu_context(&ctx, true, true, None, |context| {
+                menubar::menus(context, &mut Vec::new(), &mut |title, rows| {
+                    if title == "Layouts" {
+                        let mut chosen = None;
+                        let mut menu = Recorder::new(title.into(), &mut chosen, false, false);
+                        rows(&mut menu);
+                        items = menu.rows;
+                    }
+                });
+            });
+            let enabled = |name: &str| {
+                items.iter().any(
+                    |row| matches!(row, Row::Item { label, enabled: true, .. } if label == name),
+                )
+            };
+            (enabled("Save Layout"), enabled("Revert Layout"))
         };
         assert_eq!(commands(&app), (true, true));
+        // A script can leave the draft in Browse before the host disconnects.
+        app.w.mode = mode;
+        if mode == Mode::Browse {
+            assert_eq!(commands(&app), (false, false));
+        }
         app.lose_connection(&DataError::new("Connection lost"));
         assert!(app.w.connection_lost.is_some());
         assert_eq!(commands(&app), (false, true));
@@ -10181,6 +10280,8 @@ mod tests {
         app.apply(&ctx, Action::DismissAlert);
         app.apply(&ctx, Action::RevertLayout);
         assert!(!app.layout_unsaved());
+        assert!(app.w.session.is_some());
+        assert_eq!(commands(&app), (false, false));
         app.apply(&ctx, Action::CloseWindow);
         assert!(app.w.session.is_none());
         assert!(app.error.is_none());
@@ -11059,6 +11160,51 @@ mod tests {
         let back = app.workspace.as_ref().unwrap();
         assert!(back.owns(1));
         assert_eq!(state(back), (false, true, None));
+    }
+
+    #[test]
+    fn a_workspace_run_brings_continue_forward_only_while_the_workspace_has_focus() {
+        let workspace = crate::script_workspace::ScriptWorkspace::viewport();
+        for (seconds, focused, raise) in [
+            (None, true, true),
+            (Some(2.0), true, false),
+            (None, false, false),
+        ] {
+            let ctx = egui::Context::default();
+            let mut app = two_record_windows();
+            let (worker, _jobs) = worker::Worker::capture_jobs();
+            app.worker = worker;
+            app.workspace = Some(crate::script_workspace::tests::drafted(app.w.file_id));
+            let mut input = egui::RawInput::default();
+            input.viewports.entry(workspace).or_default().focused = Some(true);
+            ctx.run_ui(input.clone(), |_| app.apply(&ctx, Action::RunScript(5)))
+                .drop_without_applying_deltas();
+            input.viewports.get_mut(&workspace).unwrap().focused = Some(focused);
+            input
+                .viewports
+                .entry(egui::ViewportId::ROOT)
+                .or_default()
+                .minimized = Some(true);
+            let output = ctx.run_ui(input, |_| {
+                app.on_response(
+                    &ctx,
+                    worker::Response {
+                        epoch: app.epoch,
+                        window: app.w.id,
+                        reply: Reply::Script(crate::scripting::ScriptEvent::Paused {
+                            seconds,
+                            allow_abort: true,
+                            message: None,
+                        }),
+                    },
+                );
+                app.present_window(&ctx);
+            });
+            let commands = &output.viewport_output[&egui::ViewportId::ROOT].commands;
+            assert_eq!(commands.contains(&ViewportCommand::Minimized(false)), raise);
+            assert_eq!(commands.contains(&ViewportCommand::Focus), raise);
+            output.drop_without_applying_deltas();
+        }
     }
 
     #[test]

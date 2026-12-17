@@ -7,7 +7,7 @@ use std::fmt::{self, Write};
 
 use crate::catalog;
 use crate::formatted::Token;
-use crate::lex::{is_identifier_char, is_quote, is_reserved_name, is_whitespace};
+use crate::lex::{is_identifier_char, is_literal_escape_target, is_reserved_name, is_whitespace};
 use crate::names::Names;
 use crate::number::Number;
 use crate::operand::Field;
@@ -84,30 +84,27 @@ pub fn print_into(tokens: &[Token], ctx: &Context<'_>, out: &mut dyn Write) -> f
     Ok(())
 }
 
-/// `Text::MakeLiteral`: the value in quotes, with every quote (all of
-/// `"`, `“`, `”`, `„`, `‟`, `＂` close a literal) escaped by `\`, a return
-/// shown as `¶` and a `¶` as `\¶`; a `\` is doubled only where it would
-/// otherwise escape what follows (a `\`, quote, `¶`, return or the closing
-/// quote), as FileMaker shows `\\server` as `"\\\server"`. U+E004, which a
-/// return typed inside the quotes leaves in the value (5.6), shows as that
-/// return.
+/// Quote a text value for display (calc-encoding.md 4.2). Double an
+/// ASCII backslash only where it would escape the next character or
+/// the closing quote. Always escape a full-width backslash so the
+/// scanner keeps its width. A return prints as ¶ and U+E004 as a
+/// typed return (5.6).
 fn literal(value: &str, out: &mut dyn Write) -> fmt::Result {
     out.write_char('"')?;
     let mut chars = value.chars().peekable();
     while let Some(c) = chars.next() {
         match c {
-            c if is_quote(c) => {
-                out.write_char('\\')?;
-                out.write_char(c)?;
-            }
             '\\' => {
                 let escapes = chars
                     .peek()
-                    .map_or(true, |&n| n == '\\' || n == '¶' || n == '\r' || is_quote(n));
+                    .is_none_or(|&n| n == '\r' || is_literal_escape_target(n));
                 out.write_str(if escapes { "\\\\" } else { "\\" })?;
             }
             '\r' => out.write_char('¶')?,
-            '¶' => out.write_str("\\¶")?,
+            c if is_literal_escape_target(c) => {
+                out.write_char('\\')?;
+                out.write_char(c)?;
+            }
             '\u{E004}' => out.write_char('\r')?,
             c => out.write_char(c)?,
         }
@@ -182,6 +179,19 @@ mod tests {
         assert_eq!(shown("\\;"), "\"\\;\"");
         assert_eq!(shown("a\\"), "\"a\\\\\"");
         assert_eq!(shown("\\\r"), "\"\\\\¶\"");
+
+        // A full-width backslash can escape the closing quote, and a
+        // preceding ASCII backslash can escape the full-width one.
+        let ctx = Context::new(&NoNames);
+        for source in [r#""\\\＼""#, r#""\＼path""#] {
+            let compiled = crate::compile(source, &ctx).unwrap();
+            let printed = print(&compiled.tokens, &ctx);
+            assert_eq!(
+                crate::compile(&printed, &ctx).unwrap(),
+                compiled,
+                "{source}"
+            );
+        }
     }
 
     #[test]

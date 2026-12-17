@@ -99,6 +99,7 @@ fn picture(width: u32, height: u32, rgba: Vec<u8>) -> Picture {
         opaque: rgba.as_chunks::<4>().0.iter().all(|p| p[3] == 255),
         rgba,
         texture: OnceLock::new(),
+        container: None,
     }
 }
 

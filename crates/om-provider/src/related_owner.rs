@@ -548,7 +548,7 @@ impl NativeProvider {
             if let Some(id) = id {
                 owner.mod_counts.remove(&(wire, id));
                 if let Some(seen) = seen {
-                    owner.mod_counts.insert((wire, id), seen);
+                    owner.saw_version((wire, id), seen);
                 }
             }
             Ok((operation(owner, wire)?, wire))
@@ -1678,9 +1678,15 @@ impl NativeProvider {
                 Ok(held
                     .iter()
                     .map(|held| {
-                        (!held.deleted)
-                            .then(|| owner.mod_counts.get(&(held.wire, held.record)).copied())
-                            .flatten()
+                        if held.deleted {
+                            None
+                        } else {
+                            owner
+                                .mod_counts
+                                .get(&(held.wire, held.record))
+                                .copied()
+                                .flatten()
+                        }
                     })
                     .collect::<Vec<_>>())
             })

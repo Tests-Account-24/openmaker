@@ -13,7 +13,7 @@
 //! at the current record's row.
 
 use om_calc::eval::{CalcHost, Context};
-use om_calc::{Ctx, Value};
+use om_calc::{CalcError, Ctx, Value};
 use om_layout::{Layout, LayoutObject, ObjectKind, PartKind, Rect};
 
 use super::schema::{CalcSchema, LayoutEntry};
@@ -87,8 +87,14 @@ impl ScreenView {
 pub trait ObjectState {
     /// A field object's data formatted as the object shows it, in
     /// `repetition` (1-based) of portal row `row` (1-based); empty without a
-    /// record.
-    fn content(&mut self, object: &LayoutObject, repetition: u32, row: u32) -> String;
+    /// record or when a read fails. A read the host stopped (error 1,
+    /// [`CalcError::CANCELED`]) is that error, which ends the calculation.
+    fn content(
+        &mut self,
+        object: &LayoutObject,
+        repetition: u32,
+        row: u32,
+    ) -> Result<String, CalcError>;
     /// Hosts without a client window use the panel stored in the file.
     fn front_panel(&self, _layout: &Layout, control: &LayoutObject) -> Option<u64> {
         stored_panel(control)
@@ -101,8 +107,8 @@ pub trait ObjectState {
 pub struct NoRecord;
 
 impl ObjectState for NoRecord {
-    fn content(&mut self, _: &LayoutObject, _: u32, _: u32) -> String {
-        String::new()
+    fn content(&mut self, _: &LayoutObject, _: u32, _: u32) -> Result<String, CalcError> {
+        Ok(String::new())
     }
 
     fn hidden(&mut self, _: &LayoutObject) -> bool {
@@ -237,15 +243,6 @@ pub fn object_type(object: &LayoutObject) -> &'static str {
         ObjectKind::ButtonBar => "button bar",
         ObjectKind::Unknown(_) => "unknown",
     }
-}
-
-/// The part an object is in: the one its top edge falls in.
-fn part_of(layout: &Layout, top: f64) -> Option<PartKind> {
-    layout
-        .parts
-        .iter()
-        .find(|p| top >= p.top && top < p.bottom())
-        .map(|p| p.kind())
 }
 
 /// An object's rectangle in layout coordinates, a portal's objects in its
@@ -500,8 +497,11 @@ fn screen_rect(
     if view.preview || view.view == View::Table {
         return None;
     }
-    let own = layout.absolute_bounds(object.id)?;
-    let part_kind = part_of(layout, own.top);
+    let top = match view.view {
+        View::Form => layout.form_part_top(object)?,
+        _ => layout.absolute_bounds(object.id)?.top,
+    };
+    let part_kind = layout.part_at(top).map(om_layout::Part::kind);
     let kind = part_kind.unwrap_or(PartKind::Body);
     let fixed = matches!(kind, PartKind::TopNavigation | PartKind::BottomNavigation);
     let zoom = if fixed { 1.0 } else { view.zoom };
@@ -537,13 +537,12 @@ fn screen_rect(
         View::Form if !fixed => (view.size.1 - height).max(0.0) / view.zoom,
         _ => 0.0,
     };
-    let (moved, was) = anchored(layout, object.id, (across, down), 0)?;
     // An object outside every part (a layout without parts) is placed as
     // laid out.
     let part = match part_kind {
         Some(kind) => placed_parts(layout, view, down)
             .into_iter()
-            .find(|p| p.kind == kind && own.top >= p.top && own.top < p.top + p.height.max(1.0))?,
+            .find(|p| p.kind == kind && top >= p.top && top < p.top + p.height.max(1.0))?,
         None => Placed {
             kind,
             top: 0.0,
@@ -552,6 +551,9 @@ fn screen_rect(
             zoom,
         },
     };
+    // The part's screen position already includes any shift below the body.
+    let grow = if kind == PartKind::Body { down } else { 0.0 };
+    let (moved, was) = anchored(layout, object.id, (across, grow), 0)?;
     let y = |v: f64| view.origin.1 + part.screen_top + (v - part.top) * part.zoom;
     let x = |v: f64| view.origin.0 + v * zoom;
     let mut out = rect.clone();
@@ -642,7 +644,8 @@ pub fn owner_info_not_found() -> String {
 /// `GetLayoutObjectAttribute ( name ; attribute ; repetition ; row )` on
 /// the window's layout: empty text for an object or attribute that does
 /// not exist. Names and attribute names match in any case; repetition and
-/// row 0 act as 1 (the whole field for `bounds`).
+/// row 0 act as 1 (the whole field for `bounds`). The error is a stopped
+/// read of a field object's `content` ([`ObjectState::content`]).
 pub fn layout_object_attribute(
     window: &ObjectWindow<'_>,
     schema: &CalcSchema,
@@ -651,19 +654,21 @@ pub fn layout_object_attribute(
     repetition: u32,
     row: u32,
     state: &mut dyn ObjectState,
-) -> Value {
+) -> Result<Value, CalcError> {
     let layout = window.layout;
     let Some(object) = named_object(layout, name) else {
-        return Value::empty_text();
+        return Ok(Value::empty_text());
     };
     let attribute = attribute.to_ascii_lowercase();
-    let flag = |b: bool| Value::text(if b { "1" } else { "0" });
+    let flag = |b: bool| Ok(Value::text(if b { "1" } else { "0" }));
     // Body objects of a list without records are not drawn, nor is
     // anything in Table view.
     let screen = window.screen.as_ref();
-    let in_body = layout
-        .absolute_bounds(object.id)
-        .map(|r| part_of(layout, r.top) == Some(PartKind::Body));
+    let in_body = layout.absolute_bounds(object.id).map(|r| {
+        layout
+            .part_at(r.top)
+            .is_some_and(|p| p.kind() == PartKind::Body)
+    });
     let drawn = in_body.is_some_and(|body| window.body_shown || !body)
         && screen.map_or(true, |s| s.view != View::Table);
     let rect = || -> Option<Rect> {
@@ -724,7 +729,7 @@ pub fn layout_object_attribute(
         "source" => source(schema, object),
         "content" if !drawn => String::new(),
         "content" => match object.kind() {
-            ObjectKind::Field => state.content(object, repetition.max(1), row.max(1)),
+            ObjectKind::Field => state.content(object, repetition.max(1), row.max(1))?,
             // A page number or count is only known while printing: `?`,
             // with no error (O3, O4).
             ObjectKind::Text
@@ -768,7 +773,7 @@ pub fn layout_object_attribute(
         "uuid" => object.uuid.as_ref().map(uuid_text).unwrap_or_default(),
         _ => String::new(),
     };
-    Value::text(text)
+    Ok(Value::text(text))
 }
 
 /// A portal row's height: the portal's height over its rows; 0 outside a
@@ -884,14 +889,15 @@ fn source(schema: &CalcSchema, object: &LayoutObject) -> String {
 /// there, a related one the portal row's record), with the session's active
 /// field having focus, in screen points when the session has a desktop
 /// window ([`ScreenView::of`]). A list or table view without records draws
-/// no body.
+/// no body. A read the host stopped is error 1, which ends the
+/// calculation.
 pub fn answer(
     host: &mut dyn CalcHost,
     schema: &CalcSchema,
     session: &SessionInfo,
     args: &[Value],
     context: &Context,
-) -> Value {
+) -> Result<Value, CalcError> {
     let cx = Ctx::new(host.locale(), host.today());
     let text = |i: usize| {
         args.get(i)
@@ -905,10 +911,10 @@ pub fn answer(
     };
     let (name, attribute, repetition, row) = (text(0), text(1), number(2), number(3));
     let Some(entry) = session.window_layout(schema) else {
-        return Value::empty_text();
+        return Ok(Value::empty_text());
     };
     let Some(layout) = entry.layout.as_deref() else {
-        return Value::empty_text();
+        return Ok(Value::empty_text());
     };
     let focus = focused_object(
         schema,
@@ -963,38 +969,50 @@ impl ObjectState for HostState<'_, '_> {
         )
     }
 
-    fn content(&mut self, object: &LayoutObject, repetition: u32, row: u32) -> String {
+    fn content(
+        &mut self,
+        object: &LayoutObject,
+        repetition: u32,
+        row: u32,
+    ) -> Result<String, CalcError> {
         let (Some(occurrence), Some(record)) = (self.context.occurrence, self.context.record)
         else {
-            return String::new();
+            return Ok(String::new());
         };
         let Some(spec) = object.field_spec() else {
-            return String::new();
+            return Ok(String::new());
         };
         let (Some(field_occurrence), Some(field)) = (
             om_layout::occurrence_id(spec.table_key),
             om_hbam::serial::raw_of_id(spec.field_key),
         ) else {
-            return String::new();
+            return Ok(String::new());
         };
         let target = if field_occurrence == occurrence {
             Some(record)
         } else {
-            self.host
-                .related_record(
-                    occurrence,
-                    record,
-                    field_occurrence,
-                    row.max(1) as usize - 1,
-                )
-                .ok()
-                .flatten()
+            match self.host.related_record(
+                occurrence,
+                record,
+                field_occurrence,
+                row.max(1) as usize - 1,
+            ) {
+                Ok(target) => target,
+                Err(e) if e == CalcError::CANCELED => return Err(e),
+                Err(_) => None,
+            }
         };
         let Some(target) = target else {
-            return String::new();
+            return Ok(String::new());
         };
-        let value = super::read_field(self.host, field_occurrence, target, field, repetition);
-        om_calc::eval::display(&value, &*self.host)
+        let value = super::read_field_unless_stopped(
+            self.host,
+            field_occurrence,
+            target,
+            field,
+            repetition,
+        )?;
+        Ok(om_calc::eval::display(&value, &*self.host))
     }
 
     fn hidden(&mut self, object: &LayoutObject) -> bool {
@@ -1087,6 +1105,71 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_footer_popover_moves_with_its_button_even_when_it_opens_into_the_body() {
+        let part = |part_type, top, height| om_layout::Part {
+            part_type,
+            top,
+            height,
+            ..Default::default()
+        };
+        let object = |id, object_type, top, bottom| LayoutObject {
+            id,
+            object_type,
+            bounds: rect(20.0, top, 130.0, bottom),
+            flags: ANCHOR_LEFT | ANCHOR_BOTTOM,
+            ..Default::default()
+        };
+        let mut button = object(1, 14, 210.0, 234.0);
+        button.popover_button = Some(om_layout::PopoverButtonObject {
+            popover_key: 2,
+            ..Default::default()
+        });
+        let mut popover = object(2, 15, 60.0, 200.0);
+        popover.popover = Some(om_layout::PopoverObject {
+            button_key: 1,
+            ..Default::default()
+        });
+        popover.flags = ANCHOR_LEFT | ANCHOR_TOP;
+        popover.children = vec![3];
+        let mut child = object(3, 2, 10.0, 30.0);
+        child.parent = Some(2);
+        let header = object(4, 2, 2.0, 18.0);
+        let layout = Layout {
+            parts: vec![
+                part(1, 0.0, 20.0),
+                part(4, 20.0, 180.0),
+                part(7, 200.0, 40.0),
+            ],
+            objects: ObjectStore {
+                root: vec![1, 2, 4],
+                objects: vec![button, popover, child, header],
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        // At 150% zoom the body gains 300 layout points.
+        let view = ScreenView {
+            origin: (0.0, 0.0),
+            size: (900.0, 810.0),
+            zoom: 1.5,
+            view: View::Form,
+            preview: false,
+            row: 0,
+            active: true,
+        };
+        let edges = |id| {
+            let object = layout.objects.get(id).unwrap();
+            let rect = layout_rect(&layout, object).unwrap();
+            let screen = screen_rect(&layout, object, rect, &view).unwrap();
+            (screen.top, screen.bottom)
+        };
+        assert_eq!(edges(1), (765.0, 801.0));
+        assert_eq!(edges(2), (540.0, 750.0));
+        assert_eq!(edges(3), (555.0, 585.0));
+        assert_eq!(edges(4), (3.0, 27.0));
+    }
+
     fn attribute(layout: &Layout, origin: (f64, f64), name: &str, attribute: &str) -> String {
         let schema = CalcSchema::new("f", om_calc::Locale::en_us());
         let window = ObjectWindow {
@@ -1104,7 +1187,7 @@ mod tests {
             body_shown: true,
         };
         match layout_object_attribute(&window, &schema, name, attribute, 0, 0, &mut NoRecord) {
-            Value::Text(t) => t.as_str().to_owned(),
+            Ok(Value::Text(t)) => t.as_str().to_owned(),
             other => panic!("{other:?}"),
         }
     }

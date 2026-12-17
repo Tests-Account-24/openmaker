@@ -240,6 +240,12 @@ pub struct OpenReply {
 }
 
 impl OpenReply {
+    /// The status of an Open refused because the host has no open file of
+    /// that name: FileMaker's `kFileNotFound`, which FileMaker Server
+    /// answers for a name it does not host and for a hosted file that is
+    /// closed (spec 5.5, status table).
+    pub const FILE_NOT_FOUND: u16 = 0x4fb5;
+
     /// The result stack a server sends: every field of spec 5.6.4, pushed in
     /// the reverse of the client's pop order so `status` is the tail.
     pub fn to_result(&self) -> Vec<u8> {

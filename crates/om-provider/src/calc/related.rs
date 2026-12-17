@@ -1564,7 +1564,7 @@ fn related_query_entry_bytes(
 
 impl RecordOrder for NativeSource<'_> {
     /// Its record lists are the host's (`RidList`, ascending ids), or the
-    /// window's table's as the page read adjusted it (`with_held`), still
+    /// window's table's as the page read adjusted it (`held_ids`), still
     /// ascending.
     fn records_in_id_order(&self) -> bool {
         true

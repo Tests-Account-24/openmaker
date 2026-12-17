@@ -69,6 +69,16 @@ use super::{data_error, note_failure, Act, PortalTarget, WorkerHost, BEGUN_RECOR
 use crate::scripting::PortalIdentity as Row;
 use crate::worker::{LineParent, LinePreview};
 
+/// Whether the account's set (a related file's own, for its table)
+/// limits which records of base table `table` it may view.
+pub(super) fn limits_viewing(schema: &CalcSchema, table: u64) -> bool {
+    let (access, id) = match schema.table_context(table) {
+        None => (schema.authenticated_account.set_access.as_ref(), table),
+        Some(file) => (file.account_info.set_access.as_ref(), file.file_id(table)),
+    };
+    access.is_some_and(|access| !access.views_every_record_id(id))
+}
+
 // The measured price has a lookup. Only auto-enter calculations take
 // the separate default path here (script-runtime.md 13.24).
 pub(super) fn plain_number(schema: &CalcSchema, related: u64, field: u64) -> bool {
@@ -350,24 +360,32 @@ impl WorkerHost<'_> {
             }
             // Replacing an assignment on a line the user began is another
             // entry in that editor, with the same pending match and key.
+            // So is another insert into the field an insert began a line
+            // with on the creation row (script-runtime.md 13.24, #2017),
+            // whether or not the window has shown that line yet. Only that
+            // field: the window marks every cell the user edits as typed.
             Row::New(id)
                 if access.can_create_in_table(key.table)
                     && access.modifies_field_id(key.table, key.field) =>
             {
                 index = state.uncommitted.draft_index(id)?;
                 let draft = drafts.get(index)?;
+                let assigned = draft.begun.is_some()
+                    && draft.assigned_inputs.contains_key(&field.field)
+                    && draft
+                        .first_totals
+                        .get(&field.field)
+                        .is_some_and(|t| t.assigned);
                 if draft.deleted
                     || draft.record.is_some()
-                    || draft.begun.is_none()
                     || draft.prepared.is_some()
                     || draft.occurrence != field.occurrence
                     || !key.matches(draft)
                     || !draft.typed.contains(&field.field)
-                    || !draft.assigned_inputs.contains_key(&field.field)
-                    || !draft
-                        .first_totals
-                        .get(&field.field)
-                        .is_some_and(|t| t.assigned)
+                    || !(assigned
+                        || draft
+                            .inserted_line
+                            .is_some_and(|line| line.field == field.field))
                 {
                     return None;
                 }
@@ -724,17 +742,9 @@ impl WorkerHost<'_> {
         ))
     }
 
-    /// Whether the account's set (a related file's own, for its table)
-    /// limits which records of base table `table` it may view.
     fn limits_viewing(&self, table: u64) -> bool {
-        let Some(schema) = self.schema() else {
-            return false;
-        };
-        let (access, id) = match schema.table_context(table) {
-            None => (schema.authenticated_account.set_access.as_ref(), table),
-            Some(file) => (file.account_info.set_access.as_ref(), file.file_id(table)),
-        };
-        access.is_some_and(|access| !access.views_every_record_id(id))
+        self.schema()
+            .is_some_and(|schema| limits_viewing(schema, table))
     }
 
     /// A click on a button in row `clicked` of a portal (the window's row,
@@ -1746,6 +1756,7 @@ impl WorkerHost<'_> {
                     begun: None,
                     matched: false,
                     initial_number: None,
+                    inserted_line: None,
                     creation_parent: None,
                     first_related_key: None,
                     related_self: None,
@@ -2091,6 +2102,7 @@ impl WorkerHost<'_> {
                         begun: None,
                         matched: false,
                         initial_number: None,
+                        inserted_line: None,
                         creation_parent: None,
                         first_related_key: None,
                         related_self,
@@ -2150,6 +2162,7 @@ impl WorkerHost<'_> {
                         begun: None,
                         matched: true,
                         initial_number,
+                        inserted_line: None,
                         creation_parent: parent,
                         first_related_key: first_related.map(|(key, _)| key),
                         related_self: None,
@@ -2678,12 +2691,7 @@ impl WorkerHost<'_> {
                 return None;
             }
             let stored = self.stored_values(parent, record)?;
-            if stored.no_access
-                || stored
-                    .unavailable_fields
-                    .as_ref()
-                    .is_some_and(|fields| fields.contains(&source.id))
-            {
+            if stored.no_access || stored.unavailable(source.id) {
                 return None;
             }
             stored.get(source.id, 1)?.clone()

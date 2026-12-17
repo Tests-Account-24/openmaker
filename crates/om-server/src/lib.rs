@@ -78,7 +78,7 @@
 //!
 //! Backup schedules copy the hosted files on time or on demand, each run a
 //! consistent copy of every chosen file in a folder laid out as FileMaker
-//! Server lays one out, unchanged files hard-linked to the last backup,
+//! Server lays one out, unchanged files linked on Unix where supported,
 //! old backups deleted past the schedule's keep count unless preserved
 //! (`backups`, `docs/re/backups.md`).
 //!

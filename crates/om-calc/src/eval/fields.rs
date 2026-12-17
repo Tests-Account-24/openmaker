@@ -73,6 +73,20 @@ fn no_record() -> Abort {
     Abort::error(CalcError::from_code(1224).expect("nonzero"))
 }
 
+/// A read the host stopped (error 1, [`CalcError::CANCELED`]: on OpenMaker
+/// Server the script's abort or time limit while it followed a
+/// relationship or sorted) ends the evaluation, as an interrupted `While`
+/// does ([`CalcHost::interrupted`]), rather than counting as the field's
+/// error, which `EvaluationError` and `IsValid` would catch, or as no
+/// related record, for which `Lookup` would evaluate its fail expression.
+/// Other errors are the caller's.
+pub(super) fn unless_stopped<T>(read: Result<T, CalcError>) -> Flow<Result<T, CalcError>> {
+    match read {
+        Err(e) if e == CalcError::CANCELED => Err(Abort::error(e)),
+        read => Ok(read),
+    }
+}
+
 /// The aggregate functions, whose lone argument walks every repetition or
 /// related record (calc-encoding.md 5.3).
 pub(super) fn is_aggregate(op: Opcode) -> bool {
@@ -169,6 +183,7 @@ impl Solver<'_> {
                     .map(|row| {
                         row.or_else(|| self.host.pending_reference(occurrence, record, field))
                     });
+                let found = unless_stopped(found)?;
                 self.wait_for_field_target(&info, before)?;
                 match found {
                     Ok(Some(r)) => r,
@@ -217,7 +232,7 @@ impl Solver<'_> {
             let r =
                 self.host
                     .field_value_in_context(&self.context, t.occurrence, record, t.field, rep);
-            self.check(r)
+            self.check(unless_stopped(r)?)
         };
         self.observe(t, info, &value);
         Ok(value)
@@ -322,7 +337,7 @@ impl Solver<'_> {
             Place::Context(r) => vec![r],
             Place::Portal(_) | Place::Related { .. } => {
                 let before = self.dependency_mark();
-                let records = self.related(t.occurrence, t.field, op);
+                let records = unless_stopped(self.related(t.occurrence, t.field, op))?;
                 self.wait_for_field_target(&info, before)?;
                 match records {
                     Ok(records) => records,
@@ -544,6 +559,7 @@ impl Solver<'_> {
                     .related_record(occurrence, record, t.occurrence, index)
             }
         };
+        let record = unless_stopped(record)?;
         self.wait_for_field_target(&info, before)?;
         Ok(match record {
             Ok(Some(r)) => self.read_record(&info, &t, r)?,
@@ -563,7 +579,7 @@ impl Solver<'_> {
             field: t.field,
         };
         let r = self.host.summary(&self.context, id(s), id(b));
-        Ok(self.check(r))
+        Ok(self.check(unless_stopped(r)?))
     }
 
     /// `Lookup ( field {; fail} )` and `LookupNext ( field ; Lower/Higher )`:
@@ -598,6 +614,7 @@ impl Solver<'_> {
                 }
             }
         };
+        let found = unless_stopped(found)?;
         if op == Opcode::LOOKUP && args.len() > 1 {
             self.check_decision(before)?;
         } else {
