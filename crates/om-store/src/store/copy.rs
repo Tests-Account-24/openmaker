@@ -697,6 +697,16 @@ impl Store {
                 ))
             ));
         }
+        // The room the open groups hold, against what a page file can
+        // have: more is room no member can set aside, and the page file's
+        // projection of its growth sized a meta stream for a file of that
+        // many pages (the re-check of #1896's round 6, finding 2).
+        if staged.held > crate::pagefile::MAX_FILE_PAGES {
+            return Err(format!(
+                "open groups that hold {} pages, more pages than a page file can have",
+                staged.held
+            ));
+        }
         Ok(staged)
     }
 

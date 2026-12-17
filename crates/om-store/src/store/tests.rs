@@ -8119,6 +8119,7 @@ fn room_step(
         let why = member.copy_refusals().last().cloned().unwrap_or_default();
         if !why.contains("the room the installed state and its next open need")
             && !why.contains("the log's next segment")
+            && !why.contains("more pages than a page file can have")
         {
             return Err(format!("refused for another reason: {why}"));
         }
@@ -8312,6 +8313,74 @@ fn every_install_on_a_full_disk_is_refused_or_opens_again() {
                 "{what}, {plant:?}: none failed with {expected}: {failed:?}"
             );
         }
+    }
+}
+
+/// The re-check of #1896's round 6, finding 2, at the store: the leader's
+/// state has one group open, on one file, whose row holds `held` pages,
+/// forged (`apply::FORGED_HELD`): `u64::MAX` (the re-check's case), one
+/// more than the most pages a page file can have, the most, and one fewer.
+/// An empty member copies it and installs: refused before its record, by
+/// the staged state's own checks past what a page file can have, otherwise
+/// by the page file's projection of its growth, as a full disk refuses it;
+/// and on a disk with room for the log's next segment alone
+/// ([`room_step`]), the disk byte for byte as before, the page file not
+/// grown, and the member opens again on its own state and checkpoints.
+/// `40c5315df`'s install panicked at `u64::MAX` with overflow checks, in
+/// that projection. Then an offer that declares as many pages: the copy is
+/// not begun, and the disk is as before. Two groups whose rows add up past
+/// a count: [`group_rows_whose_room_overflows_are_refused_at_an_install_and_fail_an_open`].
+#[test]
+fn an_install_whose_groups_hold_more_than_a_page_file_can_is_refused_before_its_record() {
+    let max = crate::pagefile::MAX_FILE_PAGES;
+    let segment = CONFIG.log.segment_size;
+    let held_of = |leader: &Store| -> u64 {
+        let rows = crate::apply::StoreTree::of(&*leader.pages)
+            .and_then(|state| state.groups())
+            .unwrap();
+        rows.iter().map(|(_, row)| row.held).sum()
+    };
+    // What the group's own part holds, past the count forged.
+    let part = held_of(&room_leader(81, 1, Some(0)));
+    for held in [u64::MAX, max + 1, max, max - 1] {
+        let mut leader = room_leader(81, 1, Some(held - part));
+        assert_eq!(held_of(&leader), held);
+        let (_, _, mut member) = copy_member(82, &[]);
+        let to = member.server();
+        leader.unpin(Some(to));
+        let offered = leader.offer_state(to, 1, 1).unwrap().unwrap();
+        assert!(member
+            .begin_state_copy(offered.at, offered.trees, offered.pages, offered.digest)
+            .unwrap());
+        assert!(walk_copy(&leader, &mut member, 1, 1 << 20, &mut |_| ()));
+        assert_eq!(member.install_state().unwrap(), None, "{held}");
+        assert!(member.stopped().is_none() && !member.copy_open(), "{held}");
+        let why = member.copy_refusals().last().cloned().unwrap_or_default();
+        let by = if held > max {
+            "more pages than a page file can have"
+        } else {
+            "the room the installed state and its next open need"
+        };
+        assert!(why.contains(by), "{held}: {why}");
+        assert_eq!(
+            room_step(&mut leader, &[], None, segment, None),
+            Ok(false),
+            "{held}"
+        );
+    }
+    let mut leader = room_leader(81, 1, None);
+    for declared in [u64::MAX, max + 1, max, max - 1] {
+        let (sim, _, mut member) = copy_member(82, &[]);
+        let to = member.server();
+        leader.unpin(Some(to));
+        let offered = leader.offer_state(to, 1, 1).unwrap().unwrap();
+        let (image, space) = (sim.image(), member.space());
+        assert!(!member
+            .begin_state_copy(offered.at, offered.trees, declared, offered.digest)
+            .unwrap());
+        assert!(sim.image() == image, "{declared}: the disk changed");
+        assert_eq!(member.space(), space, "{declared}");
+        assert!(member.stopped().is_none() && !member.copy_open(), "{declared}");
     }
 }
 

@@ -3326,8 +3326,10 @@ member as it was, when:
   `group:<id>` for each open group's row `[0a, 01, id]`. The listing
   stops one tree past the table's count;
 - the open groups' rows (`[0a, 01, id, 01]`) do not read, or the pages
-  they hold pass a 64-bit count added up (a count the state gives is not
-  room the member has);
+  they hold pass a 64-bit count added up, or more than a page file can
+  have (2^50 - 1 pages, its size in bytes a 64-bit count): a count the
+  state gives is not room the member has, and the room's projection
+  below would size a meta stream for a file of that many pages;
 - the page file's install would refuse it (`Copy::check`, the checks of
   steps 1 and 2 that need nothing written): a page the copy took and did
   not write, the table out of order or with a root neither the copy's nor
@@ -3350,8 +3352,9 @@ member as it was, when:
   grows; and the floor of the table now, until the install's unit. Short,
   the page file frees what it can, then grows once by all it needs, the
   floor of the grown file included; a disk that cannot give it refuses
-  the install here, the file as it was. From the record on, the groups'
-  room only goes back.
+  the install here, the file as it was, and so does a file that would
+  grow past the most pages a page file can have, before any floor is
+  sized for it. From the record on, the groups' room only goes back.
 
 They run in that order. The first four read and write nothing, so their
 refusals leave the disk byte for byte as it was. Before the page file's

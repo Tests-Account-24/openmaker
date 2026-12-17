@@ -128,6 +128,11 @@ pub const NEW_FILE: &str = "pages.new";
 
 const PAGE: u64 = PAGE_SIZE as u64;
 
+/// The most pages a page file can have: its size in bytes is a `u64`, and
+/// [`PageFile::grow`] grows it no further. A number of pages past it is
+/// room no page file can give, refused before anything is sized by it.
+pub const MAX_FILE_PAGES: u64 = u64::MAX / PAGE;
+
 /// The most pages one write of a checkpoint carries.
 const RUN: usize = 64;
 
@@ -2129,7 +2134,9 @@ impl PageFile {
     /// stream for that table, and the floor an open computes from it.
     /// Short, it first frees what it can, then grows the file once, by all
     /// it needs for the floor of the grown file too. Refused, nothing held
-    /// and the file as it was, when the disk cannot give it.
+    /// and the file as it was, when the disk cannot give it, and as a full
+    /// disk refuses it when the file would grow past [`MAX_FILE_PAGES`],
+    /// before any floor is sized for that file.
     pub fn hold_install(
         &self,
         entry: u64,
@@ -2154,30 +2161,48 @@ impl PageFile {
                     return Err(SpaceError::Refused("an entry before the last one applied"));
                 }
                 let end = inner.map.end();
-                let need = |end| pages.saturating_add(inner.install_floor(trees, names, end));
+                let floor = |end| inner.install_floor(trees, names, end);
                 let available = inner.map.free_count().saturating_sub(inner.promised);
-                if available >= need(end) {
+                let full = SpaceError::Full {
+                    wanted: pages,
+                    available: available.saturating_sub(floor(end)),
+                };
+                // What the install needs in a file of `end` pages, sized
+                // only for a file a page file can be: past it, no disk can
+                // give it, and the meta stream of such a file overflows its
+                // sizing (the re-check of #1896's round 6, finding 2).
+                let need = |end: u64| {
+                    (end <= MAX_FILE_PAGES)
+                        .then(|| pages.checked_add(floor(end)))
+                        .flatten()
+                };
+                let Some(now) = need(end) else {
+                    return Err(full);
+                };
+                if available >= now {
                     inner.promised += pages;
                     inner.groups += pages;
                     return Ok(());
                 }
                 if grown {
-                    return Err(SpaceError::Full {
-                        wanted: pages,
-                        available: available.saturating_sub(need(end) - pages),
-                    });
+                    return Err(full);
                 }
                 // The floor grows with the file: the growth that covers its
                 // own floor too, found in a few rounds.
-                let mut growth = need(end) - available;
+                let mut growth = now - available;
                 for _ in 0..8 {
-                    let more = need(end.saturating_add(growth));
+                    let Some(more) = end.checked_add(growth).and_then(need) else {
+                        return Err(full);
+                    };
                     if available.saturating_add(growth) >= more {
                         break;
                     }
                     growth = more - available;
                 }
-                (need(end) - available, growth)
+                if end.checked_add(growth).is_none_or(|e| e > MAX_FILE_PAGES) {
+                    return Err(full);
+                }
+                (now - available, growth)
             };
             let _io = lock(&self.io);
             if !reclaimed {
