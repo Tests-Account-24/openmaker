@@ -3069,6 +3069,7 @@ impl<'a> WorkerHost<'a> {
             single_field_step,
             assignments: open.assignments.clone(),
             assigned_history: open.assigned_history.clone(),
+            styled: Default::default(),
         };
         let others: Vec<om_data::PendingRecord> = open
             .related
@@ -6578,7 +6579,7 @@ impl Fields for WorkerHost<'_> {
         self.check_step_input()?;
         if self.schema().is_none() {
             let field = name.rsplit_once("::").map_or(name, |(_, f)| f).to_owned();
-            let text = self.text(&value);
+            let text = self.schemaless_text(&value)?;
             return self.write_named(&field, text);
         }
         let field = self.field_by_name(name)?;

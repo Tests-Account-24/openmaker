@@ -282,6 +282,23 @@ impl CalcHost for ScriptCalc<'_> {
         )
     }
 
+    fn unordered_records(
+        &mut self,
+        occurrence: u64,
+        record: u64,
+        related: u64,
+        field: u64,
+        _variables: Option<(&Variables, &Variables)>,
+    ) -> Result<Vec<u64>, CalcError> {
+        self.host.unordered_records(
+            occurrence,
+            record,
+            related,
+            field,
+            Some((self.locals, self.globals)),
+        )
+    }
+
     fn append_list_drafts(
         &self,
         occurrence: u64,

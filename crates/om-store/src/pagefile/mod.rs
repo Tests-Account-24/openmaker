@@ -86,6 +86,7 @@
 //! a tree's page, not an overflow page, which the unit wrote.
 
 mod cache;
+mod copy;
 mod map;
 mod meta;
 mod space;
@@ -99,6 +100,7 @@ use std::fmt;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
+pub use copy::{Copy, CopyError};
 pub use map::Version;
 pub use meta::{MetaFault, MAX_RESTORE_NAME, MAX_RESTORE_POINTS, MAX_TREES};
 pub use space::entry_bound;
@@ -125,6 +127,11 @@ pub const FILE: &str = "pages";
 pub const NEW_FILE: &str = "pages.new";
 
 const PAGE: u64 = PAGE_SIZE as u64;
+
+/// The most pages a page file can have: its size in bytes is a `u64`, and
+/// [`PageFile::grow`] grows it no further. A number of pages past it is
+/// room no page file can give, refused before anything is sized by it.
+pub const MAX_FILE_PAGES: u64 = u64::MAX / PAGE;
 
 /// The most pages one write of a checkpoint carries.
 const RUN: usize = 64;
@@ -1168,6 +1175,11 @@ impl Inner {
     /// that, so space kept by this rule stays enough whatever is applied
     /// meanwhile; it is about 0.5% of the file.
     fn meta_room(&self, trees: usize, names: usize) -> u64 {
+        self.meta_room_at(trees, names, self.map.end())
+    }
+
+    /// [`Inner::meta_room`] for a file of `end` pages.
+    fn meta_room_at(&self, trees: usize, names: usize, end: PageNo) -> u64 {
         let spare = RestorePoint {
             name: "x".repeat(MAX_RESTORE_NAME),
             checkpoint: 0,
@@ -1190,15 +1202,7 @@ impl Inner {
         }
         points.extend(self.keeping.clone());
         points.push(spare);
-        let len = meta::stream_len(
-            trees,
-            names,
-            &points,
-            &[],
-            self.map.end(),
-            self.map.end() as usize,
-            0,
-        );
+        let len = meta::stream_len(trees, names, &points, &[], end, end as usize, 0);
         // A page to spare, for trees made by other reservations meanwhile.
         meta::pages_for(len) as u64 + 1
     }
@@ -1214,6 +1218,18 @@ impl Inner {
             Purpose::Entry => meta.saturating_add(config.reserve),
             Purpose::Recovery | Purpose::Discard => meta,
         }
+    }
+
+    /// The room an install of a table of `trees` trees, whose names take
+    /// `names` bytes, needs past what it sets aside, in a file of `end`
+    /// pages (format section 6.8, "Before step 0"): the install's
+    /// checkpoint's meta stream for that table, and the floor an open of
+    /// the installed state computes from it, two such streams; and the
+    /// floor of the table now, which holds until the install's unit.
+    fn install_floor(&self, trees: usize, names: usize, end: PageNo) -> u64 {
+        let now = 2 * self.meta_room_at(self.trees.len(), self.names, end);
+        let installed = 3 * self.meta_room_at(trees, names, end);
+        now.max(installed)
     }
 }
 
@@ -1788,6 +1804,18 @@ impl PageFile {
         Ok((pf, opened))
     }
 
+    /// Page `number`, checked against `hash`, from memory when no checkpoint
+    /// wrote it yet, otherwise from the file, never from the cache: what
+    /// the device holds now.
+    pub fn read_fresh(&self, number: PageNo, hash: &Hash) -> Result<Arc<Page>, Fault> {
+        self.read_uncached(number, hash)
+    }
+
+    /// Pages of the newest version waiting in memory for a checkpoint.
+    pub fn waiting(&self) -> u64 {
+        self.lock().live_dirty()
+    }
+
     /// Whether a write or flush has failed (the store must stop).
     pub fn failed(&self) -> bool {
         self.lock().failed
@@ -1806,6 +1834,49 @@ impl PageFile {
     /// The number the next checkpoint gets.
     pub fn next_checkpoint(&self) -> u64 {
         self.lock().next_number
+    }
+
+    /// Takes the next checkpoint number for one checkpoint written later
+    /// under it ([`PageFile::checkpoint_numbered`]): no other checkpoint of
+    /// this page file is given it, whether or not that one is ever written.
+    /// `None` when the numbers are exhausted.
+    pub fn reserve_checkpoint_number(&self) -> Option<u64> {
+        let mut inner = self.lock();
+        let number = inner.next_number;
+        inner.next_number = number.checked_add(1)?;
+        Some(number)
+    }
+
+    /// Retires the older checkpoint (format section 6.8, an install's step
+    /// 4): zeros over both slots of the pair the newest checkpoint does not
+    /// hold, each flushed, whatever they show, and nothing keeps that
+    /// checkpoint's pages from then on. The install runs it after its
+    /// checkpoint; the open that finishes an install runs it again over
+    /// whatever its own open wrote there (the predecessor's copy, which it
+    /// writes back while a slot of the pair shows it). The writes are the
+    /// same every time, so a crash at any of them leaves a disk the next
+    /// open finishes the same way. A failed write or flush latches the page
+    /// file's failure.
+    pub fn retire_older(&self) -> Result<(), sys::Error> {
+        let _io = lock(&self.io);
+        let pair = 1 - self.lock().newest.pair;
+        let zeros = [0u8; COPY];
+        for slot in pair_slots(pair) {
+            let cleared = self
+                .file
+                .write_at((slot * SLOT) as u64, &zeros)
+                .and_then(|()| self.file.flush());
+            if let Err(e) = cleared {
+                self.lock().failed = true;
+                return Err(e);
+            }
+        }
+        let mut inner = self.lock();
+        inner.older = None;
+        let kept = self.kept(&inner);
+        let mut twice = Vec::new();
+        inner.settle(Vec::new(), &kept, &mut twice);
+        Ok(())
     }
 
     /// The trees that exist now, by name (the next checkpoint names exactly
@@ -2053,6 +2124,95 @@ impl PageFile {
         self.set_aside(entry, pages, purpose, false)?;
         self.lock().groups += pages;
         Ok(())
+    }
+
+    /// Holds `pages` for the open groups of a state an install is about to
+    /// record, its table of `trees` trees whose names take `names` bytes
+    /// (format section 6.8, "Before step 0"), as [`PageFile::hold`] does,
+    /// checked against what the installed state and the open after it need
+    /// besides ([`Inner::install_floor`]): the install's checkpoint's meta
+    /// stream for that table, and the floor an open computes from it.
+    /// Short, it first frees what it can, then grows the file once, by all
+    /// it needs for the floor of the grown file too. Refused, nothing held
+    /// and the file as it was, when the disk cannot give it, and as a full
+    /// disk refuses it when the file would grow past [`MAX_FILE_PAGES`],
+    /// before any floor is sized for that file.
+    pub fn hold_install(
+        &self,
+        entry: u64,
+        pages: u64,
+        trees: usize,
+        names: usize,
+    ) -> Result<(), SpaceError> {
+        let mut reclaimed = false;
+        let mut grown = false;
+        loop {
+            let (short, growth) = {
+                let mut inner = self.lock();
+                if inner.failed {
+                    return Err(SpaceError::Failed);
+                }
+                if entry <= inner.cutoff() {
+                    return Err(SpaceError::Refused(
+                        "an entry at or before a checkpoint's (on disk or being written)",
+                    ));
+                }
+                if entry < inner.last_unit {
+                    return Err(SpaceError::Refused("an entry before the last one applied"));
+                }
+                let end = inner.map.end();
+                let floor = |end| inner.install_floor(trees, names, end);
+                let available = inner.map.free_count().saturating_sub(inner.promised);
+                let full = SpaceError::Full {
+                    wanted: pages,
+                    available: available.saturating_sub(floor(end)),
+                };
+                // What the install needs in a file of `end` pages, sized
+                // only for a file a page file can be: past it, no disk can
+                // give it, and the meta stream of such a file overflows its
+                // sizing (the re-check of #1896's round 6, finding 2).
+                let need = |end: u64| {
+                    (end <= MAX_FILE_PAGES)
+                        .then(|| pages.checked_add(floor(end)))
+                        .flatten()
+                };
+                let Some(now) = need(end) else {
+                    return Err(full);
+                };
+                if available >= now {
+                    inner.promised += pages;
+                    inner.groups += pages;
+                    return Ok(());
+                }
+                if grown {
+                    return Err(full);
+                }
+                // The floor grows with the file: the growth that covers its
+                // own floor too, found in a few rounds.
+                let mut growth = now - available;
+                for _ in 0..8 {
+                    let Some(more) = end.checked_add(growth).and_then(need) else {
+                        return Err(full);
+                    };
+                    if available.saturating_add(growth) >= more {
+                        break;
+                    }
+                    growth = more - available;
+                }
+                if end.checked_add(growth).is_none_or(|e| e > MAX_FILE_PAGES) {
+                    return Err(full);
+                }
+                (now - available, growth)
+            };
+            let _io = lock(&self.io);
+            if !reclaimed {
+                reclaimed = true;
+                self.reclaim_for(short);
+                continue;
+            }
+            grown = true;
+            self.grow(growth)?;
+        }
     }
 
     /// Gives back `pages` the open groups held for an entry that was not
@@ -2507,6 +2667,19 @@ impl PageFile {
         entry: EntryId,
         keep_as: Option<&str>,
     ) -> Result<Checkpointed, CheckpointError> {
+        self.checkpoint_numbered(entry, keep_as, None)
+    }
+
+    /// [`PageFile::checkpoint`], under `reserved` when given: a number
+    /// [`PageFile::reserve_checkpoint_number`] took, past the newest
+    /// checkpoint's, which only this checkpoint carries (an install's,
+    /// section 6.8 of the format).
+    pub(crate) fn checkpoint_numbered(
+        &self,
+        entry: EntryId,
+        keep_as: Option<&str>,
+        reserved: Option<u64>,
+    ) -> Result<Checkpointed, CheckpointError> {
         let _io = lock(&self.io);
         if let Some(name) = keep_as {
             if name.is_empty() || name.len() > MAX_RESTORE_NAME {
@@ -2530,7 +2703,7 @@ impl PageFile {
                     "a restore point is kept only while no reservation is open",
                 ));
             }
-            let number = inner.next_number;
+            let number = reserved.unwrap_or(inner.next_number);
             inner.fixed = Some(entry.index);
             inner.keeping = keep_as.map(|name| RestorePoint {
                 name: name.to_owned(),
@@ -2576,7 +2749,7 @@ impl PageFile {
         }
         let plan = {
             let mut inner = self.lock();
-            self.plan(&mut inner, entry, keep_as)?
+            self.plan(&mut inner, entry, keep_as, reserved)?
         };
         if let Err(e) = self.write_out(&plan) {
             self.lock().failed = true;
@@ -2639,6 +2812,7 @@ impl PageFile {
         inner: &mut Inner,
         entry: EntryId,
         keep_as: Option<&str>,
+        reserved: Option<u64>,
     ) -> Result<Plan, CheckpointError> {
         let refuse = |why| Err(CheckpointError::Refused(why));
         // Again, under the hold that plans: units of later entries may have
@@ -2649,8 +2823,17 @@ impl PageFile {
         // committed since the first check has refused the checkpoint above.
         let trees: Vec<(TreeName, Root)> =
             inner.trees.iter().map(|(n, r)| (n.clone(), *r)).collect();
-        let Some(after) = inner.next_number.checked_add(1) else {
-            return refuse("checkpoint numbers are exhausted");
+        // A reserved number is past the newest checkpoint's and below the
+        // next: taken, and given to nothing else. Otherwise the next.
+        let (number, after) = match reserved {
+            Some(n) if n > inner.newest.sb.number && n < inner.next_number => {
+                (n, inner.next_number)
+            }
+            Some(_) => return refuse("a checkpoint number not reserved past the newest"),
+            None => match inner.next_number.checked_add(1) {
+                Some(after) => (inner.next_number, after),
+                None => return refuse("checkpoint numbers are exhausted"),
+            },
         };
         // The pages to write: those in memory that the roots reach.
         let mut write: BTreeMap<PageNo, Arc<Page>> = BTreeMap::new();
@@ -2694,7 +2877,6 @@ impl PageFile {
         let mut twice = Vec::new();
         inner.settle(work, &kept, &mut twice);
 
-        let number = inner.next_number;
         let version = Version {
             entry: entry.index,
             step: number,
@@ -3792,4 +3974,19 @@ impl PageFile {
     pub(crate) fn count_for_test(&self, n: PageNo) -> u32 {
         self.lock().map.count(n)
     }
+}
+
+/// What each slot of a page file's bytes holds: the valid copy of a
+/// checkpoint's superblock, when it holds one this code reads (for store
+/// tests that look at, or damage, what a crash left).
+#[cfg(test)]
+pub(crate) fn superblocks_in(bytes: &[u8]) -> [Option<Superblock>; SLOTS] {
+    std::array::from_fn(|s| {
+        let from = (s * SLOT).min(bytes.len());
+        let to = ((s + 1) * SLOT).min(bytes.len());
+        match superblock::decode(&bytes[from..to]) {
+            Ok(superblock::Decoded::Valid(sb)) => Some(sb),
+            _ => None,
+        }
+    })
 }

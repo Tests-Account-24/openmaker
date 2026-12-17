@@ -3410,6 +3410,39 @@ fn a_failed_growth_latches_the_failure() {
     ));
 }
 
+/// The re-check of #1896's round 6, finding 2, at the page file: the room
+/// an install holds ([`PageFile::hold_install`]) of `u64::MAX` pages, of
+/// the most pages a page file can have, one fewer and one more, is refused
+/// as a full disk refuses it, for the pages asked, before a meta stream is
+/// sized for the file it would take; the file as it was, and nothing
+/// latched. `40c5315df`'s projection sized the meta stream of a file of
+/// `u64::MAX` pages, which overflows with overflow checks and wraps without
+/// them, and was refused only by the growth, for the pages it grew by.
+#[test]
+fn an_install_s_room_no_page_file_can_hold_is_refused_before_it_is_sized() {
+    let sim = Sim::new(45);
+    let disk = Disk::Sim(sim.clone());
+    let proc = create_proc(&disk, config());
+    let pf = &proc.pf;
+    let res = pf.reserve(1, 5, Purpose::Entry).unwrap();
+    make_tree(&res, &tree_name(0)).unwrap();
+    drop(res);
+    pf.checkpoint(entry_id(1), None).unwrap();
+    let image = sim.image();
+    let max = MAX_FILE_PAGES;
+    for pages in [u64::MAX, max + 1, max, max - 1] {
+        let before = pf.space();
+        let held = pf.hold_install(2, pages, 1, 8);
+        assert!(
+            matches!(held, Err(SpaceError::Full { wanted, .. }) if wanted == pages),
+            "{pages}: {held:?}"
+        );
+        assert_eq!(pf.space(), before, "{pages}");
+        assert!(!pf.failed());
+    }
+    assert!(sim.image() == image, "the disk changed");
+}
+
 /// Review of #719 (P2): a dropped page that the maps on disk record
 /// unsettled passes its hold to what it refers to. A tree of one leaf with
 /// a spilled value is dropped; two checkpoints record the drop unsettled;

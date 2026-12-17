@@ -606,7 +606,10 @@ impl ServerHost {
                     .into_iter()
                     .find(|p| p.object == active.object && p.occurrence == active.occurrence)
             });
-        let kept = match &portal {
+        // Counting the rows reads the related records' match and sort
+        // fields, which no step's value is computed from
+        // ([`ServerHost::unnoted`]).
+        let kept = self.unnoted(|| match &portal {
             None => Err(ErrorCode::RECORD_MISSING),
             Some(_) if active.row == 0 => Ok(()),
             Some(portal) => match self.portal_rows(portal) {
@@ -614,7 +617,7 @@ impl ServerHost {
                 Err(HostError::Error(ErrorCode::CANCELED)) => Err(ErrorCode::CANCELED),
                 _ => Err(ErrorCode::RECORD_MISSING),
             },
-        };
+        });
         if kept.is_err() {
             self.leave_field();
             self.clear_portal();

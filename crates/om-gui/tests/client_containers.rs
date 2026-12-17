@@ -490,22 +490,25 @@ fn raw_text_container_transfers_are_refused_without_mutating_data_or_counts() {
         (91, false),
         (91, true),
     ];
-    let scripts: Vec<Script> = commands
+    // Text with character styles would replace the data as plain text
+    // (#1990).
+    let styled = set_photo(r#"TextColor ( "Red" ; RGB ( 255 ; 0 ; 0 ) )"#);
+    let guards: Vec<ScriptStep> = commands
         .iter()
+        .map(|(id, calc)| guarded_command(*id, *calc))
+        .chain([styled])
+        .collect();
+    let count_of_guards = guards.len();
+    let scripts: Vec<Script> = guards
+        .into_iter()
         .enumerate()
-        .map(|(n, (id, calc))| {
-            guard_script(
-                n as u64 + 1,
-                &format!("Guard {n}"),
-                guarded_command(*id, *calc),
-            )
-        })
+        .map(|(n, command)| guard_script(n as u64 + 1, &format!("Guard {n}"), command))
         .chain([guard_script(20, "Clear safely", guarded_command(49, false))])
         .collect();
     let hosted = container_host("container-raw-transfers", &scripts);
     let before = photos(&hosted);
     let mut app = open_container_host(&hosted);
-    for n in 0..commands.len() {
+    for n in 0..count_of_guards {
         expect(&mut app, &format!("Guard {n}"), "guard 3");
         assert_eq!(photos(&hosted), before);
         assert_eq!(count(&hosted, 1), Some(1));

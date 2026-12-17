@@ -93,6 +93,17 @@ pub(super) fn is_aggregate(op: Opcode) -> bool {
     matches!(op.0, 0x7f..=0x85 | 0x87 | 0xa0 | 0xa1)
 }
 
+/// The aggregates whose result does not depend on the order of the values
+/// (`Average`, `Count`, `StDev`, `StDevP`, `Sum`, `Variance`, `VarianceP`):
+/// not `List`, nor `Max` and `Min`, which keep the first of values that
+/// compare equal. Only over values read rather than evaluated: an unstored
+/// calculation is evaluated once per related record, in the set's order,
+/// and each evaluation sees the variables the one before it set.
+fn is_unordered(op: Opcode, storage: &Storage) -> bool {
+    matches!(op.0, 0x7f | 0x80 | 0x83..=0x85 | 0xa0 | 0xa1)
+        && matches!(storage, Storage::Stored | Storage::Global)
+}
+
 impl Solver<'_> {
     /// A field reference of the formula. Without a current record every
     /// field reference ends the evaluation with error 1224 (calc-values.md
@@ -337,7 +348,8 @@ impl Solver<'_> {
             Place::Context(r) => vec![r],
             Place::Portal(_) | Place::Related { .. } => {
                 let before = self.dependency_mark();
-                let records = unless_stopped(self.related(t.occurrence, t.field, op))?;
+                let unordered = is_unordered(op, &info.storage);
+                let records = unless_stopped(self.related(t.occurrence, t.field, op, unordered))?;
                 self.wait_for_field_target(&info, before)?;
                 match records {
                     Ok(records) => records,
@@ -409,14 +421,25 @@ impl Solver<'_> {
         Ok(Some(values))
     }
 
-    /// The records of `occurrence` related to the context's record.
-    fn related(&mut self, occurrence: u64, field: u64, op: Opcode) -> Result<Vec<u64>, CalcError> {
+    /// The records of `occurrence` related to the context's record; their
+    /// order used only when not `unordered` ([`is_unordered`]).
+    fn related(
+        &mut self,
+        occurrence: u64,
+        field: u64,
+        op: Opcode,
+        unordered: bool,
+    ) -> Result<Vec<u64>, CalcError> {
         let Some((from, record)) = self.host.relationship_origin(&self.context, occurrence) else {
             return Ok(Vec::new());
         };
-        let mut records = self
-            .host
-            .aggregate_records(from, record, occurrence, field, None)?;
+        let mut records = if unordered {
+            self.host
+                .unordered_records(from, record, occurrence, field, None)?
+        } else {
+            self.host
+                .aggregate_records(from, record, occurrence, field, None)?
+        };
         if op == opc::LIST {
             self.host
                 .append_list_drafts(from, record, FieldId { occurrence, field }, &mut records);

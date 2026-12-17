@@ -259,6 +259,7 @@ fn seed_related(provider: &mut NativeProvider) {
                     single_field_step: false,
                     assignments: None,
                     assigned_history: None,
+                    styled: Default::default(),
                 });
             }
         }
