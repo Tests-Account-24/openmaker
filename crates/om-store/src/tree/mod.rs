@@ -260,7 +260,9 @@ pub(crate) enum Check {
     /// [`apply`] holds each leaf of the version it read that it enters, by
     /// a search or to copy it, to the range that version's pages give it
     /// (`Pages::in_range`), whatever its working copy has made of the
-    /// pages above by then.
+    /// pages above by then, and reads a page that version holds below its
+    /// root as one, also once it is the working copy's root
+    /// (`write::as_root`).
     WriteRange,
     /// Where a join in [`apply`] takes in an emptied sibling's range, it
     /// holds the separators down the widened edge to the separator the

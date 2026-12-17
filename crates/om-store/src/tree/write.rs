@@ -181,12 +181,24 @@ pub(crate) fn apply_with<S: PageStore + ?Sized, E: EntryPages>(
 /// entry's commit, as a page it cannot free twice. Found before anything
 /// is written, it fails as malformed, naming the page, as a read that
 /// meets the page out of its range does (format section 2.6, "What a
-/// write sees"). One sort of the numbers released, a few for most entries.
+/// write sees").
+///
+/// A page is its number and its hash, as a read names it: two pages with
+/// one number and different hashes are two pages. A draft's own pages and
+/// the pages beneath it are numbered apart and read by number and hash
+/// (`crate::draft::DraftPages`), and where a store beneath gives a number
+/// a draft gives too, an entry of the draft can release one of each. In
+/// one page store a number names one page, and a second release of it
+/// under another hash is the store's to refuse.
+///
+/// One sort of the pages released, a few for most entries.
 fn released_twice(released: &[(PageNo, Hash, Release)]) -> Option<(PageNo, Hash)> {
-    let mut numbers: Vec<PageNo> = released.iter().map(|r| r.0).collect();
-    numbers.sort_unstable();
-    let twice = numbers.windows(2).find(|pair| pair[0] == pair[1])?[0];
-    released.iter().find(|r| r.0 == twice).map(|r| (r.0, r.1))
+    let mut pages: Vec<(PageNo, Hash)> = released.iter().map(|r| (r.0, r.1)).collect();
+    pages.sort_unstable();
+    pages
+        .windows(2)
+        .find(|pair| pair[0] == pair[1])
+        .map(|p| p[0])
 }
 
 #[cfg(test)]
@@ -542,7 +554,18 @@ fn internal(why: &'static str) -> Error {
     fault(0, Hash::default(), Fault::Malformed(why))
 }
 
-/// The page a clean slot names; `root` when the slot is the tree's root.
+/// Whether the page of a clean slot is read as a version's root, which
+/// alone may be an empty leaf: where it is the working tree's root (`root`)
+/// and the version it was read from does not hold it below its own
+/// (`origin`, the place it has there). A page that came to the top when
+/// the pages above it gave way ([`fix_root`]) is still the page below the
+/// root that a read of that version enters.
+fn as_root(root: bool, origin: Option<&Origin>) -> bool {
+    root && !(origin.is_some() && kept(Check::WriteRange))
+}
+
+/// The page a clean slot names; `root` when it is read as a version's
+/// root ([`as_root`]).
 fn page_of<S: PageStore + ?Sized>(
     cx: &Cx<'_, S>,
     r: ChildRef,
@@ -570,7 +593,7 @@ fn materialize<'a, S: PageStore + ?Sized>(
 ) -> Result<&'a mut WNode> {
     if let Slot::Clean(r, origin) = slot {
         let (r, origin) = (*r, origin.take());
-        let page = page_of(cx, r, level, root)?;
+        let page = page_of(cx, r, level, as_root(root, origin.as_ref()))?;
         if level == 0 && kept(Check::WriteRange) {
             cx.pages
                 .in_range(Way::from(origin.as_ref()).steps(), &page)?;
@@ -713,7 +736,10 @@ fn looked_up<S: PageStore + ?Sized>(
     key: &[u8],
 ) -> Result<Option<Node>> {
     match slot {
-        Slot::Clean(r, _) => cx.pages.lookup(page_of(cx, *r, level, root)?, key),
+        Slot::Clean(r, origin) => {
+            let root = as_root(root, origin.as_ref());
+            cx.pages.lookup(page_of(cx, *r, level, root)?, key)
+        }
         Slot::Dirty(node) => match &**node {
             WNode::Leaf(leaf) => match find(&cx.pages, &leaf.items, key)? {
                 Ok(i) => Ok(Some(node_of(cx, &leaf.items[i])?)),
@@ -753,7 +779,7 @@ fn first_from<'w, S: PageStore + ?Sized>(
 ) -> Result<Option<Hit<'w>>> {
     match slot {
         Slot::Clean(r, origin) => {
-            let page = page_of(cx, *r, level, root)?;
+            let page = page_of(cx, *r, level, as_root(root, origin.as_ref()))?;
             let found = cx.pages.first_from(&page, Way::from(origin.as_ref()), lo)?;
             Ok(found.map(|(page, i)| Hit::Stored(page, i)))
         }
@@ -800,7 +826,7 @@ fn last_before<'w, S: PageStore + ?Sized>(
 ) -> Result<Option<Hit<'w>>> {
     match slot {
         Slot::Clean(r, origin) => {
-            let page = page_of(cx, *r, level, root)?;
+            let page = page_of(cx, *r, level, as_root(root, origin.as_ref()))?;
             let found = cx
                 .pages
                 .last_before(&page, Way::from(origin.as_ref()), hi)?;
@@ -1741,25 +1767,36 @@ fn fix_root<S: PageStore + ?Sized>(
             Slot::Dirty(node) => node,
             // A root the entry has not copied gives way to its only child
             // too: read it, and promote the child without copying either.
-            Slot::Clean(r, _) => {
+            Slot::Clean(r, origin) => {
                 if tree.level == 0 {
                     return Ok(());
                 }
                 let r = *r;
-                let page = page_of(cx, r, tree.level, true)?;
+                let page = page_of(cx, r, tree.level, as_root(true, origin.as_ref()))?;
                 if page.count() != 1 {
                     return Ok(());
                 }
                 let child = page.child(0);
-                cx.released.push((r.page, r.hash, Release::Copied));
-                // A page with one child gives it no range: the child lies
-                // where a root lies.
                 let promoted = ChildRef {
                     page: child.number,
                     hash: child.hash,
                     stamp: child.stamp,
                 };
-                tree.slot = Slot::Clean(promoted, None);
+                cx.released.push((r.page, r.hash, Release::Copied));
+                // The child keeps where it lies in the version: below this
+                // page, which lies where the version holds it. A page with
+                // one child gives it no range of its own, but this page
+                // can itself have come to the top when a root above it gave
+                // way, and the range its parents gave it is its child's
+                // too: a leaf below is held to it when the entry copies it.
+                let at = Origin {
+                    parent: Arc::new(Parent {
+                        page,
+                        origin: origin.take(),
+                    }),
+                    c: 0,
+                };
+                tree.slot = Slot::Clean(promoted, Some(at));
                 tree.level -= 1;
                 continue;
             }

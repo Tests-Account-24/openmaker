@@ -2168,6 +2168,37 @@ fn review_versions() -> Vec<ReviewVersion> {
             (vec![1], beyond),
             false,
         ),
+        // The root gives way twice: to the index page the join copied,
+        // and then to the page below it, which the entry has not copied.
+        // Neither has a separator for the edge check. The leaf left, `a
+        // q`, lies past the root's `q`, and the delete of `q` copies it
+        // next: it keeps the place the version gave it through both (the
+        // cross-provider review of `99952304e`).
+        (
+            "1(a) through two pages of one child",
+            index_of(
+                vec![
+                    above(above(leaf_of(&["a", "q"]))),
+                    above(above(leaf_of(&["q"]))),
+                ],
+                &["q"],
+            ),
+            vec![del("q")],
+            "ok: a q",
+            (vec![0, 0, 0], outside),
+            false,
+        ),
+        // An empty leaf below the root, which a read of it refuses, is
+        // the tree's root by the time the delete copies it: it is read
+        // as the page below the root that the version holds it as.
+        (
+            "an empty leaf below the root, the root when it is copied",
+            index_of(vec![above(leaf_of(&[])), above(leaf_of(&["q"]))], &["q"]),
+            vec![del("q")],
+            "ok: ",
+            (vec![0, 0], "an empty leaf below the root"),
+            false,
+        ),
         // A join takes in a leaf below its separator (S1).
         (
             "2, S1: a join takes in a leaf below its separator",
@@ -2432,6 +2463,30 @@ fn review_versions_fail() -> Result<(), String> {
 #[test]
 fn a_write_on_the_versions_of_the_review_fails_naming_the_page() {
     review_versions_fail().unwrap();
+}
+
+/// A draft's page and a page beneath it can share a number: a draft
+/// numbers its pages from the top of the range and reads each by number
+/// and hash (`DraftPages`). An entry that releases both releases two
+/// pages, not one page at two places. The store here numbers its first
+/// page as a draft numbers its first (the page file never does): the
+/// draft's first leaf takes the number of the overflow page beneath it,
+/// and the delete of `a` copies that leaf and drops that overflow page.
+#[test]
+fn a_draft_page_and_one_beneath_with_its_number_are_two_pages() {
+    let store = Arc::new(MemStore::new(Numbering::Scattered(0xcf9a_04af_fa6b_adc1)));
+    let root = real(&*store, None, 1, &[Edit::leaf(path_of("a"), vec![7; 5000])]).unwrap();
+    let mut draft = Draft::over(Arc::clone(&store), root, 1).unwrap();
+    draft.apply(&[Edit::leaf(path_of("b"), vec![1])]).unwrap();
+    let leaf = draft.root();
+    let beneath = store.read(root.page, &root.hash).unwrap();
+    let overflow = beneath.item(0).refs.get(0);
+    assert_eq!((leaf.page, overflow.0), (u64::MAX, u64::MAX));
+    assert_ne!(leaf.hash, overflow.1);
+    draft.apply(&[Edit::delete(path_of("a"))]).unwrap();
+    let net = draft.edits(&bounds()).unwrap().edits;
+    let paths: Vec<String> = net.iter().map(|e| shown(edit_path_of(e))).collect();
+    assert_eq!(paths, ["a", "b"]);
 }
 
 /// A version written page by page ([`tree::built::shaped`]) whose pages

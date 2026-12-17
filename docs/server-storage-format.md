@@ -649,7 +649,10 @@ the draft is as it was, and no entry is made of it. The pages it enters:
   stepping across the leaf compares them (the copy's searches, splits and
   joins rely on that order). Each page the entry has not copied
   keeps where it lies in that version, so what the entry's working copy
-  has made of the pages above by then does not enter into it: a delete
+  has made of the pages above by then does not enter into it (a page
+  that comes to the top as the pages above it give way, one after
+  another, keeps its place through each, and is read as the page below
+  the root that the version holds it as, which is never an empty leaf): a delete
   widens ranges there (the children it drops whole leave their range to
   the child left of them; a join takes in the range of a sibling it
   emptied, and a root left with one child gives way to it), and a leaf
@@ -675,7 +678,9 @@ the draft is as it was, and no entry is made of it. The pages it enters:
   reaches. A page the entry copies or drops at two
   places (one the version reaches twice) it would release twice: before
   it writes anything, the entry fails as malformed, naming the page ("a
-  page its tree reaches at two places"). A page it copies or drops at
+  page its tree reaches at two places"). A page is here its number and
+  its hash, as a read names it: a draft's own page and a page beneath it
+  that share a number (6.7) are two pages. A page it copies or drops at
   one of its places only it releases once, and the new version still
   refers to the page at the other: an entry alone does not see that,
   and a draft's walk only where it passes the page at both places
@@ -699,7 +704,12 @@ version the edits before it made; a leaf it copies, read in the version
 it read it from), the write fails as malformed too; and the net edits of
 a draft whose batches and walk succeed are the change it made, the
 difference between the items the two versions hold outside what they
-share. A
+share. That is said of what a read holds the pages it enters to on its
+way to a key: each page's place below its parent, a leaf's range, the
+order of its keys. It is not said of a value: a cursor that reads a
+spilled value reads its overflow pages and fails where one does not fit
+its item, and a write that removes or replaces the item drops those
+pages by the references its leaf holds, unread. A
 disagreement among pages the write does not enter is not seen, as a read
 of the same keys does not see it: with the leaves `a d` and `b c` under
 the separator `b`, a put of `e` enters only `b c`, as a read of `e`
