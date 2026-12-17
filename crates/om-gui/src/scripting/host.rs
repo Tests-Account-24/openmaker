@@ -3018,9 +3018,7 @@ impl<'a> WorkerHost<'a> {
         let mut entered = typed.clone();
         for draft in &open.related {
             if draft.table == table.id && draft.record == Some(record) {
-                cells.extend(draft.cells.clone());
-                typed.extend(draft.user_typed());
-                entered.extend(draft.user_entered());
+                draft.merge_into_own(&mut cells, &mut typed, &mut entered);
             }
         }
         // The write its commit would make (`Window::commit`), in the

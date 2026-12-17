@@ -4201,7 +4201,7 @@ fn an_insert_on_a_portal_row_keeps_text_it_cannot_read() {
     // Note 1 is Write tests' line, its Amount a lone surrogate in masked
     // SCSU, which does not decode.
     let surrogate = [0x0e, 0xd8, 0].map(|b| b ^ 0x5a).to_vec();
-    let unread = OwnedNode::leaf(uint_segment(AMOUNT), surrogate);
+    let unread = OwnedNode::leaf(uint_segment(AMOUNT), surrogate.clone());
     let note = [uint_segment(NOTES), vec![5], serial::encode(1)];
     let task = om_scripts::text_node(&uint_segment(fixture::TASK), "Write tests");
     let units = om_scripts::text_node(&uint_segment(UNITS), "2");
@@ -4211,40 +4211,43 @@ fn an_insert_on_a_portal_row_keeps_text_it_cannot_read() {
             cell.clone(),
         );
     }
-    // A portal of Notes on Tasks' layout with Amount on its rows.
-    use om_layout::encode::{bytes, double, rect, uint, PORTAL};
-    let occurrence = om_hbam::serial::id_of_raw(NOTES_OCCURRENCE).unwrap();
-    let mut options = Vec::new();
-    uint(2, occurrence, &mut options);
-    uint(3, 1, &mut options);
-    double(6, 3.0, &mut options);
-    let bounds = om_layout::Rect {
-        top: 60.0,
-        left: 10.0,
-        bottom: 140.0,
-        right: 410.0,
-        ..Default::default()
-    };
-    let mut portal = Vec::new();
-    uint(1, u64::from(PORTAL), &mut portal);
-    uint(2, 2, &mut portal);
-    bytes(4, &rect(&bounds), &mut portal);
-    uint(6, 3, &mut portal);
-    bytes(15, &options, &mut portal);
-    let editor = om_layout::encode::portal_field_object(
-        3,
-        &om_layout::Rect {
-            bottom: 20.0,
-            right: 120.0,
+    // A portal of `occurrence` on Tasks' layout with `field` on its rows.
+    let put_portal = |root: &mut OwnedNode, occurrence: u64, field: u64| {
+        use om_layout::encode::{bytes, double, rect, uint, PORTAL};
+        let occurrence = om_hbam::serial::id_of_raw(occurrence).unwrap();
+        let mut options = Vec::new();
+        uint(2, occurrence, &mut options);
+        uint(3, 1, &mut options);
+        double(6, 3.0, &mut options);
+        let bounds = om_layout::Rect {
+            top: 60.0,
+            left: 10.0,
+            bottom: 140.0,
+            right: 410.0,
             ..Default::default()
-        },
-        occurrence,
-        AMOUNT,
-    );
-    let layout = uint_segment(fixture::LAYOUT);
-    let store = root.at_mut(&[&[4], &[5], &layout, &[7]]).unwrap();
-    let store = store.value.as_mut().unwrap();
-    *store = om_layout::encode::append_to_store(store, &[2], &[portal, editor]);
+        };
+        let mut portal = Vec::new();
+        uint(1, u64::from(PORTAL), &mut portal);
+        uint(2, 2, &mut portal);
+        bytes(4, &rect(&bounds), &mut portal);
+        uint(6, 3, &mut portal);
+        bytes(15, &options, &mut portal);
+        let editor = om_layout::encode::portal_field_object(
+            3,
+            &om_layout::Rect {
+                bottom: 20.0,
+                right: 120.0,
+                ..Default::default()
+            },
+            occurrence,
+            field,
+        );
+        let layout = uint_segment(fixture::LAYOUT);
+        let store = root.at_mut(&[&[4], &[5], &layout, &[7]]).unwrap();
+        let store = store.value.as_mut().unwrap();
+        *store = om_layout::encode::append_to_store(store, &[2], &[portal, editor]);
+    };
+    put_portal(&mut root, NOTES_OCCURRENCE, AMOUNT);
     let folder = Folder::new("insert-over-unread");
     fixture::write_tree(&folder.file(), &root);
     let mut app = app();
@@ -4267,6 +4270,63 @@ fn an_insert_on_a_portal_row_keeps_text_it_cannot_read() {
     let kept = om_hbam::Cell::from_owned(&unread);
     assert_eq!(file.cell(NOTES, 1, AMOUNT).unwrap(), Some(kept));
     assert_eq!(file.cell(NOTES, 1, EXTENDED).unwrap(), None);
+    drop(app);
+
+    // A self-join row is the window's own record. Task 1's Name is the
+    // lone surrogate. The user types over it without saving, then Set
+    // Field on the portal's row replaces what they typed: the commit's
+    // Name is the step's value, refused (3) as without the typing, and
+    // Echo (`Name & "!"`) is not stored.
+    const OTHER: u64 = 0xd0_0005;
+    const ECHO: u64 = 30;
+    let set_name = fixture::set_field_in(OTHER, fixture::NAME, "\"From script\"");
+    let report = show(r#""self commit: " & Get ( LastError )"#);
+    let steps = vec![
+        fixture::on(86, true),
+        first,
+        set_name,
+        commit,
+        report,
+        revert,
+    ];
+    let mut root = related_tree(&[fixture::script(1, "Set over typed", steps)]);
+    fixture::add_occurrence(&mut root, OTHER, "Other", fixture::TABLE);
+    // Count = Count: task 1's only match is itself.
+    let count = fixture::COUNT;
+    fixture::add_relationship(&mut root, 4, (OCCURRENCE, count), 0, (OTHER, count));
+    fixture::add_field(&mut root, fixture::TABLE, ECHO, "Echo", 2, 1, 0, 0, 0);
+    let formula = (fixture::TABLE, OCCURRENCE);
+    fixture::add_formula(&mut root, &names, formula, ECHO, 5, r#"Name & "!""#);
+    let unread = OwnedNode::leaf(uint_segment(fixture::NAME), surrogate);
+    let task = [uint_segment(fixture::TABLE), vec![5], serial::encode(1)];
+    root.put(
+        &[&task[0][..], &task[1], &task[2], &unread.segment],
+        unread.clone(),
+    );
+    put_portal(&mut root, OTHER, fixture::NAME);
+    let folder = Folder::new("set-over-typed-self");
+    fixture::write_tree(&folder.file(), &root);
+    let mut app = self::app();
+    common::open_menu(&mut app, "File");
+    common::click(&mut app, "Open...");
+    choose(&mut app, &folder.file());
+    sign_in(&mut app, fixture::PASSWORD);
+    wait_open(&mut app);
+    replace(&mut app, "Name", "From user");
+    common::open_menu(&mut app, "Scripts");
+    common::click(&mut app, "Set over typed");
+    common::wait_for_label(&mut app, "self commit: 3");
+    common::click(&mut app, "OK");
+    common::wait_until(&mut app, "the script's end", |app| {
+        app.state().is_settled() && !app.state().script_running() && !common::unsaved(app)
+    });
+    let file = om_hbam::HbamFile::open(folder.file()).unwrap();
+    let kept = om_hbam::Cell::from_owned(&unread);
+    assert_eq!(
+        file.cell(fixture::TABLE, 1, fixture::NAME).unwrap(),
+        Some(kept)
+    );
+    assert_eq!(file.cell(fixture::TABLE, 1, ECHO).unwrap(), None);
 }
 
 fn local_first_related(probe: RelatedProbe) {

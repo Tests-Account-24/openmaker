@@ -1541,7 +1541,9 @@ These return error 3 and write nothing:
   Nor does an insert's on the selected portal row (Insert Calculated
   Result, or Insert Text into a Number), which the entry rules check as
   the user's entry (`ScriptWrite::typed`, script-runtime.md 13.24), until
-  the user types another value over it.
+  the user types another value over it. Nor does a step's value that
+  replaces what the user typed into the same cell, as a Set Field on a
+  self-join's row of the window's own record does.
   The refusal also stays for the field's other repetitions, and for an
   empty value: OpenMaker has no stored text to compare it with, so it
   writes no change, and the cell keeps its bytes

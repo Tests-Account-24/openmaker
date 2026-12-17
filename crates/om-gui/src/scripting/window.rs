@@ -268,6 +268,26 @@ impl RelatedDraft {
         cells
     }
 
+    /// Merge this draft of the window's own record (a self-join's row)
+    /// into the write of that record (`Window::commit`, its preview):
+    /// its cells replace the window's. A cell it holds counts as the
+    /// user's own entry only if it is one of the draft's
+    /// ([`Self::user_entered`]): what the user typed into the window's
+    /// field is no longer what the cell holds
+    /// ([#2042](https://github.com/OpenMaker-Dev/openmaker/issues/2042)).
+    /// `typed`, which the entry rules check, only gains the draft's.
+    pub fn merge_into_own(
+        &self,
+        cells: &mut Cells,
+        typed: &mut BTreeSet<u64>,
+        entered: &mut BTreeSet<u64>,
+    ) {
+        cells.extend(self.cells.clone());
+        typed.extend(self.user_typed());
+        entered.retain(|cell| !self.cells.contains_key(cell));
+        entered.extend(self.user_entered());
+    }
+
     /// A line an insert began on the creation row, its field not left
     /// yet: no step or user has saved a cell of it. FileMaker Pro 26.1.1
     /// read RecordOpenCount 1 after Insert Text began such a line and 2
@@ -1476,9 +1496,7 @@ impl Window {
             }
             let mut entered = typed.clone();
             if let Some(draft) = own {
-                cells.extend(draft.cells.clone());
-                typed.extend(draft.user_typed());
-                entered.extend(draft.user_entered());
+                draft.merge_into_own(&mut cells, &mut typed, &mut entered);
             }
             let pinned = own
                 .and_then(|draft| draft.version.map(|version| (draft.table, version)))
