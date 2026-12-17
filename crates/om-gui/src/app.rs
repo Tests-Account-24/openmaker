@@ -11129,6 +11129,51 @@ mod tests {
     }
 
     #[test]
+    fn a_workspace_run_brings_continue_forward_only_while_the_workspace_has_focus() {
+        let workspace = crate::script_workspace::ScriptWorkspace::viewport();
+        for (seconds, focused, raise) in [
+            (None, true, true),
+            (Some(2.0), true, false),
+            (None, false, false),
+        ] {
+            let ctx = egui::Context::default();
+            let mut app = two_record_windows();
+            let (worker, _jobs) = worker::Worker::capture_jobs();
+            app.worker = worker;
+            app.workspace = Some(crate::script_workspace::tests::drafted(app.w.file_id));
+            let mut input = egui::RawInput::default();
+            input.viewports.entry(workspace).or_default().focused = Some(true);
+            ctx.run_ui(input.clone(), |_| app.apply(&ctx, Action::RunScript(5)))
+                .drop_without_applying_deltas();
+            input.viewports.get_mut(&workspace).unwrap().focused = Some(focused);
+            input
+                .viewports
+                .entry(egui::ViewportId::ROOT)
+                .or_default()
+                .minimized = Some(true);
+            let output = ctx.run_ui(input, |_| {
+                app.on_response(
+                    &ctx,
+                    worker::Response {
+                        epoch: app.epoch,
+                        window: app.w.id,
+                        reply: Reply::Script(crate::scripting::ScriptEvent::Paused {
+                            seconds,
+                            allow_abort: true,
+                            message: None,
+                        }),
+                    },
+                );
+                app.present_window(&ctx);
+            });
+            let commands = &output.viewport_output[&egui::ViewportId::ROOT].commands;
+            assert_eq!(commands.contains(&ViewportCommand::Minimized(false)), raise);
+            assert_eq!(commands.contains(&ViewportCommand::Focus), raise);
+            output.drop_without_applying_deltas();
+        }
+    }
+
+    #[test]
     fn a_scripts_change_to_a_window_behind_leaves_it_behind() {
         use crate::scripting::{ScriptEvent, WindowUpdate};
         let ctx = egui::Context::default();

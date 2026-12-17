@@ -3851,12 +3851,16 @@ does not open it.
 ### Script Workspace
 
 Script Workspace loads the file's scripts, with searchable script selection,
-step drafts, Run and Revert. Run runs the selected script in its file's
-window; a dialog the script shows (Show Custom Dialog, a "With dialog"
+step drafts, Run and Revert. Run starts the selected script in its file's
+window. A dialog the script shows (Show Custom Dialog, a "With dialog"
 confirmation, "Save changes to this record?", an error alert) brings that
-window in front of the workspace so it can be answered, as it does in front
-of any other window, and restores it when it is minimized. Where FileMaker
-Pro shows it is unmeasured. Another file's window stays behind, by a
+window forward and restores it if minimized. If the workspace still has
+focus at the first [indefinite pause](https://github.com/OpenMaker-Dev/openmaker/issues/442),
+the document comes forward so the user can click Continue or Cancel.
+A timed pause alone leaves the workspace in front. Where FileMaker Pro
+shows these controls is unmeasured.
+
+Another file's window stays behind, by a
 script or Window > Select Window, while the front file's
 workspace waits for a save or a read, or while its Manage Database, Manage
 Security or Manage Value Lists is open (FileMaker Pro's are modal); the

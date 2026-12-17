@@ -234,6 +234,9 @@ pub(super) struct ScriptUi {
     /// A script runs: the window takes no input but Esc / Cmd-period.
     pub running: bool,
     pub owner_file: Option<u64>,
+    /// Run from the focused Script Workspace. A timer or trigger can
+    /// also start while the user works there.
+    pub workspace_run: bool,
     pub paused: Option<PausedScript>,
     /// The worker waits for one window and prompt per pause. Its request
     /// waits for the current frame's input before becoming an answer.
@@ -1398,6 +1401,13 @@ impl OpenMakerApp {
         window.modifiers = ctx.input(|i| modifier_keys(i.modifiers));
         if self.script.started.len() < STARTED_KEPT {
             self.script.started.push(described(&start));
+        }
+        // A queued trigger can run on top as soon as the script pauses.
+        // Remember Run until the document can actually show Continue.
+        if matches!(start, Start::Script { .. }) {
+            self.script.workspace_run = self.workspace_focused(ctx);
+        } else if !self.script.running {
+            self.script.workspace_run = false;
         }
         let job = ScriptJob {
             start,

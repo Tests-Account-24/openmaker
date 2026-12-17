@@ -1005,14 +1005,7 @@ impl OpenMakerApp {
                 // window cannot come forward (`switch_blocked`), it waits
                 // in its window.
                 self.with_window(window, |app| app.on_script_event(ctx, event));
-                if !self.switch_blocked(window) {
-                    // X11 does not focus a minimized window.
-                    let viewport = self.viewport_of(window);
-                    if ctx.input_for(viewport, |i| i.viewport().minimized == Some(true)) {
-                        ctx.send_viewport_cmd_to(viewport, egui::ViewportCommand::Minimized(false));
-                    }
-                    self.present_owner(window);
-                }
+                self.present_for_answer(ctx, window);
             }
             Reply::Script(ScriptEvent::RequestPauseWindow { id }) => {
                 // Taking the window here would end the pause before the
@@ -1025,8 +1018,19 @@ impl OpenMakerApp {
                 // the paused script's own window comes forward, or the rest
                 // of the caller would run in the opened file.
                 self.with_window(window, |app| app.on_script_event(ctx, event));
+                // Run's first indefinite pause needs an answer. A timed
+                // pause needs none and a job queued on top can delay the bar.
+                let workspace_pause = self.script.paused.is_some_and(|p| p.seconds.is_none())
+                    && std::mem::take(&mut self.script.workspace_run);
                 if matches!(self.presentation, Some(Presentation::Window { .. })) {
                     self.present_owner(window);
+                } else if workspace_pause
+                    && self.presentation.is_none()
+                    && self.workspace_focused(ctx)
+                {
+                    // Continue is behind the workspace. A window the user
+                    // chose while the script ran stays in front.
+                    self.present_for_answer(ctx, window);
                 }
             }
             Reply::Script(ScriptEvent::Viewport(egui::ViewportCommand::Focus)) => {
@@ -1157,6 +1161,28 @@ impl OpenMakerApp {
             let key = app.w.session.as_ref().and_then(|s| s.pending);
             app.request_layout(ctx, key);
         });
+    }
+
+    pub(super) fn workspace_focused(&self, ctx: &egui::Context) -> bool {
+        self.workspace.is_some()
+            && ctx.input(|i| {
+                i.raw
+                    .viewports
+                    .get(&crate::script_workspace::ScriptWorkspace::viewport())
+                    .is_some_and(|v| v.focused == Some(true))
+            })
+    }
+
+    fn present_for_answer(&mut self, ctx: &egui::Context, window: u32) {
+        if self.switch_blocked(window) {
+            return;
+        }
+        // X11 does not focus a minimized window.
+        let viewport = self.viewport_of(window);
+        if ctx.input_for(viewport, |i| i.viewport().minimized == Some(true)) {
+            ctx.send_viewport_cmd_to(viewport, egui::ViewportCommand::Minimized(false));
+        }
+        self.present_owner(window);
     }
 
     /// A prompt or pause of window `window` after a presentation request:

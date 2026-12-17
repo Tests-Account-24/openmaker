@@ -347,6 +347,10 @@ fn editable_calculation(step: &ScriptStep, slot: u16) -> Option<om_data::Calcula
 }
 
 impl ScriptWorkspace {
+    pub(crate) fn viewport() -> egui::ViewportId {
+        egui::ViewportId::from_hash_of("script_workspace")
+    }
+
     /// A workspace for the document window titled `document`.
     pub(crate) fn new(document: String) -> Self {
         static NEXT_CLIPBOARD_SCOPE: std::sync::atomic::AtomicU64 =
@@ -750,20 +754,16 @@ impl ScriptWorkspace {
                 .with_inner_size([1100.0, 700.0])
                 .with_min_inner_size([640.0, 360.0]);
             builder.icon = crate::app_icon();
-            ctx.show_viewport_immediate(
-                egui::ViewportId::from_hash_of("script_workspace"),
-                builder,
-                |ctx, _class| {
-                    if ctx.input(|i| i.viewport().close_requested()) {
-                        ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
-                        actions.extend(self.request_close());
-                    }
-                    egui::CentralPanel::default()
-                        .frame(egui::Frame::new().fill(theme::DIALOG_BG))
-                        .show(ctx, |ui| self.contents(ui, &mut actions));
-                    self.dialogs(ctx, &mut actions);
-                },
-            );
+            ctx.show_viewport_immediate(Self::viewport(), builder, |ctx, _class| {
+                if ctx.input(|i| i.viewport().close_requested()) {
+                    ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+                    actions.extend(self.request_close());
+                }
+                egui::CentralPanel::default()
+                    .frame(egui::Frame::new().fill(theme::DIALOG_BG))
+                    .show(ctx, |ui| self.contents(ui, &mut actions));
+                self.dialogs(ctx, &mut actions);
+            });
         }
         actions
     }
