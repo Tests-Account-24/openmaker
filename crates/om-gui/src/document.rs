@@ -267,6 +267,9 @@ pub(crate) struct DocumentState {
     /// last frame's field exit (`track_visit`). The exit of that field is
     /// resolved against it, whatever record the window shows by then.
     visit: Option<(u64, i64, String)>,
+    /// The field's text, and whether the user had edited it, when the
+    /// `visit` began ([`FieldBuffer::undone`]).
+    visit_start: Option<(String, bool)>,
     /// The layout's background took a click this frame while the record
     /// had nothing to commit: a field the click left can still give it
     /// a change on exit, its default (`take_background_click`).
@@ -862,6 +865,16 @@ impl FieldBuffer {
             self.ui_edited = true;
         }
     }
+    /// An Undo left this text. Back at `start`, the text and edit state
+    /// the field's visit began with, it took back all of the visit's
+    /// typing: unlike a deletion back to the same text (#1475), there is
+    /// nothing for the exit. A hold from an earlier exit stays.
+    fn undone(&mut self, start: Option<&(String, bool)>) {
+        if let Some((_, edited)) = start.filter(|(text, _)| *text == self.value) {
+            self.ui_edited = *edited;
+            self.typed_back = false;
+        }
+    }
     fn remember_version(&mut self, session: &Session, index: u64) {
         // Called before widgets process this frame's input. A dirty candidate
         // keeps the page version that supplied its original, across new pages.
@@ -915,6 +928,10 @@ impl FieldBuffer {
         }
     }
 }
+
+/// The user's input in a record's fields, out of the window across a
+/// worker update ([`DocumentState::take_typing`]).
+pub(crate) struct Typing(Vec<(String, FieldBuffer, Option<CandidatePreparation>)>);
 
 /// An auto-complete in progress (#870): the field, the editor it happened
 /// in, the text the completion left there, and the item it completed to.
@@ -2397,10 +2414,15 @@ impl DocumentState {
     /// field's exit, as the visit it was typed in ended with the exit,
     /// another record or layout, or another mode (#1475).
     pub(crate) fn track_visit(&mut self, current: Option<(u32, i64)>) {
-        self.visit = current
+        let visit = current
             .filter(|_| self.active_related.is_none())
             .zip(self.active.clone())
             .map(|((layout, record), field)| (u64::from(layout), record, field));
+        if visit != self.visit {
+            let start = visit.as_ref().and_then(|key| self.buffers.get(key));
+            self.visit_start = start.map(|buffer| (buffer.value.clone(), buffer.ui_edited));
+            self.visit = visit;
+        }
         for (key, buffer) in &mut self.buffers {
             if buffer.typed_back && Some(key) != self.visit.as_ref() {
                 buffer.typed_back = false;
@@ -2444,24 +2466,48 @@ impl DocumentState {
         self.put_worker_draft(layout, record, field, original, value, None);
     }
 
-    /// The fields of record `record` of `layout` a field exit held
-    /// ([`FieldExit::held`]).
-    pub(crate) fn held_fields(&self, layout: u32, record: i64) -> Vec<String> {
+    /// Take out record `record`'s buffers of `layout` that hold the user's
+    /// own input, with their preparations: typed, typed back and not yet
+    /// left, or held by an exit. The worker's drafts that replace them
+    /// carry none of it ([`Self::keep_typing`]).
+    pub(crate) fn take_typing(&mut self, layout: u32, record: i64) -> Typing {
         let layout = u64::from(layout);
-        self.buffers
-            .iter()
-            .filter(|((id, row, _), buffer)| *id == layout && *row == record && buffer.held)
-            .map(|((_, _, name), _)| name.clone())
-            .collect()
+        let keys: Vec<_> = (self.buffers.iter())
+            .filter(|((id, row, _), _)| (*id, *row) == (layout, record))
+            .filter(|(_, b)| b.ui_edited || b.typed_back || b.held)
+            .map(|(key, _)| key.clone())
+            .collect();
+        Typing(
+            keys.into_iter()
+                .filter_map(|key| {
+                    let buffer = self.buffers.remove(&key)?;
+                    Some((key.2.clone(), buffer, self.edit_preparations.remove(&key)))
+                })
+                .collect(),
+        )
     }
 
-    /// Hold `field` again once the worker's draft replaced its buffer.
-    pub(crate) fn hold_field(&mut self, layout: u32, record: i64, field: &str) {
-        if let Some(buffer) = self
-            .buffers
-            .get_mut(&(u64::from(layout), record, field.to_owned()))
-        {
-            buffer.held = true;
+    /// Put back what [`Self::take_typing`] took where a script left the
+    /// field's text as it was: its draft is the user's again, and so is a
+    /// field typed back to its stored text, which no draft names. A field
+    /// the script gave other text keeps the script's.
+    pub(crate) fn keep_typing(&mut self, layout: u32, record: i64, typing: Typing) {
+        for (field, kept, preparation) in typing.0 {
+            let key = (u64::from(layout), record, field);
+            match self.buffers.get_mut(&key) {
+                Some(draft) if draft.value == kept.value => {
+                    draft.ui_edited = kept.ui_edited;
+                    draft.typed_back = kept.typed_back;
+                    draft.held = kept.held;
+                }
+                None if kept.value == kept.original => {
+                    self.buffers.insert(key.clone(), kept);
+                }
+                _ => continue,
+            }
+            if let Some(preparation) = preparation {
+                self.edit_preparations.insert(key, preparation);
+            }
         }
     }
 
@@ -2604,8 +2650,12 @@ impl DocumentState {
                 return Some(refusal);
             }
         }
-        let field = self.active.clone()?;
-        let buffer = self.buffers.get_mut(&(layout, record, field))?;
+        let key = (layout, record, self.active.clone()?);
+        let start = self
+            .visit_start
+            .as_ref()
+            .filter(|_| self.visit == Some(key.clone()));
+        let buffer = self.buffers.get_mut(&key)?;
         let mut state = egui::TextEdit::load_state(ctx, editor).unwrap_or_default();
         let len = buffer.value.chars().count();
         let range = state
@@ -2653,6 +2703,9 @@ impl DocumentState {
                 if let Some((range, text)) = restored {
                     buffer.value = text;
                     buffer.ui_edited = true;
+                    if edit == FieldEdit::Undo {
+                        buffer.undone(start);
+                    }
                     state.cursor.set_char_range(Some(range));
                 }
                 state.set_undoer(undoer);
@@ -6841,6 +6894,10 @@ fn paint_object_repetition(
                     }
                     if changed {
                         edit.ui_edited = true;
+                        let key = (layout.id, record.id, name.clone());
+                        if undo_pressed(ui) && state.visit.as_ref() == Some(&key) {
+                            edit.undone(state.visit_start.as_ref());
+                        }
                     }
                     if let (Some(set), Some(id)) = (&list_control, list_id) {
                         if keep {
@@ -8446,6 +8503,16 @@ fn browse_refusal(
         return None;
     }
     capabilities.typing_refusal(field, access)
+}
+
+/// This frame's keys include a text editor's Undo (Redo has Shift too).
+fn undo_pressed(ui: &Ui) -> bool {
+    ui.input(|input| {
+        input.events.iter().any(|event| {
+            matches!(event, egui::Event::Key { key: egui::Key::Z, pressed: true, modifiers, .. }
+                if modifiers.matches_logically(egui::Modifiers::COMMAND) && !modifiers.shift)
+        })
+    })
 }
 
 /// Show a field's text editor `id` over `buffer` with `show`, and whether

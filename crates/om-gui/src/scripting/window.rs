@@ -361,6 +361,11 @@ pub(crate) struct Uncommitted {
     /// (`DataProvider::begin_record_commit`), not on the host: the commit
     /// writes it, Revert releases it (#892).
     pub session: bool,
+    /// Set in each window the desktop gives a script: the user's input
+    /// in the record's fields stays the user's where the script leaves
+    /// the text as it was. A commit, a revert or leaving the record,
+    /// which reset this, ends that input.
+    pub ui_input: bool,
     /// The provider retained an all-file no-data receipt and issued scalar values.
     pub related_recoverable: bool,
     /// The sole existing-record attachment field prepared before acquisition.

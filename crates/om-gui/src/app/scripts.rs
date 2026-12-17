@@ -206,8 +206,9 @@ pub(super) struct PausedScript {
     pub owner: u32,
     pub seconds: Option<f64>,
     pub allow_abort: bool,
-    /// The script's open transaction skips auto-entry.
-    pub skips_auto_entry: bool,
+    /// The file whose open transaction the script paused in skips
+    /// auto-entry.
+    pub skips_auto_entry: Option<u64>,
 }
 
 /// How a pause ends: the answer the worker waits for.
@@ -486,7 +487,7 @@ impl OpenMakerApp {
             .map(|s| self.w.document.changes(s))
             .unwrap_or_default();
         let layout = session.and_then(|s| s.layout);
-        let (record, uncommitted, omitted_edit) = match self.script_edits() {
+        let (record, mut uncommitted, omitted_edit) = match self.script_edits() {
             Some((id, open)) => (Some(id), open.clone(), None),
             None => (
                 session.and_then(|s| s.current_record()).map(|(_, r)| r.id),
@@ -497,6 +498,7 @@ impl OpenMakerApp {
                     .map(|(l, r, _)| (*l, *r, self.w.script_edit_revision)),
             ),
         };
+        uncommitted.ui_input = true;
         WindowState {
             id: self.w.id,
             hidden: self.w.hidden,
@@ -2241,8 +2243,10 @@ impl OpenMakerApp {
         // Typing while a script paused in its Open Transaction with "Skip
         // auto-enter options" stays as typed: the transaction's save
         // skips the rule too.
-        if self.script.paused.is_some_and(|p| p.skips_auto_entry)
-            && self.script.owner_file == Some(self.w.file_id)
+        if self
+            .script
+            .paused
+            .is_some_and(|p| p.skips_auto_entry == Some(self.w.file_id))
         {
             return false;
         }
@@ -3471,6 +3475,16 @@ impl OpenMakerApp {
                     && state.omitted_edit == Some((layout, record, self.w.script_edit_revision)))
                 .then_some((layout, record))
             });
+        // The worker keeps no drafts of a record it left: it committed or
+        // reverted those the window gave it, also behind Freeze Window. A
+        // window it has not settled since the window's snapshot is as the
+        // user left it (`Uncommitted::ui_input`).
+        if let Some((layout, record)) = (previous.layout.zip(previous.record))
+            .filter(|left| state.layout.zip(state.record) != Some(*left))
+            .filter(|_| !state.uncommitted.ui_input)
+        {
+            self.w.document.clear_record(layout, record);
+        }
         if let Some((layout, record)) = state
             .layout
             .zip(state.record)
@@ -3512,7 +3526,9 @@ impl OpenMakerApp {
             } else {
                 HashMap::new()
             };
-            let held = self.w.document.held_fields(layout, record);
+            // The user's input the script did not commit or revert.
+            let typing =
+                (state.uncommitted.ui_input).then(|| self.w.document.take_typing(layout, record));
             self.w.document.clear_record(layout, record);
             for (field, value) in &state.drafts {
                 let original = preserved
@@ -3534,12 +3550,8 @@ impl OpenMakerApp {
                     scripted,
                 );
             }
-            // A held field the worker kept as a draft is still held.
-            for field in held
-                .iter()
-                .filter(|field| state.drafts.contains_key(*field))
-            {
-                self.w.document.hold_field(layout, record, field);
+            if let Some(typing) = typing {
+                self.w.document.keep_typing(layout, record, typing);
             }
         }
         self.w.portal = state
@@ -4436,7 +4448,7 @@ mod queued_window_tests {
                 ScriptEvent::Paused {
                     seconds: None,
                     allow_abort: true,
-                    skips_auto_entry: false,
+                    skips_auto_entry: None,
                     message: None,
                 }
             } else {
@@ -4621,7 +4633,7 @@ mod queued_window_tests {
             owner: 1,
             seconds: Some(1.0),
             allow_abort: true,
-            skips_auto_entry: false,
+            skips_auto_entry: None,
         });
         (app, jobs, token, request)
     }
@@ -5952,7 +5964,7 @@ mod queued_window_tests {
                 ScriptEvent::Paused {
                     seconds: None,
                     allow_abort: true,
-                    skips_auto_entry: false,
+                    skips_auto_entry: None,
                     message: None,
                 },
             );

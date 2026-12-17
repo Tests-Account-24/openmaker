@@ -1005,15 +1005,22 @@ no limit reads, such as the
   FileMaker's measurement for Browse typing only. For Open Transaction,
   Insert, Paste, Replace Field Contents and dialog input it is inferred.
 - Leaving such a typed Date in Browse on the desktop shows its result
-  before the save, as FileMaker showed the measured Case. The save
+  before the save, as FileMaker showed the measured Case, in any window
+  of a local file, one a script opened included. The save
   evaluates the shown value again, so a result it would change stays
   as typed until the save. For the measured Case that is only a clear
   while the other Date is later than today: the field stays blank,
   then saves today, also over a stored blank
   ([#2314](https://github.com/OpenMaker-Dev/openmaker/issues/2314)).
   While a script is paused in an Open Transaction with Skip auto-enter
-  options, the field keeps the typed text, which the transaction
-  stores unchanged. That display is inferred.
+  options, the fields of the file it paused in keep the typed text,
+  which the transaction stores unchanged. That display is inferred.
+- What counts as typed there is OpenMaker's own, not compared with
+  FileMaker. Undo back to the text the field had when it was entered
+  takes the typing back, where deleting it does not. A script that
+  leaves the typed text as it was, such as an OnObjectModify script,
+  keeps it typed; a script's commit or revert ends it, also on a record
+  the script then leaves behind Freeze Window.
 - Hosted, routed, related and import writes with auto-entry remain
   outside this support. OpenMaker Go does not plan these rules, so its
   writes of such a Date return error 3 as before. A table with the

@@ -1462,35 +1462,20 @@ fn variable_data_source_open_reports_file_errors_and_continues() {
     }
 }
 
-/// A local file whose script performs a script of the file beside it,
-/// through the window, with no server and no license: Root's data source
-/// names Peer by a plain relative name. Peer's script runs in Peer's own
-/// window and record, writes and commits there, and returns its result;
-/// Root continues in its own window and record. Each write is in the file
-/// that owns it, and both files are released when the window goes.
-#[test]
-fn a_local_files_script_performs_a_script_of_the_file_beside_it() {
-    let folder = Folder::new("peer-script");
+/// Perform Script of Peer's script `script`, through Root's data source
+/// ([`write_peer_caller`]).
+fn call_peer(script: u64) -> om_scripts::ScriptStep {
+    let mut call = fixture::perform_script(script);
+    let source = om_data::runtime::OwnedNode::leaf([32], [2, 0x80, 0x01]);
+    call.set_data_leaf(32, Some(source));
+    call
+}
+
+/// Root.fmp12 in `folder`, with `scripts` and a data source that names
+/// Peer, the file beside it, by a plain relative name.
+fn write_peer_caller(folder: &Folder, scripts: &[om_scripts::Script]) -> PathBuf {
     let source = om_hbam::slot::uint_segment(0x8001);
-    let mut call = fixture::perform_script(2);
-    call.set_data_leaf(
-        32,
-        Some(om_data::runtime::OwnedNode::leaf([32], [2, 0x80, 0x01])),
-    );
-    call.set_calculation(0, Some(&fixture::calc("\"from Root\"")));
-    let root_scripts = [
-        fixture::script(
-            1,
-            "Call Peer",
-            vec![
-                call,
-                show("Get ( ScriptResult ) & \"|\" & Get ( FileName ) & \"|\" & Name"),
-            ],
-        ),
-        // The same id as Peer's script: never what the call runs.
-        fixture::script(2, "Write here", vec![fixture::exit_with("\"WRONG ROOT\"")]),
-    ];
-    let mut root = fixture::tree(&root_scripts, true);
+    let mut root = fixture::tree(scripts, true);
     fixture::add_local_accounts(&mut root);
     add_name_field(&mut root);
     root.put(
@@ -1505,8 +1490,35 @@ fn a_local_files_script_performs_a_script_of_the_file_beside_it() {
         &[&[32], &[5], &source, &[0x82]],
         om_hbam::OwnedNode::leaf(vec![], reference),
     );
-    let root_path = folder.0.join("Root.fmp12");
-    fixture::write_tree(&root_path, &root);
+    let path = folder.0.join("Root.fmp12");
+    fixture::write_tree(&path, &root);
+    path
+}
+
+/// A local file whose script performs a script of the file beside it,
+/// through the window, with no server and no license: Root's data source
+/// names Peer by a plain relative name. Peer's script runs in Peer's own
+/// window and record, writes and commits there, and returns its result;
+/// Root continues in its own window and record. Each write is in the file
+/// that owns it, and both files are released when the window goes.
+#[test]
+fn a_local_files_script_performs_a_script_of_the_file_beside_it() {
+    let folder = Folder::new("peer-script");
+    let mut call = call_peer(2);
+    call.set_calculation(0, Some(&fixture::calc("\"from Root\"")));
+    let root_scripts = [
+        fixture::script(
+            1,
+            "Call Peer",
+            vec![
+                call,
+                show("Get ( ScriptResult ) & \"|\" & Get ( FileName ) & \"|\" & Name"),
+            ],
+        ),
+        // The same id as Peer's script: never what the call runs.
+        fixture::script(2, "Write here", vec![fixture::exit_with("\"WRONG ROOT\"")]),
+    ];
+    let root_path = write_peer_caller(&folder, &root_scripts);
     let peer_scripts = [fixture::script(
         2,
         "Write here",
@@ -2788,65 +2800,61 @@ fn committing_a_typed_clear_saves_its_self_default() {
     assert_eq!(memo(&app), "Draft");
 }
 
-/// FileMaker Pro 26.1.1 kept an earlier date typed into a Date limited by
-/// another Date of the record, yesterday, in the editor until Tab, then
-/// showed yesterday. A typed clear showed today. Both saved (auto-entry.md,
-/// "Date Self with a same-table Date dependency"). The rest is OpenMaker's
-/// own: a typed reference refuses the save even typed back (#2313), a
-/// transaction that skips auto-entry keeps the typing, and a clear back
-/// to a stored blank under a later limit saves today (#2314).
-#[test]
-fn leaving_a_typed_date_shows_its_limit_from_another_date() {
-    use fixture::{OCCURRENCE, TABLE};
-    use om_data::calc::Date;
-    use om_hbam::slot::uint_segment;
-    use om_layout::{encode, Rect};
-    use om_scripts::{flag, ScriptStep};
+fn today() -> om_data::calc::Date {
+    om_data::host::session::today(om_provider::local_utc_offset())
+}
 
-    const EVENT: u64 = 41;
-    let today = || om_data::host::session::today(om_provider::local_utc_offset());
-    let day = |from: Date, offset: i64| {
-        let (y, m, d) = Date::from_day(from.day_number() + offset).unwrap().ymd();
-        format!("{m}/{d}/{y}")
-    };
-    let start = today();
-    let folder = Folder::new("date-limit-exit");
-    let mut names = fixture::names();
-    // Open Transaction [Skip auto-enter options], Pause, Commit Transaction.
+/// The date `offset` days from `from`, as the file's US locale types it.
+fn day(from: om_data::calc::Date, offset: i64) -> String {
+    let moved = om_data::calc::Date::from_day(from.day_number() + offset);
+    let (y, m, d) = moved.unwrap().ymd();
+    format!("{m}/{d}/{y}")
+}
+
+/// Open Transaction [Skip auto-enter options], Pause, Commit Transaction.
+fn skip_auto_entry() -> Vec<om_scripts::ScriptStep> {
+    use om_scripts::ScriptStep;
     let transaction = |id| {
         let mut step = ScriptStep::new(id);
         step.value = 2;
         step
     };
     let mut open = transaction(205);
-    open.flags |= flag::SELECT_ALL;
-    let steps = vec![open, ScriptStep::new(62), transaction(206)];
-    let scripts = [
-        fixture::script(1, "Skip auto-entry", steps),
-        fixture::script(2, "Wait", vec![ScriptStep::new(62)]),
-    ];
-    let mut root = fixture::tree(&scripts, true);
-    fixture::add_local_accounts(&mut root);
-    for (field, name, options, offset) in
-        [(40, "ReferenceDate", 0, -1), (EVENT, "EventDate", 0x88, 1)]
-    {
-        fixture::add_field(&mut root, TABLE, field, name, 1, 3, 0, options, 0);
+    open.flags |= om_scripts::flag::SELECT_ALL;
+    vec![open, ScriptStep::new(62), transaction(206)]
+}
+
+/// ReferenceDate (40) and EventDate (41) of Tasks, EventDate replacing
+/// itself with the measured Case (auto-entry.md, "Date Self with a
+/// same-table Date dependency"), on layout Tasks as objects 1 to 3:
+/// EventDate, Name and ReferenceDate, top to bottom. `cells`: the stored
+/// dates by record and field.
+fn add_date_limit(root: &mut om_hbam::OwnedNode, cells: &[(u64, u64, String)]) {
+    use fixture::{OCCURRENCE, TABLE};
+    use om_hbam::slot::uint_segment;
+    use om_layout::{encode, Rect};
+
+    let mut names = fixture::names();
+    for (field, name, options) in [(40, "ReferenceDate", 0), (41, "EventDate", 0x88)] {
+        fixture::add_field(root, TABLE, field, name, 1, 3, 0, options, 0);
         names.add_field(TABLE, field, name);
-        let record = om_hbam::serial::encode(1);
+    }
+    for (record, field, text) in cells {
+        let record = om_hbam::serial::encode(*record);
         let cell = [
             &uint_segment(TABLE)[..],
             &[5],
             &record,
-            &uint_segment(field),
+            &uint_segment(*field),
         ];
-        root.put(&cell, om_scripts::text_node(&[], &day(start, offset)));
+        root.put(&cell, om_scripts::text_node(&[], text));
     }
     let formula = "Case ( IsEmpty ( Self ) ; Get ( CurrentDate ) ; \
                    Self < ReferenceDate ; ReferenceDate ; 1 ; Self )";
-    fixture::add_formula(&mut root, &names, (TABLE, OCCURRENCE), EVENT, 5, formula);
+    fixture::add_formula(root, &names, (TABLE, OCCURRENCE), 41, 5, formula);
     let alias = om_hbam::serial::decode(&uint_segment(OCCURRENCE)).unwrap();
     let objects =
-        [(1, EVENT, 20.0), (2, fixture::NAME, 50.0), (3, 40, 80.0)].map(|(key, field, top)| {
+        [(1, 41, 20.0), (2, fixture::NAME, 50.0), (3, 40, 80.0)].map(|(key, field, top)| {
             let bounds = Rect {
                 top,
                 left: 10.0,
@@ -2856,9 +2864,33 @@ fn leaving_a_typed_date_shows_its_limit_from_another_date() {
             };
             encode::field_object(key, &bounds, alias, field)
         });
-    put_tasks_layout(
+    put_tasks_layout(root, encode::append_to_store(&[], &[1, 2, 3], &objects));
+}
+
+/// FileMaker Pro 26.1.1 kept an earlier date typed into a Date limited by
+/// another Date of the record, yesterday, in the editor until Tab, then
+/// showed yesterday. A typed clear showed today. Both saved (auto-entry.md,
+/// "Date Self with a same-table Date dependency"). The rest is OpenMaker's
+/// own: a typed reference refuses the save even typed back (#2313), a
+/// transaction that skips auto-entry keeps the typing, and a clear back
+/// to a stored blank under a later limit saves today (#2314).
+#[test]
+fn leaving_a_typed_date_shows_its_limit_from_another_date() {
+    use fixture::TABLE;
+    use om_scripts::ScriptStep;
+
+    const EVENT: u64 = 41;
+    let start = today();
+    let folder = Folder::new("date-limit-exit");
+    let scripts = [
+        fixture::script(1, "Skip auto-entry", skip_auto_entry()),
+        fixture::script(2, "Wait", vec![ScriptStep::new(62)]),
+    ];
+    let mut root = fixture::tree(&scripts, true);
+    fixture::add_local_accounts(&mut root);
+    add_date_limit(
         &mut root,
-        encode::append_to_store(&[], &[1, 2, 3], &objects),
+        &[(1, 40, day(start, -1)), (1, EVENT, day(start, 1))],
     );
     fixture::write_tree(&folder.file(), &root);
 
@@ -2971,6 +3003,202 @@ fn leaving_a_typed_date_shows_its_limit_from_another_date() {
     let row = rows.iter().find(|row| row.id == 1).unwrap();
     assert_eq!(row.text(EVENT).transpose().unwrap(), Some(saved));
     assert_eq!(row.text(40).transpose().unwrap(), Some(day(start, 1)));
+}
+
+/// What of the user's input in such a Date the record keeps when Undo or
+/// a script takes it back or leaves it, OpenMaker's own rules beside the
+/// measurement above. Undo before Tab takes the visit's typing back, so
+/// the blank saves blank. A script that reverts the record behind Freeze
+/// Window and moves on leaves no clear on it to save. An OnObjectModify
+/// script that leaves the typing as it was keeps it the user's: the
+/// typed reference, typed back before Tab or after it, refuses the save
+/// (#2313).
+#[test]
+fn undo_and_scripts_end_or_keep_typing_in_a_date_limited_by_another() {
+    use om_data::runtime::TriggerEvent;
+    use om_scripts::{flag, ScriptStep};
+
+    let start = today();
+    let folder = Folder::new("date-limit-settled");
+    let mut revert = ScriptStep::new(51);
+    revert.flags |= flag::NO_INTERACT;
+    let scripts = [
+        // Freeze Window, Revert Record, Go to Record [Next].
+        fixture::script(
+            1,
+            "Revert",
+            vec![ScriptStep::new(79), revert, fixture::go_to_record(4)],
+        ),
+        fixture::script(2, "First", vec![fixture::go_to_record(1)]),
+        fixture::script(3, "Modified", Vec::new()),
+    ];
+    let mut root = fixture::tree(&scripts, true);
+    fixture::add_local_accounts(&mut root);
+    // Record 1 has no EventDate, and a ReferenceDate later than today.
+    let cells = [
+        (1, 40, day(start, 2)),
+        (2, 40, day(start, -1)),
+        (2, 41, day(start, 1)),
+    ];
+    add_date_limit(&mut root, &cells);
+    common::add_object_triggers(&mut root, 1, 3, &[(TriggerEvent::ObjectModify, 3)]);
+    fixture::write_tree(&folder.file(), &root);
+
+    let mut app = app();
+    common::open_menu(&mut app, "File");
+    common::click(&mut app, "Open...");
+    choose(&mut app, &folder.file());
+    sign_in(&mut app, fixture::PASSWORD);
+    wait_open(&mut app);
+    let event = |app: &App| {
+        common::text_field(app, "EventDate")
+            .value()
+            .unwrap_or_default()
+    };
+    let run = |app: &mut App, script: &str| {
+        common::open_menu(app, "Scripts");
+        common::click(app, script);
+        common::wait_until(app, script, |app| {
+            !app.state().script_running() && app.state().is_settled()
+        });
+    };
+    let save_name = |app: &mut App, name: &str| {
+        common::replace(app, "Name", name);
+        common::save_edited_record(app);
+        assert_eq!(event(app), "", "{name}");
+    };
+    common::replace(&mut app, "EventDate", &day(start, 3));
+    app.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Z);
+    app.run_steps(2);
+    assert_eq!(event(&app), "");
+    tab_to_name(&mut app);
+    save_name(&mut app, "Undone");
+
+    common::replace(&mut app, "EventDate", &day(start, 3));
+    tab_to_name(&mut app);
+    wait_for_typed_edit(&mut app);
+    common::replace(&mut app, "EventDate", "");
+    tab_to_name(&mut app);
+    run(&mut app, "Revert");
+    assert_eq!(event(&app), day(start, 1));
+    run(&mut app, "First");
+    save_name(&mut app, "Reverted");
+
+    let reference = |app: &mut App, text: &str| {
+        common::replace(app, "ReferenceDate", text);
+        common::wait_until(app, "OnObjectModify", |app| {
+            !app.state().script_running() && app.state().is_settled()
+        });
+    };
+    for back_before_tab in [false, true] {
+        reference(&mut app, &day(start, -3));
+        if back_before_tab {
+            reference(&mut app, &day(start, 2));
+        }
+        common::replace(&mut app, "EventDate", &day(start, -4));
+        tab_to_name(&mut app);
+        wait_for_typed_edit(&mut app);
+        let limit = if back_before_tab { 2 } else { -3 };
+        assert_eq!(event(&app), day(start, limit));
+        reference(&mut app, &day(start, 2));
+        common::text_field(&app, "Name").focus();
+        app.run_steps(2);
+        common::save_record(&mut app);
+        common::wait_until(&mut app, "the save", |app| {
+            app.state().error().is_some() || !common::editing(app)
+        });
+        let refused = app.state().error().unwrap_or_default().to_owned();
+        assert!(
+            refused.contains("Dependent Dates"),
+            "{refused:?} {back_before_tab}"
+        );
+        common::click(&mut app, "OK");
+        common::revert_record(&mut app);
+    }
+
+    common::open_menu(&mut app, "File");
+    common::click(&mut app, "Close");
+    common::wait_until(&mut app, "the file to close", |app| !app.state().is_open());
+    let rows = om_hbam::HbamFile::open(folder.file())
+        .unwrap()
+        .records(fixture::TABLE)
+        .unwrap();
+    let row = rows.iter().find(|row| row.id == 1).unwrap();
+    assert_eq!(row.text(41).transpose().unwrap(), None);
+    let name = row.text(fixture::NAME).transpose().unwrap();
+    assert_eq!(name.as_deref(), Some("Reverted"));
+}
+
+/// A local file a script opens checks its field exits as one opened from
+/// File > Open does. Paused in Peer's script, Tab shows the limit and the
+/// commit stores it. Paused in Peer's transaction that skips auto-entry,
+/// the typed date stays, and is stored.
+#[test]
+fn a_local_file_a_script_opens_shows_a_date_limit_at_tab() {
+    use om_scripts::ScriptStep;
+
+    let start = today();
+    let folder = Folder::new("date-limit-peer");
+    let call = vec![call_peer(2), call_peer(3)];
+    let root = write_peer_caller(&folder, &[fixture::script(1, "Call Peer", call)]);
+    let peer_scripts = [
+        // Pause, Commit Records.
+        fixture::script(2, "Wait", vec![ScriptStep::new(62), ScriptStep::new(75)]),
+        fixture::script(3, "Skip auto-entry", skip_auto_entry()),
+    ];
+    let mut peer = fixture::tree(&peer_scripts, true);
+    fixture::add_local_accounts(&mut peer);
+    add_date_limit(
+        &mut peer,
+        &[(1, 40, day(start, -1)), (1, 41, day(start, 1))],
+    );
+    let peer_path = folder.0.join("Peer.fmp12");
+    fixture::write_tree(&peer_path, &peer);
+
+    let mut app = app();
+    common::open_menu(&mut app, "File");
+    common::click(&mut app, "Open...");
+    choose(&mut app, &root);
+    common::wait_for_label(&mut app, "Open “Root”");
+    common::fill(&mut app, "Password", fixture::PASSWORD);
+    common::click(&mut app, "OK");
+    wait_open(&mut app);
+    common::open_menu(&mut app, "Scripts");
+    common::click(&mut app, "Call Peer");
+    let event = |app: &App| {
+        common::text_field(app, "EventDate")
+            .value()
+            .unwrap_or_default()
+    };
+    for (stored, shown) in [(1, -1), (-1, -3)] {
+        common::wait_for_label(&mut app, "Script paused");
+        common::wait_for_text_field(&mut app, "EventDate");
+        assert_eq!(event(&app), day(start, stored));
+        common::replace(&mut app, "EventDate", &day(start, -3));
+        // Root's window shows a Name field too.
+        app.key_press(egui::Key::Tab);
+        common::wait_until(&mut app, "Tab", |app| {
+            !common::text_field(app, "EventDate").is_focused()
+        });
+        common::wait_until(&mut app, "the typed edit", common::unsaved);
+        app.run_steps(4);
+        assert_eq!(event(&app), day(start, shown));
+        common::click(&mut app, "Continue");
+        common::wait_until(&mut app, "the commit", |app| {
+            assert!(app.state().error().is_none(), "{:?}", app.state().error());
+            !common::editing(app)
+        });
+    }
+    common::wait_until(&mut app, "the script to end", |app| {
+        !app.state().script_running() && app.state().is_settled()
+    });
+    drop(app);
+    let rows = om_hbam::HbamFile::open(&peer_path)
+        .unwrap()
+        .records(fixture::TABLE)
+        .unwrap();
+    let row = rows.iter().find(|row| row.id == 1).unwrap();
+    assert_eq!(row.text(41).transpose().unwrap(), Some(day(start, -3)));
 }
 
 /// Set Field through a global match key creates the first child, whose
