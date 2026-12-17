@@ -624,8 +624,10 @@ record as that commit would: the same pending computation as above
 commit would store, the window's own cells included, and the fields whose
 values the commit may not store (a modification timestamp, `Random`, a
 value read from another record's unknown one, and what is computed from
-one). A script reading a stored calculation of the record before the commit
-can read it from there, and an unknown field as before (Scripts lane).
+one; and a value its rules give over a script step's styled text or a
+Text formula they evaluate from it, `RecordPlan::styled_from`). A script
+reading a stored calculation of the record before the commit can read it
+from there, and an unknown field as before (Scripts lane).
 Nothing is sent or reserved. There is no answer for another file's table, a
 typed value not of its field's type, a write naming a preview (whose own
 context it does not compute with), or records it cannot read as the window
@@ -1604,12 +1606,30 @@ under the same rules, and the formulas it computes after read the cell
 with them; an auto-entered value that replaces the text, such as a
 modification account name, replaces its runs too, and one that gives
 back the stored text leaves the stored runs, which later formulas read.
-A script's own reads before the commit see the text alone
-([#2391](https://github.com/OpenMaker-Dev/openmaker/issues/2391)). The
-step returns 3 and leaves the field as it was for a style these rules
-refuse, for the stored text in other styles, and for styled text into a
-global, a related field or a non-Text field, a container field among
-them, or inside a script's transaction
+Before the commit, a script reads the field as the commit would store
+it: with these styles, or, for a cell stored with styles whose text the
+window leaves as it is, with the stored ones. So
+`Set Field [ Notes ; Notes & "!" ]` keeps them
+([#2391](https://github.com/OpenMaker-Dev/openmaker/issues/2391)). A
+Text formula, a stored calculation or an auto-entry, that the commit
+evaluates from the styled text is computed before the commit from the
+text alone (`RecordPlan::styled_from`), so reading it returns 3 until the
+commit computes it with the styles. So does a styled cell an auto-entered
+value replaces at the commit, such as a modification account name or a
+replacing formula's result, even of the same text. A formula the commit
+does not evaluate, such as an auto-entry that does not replace its
+field's value, keeps that value. The refusal is conservative: it also
+covers a formula whose result has no styles; a filled auto-entry that
+does not replace its value but whose formula reads a volatile input
+(`Random`, through a stored calculation); and, when the window holds a
+related record to delete or a new related row to create (the pending
+computation then gives no answer), every styled cell of a field with an
+auto-entered value or a lookup. FileMaker is unmeasured for these reads
+before Commit. The step
+returns 3 and leaves the field as it was for a
+style these rules refuse, for the stored text in other styles, and for
+styled text into a global, a related field or a non-Text field, a
+container field among them, or inside a script's transaction
 ([#2390](https://github.com/OpenMaker-Dev/openmaker/issues/2390)). A
 global's session value is text alone, so a styled global set to itself
 is refused too rather than stripped of its styles. A related field or
