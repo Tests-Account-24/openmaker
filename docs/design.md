@@ -268,10 +268,18 @@ popovers a smaller one (offset 4, blur 14, black at 18%).
   its column, widened where needed so its sides stay 3 pt clear of the
   caption, or around its glyph only, above the captions, where Layout
   mode's tool palette runs into Manage's or Inspector's column in a narrow
-  window. That ring keeps 1.5 pt or more of the toolbar between itself and
-  the palette's last glyph, or the active tool's highlight, moving its
-  left side in as far as the glyph allows; where it still does not fit,
-  Manage rings its chevron alone.
+  window. Where there is room, that ring keeps 1.5 pt or more of the
+  toolbar between itself and the palette's last glyph, or the active
+  tool's highlight, moving its left side in as far as the glyph allows;
+  where it still does not fit, Manage rings its chevron alone. In a
+  narrower window (below about 908 pt, or 922 pt with Part Tool active),
+  where the palette runs on over Manage's and Inspector's icons
+  ([#2492](https://github.com/OpenMaker-Dev/openmaker/issues/2492)), no
+  ring keeps that gap. Where Manage's chevron ring then comes within half
+  a point of the active tool's highlight, which is `FOCUS_RING`'s own
+  color, or lies inside it, the ring gets 1 pt `CONTROL_BG` bands either
+  side, as a segment's does, so it still shows. Inspector has no chevron
+  and keeps its full glyph ring, drawn over the palette.
   The layout bar leaves 4.5 pt above and below its 16 pt controls, too
   little for that ring, which reaches the bar's rules. There a button's, a
   pop-up's or a segment's ring straddles the control's edge

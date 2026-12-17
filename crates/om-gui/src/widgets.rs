@@ -151,8 +151,9 @@ pub(crate) enum ToolbarRing {
     /// [`RING_CLEARANCE`] or more right of `after`, where the neighbour on
     /// its left ends in the icon row: for a column a neighbour's caption
     /// runs into, as Layout mode's tool palette does to Manage and
-    /// Inspector in a narrow window.
-    Glyph { after: f32 },
+    /// Inspector in a narrow window. `highlight` is the active tool's
+    /// highlight, in `FOCUS_RING`'s own color.
+    Glyph { after: f32, highlight: Rect },
 }
 
 /// The toolbar a focus ring keeps between its outer edge and a
@@ -230,7 +231,7 @@ pub(crate) fn toolbar_button_ringed(
     }
     toolbar_caption(ui, column, caption, enabled);
     if response.has_focus() {
-        let (ring, radius) = match ring {
+        let (ring, radius, banded) = match ring {
             // The button has no bezel: the ring follows its column, inside
             // the toolbar and clear of the neighboring columns, widened
             // where a caption nearly fills the column (New Layout /
@@ -242,37 +243,57 @@ pub(crate) fn toolbar_button_ringed(
                 (
                     Rect::from_center_size(ring.center(), vec2(width, ring.height())),
                     theme::CONTROL_RADIUS,
+                    false,
                 )
             }
-            ToolbarRing::Glyph { after } => glyph_ring(icon_center, glyph, chevron, after),
+            ToolbarRing::Glyph { after, highlight } => {
+                glyph_ring(icon_center, glyph, chevron, after, highlight)
+            }
         };
+        if banded {
+            // 1 pt `CONTROL_BG` bands either side of the ring, as a
+            // segment's ring has.
+            ui.painter().rect_stroke(
+                ring.expand(1.0),
+                CornerRadius::same(radius + 1),
+                Stroke::new(4.0, theme::CONTROL_BG),
+                StrokeKind::Outside,
+            );
+        }
         focus_ring(ui.painter(), ring, radius);
     }
     response.widget_info(|| WidgetInfo::labeled(Role::Button, enabled, caption));
     response
 }
 
-/// What a [`ToolbarRing::Glyph`] ring goes around, and its corner radius.
-/// It is the box Objects and Inspector highlight while on, which holds the
-/// glyph and its chevron and whose ring stays above the caption. Where that
-/// ring would come within [`RING_CLEARANCE`] of `after`, its left side moves
-/// in, at most until the ring reaches the glyph's own box (the icons' 20
-/// unit grid leaves about 2 pt of it clear around Manage's gear and
-/// Inspector's panel). Where even that does not fit, the ring goes around
-/// the chevron alone. Where neither fits, it is drawn anyway: Layout mode's
-/// tool palette then already runs over Manage's glyph
+/// What a [`ToolbarRing::Glyph`] ring goes around, its corner radius, and
+/// whether it needs bands to show over `highlight`. It is the box Objects
+/// and Inspector highlight while on, which holds the glyph and its chevron
+/// and whose ring stays above the caption. Where that ring would come within
+/// [`RING_CLEARANCE`] of `after`, its left side moves in, at most until the
+/// ring reaches the glyph's own box (the icons' 20 unit grid leaves about
+/// 2 pt of it clear around Manage's gear and Inspector's panel). Where even
+/// that does not fit, the ring goes around the chevron alone. Where neither
+/// fits, it is drawn anyway: Layout mode's tool palette then already runs
+/// into Manage's glyph
 /// ([#2492](https://github.com/OpenMaker-Dev/openmaker/issues/2492)).
-fn glyph_ring(icon_center: Pos2, glyph: Rect, chevron: Option<Rect>, after: f32) -> (Rect, u8) {
+fn glyph_ring(
+    icon_center: Pos2,
+    glyph: Rect,
+    chevron: Option<Rect>,
+    after: f32,
+    highlight: Rect,
+) -> (Rect, u8, bool) {
     let mut ring = Rect::from_center_size(icon_center, TOOLBAR_HIGHLIGHT);
     // `focus_ring` paints from 2 to 4 pt outside its rect. A whole point
     // keeps the ring's edge on the pixel grid at 1x and 2x.
     let left = (after + RING_CLEARANCE + 4.0).ceil();
     if left <= ring.left() {
-        return (ring, theme::CONTROL_RADIUS);
+        return (ring, theme::CONTROL_RADIUS, false);
     }
     if left <= glyph.left() + 2.0 {
         ring.min.x = left;
-        return (ring, theme::CONTROL_RADIUS);
+        return (ring, theme::CONTROL_RADIUS, false);
     }
     match chevron {
         // The chevron's ink is the middle half of its box, so a 4 × 8 pt
@@ -280,8 +301,15 @@ fn glyph_ring(icon_center: Pos2, glyph: Rect, chevron: Option<Rect>, after: f32)
         // the ring's rounded corners above and below them, and its outer
         // edge 2.2 pt clear of the glyph's ink, which ends 1.8 pt right of
         // the icon center (Manage's gear).
-        Some(chevron) => (Rect::from_center_size(chevron.center(), vec2(4.0, 8.0)), 1),
-        None => (ring, theme::CONTROL_RADIUS),
+        //
+        // That ring can meet the active tool's highlight, or lie inside it,
+        // and then needs bands to show: where its outer edge, 4 pt out, is
+        // less than half a point (a pixel at 2x) from the highlight.
+        Some(chevron) => {
+            let ring = Rect::from_center_size(chevron.center(), vec2(4.0, 8.0));
+            (ring, 1, ring.expand(4.5).intersects(highlight))
+        }
+        None => (ring, theme::CONTROL_RADIUS, false),
     }
 }
 

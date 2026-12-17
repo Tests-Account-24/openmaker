@@ -630,13 +630,18 @@ fn layout(ui: &mut Ui, bar: Rect, context: &ToolbarContext<'_>, actions: &mut Ve
     let gap = ((right_edge - left_edge - natural) / tools.len() as f32).clamp(4.0, 22.0);
     let total = natural + gap * tools.len() as f32;
     let mut x = (bar.center().x - total / 2.0).max(left_edge);
-    // Where the last tool's glyph, or its highlight while active, ends.
+    // Where the last tool's glyph, or its highlight while active, ends,
+    // and the active tool's highlight.
     let mut icons_end = x;
+    let mut highlight = Rect::NOTHING;
     for (tool, width) in tools.into_iter().zip(widths) {
         let rect = Rect::from_min_size(pos2(x, bar.top()), vec2(width + gap, bar.height()));
         x += width + gap;
         let (response, icon_row) = tool_button(ui, rect, tool, context.tool == tool);
         icons_end = icon_row.right();
+        if context.tool == tool {
+            highlight = icon_row;
+        }
         // The Part tool's button is also dragged onto the layout, which
         // adds a part (`layout_canvas::PartToolDrag`).
         if tool == LayoutTool::Part {
@@ -659,7 +664,10 @@ fn layout(ui: &mut Ui, bar: Rect, context: &ToolbarContext<'_>, actions: &mut Ve
     let ring = |column: Rect| {
         if palette_end + 1.0 > column.left() || icons_end + widgets::RING_CLEARANCE > column.left()
         {
-            ToolbarRing::Glyph { after: icons_end }
+            ToolbarRing::Glyph {
+                after: icons_end,
+                highlight,
+            }
         } else {
             ToolbarRing::Column
         }

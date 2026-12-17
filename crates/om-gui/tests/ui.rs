@@ -504,8 +504,57 @@ fn focus_rings_paint_only_their_bars_surface() {
         for label in ["New Layout / Report", "Manage", "Inspector"] {
             check(&mut app, label, TOOLBAR, egui::Rect::NOTHING);
         }
+        // At 906 pt Manage's chevron ring lies inside Part Tool's highlight,
+        // the ring's own color, so no ring can keep to the toolbar's surface
+        // there: it only has to show.
+        if tool == "Part Tool" {
+            app.set_size(egui::vec2(906.0, 600.0));
+            app.run_steps(2);
+            let part_tool = app.get_by_label("Part Tool").accesskit_node().toggled();
+            assert_eq!(part_tool, Some(egui::accesskit::Toggled::True));
+            if let Err(fault) = ring_visible(&mut app, "Manage") {
+                faults.push(format!("906 pt at {pixels_per_point}x, {tool}: {fault}"));
+            }
+        }
     }
     assert!(faults.is_empty(), "{}", faults.join("\n"));
+}
+
+/// The window rendered before and after focusing `label`, which then gives
+/// the focus up again.
+fn focus_renders(app: &mut common::App, label: &str) -> (image::RgbaImage, image::RgbaImage) {
+    let before = common::rendered(app);
+    app.get_by_label(label).focus();
+    let after = common::rendered(app);
+    if let Some(id) = app.ctx.memory(|memory| memory.focused()) {
+        app.ctx.memory_mut(|memory| memory.surrender_focus(id));
+    }
+    app.run_steps(2);
+    (before, after)
+}
+
+/// A tint of 16 or less in each channel (a ring's faintest antialiased
+/// edge) is not paint.
+fn painted(before: [u8; 4], after: [u8; 4]) -> bool {
+    (0..3).any(|i| after[i].abs_diff(before[i]) > 16)
+}
+
+/// Focusing `label` paints at least half the 96 pt² of a ring around
+/// Manage's chevron, the smallest toolbar ring.
+fn ring_visible(app: &mut common::App, label: &str) -> Result<(), String> {
+    let (before, after) = focus_renders(app, label);
+    let ppp = app.ctx.pixels_per_point();
+    let painted = after
+        .enumerate_pixels()
+        .filter(|&(x, y, pixel)| painted(before.get_pixel(x, y).0, pixel.0))
+        .count();
+    let wanted = (48.0 * ppp * ppp) as usize;
+    if painted < wanted {
+        return Err(format!(
+            "focusing {label:?} paints {painted} pixels, not the {wanted} of a visible ring"
+        ));
+    }
+    Ok(())
 }
 
 /// Focus `label` and compare the window with the one rendered before:
@@ -519,13 +568,7 @@ fn ring_on_surface(
     surface: [u8; 3],
     inside: egui::Rect,
 ) -> Result<(), String> {
-    let before = common::rendered(app);
-    app.get_by_label(label).focus();
-    let after = common::rendered(app);
-    if let Some(id) = app.ctx.memory(|memory| memory.focused()) {
-        app.ctx.memory_mut(|memory| memory.surrender_focus(id));
-    }
-    app.run_steps(2);
+    let (before, after) = focus_renders(app, label);
     let ppp = app.ctx.pixels_per_point();
     let inside = |x: u32, y: u32| {
         let center = egui::pos2(x as f32 + 0.5, y as f32 + 0.5);
@@ -537,10 +580,7 @@ fn ring_on_surface(
     };
     let (mut changed, mut covered) = (0, Vec::new());
     for (x, y, pixel) in after.enumerate_pixels() {
-        // A tint of 16 or less (a ring's faintest antialiased edge) is not
-        // paint.
-        let was = before.get_pixel(x, y).0;
-        if (0..3).all(|i| pixel[i].abs_diff(was[i]) <= 16) || inside(x, y) {
+        if !painted(before.get_pixel(x, y).0, pixel.0) || inside(x, y) {
             continue;
         }
         changed += 1;
