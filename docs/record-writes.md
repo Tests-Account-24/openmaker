@@ -2865,9 +2865,11 @@ the starting occurrence, must be as FileMaker Pro writes them. It holds:
   ([#2487](https://github.com/OpenMaker-Dev/openmaker/issues/2487)), and
   nothing refuses that for a lookup between Text, Number and Date
   fields. A lookup with a time or timestamp on either side refuses
-  with 3 whenever it finds a record of another file, in a save or not,
-  so no populated target can be cleared through it; such lookups were
-  refused everywhere before
+  a match in another file with 3, in a save or not and even when the
+  source is empty, so no matched value can clear a populated target
+  through it. A miss still applies the configured no-match option,
+  including a blank Text fallback. Such lookups were refused
+  everywhere before
   [#1975](https://github.com/OpenMaker-Dev/openmaker/issues/1975).
   A desktop lookup reads a cell the transaction holds as the commit
   stores it:
@@ -2890,8 +2892,9 @@ the starting occurrence, must be as FileMaker Pro writes them. It holds:
   types where one is a time or timestamp (Text, Number or Date into a
   Time or Timestamp, a Time into a Timestamp and back, a Time or
   Timestamp into a Number or Date) is unmeasured. Such a lookup keeps
-  its table writable: a miss and an empty related value behave as for
-  any lookup, and a write that would copy a value refuses with 3.
+  its table writable: a miss behaves as for any lookup, an empty
+  related value as well except across files (where a match refuses, as
+  above), and a write that would copy a value refuses with 3.
   Lookups of numbers into a date field keep the table read-only, and so
   does Text into Date outside the local cases below
   ([#1944](https://github.com/OpenMaker-Dev/openmaker/issues/1944));
