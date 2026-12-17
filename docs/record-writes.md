@@ -1016,11 +1016,15 @@ no limit reads, such as the
   options, the fields of the file it paused in keep the typed text,
   which the transaction stores unchanged. That display is inferred.
 - What counts as typed there is OpenMaker's own, not compared with
-  FileMaker. Undo back to the text the field had when it was entered
-  takes the typing back, where deleting it does not. A script that
+  FileMaker. An Undo or Redo that returns the editor to the undo point
+  where the field was entered, before that frame's keys, takes the
+  typing back. Deleting it does not, and neither does an Undo back to
+  a later point with the same text, such as a clear. A script that
   leaves the typed text as it was, such as an OnObjectModify script,
-  keeps it typed; a script's commit or revert ends it, also on a record
-  the script then leaves behind Freeze Window.
+  keeps it typed. A script's commit or revert ends it, also with
+  nothing to write and on a record the script then leaves behind
+  Freeze Window. What the user typed while the script ran stays an
+  edit of that record.
 - Hosted, routed, related and import writes with auto-entry remain
   outside this support. OpenMaker Go does not plan these rules, so its
   writes of such a Date return error 3 as before. A table with the

@@ -2965,7 +2965,8 @@ fn leaving_a_typed_date_shows_its_limit_from_another_date() {
         app.run_steps(4);
         assert_eq!(event(&app), typed);
     }
-    common::replace(&mut app, "ReferenceDate", &day(start, 1));
+    // Days ahead: a later reference than today also after midnight.
+    common::replace(&mut app, "ReferenceDate", &day(start, 3));
     leave_reference(&mut app);
     common::click(&mut app, "Continue");
     common::wait_until(&mut app, "the commit", |app| {
@@ -2973,15 +2974,15 @@ fn leaving_a_typed_date_shows_its_limit_from_another_date() {
         app.state().is_settled() && !common::editing(app)
     });
     assert_eq!(event(&app), "");
-    assert_eq!(shown(&app, "ReferenceDate"), day(start, 1));
+    assert_eq!(shown(&app, "ReferenceDate"), day(start, 3));
 
     // Typed and cleared back to the stored blank, the event stays blank
     // at Tab and saves today.
     common::replace(&mut app, "Name", "Cleared back");
-    common::replace(&mut app, "EventDate", &day(start, 2));
+    common::replace(&mut app, "EventDate", &day(start, 4));
     tab_to_name(&mut app);
     wait_for_typed_edit(&mut app);
-    assert_eq!(event(&app), day(start, 2));
+    assert_eq!(event(&app), day(start, 4));
     let before = today();
     common::replace(&mut app, "EventDate", "");
     tab_to_name(&mut app);
@@ -3002,19 +3003,24 @@ fn leaving_a_typed_date_shows_its_limit_from_another_date() {
         .unwrap();
     let row = rows.iter().find(|row| row.id == 1).unwrap();
     assert_eq!(row.text(EVENT).transpose().unwrap(), Some(saved));
-    assert_eq!(row.text(40).transpose().unwrap(), Some(day(start, 1)));
+    assert_eq!(row.text(40).transpose().unwrap(), Some(day(start, 3)));
 }
 
 /// What of the user's input in such a Date the record keeps when Undo or
 /// a script takes it back or leaves it, OpenMaker's own rules beside the
-/// measurement above. Undo before Tab takes the visit's typing back, so
-/// the blank saves blank. A script that reverts the record behind Freeze
-/// Window and moves on leaves no clear on it to save. An OnObjectModify
-/// script that leaves the typing as it was keeps it the user's: the
-/// typed reference, typed back before Tab or after it, refuses the save
-/// (#2313).
+/// measurement above. Undo back to where the field's visit began takes
+/// the visit's typing back, so the blank saves blank, also when the visit
+/// began with a paste in the frame of a Shift+Tab. Undo back to a clear,
+/// or a clear typed after an Undo, keeps the clear, which saves today. A
+/// script that reverts the record behind Freeze Window and moves on
+/// leaves no clear on it to save, and what is typed while a frozen script
+/// runs stays an edit of the record it left. An OnObjectModify script
+/// that leaves the typing as it was keeps it the user's: the typed
+/// reference, typed back before Tab or after it, refuses the save
+/// (#2313), unless that script reverted or committed the record.
 #[test]
 fn undo_and_scripts_end_or_keep_typing_in_a_date_limited_by_another() {
+    use egui::{Key, Modifiers};
     use om_data::runtime::TriggerEvent;
     use om_scripts::{flag, ScriptStep};
 
@@ -3022,23 +3028,71 @@ fn undo_and_scripts_end_or_keep_typing_in_a_date_limited_by_another() {
     let folder = Folder::new("date-limit-settled");
     let mut revert = ScriptStep::new(51);
     revert.flags |= flag::NO_INTERACT;
+    let mut commit = ScriptStep::new(75);
+    commit.flags |= flag::NO_INTERACT;
+    let second = |id, act: &str| {
+        let test = format!("$$n = 2 and $$act = \"{act}\"");
+        fixture::with_calc(id, &test)
+    };
+    let arm = |id, act: &str| {
+        let steps = vec![
+            fixture::set_variable("$$act", &format!("\"{act}\"")),
+            fixture::set_variable("$$n", "0"),
+        ];
+        fixture::script(id, &format!("{act} second"), steps)
+    };
     let scripts = [
         // Freeze Window, Revert Record, Go to Record [Next].
         fixture::script(
             1,
             "Revert",
-            vec![ScriptStep::new(79), revert, fixture::go_to_record(4)],
+            vec![
+                ScriptStep::new(79),
+                revert.clone(),
+                fixture::go_to_record(4),
+            ],
         ),
         fixture::script(2, "First", vec![fixture::go_to_record(1)]),
-        fixture::script(3, "Modified", Vec::new()),
+        // ReferenceDate's OnObjectModify: on its second run after "Revert
+        // second" or "Commit second", that step; otherwise nothing.
+        fixture::script(
+            3,
+            "Modified",
+            vec![
+                fixture::set_variable("$$n", "$$n + 1"),
+                second(68, "Revert"),
+                revert,
+                second(125, "Commit"),
+                commit,
+                ScriptStep::new(70),
+            ],
+        ),
+        arm(4, "Revert"),
+        arm(5, "Commit"),
+        // Freeze Window, three seconds' work, Go to Record [First].
+        fixture::script(
+            6,
+            "Frozen first",
+            vec![
+                ScriptStep::new(79),
+                fixture::set_variable("$end", "Get ( CurrentTimeUTCMilliseconds ) + 3000"),
+                ScriptStep::new(71),
+                fixture::with_calc(72, "Get ( CurrentTimeUTCMilliseconds ) > $end"),
+                ScriptStep::new(73),
+                fixture::go_to_record(1),
+            ],
+        ),
     ];
     let mut root = fixture::tree(&scripts, true);
     fixture::add_local_accounts(&mut root);
-    // Record 1 has no EventDate, and a ReferenceDate later than today.
+    // Records 1 and 3 have no EventDate, and a ReferenceDate later than
+    // today.
+    fixture::add_tasks(&mut root, 3..=3);
     let cells = [
         (1, 40, day(start, 2)),
         (2, 40, day(start, -1)),
         (2, 41, day(start, 1)),
+        (3, 40, day(start, 2)),
     ];
     add_date_limit(&mut root, &cells);
     common::add_object_triggers(&mut root, 1, 3, &[(TriggerEvent::ObjectModify, 3)]);
@@ -3067,12 +3121,38 @@ fn undo_and_scripts_end_or_keep_typing_in_a_date_limited_by_another() {
         common::save_edited_record(app);
         assert_eq!(event(app), "", "{name}");
     };
+    // An undo point of the editor's own: its text unchanged for a second.
+    let settle = |app: &mut App| app.run_steps(6);
+    let keys = |key, modifiers| {
+        [true, false].map(|pressed| egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed,
+            repeat: false,
+            modifiers,
+        })
+    };
     common::replace(&mut app, "EventDate", &day(start, 3));
-    app.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Z);
+    app.key_press_modifiers(Modifiers::COMMAND, Key::Z);
     app.run_steps(2);
     assert_eq!(event(&app), "");
     tab_to_name(&mut app);
     save_name(&mut app, "Undone");
+
+    common::text_field(&app, "Name").focus();
+    app.run_steps(2);
+    let shift_tab = keys(Key::Tab, Modifiers::SHIFT);
+    let pasted = egui::Event::Paste(day(start, 3));
+    app.input_mut()
+        .events
+        .extend(shift_tab.into_iter().chain([pasted]));
+    app.run_steps(3);
+    assert_eq!(event(&app), day(start, 3));
+    app.key_press_modifiers(Modifiers::COMMAND, Key::Z);
+    app.run_steps(2);
+    assert_eq!(event(&app), "");
+    tab_to_name(&mut app);
+    save_name(&mut app, "Pasted");
 
     common::replace(&mut app, "EventDate", &day(start, 3));
     tab_to_name(&mut app);
@@ -3115,6 +3195,74 @@ fn undo_and_scripts_end_or_keep_typing_in_a_date_limited_by_another() {
         common::click(&mut app, "OK");
         common::revert_record(&mut app);
     }
+    for act in ["Revert", "Commit"] {
+        run(&mut app, &format!("{act} second"));
+        reference(&mut app, &day(start, -3));
+        reference(&mut app, &day(start, 2));
+        save_name(&mut app, act);
+    }
+
+    common::replace(&mut app, "EventDate", &day(start, 3));
+    settle(&mut app);
+    common::replace(&mut app, "EventDate", "");
+    settle(&mut app);
+    app.event(egui::Event::Paste(day(start, 4)));
+    app.run_steps(2);
+    app.key_press_modifiers(Modifiers::COMMAND, Key::Z);
+    app.run_steps(2);
+    assert_eq!(event(&app), "");
+    tab_to_name(&mut app);
+    wait_for_typed_edit(&mut app);
+    let before = today();
+    common::replace(&mut app, "Name", "Cleared");
+    common::save_edited_record(&mut app);
+    let cleared = event(&app);
+    assert!(
+        [day(before, 0), day(today(), 0)].contains(&cleared),
+        "{cleared}"
+    );
+
+    move_to_record(&mut app, Key::ArrowDown, "2");
+    common::replace(&mut app, "EventDate", &day(start, 5));
+    common::open_menu(&mut app, "Scripts");
+    common::click(&mut app, "Frozen first");
+    common::wait_until(&mut app, "the frozen script", |app| {
+        app.state().script_running()
+    });
+    common::replace(&mut app, "EventDate", &day(start, 6));
+    assert!(app.state().script_running(), "typed after the script");
+    common::wait_until(&mut app, "the frozen script's end", |app| {
+        !app.state().script_running() && app.state().is_settled()
+    });
+    assert_eq!(common::record_number(&app), "1");
+    move_to_record(&mut app, Key::ArrowDown, "2");
+    assert_eq!(event(&app), day(start, 6));
+    common::replace(&mut app, "Name", "Kept");
+    common::save_edited_record(&mut app);
+    assert_eq!(event(&app), day(start, 6));
+
+    move_to_record(&mut app, Key::ArrowDown, "3");
+    common::replace(&mut app, "EventDate", &day(start, 3));
+    settle(&mut app);
+    common::replace(&mut app, "EventDate", &day(start, 4));
+    let undo_and_clear = [
+        keys(Key::Z, Modifiers::COMMAND),
+        keys(Key::A, Modifiers::COMMAND),
+        keys(Key::Backspace, Modifiers::NONE),
+    ];
+    app.input_mut().events.extend(undo_and_clear.concat());
+    app.run_steps(2);
+    assert_eq!(event(&app), "");
+    tab_to_name(&mut app);
+    wait_for_typed_edit(&mut app);
+    let before = today();
+    common::replace(&mut app, "Name", "Undone, cleared");
+    common::save_edited_record(&mut app);
+    let undone = event(&app);
+    assert!(
+        [day(before, 0), day(today(), 0)].contains(&undone),
+        "{undone}"
+    );
 
     common::open_menu(&mut app, "File");
     common::click(&mut app, "Close");
@@ -3123,10 +3271,15 @@ fn undo_and_scripts_end_or_keep_typing_in_a_date_limited_by_another() {
         .unwrap()
         .records(fixture::TABLE)
         .unwrap();
-    let row = rows.iter().find(|row| row.id == 1).unwrap();
-    assert_eq!(row.text(41).transpose().unwrap(), None);
-    let name = row.text(fixture::NAME).transpose().unwrap();
-    assert_eq!(name.as_deref(), Some("Reverted"));
+    let saved = |id: u64, field| {
+        let row = rows.iter().find(|row| row.id == id).unwrap();
+        row.text(field).transpose().unwrap()
+    };
+    assert_eq!(saved(1, 41), Some(cleared));
+    assert_eq!(saved(1, fixture::NAME).as_deref(), Some("Cleared"));
+    assert_eq!(saved(2, 41), Some(day(start, 6)));
+    assert_eq!(saved(2, fixture::NAME).as_deref(), Some("Kept"));
+    assert_eq!(saved(3, 41), Some(undone));
 }
 
 /// A local file a script opens checks its field exits as one opened from

@@ -1307,6 +1307,9 @@ impl Window {
             if session {
                 self.commit_session(provider, skip_validation)?;
             }
+            // Nothing to write, but the user's input the window has
+            // without a draft (a field typed back) is committed as it is.
+            self.state.uncommitted.ui_input = false;
             if std::mem::take(&mut self.state.uncommitted.discarded_related_draft) {
                 self.early_line_totals.clear();
             }

@@ -571,6 +571,7 @@ impl OpenMakerApp {
             portal,
             uncommitted,
             omitted_edit,
+            input: (layout.zip(record)).map_or(0, |(l, r)| self.w.document.input(l, r)),
             title: self.w.title.clone(),
             toolbar: self.w.show_toolbar,
             toolbar_locked: self.w.toolbar_locked,
@@ -3478,12 +3479,13 @@ impl OpenMakerApp {
         // The worker keeps no drafts of a record it left: it committed or
         // reverted those the window gave it, also behind Freeze Window. A
         // window it has not settled since the window's snapshot is as the
-        // user left it (`Uncommitted::ui_input`).
+        // user left it (`Uncommitted::ui_input`), and so is what the user
+        // put in after the snapshot.
         if let Some((layout, record)) = (previous.layout.zip(previous.record))
             .filter(|left| state.layout.zip(state.record) != Some(*left))
             .filter(|_| !state.uncommitted.ui_input)
         {
-            self.w.document.clear_record(layout, record);
+            self.w.document.settle_record(layout, record, state.input);
         }
         if let Some((layout, record)) = state
             .layout

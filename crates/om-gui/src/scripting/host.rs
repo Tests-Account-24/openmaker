@@ -6127,8 +6127,11 @@ impl Records for WorkerHost<'_> {
                 && state.focus.is_none()
                 && state.portal.is_some_and(|row| row.row > 0)
             {
-                return self.leave_objects();
+                self.leave_objects()?;
             }
+            // Nothing to write, but the user's input the window has
+            // without a draft (a field typed back) is reverted too.
+            self.s.file.window.state.uncommitted.ui_input = false;
             return Ok(());
         }
         if with_dialog {
