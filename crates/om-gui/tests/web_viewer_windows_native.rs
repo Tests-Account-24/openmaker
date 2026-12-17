@@ -23,6 +23,11 @@
 //!   Linux a real click (XTest) on the button closes the card, and the
 //!   app's own page shows, red. An egui area of the test's own then covers
 //!   it, it hides, and once the area goes the same page shows again, red.
+//! - On X11, in a third (`zoom`), the app's window goes to 200% before the
+//!   New Window opens beside it, at that zoom. The script then sets the New
+//!   Window to 100% and back to 200%, a few seconds apart. Its pages are
+//!   edged in lime, and at each zoom level each fills its frame, the
+//!   viewer's size at that zoom, edge to edge, with none of it outside.
 //!
 //! `tools/xvfb-run.sh -s "-screen 0 1920x1200x24" cargo test -p om-gui --features
 //! web-viewer --test web_viewer_windows_native` on Linux (the windows lie
@@ -64,6 +69,11 @@ const CARD: u32 = 0xC010_0010 | 0x0200;
 /// The card's width in points: its close box, at its top right corner,
 /// lies over the first row's viewer (at left 20, `SIZE` wide).
 const CARD_WIDTH: u16 = 220;
+/// The zoom pass's New Window's zoom levels in percent, in turn: it opens
+/// at the first, the app's window's, and the script sets each next one
+/// [`ZOOM_PAUSE`] after the one before.
+const ZOOMS: [u16; 3] = [200, 100, 200];
+const ZOOM_PAUSE: Duration = Duration::from_secs(4);
 
 /// How the New Window shows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -74,23 +84,34 @@ enum Pass {
     Embedded,
     /// A card over the app's window.
     Card,
+    /// A window of its own whose zoom changes (X11 only).
+    #[cfg_attr(
+        not(target_os = "linux"),
+        allow(dead_code, reason = "the zoom pass runs on X11 only")
+    )]
+    Zoom,
 }
 
 impl Pass {
-    const OTHERS: [Pass; 2] = [Pass::Embedded, Pass::Card];
+    #[cfg(target_os = "linux")]
+    const OTHERS: &[Pass] = &[Pass::Embedded, Pass::Card, Pass::Zoom];
+    #[cfg(not(target_os = "linux"))]
+    const OTHERS: &[Pass] = &[Pass::Embedded, Pass::Card];
 
     fn name(self) -> &'static str {
         match self {
             Pass::Windows => "windows",
             Pass::Embedded => "embedded",
             Pass::Card => "card",
+            Pass::Zoom => "zoom",
         }
     }
 
     fn current() -> Pass {
         let pass = std::env::var(PASS).unwrap_or_default();
         Pass::OTHERS
-            .into_iter()
+            .iter()
+            .copied()
             .find(|p| p.name() == pass)
             .unwrap_or(Pass::Windows)
     }
@@ -128,6 +149,17 @@ fn step(id: u16, calcs: &[(u16, &str)]) -> ScriptStep {
     step
 }
 
+/// Set Zoom Level to `percent`.
+fn zoom(percent: u16) -> ScriptStep {
+    const CHOICES: [u16; 8] = [25, 50, 75, 100, 150, 200, 300, 400];
+    let mut step = ScriptStep::new(97);
+    step.value = CHOICES.iter().position(|p| *p == percent).map_or_else(
+        || fail(format!("no zoom level {percent}%")),
+        |i| i as u16 + 1,
+    );
+    step
+}
+
 /// OnLayoutEnter: the first window to enter the layout opens one more
 /// beside itself, or as a card over itself, as a List.
 fn scripts(pass: Pass) -> ScriptCatalog {
@@ -144,13 +176,22 @@ fn scripts(pass: Pass) -> ScriptCatalog {
     };
     let mut list = ScriptStep::new(30);
     list.value = 2;
-    let steps = vec![
-        step(68, &[(0, "IsEmpty ( $$second )")]),
-        mark,
-        new_window,
-        list,
-        ScriptStep::new(70),
-    ];
+    let mut steps = vec![step(68, &[(0, "IsEmpty ( $$second )")]), mark];
+    if pass == Pass::Zoom {
+        // The app's window's zoom, which the New Window opens at.
+        steps.push(zoom(ZOOMS[0]));
+    }
+    steps.extend([new_window, list]);
+    if pass == Pass::Zoom {
+        // The New Window's next zoom levels, each once its pages have
+        // shown at the one before.
+        for percent in &ZOOMS[1..] {
+            let mut pause = step(62, &[(0, &ZOOM_PAUSE.as_secs().to_string())]);
+            pause.set_flag(om_scripts::flag::CALCULATION, true);
+            steps.extend([pause, zoom(*percent)]);
+        }
+    }
+    steps.push(ScriptStep::new(70));
     let mut script = Script {
         id: 1,
         name: "Open second window".into(),
@@ -164,9 +205,16 @@ fn scripts(pass: Pass) -> ScriptCatalog {
     }
 }
 
-fn layout() -> Layout {
-    let page = "\"data:text/html,<!doctype html><style>body{color:#123}</style><body style='margin:0;background:\" & Rows::Color \
-                & \"'></body>\"";
+fn layout(pass: Pass) -> Layout {
+    let page = if pass == Pass::Zoom {
+        // Edged in lime, so that a page that is not its frame's size or
+        // not in its place shows (`Native::fills`).
+        "\"data:text/html,<!doctype html><body style='margin:0;height:100vh;box-sizing:border-box;\
+         border:4px solid lime;background:\" & Rows::Color & \"'></body>\""
+    } else {
+        "\"data:text/html,<!doctype html><style>body{color:#123}</style><body style='margin:0;background:\" & Rows::Color \
+         & \"'></body>\""
+    };
     let compiled = compiled(page);
     let viewer = LayoutObject {
         id: 2,
@@ -312,7 +360,7 @@ impl DataProvider for Provider {
     }
     fn render_layout(&mut self, _: u32) -> Result<Option<RenderLayout>, DataError> {
         Ok(Some(RenderLayout {
-            layout: layout(),
+            layout: layout(self.0),
             field_bindings: BTreeMap::new(),
         }))
     }
@@ -368,23 +416,18 @@ mod native {
         /// to bottom: one per List row. `None` when they do not share one
         /// column. A page under a card's close box starts below it, shorter.
         pub fn pages(&self, parent: u64) -> Option<Vec<u64>> {
-            let tree = self.x11.query_tree(parent as u32).ok()?.reply().ok()?;
-            let mut pages: Vec<(i16, i16, u32)> = tree
-                .children
+            self.pages_sized(parent, SIZE)
+        }
+
+        /// [`Self::pages`] for a web viewer of `size` pixels.
+        pub fn pages_sized(&self, parent: u64, size: (u16, u16)) -> Option<Vec<u64>> {
+            let mut pages: Vec<(i32, i32, u32)> = self
+                .mapped(parent)
                 .into_iter()
-                .filter_map(|child| {
-                    let geometry = self.x11.get_geometry(child).ok()?.reply().ok()?;
-                    let mapped = self
-                        .x11
-                        .get_window_attributes(child)
-                        .ok()?
-                        .reply()
-                        .ok()?
-                        .map_state
-                        == xproto::MapState::VIEWABLE;
-                    let size = geometry.width == SIZE.0 && (1..=SIZE.1).contains(&geometry.height);
-                    (mapped && size).then_some((geometry.y, geometry.x, child))
+                .filter(|&(_, [_, _, width, height])| {
+                    width == i32::from(size.0) && (1..=i32::from(size.1)).contains(&height)
                 })
+                .map(|(child, [x, y, _, _])| (y, x, child))
                 .collect();
             pages.sort_unstable();
             pages
@@ -400,23 +443,78 @@ mod native {
 
         fn color(&self, window: u32) -> Option<[u8; 3]> {
             let geometry = self.x11.get_geometry(window).ok()?.reply().ok()?;
+            self.pixel(
+                window,
+                (geometry.width / 2) as i16,
+                (geometry.height / 2) as i16,
+            )
+        }
+
+        /// The color at `x`, `y` pixels in `window`.
+        fn pixel(&self, window: u32, x: i16, y: i16) -> Option<[u8; 3]> {
             let image = self
                 .x11
-                .get_image(
-                    xproto::ImageFormat::Z_PIXMAP,
-                    window,
-                    (geometry.width / 2) as i16,
-                    (geometry.height / 2) as i16,
-                    1,
-                    1,
-                    !0,
-                )
+                .get_image(xproto::ImageFormat::Z_PIXMAP, window, x, y, 1, 1, !0)
                 .ok()?
                 .reply()
                 .ok()?;
             // 32 bits per pixel: blue, green, red, unused.
             let [blue, green, red, _] = image.data.get(..4)?.try_into().ok()?;
             Some([red, green, blue])
+        }
+
+        /// `parent`'s mapped child windows with their geometry (left, top,
+        /// width, height).
+        pub fn mapped(&self, parent: u64) -> Vec<(u32, [i32; 4])> {
+            let Ok(Ok(tree)) = self.x11.query_tree(parent as u32).map(|c| c.reply()) else {
+                return Vec::new();
+            };
+            tree.children
+                .into_iter()
+                .filter_map(|child| {
+                    let g = self.x11.get_geometry(child).ok()?.reply().ok()?;
+                    let attributes = self.x11.get_window_attributes(child).ok()?.reply().ok()?;
+                    let place = [g.x.into(), g.y.into(), g.width.into(), g.height.into()];
+                    (attributes.map_state == xproto::MapState::VIEWABLE).then_some((child, place))
+                })
+                .collect()
+        }
+
+        /// Whether `page` shows its zoom pass page whole: `color` in the
+        /// middle and the page's lime edge a pixel in from each corner, so
+        /// the page is its frame's size and lies in it.
+        pub fn fills(&self, page: u64, color: [u8; 3]) -> bool {
+            const LIME: [u8; 3] = [0, 255, 0];
+            self.fill(page) == [color, LIME, LIME, LIME, LIME].map(Some)
+        }
+
+        /// The colors in `page` at its middle and a pixel in from each
+        /// corner.
+        pub fn fill(&self, page: u64) -> Vec<Option<[u8; 3]>> {
+            let page = page as u32;
+            let Ok(Ok(g)) = self.x11.get_geometry(page).map(|c| c.reply()) else {
+                return vec![None];
+            };
+            let (right, bottom) = (g.width as i16 - 2, g.height as i16 - 2);
+            let middle = ((g.width / 2) as i16, (g.height / 2) as i16);
+            [middle, (1, 1), (right, 1), (1, bottom), (right, bottom)]
+                .into_iter()
+                .map(|(x, y)| self.pixel(page, x, y))
+                .collect()
+        }
+
+        /// The colors in `parent` two pixels outside each corner of its
+        /// child `page`.
+        pub fn around(&self, parent: u64, page: u64) -> Vec<Option<[u8; 3]>> {
+            let Ok(Ok(g)) = self.x11.get_geometry(page as u32).map(|c| c.reply()) else {
+                return vec![None];
+            };
+            let (left, top) = (g.x - 3, g.y - 3);
+            let (right, bottom) = (g.x + g.width as i16 + 2, g.y + g.height as i16 + 2);
+            [(left, top), (right, top), (left, bottom), (right, bottom)]
+                .into_iter()
+                .map(|(x, y)| self.pixel(parent as u32, x, y))
+                .collect()
         }
 
         /// The New Window's X11 window: the other top-level window eframe's
@@ -936,6 +1034,10 @@ struct Driver {
     /// The card's rows' pages, once the card pass clicked its close box.
     clicked: Option<Vec<u64>>,
     after_card: AfterCard,
+    /// The zoom pass's New Window's pages showed at this many of
+    /// [`ZOOMS`].
+    #[cfg(target_os = "linux")]
+    zoomed: usize,
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos", windows))]
@@ -958,6 +1060,10 @@ impl Driver {
     }
 
     fn step(&mut self, first: u64) {
+        #[cfg(target_os = "linux")]
+        if self.pass == Pass::Zoom {
+            return self.step_zoom(first);
+        }
         if self.pass != Pass::Windows {
             return self.step_one_window(first);
         }
@@ -1006,6 +1112,76 @@ impl Driver {
         self.native.shot(second, "2-second-window-list");
         println!("PASS");
         std::process::exit(0);
+    }
+
+    /// The zoom pass: the New Window opens at 200%, changes to 100% (as
+    /// View > Actual Size does) and back to 200%. At each zoom level its
+    /// List's rows' pages are the viewer's size at that zoom, each page
+    /// fills its frame to the corners, and no page shows outside it
+    /// ([#1046](https://github.com/OpenMaker-Dev/openmaker/issues/1046)).
+    #[cfg(target_os = "linux")]
+    fn step_zoom(&mut self, first: u64) {
+        let rows: Vec<[u8; 3]> = ROWS.map(|(_, _, color)| color).to_vec();
+        let percent = ZOOMS[self.zoomed];
+        let size = (SIZE.0 * percent / 100, SIZE.1 * percent / 100);
+        let second = self.native.second_window(first);
+        if Instant::now() > self.deadline {
+            for (name, window) in [
+                ("timeout-zoom", Some(first)),
+                ("timeout-zoom-second", second),
+            ] {
+                let Some(window) = window else { continue };
+                self.native.shot(window, name);
+                self.native.describe(window);
+            }
+            let pages = second.and_then(|w| self.native.pages_sized(w, size));
+            let fill: Vec<_> = pages
+                .iter()
+                .flatten()
+                .map(|p| self.native.fill(*p))
+                .collect();
+            fail(format!(
+                "timed out (zoom): second window {second:x?} at {percent}%: pages {pages:x?}, \
+                 middle and corners {fill:?}; error {:?}",
+                self.app.error(),
+            ));
+        }
+        let Some(second) = second else {
+            return;
+        };
+        let Some(pages) = self
+            .native
+            .pages_sized(second, size)
+            .filter(|p| p.len() == rows.len())
+        else {
+            return;
+        };
+        // Each page in its frame, and no page's color around it, nor
+        // another window shown in the New Window.
+        let filled = pages
+            .iter()
+            .zip(&rows)
+            .all(|(page, color)| self.native.fills(*page, *color));
+        let around = pages.iter().all(|page| {
+            self.native
+                .around(second, *page)
+                .iter()
+                .all(|c| c.is_some_and(|c| !rows.contains(&c)))
+        });
+        let others = self.native.mapped(second).len() - pages.len();
+        if !(filled && around && others == 0) {
+            return;
+        }
+        println!(
+            "zoom: second window {second:#x} at {percent}%: pages {pages:x?} fill their frames"
+        );
+        self.native
+            .shot(second, &format!("{}-zoom-{percent}", 7 + self.zoomed));
+        self.zoomed += 1;
+        if self.zoomed == ZOOMS.len() {
+            println!("PASS (zoom)");
+            std::process::exit(0);
+        }
     }
 
     /// With embedded viewports or a card: the List's rows' pages in the
@@ -1209,6 +1385,8 @@ fn main() {
                 pixels_per_point: 1.0,
                 clicked: None,
                 after_card: AfterCard::Closing,
+                #[cfg(target_os = "linux")]
+                zoomed: 0,
             }))
         }),
     );
