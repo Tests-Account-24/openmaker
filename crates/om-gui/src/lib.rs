@@ -81,6 +81,8 @@ mod value_lists;
 mod web_viewer;
 mod web_viewer_setup;
 mod widgets;
+#[cfg(target_os = "linux")]
+mod windowing;
 mod worker;
 
 pub use app::mobile::{ChromeCommand, ChromeMenu, ChromeState, MenuRow, MenuRowKind};
@@ -120,10 +122,12 @@ pub fn provider_from_env() -> Result<Box<dyn DataProvider>, String> {
     }
 }
 
-/// Native window options for the OpenMaker window. With the `web-viewer`
-/// feature on Linux they choose winit's X11 backend whenever an X server
-/// answers, also on a Wayland session (through XWayland), since the web
-/// viewers are X11 child windows.
+/// Native window options for the OpenMaker window. On Linux they choose
+/// winit's X11 backend when an X server answers and the windows do not
+/// belong on Wayland: when the session's Wayland display does not answer,
+/// or, with the `web-viewer` feature, whenever web viewers are X11 child
+/// windows, also on a Wayland session (through XWayland). Otherwise winit
+/// chooses (`windowing`).
 #[cfg(not(any(target_os = "ios", target_os = "android")))]
 pub fn native_options() -> eframe::NativeOptions {
     let mut viewport = egui::ViewportBuilder::default()
@@ -136,7 +140,8 @@ pub fn native_options() -> eframe::NativeOptions {
     viewport.icon = app_icon();
     eframe::NativeOptions {
         viewport,
-        event_loop_builder: web_viewer::event_loop_hook(),
+        #[cfg(target_os = "linux")]
+        event_loop_builder: windowing::event_loop_hook(),
         ..Default::default()
     }
 }

@@ -13,7 +13,11 @@ in [architecture.md](architecture.md).
   non-login shell `cargo` may not be on `PATH`:
   `export PATH="$HOME/.cargo/bin:$PATH"`.
 - **Linux desktop** (Ubuntu is the first platform). The GUI needs an X11 or
-  Wayland session; its tests run headless under Xvfb through
+  Wayland session. Its windows open on Wayland when the session's Wayland
+  display answers, else on X11 when an X server answers (so a
+  `WAYLAND_DISPLAY` left from a compositor that went is passed over), else
+  where winit puts them; a `web-viewer` build may choose X11 first
+  ([below](#build-and-run)). Its tests run headless under Xvfb through
   `tools/xvfb-run.sh` (see [Checks](#checks); Debian/Ubuntu packages `xvfb`
   and `xauth`).
 - **Optional:**

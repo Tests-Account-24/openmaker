@@ -3420,8 +3420,23 @@ OpenMaker's runtime (`om-gui` `web_viewer`, the `web-viewer` feature):
   XWayland. When no X server answers (XWayland turned off), or a
   library that winit's X11 backend opens is missing (libX11, libX11-xcb,
   libXcursor, libXi, libxkbcommon-x11), the windows stay on Wayland, and
-  every web viewer shows "Web viewer: unavailable on this display." Builds without the feature stay on native
-  Wayland. Through XWayland:
+  every web viewer shows "Web viewer: unavailable on this display."
+  Builds without the feature make the same two checks at startup
+  (`om_gui` `windowing`) [I, OpenMaker's choice]: the windows open on
+  Wayland when the session's Wayland display answers (natively on a
+  Wayland session), else on winit's X11 backend when an X server answers,
+  else where winit puts them. winit 0.30 alone takes Wayland whenever
+  `WAYLAND_DISPLAY` or `WAYLAND_SOCKET` is set, with no fallback to X11:
+  a `WAYLAND_DISPLAY` left from a compositor that went would end the app
+  where X11 works
+  ([#2466](https://github.com/OpenMaker-Dev/openmaker/issues/2466)).
+  Observed 2026-12-16 with debug builds of both kinds and the mock
+  provider under Xvfb, with a private headless sway 1.12 (no XWayland) as
+  the Wayland display: with `WAYLAND_DISPLAY` naming no socket, both open
+  an X11 window; with sway's display, both open an `xdg_shell` window,
+  also with `DISPLAY` set; with neither display, both exit with status 1
+  and winit's "Could not find wayland compositor"; with no Wayland
+  variable, both open on X11. Through XWayland:
   - **Scale** comes from the X server: XSETTINGS `Xft/DPI`, then the
     `Xft.dpi` resource, then each monitor's size in RandR (winit 0.30: its
     pixel density over 96 dpi, rounded to twelfths, at least 1), unless
