@@ -430,11 +430,18 @@ impl CalcSchema {
             self.add_occurrence(id, prefixed(&occurrence.name), table);
         }
         for occurrence in source.external.values() {
-            self.add_external_occurrence(ExternalOccurrence {
-                id: import.occurrence(occurrence.id),
-                name: prefixed(&occurrence.name),
-                source: occurrence.source.clone(),
-            });
+            let id = import.occurrence(occurrence.id);
+            // Only the source file prints this unresolved occurrence.
+            // The prefixed name is for the combined graph.
+            names.add_occurrence_for_display(id, &occurrence.name);
+            self.external.insert(
+                id,
+                ExternalOccurrence {
+                    id,
+                    name: prefixed(&occurrence.name),
+                    source: occurrence.source.clone(),
+                },
+            );
         }
         for id in functions {
             let mut function = source.custom_functions[&id].as_ref().clone();
@@ -1054,6 +1061,8 @@ mod tests {
 
     #[test]
     fn binding_an_external_occurrence_names_it_in_its_own_file() {
+        use om_scripts::{display::field_text, FieldSpec, StoredKey};
+
         let mut target = file("Root");
         let mut source = file("Child");
         source.add_external_occurrence(ExternalOccurrence {
@@ -1061,8 +1070,21 @@ mod tests {
             name: "Parent".into(),
             source: "Root".into(),
         });
+        // The step knows the occurrence by id before its file opens.
+        // A formula typed by name still cannot resolve it.
+        let field = FieldSpec::new(
+            StoredKey::from_id(3).unwrap(),
+            StoredKey::from_id(1).unwrap(),
+            1,
+        );
+        assert_eq!(field_text(&field, &source), "Parent::<Field Missing>");
+        assert_eq!(source.names().find_occurrence("Parent"), None);
         let map = target.import_file_schema(&source);
         assert!(target.table_of(map.occurrences[&3]).is_none());
+        assert_eq!(target.names().occurrence_name(map.occurrences[&3]), None);
+        let names = &target.file_context(map.occurrences[&2]).unwrap().names;
+        assert_eq!(names.occurrence_name(map.occurrences[&3]), Some("Parent"));
+        assert_eq!(names.find_occurrence("Parent"), None);
         assert!(target.bind_external_occurrence(map.occurrences[&3], 1));
         let names = &target.file_context(map.occurrences[&2]).unwrap().names;
         assert_eq!(names.find_occurrence("Parent"), Some(map.occurrences[&3]));

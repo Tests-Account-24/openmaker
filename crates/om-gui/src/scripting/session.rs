@@ -635,8 +635,8 @@ impl Shared {
         }
     }
 
-    /// A script starts while none runs: from the UI's windows as the user
-    /// left them, `current` the one it starts in. A window the worker knew
+    /// A script starts or resumes with the file's windows as the user
+    /// left them, including ones it may select later. A window the worker knew
     /// keeps what only it holds (the record each table showed last, the
     /// last find and sort).
     fn adopt_windows(&mut self, current: super::WindowState, others: Vec<super::WindowState>) {
@@ -650,8 +650,7 @@ impl Shared {
         self.forget_calc_data();
     }
 
-    /// The window the user left in front during a pause, as they left it:
-    /// the script goes on there.
+    /// Take just the window of a job running on top or a canceled pause.
     fn adopt_current(&mut self, state: super::WindowState) {
         if state.id != self.file.window.id() {
             if let Some(i) = self.file.others.iter().position(|w| w.id() == state.id) {
@@ -1661,7 +1660,7 @@ impl ScriptSession {
             match received.map(|job| job.serve_license(io.store, io.responses)) {
                 Ok(Some(job)) => match job.request {
                     Request::Answer {
-                        answer: Answer::Resume(window),
+                        answer: Answer::Resume(window, others),
                         ..
                     } => {
                         // A window of a file the session no longer has is
@@ -1673,14 +1672,14 @@ impl ScriptSession {
                             window_prompt.get_or_insert_with(|| self.request_pause_window(io));
                             continue;
                         }
-                        self.s.adopt_current(*window);
+                        self.s.adopt_windows(*window, others);
                         io.provider.use_window(self.s.file.window.id());
                         self.resume(io);
                         return None;
                     }
                     Request::Answer {
                         prompt,
-                        answer: Answer::PauseWindow(window),
+                        answer: Answer::PauseWindow(window, others),
                     } if window_prompt == Some(prompt) => {
                         // A click on Continue can change the active window.
                         // Neither Cancel nor a timer should redirect a write.
@@ -1689,7 +1688,7 @@ impl ScriptSession {
                             self.runtime.clear();
                             return Some("The paused script's window closed.".into());
                         };
-                        self.s.adopt_current(*window);
+                        self.s.adopt_windows(*window, others);
                         self.resume(io);
                         return None;
                     }
@@ -2236,6 +2235,13 @@ mod databases_tests;
 #[cfg(test)]
 pub(crate) fn preview_fixture() -> (Box<dyn DataProvider>, impl Fn() -> Vec<String>) {
     databases_tests::preview_fixture()
+}
+
+#[cfg(test)]
+pub(crate) fn preview_fixture_storing(
+    page_format: Option<Vec<u8>>,
+) -> (Box<dyn DataProvider>, impl Fn() -> Vec<String>) {
+    databases_tests::preview_fixture_storing(page_format)
 }
 
 #[cfg(test)]

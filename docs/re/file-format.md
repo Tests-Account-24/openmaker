@@ -539,14 +539,35 @@ byte-identical before and after, still with no `[2, 87]`. Reopening it in
 the same FileMaker Pro session showed US Letter, portrait, 100% [O].
 The run did not read back the accepted setup before closing the file.
 
+**Windows Print Setup and Print** [O, FileMaker Pro 26.1.1, Microsoft
+Print to PDF with Letter portrait as the default, disposable copies
+of a starter, [#955](https://github.com/OpenMaker-Dev/openmaker/issues/955#issuecomment-7774779504)].
+Accepting A4 landscape in File > Print Setup wrote `[2, 87]` with
+`Comm` (29 bytes), `W_PM` (5,428) and `WMod` (a copy of `Comm`).
+The prior macOS records at `[2, 88]` remained. On separate copies,
+read the dialog and save a PDF before accepting Print Setup again.
+
+| Setup in the file | Print Setup | Save Records as PDF, points |
+|---|---|---|
+| Original Windows A4 landscape | A4 landscape | 842 x 595 |
+| Same, with Letter portrait in `Comm` alone or in both `Comm` and `WMod` | A4 landscape | 612 x 792 |
+| A4 landscape `Comm` alone or with macOS Letter portrait records | Letter landscape | 612 x 792 |
+
+With the native A4 landscape setup, File > Print, Records being
+browsed, All, one copy, produced one 841.92 x 595.32 point sheet
+through the Windows driver. After close, `[2, 88]` held `Comm` (11),
+`PrNm` (112), `W_PM` (5,429) and `WMod` (11). Both common copies
+were `00 00 00 01 7f ff 00 01 01 00 00`. From offset 1 the `W_PM`
+payload matched the one in the post-print `[2, 87]`.
+
 **Unknowns.**
-- What FileMaker Pro for Windows stores, and which record it reads. [I]
-  It reads `Comm` when its own record is missing, since no file saved on
-  macOS has one.
+- How Windows chooses fallback dimensions with other drivers, and what
+  the Windows `PrNm` and native records encode. The menu observations do
+  not establish what a Windows Print script step restores.
 - What Pro stores with "Format For" set to a printer.
 - Whether a Print Setup that restores its setup with the dialog writes
   `[2, 87]` at its OK. Whether a restore without the dialog changes the
-  paper for the session (S did not check). When `[2, 88]` is written.
+  paper for the session (S did not check). What else writes `[2, 88]`.
 - What `[2, 85]` and `[2, 86]` hold, beyond the inference above.
 - Whether another FileMaker Pro version or platform writes a hosted
   file's page setup, whether the Print Setup step writes it on a hosted

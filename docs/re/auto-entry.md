@@ -633,6 +633,28 @@ comparison omitted account and time information. The closed cell kept
 the three runs written by OpenMaker. Their colors and italic settings
 matched the seven native runs on the corresponding lines.
 
+[O] In a separate sample, six cells of a stored Text calculation had
+one color over the whole value. Each `ff/01` stream was 37 bytes long.
+One run at UTF-16 offset zero selected style 0, with no terminal run.
+The only style had use count 1, length 13, mask `0x0004`, RGBA
+`00 00 00 ff` and no extension. The font and size slots varied (4
+and 12, or 8 and 14) with their mask bits clear.
+
+[O] Another stored Text calculation in those six records had three
+visible runs and no terminal run. Each style had length 13, use count
+1 and no extension. The first used mask `0x3fb2`, faces zero and size
+24, the second mask zero and the third mask `0x0002` and size 16.
+The middle run covered one UTF-16 unit. The first covered one or two.
+
+[I] From the [character masks](layout-model.md#81-stored-character-style-masks),
+`0x3fb2` sets the point size and explicitly resets the faces to Plain,
+whereas `0x0002` leaves the faces inherited.
+
+[I] The same color mask and opaque alpha apply to a `TextColor` run
+within mixed text. A reader can ignore the masked-out slots when
+comparing colors. The exact stream FileMaker Pro writes for a new
+auto-entry combining a color with existing runs is unmeasured.
+
 [O] On a separate copy AppleScript assigned 23 successive integers to
 one listed Number field. Each result ended with the entire previous
 history. The length grew from 145 to 992 characters at edit 16, 1045 at
@@ -1447,7 +1469,10 @@ wins even if its key comes later in the list.
 [U] Duplicate first keys on the related side with a global second
 target, other predicate orders and types, a global as the only target,
 an edit to the second key alone, replacement, other formulas, sorted
-relationships and hosted files.
+relationships and hosted files. Also the relationship stored from the
+related table to the local one, and a local first key with option bits
+other than index and bookkeeping ones, such as the replacement bit without a formula
+([#1444](https://github.com/OpenMaker-Dev/openmaker/issues/1444)).
 
 **Lines on the related side
 ([#1437](https://github.com/OpenMaker-Dev/openmaker/issues/1437)).**
@@ -1629,6 +1654,35 @@ A3 `2#`.
 Not measured: an unstored calculation over a related or global field, a
 chain of unstored calculations, a summary of another kind or over a
 sorted found set, and FileMaker Pro's own data entry.
+
+## A changed input before the first commit
+
+[O, FileMaker Pro 26.1.1 on macOS, a disposable local file,
+[#1451](https://github.com/OpenMaker-Dev/openmaker/issues/1451)]
+SourceTime is a Timestamp with the creation timestamp option.
+OriginalYear and LiveYear are Number fields that auto-enter
+`Year ( SourceTime )`, OriginalYear with "Do not replace existing value"
+on (option word `0x8`), LiveYear with it off (`0x88`). A script ran New
+Record, Set Field by Name on SourceTime and Commit Records, and read the
+fields after each step. Both fields held 2026 after New Record.
+
+| Set Field by Name before the first commit | OriginalYear / LiveYear |
+|---|---|
+| Clear SourceTime | 2026 / empty |
+| Set SourceTime to 1/2/2020 3:45 PM | 2026 / 2020 |
+
+Each step returned 0, and the closed file's cells agreed with the values
+read right after Set Field.
+
+- A non-replacing auto-entry keeps the nonempty value New Record gave it
+  when an input changes before the first commit, as it does after one.
+  A replacing one follows the input; clearing the input clears it.
+- [I] Set Field on the non-replacing field itself still sets it.
+
+Not measured: a non-replacing value that was empty after New Record (in
+the FileMaker Server s44 run above, A2 was filled by a Set Field before
+the first commit), formulas reading related records, lookups or
+`Random`, the user's typing, Duplicate Record and a hosted file.
 
 ## Creation Date with a calculated auto-entry value
 
@@ -2260,6 +2314,19 @@ After reopening, both globals were nonempty and differed from the default.
 [U] Whether portal creation evaluates this formula again or leaves the
 global alone. Both yield the same text. An empty global, a formula that
 changes nonempty text and creation by script alone remain unmeasured.
+
+[U] Set Field on a global whose formula reads it only indirectly: through
+a custom function whose body names the field, or through `GetField` or
+`Evaluate` text that names it
+([#2053](https://github.com/OpenMaker-Dev/openmaker/issues/2053)).
+Two related runs suggest that names resolved at run time are not change
+triggers. An ordinary field did not recalculate when a field reached
+only through `GetField` changed
+([GetField in a local custom auto-enter helper](#getfield-in-a-local-custom-auto-enter-helper)).
+A replacing global with the [discarded Evaluate rule](#a-global-calculation-discarding-an-evaluate-result)
+kept text assigned to it directly, but the evaluated text there did not
+name the global. Whether a field named in a custom function's body
+triggers its caller has not been compared.
 
 ### A global Date defaulting to today
 

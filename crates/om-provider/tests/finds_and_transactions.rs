@@ -881,6 +881,26 @@ fn row_downloads(dir: &Path) -> BTreeMap<u64, usize> {
     rows
 }
 
+fn styled_cell(text: &str) -> OwnedNode {
+    let bytes = om_scsu::encode_scsu(text);
+    let header = [
+        &(bytes.len() as u32).to_be_bytes()[..],
+        &(text.encode_utf16().count() as u32).to_be_bytes(),
+    ]
+    .concat();
+    let style = [0, 0x17, 0, 22, 1, 0, 0, 9, 221, 0, 0, 255];
+    let mut runs = vec![];
+    for word in [1u32, 0, 0, 1, 1, style.len() as u32] {
+        runs.extend(word.to_be_bytes());
+    }
+    runs.extend(style);
+    let mut node = OwnedNode::default();
+    node.put(&[&[0]], OwnedNode::leaf(Vec::new(), header));
+    node.put(&[&[1]], OwnedNode::leaf(Vec::new(), bytes));
+    node.put(&[&[0xff], &[1]], OwnedNode::leaf(Vec::new(), runs));
+    node
+}
+
 /// Stored style streams travel from a synthetic hosted file into calculation
 /// values, using that file's font catalog. No customer file is needed.
 #[test]
@@ -889,25 +909,6 @@ fn calculation_reads_keep_record_global_and_date_styles() {
     use om_data::calc::{Ctx, Date};
     use om_data::host::{CachedSource, CalcNeed, FileCalc, FileHost, SessionInfo};
 
-    fn styled_cell(text: &str) -> OwnedNode {
-        let bytes = om_scsu::encode_scsu(text);
-        let header = [
-            &(bytes.len() as u32).to_be_bytes()[..],
-            &(text.encode_utf16().count() as u32).to_be_bytes(),
-        ]
-        .concat();
-        let style = [0, 0x17, 0, 22, 1, 0, 0, 9, 221, 0, 0, 255];
-        let mut runs = vec![];
-        for word in [1u32, 0, 0, 1, 1, style.len() as u32] {
-            runs.extend(word.to_be_bytes());
-        }
-        runs.extend(style);
-        let mut node = OwnedNode::default();
-        node.put(&[&[0]], OwnedNode::leaf(Vec::new(), header));
-        node.put(&[&[1]], OwnedNode::leaf(Vec::new(), bytes));
-        node.put(&[&[0xff], &[1]], OwnedNode::leaf(Vec::new(), runs));
-        node
-    }
     let file = file_with("stored-styles", &[], |root| {
         root.put(&[&[25], &[5], &[22], &[16]], text_node(&[], "Helvetica"));
         let table = uint_segment(TABLE);
@@ -1724,6 +1725,41 @@ fn a_first_find_reads_every_repetition() {
         vec![request("Name", "ship")],
     );
     assert_eq!(answers, (Ok(vec![1, 2]), Ok(vec![1, 2])));
+}
+
+/// The first find uses the client's word keys, the wildcard checks the
+/// actual text, and the related find uses the note's value and both sides
+/// of the join. Task 1 holds styled text in repetition 2, task 2 plain
+/// text in repetition 1.
+#[test]
+fn client_finds_match_styled_text_in_repetitions_and_related_records() {
+    let file = file_with("styled-find", &[], |root| {
+        fixture::set_field_repetitions(root, TABLE, NAME, 2);
+        fixture::add_relationship(
+            root,
+            40,
+            (OCCURRENCE, NAME),
+            0,
+            (fixture::NOTES_OCCURRENCE, fixture::BODY),
+        );
+        for (table, cell) in [(TABLE, NAME * 256 + 2), (fixture::NOTES, fixture::BODY)] {
+            root.put(
+                &[&uint_segment(table), &[5], &[1], &uint_segment(cell)],
+                styled_cell("Ship"),
+            );
+        }
+    });
+    let (port, ca) = host_with(&file.0, None, Server::with_late_index_builds);
+    let mut provider = open(port, &ca);
+    let tasks = layout(&mut provider, "Tasks");
+    let results = [
+        request("Name", "ship"),
+        request("Name", "==*hip*"),
+        request("Notes::Body", "==Ship"),
+    ]
+    .map(|r| find_ids(&mut provider, tasks, vec![r], FindKind::Replace));
+    provider.close();
+    assert_eq!(results, [Ok(vec![1, 2]), Ok(vec![1, 2]), Ok(vec![1, 2])]);
 }
 
 /// `==Ship` compares whole-value keys (query-program.md 7.1, 7.2): " Ship "
@@ -2976,13 +3012,42 @@ fn finds_compute_unstored_calculations_and_skip_summaries_and_globals() {
 
 #[test]
 fn a_transaction_commits_both_tables_together_or_nothing() {
-    let file = file("transaction", &[]);
+    let file = file_with("transaction", &[], |root| {
+        fixture::add_calculated(root);
+        // An existing note already names the task the transaction creates.
+        root.put(
+            &[
+                &uint_segment(fixture::NOTES),
+                &[5],
+                &serial::encode(1),
+                &uint_segment(fixture::TASK),
+            ],
+            text_node(&[], "New"),
+        );
+    });
     let (port, ca_pem) = host(&file.0);
     let mut a = open(port, &ca_pem);
     let mut b = open(port, &ca_pem);
     let (tasks, notes) = (layout(&mut a, "Tasks"), layout(&mut a, "Notes"));
     let before = (all_records(&mut b, tasks), all_records(&mut b, notes));
     all_records(&mut a, tasks);
+
+    // A held edit: the page computes its unstored calculations and
+    // summaries over it, as the script's own reads do (#2015). Label is
+    // Name & " (" & Count & ")", Total sums Count over the found set.
+    // Revert Transaction brings the saved values back.
+    let shown = |page: &RecordPage| {
+        [(1, "Count"), (1, "Label"), (1, "Total"), (2, "Total")]
+            .map(|(id, field)| text(page, id, field).map(str::to_owned))
+    };
+    a.begin_transaction(TransactionOptions::default()).unwrap();
+    a.update_record(tasks, 1, values(&[("Count", "42")]))
+        .unwrap();
+    let held = ["42", "Write tests (42)", "47", "47"].map(|v| Some(v.to_owned()));
+    assert_eq!(shown(&all_records(&mut a, tasks)), held);
+    a.revert_transaction().unwrap();
+    let saved = ["3", "Write tests (3)", "8", "8"].map(|v| Some(v.to_owned()));
+    assert_eq!(shown(&all_records(&mut a, tasks)), saved);
 
     // Commit: a change in Tasks, a new record in each table.
     a.begin_transaction(TransactionOptions::default()).unwrap();
@@ -2995,11 +3060,17 @@ fn a_transaction_commits_both_tables_together_or_nothing() {
     // The window sees the transaction's records; the host has none yet. A
     // new one shows what New Record entered, and its stored calculation
     // follows a later change.
+    // The total includes the new record even on a page that omits it.
+    let first = a.records(tasks, 0, 1).unwrap();
+    assert_eq!(text(&first, 1, "Total"), Some("12"));
     let seen = all_records(&mut a, tasks);
     assert_eq!(text(&seen, 1, "Name"), Some("Renamed"));
     assert_eq!(text(&seen, task.id, "Name"), Some("New"));
     assert_eq!(text(&seen, task.id, "Creator"), Some(ACCOUNT));
     assert_eq!(text(&seen, task.id, "Doubled"), Some("8"));
+    assert_eq!(text(&seen, task.id, "Label"), Some("New (4)"));
+    assert_eq!(text(&seen, task.id, "Notes"), Some("1"));
+    assert_eq!(text(&seen, task.id, "Total"), Some("12"));
     assert_eq!(
         (all_records(&mut b, tasks), all_records(&mut b, notes)),
         before
@@ -3012,6 +3083,7 @@ fn a_transaction_commits_both_tables_together_or_nothing() {
     a.commit_transaction(false).unwrap();
     let after = all_records(&mut b, tasks);
     assert_eq!(text(&after, 1, "Name"), Some("Renamed"));
+    assert_eq!(text(&after, task.id, "Notes"), Some("1"));
     // Auto-enter ran at the commit.
     assert_eq!(text(&after, task.id, "Creator"), Some(ACCOUNT));
     assert_eq!(

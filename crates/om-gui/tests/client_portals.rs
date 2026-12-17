@@ -1667,13 +1667,17 @@ const QUICK_FOUND: &str = "Get ( LastError ) & \":\" & Get ( FoundCount ) & \":\
 /// The portal sorts its own rows by Notes::Body, descending (its
 /// `KSortOrder`, key 10 of its attribute catalog, calc-encoding.md 8).
 fn sort_portal(root: &mut OwnedNode) {
+    sort_portal_by(root, NOTES_OCCURRENCE, BODY);
+}
+
+fn sort_portal_by(root: &mut OwnedNode, occurrence: u64, field: u64) {
     let spec = SortSpec {
         keep_sorted: true,
         blanks_last: false,
         fields: vec![SortEntry {
             field: SpecField {
-                occurrence: Some(NOTES_OCCURRENCE),
-                field: BODY,
+                occurrence: Some(occurrence),
+                field,
                 repetition: 1,
             },
             summary: None,
@@ -1954,6 +1958,62 @@ fn portal_rows_move_and_write_their_records() {
             (3, vec!["changed".to_owned()])
         ]
     );
+}
+
+/// The first move is refused by OnRecordCommit. Keep the record open
+/// with both edits, then save them before moving on the second try.
+#[test]
+fn go_to_list_of_records_waits_for_the_edits_to_commit() {
+    let hosted = host_with("list-commit", |root| {
+        add_layout_trigger_script(root, TriggerEvent::RecordCommit, 92, "refuse once");
+        add_script(
+            root,
+            &hidden(fixture::script(
+                92,
+                "Refuse once",
+                vec![
+                    note("$$calls", "$$calls + 1"),
+                    fixture::exit_with("$$calls > 1"),
+                ],
+            )),
+        );
+        let mut list = ScriptStep::new(228);
+        list.set_calculation(7, Some(&calc("2")));
+        let state = r#"Get ( LastError ) & "/" & Get ( RecordID ) & "/" & Get ( FoundCount ) & "/" & $$calls"#;
+        add_script(
+            root,
+            &fixture::script(
+                91,
+                "List after edit",
+                vec![
+                    fixture::on(86, true),
+                    fixture::go_to_layout(PORTALS),
+                    fixture::go_to_record(1),
+                    note("$$calls", "0"),
+                    set_field(OCCURRENCE, STATUS, 0, r#""xyz""#),
+                    set_field(NOTES_OCCURRENCE, BODY, 0, r#""pending""#),
+                    list.clone(),
+                    note("$first", state),
+                    note("$value", "Tasks::Status"),
+                    list,
+                    note("$second", state),
+                    show(r#""moves " & $first & "/" & $value & " then " & $second"#),
+                ],
+            ),
+        );
+    });
+    let mut app = open(&hosted);
+    expect(
+        &mut app,
+        "List after edit",
+        "moves 20/1/2/1/xyz then 0/2/1/2",
+    );
+    let statuses = stored(&hosted, TABLE, &[(STATUS, 1)]);
+    assert_eq!(
+        statuses,
+        [(1, vec!["xyz".to_owned()]), (2, vec![String::new()])]
+    );
+    assert_eq!(left_values(&hosted).1, "pending");
 }
 
 #[test]
@@ -3160,6 +3220,251 @@ fn a_pause_keeps_the_selected_row_after_leaving_a_portal_field() {
     common::click(&mut app, "Continue");
     expect_shown(&mut app, "selected 3/0/0");
     assert_eq!(stored(&hosted, NOTES, &[(BODY, 1)]), before);
+}
+
+/// A script that selects a portal row from the record's own field leaves
+/// that field ([#1527](https://github.com/OpenMaker-Dev/openmaker/issues/1527)):
+/// its editor gives up the keyboard once the window draws, and Continue
+/// reads the row with no active field.
+#[test]
+fn selecting_a_portal_row_leaves_the_records_own_field() {
+    let hosted = host_with("select-from-name", |root| {
+        let mut select = go_to_portal_row_number("1");
+        select.set_flag(flag::SELECT_ALL, true);
+        add_script(
+            root,
+            &fixture::script(
+                90,
+                "Select from name",
+                vec![
+                    fixture::on(86, true),
+                    fixture::go_to_layout(PORTALS),
+                    fixture::go_to_record(1),
+                    go_to_field(OCCURRENCE, NAME),
+                    ScriptStep::new(62),
+                    select,
+                    ScriptStep::new(62),
+                    show(&format!("\"selected \" & {OBJECT_STATE}")),
+                ],
+            ),
+        );
+    });
+    let mut app = open(&hosted);
+    let name = By::new()
+        .role(egui::accesskit::Role::TextInput)
+        .label("Name");
+    let focused = |app: &common::App| app.query_all(name.clone()).any(|n| n.is_focused());
+    let resume = |app: &mut common::App| {
+        app.query_all(
+            By::new()
+                .role(egui::accesskit::Role::Button)
+                .label("Continue"),
+        )
+        .next()
+        .unwrap()
+        .click_accesskit();
+    };
+    run_to_pause(&mut app, "Select from name");
+    common::wait_until(&mut app, "Name to take focus", focused);
+    resume(&mut app);
+    common::wait_until(&mut app, "the first pause to end", |app| {
+        !app.state().script_paused()
+    });
+    common::wait_for_label(&mut app, "Script paused");
+    common::wait_until(&mut app, "Name to give up focus", |app| !focused(app));
+    resume(&mut app);
+    expect_shown(&mut app, "selected :1:");
+}
+
+/// A script goes to the record's own Name field while Name's hide
+/// condition holds, then pauses
+/// ([#1527](https://github.com/OpenMaker-Dev/openmaker/issues/1527)). The
+/// redraw cannot enter Name, so the request goes. Continue reads the first
+/// portal row's Body the user put the keyboard in meanwhile, and an Insert
+/// Text with no target replaces that row's text, not Name's. With no such
+/// click Continue reads no field, and the insert has no field (102). So
+/// on a form with no objects at all, loaded before the script starts.
+#[test]
+fn a_hidden_field_a_script_asked_for_leaves_the_focus_to_the_user() {
+    for (blank, click, expected, body) in [
+        (false, true, "asked Body:1:0:0", "zzz"),
+        (false, false, "asked :0:102:0", "first"),
+        (true, false, "asked :0:102:0", "first"),
+    ] {
+        let hosted = host_with("hidden-name-request", |root| {
+            let (layout, name) = (uint_segment(PORTALS), serial::encode(TASK_NAME));
+            if blank {
+                // An empty object store.
+                root.put(
+                    &[&[4], &[5], &layout, &[7]],
+                    OwnedNode::leaf(Vec::new(), Vec::new()),
+                );
+            } else {
+                // Name's hide condition (attribute key 141): 1.
+                root.put(
+                    &[&[4], &[5], &layout, &[5], &name, &[141], &[6]],
+                    OwnedNode::leaf(Vec::new(), calc("1").polish.unwrap()),
+                );
+            }
+            let mut insert = ScriptStep::new(61);
+            insert.set_text(0, Some("zzz"));
+            insert.set_flag(flag::SELECT_ALL, true);
+            let mut steps = vec![fixture::on(86, true)];
+            if !blank {
+                steps.extend([fixture::go_to_layout(PORTALS), fixture::go_to_record(1)]);
+            }
+            steps.extend([
+                go_to_field(OCCURRENCE, NAME),
+                ScriptStep::new(62),
+                note(
+                    "$field",
+                    "Get ( ActiveFieldName ) & \":\" & Get ( ActivePortalRowNumber )",
+                ),
+                insert,
+                note("$inserted", "Get ( LastError )"),
+                without_dialog(75),
+                show(r#""asked " & $field & ":" & $inserted & ":" & Get ( LastError )"#),
+            ]);
+            add_script(root, &fixture::script(90, "Ask for hidden Name", steps));
+        });
+        let mut app = open(&hosted);
+        let names = stored(&hosted, TABLE, &[(NAME, 1)]);
+        if blank {
+            common::select_layout(&mut app, "Portals");
+            common::wait_until(&mut app, "the blank form", |app| {
+                app.state().is_settled() && common::find_text_field(app, "Name").is_none()
+            });
+        }
+        run_to_pause(&mut app, "Ask for hidden Name");
+        if !blank {
+            common::wait_until(&mut app, "the first portal row", |app| {
+                app.query_all(body_editor()).next().and_then(|n| n.value()) == Some("first".into())
+            });
+        }
+        assert!(
+            common::find_text_field(&app, "Name").is_none(),
+            "Name shows"
+        );
+        if click {
+            app.query_all(body_editor()).next().unwrap().focus();
+            common::wait_until(&mut app, "focus in the first portal editor", |app| {
+                app.query_all(body_editor())
+                    .next()
+                    .is_some_and(|editor| editor.is_focused())
+            });
+        }
+        app.run_steps(2);
+        common::click(&mut app, "Continue");
+        expect_shown(&mut app, expected);
+        assert_eq!(
+            stored(&hosted, TABLE, &[(NAME, 1)]),
+            names,
+            "click {click}, blank {blank}"
+        );
+        let first = stored(&hosted, NOTES, &[(BODY, 1)])
+            .into_iter()
+            .find(|(id, _)| *id == 2)
+            .unwrap()
+            .1;
+        assert_eq!(first, [body], "click {click}, blank {blank}");
+    }
+}
+
+/// OnLayoutEnter goes to Code and types into it with Insert Text, and the
+/// queued OnRecordLoad starts before Code's editor draws: it selects
+/// portal row 1 and commits
+/// ([#1527](https://github.com/OpenMaker-Dev/openmaker/issues/1527)).
+/// Leaving Code runs its OnObjectValidate, OnObjectSave and OnObjectExit
+/// once each, and the commit stores the typing. A validation that refuses
+/// keeps the focus in Code and stores nothing. So when OnLayoutEnter made
+/// the record first (New Record) and OnRecordLoad only commits: the next
+/// script may start before the new record's page arrives.
+#[test]
+fn a_queued_script_leaving_a_field_typed_into_validates_and_saves_it() {
+    for (tag, new, valid, expected, code) in [
+        ("typed-code-saved", false, "True", "report vsx/0:0", "abc"),
+        ("typed-code-refused", false, "False", "report vv/20:20", ""),
+        ("typed-new-saved", true, "True", "report vsx/0:0", "abc"),
+        ("typed-new-refused", true, "False", "report vv/20:20", ""),
+    ] {
+        let hosted = host_with(tag, |root| {
+            add_layout_trigger_script(root, TriggerEvent::LayoutEnter, 90, "enter");
+            add_layout_trigger_script(root, TriggerEvent::RecordLoad, 91, "load");
+            add_object_triggers(
+                root,
+                TASK_CODE,
+                &[
+                    (TriggerEvent::ObjectValidate, 92),
+                    (TriggerEvent::ObjectSave, 93),
+                    (TriggerEvent::ObjectExit, 94),
+                ],
+            );
+            let mut insert = ScriptStep::new(61);
+            insert.set_text(0, Some("abc"));
+            insert.set_flag(flag::SELECT_ALL, true);
+            // New Record, which loads a record too: only an OnRecordLoad
+            // that starts once OnLayoutEnter is done does anything.
+            let made = new.then(|| ScriptStep::new(7));
+            let typing = [go_to_field(OCCURRENCE, CODE), insert, note("$$ready", "1")];
+            add_script(
+                root,
+                &hidden(fixture::script(
+                    90,
+                    "Type into Code",
+                    made.into_iter().chain(typing).collect(),
+                )),
+            );
+            let mut leave = go_to_portal_row_number("1");
+            leave.set_flag(flag::SELECT_ALL, true);
+            if new {
+                leave = without_dialog(75);
+            }
+            add_script(
+                root,
+                &hidden(fixture::script(
+                    91,
+                    "Select a row",
+                    vec![
+                        fixture::with_calc(68, "IsEmpty ( $$ready )"),
+                        fixture::exit_with("\"\""),
+                        ScriptStep::new(70),
+                        fixture::on(86, true),
+                        leave,
+                        note("$selected", "Get ( LastError )"),
+                        without_dialog(75),
+                        show(r#""report " & $$log & "/" & $selected & ":" & Get ( LastError )"#),
+                    ],
+                )),
+            );
+            for (id, stage) in [(92, "v"), (93, "s"), (94, "x")] {
+                let mut steps = vec![note("$$log", &format!("$$log & \"{stage}\""))];
+                if stage == "v" {
+                    steps.push(fixture::exit_with(valid));
+                }
+                add_script(root, &hidden(fixture::script(id, stage, steps)));
+            }
+        });
+        let mut app = open(&hosted);
+        let records = stored(&hosted, TABLE, &[]).len();
+        common::select_layout(&mut app, "Portals");
+        expect_shown(&mut app, expected);
+        // Record 1 holds the typing, or the record the script made, which
+        // a refusal does not store.
+        let codes = stored(&hosted, TABLE, &[(CODE, 1)]);
+        let typed = if new { &codes[records..] } else { &codes[..1] };
+        let typed: Vec<_> = typed.iter().map(|(_, code)| code[0].as_str()).collect();
+        let kept = if new && code.is_empty() {
+            vec![]
+        } else {
+            vec![code]
+        };
+        assert_eq!(typed, kept, "{tag}");
+        assert_eq!(
+            codes[0],
+            (1, vec![if new { "" } else { code }.to_owned()]),
+            "{tag}"
+        );
+    }
 }
 
 /// A script that leaves the portal altogether once the row's editor has
@@ -5818,6 +6123,9 @@ fn scripted_field_moves_skip_back_tabs_and_follow_the_portal_rows() {
             go_to_field(OCCURRENCE, NAME),
             ScriptStep::new(4),
             note("$path", "Get ( ActiveFieldName )"),
+            go_to_field(OCCURRENCE, SETTING),
+            ScriptStep::new(5),
+            note("$path", r#"$path & "/" & Get ( ActiveFieldName )"#),
             go_to_field(NOTES_OCCURRENCE, BODY),
         ];
         for step in [5, 4, 4, 4, 4, 5] {
@@ -5832,10 +6140,13 @@ fn scripted_field_moves_skip_back_tabs_and_follow_the_portal_rows() {
     });
     let mut app = open(&hosted);
     expect(&mut app, "Show portals", "on Portals");
+    common::wait_until(&mut app, "Code on the default tab", |app| {
+        app.state().is_settled() && common::find_text_field(app, "Code").is_some()
+    });
     expect(
         &mut app,
         "Follow fields",
-        "path Code/Name0/Body1/Body2/Body3/Setting0/Body3",
+        "path Code/Code/Name0/Body1/Body2/Body3/Setting0/Body3",
     );
     common::wait_until(&mut app, "the creation row editor", |app| {
         app.query_all(
@@ -6201,6 +6512,12 @@ fn a_pause_keeps_typing_in_a_new_portal_row() {
         CancelAndResume,
         Stop,
     }
+    // The `Timer` cases' pause runs in real time from when the worker
+    // begins it, and the edit must reach the editor before it runs out:
+    // keys typed after it go in after the script's commit. On a loaded
+    // machine the frames that type it took over 2 seconds
+    // ([#2185](https://github.com/OpenMaker-Dev/openmaker/issues/2185));
+    // 10 seconds leaves room, and the test's 30-second waits outlast it.
     for (tag, prefill, end) in [
         ("pause-stop", true, End::Stop),
         ("pause-escape", false, End::Stop),
@@ -6213,7 +6530,7 @@ fn a_pause_keeps_typing_in_a_new_portal_row() {
                 add_object_triggers(root, PORTAL_BODY, &[(TriggerEvent::ObjectSave, BODY_LOG)]);
             }
             let mut pause = ScriptStep::new(62);
-            pause.set_calculation(0, Some(&calc("2")));
+            pause.set_calculation(0, Some(&calc("10")));
             let mut commit = ScriptStep::new(75);
             commit.flags |= flag::NO_INTERACT;
             let mut steps = vec![go_to_object(r#""Notes portal""#), go_to_portal_row(2)];
@@ -6258,9 +6575,9 @@ fn a_pause_keeps_typing_in_a_new_portal_row() {
         });
         if matches!(end, End::Timer) {
             common::click(&mut app, "Continue");
-            common::wait_for_label(&mut app, "Script paused for 2 seconds");
+            common::wait_for_label(&mut app, "Script paused for 10 seconds");
         }
-        app.query_all(body()).nth(2).unwrap().focus();
+        app.query_all(body()).nth(2).expect(tag).focus();
         app.run_steps(2);
         app.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
         app.event(egui::Event::Text("edited".into()));
@@ -6268,13 +6585,14 @@ fn a_pause_keeps_typing_in_a_new_portal_row() {
         assert_eq!(
             app.query_all(body())
                 .nth(2)
-                .unwrap()
+                .expect(tag)
                 .accesskit_node()
                 .value()
                 .as_deref(),
-            Some("edited")
+            Some("edited"),
+            "{tag}"
         );
-        assert!(app.state().script_paused());
+        assert!(app.state().script_paused(), "{tag}");
         match end {
             End::Timer => {}
             End::CancelAndResume => common::click(&mut app, "Cancel"),
@@ -6397,7 +6715,9 @@ fn tab_the_portal(root: &mut OwnedNode) {
             .expect("the portal and Code at the top level");
     let mut tab = Vec::new();
     uint(3, 18, &mut tab);
+    // Browse opens on Code even though the file was saved on Notes.
     uint(5, FIRST_TAB, &mut tab);
+    uint(6, NOTES_TAB, &mut tab);
     let mut control = Vec::new();
     uint(1, 11, &mut control);
     uint(2, TABS, &mut control);
@@ -7217,6 +7537,29 @@ fn a_sorted_portals_rows_are_numbered_as_browse_shows_them() {
     assert_eq!(
         stored(&hosted, NOTES, &[(BODY, 1)]),
         [(1, vec!["Hi".to_owned()]), (2, vec!["first".to_owned()])]
+    );
+}
+
+/// With no path to the sort key, Browse filters in relationship order.
+/// Go to Portal Row must reach the first match and Go to Related Record
+/// must keep both matches, skipping the record between them.
+#[test]
+fn a_filtered_portal_ignores_a_disconnected_sort_key_in_browse_and_scripts() {
+    let hosted = host_with("filtered-disconnected", |root| {
+        append_notes(root, &[(4, "third")]);
+        fixture::add_occurrence(root, OTHER_TASKS, "Other tasks", TABLE);
+        shaped_portal(root, PORTAL_FLAGS | 0x8, 3, 1);
+        sort_portal_by(root, OTHER_TASKS, fixture::COUNT);
+        portal_filter(root, "Notes::Body ≠ \"second\"");
+    });
+    let mut app = open(&hosted);
+    expect(&mut app, "Show portals", "on Portals");
+    wait_for_body(&mut app, 0, "first");
+    wait_for_body(&mut app, 1, "third");
+    expect(
+        &mut app,
+        "Filtered",
+        "filtered row 0:1:first, related 0:Notes:2:1:first, first first, last third",
     );
 }
 

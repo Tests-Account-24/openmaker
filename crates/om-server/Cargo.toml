@@ -68,6 +68,18 @@ signal-hook = "0.4"
 [target.'cfg(windows)'.dependencies]
 # File identity and link count on open handles.
 winapi-util = "0.1.11"
+# Query the access granted to an open export file (Apache-2.0 WITH LLVM-exception).
+winx = "0.36.5"
+# Handle-relative backup and script operations (Apache-2.0).
+fs_at = "0.2.1"
+# The Windows access list types used by fs_at for a private script folder.
+windows-sys = { version = "0.52", features = ["Win32_Security", "Win32_Foundation"] }
+# Publish without replacing an existing backup and check marker writers.
+winsafe = { version = "0.0.29", features = ["kernel"] }
+
+[target.'cfg(windows)'.dev-dependencies]
+# Directory links for backup tests without developer mode or elevation (MIT).
+junction = { version = "2.1", default-features = false }
 
 [dev-dependencies]
 # Trees written page by page, out of order across their pages, for the

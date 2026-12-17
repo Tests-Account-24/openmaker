@@ -416,6 +416,28 @@ mod tests {
             .any(|(_, part)| matches!(part, Some(Item::Calculation(c)) if c == &calc)));
         assert!(file.unclassified().is_empty());
 
+        // The edits in script-steps.md 10. Only Set Field still has a
+        // calculation after the user chooses a fixed repetition.
+        for (id, repetition) in [(131, 1), (17, 2), (76, 1)] {
+            let mut edited = ScriptStep::new(id);
+            edited.set_field_spec(0, file.field_spec());
+            edited.set_calculation(10, Some(&calc));
+            if id == 76 {
+                edited.set_calculation(0, Some(&calc));
+            }
+            edited.set_field_spec(0, Some(FieldSpec::new(table, field, repetition)));
+            assert_eq!(edited.calculation(10), None);
+            assert_eq!(edited.has_flag(flag::CALCULATION), id == 76);
+            assert_eq!(edited.calculation(0).as_ref(), (id == 76).then_some(&calc));
+        }
+        file.set_parameter("Target", ParamValue::Variable("$out".into()))
+            .unwrap();
+        assert_eq!(file.field_spec(), Some(FieldSpec::variable(0)));
+        assert_eq!(file.calculation(10).as_ref(), Some(&calc));
+        file.set_field_spec(0, Some(FieldSpec::variable(1)));
+        assert_eq!(file.calculation(10), None);
+        assert_eq!(file.variable_name(0).as_deref(), Some("$out"));
+
         let mut dialog = ScriptStep::new(9);
         assert_eq!(
             dialog.parameter("With dialog").unwrap().value(),

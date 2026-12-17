@@ -90,21 +90,27 @@ read.
   margins" checked (bit `0x40` of its flags, [layout model](re/layout-model.md#42-views-form-list-table))
   prints within its stored margins (`customMargins`); fixed margins that
   leave no printable area refuse output. Every other layout prints within the
-  printer's margins: 18 / 40 / 18 / 18 points (top, bottom, left, right), on
-  every paper. A layout wider than the printable width prints what fits
+  printer's margins: 18 / 40 / 18 / 18 points (top, bottom, left, right) on
+  US Letter, and the paper's own on the others, those FileMaker Pro for
+  macOS stores for Any Printer ([Page Setup](page-setup.md)). A layout wider
+  than the printable width prints what fits
   ([wide layouts](#wide-layouts)). FileMaker stores the margins with the box
   unchecked too: the starter layouts keep 36 points and FileMaker Pro 26
   prints them at the printer's margins on US Letter with Any Printer. With
   fixed 36-point margins, Pro moved the same Task List text 18 points right
-  and down, as OpenMaker does (#609). The printer's margins for other papers,
-  other printers and Windows are unmeasured; OpenMaker has no printer and
-  uses the US Letter ones. A layout with the box checked and no stored
-  rectangle prints at the printer's margins; that is OpenMaker's choice.
+  and down, as OpenMaker does (#609). Pro's output on other papers, other
+  printers and Windows was not compared; OpenMaker has no printer. A layout
+  with the box checked and no stored rectangle prints at the printer's
+  margins; that is OpenMaker's choice.
   [Page Setup](page-setup.md) supplies shared file-session paper/orientation.
   Before explicit settings, paper defaults to US Letter; layout orientation 0
   or 1 is portrait and 2 is landscape.
   Print Setup (42) restores supported common key `87` settings; opaque native
-  records remain unapplied. Scaling other than 100% is explicitly unsupported.
+  records remain unapplied. At a Page Setup scale other than 100% each page
+  is in layout points, the sheet divided by the scale, with the layout at its
+  own size, as FileMaker Pro writes it; Print's PDF keeps the sheet and
+  scales the content onto it ([Page Setup](page-setup.md),
+  [#954](https://github.com/OpenMaker-Dev/openmaker/issues/954)).
 - Top-level static text, ordinary text/number/date/time fields, merge
   fields, rectangles, [rounded rectangles](#rounded-frames), straight lines,
   plain ovals,
@@ -231,7 +237,7 @@ the tab controls [Tab controls](#tab-controls) lists,
 the portals [Portals](#portals) lists, dynamic pictures, the button icons
 [Buttons and groups](#buttons-and-groups) lists, radio button sets, checkbox sets outside the limits in
 [Checkbox sets](#checkbox-sets), rotations outside the scope of
-[Vertical labels](#vertical-labels) and [Container fields](#container-fields), the rounded frames
+[Turned labels and buttons](#turned-labels-and-buttons) and [Container fields](#container-fields), the rounded frames
 [Rounded frames](#rounded-frames) lists,
 label calculations, the hide conditions outside the scope of
 [Hide object when](#hide-object-when), the conditional formatting
@@ -402,19 +408,32 @@ and Meeting List were compared, each with one record
 multi-page reports, native paper/printer acceptance and advanced typography
 remain unmeasured.
 
-## Vertical labels
+## Turned labels and buttons
 
-A fixed Text object outside a portal can store a quarter turn in its
-local style (property 613, layout-model.md 6.5). Browse, Preview, PDF
-and Print lay out the label with the width and height exchanged, then
-turn the text and its clip about the center. The frame stays in place.
-FileMaker Pro 26.1.1 showed 900 counterclockwise in Browse and
-Preview. The clockwise turn at 2700 and keeping the fill and borders
-in their original orientation are inferred. Only Text and the
-[container pictures](#container-fields) below support turns in reports.
-Reports refuse turns on sliding labels and portal children, other angles
-and a separate nonzero object rotation. Browse leaves unsupported turns
-upright.
+A fixed Text object or button outside a portal can store a quarter or
+half turn in its local style (property 613, layout-model.md 6.5): 900,
+1800 or 2700. Preview, PDF and Print turn it as Browse draws it
+([desktop client](desktop-client.md)). The object is laid out upright,
+with its frame's width and height exchanged for a quarter turn (a half
+turn keeps them), then turned about the frame's center: 900
+counterclockwise and 2700 clockwise. The text turns with its clip. A
+button's icon and label are placed in the upright frame as
+[Buttons and groups](#buttons-and-groups) describes, and the icon turns
+in its square. A button's frame sides turn with it: turned
+counterclockwise, its right border shows on top. A Text object's fill
+and borders stay in place.
+
+FileMaker Pro 26.1.1 showed a Text caption at 900 counterclockwise in
+Browse and Preview. The clockwise turn at 2700, the half turn and
+keeping a Text object's frame are inferred. For buttons everything is
+inferred from that caption: the direction, the icon's position and
+turn, the frame sides and the clipping were not compared with FileMaker
+Pro ([#2138](https://github.com/OpenMaker-Dev/openmaker/issues/2138)).
+The [container pictures](#container-fields) below also turn in reports.
+Reports refuse turns on sliding objects and portal children, other
+angles, a turned group and a separate nonzero object rotation. Popover
+buttons and button bars do not print at all. Browse leaves unsupported
+turns upright.
 
 ## Page background
 
@@ -504,8 +523,8 @@ borders and fill show on the current record in List View, "but not when you
 print, print to PDF, or preview the records being browsed"
 ([Showing field borders and fill for the current record](https://help.claris.com/en/pro-help/content/field-borders-fill.html)).
 The field's text, a container's picture, and its content box (inset by the
-borders) stay. A conditional format's fill or border is left out too. That
-FileMaker leaves those out is inferred.
+borders) stay. A conditional format's fill or border, and an image fill,
+are left out too. That FileMaker leaves those out is inferred.
 
 Measured in FileMaker Pro 26.0.3's PDFs (#263, [#201](https://github.com/OpenMaker-Dev/openmaker/issues/201)), on starter layouts, all of
 which set the option:
@@ -625,7 +644,16 @@ OpenMaker places report text as FileMaker Pro 26 does on the starters
     converted to points. Any other relative unit, or an automatic keyword,
     refuses the report (error 3), as a text margin does.
   - A text object's is its frame less 1 point on every side.
-  - A button label's is its frame less 2 points at the top and 1 at the left.
+  - A button label's is its label box ([Buttons and groups](#buttons-and-groups)),
+    less 2 points at the top and 1 at the left on the sides where the
+    button's inner border stores no padding. When its text padding and
+    these points leave no width or height, the label does not print and
+    the button's icon still does. Browse has no such inset, so where it
+    leaves a strip of at most 1 point Browse still draws a clipped sliver
+    of the label that the report leaves out. A label stacked above or
+    below its icon (types 2 and 3) is still measured when only its height
+    is used up, so a character the report cannot shape still refuses it
+    there (error 3).
 - **The first baseline** sits the font's ascent, rounded to a whole point,
   below the text box's top: 12 points for 13-point Arial, 14 for 16-point.
   Later lines follow at the same pitch as before.
@@ -642,7 +670,12 @@ Measured against Pro's PDFs of five starter layouts, 13- and 16-point Arial:
 - where a long pop-up, drop-down or calendar value wraps. Pro's text box was
   measured, but no long value in one was printed;
 - labels that are centered or right-aligned;
-- button labels that are centered, bottom-aligned or beside an icon.
+- button labels that are centered, bottom-aligned or beside an icon;
+- that a button's stored inner padding replaces those 2 and 1 points.
+  Most of the starters' label-only buttons store exactly that padding
+  ([#1922](https://github.com/OpenMaker-Dev/openmaker/pull/1922)), so the
+  measured inset is taken to be it. Whether the three measured header
+  buttons store it was not checked; either way they print as before.
 
 **Vertical alignment flags.** In Preview, PDF and Print, a Text label
 or edit box with `kVertCenter` or `kVertBottom` uses its text style
@@ -856,6 +889,51 @@ Popover button icons and FileMaker's fit, crop and tint of a
 static picture remain outside this slice. Native FileMaker output acceptance
 for pictures is unmeasured.
 
+## Style image fills
+
+A style can fill an object or a part with library images
+(`background-image`, property 1, layout-model.md 6.5 and 6.6), as
+[Browse draws them](desktop-client.md#browse-mode). Preview, Save Records
+as PDF and Print draw the same layers
+(`ResolvedStyle::background_images`: a property's first 16, none whose
+type is none) between the frame's fill and its border, the first layer on
+top. Each is stretched over the frame and clipped to its rounded corners
+([rounded frames](#rounded-frames)). A conditional format's image fill
+applies with its fill option, as in Browse.
+
+- The objects and parts are Browse's: every printed object but lines and
+  ovals, and each printed part. The layout background, the body's fill
+  below the last part, tabs and portal rows draw no image, and a turned
+  object's image stays upright. A field under "Delineate fields on current
+  record only" prints no image fill, as it prints no fill
+  ([field borders and fill](#field-borders-and-fill)). A body split across
+  pages stretches its image over the whole body, and each page shows its
+  piece. A body's alternate rows print the body's image fill, as they take
+  only the alternate fill color.
+- Each image is read like a [static picture](#static-layout-pictures),
+  from the same cache and with the same formats, size caps, SVG worker and
+  budget: an SVG is rasterized for the frame's printed size, and a raster
+  image is decoded once and embedded once per document, whichever frames
+  and pages show it.
+- A layer whose library image is missing or does not decode refuses
+  every page that draws it, as a static picture's does. Save Records as
+  PDF and Print then refuse the whole job (error 3). Preview refuses only
+  those pages, so when the fill is on a part or object only some pages
+  print, or comes from a conditional format only some records meet, the
+  other pages still show ([page by page](preview.md)). Browse treats the
+  two cases differently. It leaves out a layer whose image is missing: no
+  library item has the key, or the item has no stream with a known
+  signature. A layer whose image has a known signature but does not
+  decode (a truncated PNG, for example) reaches egui's image painter,
+  which paints its error mark in the frame, as it does for a graphic's
+  picture that does not decode. A frame with no area draws no image.
+
+This drawing is inferred: it follows OpenMaker's Browse, whose drawing is
+itself OpenMaker's choice. FileMaker Pro's printing of image fills is
+unmeasured, and background-size, -position and -repeat (properties 2 to 4)
+are not decoded, so a tiled, cropped or original-size image prints
+stretched too ([#2436](https://github.com/OpenMaker-Dev/openmaker/issues/2436)).
+
 ## Container fields
 
 The object's [graphic format](re/data-format.md#graphic-format) places
@@ -887,6 +965,15 @@ and filenames have not been compared with FileMaker's PDF.
   and kept at most at 300 pixels an inch of their printed size and 8,192
   pixels a side, once per data, frame, format and turn in a document or Preview
   session. One picture pixel is one point before scaling, as in Browse.
+- Save Records as PDF and Print keep at most 512 MiB of decoded container
+  pictures, since a Page Setup scale above 100% multiplies what each one
+  holds. Past that budget the least recently used picture goes: once the
+  page that shows it is written, it is embedded and its samples are freed.
+  A picture shown again after it went is decoded again and refers to the
+  image already embedded, so the document still holds each picture once.
+  A page draws all its pictures, however large. A document within the
+  budget is written as before, byte for byte. Preview keeps every
+  container picture it showed until its pictures are cleared.
 - A container field keeps its frame when it slides: it does not shrink.
 
 For a fixed field outside a portal, Preview, PDF and Print also turn a
@@ -907,27 +994,42 @@ PDFs without a stored preview, movies and sounds print as files.
 
 An ordinary button (layout object type 10) prints its style's frame and
 fill, then its icon, then its label, laid out and measured like a text
-object's (the label may hold merge fields). Reports omit the inner
-border padding that Browse reserves for labeled buttons. FileMaker Pro's
-printed placement with that padding is unmeasured. A group
+object's (the label may hold merge fields). A group
 (type 8, including a group that acts as a button) prints its own frame, then
 its members, depth first in `childkey` order, each at its group's origin
 plus its own bounds, as Browse stacks them. Groups may hold groups. The
 button's script step and the group's are not used when printing.
 
-A button's icon (its `libraryKey`'s library image) prints when its
-display type is 1 or 4 (layout-model.md 5.6.1). That covers all 30
-of the starter solutions' icon buttons within US Letter's printable width: 29
-have 1, Button Setup's "Image only", and Add Assignee's labelled button has 4,
-"Icon at left, text at right".
+A button's icon (its `libraryKey`'s library image) prints for display
+types 1 to 5 (layout-model.md 5.6.1). The starter solutions' 30 icon
+buttons within US Letter's printable width use 1 and 4: 29 have 1, Button
+Setup's "Image only", and Add Assignee's labelled button has 4, "Icon at
+left, text at right".
 
-- A square of the icon size, at most the frame's smaller side.
+The icon and label are placed as Browse and Layout mode place them, by
+the same code (`button_inner_box` and `button_icon_and_label` in
+`document.rs`):
+
+- A button whose label shows first reserves its inner border's padding
+  (component 2, properties 101-104, absolute lengths), and its icon and
+  label go in the box that leaves. When the padding leaves nothing,
+  neither prints (the icon is still looked up: see the refusals below).
+- The icon is a square of the icon size, at most that box's smaller side.
 - **Type 1:** the square sits alone in the middle of the frame, and a label the
   object stores does not print. FileMaker Pro 26 prints Task Details' "Add
   Assignee" button this way: the "+" alone ([#201](https://github.com/OpenMaker-Dev/openmaker/issues/201)).
-- **Type 4:** the square is centered 6 points plus half its side from the
-  frame's left edge, and the label is laid out from the icon size plus 10
-  points.
+- **Types 4 and 5:** the square is centered down the box, at its left (4)
+  or right (5) edge, inset 6 points, or not at all when the padding
+  stores that edge (it is already reserved). The label is laid out beside
+  it, from 4 points past the icon. A box narrower than the icon and its
+  inset takes the inset in so the icon stays inside, and then no label
+  prints, as in Browse (OpenMaker's choice; FileMaker Pro unmeasured,
+  [#2372](https://github.com/OpenMaker-Dev/openmaker/issues/2372)).
+- **Types 2 and 3:** the square is centered across the box, above (2) or
+  below (3) the label, 8 points from it. The label's box spans the box's
+  width and is as high as its lines, at most what the icon and the gap
+  leave, and its text sits at the top of it. The pair is centered down the
+  box.
 - An SVG is tinted as Browse tints it (the icon component's color, else
   the frame's top border color, fills its `fm_fill` shapes) and drawn as
   Browse draws it (in the SVG worker, images left out), stretched into
@@ -939,11 +1041,9 @@ have 1, Button Setup's "Image only", and Add Assignee's labelled button has 4,
 
 Still refused (error 3, before any output file or print job):
 
-- an icon placed above, below or right of its label (display types 2, 3
-  and 5 as inferred in layout-model.md 5.6) or with any other display type,
-  which Browse does not draw either, an icon missing from the library or that does not
-  decode, a button that contains objects, and a button or group with fields
-  this version does not decode;
+- an icon with a display type other than 1 to 5, an icon missing from
+  the library or that does not decode, a button that contains objects,
+  and a button or group with fields this version does not decode;
 - popover buttons, button bars and every other container: an object inside
   anything but a group, a portal or a tab control's front panel refuses
   the report ([Portals](#portals), [Tab controls](#tab-controls)), as does
@@ -951,13 +1051,18 @@ Still refused (error 3, before any output file or print job):
 - a group, or a group's member, set to slide up, and a member whose top is
   in another part than its group's: how FileMaker slides grouped objects is
   unmeasured;
-- hide conditions on buttons and groups, rotation, label calculations, unknown
-  flags, the rounded frames [Rounded frames](#rounded-frames) lists and the
-  conditional formatting [Conditional formatting](#conditional-formatting)
-  lists.
+- hide conditions on buttons and groups, turns outside
+  [Turned labels and buttons](#turned-labels-and-buttons), label
+  calculations, unknown flags, the rounded frames
+  [Rounded frames](#rounded-frames) lists and the conditional formatting
+  [Conditional formatting](#conditional-formatting) lists.
 
-That FileMaker Pro prints buttons and groups this way is inferred from the
-model and the Browse rendering, not compared with FileMaker's output.
+FileMaker Pro's Preview and PDFs of the starters show a type 1 icon alone
+and a type 4 icon left of its label (layout-model.md 5.6.1). The rest is
+inferred from the model and the Browse rendering, not compared
+with FileMaker's printed output: the inner padding (FileMaker Pro was
+compared in Browse only, layout-model.md 5.6.1), types 2, 3 and 5, the
+6 and 4 point spacing, the 8 point gap, and groups.
 
 ## Portals
 
@@ -965,10 +1070,12 @@ A portal prints the rows it shows without scrolling, as Claris documents
 for printing ("Printing records": only the data visible without
 scrolling prints), laid out as Browse lays them out:
 
-- Rows sit inside the frame's borders, each the frame's height less its
-  top and bottom borders over its number of rows. The first row shows the
-  related record the portal's initial row names; the scroll bar does not
-  print.
+- Row height is the frame height less the top and bottom insets,
+  divided by the number of rows. A solid edge and style 0 reserve space.
+  Only the solid edge draws a line. An unset style and styles 1 and 2
+  leave no gap. These rules come from Browse. FileMaker Pro's printed
+  output for those edges is unmeasured. The first row shows the related
+  record the portal's initial row names. The scroll bar does not print.
 - Each row is filled in the portal's row style (component 12), an
   alternate row also in its alternate style (component 13) when property
   610 is set, and its borders in that style are drawn after every row and
@@ -993,6 +1100,12 @@ scrolling prints), laid out as Browse lays them out:
   ([#1406](https://github.com/OpenMaker-Dev/openmaker/issues/1406)).
   Other object checks still apply. OpenMaker refuses sliding in the
   same part because an omitted child might still hold back a slider.
+- PDF and Print skip records the account cannot view before numbering
+  rows and applying the initial row and row count. When the account has
+  a record view limit, the client checks access even for an unsorted
+  portal and refuses output if it cannot read a candidate. This follows
+  [FileMaker Pro's Browse behavior](re/session-identity.md#25-what-openmaker-reads-and-answers)
+  and is inferred for printed output.
 - Related rows follow the relationship's order unless the portal has
   Sort portal records on (flag `0x8`, layout-model.md 5.3.2). A stored
   order alone has no effect. Preview, PDF and Print sort the full set of
@@ -1013,8 +1126,7 @@ scrolling prints), laid out as Browse lays them out:
   out a path, so the exception does not apply. Other disconnected keys,
   including Text, Time, Timestamp and globals, still refuse. So do
   missing keys, keys on reachable occurrences other than the portal's
-  own and sorting a related draft by another occurrence. OpenMaker
-  checks row access before taking the visible slice.
+  own and sorting a related draft by another occurrence.
 
 Refused (error 3, before any output file or print job):
 
@@ -1048,7 +1160,8 @@ front tab: the one picked in Browse (Preview, its page plan included, reads
 the window's choice, Print and Save Records as PDF the script's window
 snapshot; a window New Window opens starts with none picked), else, as
 Browse first shows it, its default panel, else its current one, else its
-first.
+first, among the control's own panels
+([desktop-client.md](desktop-client.md#browse-mode)).
 
 - The control's frame, then the front panel in its active state (7), what
   the panel holds, and then every tab: each at its stored left edge and
@@ -1237,8 +1350,8 @@ Refused (error 3, before any output file or print job):
 
 This print geometry is inferred from the layout model. FileMaker Pro's
 printed and PDF output for rounded frames is unmeasured. OpenMaker's
-Browse mode rounds the fill but draws straight borders
-([#1273](https://github.com/OpenMaker-Dev/openmaker/issues/1273)).
+[Browse mode](desktop-client.md#browse-mode) also draws uniform solid
+borders inside rounded frames. It uses the top-left radius throughout.
 
 ## Translucent colors
 

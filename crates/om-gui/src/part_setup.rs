@@ -251,11 +251,7 @@ impl PartSetup {
         self.selected = None;
         match sent.change {
             PartChange::Add { part_type, size } => {
-                let at = self
-                    .parts
-                    .iter()
-                    .position(|p| part_rank(p.part_type) > part_rank(part_type))
-                    .unwrap_or(self.parts.len());
+                let at = self.insertion_index(part_type);
                 self.parts.insert(
                     at,
                     PartRow {
@@ -278,9 +274,22 @@ impl PartSetup {
         true
     }
 
+    fn insertion_index(&self, part_type: i32) -> usize {
+        self.parts
+            .iter()
+            .position(|p| part_rank(p.part_type) > part_rank(part_type))
+            .unwrap_or(self.parts.len())
+    }
+
     /// The part types Create adds: those it adds that the layout lacks.
     fn creatable(&self, part_type: i32) -> bool {
-        ADDABLE_PARTS.contains(&part_type) && !self.parts.iter().any(|p| p.part_type == part_type)
+        // The position goes into the request that the dialog matches to
+        // its reply. A NaN there would never equal even its own copy.
+        ADDABLE_PARTS.contains(&part_type)
+            && self
+                .parts
+                .iter()
+                .all(|p| p.part_type != part_type && p.height.is_finite() && p.height >= 0.0)
     }
 
     /// The part types Part Definition offers: those Create adds, and for
@@ -438,6 +447,7 @@ impl PartSetup {
                 let change = PartsChange {
                     layout: self.layout,
                     expected: self.expected,
+                    added_top: None,
                     change: PartChange::Delete {
                         part: part.id,
                         part_type: part.part_type,
@@ -536,6 +546,12 @@ impl PartSetup {
                                 let change = PartsChange {
                                     layout: self.layout,
                                     expected: self.expected,
+                                    added_top: Some(
+                                        self.parts[..self.insertion_index(part_type)]
+                                            .iter()
+                                            .map(|part| part.height)
+                                            .sum(),
+                                    ),
                                     change: PartChange::Add {
                                         part_type,
                                         size: self.dropped.map_or_else(
