@@ -26,7 +26,8 @@ impl OpenMakerApp {
     /// Reconcile the web viewers the window painted this frame with their
     /// views, after everything egui draws over the document was drawn. In
     /// Browse's Table view only the parts its Table View Properties
-    /// include paint any (`document::show_table`).
+    /// include paint any (`document::show_table`,
+    /// `document::navigation_parts`).
     pub(super) fn reconcile_web_viewers(
         &mut self,
         ctx: &egui::Context,
