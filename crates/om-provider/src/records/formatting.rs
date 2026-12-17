@@ -114,8 +114,9 @@ pub(crate) fn read(node: &OwnedNode) -> (Option<StoredFormatting>, Styles) {
 /// this writer reads it and a calculation can set each of its styles,
 /// so text written back in the styles the value gives it keeps them
 /// (<https://github.com/OpenMaker-Dev/openmaker/issues/2389>). A color's
-/// alpha other than 255, an attribute or form this writer does not read,
-/// or paragraph styles are not.
+/// alpha other than 255, a size of 0 points (a calculation reads no size
+/// from it, and a write of the text keeps none), an attribute or form
+/// this writer does not read, or paragraph styles are not.
 pub(crate) fn read_exactly(cell: &Cell) -> bool {
     let Cell::Nested(entries) = cell else {
         return true;
@@ -133,7 +134,9 @@ pub(crate) fn read_exactly(cell: &Cell) -> bool {
     }
     stored(&node).is_some_and(|stored| {
         stored.runs.iter().all(|(_, style)| {
-            (style[..2] == [0, 0] && style[12] == 0) || calculated_style(style).is_some()
+            (style[..2] == [0, 0] && style[12] == 0)
+                || calculated_style(style)
+                    .is_some_and(|style| !matches!(style, WrittenStyle::Size { points: 0, .. }))
         })
     })
 }

@@ -1630,9 +1630,11 @@ field's own text is 3 as well, and so is styled text into the field
 entered on a portal row or a related field's editor, before either
 changes. So is an insert that keeps stored text whose formatting the
 calculation value does not carry exactly, which the write would
-restyle: a color whose alpha is not 255, read as the color alone, an
-attribute or a stream form the record writer does not read, or
-paragraph styles. An insert that replaces all of that text goes in.
+restyle: a color whose alpha is not 255, read as the color alone, a
+size of 0 points, read as no size, an attribute or a stream form the
+record writer does not read, or paragraph styles, and so is an insert
+that keeps the text of a saved record the step could not read. An
+insert that replaces all of that text goes in.
 OpenMaker Server keeps an inserted styled value only in a global, after
 the global's own styled text when the step has no Select, also with no
 current record; into a record's field it is 3, as its Set Field is.
