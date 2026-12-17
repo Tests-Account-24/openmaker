@@ -25,6 +25,10 @@ fn malformed(page: &Page, why: &'static str) -> Error {
     fault(page.number(), page.hash(), Fault::Malformed(why))
 }
 
+/// What an item out of order with the one before it is
+/// ([`Pages::follows`]).
+pub(crate) const NOT_FOLLOWING: &str = "an item that does not follow the one before it";
+
 /// What a page says each page it refers to must be, by the rules a read
 /// checks (format section 2.7): a child of an index page, at `level` and
 /// written by entry `stamp`, and never an empty leaf; or an overflow page
@@ -108,6 +112,63 @@ fn child_fault(page: &Page, level: u8, stamp: u64, below_root: bool) -> Option<&
         return Some("an empty leaf below the root");
     }
     None
+}
+
+/// Where a page of a stored version lies in it: child `c` of the index
+/// page `parent`, itself where the parent says (a root lies nowhere). A
+/// write keeps it with each page of the version it has not copied
+/// (`tree::write`), so that a leaf it enters below that page is held to
+/// the range the version's own pages give it ([`Way::from`]), whatever
+/// the write's working copy has made of the pages above by then.
+#[derive(Clone)]
+pub(crate) struct Origin {
+    pub(crate) parent: Arc<Parent>,
+    pub(crate) c: usize,
+}
+
+/// An index page of a stored version, and where it lies ([`Origin`]).
+pub(crate) struct Parent {
+    pub(crate) page: Arc<Page>,
+    pub(crate) origin: Option<Origin>,
+}
+
+/// The way from a version's root down to a page: each index page above
+/// it with the child taken there, the nearest first, held on the stack
+/// of a descent ([`Way::below`]) from a page that lies where `from` says
+/// in its version ([`Way::from`]). What [`Pages::in_range`] holds a leaf
+/// to.
+#[derive(Clone, Copy)]
+pub(crate) struct Way<'a> {
+    up: Option<(&'a Page, usize, &'a Way<'a>)>,
+    from: Option<&'a Origin>,
+}
+
+impl<'a> Way<'a> {
+    /// The way to a page that lies at `origin` in its version (`None`: a
+    /// root).
+    pub(crate) fn from(origin: Option<&'a Origin>) -> Way<'a> {
+        Way {
+            up: None,
+            from: origin,
+        }
+    }
+
+    /// The way to child `c` of `page`, the page this is the way to.
+    pub(crate) fn below(&'a self, page: &'a Page, c: usize) -> Way<'a> {
+        Way {
+            up: Some((page, c, self)),
+            from: self.from,
+        }
+    }
+
+    /// The index pages above, each with the child taken there, the
+    /// nearest first.
+    pub(crate) fn steps(self) -> impl Iterator<Item = (&'a Page, usize)> {
+        let held = std::iter::successors(self.up, |(_, _, above)| above.up);
+        let stored = std::iter::successors(self.from, |at| at.parent.origin.as_ref());
+        held.map(|(page, c, _)| (page, c))
+            .chain(stored.map(|at| (&*at.parent.page, at.c)))
+    }
 }
 
 /// A key or separator as its page holds it: the bytes the page holds, its
@@ -251,48 +312,85 @@ impl<'s, S: PageStore + ?Sized> Pages<'s, S> {
         Ok(None)
     }
 
-    /// The first key at or above `lo` in the subtree of `page`.
-    pub(crate) fn first_from(&self, page: &Arc<Page>, lo: &[u8]) -> Result<Option<KeyAt>> {
+    /// The first item at or above `lo` (`None`: the first item) in the
+    /// subtree of `page`, which `way` reaches, as a cursor's seek of `lo`
+    /// finds it ([`Cursor::position`], [`Cursor::next_leaf`]): in the leaf
+    /// where the separators route `lo`, and where that leaf holds nothing
+    /// at or above it, in the next leaf, reached by the first child at each
+    /// level, as a cursor steps on. So it enters the leaves a cursor's seek
+    /// enters, and holds each to the range the pages above it give it
+    /// before it uses it ([`Pages::in_range`]). A write's searches of the
+    /// pages it has not copied go through here (`tree::write`).
+    pub(crate) fn first_from(
+        &self,
+        page: &Arc<Page>,
+        way: Way<'_>,
+        lo: Option<&[u8]>,
+    ) -> Result<Option<(Arc<Page>, usize)>> {
         if page.kind() == PageKind::Leaf {
-            let i = self.items_below(page, lo, false)?;
-            return Ok((i < page.count()).then(|| KeyAt::Item(page.clone(), i)));
+            if super::kept(super::Check::WriteRange) {
+                self.in_range(way.steps(), page)?;
+            }
+            let i = match lo {
+                Some(lo) => self.items_below(page, lo, false)?,
+                None => 0,
+            };
+            return Ok((i < page.count()).then(|| (page.clone(), i)));
         }
-        for c in self.separators_below(page, lo, true)?..page.count() {
-            if let Some(key) = self.first_from(&self.child(page, c)?, lo)? {
-                return Ok(Some(key));
+        let c = match lo {
+            Some(lo) => self.separators_below(page, lo, true)?,
+            None => 0,
+        };
+        for k in c..page.count() {
+            let child = self.child(page, k)?;
+            let from = if k == c || !super::kept(super::Check::WriteSeek) {
+                lo
+            } else {
+                None
+            };
+            if let Some(found) = self.first_from(&child, way.below(page, k), from)? {
+                return Ok(Some(found));
             }
         }
         Ok(None)
     }
 
-    /// The last key below `hi` (`None`: the last key) in the subtree of
-    /// `page`.
-    pub(crate) fn last_before(&self, page: &Arc<Page>, hi: Option<&[u8]>) -> Result<Option<KeyAt>> {
+    /// The last item below `hi` (`None`: the last item) in the subtree of
+    /// `page`, which `way` reaches, as a backward cursor's seek of `hi`
+    /// excluded finds it: [`Pages::first_from`] the other way, the leaves
+    /// before reached by the last child at each level.
+    pub(crate) fn last_before(
+        &self,
+        page: &Arc<Page>,
+        way: Way<'_>,
+        hi: Option<&[u8]>,
+    ) -> Result<Option<(Arc<Page>, usize)>> {
         if page.kind() == PageKind::Leaf {
+            if super::kept(super::Check::WriteRange) {
+                self.in_range(way.steps(), page)?;
+            }
             let n = match hi {
                 Some(hi) => self.items_below(page, hi, false)?,
                 None => page.count(),
             };
-            return Ok(n.checked_sub(1).map(|i| KeyAt::Item(page.clone(), i)));
+            return Ok(n.checked_sub(1).map(|i| (page.clone(), i)));
         }
         let last = match hi {
             Some(hi) => self.separators_below(page, hi, false)?,
             None => page.count() - 1,
         };
-        for c in (0..=last).rev() {
-            if let Some(key) = self.last_before(&self.child(page, c)?, hi)? {
-                return Ok(Some(key));
+        for k in (0..=last).rev() {
+            let child = self.child(page, k)?;
+            let to = if k == last || !super::kept(super::Check::WriteSeek) {
+                hi
+            } else {
+                None
+            };
+            if let Some(found) = self.last_before(&child, way.below(page, k), to)? {
+                return Ok(Some(found));
             }
         }
         Ok(None)
-    }
-
-    /// How a found key compares with `key`.
-    pub(crate) fn cmp_at(&self, at: &KeyAt, key: &[u8]) -> Result<Ordering> {
-        match at {
-            KeyAt::Bytes(bytes) => Ok(bytes.as_slice().cmp(key)),
-            KeyAt::Item(page, i) => self.cmp_item(page, *i, key),
-        }
     }
 
     /// A found key, whole.
@@ -521,12 +619,16 @@ impl<'s, S: PageStore + ?Sized> Pages<'s, S> {
         self.cmp_item(leaf, i, &self.separator(index, c)?)
     }
 
-    /// Whether the keys of `leaf`, reached through `path` (the index pages
-    /// from the root down to its parent, with the child taken at each), lie
-    /// in the range those pages give it, as the writer keeps every leaf
+    /// Holds `leaf` to the range the pages on its way from the root give it
+    /// (`way`: each index page above it with the child taken there, the
+    /// nearest first), as the writer keeps every leaf
     /// (`docs/server-storage-format.md` sections 2.4 and 2.7): at every
-    /// level, at or above the separator of the child taken when it has one,
-    /// and below the separator of the next child when there is one.
+    /// level, at or above the separator of the child taken where it has
+    /// one, and below the separator of the next child where there is one.
+    /// A leaf outside fails as malformed, named. The one check of a leaf's
+    /// range: a cursor's entering a leaf ([`Cursor::enter`]), and a
+    /// write's (`tree::write`, the way that of the version the write read
+    /// the leaf from, [`Way`]; and `tree::diff`).
     ///
     /// Only the leaf's first key is compared with the separators below it
     /// and its last with those above: its other keys lie between the two
@@ -540,20 +642,62 @@ impl<'s, S: PageStore + ?Sized> Pages<'s, S> {
     /// strictly: the first key may lie above the separator below it and
     /// the last key well below the next one. At most two comparisons a
     /// level; none for a root leaf or an empty one (only a root is empty).
-    fn leaf_in_range(&self, path: &[(Arc<Page>, usize)], leaf: &Page) -> Result<bool> {
+    pub(crate) fn in_range<'a>(
+        &self,
+        way: impl IntoIterator<Item = (&'a Page, usize)>,
+        leaf: &Page,
+    ) -> Result<()> {
         let Some(last) = leaf.count().checked_sub(1) else {
-            return Ok(true);
+            return Ok(());
         };
-        for (page, c) in path.iter().rev() {
-            let (page, c) = (&**page, *c);
-            if c > 0 && self.cmp_item_separator(leaf, 0, page, c)? == Ordering::Less {
-                return Ok(false);
-            }
-            if c + 1 < page.count()
-                && self.cmp_item_separator(leaf, last, page, c + 1)? != Ordering::Less
+        for (page, c) in way {
+            if (c > 0 && self.cmp_item_separator(leaf, 0, page, c)? == Ordering::Less)
+                || (c + 1 < page.count()
+                    && self.cmp_item_separator(leaf, last, page, c + 1)? != Ordering::Less)
             {
+                return Err(malformed(leaf, "a key outside its separators"));
+            }
+        }
+        Ok(())
+    }
+
+    /// Whether item `j` of the leaf `leaf` follows item `i` of the leaf
+    /// `before` in `direction`: its key above that one's going forward,
+    /// below it going backward. The one comparison of two items' order: a
+    /// cursor's, on each step its leaf's bytes do not prove
+    /// ([`Cursor::advance`]), and the net edits' walk's (`tree::diff`).
+    pub(crate) fn follows(
+        &self,
+        before: &Page,
+        i: usize,
+        leaf: &Page,
+        j: usize,
+        direction: Direction,
+    ) -> Result<bool> {
+        let key = self.key_of(before, &before.item(i))?;
+        let onward = match direction {
+            Direction::Forward => Ordering::Greater,
+            Direction::Backward => Ordering::Less,
+        };
+        Ok(self.cmp_item(leaf, j, &key)? == onward)
+    }
+
+    /// Whether each item of `leaf` follows the one before it going
+    /// forward: what [`Pages::follows`] answers for each pair of
+    /// neighbours in turn, with every key read once. Each key is built
+    /// whole, as a cursor that returns the item builds it, and compared by
+    /// bytes with the one built before; `follows` on each pair builds the
+    /// earlier key and then reads the later one's overflow pages to compare
+    /// it, so every key twice. For a leaf a write copies whose bytes cannot
+    /// prove its keys in order (`tree::write`).
+    pub(crate) fn in_order(&self, leaf: &Page) -> Result<bool> {
+        let mut before: Option<Vec<u8>> = None;
+        for i in 0..leaf.count() {
+            let key = self.item_key(leaf, i)?;
+            if before.is_some_and(|before| key <= before) {
                 return Ok(false);
             }
+            before = Some(key);
         }
         Ok(true)
     }
@@ -937,10 +1081,8 @@ impl<'t, 's, S: PageStore + ?Sized> Cursor<'t, 's, S> {
     /// there without an error, the items after it left out. No step of a
     /// cursor goes back on such a tree, so #1166's checks do not see it.
     fn enter(&self, leaf: &Page) -> Result<()> {
-        if self.tree.pages.leaf_in_range(&self.stack, leaf)? {
-            return Ok(());
-        }
-        Err(malformed(leaf, "a key outside its separators"))
+        let way = self.stack.iter().rev().map(|(page, c)| (&**page, *c));
+        self.tree.pages.in_range(way, leaf)
     }
 
     /// Starts the cursor again from `bound` (its low bound going forward,
@@ -1169,17 +1311,13 @@ impl<'t, 's, S: PageStore + ?Sized> Cursor<'t, 's, S> {
         let (Some((before, i)), Some((leaf, j))) = (from, self.at()) else {
             return Ok(true);
         };
-        let pages = &self.tree.pages;
-        let key = pages.key_of(&before, &before.item(i))?;
-        let onward = if forward {
-            Ordering::Greater
-        } else {
-            Ordering::Less
-        };
-        if pages.cmp_item(leaf, j, &key)? != onward {
+        if !self
+            .tree
+            .pages
+            .follows(&before, i, leaf, j, self.direction)?
+        {
             let (page, hash) = self.leaf().unwrap_or_default();
-            let why = Fault::Malformed("an item that does not follow the one before it");
-            return Err(fault(page, hash, why));
+            return Err(fault(page, hash, Fault::Malformed(NOT_FOLLOWING)));
         }
         Ok(true)
     }
@@ -2278,6 +2416,7 @@ mod tests {
                     shape_keys(child, out);
                 }
             }
+            crate::tree::built::Shape::Again(_) => unreachable!("not generated here"),
         }
     }
 
@@ -2839,6 +2978,7 @@ mod tests {
                     shape_leaves(child, out);
                 }
             }
+            crate::tree::built::Shape::Again(_) => unreachable!("not built here"),
         }
     }
 

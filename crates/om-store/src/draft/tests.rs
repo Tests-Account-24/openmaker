@@ -1654,5 +1654,1518 @@ fn a_key_that_does_not_decode_fails_the_walk() {
     );
 }
 
+// #1656: writes on versions whose pages disagree. A page file can come
+// from outside the process, so pages that each pass their own checks can
+// disagree with each other; the write side holds the pages it enters to a
+// read's checks (format section 2.6, "Writing", "What a write sees").
+
+/// The write side's checks of #1656, all of them: left out, the write is
+/// what it was before them.
+const WRITE_CHECKS: [tree::Check; 9] = [
+    tree::Check::WriteSeek,
+    tree::Check::WriteRange,
+    tree::Check::WriteEdge,
+    tree::Check::WriteDrop,
+    tree::Check::WriteOrder,
+    tree::Check::WriteOnce,
+    tree::Check::WalkRange,
+    tree::Check::WalkOrder,
+    tree::Check::WalkOnce,
+];
+
+/// The page and the reason of a malformed page's error.
+fn malformed_page(e: &DraftError) -> Option<(PageNo, &'static str)> {
+    match e {
+        DraftError::Tree(tree::Error::Page(PageFault {
+            page,
+            fault: Fault::Malformed(why),
+            ..
+        })) => Some((*page, why)),
+        _ => None,
+    }
+}
+
+/// A draft over `root` of `store`, the view's entry 1, given `batch`: its
+/// net edits.
+fn draft_edits(store: &Arc<MemStore>, root: Root, batch: &[Edit]) -> Result<Vec<Edit>, DraftError> {
+    let mut draft = Draft::over(Arc::clone(store), root, 1)?;
+    draft.apply(batch)?;
+    Ok(draft.edits(&bounds())?.edits)
+}
+
+/// Versions written page by page whose pages disagree, each refused by
+/// `tree::check` and by a cursor's walk of the whole tree, and a batch on
+/// each. With the write side's checks left out, as before them, the draft
+/// took each batch and gave net edits; now the batch or the net edits fail
+/// as malformed, naming the page that breaks a read's rule, where the
+/// write enters it.
+///
+/// First the issue's three versions (#1656). Before, the delete of `b`
+/// gave no edit, and the put of `c` or of `e` three. The third version's
+/// put of `e` enters only the leaf `b c`, as a read of `e` does, and its
+/// net edits are the one put it made, before and now; a put the leaf `a d`
+/// takes fails. Then a version where a seek steps on into the next
+/// subtree, whose first leaf lies outside its range (as before, the write
+/// routed the key past it); and one for each of the walk's checks: a page
+/// at two places, the write's leaf at one and the other passed as shared
+/// (the net edits put all of the leaf's items); a leaf the walk reads
+/// whose bytes cannot prove its keys in order, one of them out of order,
+/// so that a delete's searches took a key outside the deleted path with
+/// it (net edits that delete `z`, and `d` and `e`, which the draft keeps);
+/// and a leaf a delete drops whole whose keys lie below its separator (the
+/// net edits right, the leaf outside its range when read).
+fn disagreeing_versions() -> Result<(), String> {
+    use tree::built::Shape;
+    let item = |path: &[&[u8]], kind: u8| {
+        let value = if kind == crate::page::KIND_LIST {
+            vec![]
+        } else {
+            vec![7]
+        };
+        (kind, key::encode(path), value)
+    };
+    let leaf = |keys: &[&[u8]]| {
+        let items = keys.iter().map(|k| item(&[k], crate::page::KIND_VALUE));
+        Shape::Leaf(items.collect())
+    };
+    let index = |children, separators: &[&[u8]]| {
+        Shape::Index(
+            children,
+            separators.iter().map(|s| key::encode(&[s])).collect(),
+        )
+    };
+    let put = |s: &[u8], v: u8| Edit::leaf(vec![s.to_vec()], vec![v]);
+    let swapped = || index(vec![leaf(&[b"c", b"d"]), leaf(&[b"a", b"b"])], &[b"c"]);
+    let twice = || index(vec![leaf(&[b"a", b"b"]), Shape::Again(vec![0])], &[b"b"]);
+    let misplaced = || index(vec![leaf(&[b"a", b"d"]), leaf(&[b"b", b"c"])], &[b"b"]);
+    // The second child's first leaf lies outside the range the root gives
+    // it: a seek past the first leaf steps into it, where the separator
+    // `ba` would route the key past it.
+    let stepped = index(
+        vec![
+            index(vec![leaf(&[b"a", b"b"])], &[]),
+            index(vec![leaf(&[b"n"]), leaf(&[b"o", b"p"])], &[b"ba"]),
+        ],
+        &[b"m"],
+    );
+    let far_twice = index(
+        vec![
+            leaf(&[b"a", b"b"]),
+            leaf(&[b"n", b"o"]),
+            Shape::Again(vec![0]),
+        ],
+        &[b"m", b"x"],
+    );
+    // Keys of 4,200 bytes `p` and a letter: the leaf holds their first
+    // 1,024 bytes, which cannot prove their order.
+    let long = |x: &[u8]| [&[b'p'; 4200][..], x].concat();
+    let (lc, lz) = (long(b"c"), long(b"z"));
+    let value = crate::page::KIND_VALUE;
+    let unproven = Shape::Leaf(vec![
+        item(&[&long(b"a")], value),
+        item(&[&long(b"b")], value),
+        item(&[&lc], crate::page::KIND_LIST),
+        item(&[&lz], value),
+        item(&[&lc, b"2"], value),
+        item(&[&lc, b"3"], value),
+        item(&[&long(b"d")], value),
+        item(&[&long(b"e")], value),
+    ]);
+    let under = |keys: &[&[u8]]| {
+        let items = keys.iter().map(|k| match *k {
+            b"t" => item(&[b"t"], crate::page::KIND_LIST),
+            b"s" | b"u" | b"v" => item(&[k], value),
+            k => item(&[b"t", k], value),
+        });
+        Shape::Leaf(items.collect())
+    };
+    let t = |k: &[u8]| key::encode(&[b"t", k]);
+    let dropped = Shape::Index(
+        vec![
+            under(&[b"s", b"t", b"a"]),
+            under(&[b"b", b"c"]),
+            under(&[b"c5", b"c6"]),
+            under(&[b"f", b"g"]),
+            under(&[b"u", b"v"]),
+        ],
+        vec![t(b"b"), t(b"d"), t(b"f"), key::encode(&[b"u"])],
+    );
+    let delete = |path: &[&[u8]]| Edit::delete(path.iter().map(|s| s.to_vec()).collect());
+    // A name, the version, the batch, the net edits with the checks left
+    // out, and the page the write now fails on (its place below the root)
+    // and why.
+    type Case = (
+        &'static str,
+        Shape,
+        Edit,
+        Vec<Edit>,
+        Option<(Vec<usize>, &'static str)>,
+    );
+    let outside = "a key outside its separators";
+    let cases: Vec<Case> = vec![
+        (
+            "c d and a b swapped, delete b",
+            swapped(),
+            delete(&[b"b"]),
+            vec![],
+            Some((vec![0], outside)),
+        ),
+        (
+            "a b at two places, put c",
+            twice(),
+            put(b"c", 1),
+            vec![put(b"a", 7), put(b"b", 7), put(b"c", 1)],
+            Some((vec![1], outside)),
+        ),
+        (
+            "a b at two places, put e",
+            twice(),
+            put(b"e", 1),
+            vec![put(b"a", 7), put(b"b", 7), put(b"e", 1)],
+            Some((vec![1], outside)),
+        ),
+        (
+            "a d and b c, put e",
+            misplaced(),
+            put(b"e", 1),
+            vec![put(b"e", 1)],
+            None,
+        ),
+        (
+            "a d and b c, put aa",
+            misplaced(),
+            put(b"aa", 1),
+            vec![put(b"aa", 1)],
+            Some((vec![0], outside)),
+        ),
+        (
+            "n below m and above ba, put bb",
+            stepped,
+            put(b"bb", 1),
+            vec![put(b"bb", 1)],
+            Some((vec![1, 0], outside)),
+        ),
+        (
+            "a b at the first and last of three places, put c",
+            far_twice,
+            put(b"c", 1),
+            vec![put(b"a", 7), put(b"b", 7), put(b"c", 1)],
+            Some((vec![0], "a page its tree reaches at two places")),
+        ),
+        (
+            "long keys, z after c, delete c",
+            unproven,
+            delete(&[&lc]),
+            vec![
+                delete(&[&lc]),
+                put(&long(b"d"), 7),
+                put(&long(b"e"), 7),
+                delete(&[&lz]),
+                delete(&[&lc, b"2"]),
+                delete(&[&lc, b"3"]),
+                delete(&[&long(b"d")]),
+                delete(&[&long(b"e")]),
+            ],
+            Some((vec![], NOT_FOLLOWING_TEXT)),
+        ),
+        (
+            "t/c5 t/c6 below their separator t/d, delete t",
+            dropped,
+            delete(&[b"t"]),
+            vec![delete(&[b"t"])],
+            Some((vec![2], outside)),
+        ),
+    ];
+    for (name, shape, edit, before, fails) in cases {
+        let store = Arc::new(MemStore::new(Numbering::Sequential));
+        let root = tree::built::shaped(&store, &shape);
+        if tree::check(&*store, root).is_ok()
+            || listing(&Tree::open(&*store, root).unwrap()).is_ok()
+        {
+            return Err(format!("{name}: the version reads"));
+        }
+        let batch = [edit];
+        let old = tree::leaving_out(&WRITE_CHECKS, || draft_edits(&store, root, &batch));
+        if old.as_ref() != Ok(&before) {
+            let old = old.map(|edits| {
+                edits
+                    .iter()
+                    .map(|e| shown(edit_path_of(e)))
+                    .collect::<Vec<_>>()
+            });
+            return Err(format!("{name}: with the checks left out, {old:?}"));
+        }
+        let now = draft_edits(&store, root, &batch);
+        let want = match fails {
+            None => Ok(before),
+            Some((place, why)) => {
+                let mut page = store.read(root.page, &root.hash).unwrap();
+                for c in place {
+                    let child = page.child(c);
+                    page = store.read(child.number, &child.hash).unwrap();
+                }
+                Err(DraftError::Tree(tree::Error::Page(PageFault {
+                    page: page.number(),
+                    hash: page.hash(),
+                    fault: Fault::Malformed(why),
+                })))
+            }
+        };
+        if now != want {
+            return Err(format!("{name}: {now:?}"));
+        }
+    }
+    Ok(())
+}
+
+/// What an item out of order with the one before it is.
+const NOT_FOLLOWING_TEXT: &str = "an item that does not follow the one before it";
+
+#[test]
+fn a_write_on_versions_whose_pages_disagree_fails_naming_the_page() {
+    disagreeing_versions().unwrap();
+}
+
+/// A segment written `x`, or `~x` for 4,200 bytes `p` and `x`: a key that
+/// spills, of which a page holds a start it shares with every other such
+/// key, so that the page cannot prove their order.
+fn segment_of(text: &str) -> Vec<u8> {
+    match text.strip_prefix('~') {
+        Some(rest) => [&[b'p'; 4200][..], rest.as_bytes()].concat(),
+        None => text.as_bytes().to_vec(),
+    }
+}
+
+/// The path written `a/b`.
+fn path_of(text: &str) -> Path {
+    text.split('/').map(segment_of).collect()
+}
+
+/// A leaf of the keys written `keys`, in that order, each holding a value.
+fn leaf_of(keys: &[&str]) -> tree::built::Shape {
+    let items = keys
+        .iter()
+        .map(|k| (crate::page::KIND_VALUE, key::encode(&path_of(k)), vec![7]));
+    tree::built::Shape::Leaf(items.collect())
+}
+
+/// An index page over `children` with the separators written `seps`.
+fn index_of(children: Vec<tree::built::Shape>, seps: &[&str]) -> tree::built::Shape {
+    let seps = seps.iter().map(|s| key::encode(&path_of(s))).collect();
+    tree::built::Shape::Index(children, seps)
+}
+
+/// An index page over `child` alone.
+fn above(child: tree::built::Shape) -> tree::built::Shape {
+    index_of(vec![child], &[])
+}
+
+/// An error as the versions below state it: a malformed page by its
+/// number and reason.
+fn stated(e: &tree::Error) -> String {
+    match e {
+        tree::Error::Page(PageFault {
+            page,
+            fault: Fault::Malformed(why),
+            ..
+        }) => format!("malformed page {page}: {why}"),
+        e => e.to_string(),
+    }
+}
+
+/// What `tree::apply` alone makes of an entry of `edits` on `root`,
+/// applied and committed in one unit as the store applies an entry
+/// (`Store::append`, and the replay at an open): the keys of the new
+/// version, or the error.
+fn applied_alone(store: &MemStore, root: Root, edits: &[Edit]) -> String {
+    let new = match real(store, Some(root), 2, edits) {
+        Ok(new) => new,
+        Err(e) => return stated(&e),
+    };
+    match Tree::open(store, new)
+        .map_err(fail)
+        .and_then(|t| listing(&t))
+    {
+        Ok(items) => {
+            let keys: Vec<String> = items.iter().map(|(p, _)| shown(p)).collect();
+            format!("ok: {}", keys.join(" "))
+        }
+        Err(e) => format!("ok, and the new version does not read: {e}"),
+    }
+}
+
+/// What a draft over `root` makes of one batch of `edits`: its net
+/// edits, or where it failed and why.
+fn drafted(store: &Arc<MemStore>, root: Root, edits: &[Edit]) -> String {
+    let error = |e: &DraftError| match e {
+        DraftError::Tree(e) => stated(e),
+        e => e.to_string(),
+    };
+    let mut draft = match Draft::over(Arc::clone(store), root, 1) {
+        Ok(draft) => draft,
+        Err(e) => return format!("over: {}", error(&e)),
+    };
+    if let Err(e) = draft.apply(edits) {
+        return format!("batch: {}", error(&e));
+    }
+    match draft.edits(&bounds()) {
+        Ok(net) => {
+            let edits: Vec<String> = net.edits.iter().map(|e| shown(edit_path_of(e))).collect();
+            format!("net edits: {}", edits.join(" "))
+        }
+        Err(e) => format!("net edits: {}", error(&e)),
+    }
+}
+
+/// The page at `place` (the child taken at each level) of the version
+/// `root` names.
+fn page_at(store: &MemStore, root: Root, place: &[usize]) -> PageNo {
+    let mut page = store.read(root.page, &root.hash).unwrap();
+    for &c in place {
+        let child = page.child(c);
+        page = store.read(child.number, &child.hash).unwrap();
+    }
+    page.number()
+}
+
+/// A version of [`review_versions`]: its name, its pages, an entry on it,
+/// what `tree::apply` alone gave before, the place and reason it now
+/// fails on, and whether only the net edits' walk sees it.
+type ReviewVersion = (
+    &'static str,
+    tree::built::Shape,
+    Vec<Edit>,
+    &'static str,
+    (Vec<usize>, &'static str),
+    bool,
+);
+
+/// The versions of the review of #2282 by experiment, each written page
+/// by page and refused by `tree::check`, with an entry on it; what
+/// `tree::apply` alone made of it with the write side's checks left out;
+/// and the page (its place below the root) and reason it now fails on,
+/// with whether only a draft's net edits see it (the walk's checks).
+fn review_versions() -> Vec<ReviewVersion> {
+    use tree::built::Shape;
+    let outside = "a key outside its separators";
+    let beyond = "a separator outside its page's range";
+    let del = |p: &str| Edit::delete(path_of(p));
+    let put = |p: &str| Edit::leaf(path_of(p), vec![1]);
+    // (a): the root [A | B] under `q`; A's second leaf, `q
+    // q/m`, lies outside the range the root gives A; B holds the same
+    // keys in its range, and `q/x`. The delete of `q` empties B, A takes
+    // in B's range and the root gives way to A: the leaf the delete then
+    // copies (`touch`) was held to that widened range, and the entry
+    // kept `q` and `q/m`.
+    let a = || {
+        index_of(
+            vec![
+                index_of(vec![leaf_of(&["a"]), leaf_of(&["q", "q/m"])], &["q"]),
+                index_of(vec![leaf_of(&["q", "q/m"]), leaf_of(&["q/x"])], &["q/x"]),
+            ],
+            &["q"],
+        )
+    };
+    // (b): A's second leaf `q/m` lies beyond the root's `q`; B holds `q`.
+    // The delete of `q` never enters `q/m`: the join alone brought it
+    // into range.
+    let b = || {
+        index_of(
+            vec![
+                index_of(vec![leaf_of(&["a"]), leaf_of(&["q/m"])], &["q/m"]),
+                above(leaf_of(&["q"])),
+            ],
+            &["q"],
+        )
+    };
+    // The same under a root that keeps a second child, so that A takes
+    // in B by a join and the root stays.
+    let beside = |x: Shape| index_of(vec![x, above(above(leaf_of(&["z"])))], &["y"]);
+    vec![
+        (
+            "1(a): delete q, the root gives way to A",
+            a(),
+            vec![del("q")],
+            "ok: a q q/m",
+            (vec![0, 1], outside),
+            false,
+        ),
+        (
+            "1(a) under a root that stays",
+            beside(a()),
+            vec![del("q")],
+            "ok: a q q/m z",
+            (vec![0, 0, 1], outside),
+            false,
+        ),
+        (
+            "1(a) one level up",
+            index_of(
+                vec![
+                    index_of(
+                        vec![above(leaf_of(&["a"])), above(leaf_of(&["q", "q/m"]))],
+                        &["q"],
+                    ),
+                    index_of(
+                        vec![above(leaf_of(&["q", "q/m"])), above(leaf_of(&["q/x"]))],
+                        &["q/x"],
+                    ),
+                ],
+                &["q"],
+            ),
+            vec![del("q")],
+            "ok: a q q/m",
+            (vec![0, 1, 0], outside),
+            false,
+        ),
+        (
+            "1(b): delete q, the root gives way to A",
+            b(),
+            vec![del("q")],
+            "ok: a q/m",
+            (vec![0], beyond),
+            false,
+        ),
+        (
+            "1(b) under a root that stays",
+            beside(b()),
+            vec![del("q")],
+            "ok: a q/m z",
+            (vec![0, 0], beyond),
+            false,
+        ),
+        (
+            "1(b) a level down the edge",
+            index_of(
+                vec![
+                    index_of(
+                        vec![
+                            above(leaf_of(&["a"])),
+                            index_of(vec![leaf_of(&["p"]), leaf_of(&["q/m"])], &["q/m"]),
+                        ],
+                        &["p"],
+                    ),
+                    above(above(leaf_of(&["q"]))),
+                ],
+                &["q"],
+            ),
+            vec![del("q")],
+            "ok: a p q/m",
+            (vec![0, 1], beyond),
+            false,
+        ),
+        (
+            "1(b) the other way: A takes in the range below it",
+            index_of(
+                vec![
+                    above(leaf_of(&["c"])),
+                    index_of(vec![leaf_of(&["a"]), leaf_of(&["n"])], &["b"]),
+                ],
+                &["m"],
+            ),
+            vec![del("c")],
+            "ok: a n",
+            (vec![1], beyond),
+            false,
+        ),
+        // The root gives way twice: to the index page the join copied,
+        // and then to the page below it, which the entry has not copied.
+        // Neither has a separator for the edge check. The leaf left, `a
+        // q`, lies past the root's `q`, and the delete of `q` copies it
+        // next: it keeps the place the version gave it through both (the
+        // cross-provider review of `99952304e`).
+        (
+            "1(a) through two pages of one child",
+            index_of(
+                vec![
+                    above(above(leaf_of(&["a", "q"]))),
+                    above(above(leaf_of(&["q"]))),
+                ],
+                &["q"],
+            ),
+            vec![del("q")],
+            "ok: a q",
+            (vec![0, 0, 0], outside),
+            false,
+        ),
+        // An empty leaf below the root, which a read of it refuses, is
+        // the tree's root by the time the delete copies it: it is read
+        // as the page below the root that the version holds it as.
+        (
+            "an empty leaf below the root, the root when it is copied",
+            index_of(vec![above(leaf_of(&[])), above(leaf_of(&["q"]))], &["q"]),
+            vec![del("q")],
+            "ok: ",
+            (vec![0, 0], "an empty leaf below the root"),
+            false,
+        ),
+        // A join takes in a leaf below its separator (S1).
+        (
+            "2, S1: a join takes in a leaf below its separator",
+            index_of(vec![leaf_of(&["~a"]), leaf_of(&["~c", "~e"])], &["~d"]),
+            vec![del("~a")],
+            "ok: cx4201 ex4201",
+            (vec![1], outside),
+            false,
+        ),
+        // The backward search steps back into a leaf below its separator,
+        // which the delete then drops whole unread (S3).
+        (
+            "2, S3: the backward search steps into a leaf below its separator",
+            index_of(
+                vec![leaf_of(&["a", "k"]), leaf_of(&["k/b"]), leaf_of(&["z"])],
+                &["k/c", "k/d"],
+            ),
+            vec![del("k")],
+            "ok: a z",
+            (vec![1], outside),
+            false,
+        ),
+        // Spilled separators out of order around a leaf the draft
+        // shares: both leaves lie in their ranges, and the second begins
+        // before the first ends (S5, S12).
+        (
+            "2, S5: spilled separators out of order around a shared leaf",
+            index_of(
+                vec![leaf_of(&["~c"]), leaf_of(&["~m"]), leaf_of(&["~ba"])],
+                &["~y", "~b"],
+            ),
+            vec![put("a"), put("~bz")],
+            "ok, and the new version does not read: ",
+            (vec![2], NOT_FOLLOWING_TEXT),
+            true,
+        ),
+        // A later edit's search steps from a leaf the entry copied into
+        // one it has not, below the root it copied, which lies below its
+        // separator: held to the range the version gave it there.
+        (
+            "2: a later edit's search below the copied root",
+            index_of(vec![leaf_of(&["a", "l"]), leaf_of(&["c"])], &["m"]),
+            vec![put("b"), put("lz")],
+            "ok, and the new version does not read: ",
+            (vec![1], outside),
+            false,
+        ),
+        // A later edit's backward search steps back, below the root the
+        // entry copied, into a leaf below its separator (S3's version).
+        (
+            "2: a later edit's backward search below the copied root",
+            index_of(
+                vec![leaf_of(&["a", "k"]), leaf_of(&["k/b"]), leaf_of(&["z"])],
+                &["k/c", "k/d"],
+            ),
+            vec![put("b"), del("k")],
+            "ok: a b z",
+            (vec![1], outside),
+            false,
+        ),
+        // The edge a join widens, through an index page an earlier put of
+        // the entry copied.
+        (
+            "2: 1(b) a level down the edge, which a put copied",
+            index_of(
+                vec![
+                    index_of(
+                        vec![
+                            above(leaf_of(&["a"])),
+                            index_of(vec![leaf_of(&["p", "pz"]), leaf_of(&["q/m"])], &["q/m"]),
+                        ],
+                        &["p"],
+                    ),
+                    above(above(leaf_of(&["q"]))),
+                ],
+                &["q"],
+            ),
+            vec![put("pm"), del("q")],
+            "ok: a p pm pz q/m",
+            (vec![0, 1], beyond),
+            false,
+        ),
+        // The edge two levels down, through pages the entry has not copied.
+        (
+            "2: 1(b) two levels down the edge",
+            index_of(
+                vec![
+                    index_of(
+                        vec![
+                            above(above(leaf_of(&["a"]))),
+                            index_of(
+                                vec![
+                                    above(leaf_of(&["p"])),
+                                    index_of(vec![leaf_of(&["pp"]), leaf_of(&["q/m"])], &["q/m"]),
+                                ],
+                                &["pp"],
+                            ),
+                        ],
+                        &["p"],
+                    ),
+                    above(above(above(leaf_of(&["q"])))),
+                ],
+                &["q"],
+            ),
+            vec![del("q")],
+            "ok: a p pp q/m",
+            (vec![0, 1, 1], beyond),
+            false,
+        ),
+        // Every separator down the edge, not only the last: spilled
+        // separators out of order, the first past the separator the join
+        // removes, the last below it; the first leaf holds `~n`, which
+        // the version held past the root's `~m`.
+        (
+            "2: 1(b) a separator past the fence before the last",
+            index_of(
+                vec![
+                    index_of(
+                        vec![leaf_of(&["a", "~n"]), leaf_of(&["~x"]), leaf_of(&["~c"])],
+                        &["~y", "~b"],
+                    ),
+                    above(leaf_of(&["~q"])),
+                ],
+                &["~m"],
+            ),
+            vec![del("~q")],
+            "ok, and the new version does not read: ",
+            (vec![0], beyond),
+            false,
+        ),
+        // The same a level down: every separator of an index page down
+        // the edge that the entry has not copied.
+        (
+            "2: 1(b) a separator past the fence before the last, a level down",
+            index_of(
+                vec![
+                    index_of(
+                        vec![
+                            above(leaf_of(&["a"])),
+                            index_of(
+                                vec![leaf_of(&["~n"]), leaf_of(&["~x"]), leaf_of(&["~c"])],
+                                &["~y", "~b"],
+                            ),
+                        ],
+                        &["b"],
+                    ),
+                    above(above(leaf_of(&["~q"]))),
+                ],
+                &["~m"],
+            ),
+            vec![del("~q")],
+            "ok, and the new version does not read: ",
+            (vec![0, 1], beyond),
+            false,
+        ),
+        // The last separator of the page that stays, not only the first:
+        // A's last leaf `n` lies past the root's `m`, under A's own `n`;
+        // the delete of `m` empties B, and the join would bring `n` into
+        // view (the narrow check of round 1, its plant D10).
+        (
+            "2: 1(b) the last separator of the page that stays past the fence",
+            index_of(
+                vec![
+                    index_of(
+                        vec![leaf_of(&["a"]), leaf_of(&["g"]), leaf_of(&["n"])],
+                        &["f", "n"],
+                    ),
+                    above(leaf_of(&["m"])),
+                ],
+                &["m"],
+            ),
+            vec![del("m")],
+            "ok: a g n",
+            (vec![0], beyond),
+            false,
+        ),
+        // Children dropped whole between spilled separators out of order:
+        // the delete of `~r` drops the second and third leaves with `~r/m`
+        // and `~r/t` and keeps `~q/d`, below both, above the first leaf,
+        // whose keys `~q/e` and `~r` then lie past it. Each leaf it copies
+        // lies in its range in the version, and the reads of what it
+        // touches do not fail: the entry left `~q/e`, which it does not
+        // name, out of a seek's reach (the narrow check of round 1).
+        (
+            "a drop keeps a separator below the first it removes",
+            index_of(
+                vec![
+                    leaf_of(&["~a", "~b", "~c", "~q", "~q/e", "~r"]),
+                    leaf_of(&["~r/m", "~r/n"]),
+                    leaf_of(&["~r/u"]),
+                    leaf_of(&["~r/x", "~s", "~t", "~u", "~v", "~w"]),
+                ],
+                &["~r/m", "~r/t", "~q/d"],
+            ),
+            vec![del("~r")],
+            "ok, and the new version does not read: ",
+            (vec![], "separators out of order"),
+            false,
+        ),
+        // A put copies a leaf of long keys out of order.
+        (
+            "3: a put copies a leaf of long keys out of order",
+            index_of(vec![leaf_of(&["a"]), leaf_of(&["~c", "~a", "~e"])], &["p"]),
+            vec![put("~f")],
+            "ok, and the new version does not read: ",
+            (vec![1], NOT_FOLLOWING_TEXT),
+            false,
+        ),
+        // One leaf at two places, copied at the first and dropped whole at
+        // the second.
+        (
+            "4: a leaf at two places, copied at one and dropped at the other",
+            index_of(
+                vec![
+                    leaf_of(&["k", "k/a"]),
+                    Shape::Again(vec![0]),
+                    leaf_of(&["k/u", "z"]),
+                ],
+                &["k/m", "k/t"],
+            ),
+            vec![del("k")],
+            "the page store failed: ",
+            (vec![0], "a page its tree reaches at two places"),
+            false,
+        ),
+    ]
+}
+
+/// Each of [`review_versions`]: refused by `tree::check`; with the write
+/// side's checks left out, `tree::apply` alone gave what it gave before
+/// them; now `tree::apply` alone (the store's entry path) and a draft's
+/// batch fail as malformed, naming the page; or, for the walk's checks,
+/// `tree::apply` alone is as before and the draft's net edits fail so.
+fn review_versions_fail() -> Result<(), String> {
+    for (name, shape, edits, before, (place, why), walk) in review_versions() {
+        let store = Arc::new(MemStore::new(Numbering::Sequential));
+        let root = tree::built::shaped(&store, &shape);
+        if tree::check(&*store, root).is_ok() {
+            return Err(format!("{name}: tree::check accepts the version"));
+        }
+        let old = tree::leaving_out(&WRITE_CHECKS, || applied_alone(&store, root, &edits));
+        if !old.starts_with(before) {
+            return Err(format!("{name}: with the checks left out, {old}"));
+        }
+        let named = format!("malformed page {}: {why}", page_at(&store, root, &place));
+        let (alone, draft) = match walk {
+            false => (named.clone(), format!("batch: {named}")),
+            true => (old, format!("net edits: {named}")),
+        };
+        let now = applied_alone(&store, root, &edits);
+        if now != alone {
+            return Err(format!("{name}: tree::apply alone, {now}"));
+        }
+        let now = drafted(&store, root, &edits);
+        if now != draft {
+            return Err(format!("{name}: a draft, {now}"));
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn a_write_on_the_versions_of_the_review_fails_naming_the_page() {
+    review_versions_fail().unwrap();
+}
+
+/// A draft's page and a page beneath it can share a number: a draft
+/// numbers its pages from the top of the range and reads each by number
+/// and hash (`DraftPages`). An entry that releases both releases two
+/// pages, not one page at two places. The store here numbers its first
+/// page as a draft numbers its first (the page file never does): the
+/// draft's first leaf takes the number of the overflow page beneath it,
+/// and the delete of `a` copies that leaf and drops that overflow page.
+#[test]
+fn a_draft_page_and_one_beneath_with_its_number_are_two_pages() {
+    let store = Arc::new(MemStore::new(Numbering::Scattered(0xcf9a_04af_fa6b_adc1)));
+    let root = real(&*store, None, 1, &[Edit::leaf(path_of("a"), vec![7; 5000])]).unwrap();
+    let mut draft = Draft::over(Arc::clone(&store), root, 1).unwrap();
+    draft.apply(&[Edit::leaf(path_of("b"), vec![1])]).unwrap();
+    let leaf = draft.root();
+    let beneath = store.read(root.page, &root.hash).unwrap();
+    let overflow = beneath.item(0).refs.get(0);
+    assert_eq!((leaf.page, overflow.0), (u64::MAX, u64::MAX));
+    assert_ne!(leaf.hash, overflow.1);
+    draft.apply(&[Edit::delete(path_of("a"))]).unwrap();
+    let net = draft.edits(&bounds()).unwrap().edits;
+    let paths: Vec<String> = net.iter().map(|e| shown(edit_path_of(e))).collect();
+    assert_eq!(paths, ["a", "b"]);
+}
+
+/// A version written page by page ([`tree::built::shaped`]) whose pages
+/// may disagree, and what was done to them.
+struct Disagreeing {
+    store: Arc<MemStore>,
+    root: Root,
+    /// The paths the tree was drawn with, before anything was done to it.
+    paths: Vec<Path>,
+    done: Vec<&'static str>,
+}
+
+/// A segment: one or two of the letters `a` to `f`, or one time in six a
+/// long one, 4,200 bytes `p` and a letter, whose keys spill and share
+/// their first 1,024 bytes, so that leaves and index pages cannot prove
+/// their order (`Page::keys_ordered`).
+fn disagreeing_segment(rng: &mut Rng) -> Vec<u8> {
+    if rng.below(6) == 0 {
+        let mut long = vec![b'p'; 4200];
+        long.push(b'a' + rng.below(6) as u8);
+        return long;
+    }
+    (0..rng.range(1, 2))
+        .map(|_| b'a' + rng.below(6) as u8)
+        .collect()
+}
+
+fn disagreeing_value(rng: &mut Rng) -> Node {
+    let len = if rng.percent(10) { 2000 } else { 3 };
+    Node::Value(vec![rng.below(256) as u8; len])
+}
+
+/// The place (the child taken at each level from the root) of every node
+/// of `shape`, in the tree's order, with its depth and whether it is a
+/// leaf.
+fn shape_places(shape: &tree::built::Shape) -> Vec<(Vec<usize>, bool)> {
+    fn walk(shape: &tree::built::Shape, place: &mut Vec<usize>, out: &mut Vec<(Vec<usize>, bool)>) {
+        match shape {
+            tree::built::Shape::Leaf(_) => out.push((place.clone(), true)),
+            tree::built::Shape::Index(children, _) => {
+                out.push((place.clone(), false));
+                for (i, child) in children.iter().enumerate() {
+                    place.push(i);
+                    walk(child, place, out);
+                    place.pop();
+                }
+            }
+            tree::built::Shape::Again(_) => out.push((place.clone(), false)),
+        }
+    }
+    let mut out = Vec::new();
+    walk(shape, &mut Vec::new(), &mut out);
+    out
+}
+
+fn shape_at<'s>(shape: &'s mut tree::built::Shape, place: &[usize]) -> &'s mut tree::built::Shape {
+    match place.split_first() {
+        None => shape,
+        Some((&i, rest)) => match shape {
+            tree::built::Shape::Index(children, _) => shape_at(&mut children[i], rest),
+            _ => unreachable!("a place below a leaf"),
+        },
+    }
+}
+
+/// A tree drawn by `rng`: two to four lists at the top, up to six children
+/// under each, a third of them lists of one to three; in leaves of one to
+/// four items, under index pages of two to four children (one where the
+/// leaves run out), the separator of each child its first key. Then none,
+/// one or two of these done to its pages, each valid alone: two leaves,
+/// or two index pages, swapped; a key moved to another leaf; a separator
+/// moved between its neighbours; two items of a leaf of long keys
+/// swapped; and last, one page put at a second place.
+fn disagreeing(rng: &mut Rng) -> Disagreeing {
+    use tree::built::Shape;
+    let mut nodes: BTreeMap<Path, Node> = BTreeMap::new();
+    for _ in 0..rng.range(2, 4) {
+        let top = vec![disagreeing_segment(rng)];
+        nodes.insert(top.clone(), Node::List);
+        for _ in 0..rng.range(0, 6) {
+            let mut child = top.clone();
+            child.push(disagreeing_segment(rng));
+            if rng.percent(33) {
+                nodes.entry(child.clone()).or_insert(Node::List);
+                for _ in 0..rng.range(1, 3) {
+                    let mut under = child.clone();
+                    under.push(disagreeing_segment(rng));
+                    let value = disagreeing_value(rng);
+                    nodes.entry(under).or_insert(value);
+                }
+            } else {
+                let value = disagreeing_value(rng);
+                nodes.entry(child).or_insert(value);
+            }
+        }
+    }
+    let paths: Vec<Path> = nodes.keys().cloned().collect();
+    let mut items: Vec<tree::built::Item> = nodes
+        .iter()
+        .map(|(path, node)| (node.kind(), key::encode(path), node.value().to_vec()))
+        .collect();
+    items.sort_by(|a, b| a.1.cmp(&b.1));
+    let mut level: Vec<(Shape, Vec<u8>)> = Vec::new();
+    while !items.is_empty() {
+        let n = rng.range(1, 4).min(items.len());
+        let leaf: Vec<_> = items.drain(..n).collect();
+        let first = leaf[0].1.clone();
+        level.push((Shape::Leaf(leaf), first));
+    }
+    while level.len() > 1 {
+        let mut next = Vec::new();
+        let mut rest = level.into_iter().peekable();
+        while rest.peek().is_some() {
+            let group: Vec<_> = rest.by_ref().take(rng.range(2, 4)).collect();
+            let first = group[0].1.clone();
+            let separators = group[1..].iter().map(|(_, k)| k.clone()).collect();
+            let children = group.into_iter().map(|(s, _)| s).collect();
+            next.push((Shape::Index(children, separators), first));
+        }
+        level = next;
+    }
+    let mut shape = level.pop().expect("a tree of one node at least").0;
+    let mut done = Vec::new();
+    let mutations = [0, 1, 1, 1, 2, 2][rng.below(6)];
+    let mut twice = false;
+    for _ in 0..mutations {
+        let places = shape_places(&shape);
+        let depth_of = |p: &Vec<usize>| p.len();
+        match rng.below(6) {
+            0 | 1 => {
+                // Two leaves, or two index pages below the root, swapped.
+                let leaves = rng.below(2) == 0;
+                let pick: Vec<&Vec<usize>> = places
+                    .iter()
+                    .filter(|(p, leaf)| *leaf == leaves && !p.is_empty())
+                    .map(|(p, _)| p)
+                    .collect();
+                let Some(&a) = pick.get(rng.below(pick.len().max(1))) else {
+                    continue;
+                };
+                let same: Vec<&&Vec<usize>> = pick
+                    .iter()
+                    .filter(|p| depth_of(p) == depth_of(a) && **p != a)
+                    .collect();
+                let Some(&&b) = same.get(rng.below(same.len().max(1))) else {
+                    continue;
+                };
+                let (a, b) = (a.clone(), b.clone());
+                let first = std::mem::replace(shape_at(&mut shape, &a), Shape::Leaf(Vec::new()));
+                let second = std::mem::replace(shape_at(&mut shape, &b), first);
+                *shape_at(&mut shape, &a) = second;
+                done.push(if leaves {
+                    "leaves swapped"
+                } else {
+                    "index pages swapped"
+                });
+            }
+            2 => {
+                // A key moved from a leaf of two or more to another leaf.
+                let leaves: Vec<Vec<usize>> = places
+                    .iter()
+                    .filter(|(_, l)| *l)
+                    .map(|(p, _)| p.clone())
+                    .collect();
+                if leaves.len() < 2 {
+                    continue;
+                }
+                let from = leaves[rng.below(leaves.len())].clone();
+                let to = leaves[rng.below(leaves.len())].clone();
+                let Shape::Leaf(items) = shape_at(&mut shape, &from) else {
+                    unreachable!()
+                };
+                if from == to || items.len() < 2 {
+                    continue;
+                }
+                let moved = items.remove(rng.below(items.len()));
+                let Shape::Leaf(items) = shape_at(&mut shape, &to) else {
+                    unreachable!()
+                };
+                match items.binary_search_by(|i| i.1.cmp(&moved.1)) {
+                    Err(at) => items.insert(at, moved),
+                    Ok(_) => {
+                        let Shape::Leaf(back) = shape_at(&mut shape, &from) else {
+                            unreachable!()
+                        };
+                        back.push(moved);
+                        back.sort_by(|a, b| a.1.cmp(&b.1));
+                        continue;
+                    }
+                }
+                done.push("a key moved");
+            }
+            3 => {
+                // A separator moved to another key between its neighbours.
+                let mut keys = Vec::new();
+                for (p, leaf) in &places {
+                    if *leaf {
+                        let Shape::Leaf(items) = shape_at(&mut shape, p) else {
+                            unreachable!()
+                        };
+                        keys.extend(items.iter().map(|i| i.1.clone()));
+                    }
+                }
+                let indexes: Vec<&Vec<usize>> =
+                    places.iter().filter(|(_, l)| !*l).map(|(p, _)| p).collect();
+                let Some(&at) = indexes.get(rng.below(indexes.len().max(1))) else {
+                    continue;
+                };
+                let Shape::Index(_, separators) = shape_at(&mut shape, at) else {
+                    continue;
+                };
+                if separators.is_empty() {
+                    continue;
+                }
+                let s = rng.below(separators.len());
+                let lo = s.checked_sub(1).map(|t| separators[t].clone());
+                let hi = separators.get(s + 1).cloned();
+                let between: Vec<&Vec<u8>> = keys
+                    .iter()
+                    .filter(|k| lo.as_ref().is_none_or(|lo| *k > lo))
+                    .filter(|k| hi.as_ref().is_none_or(|hi| *k < hi))
+                    .filter(|k| **k != separators[s])
+                    .collect();
+                let Some(&key) = between.get(rng.below(between.len().max(1))) else {
+                    continue;
+                };
+                separators[s] = key.clone();
+                done.push("a separator moved");
+            }
+            4 => {
+                // Two neighbouring items of a leaf whose page cannot tell
+                // their order swapped.
+                let leaves: Vec<Vec<usize>> = places
+                    .iter()
+                    .filter(|(_, l)| *l)
+                    .map(|(p, _)| p.clone())
+                    .collect();
+                let at = &leaves[rng.below(leaves.len())];
+                let Shape::Leaf(items) = shape_at(&mut shape, at) else {
+                    unreachable!()
+                };
+                let unproven = |a: &tree::built::Item, b: &tree::built::Item| {
+                    a.1.len() > 4096 && b.1.len() > 4096 && a.1[..1024] == b.1[..1024]
+                };
+                let pairs: Vec<usize> = (1..items.len())
+                    .filter(|&i| unproven(&items[i - 1], &items[i]))
+                    .collect();
+                let Some(&i) = pairs.get(rng.below(pairs.len().max(1))) else {
+                    continue;
+                };
+                items.swap(i - 1, i);
+                done.push("two items swapped");
+            }
+            _ => twice = true,
+        }
+    }
+    if twice {
+        // A page put again at a later place of the same depth.
+        let places = shape_places(&shape);
+        let below: Vec<&Vec<usize>> = places
+            .iter()
+            .map(|(p, _)| p)
+            .filter(|p| !p.is_empty())
+            .collect();
+        if let Some(&a) = below.get(rng.below(below.len().max(1))) {
+            let later: Vec<&&Vec<usize>> = below
+                .iter()
+                .filter(|p| p.len() == a.len() && **p > a)
+                .collect();
+            if let Some(&&b) = later.get(rng.below(later.len().max(1))) {
+                *shape_at(&mut shape, b) = Shape::Again(a.clone());
+                done.push("a page at two places");
+            }
+        }
+    }
+    let store = Arc::new(MemStore::new(Numbering::Sequential));
+    let root = tree::built::shaped(&store, &shape);
+    Disagreeing {
+        store,
+        root,
+        paths,
+        done,
+    }
+}
+
+/// One or two batches of one to four edits on the paths of a drawn tree:
+/// deletes of a path it holds (a subtree), of a fresh one, one time in
+/// sixty of everything; puts at a path it holds, under one, or at a fresh
+/// path of one to three segments.
+fn disagreeing_batches(rng: &mut Rng, paths: &[Path]) -> Vec<Vec<Edit>> {
+    let mut batches = Vec::new();
+    for _ in 0..rng.range(1, 2) {
+        let mut batch = Vec::new();
+        for _ in 0..rng.range(1, 4) {
+            let held = paths[rng.below(paths.len())].clone();
+            let node = |rng: &mut Rng| match rng.below(4) {
+                0 => Node::List,
+                _ => disagreeing_value(rng),
+            };
+            let edit = match rng.below(10) {
+                0..=2 => Edit::delete(held),
+                3 if rng.percent(10) => Edit::delete(Vec::new()),
+                3 => Edit::delete(vec![disagreeing_segment(rng)]),
+                4 | 5 => Edit::Put {
+                    path: held,
+                    node: node(rng),
+                },
+                6 | 7 => {
+                    let mut path = held;
+                    path.push(disagreeing_segment(rng));
+                    Edit::Put {
+                        path,
+                        node: node(rng),
+                    }
+                }
+                _ => Edit::Put {
+                    path: (0..rng.range(1, 3))
+                        .map(|_| disagreeing_segment(rng))
+                        .collect(),
+                    node: node(rng),
+                },
+            };
+            batch.push(edit);
+        }
+        batches.push(batch);
+    }
+    batches
+}
+
+/// Whether a cursor's read of what `edit` touches fails as malformed on
+/// `tree`: the node at each ancestor of a put's path and at the path itself
+/// (the first item a seek of it finds), and the first and last nodes of
+/// the subtree a put replaces (under its path) or a delete removes (the
+/// path's and under it), as a seek forward and one backward find them, the
+/// last sought when there is a first.
+fn touched_read_fails(tree: &Tree<'_, MemStore>, edit: &Edit) -> bool {
+    let failed = |item: Option<Result<tree::Item, tree::Error>>| {
+        matches!(
+            item,
+            Some(Err(tree::Error::Page(PageFault {
+                fault: Fault::Malformed(_),
+                ..
+            })))
+        )
+    };
+    let point = |k: &[u8]| {
+        tree.range(Bound::Included(k), Bound::Included(k), Direction::Forward)
+            .next()
+    };
+    let (path, put) = match edit {
+        Edit::Put { path, .. } => (path, true),
+        Edit::Delete { path } => (path, false),
+    };
+    let key = key::encode(path);
+    if put {
+        for depth in 1..=path.len() {
+            if failed(point(&key::encode(&path[..depth]))) {
+                return true;
+            }
+        }
+    }
+    let lo = if put {
+        [&key[..], &[0]].concat()
+    } else {
+        key.clone()
+    };
+    let end = key::subtree_end(&key);
+    let hi = end.as_deref().map_or(Bound::Unbounded, Bound::Excluded);
+    let first = tree
+        .range(Bound::Included(&lo), hi, Direction::Forward)
+        .next();
+    match first {
+        Some(Ok(_)) => failed(
+            tree.range(Bound::Included(&lo), hi, Direction::Backward)
+                .next(),
+        ),
+        other => failed(other),
+    }
+}
+
+/// Whether a cursor's read of what `batches` touch fails as malformed: of
+/// each edit in turn ([`touched_read_fails`]), on the version the edits
+/// before it make, each applied alone as an entry of its own, so that it
+/// reads the working copy the batch's own apply reads there. The reads
+/// stop where an edit cannot be applied alone.
+fn touched_reads_fail(store: &MemStore, root: Root, batches: &[Vec<Edit>]) -> bool {
+    let mut version = root;
+    for (entry, edit) in (1_000..).zip(batches.iter().flatten()) {
+        let Ok(tree) = Tree::open(store, version) else {
+            return false;
+        };
+        if touched_read_fails(&tree, edit) {
+            return true;
+        }
+        match real(store, Some(version), entry, std::slice::from_ref(edit)) {
+            Ok(next) => version = next,
+            Err(_) => return false,
+        }
+    }
+    false
+}
+
+/// What a draft over a version made of batches: its root hash after each
+/// batch, then its net edits; or the batch (`batches.len()`: the net edits)
+/// that failed, and why.
+#[derive(Debug, PartialEq, Eq)]
+struct Wrote {
+    roots: Vec<Hash>,
+    end: Result<Vec<Edit>, (usize, DraftError)>,
+}
+
+fn wrote(store: &Arc<MemStore>, root: Root, batches: &[Vec<Edit>]) -> (Wrote, Option<Listing>) {
+    let mut roots = Vec::new();
+    let mut draft = match Draft::over(Arc::clone(store), root, 1) {
+        Ok(draft) => draft,
+        Err(e) => {
+            return (
+                Wrote {
+                    roots,
+                    end: Err((0, e)),
+                },
+                None,
+            )
+        }
+    };
+    for (b, batch) in batches.iter().enumerate() {
+        if let Err(e) = draft.apply(batch) {
+            return (
+                Wrote {
+                    roots,
+                    end: Err((b, e)),
+                },
+                None,
+            );
+        }
+        roots.push(draft.root().hash);
+    }
+    let end = draft.edits(&bounds()).map(|net| net.edits);
+    let end = end.map_err(|e| (batches.len(), e));
+    let read = draft.tree().ok().and_then(|tree| listing(&tree).ok());
+    (Wrote { roots, end }, read)
+}
+
+/// What [`write_on_disagreeing`] drew and saw, counted.
+#[derive(Default)]
+struct Tally {
+    versions: u64,
+    done: BTreeMap<&'static str, u64>,
+    refused: BTreeMap<String, u64>,
+    reads_failed: u64,
+    wrote: BTreeMap<String, u64>,
+    unchanged: u64,
+}
+
+impl std::fmt::Display for Tally {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        writeln!(f, "{} versions; done to their pages:", self.versions)?;
+        for (what, n) in &self.done {
+            writeln!(f, "  {what}: {n}")?;
+        }
+        writeln!(f, "tree::check:")?;
+        for (why, n) in &self.refused {
+            writeln!(f, "  {why}: {n}")?;
+        }
+        writeln!(
+            f,
+            "a read of what the batches touch failed on {}",
+            self.reads_failed
+        )?;
+        writeln!(f, "the write:")?;
+        for (how, n) in &self.wrote {
+            writeln!(f, "  {how}: {n}")?;
+        }
+        write!(
+            f,
+            "accepted by tree::check and written as with the checks left out: {}",
+            self.unchanged
+        )
+    }
+}
+
+/// Runs `f`, a panic counted as its failure.
+fn unpanicked<T>(f: impl FnOnce() -> T) -> Result<T, String> {
+    catch_unwind(AssertUnwindSafe(f)).map_err(|panic| {
+        let why = panic
+            .downcast_ref::<String>()
+            .cloned()
+            .or_else(|| panic.downcast_ref::<&str>().map(|s| s.to_string()))
+            .unwrap_or_default();
+        format!("panicked: {why}")
+    })
+}
+
+/// One seed of `a_write_fails_where_a_read_of_what_it_touches_fails`: a
+/// version whose pages may disagree (`disagreeing`) and batches on it
+/// (`disagreeing_batches`). Nothing panics; where a cursor's read of what
+/// the batches touch fails as malformed, the write (a batch, or the net
+/// edits) fails as malformed; where the write succeeds, its net edits are
+/// the change it made: each at, above or under a path the batches name,
+/// and where both versions read whole, the rule's edits for them
+/// (`canon`); and on a version `tree::check` accepts, the write is what
+/// it was with the checks left out.
+fn write_on_disagreeing(seed: u64, tally: &mut Tally) -> Result<(), String> {
+    let mut rng = Rng(seed);
+    let drawn = unpanicked(|| disagreeing(&mut rng))?;
+    let batches = disagreeing_batches(&mut rng, &drawn.paths);
+    let (store, root) = (&drawn.store, drawn.root);
+    let context = || {
+        let edits: Vec<String> = batches
+            .iter()
+            .flatten()
+            .map(|e| shown(edit_path_of(e)))
+            .collect();
+        format!("seed {seed} ({:?}), edits at {edits:?}", drawn.done)
+    };
+    let accepted = tree::check(&**store, root);
+    let reads_fail = unpanicked(|| touched_reads_fail(store, root, &batches))?;
+    let (now, read) =
+        unpanicked(|| wrote(store, root, &batches)).map_err(|p| format!("{}: {p}", context()))?;
+    tally.versions += 1;
+    for what in &drawn.done {
+        *tally.done.entry(what).or_default() += 1;
+    }
+    let refused = match &accepted {
+        Ok(_) => "accepted".to_string(),
+        Err(tree::Error::Page(PageFault {
+            fault: Fault::Malformed(why),
+            ..
+        })) => format!("refused: {why}"),
+        Err(e) => format!("refused: {e}"),
+    };
+    *tally.refused.entry(refused).or_default() += 1;
+    tally.reads_failed += u64::from(reads_fail);
+    let how = match &now.end {
+        Ok(_) => "succeeded".to_string(),
+        Err((b, e)) => {
+            let at = if *b == batches.len() {
+                "the net edits"
+            } else {
+                "a batch"
+            };
+            match malformed_page(e) {
+                Some((_, why)) => format!("failed in {at}: {why}"),
+                None => format!("failed in {at}: {e}"),
+            }
+        }
+    };
+    *tally.wrote.entry(how).or_default() += 1;
+    match &now.end {
+        Err((_, e)) if reads_fail && malformed_page(e).is_none() => {
+            return Err(format!(
+                "{}: a read failed as malformed, the write with {e}",
+                context()
+            ));
+        }
+        Ok(edits) => {
+            if reads_fail {
+                let paths: Vec<String> = edits.iter().map(|e| shown(edit_path_of(e))).collect();
+                return Err(format!(
+                    "{}: a read failed, the write gave {paths:?}",
+                    context()
+                ));
+            }
+            if let Some(edit) = foreign(edits, &batches) {
+                let edit = shown(edit_path_of(edit));
+                return Err(format!(
+                    "{}: a net edit the batches did not make: {edit}",
+                    context()
+                ));
+            }
+            let before = Tree::open(&**store, root).map_err(fail)?;
+            if let (Ok(v), Some(d)) = (listing(&before), &read) {
+                if *edits != canon(&map(&v), &map(d)) {
+                    return Err(format!("{}: the net edits are not the rule's", context()));
+                }
+            }
+        }
+        Err(_) => {}
+    }
+    if accepted.is_ok() {
+        let old =
+            unpanicked(|| tree::leaving_out(&WRITE_CHECKS, || wrote(store, root, &batches).0))?;
+        if old != now {
+            return Err(format!(
+                "{}: {now:?}, with the checks left out {old:?}",
+                context()
+            ));
+        }
+        tally.unchanged += 1;
+    }
+    Ok(())
+}
+
+fn edit_path_of(edit: &Edit) -> &Path {
+    match edit {
+        Edit::Put { path, .. } | Edit::Delete { path } => path,
+    }
+}
+
+/// A path for a message, a long segment shortened.
+fn shown(path: &Path) -> String {
+    let segment = |s: &Vec<u8>| match s.len() {
+        0..=8 => String::from_utf8_lossy(s).into_owned(),
+        n => format!("{}x{n}", s[n - 1] as char),
+    };
+    path.iter().map(segment).collect::<Vec<_>>().join("/")
+}
+
+/// A net edit that is not part of the change `batches` made, if there is
+/// one: the change's edits are at, above or under a path the batches name,
+/// or under a node the net edits put again with what is under it (format
+/// section 6.7: a node whose kind or value changed while it had
+/// children).
+fn foreign<'e>(edits: &'e [Edit], batches: &[Vec<Edit>]) -> Option<&'e Edit> {
+    let named: Vec<&Path> = batches.iter().flatten().map(edit_path_of).collect();
+    let mut put: Vec<&Path> = Vec::new();
+    edits.iter().find(|edit| {
+        let path = edit_path_of(edit);
+        let related = named
+            .iter()
+            .any(|n| path.starts_with(n) || n.starts_with(path))
+            || put
+                .iter()
+                .any(|p| path.len() > p.len() && path.starts_with(p));
+        if related && matches!(edit, Edit::Put { .. }) {
+            put.push(path);
+        }
+        !related
+    })
+}
+
+/// #1656: over versions written page by page whose pages disagree in
+/// seeded ways (`disagreeing`), and seeded batches, a write fails as
+/// malformed wherever a cursor's read of what it touches does, never
+/// panics, never gives net edits that are not the change it made, and on a
+/// version `tree::check` accepts is what it was before (all of the write
+/// side's checks left out). `OM_WRITE_SEEDS` seeds (800 by default, from
+/// 0); it prints what it drew with `--nocapture`.
+#[test]
+fn a_write_fails_where_a_read_of_what_it_touches_fails() {
+    let seeds = env("OM_WRITE_SEEDS", 800);
+    let mut tally = Tally::default();
+    for seed in 0..seeds {
+        write_on_disagreeing(seed, &mut tally).unwrap();
+    }
+    println!("{tally}");
+    assert!(tally.unchanged > 0 && tally.reads_failed > 0, "{tally}");
+}
+
+/// Each of the write side's checks left out is found by the versions of
+/// `a_write_on_versions_whose_pages_disagree_fails_naming_the_page` or of
+/// `a_write_on_the_versions_of_the_review_fails_naming_the_page`; and
+/// those the seeded comparison finds within `OM_WRITE_PLANT_SEEDS` seeds
+/// (200 by default) by it too: the first seed that finds each is printed.
+#[test]
+fn each_write_check_left_out_is_found() {
+    let seeds = env("OM_WRITE_PLANT_SEEDS", 200);
+    let mut missed = Vec::new();
+    for check in WRITE_CHECKS {
+        let versions = tree::leaving_out(&[check], || {
+            disagreeing_versions().and_then(|()| review_versions_fail())
+        })
+        .err();
+        let seeded = tree::leaving_out(&[check], || {
+            (0..seeds).find_map(|seed| {
+                let found = write_on_disagreeing(seed, &mut Tally::default()).err()?;
+                Some((seed, found))
+            })
+        });
+        println!("{check:?} left out: the versions {versions:?}; seeded {seeded:?}");
+        if versions.is_none() {
+            missed.push(check);
+        }
+    }
+    assert!(
+        missed.is_empty(),
+        "left out, and not found by the versions: {missed:?}"
+    );
+}
+
 /// The names the shared generator uses, in scope for it.
 const _: (usize, usize) = (MAX_KEY, MAX_VALUE);

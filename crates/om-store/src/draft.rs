@@ -27,6 +27,13 @@
 //! ([`Draft::edits`] says the rule and why). They are found by a walk that
 //! skips every subtree the two versions share, so their cost is what the
 //! operation changed, not the file (`tree::diff`).
+//!
+//! **Pages that disagree.** A batch and the walk hold the pages they enter
+//! to a read's rules (`tree`'s module doc; format section 2.6, "What a
+//! write sees"): on a version whose pages disagree, [`Draft::apply`] or
+//! [`Draft::edits`] fails as malformed, naming the page, wherever a read
+//! of what the batches touch fails, and the net edits a draft gives
+//! are the change it made, never edits of what it did not touch.
 
 #[cfg(test)]
 mod tests;
@@ -740,8 +747,9 @@ impl<B: PageStore + ?Sized + 'static> Draft<B> {
         let before = Tree::open(&*self.pages, self.start)?;
         let after = Tree::open(&*self.pages, self.root)?;
         let shared = diff::shared(&*self.pages, self.root, self.since)?;
-        let old = diff::outside(&*self.pages, self.start, &shared)?.peekable();
-        let new = diff::outside(&*self.pages, self.root, &shared)?.peekable();
+        let old = diff::outside(&*self.pages, self.start, &shared, diff::Side::Before)?;
+        let new = diff::outside(&*self.pages, self.root, &shared, diff::Side::After)?;
+        let (old, new) = (old.peekable(), new.peekable());
         self.walk(&before, &after, old, new, bounds, &mut out)?;
         out.pages = entry_bound(&out.edits, before.height());
         if let Some(bound) = bounds.pages {

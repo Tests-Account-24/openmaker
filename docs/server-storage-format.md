@@ -624,6 +624,125 @@ above the last entry that changed the tree (the root page's), so stamps
 only grow. The page store's guarantees, including what clones need, are
 in the documentation of `PageStore` and `EntryPages`.
 
+**What a write sees** ([#1656](https://github.com/OpenMaker-Dev/openmaker/issues/1656)).
+A page file can come from outside the process, so the pages a write
+reads can disagree with each other, each passing its own checks, as a
+read's can (above). A write holds the pages it enters to a read's rules,
+with the read's own functions, and fails as *malformed*, naming the page,
+where they break them: the batch or the net edits of a draft (6.7) fail,
+the draft is as it was, and no entry is made of it. The pages it enters:
+
+- **An entry's edits** (`tree::apply`). For each edit, the leaves a
+  cursor's seek of each key the edit names enters (each ancestor of a
+  put's path, the path itself, and the start of the subtree a put
+  replaces or a delete removes): the leaf where the separators route
+  the key, and, where that leaf holds nothing at or after it, the next
+  leaf, reached by the first child at every level; and the leaves a
+  backward seek of the subtree's end enters, when the subtree holds a
+  key. Then the leaves it copies: those a set or a delete changes, those
+  on the way to the first and last keys a delete removes, and those a
+  join of a page that shrank takes in. Each leaf of the version the
+  entry read, entered by a search or to copy it, is held to the range
+  that version's pages give it, at every level, as a cursor reading that
+  version holds a leaf it enters; and a leaf it copies whose bytes cannot
+  prove its keys in order, each item to the one before it, as a cursor
+  stepping across the leaf compares them (the copy's searches, splits and
+  joins rely on that order). Each page the entry has not copied
+  keeps where it lies in that version, so what the entry's working copy
+  has made of the pages above by then does not enter into it (a page
+  that comes to the top as the pages above it give way, one after
+  another, keeps its place through each, and is read as the page below
+  the root that the version holds it as, which is never an empty leaf): a delete
+  widens ranges there (the children it drops whole leave their range to
+  the child left of them; a join takes in the range of a sibling it
+  emptied, and a root left with one child gives way to it), and a leaf
+  the version holds outside its range can lie inside a widened one.
+  Where a join of index pages takes in an emptied sibling, the entry
+  also holds the edge it widens: every separator the version holds of
+  every index page down that edge (the last child at each level, or the
+  first where the range widens downward) at or below the separator the
+  join removes (at or above it), so that no leaf the version held past
+  that separator comes into range on a path no key of the entry enters.
+  A separator the entry made itself is not compared: it lies between
+  keys of leaves the entry held to their ranges. The leaf at the end of
+  the edge is the one the delete copies next, on the way to the last key
+  it removed (the first, downward), held to its range as above. Where a
+  delete drops children whole, the entry holds the separator that stays
+  above the child left of them to the first it removes: on an index
+  page whose separators are out of order, which its bytes cannot always
+  prove, the one that stays can lie below it, and that child's range
+  would then shrink and leave keys the entry does not name out of a
+  read's reach; the entry fails as malformed, naming the index page
+  ("separators out of order"), and a drop so only widens. It does not
+  enter a child a delete drops whole, nor a leaf no search of its keys
+  reaches. A page the entry copies or drops at two
+  places (one the version reaches twice) it would release twice: before
+  it writes anything, the entry fails as malformed, naming the page ("a
+  page its tree reaches at two places"). A page is here its number and
+  its hash, as a read names it: a draft's own page and a page beneath it
+  that share a number (6.7) are two pages. A page it copies or drops at
+  one of its places only it releases once, and the new version still
+  refers to the page at the other: an entry alone does not see that,
+  and a draft's walk only where it passes the page at both places
+  (below).
+- **A draft's net edits** (6.7, "What the walk reads"). Every leaf of
+  the two versions outside the subtrees they share: those the draft
+  wrote, and those of the view's version it replaced or removed, the
+  children a delete dropped whole included. Each is held to the range
+  the pages above it give it in its own version; each item it reads to
+  the one it read before (the merge that finds the net edits needs
+  both versions' items in key order), across leaves and the subtrees it
+  passes as well; and a subtree it passes at a second place fails as one
+  page at two places, since the items it holds would then count once in
+  one version and twice in the other.
+
+What a write touches is the pages it enters for the keys its edits name
+and the pages it copies. So wherever a cursor's read of what a write
+touches fails as malformed (a seek of each key an edit names, and of the
+first and last nodes of the subtree it replaces or removes, on the
+version the edits before it made; a leaf it copies, read in the version
+it read it from), the write fails as malformed too; and the net edits of
+a draft whose batches and walk succeed are the change it made, the
+difference between the items the two versions hold outside what they
+share. That is said of what a read holds the pages it enters to on its
+way to a key: each page's place below its parent, a leaf's range, the
+order of its keys. It is not said of a value: a cursor that reads a
+spilled value reads its overflow pages and fails where one does not fit
+its item, and a write that removes or replaces the item drops those
+pages by the references its leaf holds, unread. A
+disagreement among pages the write does not enter is not seen, as a read
+of the same keys does not see it: with the leaves `a d` and `b c` under
+the separator `b`, a put of `e` enters only `b c`, as a read of `e`
+does, and its net edits are the one put it made; a put of `aa` enters `a
+d` and fails. Nor does a write see what no read checks: a node without
+its parent, or keys out of order inside a leaf whose bytes cannot prove
+their order and which the write searches without copying (a cursor
+compares only the items it steps across; a leaf the write copies it
+holds to their order, above). `tree::check` reads the whole tree and
+finds every disagreement among its leaves and index pages; an overflow
+page that two items refer to it does not see
+([#2522](https://github.com/OpenMaker-Dev/openmaker/issues/2522)): a
+write that removes both items fails as a page reached at two places,
+above, and one that removes one of them releases a page the other still
+refers to. On a tree whose pages agree the
+checks change nothing a write does, and cost comparisons: at most two
+keys a level for each leaf entered; for a leaf it copies whose bytes do
+not prove its keys' order, each key read whole once and compared with
+the one before; one comparison of two separators where a delete drops
+children whole; where a join takes in
+an emptied index page, the index pages down the edge it widens read and
+each of their separators compared; and in the walk one key where it
+crosses into a leaf and one for each item of a leaf whose bytes do not
+prove its keys' order; a shared subtree is marked passed in the lookup
+the walk makes of it anyway. Keys and separators a page holds whole are
+compared by its own bytes. Those that spill and share what their pages
+hold of them (their first 1,024 bytes) are read from their overflow
+pages to be compared, and on a tree of such keys the checks cost a
+write about half as much again
+([#2523](https://github.com/OpenMaker-Dev/openmaker/issues/2523)); a
+hosted file's keys are short paths, held whole. A seek past a leaf that holds nothing at
+or after its key reads the next leaf, which the lookup before did not.
+
 ### 2.7 The shape rules
 
 The shape of a tree, and so its root hash, is a function of the sequence
@@ -3269,7 +3388,9 @@ changes nothing the store holds.
   bytes differ or spill (a path is decoded only for an edit). An item of a
   shared subtree is in both versions, alike, and can be no edit: a node
   that differs, or that one version lacks, is in a leaf the draft wrote or
-  in one of V's that D no longer reaches. Where the rule puts a node again, the walk reads the
+  in one of V's that D no longer reaches. It holds what it reads to a
+  read's rules and fails as malformed where the pages disagree (2.6,
+  "What a write sees"). Where the rule puts a node again, the walk reads the
   whole of that node's subtree in D, shared pages included, as the rule
   needs it; whether V's node had children it asks of V by one seek. The
   walk reads the pages the draft wrote, the pages of V they replaced, and

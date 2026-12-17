@@ -3955,7 +3955,12 @@ versions alone, found by a walk that skips every subtree the two share
 the file. A node the operation wrote many times is in the entry once,
 and one it wrote as it was is not in it, unless it lies under a node
 whose kind or value changed: the put of a node that had children
-removes them, so each node still under it is put again. The server's
+removes them, so each node still under it is put again. A write holds
+the pages it enters to a read's rules (section 6.6) and fails as
+malformed where they disagree, as a read of the keys it touches does, so
+that its net edits are the change it made
+([server-storage-format.md](server-storage-format.md) 2.6, "What a write
+sees"; [#1656](https://github.com/OpenMaker-Dev/openmaker/issues/1656)). The server's
 operations read and write it through the store engine's backing of their
 transaction (section 5, "The operations' transaction"), which applies
 their writes to it in batches, when a read reaches them; debug builds run
