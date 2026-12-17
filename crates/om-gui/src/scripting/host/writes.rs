@@ -139,15 +139,38 @@ impl WorkerHost<'_> {
         if !capabilities.can_edit_related(field.occurrence, field.field) {
             return Err(ErrorCode(FIELD_LOCKED).into());
         }
-        let original = match target {
+        // The editor's original is the stored text, as when the user
+        // begins typing. Set Field's assignment to this field on a saved
+        // row stays the editor's baseline above it, as when typing over
+        // it (13.24): the window compares the entry with the assignment,
+        // and totals read after the insert take the entry (`saved_input`,
+        // [#1869](https://github.com/OpenMaker-Dev/openmaker/issues/1869)).
+        let (original, assigned) = match target {
             Target::Record(record) => {
+                let table = self
+                    .schema()
+                    .and_then(|schema| schema.table_of(field.occurrence))
+                    .ok_or(HostError::Error(ErrorCode::FIELD_MISSING))?
+                    .id;
                 let stored = self
-                    .file(|file| file.field_value(field.occurrence, record, field.field, 1))
-                    .and_then(Result::ok)
+                    .stored_values(table, record)
                     .ok_or(HostError::Unsupported)?;
-                Some(self.text(&stored))
+                let original = stored
+                    .get(field.field, 1)
+                    .map(|value| self.text(value))
+                    .unwrap_or_default();
+                let assigned = self
+                    .s
+                    .file
+                    .window
+                    .state
+                    .uncommitted
+                    .related
+                    .get(index)
+                    .and_then(|draft| draft.assigned_inputs.get(&field.field).cloned());
+                (Some(original), assigned)
             }
-            Target::Create | Target::Draft(_) => None,
+            Target::Create | Target::Draft(_) => (None, None),
         };
         self.write_field_to(field, value, Assignment::Other, Some(target))?;
         let state = &mut self.s.file.window.state;
@@ -156,6 +179,9 @@ impl WorkerHost<'_> {
             .related
             .get_mut(index)
             .ok_or(HostError::Unsupported)?;
+        if let Some(assigned) = assigned {
+            draft.assigned_inputs.insert(field.field, assigned);
+        }
         if let Some(original) = original {
             let written = draft.cells.get(&field.field).cloned();
             draft.inserted.insert(
