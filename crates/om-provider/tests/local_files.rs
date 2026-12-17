@@ -629,7 +629,12 @@ fn time_and_timestamp_lookups_copy_their_stored_text_in_a_local_file() {
 /// the commit refuses with 3, neither record changes, and the note still
 /// stores the unreadable byte. In `held-task-typed` a readable note's
 /// timestamp is typed with a two-digit year, which the lookup copies as the
-/// note stores it, with its four-digit year.
+/// note stores it, with its four-digit year. The `skipped` cases do the
+/// same with a four-digit-year rule on the note's timestamp and "Skip data
+/// entry validation", in the transaction's options or Commit's: the commit
+/// completes the year instead of refusing it, and so does the lookup, in
+/// either order. A Text field also copies the timestamp, and after a copy
+/// it holds what the note stores.
 #[test]
 fn time_lookups_refuse_what_they_cannot_copy_in_a_local_file() {
     use fixture::{BODY, NAME, NOTES, NOTES_OCCURRENCE, OCCURRENCE};
@@ -656,14 +661,30 @@ fn time_lookups_refuse_what_they_cannot_copy_in_a_local_file() {
         Ok::<_, Option<i32>>(page.records.iter().map(|r| r.id).collect::<Vec<_>>())
     };
     let unread = || OwnedNode::leaf(Vec::new(), vec![0x54]);
-    for (tag, when, made, copied, held) in [
-        ("unread", text_cell("13:45:30"), unread(), None, &[][..]),
+    // Where the transaction skips data entry validation; when it does,
+    // Notes::Made has a four-digit-year rule.
+    #[derive(Clone, Copy, PartialEq)]
+    enum Skip {
+        No,
+        Transaction,
+        Commit,
+    }
+    for (tag, when, made, copied, held, skip) in [
+        (
+            "unread",
+            text_cell("13:45:30"),
+            unread(),
+            None,
+            &[][..],
+            Skip::No,
+        ),
         (
             "held-note-first",
             text_cell("13:45:30"),
             unread(),
             None,
             &[("Body", Some("Hello")), ("Name", Some("Hello"))],
+            Skip::No,
         ),
         (
             "held-note-unchanged",
@@ -671,6 +692,7 @@ fn time_lookups_refuse_what_they_cannot_copy_in_a_local_file() {
             unread(),
             None,
             &[("Body", Some("Hi")), ("Name", Some("Hi"))],
+            Skip::No,
         ),
         (
             "held-task-first",
@@ -678,6 +700,7 @@ fn time_lookups_refuse_what_they_cannot_copy_in_a_local_file() {
             unread(),
             None,
             &[("Name", Some("Hello")), ("Body", Some("Hello"))],
+            Skip::No,
         ),
         (
             "held-task-clear",
@@ -685,6 +708,7 @@ fn time_lookups_refuse_what_they_cannot_copy_in_a_local_file() {
             unread(),
             None,
             &[("Name", Some("Hi")), ("Made", None)],
+            Skip::No,
         ),
         (
             "held-task-empty",
@@ -692,6 +716,7 @@ fn time_lookups_refuse_what_they_cannot_copy_in_a_local_file() {
             unread(),
             None,
             &[("Name", Some("Hi")), ("Made", Some(""))],
+            Skip::No,
         ),
         (
             "held-task-space",
@@ -699,6 +724,7 @@ fn time_lookups_refuse_what_they_cannot_copy_in_a_local_file() {
             unread(),
             None,
             &[("Name", Some("Hi")), ("Made", Some(" "))],
+            Skip::No,
         ),
         (
             "held-task-blank",
@@ -706,6 +732,7 @@ fn time_lookups_refuse_what_they_cannot_copy_in_a_local_file() {
             unread(),
             None,
             &[("Name", Some("Hi")), ("Made", Some("\t \u{3000}"))],
+            Skip::No,
         ),
         (
             "held-task-typed",
@@ -713,6 +740,7 @@ fn time_lookups_refuse_what_they_cannot_copy_in_a_local_file() {
             text_cell("1/1/2020 12:00:00"),
             Some(("13:30", "1/2/2026 1:30 PM")),
             &[("Name", Some("Hi")), ("Made", Some("1/2/26 13:30:00"))],
+            Skip::No,
         ),
         (
             "unkeyed",
@@ -720,6 +748,7 @@ fn time_lookups_refuse_what_they_cannot_copy_in_a_local_file() {
             text_cell("1/2/2026 13:30"),
             None,
             &[],
+            Skip::No,
         ),
         (
             "kept",
@@ -727,12 +756,46 @@ fn time_lookups_refuse_what_they_cannot_copy_in_a_local_file() {
             text_cell("1/2/2026 13:30"),
             Some(("13:30", "1/2/2026 13:30")),
             &[],
+            Skip::No,
+        ),
+        (
+            "skipped-task-first",
+            text_cell("13:30"),
+            text_cell("1/1/2020 12:00:00"),
+            Some(("13:30", "1/2/2026 1:30 PM")),
+            &[("Name", Some("Hi")), ("Made", Some("1/2/26 13:30:00"))],
+            Skip::Transaction,
+        ),
+        (
+            "skipped-note-first",
+            text_cell("13:30"),
+            text_cell("1/1/2020 12:00:00"),
+            Some(("13:30", "1/2/2026 1:30 PM")),
+            &[("Made", Some("1/2/26 13:30:00")), ("Name", Some("Hi"))],
+            Skip::Transaction,
+        ),
+        (
+            "skipped-at-commit",
+            text_cell("13:30"),
+            text_cell("1/1/2020 12:00:00"),
+            Some(("13:30", "1/2/2026 1:30 PM")),
+            &[("Name", Some("Hi")), ("Made", Some("1/2/26 13:30:00"))],
+            Skip::Commit,
+        ),
+        (
+            "skipped-at-commit-note-first",
+            text_cell("13:30"),
+            text_cell("1/1/2020 12:00:00"),
+            Some(("13:30", "1/2/2026 1:30 PM")),
+            &[("Made", Some("1/2/26 13:30:00")), ("Name", Some("Hi"))],
+            Skip::Commit,
         ),
     ] {
         let unread_source = made == unread();
         let path = folder.file(&format!("{tag}.fmp12"), PASSWORD, |root| {
             fixture::add_field(root, NOTES, WHEN, "When", 1, 4, 0, 0, 0);
-            fixture::add_field(root, NOTES, MADE, "Made", 1, 5, 0, 0, 0);
+            let year_rule = if skip == Skip::No { 0 } else { 0x2000 };
+            fixture::add_field(root, NOTES, MADE, "Made", 1, 5, 0, 0, year_rule);
             let notes = om_hbam::slot::uint_segment(NOTES);
             let note = om_hbam::serial::encode(1);
             for (field, cell) in [(WHEN, when), (MADE, made)] {
@@ -745,6 +808,7 @@ fn time_lookups_refuse_what_they_cannot_copy_in_a_local_file() {
             for (id, name, data_type, copied, held) in [
                 (30, "NoteAt", 4, WHEN, "9:30:00"),
                 (32, "NoteMade", 5, MADE, "1/1/2020 12:00:00"),
+                (33, "NoteMadeText", 1, MADE, "1/1/2020 12:00:00"),
             ] {
                 fixture::add_field(root, TABLE, id, name, 1, data_type, 0, 0x400, 0);
                 let lookup = Lookup {
@@ -773,9 +837,11 @@ fn time_lookups_refuse_what_they_cannot_copy_in_a_local_file() {
         let written = if held.is_empty() {
             provider.update_record(tasks, 2, name("Hi")).map(drop)
         } else {
-            provider
-                .begin_transaction(TransactionOptions::default())
-                .unwrap();
+            let options = TransactionOptions {
+                skip_validation: skip == Skip::Transaction,
+                ..TransactionOptions::default()
+            };
+            provider.begin_transaction(options).unwrap();
             for &(field, value) in held {
                 let (layout, record) = match field {
                     "Name" => (tasks, 2),
@@ -784,7 +850,7 @@ fn time_lookups_refuse_what_they_cannot_copy_in_a_local_file() {
                 let change = FieldChanges::from([(field.to_owned(), value.map(str::to_owned))]);
                 provider.update_record(layout, record, change).unwrap();
             }
-            provider.commit_transaction(false)
+            provider.commit_transaction(skip == Skip::Commit)
         };
         match copied {
             None => assert_eq!(written.map_err(|e| e.code), Err(Some(3)), "{tag}"),
@@ -802,12 +868,15 @@ fn time_lookups_refuse_what_they_cannot_copy_in_a_local_file() {
             None => ("Ship", "9:30:00", "1/1/2020 12:00:00"),
         };
         assert_eq!(
-            ["Name", "NoteAt", "NoteMade"].map(|field| text(&page, 2, field)),
-            [Some(named), Some(at), Some(made)],
+            ["Name", "NoteAt", "NoteMade", "NoteMadeText"].map(|field| text(&page, 2, field)),
+            [Some(named), Some(at), Some(made), Some(made)],
             "{tag}"
         );
         let page = provider.records(notes, 0, 10).unwrap();
         assert_eq!(text(&page, 1, "Body"), Some("Hi"), "{tag}");
+        if copied.is_some() {
+            assert_eq!(text(&page, 1, "Made"), Some(made), "{tag}");
+        }
         let at = if copied.is_some() { "13:30" } else { "9:30" };
         assert_eq!(
             find(&mut provider, tasks, "NoteAt", at),

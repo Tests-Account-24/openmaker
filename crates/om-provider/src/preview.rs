@@ -803,7 +803,7 @@ impl NativeProvider {
         let mut cells = record.cells.clone();
         for cell in &record.typed {
             if let Some(Some(text)) = cells.get_mut(cell) {
-                match plan.typed_text(*cell, text) {
+                match plan.typed_text(*cell, text, Entry::default()) {
                     Ok(stored) => *text = stored,
                     Err(_) => return Ok(None),
                 }
@@ -992,7 +992,7 @@ impl NativeProvider {
         let mut cells = write.cells.clone();
         for cell in &write.typed {
             if let Some(Some(text)) = cells.get_mut(cell) {
-                match plan.typed_text(*cell, text) {
+                match plan.typed_text(*cell, text, Entry::default()) {
                     Ok(stored) => *text = stored,
                     Err(_) => return Ok(None),
                 }

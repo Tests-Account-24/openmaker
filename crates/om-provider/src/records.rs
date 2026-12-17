@@ -2297,7 +2297,9 @@ impl NativeProvider {
         cell: u64,
         text: &str,
     ) -> Result<String, DataError> {
-        let stored = self.entry_plan(table)?.typed_text(cell, text)?;
+        let stored = self
+            .entry_plan(table)?
+            .typed_text(cell, text, Entry::default())?;
         self.check_entry_by(table, cell, &stored, Entry::default())?;
         Ok(stored)
     }

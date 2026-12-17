@@ -1498,20 +1498,27 @@ impl NativeProvider {
     /// see them (`HeldRecords`, #187): a new record's held cells (the
     /// serial numbers New Record took among them), an edited or imported
     /// one's stored record with what is held over it, a deleted one
-    /// deleted. Nothing is committed; `None` when there are none.
+    /// deleted. Typed cells are read by the rules known before Commit
+    /// (`held_entry`); the commit reads them again with its own. Nothing
+    /// is committed; `None` when there are none.
     fn held_records(
         &mut self,
         changes: Vec<HeldChange>,
     ) -> Result<Option<std::sync::Arc<HeldRecords>>, DataError> {
-        self.held_records_over(None, changes)
+        self.held_records_over(None, changes, self.held_entry())
     }
 
     /// [`Self::held_records`] over `base`, records of other tables held
-    /// elsewhere (another participant's in the same save, #1167).
+    /// elsewhere (another participant's in the same save, #1167), with
+    /// typed cells read by the rules `entry` checks. At Commit they are the
+    /// commit's own: its "Skip data entry validation" decides whether a
+    /// four-digit-year rule refuses `1/2/26` or the year is completed, so
+    /// the row holds what the commit stores.
     fn held_records_over(
         &mut self,
         base: Option<&HeldRecords>,
         changes: Vec<HeldChange>,
+        entry: Entry,
     ) -> Result<Option<std::sync::Arc<HeldRecords>>, DataError> {
         if changes.is_empty() {
             return Ok(base
@@ -1570,7 +1577,7 @@ impl NativeProvider {
                                 slot.insert(self.table_plan(table)?.1)
                             }
                         };
-                        match plan.typed_text(cell, &text) {
+                        match plan.typed_text(cell, &text, entry) {
                             Ok(stored) => Some(stored),
                             // Text the commit refuses (500, 501) replaces
                             // nothing.
@@ -4540,7 +4547,7 @@ impl NativeProvider {
         // Over the other participants' records, final once prepared: their
         // tables are related files', never this file's own (#1167).
         let mut overlay =
-            self.held_records_over(others, Self::held_of(transaction, &read_tables))?;
+            self.held_records_over(others, Self::held_of(transaction, &read_tables), entry)?;
         // Literal held cells are already visible. Only values the rules
         // may still compute are unknown until their immutable row is ready.
         let mut inputs = BTreeMap::new();

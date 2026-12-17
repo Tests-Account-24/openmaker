@@ -2791,7 +2791,10 @@ the starting occurrence, must be as FileMaker Pro writes them. It holds:
   a server lookup of a styled Text cell refuses with 3. On the desktop a
   lookup reads a cell the transaction holds as the commit stores it:
   text typed into a date, time or timestamp field as data entry reads
-  it. A related date,
+  it, checked by the rules the commit checks. With "Skip data entry
+  validation", the transaction's or Commit's, `1/2/26` typed into a
+  field with a four-digit-year rule is copied with its year completed,
+  as the commit stores it. A related date,
   time or timestamp field holding text that is not of its type refuses
   the write with error 3
   (the desktop reads it as an invalid date or as text, OpenMaker

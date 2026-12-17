@@ -6105,13 +6105,15 @@ impl RecordPlan {
     }
 
     /// The text `text` a user typed into `cell` (a field or one of its
-    /// repetitions) stores, as a user's write stores it: a date, time or
-    /// timestamp read the way data entry reads it (`typing`), refused when
-    /// it does not parse; other types as typed. For a record a script
-    /// writes that the user typed into (`ScriptWrite::typed`).
-    pub fn typed_text(&self, cell: u64, text: &str) -> Result<String, DataError> {
+    /// repetitions) stores, as a user's write with `entry`'s rules stores
+    /// it: a date, time or timestamp read the way data entry reads it
+    /// (`typing`), refused when it does not parse or breaks a four-digit-year
+    /// rule `entry` checks; other types as typed. For a record a script
+    /// writes that the user typed into (`ScriptWrite::typed`), and a
+    /// transaction's held typing as its commit stores it.
+    pub fn typed_text(&self, cell: u64, text: &str, entry: Entry) -> Result<String, DataError> {
         match self.cell_field(cell) {
-            Some((field, _)) => self.typed(&self.fields[&field], text, Entry::default()),
+            Some((field, _)) => self.typed(&self.fields[&field], text, entry),
             None => Ok(text.to_owned()),
         }
     }
