@@ -23,7 +23,11 @@
 //! the rows' root hashes are bound to the state there, and every page to a
 //! row's hash by its parents' hashes. A row's hash that equals a root the
 //! member holds under that name is bound by nothing else, since the member
-//! then keeps its own tree and asks for nothing.
+//! then keeps its own tree and asks for nothing. A row for the position
+//! the member asks for next whose name does not sort after the rows it took
+//! drops the copy too: those rows, or that row, are not the offer's table,
+//! and the table would never be whole to be compared (a copy continued
+//! under a new offer of the same state keeps the rows it took).
 //!
 //! Everything a leader sends is input from the network: a region is
 //! rebuilt and checked as a read checks a page, its hash compared with
@@ -402,6 +406,11 @@ impl From<CopyError> for CopyFault {
 /// Why a copy whose table does not have the offer's digest is dropped.
 pub const TABLE_DIFFERS: &str = "the table's rows do not have the digest the offer gave";
 
+/// Why a copy given a row, for the position it asked for next, that does
+/// not sort after the rows it took is dropped.
+pub const ROWS_OUT_OF_ORDER: &str =
+    "a row for the next position does not sort after the rows the copy took";
+
 /// The pages in use in `pages`: every page the file has that is not free,
 /// whichever versions hold it.
 fn in_use(pages: &PageFile) -> u64 {
@@ -639,8 +648,9 @@ impl Receiving {
 
     /// Takes what an answer gives: rows in order, and pages asked for, each
     /// checked (module docs). What fails a check, or was not asked for, is
-    /// passed over and counted. An error of the page file, or a table
-    /// whose digest is not the offer's, ends the copy.
+    /// passed over and counted. An error of the page file, a row for the
+    /// position asked next that does not sort after the rows taken, or a
+    /// table whose digest is not the offer's, ends the copy.
     pub fn take(&mut self, give: &Give) -> Result<Taken, CopyFault> {
         let mut taken = Taken::default();
         for row in &give.rows {
@@ -681,12 +691,18 @@ impl Receiving {
 
     /// The next row of the table: its tree's root is kept, when the member
     /// holds a tree of that name with that root, whole and checked, or
-    /// asked for.
+    /// asked for. A row for that position whose name does not sort after
+    /// the rows taken ends the copy (module docs).
     fn row(&mut self, row: &Row) -> Result<bool, CopyFault> {
-        if self.rows.len() >= self.trees as usize
-            || self.rows.last().is_some_and(|(n, _)| *n >= row.name)
-        {
+        if self.rows.len() >= self.trees as usize {
             return Ok(false);
+        }
+        // The rows taken, or this one, are not the offer's table: passed
+        // over, the copy asked for this position for ever, and a copy
+        // continued under a new offer of the same state kept the rows
+        // across every pin (the re-check of #1896's round 6, finding 1).
+        if self.rows.last().is_some_and(|(n, _)| *n >= row.name) {
+            return Err(CopyFault::State(ROWS_OUT_OF_ORDER));
         }
         let place = Place {
             tree: row.index,

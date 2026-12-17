@@ -5366,9 +5366,10 @@ is marked as OpenMaker's decision, with its reason.
   from the first; a table that takes longer than a pin to give then never
   got past the rows its first pin took (the narrow re-check of round 4: at
   40,960 trees and a five-tick round trip, 160 answers of rows against a
-  pin of 128). A row damaged on the way holds no later copy back: the
-  digest drops the copy as its table is taken (below, "The walk"), and the
-  next offer begins again from the first row.
+  pin of 128). A row damaged on the way holds no later copy back: a row
+  that breaks the order of the rows taken drops the copy, and so does the
+  digest once the table is whole (below, "The walk"); the next offer
+  begins again from the first row.
 
   What a copy needs, and the limit left. The member keeps one request
   outstanding. Its table of `T` trees takes `T / 256` answers; the pages
@@ -5445,8 +5446,15 @@ is marked as OpenMaker's decision, with its reason.
   the digest over the offer's entry, format and count and the rows it
   took, and a digest other than the offer's drops the copy, what it took
   given back; the leader's next offer begins again from the first row.
-  The digest holds against a row or an answer changed, delayed, replayed
-  or mixed from another copy on the way, from an honest leader. It does
+  Before that, a row given for the position the member asks for next
+  whose name does not sort after the rows it took drops the copy the same
+  way: those rows, or that row, are not the offer's table. Passed over,
+  the member asked for that position for ever, and never held the whole
+  table to compare: a row's name changed on the way, still in order within
+  its answer and past the next answer's first row, held a continued copy
+  back across every pin (the re-check of #1896's round 6). The digest
+  holds against a row or an answer changed, delayed, replayed or mixed
+  from another copy on the way, from an honest leader. It does
   not hold against a leader that computes it over a wrong table or entry
   (section 7.1, "Trust"): the install's checks of the staged state do
   (below).

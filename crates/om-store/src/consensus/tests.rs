@@ -827,6 +827,9 @@ struct World {
     /// rows has the first row whose name its member holds under another
     /// root given that member's own root's hash ([`World::own_root`]).
     own_root_rows: bool,
+    /// A fixed schedule's fault: the next answer of a copy whose rows begin
+    /// at the table's first is damaged as it is sent, once ([`RowDamage`]).
+    row_damage: Option<RowDamage>,
     /// A fixed schedule's fault: the next answer of a copy that carries
     /// rows is held back here, for the schedule to deliver when it will.
     hold_rows: bool,
@@ -963,6 +966,7 @@ impl World {
                 r.one_in(2).then_some(r)
             },
             own_root_rows: false,
+            row_damage: None,
             hold_rows: false,
             held_give: None,
             lose_wants: false,
@@ -1569,6 +1573,12 @@ impl World {
                             let to = self.who(m.to);
                             if self.own_root(to, give).is_none() {
                                 self.own_root_rows = true;
+                            }
+                        }
+                        if give.rows.first().is_some_and(|r| r.index == 0) {
+                            if let Some(damage) = self.row_damage.take() {
+                                let to = self.who(m.to);
+                                self.damage_rows(to, give, damage);
                             }
                         }
                     }
@@ -3489,6 +3499,37 @@ impl World {
         give.rows[k].hash = hash;
         self.cov.own_root_damage += 1;
         Some(k)
+    }
+
+    /// Damages the rows of `give`, an answer to member `to`, as `damage`
+    /// says: a fixed schedule's one fault of a kind [`World::tamper`] draws.
+    fn damage_rows(&mut self, to: usize, give: &mut crate::copy::Give, damage: RowDamage) {
+        let last = give.rows.len() - 1;
+        match damage {
+            RowDamage::Name => {
+                let mut name = give.rows[last].name.as_bytes().to_vec();
+                name[0] ^= 0x10;
+                give.rows[last].name = TreeName::new(name).expect("a name of the same length");
+            }
+            RowDamage::Hash => give.rows[last].hash.0[0] ^= 1,
+            RowDamage::Position => give.rows[1].index ^= 1 << 4,
+            RowDamage::LastLeftOut => {
+                give.rows.pop();
+            }
+            RowDamage::FirstLeftOut => {
+                give.rows.remove(0);
+            }
+            RowDamage::OwnRoot => {
+                assert!(
+                    self.own_root(to, give).is_some(),
+                    "no row to give an own root"
+                );
+            }
+            RowDamage::Mixed(rows) => {
+                let n = rows.len().min(give.rows.len());
+                give.rows[..n].clone_from_slice(&rows[..n]);
+            }
+        }
     }
 
     /// Member `i`'s state at entry `at`, once it installed the state there
@@ -10344,6 +10385,250 @@ fn rows_of_an_earlier_copy(plant: Option<Plant>) -> Outcome<World> {
 #[test]
 fn rows_of_an_earlier_copy_are_bound_out_by_the_table_s_digest() {
     rows_of_an_earlier_copy(None).unwrap_or_else(|e| panic!("{e}"));
+}
+
+/// One fault of a kind the simulator draws for an answer's rows
+/// ([`World::tamper`]), given by a fixed schedule to the first answer of a
+/// copy's rows ([`World::row_damage`], [`damaged_first_answer`]).
+#[derive(Clone)]
+enum RowDamage {
+    /// The first byte of the answer's last row's name, its bit 0x10: the
+    /// re-check's case (`file:` to `vile:`), a name that still sorts within
+    /// the answer, and after the first row of the next.
+    Name,
+    /// A bit of the answer's last row's root hash.
+    Hash,
+    /// The position of the answer's second row.
+    Position,
+    /// The answer's last row left out.
+    LastLeftOut,
+    /// The answer's first row left out.
+    FirstLeftOut,
+    /// The first row whose tree the member holds under another root given
+    /// that root's hash ([`World::own_root`]).
+    OwnRoot,
+    /// The answer's rows replaced by another copy's at the same positions.
+    /// [`damaged_first_answer`] gives the rows: those a copy of the
+    /// leader's state before its file changed gives first.
+    Mixed(Vec<crate::copy::Row>),
+}
+
+impl RowDamage {
+    /// The kind, as [`World::tamper`] counts it.
+    fn kind(&self) -> &'static str {
+        match self {
+            RowDamage::Name => "a row's name",
+            RowDamage::Hash => "a row's hash",
+            RowDamage::Position => "a row's position",
+            RowDamage::LastLeftOut => "a row left out, the last",
+            RowDamage::FirstLeftOut => "a row left out, the first",
+            RowDamage::OwnRoot => "a row given the member's own root",
+            RowDamage::Mixed(_) => "rows mixed with another copy's",
+        }
+    }
+}
+
+/// What [`damaged_first_answer`] saw: the leader's pins the member's copy
+/// took, and the member's copies dropped for the table's digest, and for
+/// any other reason, each reason.
+#[derive(Debug)]
+struct Damaged {
+    pins: u64,
+    digest: usize,
+    other: Vec<String>,
+}
+
+/// The re-check of #1896's round 6, its first finding, as a fixed
+/// schedule, and the same fixture with each other kind of damage the
+/// simulator draws for an answer's rows. Of three, A leads term 1 with B
+/// and M, an election timeout of 40 ticks, a heartbeat of 1 and a pin of 4
+/// election timeouts, scaled ([`World::pin_timeouts`]); 256 files are added
+/// and committed everywhere, so that A's table has 257 rows, the 256
+/// files' and the store tree's, and its first answer of rows carries the
+/// files' alone. M stops; A changes one file, and A and B commit entries
+/// that change no file and checkpoint until A's log no longer reaches M's.
+/// A's checkpoint stays as it is from then on. M starts again and copies
+/// A's state: the first answer of its rows is damaged once, as `damage`
+/// says, and every message from then on is delivered as it was sent. M
+/// must catch up within `pins` of A's pins.
+fn damaged_first_answer(damage: RowDamage, pins: u64) -> Outcome<(World, Damaged)> {
+    let (a, b, m) = (0, 1, 2);
+    let mut w = World::scripted_with(3, None, 64, (40, 1));
+    let election = w.timing.0;
+    w.pin_timeouts = Some(4);
+    for i in 0..3 {
+        w.restart(i)?;
+    }
+    w.win(a, &[b, m])?;
+    w.exchange(a, &[b, m])?;
+    let mut files = Vec::new();
+    for k in 0..256u32 {
+        let added = Payload::File(FileEvent::Added {
+            name: format!("file {k}").into_bytes(),
+            flags: 0,
+            page0: vec![7; 16],
+        });
+        w.write(a, added)?;
+        files.push(w.core_of(a).last().index);
+        if k % 32 == 31 {
+            w.exchange(a, &[b, m])?;
+        }
+    }
+    w.tick_member(a, 1)?;
+    w.exchange(a, &[b, m])?;
+    // The rows a copy of A's state now gives first: the files', which M
+    // holds too.
+    let earlier: Vec<crate::copy::Row> = w.nodes[a]
+        .member
+        .as_ref()
+        .unwrap()
+        .store
+        .root_hashes()
+        .into_iter()
+        .take(256)
+        .enumerate()
+        .map(|(i, (name, hash))| crate::copy::Row {
+            index: i as u32,
+            name,
+            hash,
+        })
+        .collect();
+    let damage = match damage {
+        RowDamage::Mixed(_) => RowDamage::Mixed(earlier),
+        other => other,
+    };
+    // M stops; A changes a file, and A and B commit entries that change no
+    // file's tree, and checkpoint.
+    w.nodes[m].member = None;
+    w.nodes[m].sim.crash(Fates::KeepAll);
+    w.take(|_, f, t| f == m || t == m);
+    assert!(w.nodes[a]
+        .member
+        .as_mut()
+        .unwrap()
+        .propose(files[100], copy_change(1)));
+    w.drain(a)?;
+    w.exchange(a, &[b])?;
+    let quiet = |w: &mut World, n: usize| -> Outcome {
+        for _ in 0..n {
+            let nothing = Payload::Change(Change::default());
+            assert!(w.nodes[a]
+                .member
+                .as_mut()
+                .unwrap()
+                .propose(files[0], nothing));
+            w.drain(a)?;
+            w.exchange(a, &[b])?;
+        }
+        w.tick_member(a, 1)?;
+        w.exchange(a, &[b])?;
+        w.take(|_, _, t| t == m);
+        Ok(())
+    };
+    let last = w.core_of(a).last().index;
+    for _ in 0..8 {
+        quiet(&mut w, 40)?;
+        w.checkpoint(a)?;
+        w.checkpoint(b)?;
+        if w.base_of(a) > last + 1 {
+            break;
+        }
+    }
+    assert!(
+        w.base_of(a) > last + 1,
+        "A's log still reaches M's: base {}",
+        w.base_of(a)
+    );
+    // M starts again; the first answer of its rows is damaged.
+    let offered = w.core_of(a).copies;
+    w.row_damage = Some(damage.clone());
+    w.nodes[m].sim.restart();
+    w.open(m)?;
+    let caught_up = |w: &World| {
+        let l = &w.nodes[a].member.as_ref().unwrap().core;
+        w.nodes[m].member.as_ref().is_some_and(|x| {
+            x.core.published() >= l.committed()
+                && x.core.receiving().is_none()
+                && !l.behind().contains(&x.core.me())
+        })
+    };
+    let pin = w.pin_timeouts.unwrap() * election;
+    let done = w.run_until(20 * election + pins * pin, caught_up)?;
+    let store = &w.nodes[m].member.as_ref().unwrap().store;
+    let progress = store.copy_progress();
+    let drops = store.copy_drops();
+    let seen = Damaged {
+        pins: w.core_of(a).copies - offered,
+        digest: drops
+            .iter()
+            .filter(|d| *d == crate::copy::TABLE_DIFFERS)
+            .count(),
+        other: drops
+            .iter()
+            .filter(|d| *d != crate::copy::TABLE_DIFFERS)
+            .cloned()
+            .collect(),
+    };
+    if w.row_damage.is_some() {
+        return Err(w.fail(
+            Check::Settle,
+            format!("{}: no answer was damaged", damage.kind()),
+        ));
+    }
+    if !done || seen.pins > pins {
+        let receiving = w.core_of(m).receiving().map(|r| r.copy);
+        return Err(w.fail(
+            Check::Settle,
+            format!(
+                "{}: M did not catch up within {pins} pins: {seen:?}, copy {receiving:?}, \
+                 progress {progress:?}",
+                damage.kind()
+            ),
+        ));
+    }
+    if w.cov.installs != 1 {
+        return Err(w.fail(Check::Settle, "M did not install once"));
+    }
+    Ok((w, seen))
+}
+
+/// [`damaged_first_answer`] in each kind of damage: M catches up within
+/// the pin its copy began in. A row's name that sorts after the next
+/// answer's first row (the re-check's case) drops the copy at that row, and
+/// the leader's next offer, of the same pin, begins it again from the first
+/// row; `40c5315df`'s code passed that row over, and M stayed behind for
+/// 17 pins, until the schedule's check of progress failed. A row's hash, a
+/// row given M's own root and rows of another copy drop the copy by its
+/// digest once the second answer makes the table whole; an answer whose
+/// rows are out of position is passed over whole, and one with a row left
+/// out is taken up to it.
+#[test]
+fn a_long_table_s_first_answer_damaged_holds_no_copy_back() {
+    use crate::copy::ROWS_OUT_OF_ORDER;
+    // The damage, and M's copies dropped for the digest and for the order.
+    let kinds = [
+        (RowDamage::Name, 0, 1),
+        (RowDamage::Hash, 1, 0),
+        (RowDamage::Position, 0, 0),
+        (RowDamage::LastLeftOut, 0, 0),
+        (RowDamage::FirstLeftOut, 0, 0),
+        (RowDamage::OwnRoot, 1, 0),
+        (RowDamage::Mixed(Vec::new()), 1, 0),
+    ];
+    for (damage, digest, order) in kinds {
+        let (_, seen) = damaged_first_answer(damage.clone(), 1).unwrap_or_else(|e| panic!("{e}"));
+        let ordered = seen
+            .other
+            .iter()
+            .filter(|d| *d == ROWS_OUT_OF_ORDER)
+            .count();
+        assert_eq!(
+            (seen.pins, seen.digest, ordered, seen.other.len()),
+            (1, digest, order, order),
+            "{}: {seen:?}",
+            damage.kind()
+        );
+    }
 }
 
 /// The messages of a copy keep their bounds (section 7.5, "State, as
