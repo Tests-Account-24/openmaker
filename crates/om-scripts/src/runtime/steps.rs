@@ -227,10 +227,9 @@ impl Runtime {
 
     /// Exit Script (script-runtime.md 3.4).
     fn exit_script(&mut self, host: &mut dyn ScriptHost, step: &ScriptStep) -> Exec {
-        let result = if step.has_flag(flag::CALCULATION) {
-            self.eval_slot(host, step, 0).map(|e| e.value)
-        } else {
-            None
+        let (result, literal) = match step.has_flag(flag::CALCULATION) {
+            true => self.eval_slot_literal(host, step, 0).unzip(),
+            false => (None, None),
         };
         if matches!(
             self.stack.last().map(|f| &f.kind),
@@ -256,7 +255,11 @@ impl Runtime {
                 .rposition(|f| matches!(f.kind, FrameKind::Script { .. }));
             match caller {
                 _ if is_final => self.final_result = Some(value.clone()),
-                Some(i) => self.stack[i].result = Some(FrameValue::calculated(host, value.clone())),
+                Some(i) => {
+                    let literal = literal.unwrap_or_default();
+                    self.stack[i].result =
+                        Some(FrameValue::evaluated(host, value.clone(), literal));
+                }
                 None => {}
             }
         }
@@ -616,8 +619,8 @@ impl Runtime {
             Some(FrameKind::Step { parameter, .. }) => Some(parameter.clone()),
             _ => None,
         };
-        let parameter = match self.eval_slot(host, step, 0) {
-            Some(e) => Some(FrameValue::calculated(host, e.value)),
+        let parameter = match self.eval_slot_literal(host, step, 0) {
+            Some((value, literal)) => Some(FrameValue::evaluated(host, value, literal)),
             None => button.clone().flatten(),
         };
         let parent_full_access = self.stack.last().is_some_and(|f| f.full_access);

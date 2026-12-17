@@ -307,6 +307,9 @@ pub(crate) struct WorkerHost<'a> {
     /// host performs a step itself ([`Self::lend`]): the rows of the report
     /// it prints read them (#596).
     lent: Option<(Variables, Variables)>,
+    /// The running script's `Get` answers at that step, which the report's
+    /// rules read (`ScriptName`, `ScriptParameter`, `LastError`...).
+    lent_script: Option<om_data::runtime::ScriptState>,
     /// A calculation of this step read a field the provider refused.
     unavailable_read: std::cell::Cell<bool>,
     /// The step which may create or commit a record in this window.
@@ -340,6 +343,7 @@ impl<'a> WorkerHost<'a> {
             report_session: None,
             report_object: None,
             lent: None,
+            lent_script: None,
             unavailable_read: std::cell::Cell::new(false),
             commit_scope: None,
             last_locals: None,
@@ -351,17 +355,24 @@ impl<'a> WorkerHost<'a> {
     /// rows of a report it prints read and set (`CalcHost::variables`),
     /// and give the script what they hold after it. The script's own are
     /// left as they were until then, so a step that unwinds (a panic the
-    /// worker recovers from) loses no variable.
+    /// worker recovers from) loses no variable. The report's rules read
+    /// the script's `Get` answers as they were when the step began.
     pub(super) fn lend<R>(
         &mut self,
         variables: om_data::runtime::StepVariables<'_>,
         step: impl FnOnce(&mut Self) -> R,
     ) -> R {
-        let copies = (variables.locals.clone(), variables.globals.clone());
-        let outer = self.lent.replace(copies);
+        let om_data::runtime::StepVariables {
+            locals,
+            globals,
+            script,
+        } = variables;
+        let outer = self.lent.replace((locals.clone(), globals.clone()));
+        let outer_script = self.lent_script.replace(script);
         let result = step(self);
-        if let Some((locals, globals)) = std::mem::replace(&mut self.lent, outer) {
-            (*variables.locals, *variables.globals) = (locals, globals);
+        self.lent_script = outer_script;
+        if let Some((lent_locals, lent_globals)) = std::mem::replace(&mut self.lent, outer) {
+            (*locals, *globals) = (lent_locals, lent_globals);
         }
         result
     }
@@ -5904,6 +5915,7 @@ impl Navigation for WorkerHost<'_> {
                         selected: &found,
                         occurrence: *occurrence,
                         schema,
+                        output: false,
                     },
                 ),
                 // Without records only a report of no record content plans.

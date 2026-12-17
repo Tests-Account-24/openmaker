@@ -35,13 +35,9 @@ struct Server {
     /// Signed (7), an unstored calculation of a `$$` and a `$` variable,
     /// Queried (8), which reads a row's Signed through ExecuteSQL,
     /// Rated (14) and RatedTotal (15), for a variable-dependent total,
-    /// Stamped (16), which reads `Get ( ScriptName )`, Restamped (17), which
-    /// reads a row's Stamped through ExecuteSQL, PanelLength (18), the
-    /// length of `Get ( TriggerCurrentPanel )`, Secret (19), stored and
-    /// unavailable on every row, Remembered (21), which keeps Restamped's
-    /// query in `$$remember`, FirstCaption (23), the first record's Text
-    /// and Numbered (22, `Get ( RecordNumber )`), and Recorded (24), which
-    /// keeps the row's `Get ( RecordID )` in `$$remember`.
+    /// Stamped (16), which reads `Get ( ScriptName )`, Counted (17), which
+    /// counts its evaluations in `$$counter`, and Secret (19), stored and
+    /// unavailable on every row.
     report_variables: bool,
     scripts: BTreeMap<String, Vec<Script>>,
     rows: BTreeMap<String, String>,
@@ -223,34 +219,9 @@ impl Provider {
                 ),
                 (
                     17,
-                    "Restamped",
+                    "Counted",
                     ValueType::Text,
-                    r#"GetValue ( ExecuteSQL ( "SELECT \"Stamped\" FROM \"Rows\"" ; "" ; "" ) ; 1 )"#,
-                ),
-                (
-                    18,
-                    "PanelLength",
-                    ValueType::Number,
-                    "Length ( Get ( TriggerCurrentPanel ) )",
-                ),
-                (
-                    21,
-                    "Remembered",
-                    ValueType::Text,
-                    r#"Let ( $$remember = GetValue ( ExecuteSQL ( "SELECT \"Stamped\" FROM \"Rows\"" ; "" ; "" ) ; 1 ) ; "Safe" )"#,
-                ),
-                (22, "Numbered", ValueType::Number, "Get ( RecordNumber )"),
-                (
-                    23,
-                    "FirstCaption",
-                    ValueType::Text,
-                    r#"GetNthRecord ( Text ; 1 ) & " / record " & GetNthRecord ( Numbered ; 1 )"#,
-                ),
-                (
-                    24,
-                    "Recorded",
-                    ValueType::Text,
-                    r#"Let ( $$remember = Get ( RecordID ) ; "Safe" )"#,
+                    r#"Let ( $$counter = $$counter + 1 ; "Count " & $$counter )"#,
                 ),
             ] {
                 let mut cx = om_data::formula::Context::new(schema.names());

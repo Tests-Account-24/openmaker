@@ -116,6 +116,25 @@ impl ScriptState {
             _ => None,
         }
     }
+
+    /// Whether a report may rely on the answer to `Get ( selector )`
+    /// before it prints
+    /// ([#1366](https://github.com/OpenMaker-Dev/openmaker/issues/1366)):
+    /// it comes from the runtime's own state, not from a calculation whose
+    /// reads the report cannot see. A parameter or result is proved only
+    /// when absent or produced by a literal that Perform Script or Exit
+    /// Script evaluated; the session identifier, which Set Session
+    /// Identifier calculates, never is.
+    pub fn proven(&self, selector: u8) -> bool {
+        use selector::*;
+        let literal = |v: &Option<Arc<FrameValue>>| v.as_ref().is_none_or(|v| v.literal);
+        match selector {
+            SCRIPT_PARAMETER => literal(&self.parameter),
+            SCRIPT_RESULT => literal(&self.result),
+            SESSION_IDENTIFIER => false,
+            _ => true,
+        }
+    }
 }
 
 /// [`CalcHost`] over a [`ScriptHost`] with the runtime's variables and

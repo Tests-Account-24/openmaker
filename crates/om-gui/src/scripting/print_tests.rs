@@ -380,7 +380,8 @@ fn desktop_print_commit_veto_and_external_trigger_resume_owning_window() {
         );
         // Print, held for the trigger, prints with the script's variables
         // when the trigger lets it (#596), and its Get answers: the text
-        // hides after the subscript's result "Private" (#1366).
+        // hides after the subscript's result "Private"
+        // ([#1366](https://github.com/OpenMaker-Dev/openmaker/issues/1366)).
         let mut document = pdf_tests::signed_document();
         document.layout.triggers = vec![external_trigger(TriggerEvent::RecordCommit)];
         let text = &mut document.layout.objects.objects[2];

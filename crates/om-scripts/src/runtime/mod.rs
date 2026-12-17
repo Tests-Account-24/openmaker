@@ -306,6 +306,11 @@ impl StepLocation {
 pub(crate) struct FrameValue {
     value: Value,
     unavailable: bool,
+    /// Perform Script's parameter or Exit Script's result calculation is a
+    /// single literal that evaluated without error, so the value carries
+    /// no read at all. Only a report's rules consult it
+    /// ([`ScriptState::proven`]); every other origin is unproved.
+    literal: bool,
 }
 
 impl FrameValue {
@@ -313,13 +318,19 @@ impl FrameValue {
         Arc::new(Self {
             value,
             unavailable: false,
+            literal: false,
         })
     }
 
     fn calculated(host: &dyn ScriptHost, value: Value) -> Arc<Self> {
+        Self::evaluated(host, value, false)
+    }
+
+    fn evaluated(host: &dyn ScriptHost, value: Value, literal: bool) -> Arc<Self> {
         Arc::new(Self {
             value,
             unavailable: host.unavailable_input().is_some_and(|flag| flag.get()),
+            literal,
         })
     }
 
@@ -2144,6 +2155,27 @@ impl Runtime {
     ) -> Option<Evaluation> {
         let calc = step.calculation(slot)?;
         Some(self.eval(host, &calc))
+    }
+
+    /// [`Self::eval_slot`] for a script's parameter or result, and whether
+    /// the calculation is a single text or number literal that evaluated
+    /// without error ([`FrameValue::literal`]).
+    fn eval_slot_literal(
+        &mut self,
+        host: &mut dyn ScriptHost,
+        step: &ScriptStep,
+        slot: u16,
+    ) -> Option<(Value, bool)> {
+        let calc = step.calculation(slot)?;
+        let literal = self
+            .expression(host, &calc)
+            .is_ok_and(|expr| matches!(*expr, Expr::Text(_) | Expr::Number(_) | Expr::Boolean(_)));
+        let evaluated = self.eval(host, &calc);
+        let literal = literal
+            && evaluated.error.is_none()
+            && !evaluated.pending_execution
+            && !evaluated.value.is_invalid();
+        Some((evaluated.value, literal))
     }
 
     /// A slot's value as text (empty when not stored).

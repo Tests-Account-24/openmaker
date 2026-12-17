@@ -211,12 +211,6 @@ pub struct FileCalc<'a> {
     /// The generator `Random` draws from ([`Self::with_random`]); `None`:
     /// the process's (`om_calc::eval::shared_random`).
     random: Option<&'a Mutex<Lcg>>,
-    /// The `Get` answers of the script step this evaluation serves
-    /// ([`FileHost::answer_script`]). A host made from this data for a
-    /// calculation evaluated on its own (a field ExecuteSQL reads, a
-    /// summary's inputs) does not answer from them, as a script's own
-    /// ExecuteSQL does not, and counts its read of one as unknown.
-    script: Option<&'a om_scripts::runtime::ScriptState>,
 }
 
 /// One copy of a caller's `$` and `$$` variables for what `FileCalc`
@@ -260,7 +254,6 @@ impl<'a> FileCalc<'a> {
             reads: None,
             variables: None,
             random: None,
-            script: None,
         }
     }
 
@@ -368,26 +361,6 @@ impl<'a> FileCalc<'a> {
         FileCalc {
             reads: Some(reads),
             ..*self
-        }
-    }
-
-    /// This data for a host with `Get` answers of its own that prints a
-    /// script step's report (a client's): what the calculations evaluated
-    /// on hosts of their own (a summary's inputs, a field ExecuteSQL reads)
-    /// read besides data goes to `reads`, and their read of a selector
-    /// `script` answers counts as unknown, as for [`FileHost::answer_script`].
-    pub fn reporting<'b>(
-        self,
-        reads: &'b Cell<HostReads>,
-        script: Option<&'b om_scripts::runtime::ScriptState>,
-    ) -> FileCalc<'b>
-    where
-        'a: 'b,
-    {
-        FileCalc {
-            reads: Some(reads),
-            script,
-            ..self
         }
     }
 
@@ -1016,14 +989,11 @@ impl<'a> FileHost<'a> {
     /// Answer the `Get` selectors of the script whose step evaluates here
     /// (the report it prints) as the step's own calculations read them:
     /// `Get ( ScriptName )`, `Get ( ScriptParameter )` and the others the
-    /// runtime answers. A calculation evaluated on a host of its own (a
-    /// field ExecuteSQL reads, a summary's inputs) gets no answers from
-    /// the script, as in the step's own ExecuteSQL; its read of a
-    /// selector the script answers counts as unknown, even where the
-    /// session has an answer of its own (a trigger's panel selectors).
+    /// runtime answers. Calculations this host evaluates on hosts of their
+    /// own (a field ExecuteSQL reads, a summary's inputs) get no answers
+    /// from the script, as in the step's own ExecuteSQL.
     pub fn answer_script(&mut self, script: &'a om_scripts::runtime::ScriptState) {
         self.script = Some(script);
-        self.file.script = Some(script);
     }
 
     /// `read` over [`Self::file`] with a copy of this host's variables, for
@@ -1271,10 +1241,6 @@ impl CalcHost for FileHost<'_> {
                 }
                 return Ok(value);
             }
-        } else if let Some(script) = self.file.script {
-            // A host of its own inside the step's evaluation: what the
-            // step answers here, it cannot.
-            self.reads.unknown |= script.get(selector, None).is_some();
         }
         self.reads.unknown |= self.session.unknown_answer(selector);
         self.session
@@ -1387,12 +1353,8 @@ impl CalcHost for FileHost<'_> {
         context: &Context,
     ) -> (Value, Option<CalcError>) {
         if let Some(variant) = om_sql::calc::Variant::of(&function) {
-            // The query evaluates its calculation fields on hosts of its
-            // own. What they read besides data (a `Get` read, an answer
-            // without FileMaker's) counts as this host's, so a hide
-            // condition takes no fallback from inside the query.
             return sql::execute_in_context(
-                self.file.with_reads(&self.nested_reads),
+                self.file,
                 self.session,
                 self.vars.reborrow(),
                 self.sql_depth,

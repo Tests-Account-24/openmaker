@@ -135,18 +135,20 @@ read.
   Fonts are
   covered in [report fonts](#report-fonts).
 - Calculations the report evaluates when a script prints it, with Save Records
-  as PDF or Print (unstored calculation fields, hide conditions, conditional
-  formats and ExecuteSQL's own reads in them), read the running script's `$` variables and
+  as PDF or Print (unstored calculation fields and ExecuteSQL's own reads in
+  them), read the running script's `$` variables and
   its file's `$$` variables as the script set them before the step
-  ([#596](https://github.com/OpenMaker-Dev/openmaker/issues/596)). A Print a
+  ([#596](https://github.com/OpenMaker-Dev/openmaker/issues/596)). A hide
+  condition or conditional format that reads a variable refuses that output
+  instead ([Hide object when](#hide-object-when)). A Print a
   trigger held reads the initiating script's live variables when the
   trigger lets it print. If that scope has ended, the held Print is
   canceled ([#616](https://github.com/OpenMaker-Dev/openmaker/issues/616)). The
   script runtime lends copies to the desktop's script worker for the step
   (`ScriptHost::other_step_with`, `trigger_action_with`) and takes back what
   they hold after it, so a step that unwinds loses no variable. Report
-  grouping, summaries, hide conditions and formats on shrinking fields
-  read snapshots of the lent variables ([report sections](report-sections.md)).
+  grouping and summaries read snapshots of the lent variables
+  ([report sections](report-sections.md)).
   Print preflight calculations,
   such as Browse portal filters, use the worker's scratch store. A related
   file's formula does not yet read that file's `$$` variables
@@ -1230,13 +1232,54 @@ Each hide condition reads a snapshot of the report's variables.
 Assignments within that evaluation stay local to it. This lets a
 calculation that waits for data run again without applying side effects
 twice. FileMaker's handling of these assignments is unmeasured.
-An unanswered `Get` selector, such as `Get ( ScriptName )` without the
-script frame, leaves visibility unknown. As in Browse, nested ExecuteSQL
-evaluations do not report their own unknown answers.
+An unanswered `Get` selector, such as `Get ( ScriptName )` in Preview
+([#2325](https://github.com/OpenMaker-Dev/openmaker/issues/2325)), leaves
+visibility unknown. As in Browse, nested ExecuteSQL evaluations do not
+report their own unknown answers.
+
+When a script step saves or prints the report, its hide conditions and
+conditional formats read the step's script `Get` answers as the step's
+own calculations read them: `Get ( ScriptName )`,
+`Get ( ScriptParameter )`, `Get ( ScriptResult )`, `Get ( LastError )`
+and the other selectors the script runtime answers
+([#1366](https://github.com/OpenMaker-Dev/openmaker/issues/1366)). They
+are taken when the step runs. A Print that an OnRecordCommit trigger held
+takes them when the trigger lets it print: the name and parameter of the
+script whose variables it reads, and the result and trigger answers of
+the frame that ran Print, even when the trigger's exit started another
+script. Save Records as PDF or Print chosen from a menu while no script
+runs answers `Get ( ScriptName )` and `Get ( ScriptParameter )` empty, as
+Browse does, and the other selectors as the runtime does outside a
+script (`Get ( LastError )` is 0). The report's text, merge fields,
+calculation fields and grouping, and Preview, do not take these answers.
+FileMaker's answers and when it takes them are unmeasured.
+
+Before PDF or Print output, every hide condition and conditional format
+on the layout is checked, in every branch, whether or not its object
+prints. A rule may use only literals, comparisons, `not`, `and`, `or`,
+`xor`, `&`, `If`, `IsEmpty`, `LayoutObjectUUID` on an object with a UUID,
+`Get` of the record ID, record number, page number, window mode or
+calculation repetition number, a script selector the step answers, and
+stored data fields of the report's table occurrence that are not
+containers (also globals and repetitions). `Self` is allowed only on a
+field object bound to such a field. Anything else refuses output with
+error 3 before the file is replaced or a job is submitted: a calculated,
+summary, related or container field, `Self` on any other object,
+ExecuteSQL, GetSummary, GetNthRecord, Evaluate, custom and plug-in
+functions, `Let`, and any `$` or `$$` variable. So does a script selector
+the step does not answer (`Get ( TriggerKeystroke )` outside a trigger),
+`Get ( SessionIdentifier )`, and a script parameter or result that a
+calculation other than a single literal produced, or that read a field
+the account cannot read. These limits are OpenMaker's own: the host that
+checks a rule cannot otherwise be sure it sees what prints. They refuse
+some reports FileMaker presumably prints
+([#2510](https://github.com/OpenMaker-Dev/openmaker/issues/2510)).
 
 Preview waits for pending reads. A failed read, an unknown answer
 reported by the calculation host or an unreadable condition refuses
-the report (error 3 for PDF and Print). As a precaution, a mismatch
+the report (error 3 for PDF and Print). In PDF and Print, a field the
+account cannot read refuses even inside `IsEmpty`, and so does a field
+object's own value that a conditional format reads as `Self`. As a precaution, a mismatch
 between flag `0x4` and the stored formula also refuses output, even
 though FileMaker shows an object with the flag alone. Hide conditions
 on objects other than text and fields are unsupported.
@@ -1273,16 +1316,20 @@ shows them, record by record:
   apply as stored. A condition that gives an error or `?` holds, as in
   Browse.
 - Preview evaluates them with the window's calculations, PDF and Print with
-  the script host's: the same formulas on the same records. `Get (
+  the script host's: the same formulas on the same records. In PDF and
+  Print every conditional format is checked as hide conditions are, with
+  the same script answers and limits ([Hide object when](#hide-object-when)).
+  The field is still evaluated once for its formats' `Self` and again to
+  print it, so an assignment in it runs twice. `Get (
   WindowMode )` is 2 in Preview and 3 in PDF and Print output (Claris: 3
   while printing is in progress; that a PDF counts as printing is
   inferred), so a format such as the starter solutions' `Get ( WindowMode )
   = 0` shows in Browse only.
 - A [sliding field](report-sliding.md) uses its active formats when
   measuring the text as well as when drawing it. If the field resizes
-  its part, its conditions can change the page breaks. Shrinking fields
-  and fields showing several repetitions, even at a fixed height, use
-  the same snapshot and read checks as hide conditions.
+  its part, its conditions can change the page breaks. In Preview,
+  shrinking fields and fields showing several repetitions, even at a
+  fixed height, use the same snapshot and read checks as hide conditions.
   A failed read or an unknown answer, including an unavailable script
   selector, stops output with error 3 even if the formula returns a value.
 
