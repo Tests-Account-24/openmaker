@@ -297,6 +297,9 @@ pub struct NativeProvider {
     /// The refusal of the Login [`Self::open_at`] last sent, for the
     /// provider that opened this one as a peer to remember.
     login_refusal: Option<DataError>,
+    /// The status the host refused the Open [`Self::open_at`] last sent
+    /// with ([`Self::refused_open`]).
+    refused_open: Option<u16>,
     /// Open a local file asking for an account, without File Options'
     /// "Log in using" ([`DataProvider::open_local_asking`]).
     ask_for_account: bool,
@@ -719,6 +722,7 @@ impl NativeProvider {
             desktop_owner: None,
             login_refusals: Default::default(),
             login_refusal: None,
+            refused_open: None,
             ask_for_account: false,
             password_change_due: None,
             privileges: privileges::CatalogPrivileges::default(),
@@ -2775,6 +2779,7 @@ impl NativeProvider {
         via: Via,
     ) -> Result<(), DataError> {
         self.login_refusal = None;
+        self.refused_open = None;
         let local = endpoint.local.is_some();
         // On demand, the layout and theme catalogs' indexes first, and each
         // member when a layout is first read or decoded, as FileMaker Pro 26
@@ -2846,19 +2851,19 @@ impl NativeProvider {
             let login = match joined.take() {
                 Some(login) => login,
                 None => {
-                    session
-                        .open_file(&connection.host, &connection.file)
-                        .map_err(|e| match session.refused_open().map(i32::from) {
-                            // Block New Users: FileMaker Pro's alert, with its
-                            // error (network-protocol.md 5.6.4, admin-console.md 9).
-                            Some(1638) => DataError::with_code(1638, HOST_BLOCKS_NEW_USERS),
-                            // FileMaker defers the install code check to Open.
-                            Some(CLIENT_LICENSE_REFUSED) if !local => DataError::with_code(
-                                CLIENT_LICENSE_REFUSED,
-                                format!("open hosted file: {e}"),
-                            ),
-                            _ => failure("open hosted file", e),
-                        })?;
+                    let opened = session.open_file(&connection.host, &connection.file);
+                    self.refused_open = session.refused_open();
+                    opened.map_err(|e| match self.refused_open.map(i32::from) {
+                        // Block New Users: FileMaker Pro's alert, with its
+                        // error (network-protocol.md 5.6.4, admin-console.md 9).
+                        Some(1638) => DataError::with_code(1638, HOST_BLOCKS_NEW_USERS),
+                        // FileMaker defers the install code check to Open.
+                        Some(CLIENT_LICENSE_REFUSED) if !local => DataError::with_code(
+                            CLIENT_LICENSE_REFUSED,
+                            format!("open hosted file: {e}"),
+                        ),
+                        _ => failure("open hosted file", e),
+                    })?;
                     canceled()?;
                     let (creation, file_node) = session
                         .fetch_status()
@@ -3229,6 +3234,15 @@ impl NativeProvider {
     /// Authenticate and read catalogs without desktop Browse prerequisites.
     pub fn open_metadata(&mut self, connection: &Connection) -> Result<(), DataError> {
         self.open_catalog(connection, false)
+    }
+
+    /// The status the host refused this provider's last Open with
+    /// ([`Session::refused_open`]), such as
+    /// [`om_protocol::OpenReply::FILE_NOT_FOUND`]: `None` after an Open it
+    /// accepted, one that failed before the host answered, or an open that
+    /// sent none.
+    pub fn refused_open(&self) -> Option<u16> {
+        self.refused_open
     }
 
     fn open_catalog(&mut self, connection: &Connection, browse: bool) -> Result<(), DataError> {
@@ -6636,6 +6650,9 @@ impl DataProvider for NativeProvider {
         self.scalar_refusal = None;
         self.recreated.clear();
         self.unrecreated.clear();
+        // Every open closes first, so an open that sends no Open (a missing
+        // name, a local file) does not report the last one's refusal.
+        self.refused_open = None;
     }
 }
 

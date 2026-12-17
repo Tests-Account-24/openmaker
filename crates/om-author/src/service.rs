@@ -1094,7 +1094,22 @@ impl Service {
         let mut connection = self.target.connection();
         let opened = provider.open_metadata(&connection);
         forget_password(&mut connection);
+        let refused = provider.refused_open();
         opened.map_err(|e| {
+            // The host refused the Open, so no Login went out: the name is
+            // wrong or the file is not open there, which trying again on a
+            // new connection does not change.
+            if refused == Some(om_protocol::OpenReply::FILE_NOT_FOUND) {
+                return AuthorError::new(
+                    ErrorKind::NotFound,
+                    format!(
+                        "Could not open {} on {}:{}: the host has no open file of that name \
+                         (it is not hosted there, or it is closed).",
+                        self.target.file, self.target.host, self.target.port
+                    ),
+                )
+                .with_details(json!({ "status": refused }));
+            }
             let hint = if e.code == Some(om_provider::CLIENT_LICENSE_REFUSED) {
                 ". Check OPENMAKER_LICENSE_KEY, OPENMAKER_LICENSE_FILE, or license_file in the author config."
             } else {
