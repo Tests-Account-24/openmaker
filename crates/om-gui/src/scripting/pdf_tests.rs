@@ -2722,6 +2722,57 @@ fn desktop_pdf_continues_a_fixed_body_only_at_a_clear_break_and_checks_overflow(
         panic!("first page only")
     };
     assert_eq!(text_origins(&text, 2, "Second"), [(1, x, y)]);
+    // The body's image fill, a JPEG no graphic shows (red over blue on the
+    // left), is stretched over the whole body, not over each page's piece:
+    // page one shows its top half and page two its bottom half. Each page
+    // binds the image in its own resources; the document embeds it once.
+    {
+        use crate::report::tests::{image_filled, jpeg, JPEG_KEY};
+        use hayro::hayro_interpret::hayro_syntax::Pdf;
+        let mut filled = tall.clone();
+        let mut fill = image_filled(JPEG_KEY as u8);
+        // Its image alone: a part prints square.
+        let local = fill.as_mut().and_then(|s| s.local_styles.as_mut());
+        local.unwrap().components[0]
+            .properties
+            .retain(|p| p.id == 1);
+        filled.parts[0].style = fill;
+        filled.library_images.insert(
+            JPEG_KEY,
+            om_layout::LibraryImage {
+                format: om_layout::LibraryImageFormat::Jpeg,
+                data: jpeg(),
+            },
+        );
+        let report = crate::report::render_pdf(&filled, 1, paper.clone(), &[], |o, _| {
+            Ok(o.text.clone().unwrap())
+        })
+        .unwrap();
+        let text = String::from_utf8_lossy(&report.bytes);
+        assert_eq!(text.matches("/Subtype /Image").count(), 1);
+        let pdf = Pdf::new(Arc::new(report.bytes.clone())).unwrap();
+        let bound: Vec<_> = (pdf.pages().iter())
+            .map(|page| page.resources().x_objects.get_ref("Im0"))
+            .collect();
+        assert!(bound.len() == 2 && bound[0].is_some() && bound[0] == bound[1]);
+        for (page, ys, expected) in [
+            (0, [100.0, 600.0], [220, 30, 30]),
+            (1, [840.0, 1340.0], [30, 30, 220]),
+        ] {
+            let raster = raster(&report.bytes, page);
+            let piece = &report.plan.pages[page][0];
+            let x = report.plan.paper.margins.left + 100.0;
+            for y in ys {
+                let at = piece.top + y - piece.body_offset.unwrap();
+                let pixel = raster.get_pixel(x as u32, at as u32);
+                assert!(
+                    (0..3).all(|i| pixel[i].abs_diff(expected[i]) <= 40),
+                    "page {}: body point {y} at ({x}, {at}) is {pixel:?}, expected {expected:?}",
+                    page + 1
+                );
+            }
+        }
+    }
     // A label can end at the break. Crossing it or even starting on
     // it changed the origin on page two in FileMaker Pro.
     for top in [700.0, 710.0, 720.0] {
