@@ -7168,9 +7168,8 @@ fn paint_object_repetition(
             let refusal = portal
                 .is_none()
                 .then(|| {
-                    let name = document.field_bindings.get(&object.id)?;
                     let (fields, _) = session.record_at(record_index)?;
-                    let field = fields.iter().find(|field| field.name == *name)?;
+                    let field = bound_field(document, fields, object.id)?;
                     browse_refusal(session, &state.capabilities, field, record_index)
                 })
                 .flatten();
@@ -9224,21 +9223,20 @@ impl<'a> Items<'a> {
     }
 }
 
-/// Whether Browse lets the user change layout field object `object` (not
-/// in a portal row) on a record whose page has `fields`: the provider binds
-/// it to a field of the layout's own record, and the record's capabilities
-/// let that field be edited. Edit boxes and option sets share this gate.
+fn bound_field<'a>(document: &RenderLayout, fields: &'a [Field], object: u64) -> Option<&'a Field> {
+    let name = document.field_bindings.get(&object)?;
+    fields.iter().find(|field| field.name == *name)
+}
+
+/// Whether the connection allows changes to the bound field. The record's
+/// own edit rule can still refuse the change (`browse_refusal`).
 pub(crate) fn browse_edits(
     document: &RenderLayout,
-    fields: &[om_data::Field],
-    capabilities: &om_data::RecordCapabilities,
+    fields: &[Field],
+    capabilities: &RecordCapabilities,
     object: u64,
 ) -> bool {
-    document.field_bindings.get(&object).is_some_and(|name| {
-        fields
-            .iter()
-            .any(|field| field.name == *name && capabilities.can_edit(field))
-    })
+    bound_field(document, fields, object).is_some_and(|field| capabilities.can_edit(field))
 }
 
 /// Why typing into field `field` of the record at `record_index` is
@@ -9246,7 +9244,7 @@ pub(crate) fn browse_edits(
 /// enter the field but not change it (`RecordCapabilities::typing_refusal`).
 /// A field without access, on a record the set may view, is not entered
 /// (FileMaker Pro unmeasured).
-fn browse_refusal(
+pub(crate) fn browse_refusal(
     session: &Session,
     capabilities: &RecordCapabilities,
     field: &Field,
@@ -9370,11 +9368,18 @@ fn option_set_refusal(
         .def
         .as_ref()
         .map_or(0, |d| d.table_alias_key);
-    let editable = session
+    let field = session
         .record_at(set.record_index)
-        .is_some_and(|(fields, _)| browse_edits(document, fields, &state.capabilities, object.id));
+        .and_then(|(fields, _)| bound_field(document, fields, object.id));
+    let editable = field.is_some_and(|field| state.capabilities.can_edit(field));
     if let Err(error) = choice::availability(object, alias, set.portal.is_some(), editable) {
         return Some(error.message());
+    }
+    // In List view the user can choose on a row before it becomes current.
+    if let Some(reason) = field
+        .and_then(|field| browse_refusal(session, &state.capabilities, field, set.record_index))
+    {
+        return Some(reason.message().to_owned());
     }
     // A calendar offers days, not a value list's items.
     if calendar::is_calendar(object) || !items {
@@ -9882,7 +9887,10 @@ pub(crate) fn layer_scale(ui: &Ui) -> f32 {
 }
 
 /// `job` laid out in `ui`'s layer, its glyphs rasterized at the layer's
-/// scale so that zoomed text stays sharp (`scaled_text`).
+/// scale so that zoomed text stays sharp, as far as the font atlas has room
+/// (`scaled_text`). Text laid out at 100% later in the pass has the room
+/// the zoomed rasters leave, so a caller with much more of it to draw (a
+/// page of large text) lays that out first.
 pub(crate) fn layer_galley(ui: &Ui, job: egui::text::LayoutJob) -> std::sync::Arc<egui::Galley> {
     let scale = layer_scale(ui);
     ui.fonts_mut(|fonts| scaled_text::layout_galley(fonts, job, scale))
@@ -11778,14 +11786,9 @@ fn paint_turned_text(
     let mut child = ui.new_child(UiBuilder::new().max_rect(rect));
     let visible = turn.rect(center, rect);
     child.set_clip_rect(ui.clip_rect().intersect(visible));
-    let scale = child
-        .ctx()
-        .layer_transform_to_global(child.layer_id())
-        .map_or(1.0, |t| t.scaling);
-    let galley = child.fonts_mut(|fonts| {
-        let job = rich_text::layout_job(fonts, text, style, rich, rect.width());
-        scaled_text::layout_galley(fonts, job, scale)
-    });
+    let job =
+        child.fonts_mut(|fonts| rich_text::layout_job(fonts, text, style, rich, rect.width()));
+    let galley = layer_galley(&child, job);
     let align = galley.job.halign;
     // Native fields keep their first line visible when text exceeds the
     // box; centering an overflowing block would cut that line in half.

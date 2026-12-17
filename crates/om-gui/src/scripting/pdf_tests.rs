@@ -1505,7 +1505,7 @@ fn report_cells_keep_the_starting_repetition_and_blank_slots() {
     // Even a fixed row must not silently use a fallback format.
     let row = &mut report.layout.objects.objects[2];
     row.flags &= !(om_layout::sliding::UP | om_layout::sliding::RESIZE_PART);
-    row.calcs.conditions[0].formula = Some(conditional_formula("Get ( ScriptName )"));
+    row.calcs.conditions[0].formula = Some(conditional_formula("Get ( TriggerKeystroke )"));
     c.server.lock().unwrap().refresh_render = Some(report);
     c.session.s.file.rendered.clear();
     c.run();
@@ -1516,8 +1516,9 @@ fn report_cells_keep_the_starting_repetition_and_blank_slots() {
     // #1388: a field decides Hide object when once, in its first displayed
     // repetition (layout-model.md 5.4). A row, a single cell and a stack
     // each start at repetition 2 ("Oak"); the upper conditions are false
-    // there and the lower ones true. Rows::Setting is a non-repeating
-    // global, as in FileMaker's third trial.
+    // there and the lower ones true. A subscript reads its repetition
+    // wherever it is. Rows::Setting is a non-repeating global, as in
+    // FileMaker's third trial.
     let mut jobs = 5;
     for (upper, lower) in [
         (
@@ -1525,6 +1526,7 @@ fn report_cells_keep_the_starting_repetition_and_blank_slots() {
             "Get ( CalculationRepetitionNumber ) = 2",
         ),
         (r#"Rows::Cells = "Skip""#, r#"Rows::Cells = "Oak""#),
+        (r#"Rows::Cells[1] = "Oak""#, r#"Rows::Cells[2] = "Oak""#),
         ("IsEmpty ( Rows::Setting )", "not IsEmpty ( Rows::Setting )"),
     ] {
         let mut hiding = document();
@@ -1748,32 +1750,54 @@ fn sliding_address_blocks_close_up_and_resize_parts_in_pdf_print_and_preview_pag
     }
 
     // A shrinking field cannot rely on a selector the measurement host
-    // cannot answer. Keep the PDF and the one recorded job intact.
-    let mut unknown = sliding_document();
-    let notes = unknown
-        .layout
-        .objects
-        .objects
-        .iter_mut()
-        .find(|o| o.id == 55)
-        .unwrap();
-    notes.calcs.conditions[0].formula = Some(conditional_formula("Get ( ScriptName )"));
-    c.server.lock().unwrap().refresh_render = Some(unknown);
-    c.session.s.file.rendered.clear();
-    c.run_in(state.clone());
-    assert!(c.result().starts_with("3|3|3|"), "{}", c.result());
-    assert!(crate::scripting::host::last_failure()
-        .as_deref()
-        .is_some_and(|f| f.contains("conditional format could not be evaluated")));
-    assert_eq!(std::fs::read(&path).unwrap(), saved);
-    assert_eq!(fake.jobs.lock().unwrap().len(), 1);
+    // cannot answer, `Self` of a calculated field (Stamped), ExecuteSQL or
+    // a variable: their answers on the checking host need not be what
+    // prints. Output keeps the PDF and the one recorded job intact; page
+    // movement in Preview, which checks no rules beforehand, keeps its own
+    // behavior.
+    for (key, rule) in [
+        (13, "Get ( TriggerKeystroke )"),
+        (16, r#"Self = "by:Run""#),
+        (
+            13,
+            r#"GetValue ( ExecuteSQL ( "SELECT \"Stamped\" FROM \"Rows\"" ; "" ; "" ) ; 1 ) = "by:Run""#,
+        ),
+        (13, "$$remember = Get ( RecordID )"),
+    ] {
+        let mut unknown = sliding_document();
+        let notes = (unknown.layout.objects.objects.iter_mut())
+            .find(|o| o.id == 55)
+            .unwrap();
+        let field = notes.field_obj.as_mut().unwrap();
+        field.field_spec.as_mut().unwrap().field_key = key;
+        notes.calcs.conditions[0].formula = Some(conditional_formula(rule));
+        {
+            let mut server = c.server.lock().unwrap();
+            server.refresh_render = Some(unknown);
+            server.report_variables = true;
+        }
+        c.session.s.file.schema = None;
+        c.session.s.file.rendered.clear();
+        c.run_in(state.clone());
+        assert!(c.result().starts_with("3|3|"), "{rule}: {}", c.result());
+        assert!(
+            crate::scripting::host::last_failure()
+                .as_deref()
+                .is_some_and(|f| f.contains("conditional format reads what")),
+            "{rule}"
+        );
+        assert_eq!(std::fs::read(&path).unwrap(), saved, "{rule}");
+        assert_eq!(fake.jobs.lock().unwrap().len(), 1, "{rule}");
+    }
+    c.server.lock().unwrap().report_variables = false;
+    c.session.s.file.schema = None;
 
     // Unsupported sliding refuses atomically: the PDF stays, nothing spools.
     let mut left = sliding_document();
     left.layout.objects.objects[2].flags |= om_layout::sliding::LEFT;
     c.server.lock().unwrap().refresh_render = Some(left);
     c.session.s.file.rendered.clear();
-    c.run_in(state);
+    c.run_in(state.clone());
     assert!(c.result().starts_with("3|3|3|"), "{}", c.result());
     assert!(crate::scripting::host::last_failure()
         .as_deref()
@@ -1787,6 +1811,53 @@ fn sliding_address_blocks_close_up_and_resize_parts_in_pdf_print_and_preview_pag
         .events
         .iter()
         .any(|e| e.ends_with(":write") || e.contains(":found:")));
+
+    // The measurement reads the step's script answers
+    // ([#1366](https://github.com/OpenMaker-Dev/openmaker/issues/1366)):
+    // "Launch" performs "Report" with the parameter "Private", and Notes
+    // shrinks to the same 10-point lines on record 9 only when the rule
+    // also asks for both. Page movement in Preview has no script answers,
+    // so this run only saves and prints.
+    let mut named = sliding_document();
+    let notes = (named.layout.objects.objects.iter_mut())
+        .find(|o| o.id == 55)
+        .unwrap();
+    notes.calcs.conditions[0].formula = Some(conditional_formula(
+        r#"Get ( ScriptName ) = "Report" and Get ( ScriptParameter ) = "Private"
+            and Get ( RecordID ) = 9"#,
+    ));
+    let measured = output.join("sliding-named.pdf");
+    let mut perform = ScriptStep::new(1);
+    perform.set_script_key(StoredKey::from_id(2));
+    perform.set_calculation(0, Some(&calc(r#""Private""#)));
+    let mut launch = script(vec![perform, exit("Get ( ScriptResult )")]);
+    (launch.id, launch.name) = (3, "Launch".into());
+    let mut print = ScriptStep::new(43);
+    print.value = 1;
+    print.flags = flag::NO_INTERACT;
+    let mut report = script(vec![
+        pdf(&crate::scripting::files::file_line(&measured), false),
+        var("$pdfError", "Get ( LastError )"),
+        print,
+        exit(r#"$pdfError & "|" & Get ( LastError )"#),
+    ]);
+    (report.id, report.name) = (2, "Report".into());
+    {
+        let mut server = c.server.lock().unwrap();
+        let scripts = server.scripts.get_mut("Root.fmp12").unwrap();
+        scripts.extend([report, launch]);
+        server.refresh_render = Some(named);
+    }
+    c.session.s.file.rendered.clear();
+    c.start_in(state, Start::Script { id: 3 });
+    assert_eq!(
+        c.result(),
+        "0|0",
+        "{:?}",
+        crate::scripting::host::last_failure()
+    );
+    assert!(std::fs::read(&measured).unwrap() == saved);
+    assert!(fake.jobs.lock().unwrap()[1].bytes == saved);
 }
 
 /// Sliding left closes up a line, as Claris describes it: a field set to
@@ -2423,6 +2494,7 @@ pub(super) fn conditional_formula(source: &str) -> om_data::formula::Formula {
             ..FieldDef::data(2, "Setting", ValueType::Text)
         },
     );
+    schema.add_field(5, FieldDef::data(19, "Secret", ValueType::Text));
     let mut cx = om_data::formula::Context::new(schema.names());
     cx.support_self = true;
     let compiled = om_data::formula::compile(source, &cx).unwrap();
@@ -2677,17 +2749,229 @@ fn conditional_formatting_and_hide_conditions_follow_the_printed_record() {
     field.calcs.undecodable.push(om_layout::calcs::HIDE);
     assert!(refuse(&invalid.layout).contains("calculations OpenMaker cannot read"));
 
-    // The report has no script frame. Treating ScriptName as empty would
-    // turn this condition false and print the previously hidden field.
-    let mut invalid = conditional_document();
-    invalid.layout.objects.objects[2].calcs.hide =
-        Some(conditional_formula("Get ( ScriptName ) = \"Private\""));
-    c.server.lock().unwrap().refresh_render = Some(invalid);
-    c.session.s.file.rendered.clear();
-    c.run();
-    assert_eq!(c.result(), "3|3");
-    assert_eq!(std::fs::read(path).unwrap(), saved);
-    assert_eq!(fake.jobs.lock().unwrap().len(), 1);
+    // A rule's read of row 2, deleted after the found set was read or
+    // withheld from the account, or of an unavailable global errs or
+    // reads empty, which `IsEmpty` turns into an answer. Output refuses,
+    // keeping the file and submitting no job: for a static label whose
+    // rule is the only read of the row, and for a field's format reading
+    // `Self` on the withheld row.
+    for (withheld, rule, on_self) in [
+        (Withheld::Deleted, "IsEmpty ( Rows::Text )", false),
+        (Withheld::NoAccess, "not IsEmpty ( Rows::Text )", false),
+        (Withheld::Global, "not IsEmpty ( Rows::Setting )", false),
+        (Withheld::NoAccess, "IsEmpty ( Self )", true),
+    ] {
+        let mut labels = conditional_document();
+        let objects = &mut labels.layout.objects;
+        let kept = |id: u64| !(3..=5).contains(&id) || (on_self && id == 3);
+        objects.objects.retain(|o| kept(o.id));
+        objects.root.retain(|id| kept(*id));
+        let formula = conditional_formula(&format!(r#"Get ( ScriptName ) = "Run" and {rule}"#));
+        for object in &mut objects.objects {
+            match object.id {
+                3 => {
+                    object.flags &= !0x4;
+                    object.calcs.hide = None;
+                    object.calcs.conditions[0].formula = Some(formula.clone());
+                }
+                6 if on_self => {
+                    object.flags &= !0x4;
+                    object.calcs.hide = None;
+                }
+                6 => object.calcs.hide = Some(formula.clone()),
+                _ => {}
+            }
+        }
+        {
+            let mut server = c.server.lock().unwrap();
+            server.refresh_render = Some(labels);
+            server.report_withheld = Some(withheld);
+        }
+        *c.session.s.file.cache.borrow_mut() = Default::default();
+        c.session.s.file.rendered.clear();
+        c.run_in(WindowState {
+            layout: Some(1),
+            record: Some(9),
+            index: 2,
+            ..Default::default()
+        });
+        assert_eq!(c.result(), "3|3", "{rule}");
+        assert_eq!(std::fs::read(&path).unwrap(), saved, "{rule}");
+        assert_eq!(fake.jobs.lock().unwrap().len(), 1, "{rule}");
+    }
+
+    // A hide condition reads the Get answers of the script that saves the
+    // report, as the step's own calculations do
+    // ([#1366](https://github.com/OpenMaker-Dev/openmaker/issues/1366)):
+    // "Run" performs "Report" with the parameter "Private". What the
+    // report cannot check before printing refuses and keeps the last PDF:
+    // a selector neither the script nor the report answers, a parameter
+    // or result calculated from a field the account cannot read, or
+    // calculated at all, a variable, ExecuteSQL, `Self` on a calculated
+    // field (Caption), and a field the account cannot read in the
+    // condition itself.
+    let rows = |path: &std::path::Path| {
+        let pdf = String::from_utf8_lossy(&std::fs::read(path).unwrap()).into_owned();
+        (1..=9)
+            .map(|n| text_origins(&pdf, 3, &format!("Row {n:02} - café")).len())
+            .sum::<usize>()
+    };
+    let window = || WindowState {
+        layout: Some(1),
+        record: Some(9),
+        index: 2,
+        ..Default::default()
+    };
+    let scripted = output.join("scripted.pdf");
+    let failed = r#"Rows::Secret & "arg""#;
+    let (private, named) = (r#""Private""#, r#"Get ( ScriptName ) = "Report" and "#);
+    // No calculation, and one stored in a form OpenMaker cannot decode:
+    // it runs as none, but the report cannot rely on it.
+    const ABSENT: &str = "";
+    const MALFORMED: &str = "?";
+    // Each row's parameter, Sign's result if Report performs Sign, the
+    // rule after the script's name, and how many names print (None: 3).
+    for (parameter, result, rule, printed) in [
+        (
+            ABSENT,
+            None,
+            r#"Get ( ScriptParameter ) = "Private""#,
+            Some(9),
+        ),
+        (
+            MALFORMED,
+            None,
+            r#"Get ( ScriptParameter ) = "Private""#,
+            None,
+        ),
+        (
+            private,
+            Some(MALFORMED),
+            r#"Get ( ScriptResult ) = "Private""#,
+            None,
+        ),
+        (
+            private,
+            None,
+            r#"Get ( ScriptParameter ) = "Private""#,
+            Some(0),
+        ),
+        (
+            private,
+            None,
+            r#"Get ( ScriptParameter ) = "Public""#,
+            Some(9),
+        ),
+        (
+            private,
+            None,
+            r#"GetValue ( ExecuteSQL ( "SELECT \"Stamped\" FROM \"Rows\"" ; "" ; "" ) ; 1 ) = "by:Report""#,
+            None,
+        ),
+        (
+            private,
+            None,
+            r#"Get ( TriggerKeystroke ) = "Private""#,
+            None,
+        ),
+        (failed, None, r#"Get ( ScriptParameter ) = "Private""#, None),
+        (
+            r#""Pri" & "vate""#,
+            None,
+            r#"Get ( ScriptParameter ) = "Private""#,
+            None,
+        ),
+        (
+            private,
+            Some(failed),
+            r#"Get ( ScriptResult ) = "Private""#,
+            None,
+        ),
+        (failed, None, r#"$copy = "Private""#, None),
+        (private, None, r#"Rows::Secret = "x""#, None),
+        (private, None, r#"Self = "Row 07 - café / record 2""#, None),
+    ] {
+        let mut report = conditional_document();
+        let text = &mut report.layout.objects.objects[2];
+        text.calcs.hide = Some(conditional_formula(&format!("{named}{rule}")));
+        if rule.starts_with("Self") {
+            let field = text.field_obj.as_mut().unwrap();
+            field.field_spec.as_mut().unwrap().field_key = 4;
+            text.calcs.conditions.clear();
+        }
+        let names = Arc::new(Mutex::new(Server {
+            report_variables: true,
+            ..Default::default()
+        }));
+        let slot = |step: &mut ScriptStep, source: &str| match source {
+            ABSENT => {}
+            MALFORMED => {
+                step.set_slot_child(0, 0x05, Some(OwnedNode::leaf([0x05], *b"?")));
+                step.flags |= flag::CALCULATION;
+            }
+            source => step.set_calculation(0, Some(&calc_in(&names, source))),
+        };
+        let mut perform = ScriptStep::new(1);
+        perform.set_script_key(StoredKey::from_id(2));
+        slot(&mut perform, parameter);
+        let mut c = client(vec![perform, exit("Get ( ScriptResult )")]);
+        let mut steps = vec![var("$copy", "Get ( ScriptParameter )")];
+        if let Some(result) = result {
+            // "Sign" exits with `result`, which Report's step reads.
+            let mut sign = ScriptStep::new(1);
+            sign.set_script_key(StoredKey::from_id(3));
+            steps.push(sign);
+            let mut exit = ScriptStep::new(103);
+            slot(&mut exit, result);
+            let mut signed = script(vec![exit]);
+            (signed.id, signed.name) = (3, "Sign".into());
+            let mut server = c.server.lock().unwrap();
+            server.scripts.get_mut("Root.fmp12").unwrap().push(signed);
+        }
+        steps.push(self::pdf(
+            &crate::scripting::files::file_line(&scripted),
+            false,
+        ));
+        steps.push(exit("Get ( LastError )"));
+        let mut called = script(steps);
+        (called.id, called.name) = (2, "Report".into());
+        let kept = std::fs::read(&scripted).ok();
+        {
+            let mut server = c.server.lock().unwrap();
+            server.scripts.get_mut("Root.fmp12").unwrap().push(called);
+            server.refresh_render = Some(report);
+            server.report_variables = true;
+        }
+        c.run_in(window());
+        let failure = crate::scripting::host::last_failure();
+        let error = if printed.is_some() { "0" } else { "3" };
+        assert_eq!(c.result(), error, "{rule}: {failure:?}");
+        match printed {
+            Some(printed) => assert_eq!(rows(&scripted), printed, "{rule}"),
+            None => assert_eq!(std::fs::read(&scripted).ok(), kept, "{rule}"),
+        }
+    }
+    // Saving from the menu runs the step outside a script, where both
+    // answers are empty, as in Browse: the field hides.
+    let menu = output.join("menu.pdf");
+    let mut report = conditional_document();
+    report.layout.objects.objects[2].calcs.hide = Some(conditional_formula(
+        "IsEmpty ( Get ( ScriptName ) & Get ( ScriptParameter ) )",
+    ));
+    let mut c = client(Vec::new());
+    c.server.lock().unwrap().refresh_render = Some(report);
+    c.start_in(
+        window(),
+        Start::Button {
+            step: Box::new(self::pdf(&crate::scripting::files::file_line(&menu), false)),
+            formula: None,
+            literal: String::new(),
+            portal: None,
+        },
+    );
+    let failure = crate::scripting::host::last_failure();
+    assert!(menu.exists(), "{failure:?}");
+    assert_eq!(rows(&menu), 0);
 }
 
 #[test]
@@ -6824,6 +7108,7 @@ fn report_calculations_read_the_running_scripts_variables() {
         let variables = om_data::runtime::StepVariables {
             locals: &mut locals,
             globals: &mut globals,
+            script: Default::default(),
         };
         host.lend(variables, |host| {
             host.report_record = Some((9, 0, 0));
@@ -6838,6 +7123,50 @@ fn report_calculations_read_the_running_scripts_variables() {
         format!("{:?}", globals.get("$$keep", 1)),
         format!("{:?}", Some(&Value::text("kept")))
     );
+}
+
+/// A field that assigns a variable is evaluated as often with checked
+/// conditional formats as without
+/// ([#1366](https://github.com/OpenMaker-Dev/openmaker/issues/1366)):
+/// once for its formats and once to print it. A counter in it reaches 2,
+/// 4 and so on to 18 over nine records. FileMaker's order is unmeasured.
+#[test]
+fn formatted_report_fields_keep_their_evaluation_order() {
+    let temporary = tempfile::tempdir().unwrap();
+    let path = temporary.path().join("counted.pdf");
+    let mut c = client(vec![
+        var("$$counter", "0"),
+        pdf(&crate::scripting::files::file_line(&path), false),
+        exit("Get ( LastError ) & \"|\" & $$counter"),
+    ]);
+    {
+        let mut server = c.server.lock().unwrap();
+        server.report_variables = true;
+        let mut document = conditional_document();
+        let text = &mut document.layout.objects.objects[2];
+        let field = text.field_obj.as_mut().unwrap();
+        field.field_spec.as_mut().unwrap().field_key = 17;
+        text.calcs.hide = Some(conditional_formula("0"));
+        text.calcs.conditions[0].formula = Some(conditional_formula("1"));
+        server.refresh_render = Some(document);
+    }
+    c.run_in(WindowState {
+        layout: Some(1),
+        record: Some(9),
+        index: 2,
+        ..Default::default()
+    });
+    assert_eq!(
+        c.result(),
+        "0|18",
+        "{:?}",
+        crate::scripting::host::last_failure()
+    );
+    let pdf = String::from_utf8_lossy(&std::fs::read(&path).unwrap()).into_owned();
+    let printed: Vec<u32> = (1..=18)
+        .filter(|n| !text_origins(&pdf, 3, &format!("Count {n}")).is_empty())
+        .collect();
+    assert_eq!(printed, [2, 4, 6, 8, 10, 12, 14, 16, 18]);
 }
 
 /// Character runs that differ only in color print each in its own, as

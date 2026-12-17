@@ -86,6 +86,12 @@ const MEMO: u64 = 48;
 /// `a_stored_global_match_field_relates_until_the_session_sets_it` and
 /// `an_unreadable_global_key_gives_3_and_repetitions_above_255_relate`.
 const BY_SETTING: u64 = 0xd0_004a;
+/// Tasks::SourceTime (a creation Timestamp), OriginalYear and LiveYear
+/// (Numbers auto-entering `Year ( SourceTime )`, the first without
+/// replacing an existing value), where a test adds them.
+const SOURCE_TIME: u64 = 51;
+const ORIGINAL_YEAR: u64 = 52;
+const LIVE_YEAR: u64 = 53;
 
 fn names() -> NameTable {
     let mut names = fixture::names();
@@ -111,6 +117,9 @@ fn names() -> NameTable {
     names.add_field(TABLE, NOTE_AT_TEXT, "NoteAtText");
     names.add_field(TABLE, NOTE_MADE, "NoteMade");
     names.add_field(TABLE, LOG, "Log");
+    names.add_field(TABLE, SOURCE_TIME, "SourceTime");
+    names.add_field(TABLE, ORIGINAL_YEAR, "OriginalYear");
+    names.add_field(TABLE, LIVE_YEAR, "LiveYear");
     names.add_field(TABLE, MEMO, "Memo");
     for (occurrence, name) in [
         (BY_TEXT, "ByText"),
@@ -1401,7 +1410,8 @@ fn commit_repetition(field: u64, repetition: i16, text: &str) -> Vec<ScriptStep>
 /// global field from the script's session value (#187, schema-path.md
 /// 5.17): the file stores Setting "s"; script 8 leaves it, so a record
 /// named Ada gets Stamp "Adas"; script 9 sets it to "x" first, so a record
-/// named Bea gets "Beax".
+/// named Bea gets "Beax". Stamp replaces an existing value, so it follows
+/// Name, set after New Record.
 #[test]
 fn server_scripts_auto_enter_over_a_global_reads_the_sessions_value() {
     let make = |setting: Option<&str>, name: &str| {
@@ -1418,7 +1428,7 @@ fn server_scripts_auto_enter_over_a_global_reads_the_sessions_value() {
         steps
     };
     let mut root = tree();
-    fixture::add_field(&mut root, TABLE, STAMP, "Stamp", 1, 1, 0, 0x8, 0);
+    fixture::add_field(&mut root, TABLE, STAMP, "Stamp", 1, 1, 0, 0x88, 0);
     fixture::add_formula(
         &mut root,
         &names(),
@@ -1454,8 +1464,9 @@ fn server_scripts_auto_enter_over_a_global_reads_the_sessions_value() {
 /// before the commit keeps it, as in the oracle's probes. A record no
 /// longer at that place when its rules run (an earlier record omitted in
 /// a transaction), or one of two new records in one transaction, is not
-/// answered: the write is refused. A duplicate in a transaction that
-/// skips auto-entry keeps the copied number.
+/// answered: the write is refused, also when the field does not replace
+/// an existing value (0x8) and New Record gave it its number. A duplicate
+/// in a transaction that skips auto-entry keeps the copied number.
 #[test]
 fn server_scripts_new_records_auto_enter_their_found_set_position() {
     let made = |before: Vec<ScriptStep>| {
@@ -1469,16 +1480,40 @@ fn server_scripts_new_records_auto_enter_their_found_set_position() {
         ]);
         steps
     };
-    let mut root = tree();
-    fixture::add_field(&mut root, TABLE, NUMBER, "Number", 1, 1, 0, 0x88, 0);
-    fixture::add_formula(
-        &mut root,
-        &names(),
-        (TABLE, OCCURRENCE),
-        NUMBER,
-        5,
-        "Get ( RecordNumber )",
-    );
+    // Number auto-enters Get ( RecordNumber ) with `options`.
+    let numbered = |options: u32| {
+        let mut root = tree();
+        fixture::add_field(&mut root, TABLE, NUMBER, "Number", 1, 1, 0, options, 0);
+        fixture::add_formula(
+            &mut root,
+            &names(),
+            (TABLE, OCCURRENCE),
+            NUMBER,
+            5,
+            "Get ( RecordNumber )",
+        );
+        root
+    };
+    let moved = vec![
+        fixture::on(86, true),
+        ScriptStep::new(23),
+        ScriptStep::new(205),
+        ScriptStep::new(7),
+        fixture::go_to_record(1),
+        ScriptStep::new(25),
+        ScriptStep::new(206),
+        exit_with("Get ( LastError )"),
+    ];
+    let two = vec![
+        fixture::on(86, true),
+        ScriptStep::new(23),
+        ScriptStep::new(205),
+        ScriptStep::new(7),
+        ScriptStep::new(7),
+        ScriptStep::new(206),
+        exit_with("Get ( LastError )"),
+    ];
+    let mut root = numbered(0x88);
     for (id, name, steps) in [
         (
             8,
@@ -1504,33 +1539,8 @@ fn server_scripts_new_records_auto_enter_their_found_set_position() {
                 ScriptStep::new(8),
             ]),
         ),
-        (
-            11,
-            "Moved",
-            vec![
-                fixture::on(86, true),
-                ScriptStep::new(23),
-                ScriptStep::new(205),
-                ScriptStep::new(7),
-                fixture::go_to_record(1),
-                ScriptStep::new(25),
-                ScriptStep::new(206),
-                exit_with("Get ( LastError )"),
-            ],
-        ),
-        (
-            12,
-            "Two",
-            vec![
-                fixture::on(86, true),
-                ScriptStep::new(23),
-                ScriptStep::new(205),
-                ScriptStep::new(7),
-                ScriptStep::new(7),
-                ScriptStep::new(206),
-                exit_with("Get ( LastError )"),
-            ],
-        ),
+        (11, "Moved", moved.clone()),
+        (12, "Two", two.clone()),
         (
             13,
             "Kept",
@@ -1592,6 +1602,68 @@ fn server_scripts_new_records_auto_enter_their_found_set_position() {
     assert_eq!(run(&mut client, 14).1, "0|1|3");
     assert_eq!(server::records_of(&mut client, TABLE), tasks);
     assert_eq!(server::records_of(&mut client, NOTES), notes);
+
+    // Number does not replace an existing value, and record 4 holds one.
+    // Stamp auto-enters `Number & "!" & Name` (0x28).
+    let mut root = numbered(0x8);
+    fixture::add_field(&mut root, TABLE, STAMP, "Stamp", 1, 1, 0, 0x28, 0);
+    let stamp = "Number & \"!\" & Name";
+    fixture::add_formula(&mut root, &names(), (TABLE, OCCURRENCE), STAMP, 5, stamp);
+    root.put(
+        &[
+            &uint_segment(TABLE),
+            &[5],
+            &serial::encode(4),
+            &uint_segment(NUMBER),
+        ],
+        text_node(&[], "saved"),
+    );
+    // Duplicate record 4, then record 3 (Last, Previous), in a
+    // transaction that omits the first record before its commit.
+    let duplicated = |to: &[u16]| {
+        let mut steps = vec![fixture::on(86, true), ScriptStep::new(23)];
+        steps.extend(to.iter().map(|choice| fixture::go_to_record(*choice)));
+        steps.extend([
+            ScriptStep::new(205),
+            ScriptStep::new(8),
+            fixture::set_field(NAME, "\"edited\""),
+            fixture::go_to_record(1),
+            ScriptStep::new(25),
+            ScriptStep::new(206),
+            exit_with("Get ( LastError )"),
+        ]);
+        steps
+    };
+    for (id, name, steps) in [
+        (11, "Moved", moved),
+        (12, "Two", two),
+        (13, "Copied", duplicated(&[2])),
+        (14, "Computed", duplicated(&[2, 3])),
+    ] {
+        root.put(
+            &[&[17], &[5], &uint_segment(id)],
+            script(id, name, steps).encode(),
+        );
+    }
+    let file = TempFile::from_tree("psos-record-number-kept", &root);
+    let port = server::start(&file);
+    let (mut client, _) = server::logged_in(port, "client");
+    let tasks = server::records_of(&mut client, TABLE);
+    assert_eq!(run(&mut client, 11).1, "3");
+    assert_eq!(run(&mut client, 12).1, "3");
+    // Record 3's copy has no Number: its formula reads the place it lost.
+    assert_eq!(run(&mut client, 14).1, "3");
+    assert_eq!(server::records_of(&mut client, TABLE), tasks);
+    // Record 4's copy keeps its Number, whose formula never read the
+    // place, so Stamp keeps what it read of it.
+    assert_eq!(run(&mut client, 13).1, "0");
+    let after = server::records_of(&mut client, TABLE);
+    let (copy, _) = after
+        .iter()
+        .find(|(id, _)| tasks.iter().all(|(old, _)| old != id))
+        .expect("the copy committed");
+    let cells = [NUMBER, NAME, STAMP].map(|field| server::cell(&after, *copy, field));
+    assert_eq!(cells, [Some("saved"), Some("edited"), Some("saved!")]);
 }
 
 #[test]
@@ -1693,6 +1765,190 @@ fn a_value_entered_over_a_new_records_preview_stays_entered() {
     let port = server::start(&file);
     let (mut client, _) = server::logged_in(port, "client");
     assert_eq!(run(&mut client, 8), (0, "A|A|0|A".to_string()));
+}
+
+/// A new record's auto-entry that does not replace an existing value
+/// keeps the value New Record gave it when a Set Field changes its input
+/// before the first commit, and a replacing one follows the input, as
+/// FileMaker Pro 26.1.1 did in a local file with a creation Timestamp as
+/// the input (auto-entry.md, "A changed input before the first commit";
+/// FileMaker Server's engine is unmeasured,
+/// [#2328](https://github.com/OpenMaker-Dev/openmaker/issues/2328)). A
+/// Set Field of the field itself still sets it [I]. The file holds what
+/// the script read after its commit. The input here auto-enters the
+/// server's clock without replacing a value, since a creation Timestamp a
+/// server script sets is entered again by the commit
+/// ([#2411](https://github.com/OpenMaker-Dev/openmaker/issues/2411)).
+#[test]
+fn a_new_records_non_replacing_auto_entry_keeps_its_value_when_its_input_changes() {
+    let mut root = tree();
+    let names = names();
+    for (field, name, data_type, options, formula) in [
+        (
+            SOURCE_TIME,
+            "SourceTime",
+            5,
+            0x8,
+            "Get ( CurrentTimestamp )",
+        ),
+        (ORIGINAL_YEAR, "OriginalYear", 2, 0x8, "Year ( SourceTime )"),
+        (LIVE_YEAR, "LiveYear", 2, 0x88, "Year ( SourceTime )"),
+    ] {
+        fixture::add_field(&mut root, TABLE, field, name, 1, data_type, 0, options, 0);
+        fixture::add_formula(&mut root, &names, (TABLE, OCCURRENCE), field, 5, formula);
+    }
+    let years = "Tasks::OriginalYear & \"/\" & Tasks::LiveYear";
+    let changed = "Timestamp ( Date ( 1 ; 2 ; 2020 ) ; Time ( 15 ; 45 ; 0 ) )";
+    for (id, name, edits) in [
+        (8, "Changed", vec![fixture::set_field(SOURCE_TIME, changed)]),
+        (
+            9,
+            "Set itself",
+            vec![
+                fixture::set_field(ORIGINAL_YEAR, "1999"),
+                fixture::set_field(SOURCE_TIME, changed),
+            ],
+        ),
+    ] {
+        let mut steps = vec![ScriptStep::new(7), set_var("$created", years)];
+        steps.extend(edits);
+        steps.extend([
+            set_var("$edited", years),
+            ScriptStep::new(75),
+            exit_with(&format!(
+                "$created & \"|\" & $edited & \"|\" & {years} & \"|\" & Get ( LastError )"
+            )),
+        ]);
+        root.put(
+            &[&[17], &[5], &uint_segment(id)],
+            script(id, name, steps).encode(),
+        );
+    }
+    let file = TempFile::from_tree("psos-kept-auto-entry", &root);
+    let port = server::start(&file);
+    let (mut client, _) = server::logged_in(port, "client");
+    let mut made = |script: u64| {
+        let before = server::records_of(&mut client, TABLE);
+        let (error, result) = run(&mut client, script);
+        let after = server::records_of(&mut client, TABLE);
+        let (id, _) = after
+            .iter()
+            .find(|(id, _)| before.iter().all(|(old, _)| old != id))
+            .expect("the new record committed");
+        let stored = [ORIGINAL_YEAR, LIVE_YEAR].map(|field| server::cell(&after, *id, field));
+        (
+            error,
+            result,
+            stored.map(Option::unwrap_or_default).join("/"),
+        )
+    };
+    let (error, changed, stored) = made(8);
+    assert_eq!(error, 0);
+    // The server's clock gives the creation year.
+    let year = changed.split('/').next().unwrap().to_owned();
+    assert!(year.parse::<u32>().is_ok_and(|y| y >= 2026), "{changed}");
+    assert_eq!(changed, format!("{year}/{year}|{year}/2020|{year}/2020|0"));
+    assert_eq!(stored, format!("{year}/2020"));
+    let (error, set, stored) = made(9);
+    assert_eq!(error, 0);
+    assert_eq!(set, format!("{year}/{year}|1999/2020|1999/2020|0"));
+    assert_eq!(stored, "1999/2020");
+
+    // Record 4 holds Tags[2] and record 3 the text of the container Photo.
+    // Duplicate Record gives the rules neither (a field's first repetition
+    // alone, and no container), so its creation reads them as empty, and
+    // Stamp (0x28), formatted when either is not empty, gets plain text.
+    // That value is not kept: the commit computes Stamp over the step's
+    // new Tags[2] or Photo and refuses the formatted text (3).
+    const PHOTO: u64 = 54;
+    let mut names = names;
+    names.add_field(TABLE, PHOTO, "Photo");
+    let mut root = tree();
+    fixture::add_field(&mut root, TABLE, PHOTO, "Photo", 1, 6, 0, 0, 0);
+    fixture::add_field(&mut root, TABLE, STAMP, "Stamp", 1, 1, 0, 0x28, 0);
+    let stamp = "If ( IsEmpty ( GetRepetition ( Tags ; 2 ) ) and IsEmpty ( Photo ) ; \"plain\" ; \
+                 TextColor ( \"styled\" ; RGB ( 255 ; 0 ; 0 ) ) )";
+    fixture::add_formula(&mut root, &names, (TABLE, OCCURRENCE), STAMP, 5, stamp);
+    for (record, cell) in [(4, TAGS * 256 + 2), (3, PHOTO)] {
+        let key = [uint_segment(TABLE), serial::encode(record)];
+        root.put(
+            &[&key[0], &[5], &key[1], &uint_segment(cell)],
+            text_node(&[], "red"),
+        );
+    }
+    for (id, name, to, field) in [(8, "Tags", &[2][..], TAGS), (9, "Photo", &[2, 3], PHOTO)] {
+        let mut steps = vec![fixture::on(86, true)];
+        steps.extend(to.iter().map(|choice| fixture::go_to_record(*choice)));
+        let repetition = if field == TAGS { 2 } else { 1 };
+        steps.extend([
+            ScriptStep::new(8),
+            set_field(field, repetition, "\"blue\""),
+            ScriptStep::new(75),
+            exit_with("Get ( LastError )"),
+        ]);
+        root.put(
+            &[&[17], &[5], &uint_segment(id)],
+            script(id, name, steps).encode(),
+        );
+    }
+    let file = TempFile::from_tree("psos-kept-auto-entry-unread-copy", &root);
+    let port = server::start(&file);
+    let (mut client, _) = server::logged_in(port, "client");
+    let tasks = server::records_of(&mut client, TABLE);
+    assert_eq!(run(&mut client, 8).1, "3");
+    assert_eq!(run(&mut client, 9).1, "3");
+    assert_eq!(server::records_of(&mut client, TABLE), tasks);
+
+    // Record 4's Name `red` has character formatting, whose text the rules
+    // are not given (https://github.com/OpenMaker-Dev/openmaker/issues/1428),
+    // so the creation reads it as empty too and Stamp gets plain text. Not
+    // kept: Commit Records, and Commit Transaction, compute Stamp over the
+    // step's new Name and refuse the formatted text (3).
+    let mut root = tree();
+    fixture::add_field(&mut root, TABLE, STAMP, "Stamp", 1, 1, 0, 0x28, 0);
+    let stamp =
+        "If ( IsEmpty ( Name ) ; \"plain\" ; TextColor ( \"styled\" ; RGB ( 255 ; 0 ; 0 ) ) )";
+    fixture::add_formula(&mut root, &names, (TABLE, OCCURRENCE), STAMP, 5, stamp);
+    let bytes = om_scsu::encode_scsu("red");
+    let header = [bytes.len() as u32, 3].map(u32::to_be_bytes).concat();
+    let style = [0, 0x17, 0, 22, 1, 0, 0, 9, 221, 0, 0, 255];
+    let runs = [1u32, 0, 0, 1, 1, style.len() as u32]
+        .map(u32::to_be_bytes)
+        .concat();
+    let styled = OwnedNode::list(
+        Vec::new(),
+        vec![
+            OwnedNode::leaf([0], header),
+            OwnedNode::leaf([1], bytes),
+            OwnedNode::list(
+                [0xff],
+                vec![OwnedNode::leaf([1], [runs, style.to_vec()].concat())],
+            ),
+        ],
+    );
+    let key = [uint_segment(TABLE), serial::encode(4)];
+    root.put(&[&key[0], &[5], &key[1], &uint_segment(NAME)], styled);
+    for (id, name, open, commit) in [(8, "Commit", None, 75), (9, "Transaction", Some(205), 206)] {
+        let mut steps = vec![fixture::on(86, true), fixture::go_to_record(2)];
+        steps.extend(open.map(ScriptStep::new));
+        steps.extend([
+            ScriptStep::new(8),
+            set_field(NAME, 1, "\"blue\""),
+            ScriptStep::new(commit),
+            exit_with("Get ( LastError )"),
+        ]);
+        root.put(
+            &[&[17], &[5], &uint_segment(id)],
+            script(id, name, steps).encode(),
+        );
+    }
+    let file = TempFile::from_tree("psos-kept-auto-entry-styled-copy", &root);
+    let port = server::start(&file);
+    let (mut client, _) = server::logged_in(port, "client");
+    let tasks = server::records_of(&mut client, TABLE);
+    assert_eq!(run(&mut client, 8).1, "3");
+    assert_eq!(run(&mut client, 9).1, "3");
+    assert_eq!(server::records_of(&mut client, TABLE), tasks);
 }
 
 #[test]
@@ -2337,7 +2593,11 @@ fn an_entered_value_a_replacing_calculation_empties_reads_as_stored() {
 /// cell's, since its expression may have read the cell as empty
 /// (<https://github.com/OpenMaker-Dev/openmaker/issues/2235>). So does a
 /// duplicate of record 4, which holds the copied bytes. Record 1, whose
-/// Log is empty, takes the value.
+/// Log is empty, takes the value. Record 2 holds the lone surrogate in
+/// Raw, a field with no rules, and its duplicate fails too: Stamp, absent
+/// there, auto-enters `Raw & "!"` without replacing an existing value
+/// (0x28), and the value New Record computed reading the copied Raw as
+/// empty is not kept for the commit.
 ///
 /// A step's own calculation is not refused by the rules: Memo, which no
 /// rule reads, holds the lone surrogate on record 1. Set Field of Memo to
@@ -2359,9 +2619,11 @@ fn an_entered_value_a_replacing_calculation_empties_reads_as_stored() {
 fn a_calculation_over_a_cell_the_server_cannot_read_is_refused() {
     const MUDDLED: u64 = 49;
     const MATES: u64 = 0xd0_004f;
+    const RAW: u64 = 50;
     let mut names = names();
     names.add_field(TABLE, MUDDLED, "Muddled");
     names.add_occurrence(MATES, "Mates", TABLE);
+    names.add_field(TABLE, RAW, "Raw");
     let mut root = tree();
     // Auto-entered calculation (0x8) that replaces an existing value (0x80).
     fixture::add_field(&mut root, TABLE, LOG, "Log", 1, 1, 0, 0x88, 0);
@@ -2372,6 +2634,17 @@ fn a_calculation_over_a_cell_the_server_cannot_read_is_refused() {
         LOG,
         5,
         "Name & ¶ & Log",
+    );
+    fixture::add_field(&mut root, TABLE, RAW, "Raw", 1, 1, 0, 0, 0);
+    // Always evaluated (0x20), not replacing an existing value.
+    fixture::add_field(&mut root, TABLE, STAMP, "Stamp", 1, 1, 0, 0x28, 0);
+    fixture::add_formula(
+        &mut root,
+        &names,
+        (TABLE, OCCURRENCE),
+        STAMP,
+        5,
+        "Raw & \"!\"",
     );
     let bytes = om_scsu::encode_scsu("Ada😀");
     let header = [bytes.len() as u32 + 1, 5].map(u32::to_be_bytes).concat();
@@ -2386,8 +2659,14 @@ fn a_calculation_over_a_cell_the_server_cannot_read_is_refused() {
     assert!(om_scsu::decode_scsu(&surrogate).is_err());
     let undecodable = OwnedNode::leaf(uint_segment(LOG), surrogate.clone());
     fixture::add_field(&mut root, TABLE, MEMO, "Memo", 1, 1, 0, 0, 0);
-    let memo = OwnedNode::leaf(uint_segment(MEMO), surrogate);
-    for (record, cell) in [(3, &chunked), (4, &undecodable), (1, &memo)] {
+    let memo = OwnedNode::leaf(uint_segment(MEMO), surrogate.clone());
+    let unread_raw = OwnedNode::leaf(uint_segment(RAW), surrogate);
+    for (record, cell) in [
+        (3, &chunked),
+        (4, &undecodable),
+        (1, &memo),
+        (2, &unread_raw),
+    ] {
         let key = [uint_segment(TABLE), vec![5], serial::encode(record)];
         root.put(&[&key[0], &key[1], &key[2], &cell.segment], cell.clone());
     }
@@ -2510,17 +2789,20 @@ fn a_calculation_over_a_cell_the_server_cannot_read_is_refused() {
             script(id, "Set Name", steps).encode(),
         );
     }
-    let duplicate = vec![
-        fixture::on(86, true),
-        fixture::go_to_record(2),
-        ScriptStep::new(8),
-        ScriptStep::new(75),
-        exit_with("Get ( LastError )"),
-    ];
-    root.put(
-        &[&[17], &[5], &uint_segment(11)],
-        script(11, "Duplicate", duplicate).encode(),
-    );
+    // Duplicate record 4, then record 2 (Last, Previous, Previous).
+    for (id, to) in [(11, &[2][..]), (21, &[2, 3, 3])] {
+        let mut steps = vec![fixture::on(86, true)];
+        steps.extend(to.iter().map(|choice| fixture::go_to_record(*choice)));
+        steps.extend([
+            ScriptStep::new(8),
+            ScriptStep::new(75),
+            exit_with("Get ( LastError )"),
+        ]);
+        root.put(
+            &[&[17], &[5], &uint_segment(id)],
+            script(id, "Duplicate", steps).encode(),
+        );
+    }
     let file = TempFile::from_tree("psos-unread-cell", &root);
     let port = server::start(&file);
     let (mut client, _) = server::logged_in(port, "client");
@@ -2557,6 +2839,7 @@ fn a_calculation_over_a_cell_the_server_cannot_read_is_refused() {
     }
     assert_eq!(run(&mut client, 15), (0, "0|suffix".into()));
     assert_eq!(run(&mut client, 11).1, "3");
+    assert_eq!(run(&mut client, 21).1, "3");
     let records = server::records_of(&mut client, TABLE);
     assert_eq!(records.len(), 4);
     assert_eq!(server::cell(&records, 3, NAME), Some("alpha"));
@@ -2565,6 +2848,56 @@ fn a_calculation_over_a_cell_the_server_cannot_read_is_refused() {
     let records = server::records_of(&mut client, TABLE);
     assert_eq!(server::cell(&records, 1, LOG), Some("Bob\r"));
     assert_eq!(stored(&mut client, 1, MEMO), memo);
+
+    // Record 2 also holds Number, `Raw & "x"` not replacing an existing
+    // value (0x28), and Stamp reads `Number & "!" & Name`. Its copy keeps
+    // Number, whose formula never read Raw, so Stamp keeps what New
+    // Record gave it when Name changes, and nothing reads Raw.
+    fixture::add_field(&mut root, TABLE, NUMBER, "Number", 1, 1, 0, 0x28, 0);
+    names.add_field(TABLE, NUMBER, "Number");
+    fixture::add_formula(
+        &mut root,
+        &names,
+        (TABLE, OCCURRENCE),
+        NUMBER,
+        5,
+        "Raw & \"x\"",
+    );
+    let stamp = "Number & \"!\" & Name";
+    fixture::add_formula(&mut root, &names, (TABLE, OCCURRENCE), STAMP, 5, stamp);
+    root.put(
+        &[
+            &uint_segment(TABLE),
+            &[5],
+            &serial::encode(2),
+            &uint_segment(NUMBER),
+        ],
+        text_node(&[], "saved"),
+    );
+    let mut steps = vec![fixture::on(86, true)];
+    steps.extend([2, 3, 3].map(fixture::go_to_record));
+    steps.extend([
+        ScriptStep::new(8),
+        fixture::set_field(NAME, "\"edited\""),
+        ScriptStep::new(75),
+        exit_with("Get ( LastError )"),
+    ]);
+    root.put(
+        &[&[17], &[5], &uint_segment(22)],
+        script(22, "Duplicate", steps).encode(),
+    );
+    let file = TempFile::from_tree("psos-unread-cell-copied", &root);
+    let port = server::start(&file);
+    let (mut client, _) = server::logged_in(port, "client");
+    let before = server::records_of(&mut client, TABLE);
+    assert_eq!(run(&mut client, 22).1, "0");
+    let after = server::records_of(&mut client, TABLE);
+    let (copy, _) = after
+        .iter()
+        .find(|(id, _)| before.iter().all(|(old, _)| old != id))
+        .expect("the copy committed");
+    let cells = [NUMBER, NAME, STAMP].map(|field| server::cell(&after, *copy, field));
+    assert_eq!(cells, [Some("saved"), Some("edited"), Some("saved!Ship")]);
 }
 
 /// Set Field of text with character styles into a record's field is 3,

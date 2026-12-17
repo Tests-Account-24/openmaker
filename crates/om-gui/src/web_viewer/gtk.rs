@@ -133,39 +133,6 @@ fn dri3_device_driver(x11: &RustConnection, screen: usize) -> Option<String> {
     Some(driver.file_name()?.to_string_lossy().into_owned())
 }
 
-/// The views are X11 child windows, so the app's windows must be X11
-/// windows too. On a Wayland session winit would open Wayland windows
-/// (it prefers `WAYLAND_DISPLAY` to `DISPLAY`), so while an X server
-/// answers, which on a Wayland session is XWayland, the event loop is built
-/// on winit's X11 backend. Without one, or without the libraries that
-/// backend opens, the windows stay on Wayland and their web viewers show
-/// the note.
-pub(crate) fn event_loop_hook() -> Option<eframe::EventLoopBuilderHook> {
-    if !x11_libraries() {
-        return None;
-    }
-    x11rb::connect(None).ok()?;
-    Some(Box::new(|builder| {
-        use winit::platform::x11::EventLoopBuilderExtX11 as _;
-        builder.with_x11();
-    }))
-}
-
-/// Whether the libraries winit's X11 backend opens at run time are there,
-/// looked for with the loaders and names it uses. Without libxkbcommon-x11
-/// it panics, and without the others its event loop fails to start, on a
-/// Wayland session where the Wayland backend would have worked. The package
-/// depends on all of them (`tools/package/build.sh`); a build from source
-/// may lack them.
-fn x11_libraries() -> bool {
-    use x11_dl::{xcursor::Xcursor, xinput2::XInput2, xlib::Xlib, xlib_xcb::Xlib_xcb};
-    Xlib::open().is_ok()
-        && Xcursor::open().is_ok()
-        && Xlib_xcb::open().is_ok()
-        && XInput2::open().is_ok()
-        && xkbcommon_dl::x11::xkbcommon_x11_option().is_some()
-}
-
 /// How long the app waits, once, for GTK to start.
 const START_TIMEOUT: Duration = Duration::from_secs(10);
 

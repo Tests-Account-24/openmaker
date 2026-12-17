@@ -1,10 +1,11 @@
 //! Entry (alpha criterion 2): a user of each given file enters a record
 //! through the desktop window. For each base table, on the layout with the
-//! most field objects FileMaker Pro lets the user change (the scorecard's
-//! `field_card`) among those the layout menu offers, the window opens a
-//! copy as File > Open does, goes to the layout from the layout bar, adds
-//! a record with the toolbar's New Record and fills each such object with
-//! the mouse and keyboard:
+//! most field objects FileMaker Pro lets the user change on a new record
+//! (the scorecard's `field_card`, without the first saved record's own
+//! access) among those the layout menu offers, the window opens a copy as
+//! File > Open does, goes to the layout from the layout bar, adds a record
+//! with the toolbar's New Record and fills each such object with the mouse
+//! and keyboard:
 //!
 //! - an edit box: typing a value of its field's type;
 //! - a drop-down list: its list opened and its first item chosen;
@@ -14,6 +15,17 @@
 //! - a container: selected, then Insert > Picture... with a small PNG;
 //! - a field of a portal: in the portal's creation row, where its
 //!   relationship allows creation (else FileMaker shows no row to type in).
+//!
+//! A field of the layout's own record that Browse refuses typing in on the
+//! new record (a record the set may view but not edit, or not view) is not
+//! filled, and not counted as failing: that FileMaker Pro refuses it too is
+//! inferred (session-identity.md 2.5). Where New Record is disabled (a set
+//! that may not create records) or the window settles on a record it did
+//! not make, the layout and the Tab row stop there; so do they where the
+//! window leaves the new record later (a script trigger that commits it or
+//! goes to another record), at the next refusal, input or commit once the
+//! triggers of what was entered have run, and where the commit's own
+//! triggers leave the record saved, before it is read back.
 //!
 //! The user moves between objects by clicking. Then Ctrl+Enter commits
 //! the record (the window has no Save Record button, #871), and the
@@ -124,6 +136,9 @@ struct Row {
     /// Dialogs and errors while filling it.
     notes: Vec<String>,
     failure: Option<String>,
+    /// Why it was not filled: Browse refuses typing in it on the new record.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    refused: Option<String>,
     /// Portal readback observations before and after pending data completes.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     readback: Vec<Readback>,
@@ -341,7 +356,7 @@ fn plan(copy: &Path) -> Result<Vec<Plan>, String> {
         );
         let mut targets = Vec::new();
         let mut skipped = 0;
-        for field in card.fields.iter().filter(|f| f.filemaker_edits) {
+        for field in card.fields.iter().filter(|f| f.new_record_edits) {
             let portal = match &field.creation_row {
                 Some(row) if !row.allowed => {
                     skipped += 1;
@@ -767,19 +782,26 @@ fn first_item(appeared: &[(String, Rect)]) -> Option<(String, Rect)> {
         .cloned()
 }
 
-/// Fill `target`, drawn at `rect`; what the user did.
+/// Fill `target`, drawn at `rect`, on `made`, the new record; what the
+/// user did. Input after the click that enters `target` (whose triggers
+/// run) waits for the window to be on `made` still ([`on_new`]), and it
+/// returns once the input's own triggers have run.
 fn enter(
     app: &mut App,
+    made: i64,
     target: &Target,
     rect: Rect,
     png: &Path,
     notes: &mut Vec<String>,
 ) -> Result<String, String> {
+    // A tab `find` clicked to show `target` has triggers too.
+    on_new(app, made)?;
     let role = role(target);
     let before = buttons(app);
     if target.kind == ValueType::Container {
         click_at(app, rect.center());
         settle(app, notes)?;
+        on_new(app, made)?;
         app.get_by_role_and_label(Role::Button, "Insert").click();
         app.run_steps(3);
         let item = app
@@ -827,6 +849,7 @@ fn enter(
                 settle(app, notes)?;
                 opened(app);
             }
+            on_new(app, made)?;
             let appeared = items(app, &before, rect);
             let Some((label, item)) = first_item(&appeared) else {
                 app.key_press(egui::Key::Escape);
@@ -864,6 +887,7 @@ fn enter(
         _ => {
             click_at(app, rect.center());
             settle(app, notes)?;
+            on_new(app, made)?;
             let list = matches!(target.control, "drop-down list" | "drop-down calendar");
             if list {
                 let mut appeared = items(app, &before, rect);
@@ -909,6 +933,9 @@ fn enter(
             app.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
             app.event(egui::Event::Text(value.clone()));
             app.run_steps(3);
+            // Its OnObjectModify may still run: what comes next (a
+            // refusal, the commit) waits for it.
+            settle(app, notes)?;
             Ok(format!("typed “{value}”"))
         }
     }
@@ -933,6 +960,7 @@ fn measure(copy: &Path, plan: &Plan, png: &Path) -> (Vec<Row>, Option<String>) {
             reopened: None,
             notes: Vec::new(),
             failure: None,
+            refused: None,
             readback: Vec::new(),
         })
         .collect();
@@ -950,34 +978,293 @@ fn measure(copy: &Path, plan: &Plan, png: &Path) -> (Vec<Row>, Option<String>) {
     (rows, error)
 }
 
-/// The toolbar's New Record, until the new record is shown.
-fn new_record(app: &mut App, notes: &mut Vec<String>) -> Result<(), String> {
+/// The toolbar's New Record, until the new record is shown: its id. A
+/// disabled button (the set may not create records), and a window that
+/// settles on a record New Record did not make, are errors: the layout's
+/// and the Tab row's, not the objects' refusals, which are the new
+/// record's only.
+fn new_record(app: &mut App, notes: &mut Vec<String>) -> Result<i64, String> {
     let new = app
         .query_all(By::new().role(Role::Button).label("New Record"))
         .min_by(|a, b| a.rect().min.y.total_cmp(&b.rect().min.y))
         .ok_or("no New Record button")?;
+    if new.accesskit_node().is_disabled() {
+        return Err("New Record is unavailable: its button is disabled".into());
+    }
     new.click();
     app.run_steps(3);
     // The record is created on the host first; then it is shown.
     wait(app, "the new record", |app| {
         app.state().error().is_some()
-            || (app.state().record_edit_state() != Some(true)
+            || (app.state().current_new_record().is_some()
+                && app.state().record_edit_state() != Some(true)
                 && app
                     .query_by_role_and_label(Role::TextInput, "Record Number")
                     .and_then(|n| n.value())
                     .is_some_and(|n| !n.is_empty()))
     })?;
     settle(app, notes)?;
-    match app.state().error() {
-        Some(error) => Err(format!("New Record: {error}")),
-        None => Ok(()),
+    if let Some(error) = app.state().error() {
+        return Err(format!("New Record: {error}"));
     }
+    app.state()
+        .current_new_record()
+        .ok_or_else(|| "New Record: the window settled on a record it did not make".into())
+}
+
+/// Whether the window still shows `made`, the record New Record made, not
+/// yet committed. A script trigger may commit it or go to another record
+/// (OnObjectEnter, OnObjectModify ...): then the layout stops, since what
+/// Entry would type, choose or take as refused is another record's.
+fn on_new(app: &App, made: i64) -> Result<(), String> {
+    if app.state().current_new_record() == Some(made) {
+        Ok(())
+    } else {
+        Err(LEFT.into())
+    }
+}
+
+const LEFT: &str =
+    "the window left the new record (a script trigger committed it or went to another record)";
+const MOVED: &str =
+    "the commit left the record it saved (a script trigger went to another record or layout)";
+
+/// Entry fills the record New Record makes, and only while the window
+/// shows it, so that a saved record's refusals are never taken for the new
+/// record's. Where the set may not create records the button is disabled:
+/// [`new_record`] says so. Where a field's trigger commits the new record
+/// and goes to a saved one, Entry stops before the next input
+/// ([`on_new`]), once the trigger has run; where the commit's trigger goes
+/// to one, [`save`] fails.
+#[test]
+fn entry_stays_on_the_record_new_record_makes() {
+    use om_data::{mock::MockProvider, DataError, DataProvider, RecordCapabilities};
+    /// The mock under a set that may view record 1 but not edit it, and
+    /// create records where `create`. Last Name's trigger for `event` on
+    /// Contact Card runs Commit Records/Requests and Go to Record [First];
+    /// a save of a record takes `delay`.
+    struct Set {
+        mock: MockProvider,
+        create: bool,
+        event: u16,
+        delay: Duration,
+    }
+    impl DataProvider for Set {
+        fn list_files(
+            &mut self,
+            host: &str,
+            port: u16,
+        ) -> Result<Vec<om_data::HostedFile>, DataError> {
+            self.mock.list_files(host, port)
+        }
+        fn open(&mut self, connection: &om_data::Connection) -> Result<(), DataError> {
+            self.mock.open(connection)
+        }
+        fn layouts(&mut self) -> Result<Vec<om_data::LayoutInfo>, DataError> {
+            self.mock.layouts()
+        }
+        fn render_layout(
+            &mut self,
+            layout: u32,
+        ) -> Result<Option<om_data::RenderLayout>, DataError> {
+            let mut render = self.mock.render_layout(layout)?;
+            let objects = render
+                .iter_mut()
+                .flat_map(|r| &mut r.layout.objects.objects);
+            if let Some(last_name) = objects.into_iter().find(|o| o.id == 6) {
+                last_name.triggers.push(om_layout::ScriptTrigger {
+                    event: self.event,
+                    script: Some(1),
+                    file_reference: None,
+                    external: false,
+                    modes: 1,
+                    option: 0,
+                    extra: Vec::new(),
+                    parameter: None,
+                });
+            }
+            Ok(render)
+        }
+        fn scripts(&mut self) -> Result<om_data::ScriptCatalog, DataError> {
+            let mut first = om_data::ScriptStep::new(16);
+            first.value = 1;
+            first.flags |= om_data::flag::MENU_SELECTION;
+            Ok(om_data::ScriptCatalog {
+                scripts: vec![om_data::Script {
+                    id: 1,
+                    name: "Leave".into(),
+                    steps: vec![om_data::ScriptStep::new(75), first],
+                    ..Default::default()
+                }],
+                ..Default::default()
+            })
+        }
+        fn calc_schema(
+            &mut self,
+        ) -> Result<Option<std::sync::Arc<om_data::host::CalcSchema>>, DataError> {
+            self.mock.calc_schema()
+        }
+        fn calc_data(
+            &mut self,
+            needs: &[om_data::host::CalcNeed],
+        ) -> Result<om_data::host::CalcData, DataError> {
+            self.mock.calc_data(needs)
+        }
+        fn records(
+            &mut self,
+            layout: u32,
+            offset: u64,
+            limit: u32,
+        ) -> Result<om_data::RecordPage, DataError> {
+            self.mock.records(layout, offset, limit)
+        }
+        fn no_access(&mut self, _: u32, _: &om_data::RecordPage) -> om_data::NoAccess {
+            om_data::NoAccess {
+                view_only: [1].into(),
+                judged: true,
+                ..Default::default()
+            }
+        }
+        fn can_write_records(&self) -> bool {
+            true
+        }
+        fn record_capabilities(&mut self, _: u32) -> Result<RecordCapabilities, DataError> {
+            Ok(RecordCapabilities {
+                create: self.create,
+                update: true,
+                delete: true,
+                ..Default::default()
+            })
+        }
+        fn create_record(
+            &mut self,
+            layout: u32,
+            values: om_data::FieldChanges,
+        ) -> Result<om_data::Record, DataError> {
+            self.mock.create_record(layout, values)
+        }
+        fn update_record(
+            &mut self,
+            layout: u32,
+            record: i64,
+            values: om_data::FieldChanges,
+        ) -> Result<om_data::Record, DataError> {
+            std::thread::sleep(self.delay);
+            self.mock.update_record(layout, record, values)
+        }
+        fn close(&mut self) {
+            self.mock.close();
+        }
+    }
+    let open = |create: bool, event: u16, delay: Duration| {
+        let mock = MockProvider::new();
+        let provider = Box::new(Set {
+            mock,
+            create,
+            event,
+            delay,
+        });
+        let mut app = Harness::builder()
+            .with_size(egui::vec2(1060.0, 760.0))
+            .build_eframe(move |_| OpenMakerApp::with_license_store(provider, Box::new(NoLicense)));
+        wait(&mut app, "Open Network File", |app| {
+            app.query_by_role_and_label(Role::TextInput, "Path")
+                .is_some()
+        })
+        .unwrap();
+        replace(&mut app, "Path", "fmnet:/fms.example.com/Contacts.fmp12");
+        replace(&mut app, "Account Name", "admin");
+        app.get_by_label("Password").focus();
+        app.step();
+        app.event(egui::Event::Text("secret".into()));
+        app.get_by_label("Open").click();
+        wait(&mut app, "the file", |app| app.state().is_open()).unwrap();
+        settle(&mut app, &mut Vec::new()).unwrap();
+        app
+    };
+    let made_on = |app: &mut App, notes: &mut Vec<String>| {
+        go_to_layout(app, "Contact Card", notes).unwrap();
+        new_record(app, notes).expect("a new record")
+    };
+    let mut app = open(true, 1, Duration::ZERO);
+    let mut notes = Vec::new();
+    let made = made_on(&mut app, &mut notes);
+    let field = |label: &str| Target {
+        object: 0,
+        label: label.into(),
+        control: "edit box",
+        kind: ValueType::Text,
+        portal: None,
+        top: 0.0,
+        left: 0.0,
+    };
+    let (first, last) = (field("First Name"), field("Last Name"));
+    assert_eq!(refused(&app, made, &first), Ok(None));
+    // Last Name's trigger leaves the new record for record 1, which
+    // refuses typing: Entry types nothing there and takes no refusal.
+    let rect = find(&mut app, &last, 0).expect("Last Name");
+    let entered = enter(&mut app, made, &last, rect, Path::new(""), &mut notes);
+    assert_eq!(entered, Err(LEFT.into()));
+    assert_eq!(app.state().current_new_record(), None);
+    assert!(app.state().typing_refusal("First Name").is_some());
+    assert_eq!(refused(&app, made, &first), Err(LEFT.into()));
+    // Saves take 150 ms. A commit no trigger moves stays on its record.
+    let mut app = open(true, 3, Duration::from_millis(150));
+    let made = made_on(&mut app, &mut notes);
+    let rect = find(&mut app, &first, 0).expect("First Name");
+    let entered = enter(&mut app, made, &first, rect, Path::new(""), &mut notes);
+    assert_eq!(entered, Ok("typed “Typed First Name”".into()));
+    assert_eq!(save(&mut app, &mut notes), Ok(()));
+    assert_eq!(app.state().current_record().map(|(_, id)| id), Some(made));
+    // Last Name's OnObjectModify, whose commit takes those 150 ms: typing
+    // returns while it runs. Entry waits for it before the next refusal or
+    // the commit, and then sees the window on record 1.
+    let made = made_on(&mut app, &mut notes);
+    let rect = find(&mut app, &last, 0).expect("Last Name");
+    let entered = enter(&mut app, made, &last, rect, Path::new(""), &mut notes);
+    assert_eq!(entered, Ok("typed “Typed Last Name”".into()));
+    assert_eq!(on_new(&app, made), Err(LEFT.into()));
+    // OnObjectExit runs on the commit itself: the save stops, since what
+    // the window then shows is record 1's.
+    let mut app = open(true, 2, Duration::ZERO);
+    let made = made_on(&mut app, &mut notes);
+    let rect = find(&mut app, &last, 0).expect("Last Name");
+    let entered = enter(&mut app, made, &last, rect, Path::new(""), &mut notes);
+    assert_eq!(entered, Ok("typed “Typed Last Name”".into()));
+    assert_eq!(on_new(&app, made), Ok(()));
+    assert_eq!(save(&mut app, &mut notes), Err(MOVED.into()));
+    let mut app = open(false, 1, Duration::ZERO);
+    assert_eq!(
+        new_record(&mut app, &mut Vec::new()),
+        Err("New Record is unavailable: its button is disabled".into())
+    );
+    assert_eq!(app.state().current_new_record(), None);
+}
+
+/// Why Browse refuses typing in `target` on `made`, the new record the
+/// window shows (`OpenMakerApp::typing_refusal`): the plan left the first
+/// saved record's own access out (`FieldCard::new_record_edits`), and this
+/// is the new record's. A window that left it is an error ([`on_new`]),
+/// not the refusal of another record. A portal's creation row is a record
+/// of its own.
+fn refused(app: &App, made: i64, target: &Target) -> Result<Option<String>, String> {
+    on_new(app, made)?;
+    let refusal = app.state().typing_refusal(&target.label);
+    Ok(refusal.filter(|_| target.portal.is_none()).map(|refusal| {
+        format!(
+            "not entered: the new record refuses typing ({})",
+            refusal.message()
+        )
+    }))
 }
 
 /// Save the record as a user does without leaving it: Ctrl+Enter (the
 /// window shows no bar for unsaved changes, as FileMaker Pro shows none,
-/// #871).
+/// #871). A commit whose triggers leave the record (OnObjectExit, Go to
+/// Record ...) is an error: what the window then shows is not the record
+/// saved.
 fn save(app: &mut App, notes: &mut Vec<String>) -> Result<(), String> {
+    let saving = app.state().current_record();
     if app.state().record_edit_state().is_some() {
         app.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Enter);
         app.run_steps(3);
@@ -986,10 +1273,13 @@ fn save(app: &mut App, notes: &mut Vec<String>) -> Result<(), String> {
         })?;
     }
     settle(app, notes)?;
-    match app.state().error() {
-        Some(error) => Err(format!("Commit: {error}")),
-        None => Ok(()),
+    if let Some(error) = app.state().error() {
+        return Err(format!("Commit: {error}"));
     }
+    if app.state().current_record() != saving {
+        return Err(MOVED.into());
+    }
+    Ok(())
 }
 
 /// Each target's place among the objects of its name, to find its node
@@ -1025,20 +1315,23 @@ fn tab_row(copy: &Path, plan: &Plan, (a, b): (usize, usize), find_mode: bool) ->
         },
         kind: "text".into(),
         portal: None,
-        entered: Some("typed “Ann”, Tab, typed “Lee”".into()),
+        entered: None,
         shown: None,
         stored: None,
         reopened: None,
         notes: Vec::new(),
         failure: None,
+        refused: None,
         readback: Vec::new(),
     };
     let order = order(plan);
+    let mut sent = false;
     let run = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         let mut app = window(copy)?;
         let mut notes = Vec::new();
         go_to_layout(&mut app, &plan.name, &mut notes)?;
-        if find_mode {
+        // The new record, in Browse: typing waits for the window to show it.
+        let made = if find_mode {
             app.query_all(By::new().role(Role::Button).label("Find"))
                 .min_by(|a, b| a.rect().min.y.total_cmp(&b.rect().min.y))
                 .ok_or("no Find button")?
@@ -1047,21 +1340,32 @@ fn tab_row(copy: &Path, plan: &Plan, (a, b): (usize, usize), find_mode: bool) ->
             wait(&mut app, "Find mode", |app| {
                 app.query_by_label("Perform Find").is_some()
             })?;
+            None
         } else {
-            new_record(&mut app, &mut notes)?;
-        }
+            let made = new_record(&mut app, &mut notes)?;
+            if let Some(why) = refused(&app, made, first)?.or(refused(&app, made, next)?) {
+                return Ok((String::new(), String::new(), notes, Some(why)));
+            }
+            Some(made)
+        };
+        let on_made = |app: &App| made.map_or(Ok(()), |made| on_new(app, made));
         let rect = find(&mut app, first, order[a]).ok_or("no control on screen")?;
         click_at(&mut app, rect.center());
         settle(&mut app, &mut notes)?;
+        on_made(&app)?;
         app.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
         app.event(egui::Event::Text("Ann".into()));
         app.run_steps(3);
         app.key_press(egui::Key::Tab);
         app.run_steps(3);
         settle(&mut app, &mut notes)?;
+        on_made(&app)?;
         app.event(egui::Event::Text("Lee".into()));
         app.run_steps(3);
-        if !find_mode {
+        sent = true;
+        settle(&mut app, &mut notes)?;
+        if made.is_some() {
+            on_made(&app)?;
             save(&mut app, &mut notes)?;
         }
         let value = |app: &mut App, target: &Target, n: usize| {
@@ -1071,10 +1375,17 @@ fn tab_row(copy: &Path, plan: &Plan, (a, b): (usize, usize), find_mode: bool) ->
         };
         let shown_a = value(&mut app, first, order[a]);
         let shown_b = value(&mut app, next, order[b]);
-        Ok::<_, String>((shown_a, shown_b, notes))
+        Ok::<_, String>((shown_a, shown_b, notes, None))
     }));
+    if sent {
+        row.entered = Some("typed “Ann”, Tab, typed “Lee”".into());
+    }
     match run {
-        Ok(Ok((shown_a, shown_b, notes))) => {
+        Ok(Ok((_, _, notes, Some(why)))) => {
+            row.refused = Some(why);
+            row.notes = notes;
+        }
+        Ok(Ok((shown_a, shown_b, notes, None))) => {
             row.shown = Some(format!(
                 "{}: “{shown_a}”, {}: “{shown_b}”",
                 first.label, next.label
@@ -1099,17 +1410,21 @@ fn entry(copy: &Path, plan: &Plan, png: &Path, rows: &mut [Row]) -> Result<(), S
     let mut app = window(copy)?;
     let mut notes = Vec::new();
     go_to_layout(&mut app, &plan.name, &mut notes)?;
-    new_record(&mut app, &mut notes)?;
+    let made = new_record(&mut app, &mut notes)?;
     let order = order(plan);
     let mut first_typed: Option<(usize, String)> = None;
     for (i, target) in plan.targets.iter().enumerate() {
         let row = &mut rows[i];
+        row.refused = refused(&app, made, target)?;
+        if row.refused.is_some() {
+            continue;
+        }
         let Some(rect) = find(&mut app, target, order[i]) else {
             row.notes.push("no control on screen".into());
             continue;
         };
         let mut notes = Vec::new();
-        match enter(&mut app, target, rect, png, &mut notes) {
+        match enter(&mut app, made, target, rect, png, &mut notes) {
             Ok(entered) => {
                 if first_typed.is_none()
                     && target.portal.is_none()
@@ -1127,6 +1442,7 @@ fn entry(copy: &Path, plan: &Plan, png: &Path, rows: &mut [Row]) -> Result<(), S
         }
         row.notes.extend(notes);
     }
+    on_new(&app, made)?;
     save(&mut app, &mut notes)?;
     // What the saved record shows (a container's file name) can arrive a
     // few frames after the save.
@@ -1252,6 +1568,9 @@ fn same_value(kind: &str, typed: &str, stored: &str) -> bool {
 
 /// Why `row` fails, if it does: the first thing that went wrong.
 fn failure(row: &Row, stopped: Option<&str>) -> Option<String> {
+    if row.refused.is_some() {
+        return None;
+    }
     let notes = &row.notes;
     if notes.iter().any(|n| n == "no control on screen") {
         return Some("no control on screen".into());
@@ -1303,12 +1622,21 @@ fn failure(row: &Row, stopped: Option<&str>) -> Option<String> {
 fn summary(layouts: &[LayoutRow], rows: &[Row], tab: &[Row]) -> String {
     let mut out = String::from("# Entry: a record typed through the window\n\n");
     let failing = rows.iter().filter(|r| r.failure.is_some()).count();
+    let refused = rows.iter().filter(|r| r.refused.is_some()).count();
     out.push_str(&format!(
-        "{} field objects on {} layouts; {} kept after reopening, {} failing.\n\n",
+        "{} field objects on {} layouts; {} kept after reopening, {} failing{}.\n\n",
         rows.len(),
         layouts.len(),
-        rows.len() - failing,
-        failing
+        rows.len() - failing - refused,
+        failing,
+        if refused > 0 {
+            format!(
+                ", {refused} not entered: Browse refuses typing in them on the new record, \
+                 as FileMaker Pro is inferred to"
+            )
+        } else {
+            String::new()
+        }
     ));
     let mut reasons: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
     for row in rows {
@@ -1346,6 +1674,7 @@ fn summary(layouts: &[LayoutRow], rows: &[Row], tab: &[Row]) -> String {
             row.field,
             row.failure
                 .as_deref()
+                .or(row.refused.as_deref())
                 .unwrap_or("The second text is in the next field.")
         ));
     }
@@ -1375,7 +1704,7 @@ fn summary(layouts: &[LayoutRow], rows: &[Row], tab: &[Row]) -> String {
             field,
             r.control,
             r.kind,
-            cell(r.entered.as_deref()),
+            cell(r.entered.as_deref().or(r.refused.as_deref())),
             cell(r.shown.as_deref()),
             cell(r.stored.as_deref()),
             cell(r.reopened.as_deref()),

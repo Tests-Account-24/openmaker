@@ -70,7 +70,7 @@ om-server = { path = "../om-server", default-features = false, features = ["sent
 # winit's X11 backend (XWayland on a Wayland session) with child windows.
 # On X11, DRI3 tells which GPU driver the X server shares buffers with
 # (`web_viewer::gtk::prepare_environment`).
-web-viewer = ["dep:wry", "winsafe/gdi", "dep:percent-encoding", "dep:gtk", "dep:gdkx11", "dep:webkit2gtk", "dep:javascriptcore-rs", "winit/x11", "dep:x11-dl", "dep:xkbcommon-dl", "dep:getrandom", "x11rb/dri3", "dep:smithay", "dep:wayland-client"]
+web-viewer = ["dep:wry", "winsafe/gdi", "dep:percent-encoding", "dep:gtk", "dep:gdkx11", "dep:webkit2gtk", "dep:javascriptcore-rs", "dep:getrandom", "x11rb/dri3", "dep:smithay"]
 
 [target.'cfg(unix)'.dependencies]
 # Nonblocking open before checking local Insert/URL files, including FIFOs.
@@ -109,12 +109,22 @@ percent-encoding = { version = "2.3", optional = true }
 [target.'cfg(target_os = "linux")'.dependencies]
 keyring = { version = "3.6.3", features = ["sync-secret-service", "crypto-rust", "vendored"] }
 x11rb = "0.13"
+# The windows' backend, chosen before the event loop is built (`windowing`):
+# winit's X11 backend, the libraries it opens, looked for before choosing it,
+# and whether the session's Wayland display answers. The page host's keyboard
+# reads the session's keymap with the same Wayland client library
+# (`web_viewer/wayland/keymap.rs`). The loaders and versions winit uses (MIT).
+winit = { version = "0.30", default-features = false, features = ["x11"] }
+x11-dl = "2.19.1"
+xkbcommon-dl = { version = "0.4", features = ["x11"] }
+wayland-client = "0.31"
 # The desktop's file chooser through xdg-desktop-portal (`file_panel`): the
 # D-Bus library and version eframe's accessibility already builds
 # (accesskit_unix), with its blocking calls (MIT).
 zbus = { version = "5.19", default-features = false, features = ["async-io", "blocking-api"] }
-# `om-gui-pdf-worker` turns off its core dumps (`prctl`); already in the
-# workspace through om-data.
+# `om-gui-pdf-worker` turns off its core dumps (`prctl`), and `windowing`
+# holds a descriptor number (`fcntl`); already in the workspace through
+# om-data.
 rustix = { version = "1.1", features = ["process"] }
 # The `web-viewer` feature's backend (wry and gtk-rs: MIT OR Apache-2.0).
 wry = { version = "0.58", default-features = false, features = ["os-webview"], optional = true }
@@ -124,18 +134,11 @@ gdkx11 = { version = "0.19", optional = true }
 # IPC drops messages from pages whose URL has no authority, as data: URLs).
 webkit2gtk = { version = "=3.0.0", features = ["v2_38"], optional = true }
 javascriptcore-rs = { version = "=2.0.0", features = ["v2_28"], optional = true }
-# The libraries winit's X11 backend opens, looked for before choosing it (the
-# loaders and versions winit uses; MIT).
-x11-dl = { version = "2.19.1", optional = true }
-xkbcommon-dl = { version = "0.4", features = ["x11"], optional = true }
 # The page host's display for the Wayland backend (`web_viewer/wayland`): a
 # compositor library (MIT) with its own default features off, for its Wayland
 # server side only (wayland-server, calloop, xkbcommon), no renderer or
 # hardware backend.
 smithay = { version = "0.7", default-features = false, features = ["wayland_frontend"], optional = true }
-# The session's keymap for the page host's keyboard (`web_viewer/wayland/
-# keymap.rs`): the Wayland client library winit already uses (MIT).
-wayland-client = { version = "0.31", optional = true }
 
 [dev-dependencies]
 # om-crypto, om-formula, om-hbam and om-scripts for the in-memory Tasks file of
