@@ -84,9 +84,12 @@ own chrome uses are in [design.md](design.md). Related notes:
   and other shortcuts use the platform's command key: ⌘ on macOS, Ctrl on
   Linux and Windows.
 - The UI font is the bundled Inter (OFL), a cross-platform stand-in for the
-  system font with similar metrics. Layout text uses the fonts the host
-  sends. On macOS, a document's Arial or Helvetica Neue selection uses the
-  installed family when available, with a bundled open font as the fallback.
+  system font with similar metrics. For layout text, Browse uses the
+  installed Arial, Helvetica and Helvetica Neue faces on macOS when
+  available. On Windows and Linux, and as a fallback on macOS, it uses
+  Liberation Sans for Arial and for italic and bold italic text in both
+  Helvetica families. Upright Helvetica falls back to Inter. These are
+  OpenMaker's substitutions. Line breaks can differ from FileMaker Pro.
 
 ## Opening files
 
