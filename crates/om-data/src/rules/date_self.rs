@@ -8,7 +8,7 @@ use om_calc::{Ctx, Date, Language, Locale, Value, ValueType};
 use om_formula::{Expr, Opcode};
 
 use super::{AutoEntrySelf, RecordPlan, WriteMode, WriteSequence};
-use crate::host::{session::selector::CURRENT_DATE, CalcSchema, FieldClass, FieldDef, TableDef};
+use crate::host::{session::selector::CURRENT_DATE, CalcSchema, FieldClass, FieldDef};
 use crate::DataError;
 
 fn measured_locale(locale: &Locale) -> bool {
@@ -371,79 +371,6 @@ pub fn typed_date_self_clamp(
     (clamped != entered).then_some(clamped)
 }
 
-/// What leaving a typed Date limited by other Dates does
-/// ([`typed_date_limit`]).
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum TypedDate {
-    /// Show this date in place of the typed text.
-    Shown(String),
-    /// Keep the typed text, and give it to the save even where it matches
-    /// the stored value. A Date a limit reads was typed, so the save has
-    /// no order for its exits and refuses with 3 (#2313), even after the
-    /// stored date was typed back. Or the save evaluates the typed value
-    /// once more, and a value shown now would change there: a clear under
-    /// a limit later than today (#2314).
-    Held,
-}
-
-/// The other Dates [`typed_date_limit`] reads for `field`.
-pub fn typed_date_limit_inputs(field: &FieldDef, locale: &Locale) -> impl Iterator<Item = u64> {
-    bounds(field, locale).into_iter().flat_map(Bounds::inputs)
-}
-
-/// What leaving a typed Date does when its limits are other Dates of
-/// `table`, or when it is one such limit. `value_of` gives each limit as
-/// the window shows it. A result is shown only for a Date no limit reads,
-/// the one kind a save evaluates without the order of field exits
-/// ([`RecordPlan::ordered_dates`]).
-pub fn typed_date_limit(
-    table: &TableDef,
-    field: &FieldDef,
-    proposed: &str,
-    locale: &Locale,
-    today: Date,
-    value_of: impl Fn(&FieldDef) -> Option<String>,
-) -> Option<TypedDate> {
-    let reads_field =
-        |def: &FieldDef| bounds(def, locale).is_some_and(|b| b.inputs().any(|id| id == field.id));
-    if supported(field, locale) && table.fields.values().any(reads_field) {
-        return Some(TypedDate::Held);
-    }
-    let limits = bounds(field, locale)?;
-    let occurrence = field.auto_enter.as_ref()?.occurrence()?;
-    let parse = |text: &str| match text {
-        "" => Some(None),
-        _ => Date::parse(text, locale, today).ok().flatten().map(Some),
-    };
-    let mut values = BTreeMap::new();
-    for id in limits.inputs() {
-        let source = table.fields.get(&id)?;
-        // The planner's check in `dependency`, from the definitions alone.
-        let derived =
-            rule(source, locale) == Some(Rule::AtMostToday) || bounds(source, locale).is_some();
-        if !supported(source, locale)
-            || source.options != 0
-                && (!derived || source.auto_enter.as_ref()?.occurrence()? != occurrence)
-        {
-            return None;
-        }
-        if let Some(day) = parse(&value_of(source)?)? {
-            values.insert(id, day);
-        }
-    }
-    let cx = Ctx::new(locale, today);
-    let entered = super::typing::entered(om_hbam::DataType::Date, proposed, &cx).ok()?;
-    let result = limits.apply(parse(&entered)?, &values, today);
-    // The save evaluates the editor's value again. A result it would
-    // change stays raw until then: today for a clear under a later limit.
-    if limits.apply(result, &values, today) != result {
-        return Some(TypedDate::Held);
-    }
-    // The formatted result completes a two-digit year typed in place.
-    let text = result.map(|day| day.format(locale)).unwrap_or_default();
-    (text != proposed).then_some(TypedDate::Shown(text))
-}
-
 /// The value to hold at a local Set Field or Set Field by Name, before commit.
 pub fn scripted_date_self_clamp(
     field: &FieldDef,
@@ -494,11 +421,11 @@ impl RecordPlan {
         if limits.is_empty() {
             return Ok(results);
         }
-        // The Dates a limit reads, then every Date the replay may change.
-        let read: BTreeSet<_> = limits.iter().flat_map(|(_, rule)| rule.inputs()).collect();
-        let mut inputs = read.clone();
-        inputs.extend(limits.iter().map(|(id, _)| *id));
-        let supplied = changes.iter().filter(|(cell, _)| inputs.contains(cell));
+        let inputs: BTreeSet<_> = limits
+            .iter()
+            .flat_map(|(id, rule)| std::iter::once(*id).chain(rule.inputs()))
+            .collect();
+        let mut supplied = changes.iter().filter(|(cell, _)| inputs.contains(cell));
         if mode == WriteMode::Update && supplied.clone().next().is_none() {
             return Ok(results);
         }
@@ -598,21 +525,40 @@ impl RecordPlan {
             if last.into_iter().ne(supplied) {
                 return Err(unsupported());
             }
-        } else {
-            // Without an order, only Dates no limit reads may change.
-            // Each result needs just its last value and the unchanged
-            // limits, as for a Browse save of the measured dependent Date.
-            let steps: Vec<_> = supplied.collect();
-            let leaves = steps.iter().all(|(cell, _)| !read.contains(cell));
-            if !leaves
-                && (steps.len() > 1 || context.sequence != WriteSequence::SingleLocalFieldStep)
+        } else if let Some((cell, text)) = supplied.next() {
+            if supplied.next().is_some()
+                || context.sequence != WriteSequence::SingleLocalFieldStep
+                    && !(mode == WriteMode::Update && self.unordered_date(*cell, &limits))
             {
                 return Err(unsupported());
             }
-            for (cell, text) in steps {
-                apply(Some((*cell, text.as_deref().unwrap_or_default())))?;
-            }
+            apply(Some((*cell, text.as_deref().unwrap_or_default())))?;
         }
         Ok(results)
+    }
+
+    /// Whether a local update without an assignment order, such as a
+    /// Browse save, may evaluate a change of `cell` alone
+    /// ([#1217](https://github.com/OpenMaker-Dev/openmaker/issues/1217)).
+    /// Only one shape is accepted: the measured Case that gives today for
+    /// a blank and otherwise at least the value of one plain Date (a Date
+    /// without auto-entry), on a `cell` no limit reads. As `cell` is the
+    /// only Date supplied, that reference is unchanged, so the result
+    /// needs just the last value of `cell` and the stored reference,
+    /// whatever the order of the field exits was.
+    fn unordered_date(&self, cell: u64, limits: &[(u64, Bounds)]) -> bool {
+        let plain = |id| {
+            self.schema
+                .table(self.table)
+                .and_then(|table| table.fields.get(&id))
+                .is_some_and(|def| def.options == 0)
+        };
+        let terminal = limits
+            .iter()
+            .all(|(_, rule)| rule.inputs().all(|input| input != cell));
+        terminal
+            && limits.iter().any(|&(id, rule)| {
+                id == cell && matches!(rule, Bounds::TodayOnBlank(lo) if plain(lo))
+            })
     }
 }

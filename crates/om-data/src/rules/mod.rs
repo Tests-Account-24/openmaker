@@ -29,8 +29,8 @@ mod history;
 pub use history::{HistoryAssignment, HistoryStyle};
 mod named_auto_entry;
 pub use date_self::{
-    check_related_date_self, global_date_assignment, scripted_date_self_clamp, typed_date_limit,
-    typed_date_limit_inputs, typed_date_self_clamp, TypedDate,
+    check_related_date_self, global_date_assignment, scripted_date_self_clamp,
+    typed_date_self_clamp,
 };
 pub use global_evaluate::{global_evaluate_changes, global_evaluate_outputs};
 pub use global_text_input::global_text_input_changes;
@@ -12745,8 +12745,10 @@ mod tests {
             assert_eq!(computed[&20].as_deref(), Some(expected));
         }
 
-        // The Case with a same-table Date dependency (#1217), first on a
-        // plain ReferenceDate (22), then on one with the clamp above (20).
+        // The Case with a same-table Date dependency
+        // ([#1217](https://github.com/OpenMaker-Dev/openmaker/issues/1217)),
+        // first on a plain ReferenceDate (22), then on one with the clamp
+        // above (20).
         let fields = vec![
             field(20, FieldKind::Normal, DataType::Date, 0, 0x88, 0),
             field(21, FieldKind::Normal, DataType::Text, 0, 0, 0),
@@ -12791,61 +12793,35 @@ mod tests {
             }
             Ok::<_, DataError>(saved)
         };
-        let definitions = plan.schema.table(limited.id).unwrap();
-        let typed = |row: &BTreeMap<u64, String>, field: u64, text: &str| {
-            let shown = |input: &FieldDef| Some(row.get(&input.id).cloned().unwrap_or_default());
-            typed_date_limit(
-                definitions,
-                &definitions.fields[&field],
-                text,
-                &plan.schema.locale,
-                today,
-                shown,
-            )
-        };
+        let (step, local) = (WriteSequence::SingleLocalFieldStep, WriteSequence::Local);
         let row = BTreeMap::from([(22, "10/27/2026".to_owned()), (23, "10/29/2026".to_owned())]);
         for (proposed, expected) in [
             ("10/26/2026", "10/27/2026"),
             ("10/27/2026", "10/27/2026"),
             ("10/29/2026", "10/29/2026"),
-            ("10/29/26", "10/29/2026"),
             ("", "10/28/2026"),
         ] {
-            for sequence in [WriteSequence::SingleLocalFieldStep, WriteSequence::Local] {
+            for sequence in [step, local] {
                 let saved = save(&plan, &mut env, &row, 23, proposed, sequence).unwrap();
                 assert_eq!(saved[&23], expected, "{proposed:?} {sequence:?}");
             }
-            let shown = match typed(&row, 23, proposed) {
-                Some(TypedDate::Shown(text)) => text,
-                None => proposed.to_owned(),
-                held => panic!("{proposed:?} {held:?}"),
-            };
-            assert_eq!(shown, expected);
         }
-        // With a limit later than today, a cleared field stays blank at
-        // the exit, as the save would raise a today shown there. The save
-        // stores today, also over a stored blank.
+        // A clear takes the blank branch once, also under a later limit.
         let later = BTreeMap::from([(22, "10/30/2026".to_owned()), (23, "11/2/2026".to_owned())]);
-        assert_eq!(typed(&later, 23, ""), Some(TypedDate::Held));
-        let saved = save(&plan, &mut env, &later, 23, "", WriteSequence::Local).unwrap();
+        let saved = save(&plan, &mut env, &later, 23, "", local).unwrap();
         assert_eq!(saved[&23], "10/28/2026");
-        let blank = BTreeMap::from([(22, "10/30/2026".to_owned())]);
-        let saved = save(&plan, &mut env, &blank, 23, "", WriteSequence::Local).unwrap();
-        assert_eq!(saved[&23], "10/28/2026");
-        // The reference typed, even back to its stored date, goes to the
-        // save, which has no order for its exits.
-        for text in ["10/26/2026", "10/27/2026"] {
-            assert_eq!(typed(&row, 22, text), Some(TypedDate::Held));
-        }
-        let restored = BTreeMap::from([
+        // Without an order, a change of the reference, alone or with the
+        // event, refuses.
+        let typed = save(&plan, &mut env, &row, 22, "10/29/2026", local);
+        assert_eq!(typed.unwrap_err().code, Some(error::UNAVAILABLE));
+        let both = BTreeMap::from([
             (22, Some("10/27/2026".to_owned())),
             (23, Some("10/26/2026".to_owned())),
         ]);
-        let refused = plan.compute(WriteMode::Update, &row, &restored, &env, entry);
+        let refused = plan.compute(WriteMode::Update, &row, &both, &env, entry);
         assert_eq!(refused.unwrap_err().code, Some(error::UNAVAILABLE));
         // A later reference raises the event; clearing it keeps the event.
         let row = BTreeMap::from([(22, "10/27/2026".to_owned()), (23, "10/27/2026".to_owned())]);
-        let step = WriteSequence::SingleLocalFieldStep;
         let raised = save(&plan, &mut env, &row, 22, "10/29/2026", step).unwrap();
         assert_eq!(raised[&23], "10/29/2026");
         let cleared = save(&plan, &mut env, &raised, 22, "", step).unwrap();
@@ -12855,16 +12831,6 @@ mod tests {
                 .unwrap(),
             note
         );
-        // Typing the reference in Browse leaves no order for its exits.
-        let typed_reference = save(
-            &plan,
-            &mut env,
-            &row,
-            22,
-            "10/29/2026",
-            WriteSequence::Local,
-        );
-        assert_eq!(typed_reference.unwrap_err().code, Some(error::UNAVAILABLE));
 
         let plan = plan_of(&limited, &[(20, 5, clamp), (23, 5, &clamped)], &[]).unwrap();
         let mut row = held;
@@ -12877,6 +12843,9 @@ mod tests {
             assert_eq!(row.get(&20).map(String::as_str), reference);
             assert_eq!(row[&23], "10/28/2026");
         }
+        // A reference with its own auto-entry keeps 3 without an order.
+        let unordered = save(&plan, &mut env, &row, 23, "10/20/2026", local);
+        assert_eq!(unordered.unwrap_err().code, Some(error::UNAVAILABLE));
     }
 
     #[test]

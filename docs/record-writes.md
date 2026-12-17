@@ -1019,8 +1019,8 @@ support [Date limits from other fields](re/auto-entry.md#ordered-date-limits).
 OpenMaker replays the assignments in order for calculation reads
 before Commit and for the saved row. For example, raising a start
 date can raise an end date. Moving the start back before Commit
-leaves the end at the later date. Browse typing supports a Date that
-no limit reads, such as the
+leaves the end at the later date. A save without an order, such as
+Browse typing, supports one of these rules: the
 [measured Case on another Date](re/auto-entry.md#date-self-with-a-same-table-date-dependency).
 
 - A replacing Case sets a blank to today or keeps it empty, according
@@ -1046,41 +1046,32 @@ no limit reads, such as the
   calculation budget stops evaluation with error 3. One local field
   step on an otherwise unchanged record can supply its value alone.
 - Browse typing, Open Transaction, Insert, Paste, Replace Field
-  Contents and dialog input supply no order. Such a write can change
-  Dates that no limit reads. Each takes its last value against
-  unchanged limits, so the order cannot matter. Changing a Date that a
-  limit reads this way returns error 3
-  ([#2313](https://github.com/OpenMaker-Dev/openmaker/issues/2313)).
-  So does a Date that a limit reads typed in Browse and then typed back
-  to its stored date before the save. The save's result matches
-  FileMaker's measurement for Browse typing only. For Open Transaction,
-  Insert, Paste, Replace Field Contents and dialog input it is inferred.
-- Leaving such a typed Date in Browse on the desktop shows its result
-  before the save, as FileMaker showed the measured Case, in any window
-  of a local file, one a script opened included. The save
-  evaluates the shown value again, so a result it would change stays
-  as typed until the save. For the measured Case that is only a clear
-  while the other Date is later than today: the field stays blank,
-  then saves today, also over a stored blank
-  ([#2314](https://github.com/OpenMaker-Dev/openmaker/issues/2314)).
-  While a script is paused in an Open Transaction with Skip auto-enter
-  options, the fields of the file it paused in keep the typed text,
-  which the transaction stores unchanged. That display is inferred.
-- What counts as typed there is OpenMaker's own, not compared with
-  FileMaker. An Undo or Redo that returns the editor to the undo point
-  where the field was entered, before that frame's keys, takes the
-  typing back. Deleting it does not, and neither does an Undo back to
-  a later point with the same text, such as a clear. A script that
-  leaves the typed text as it was, such as an OnObjectModify script,
-  keeps it typed. A script's commit or revert ends it, also with
-  nothing to write and on a record the script then leaves behind
-  Freeze Window. What the user typed while the script ran stays an
-  edit of that record.
-- Hosted, routed, related and import writes with auto-entry remain
-  outside this support. OpenMaker Go does not plan these rules, so its
-  writes of such a Date return error 3 as before. A table with the
-  indirect GetField rule still needs direct Set Field for ordered
-  writes.
+  Contents and dialog input supply no order. A local update without
+  one is evaluated only when it changes a single Date with the
+  measured Case: a blank gives today, an earlier date rises to another
+  Date of the record, and that other Date is plain (option word 0) and
+  unchanged by the update. No other limit may read the changed Date.
+  Its result then needs only its last value and the stored reference,
+  whatever the order of the field exits. Any other such change of
+  these Dates returns error 3: a Date that a limit reads
+  ([#2313](https://github.com/OpenMaker-Dev/openmaker/issues/2313)),
+  more than one of these Dates, a reference with its own auto-entry,
+  and the other rules above. A new record before its first commit is
+  a creation, so typing such a Date into it also returns error 3. The
+  saved result matches FileMaker's measurement for Browse typing. For
+  Open Transaction, Insert, Paste, Replace Field Contents and dialog
+  input it is inferred.
+- On the desktop the editor keeps the typed text until the save,
+  where FileMaker showed the result at Tab. A clear back to a stored
+  blank equals the stored value, so it reaches the save as no change
+  and the field stays blank. FileMaker probably shows today at Tab
+  there (inferred). Both are open
+  ([#2501](https://github.com/OpenMaker-Dev/openmaker/issues/2501)),
+  as is the display of a clear while the other Date is later than
+  today ([#2314](https://github.com/OpenMaker-Dev/openmaker/issues/2314)).
+- Hosted, routed, mobile, related and import writes with auto-entry
+  remain outside this support. A table with the indirect GetField
+  rule still needs direct Set Field for ordered writes.
 
 A local table accepts ordinary record writes to its other fields when a
 Container awaits transfer to embedded storage. This covers a
