@@ -1712,6 +1712,24 @@ Calculation > `Calculation` > the calculation (slot 0), 2 Text, its
 character data as text `[00 7, 01]`; `Options` `Wait` `[00 2, 03]`, `Copy`
 `[00 4, 03]`, `Foreground` `[00 5, 03]`.
 
+[O] In FileMaker Pro 26.1.1 on Windows, a script set Error Capture on,
+ran Send Event and immediately showed `Get ( LastError )` in a custom
+dialog. The Text source held an absolute Windows path. Open document/application
+and Print document both gave 100 for a missing text file. For an existing
+text file with a space in its name, Open gave 100 without quotes. Enclosing
+the whole path in double quotes opened it in the associated text editor and
+gave 0. The saved Open step had `aevt`, `odoc`, source 2, Wait and Copy 0,
+Foreground 1, no target signature and the quotes still in slot 7. Saving
+Print document with the foreground box cleared gave `aevt`, `pdoc`,
+source 2, Wait, Copy and Foreground 0 and no target signature.
+
+[O] [Claris Help](https://help.claris.com/en/pro-help/content/send-event.html)
+lists File, Calculation and Text sources on Windows. The event opens a
+document in its associated application, opens an application or asks another
+application to print a document. [U] The Windows trials did not measure
+application arguments, an unregistered file type, a successful print, the
+effect of the foreground setting or the File and Calculation sources.
+
 **Speak (66)** [O; `SpeakOptions` 0x4a14bc/0x4a11bc]: the text is the
 calculation in slot 0; `Voice value` `[00 1, 03]` and `Voice id`
 `[00 2, 03]` (u32); `Wait` `[00 0, 03]` (u8). The 26.0.3 writer does not
