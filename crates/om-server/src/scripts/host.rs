@@ -5761,6 +5761,9 @@ impl FieldSteps for ServerHost {
                         .map_err(|e| HostError::Error(ErrorCode(e.code())))?,
                     old => old?,
                 };
+                // A file read that failed reads as empty: 802 before a
+                // global keeps the inserted text alone.
+                self.refuse_after_failed_read()?;
                 let mut text = old.to_text(&cx);
                 text.push(&inserted);
                 Value::Text(text)
