@@ -2083,23 +2083,27 @@ impl NativeProvider {
     /// what the window it comes from answers for its formulas
     /// ([`Self::origin_context`]). Returns the record as stored. `typed`:
     /// the cells the user typed, checked against a related-values list by a
-    /// user's rules (#1074).
+    /// user's rules (#1074); `entered`: those holding the user's own entry
+    /// (`ScriptWrite::entered`, [`Entry::entered_cells`]).
     pub(crate) fn script_native_record(
         &mut self,
         table: u64,
         record: Option<i64>,
-        (cells, typed): (&BTreeMap<u64, Option<String>>, &BTreeSet<u64>),
+        cells: (
+            &BTreeMap<u64, Option<String>>,
+            &BTreeSet<u64>,
+            &BTreeSet<u64>,
+        ),
         skip_validation: bool,
         origin: Origin,
     ) -> Result<Record, DataError> {
         self.require_open()?;
         if self.in_transaction() {
-            return self.hold_script(table, record, (cells, typed), origin);
+            return self.hold_script(table, record, cells, origin);
         }
         let (table, plan) = self.table_plan(table)?;
         let write = (record, origin.prepared, origin.creation);
         let context = self.origin_context(&plan, origin)?;
-        let cells = (cells, typed);
         self.script_table_record(&table, &plan, write, cells, skip_validation, context)
     }
 
@@ -2194,11 +2198,18 @@ impl NativeProvider {
         table: &Table,
         plan: &RecordPlan,
         (record, prepared, creation): (Option<i64>, Option<om_data::PreparedId>, RecordCreation),
-        (cells, typed): (&BTreeMap<u64, Option<String>>, &BTreeSet<u64>),
+        (cells, typed, entered): (
+            &BTreeMap<u64, Option<String>>,
+            &BTreeSet<u64>,
+            &BTreeSet<u64>,
+        ),
         skip_validation: bool,
         context: WriteContext,
     ) -> Result<Record, DataError> {
-        let entry = script_entry(skip_validation, record.is_none());
+        let entry = Entry {
+            entered_cells: Some(entered),
+            ..script_entry(skip_validation, record.is_none())
+        };
         let mut environment = self.rule_environment(table.id, plan, context)?;
         if let Some(id) = prepared {
             if plan.has_global_auto_entry(entry) {

@@ -181,6 +181,15 @@ pub struct ScriptWrite {
     /// related-values list at the commit, unless it skips data entry
     /// validation (#1074); the others by a script's.
     pub typed: std::collections::BTreeSet<u64>,
+    /// The cells of `typed` holding the user's own entry in Browse mode,
+    /// typed, pasted or picked from a value list: not a value a script
+    /// step put there, as an insert on the selected portal row does, which
+    /// `typed` holds for the entry rules (script-runtime.md 13.24). Only
+    /// these replace a stored cell whose text the host could not read
+    /// (`rules::Entry::entered_cells`,
+    /// <https://github.com/OpenMaker-Dev/openmaker/issues/2042>): a step's
+    /// expression may have read that cell as empty.
+    pub entered: std::collections::BTreeSet<u64>,
     /// Commit Records' "Skip data entry validation".
     pub skip_validation: bool,
     /// The session's current privilege set as the step runs: [Full

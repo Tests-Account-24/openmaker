@@ -329,6 +329,14 @@ pub struct Entry<'a> {
     /// Cells this import maps when `changes` also contains earlier staged
     /// values. By default all cells in `changes` are explicitly set.
     pub mapped_cells: Option<&'a BTreeSet<u64>>,
+    /// The cells of a script's write that hold the user's own entry
+    /// (`ScriptWrite::entered`): a Browse save of a prepared edit, a portal
+    /// row's or a later repetition's. A value entered there over a stored
+    /// cell whose text the host could not read replaces it, as a user's
+    /// own write does (`formatting::Marks::type_over`). The write's other
+    /// values, a step's or an import's, do not, an insert step's that the
+    /// entry rules check as the user's included.
+    pub entered_cells: Option<&'a BTreeSet<u64>>,
     /// Relookup Field Contents through this stored calculation match field
     /// ([`RecordPlan::relookup_through`]): the lookups matching through it
     /// fire as a write of the field would fire them, with the stored value
@@ -348,6 +356,7 @@ impl Entry<'_> {
             keep_written: false,
             imported: false,
             mapped_cells: None,
+            entered_cells: None,
             relookup: None,
         }
     }
@@ -365,8 +374,18 @@ impl Entry<'_> {
             keep_written: true,
             imported: true,
             mapped_cells: None,
+            entered_cells: None,
             relookup: None,
         }
+    }
+
+    /// Whether the value a write gives `cell` is the user's own entry:
+    /// any value of a user's write, the entered cells of a script's.
+    fn user_entered(&self, cell: u64) -> bool {
+        !self.script
+            || self
+                .entered_cells
+                .is_some_and(|cells| cells.contains(&cell))
     }
 
     /// Whether auto-enter leaves `cell`, which the write sets in `changes`,
@@ -7149,6 +7168,20 @@ impl RecordPlan {
             let marks = stored_formatting.map(|stored| formatting::Marks::new(stored, existing));
             session.marks = Some(marks.unwrap_or_default());
         }
+        // The cells whose text the host could not read that the user typed
+        // a value over, which the formulas read
+        // (https://github.com/OpenMaker-Dev/openmaker/issues/2042). One a rule
+        // empties again is refused below: the host would keep its stored
+        // text. A script step's value is not trusted, only the cells a
+        // script's write names as the user's entry (`Entry::entered_cells`).
+        let mut replaced = BTreeSet::new();
+        if let Some(marks) = session.marks.as_mut() {
+            // A value the write or the auto-entry above gives such a cell
+            // under a key the host would not replace, before the formulas
+            // run; the final row is checked again below.
+            self.refuse_misplaced(marks, &row, &dirty)?;
+            replaced = marks.type_over(changes, |cell| entry.user_entered(cell));
+        }
         let mut formatting = BTreeMap::new();
         let mut formatted = BTreeSet::new();
         let mut dates = if preview
@@ -7244,7 +7277,10 @@ impl RecordPlan {
                             None => lookup.fallback.as_ref(),
                         };
                         if let Some(value) = value {
-                            // The copied value's formatting is not read.
+                            // The copied value's formatting is not read. A
+                            // lookup does not fire over a value the write gives
+                            // its field (`lookup_allowed`): one over a cell
+                            // whose text the host could not read replaces it.
                             let refused =
                                 stored_formatting.filter(|_| validate).and_then(|stored| {
                                     if stored.unknown(*id) {
@@ -7405,7 +7441,7 @@ impl RecordPlan {
                                     stored_formatting,
                                     *id,
                                     plain,
-                                    before,
+                                    (before, &row),
                                     field.data_type == DataType::Text,
                                 )
                                 .map_err(|e| {
@@ -7571,7 +7607,7 @@ impl RecordPlan {
                 }
             }
             // Before "all referenced fields are empty" reads it as empty.
-            self.refuse_unknown_text(*id, 1, expression, &session)
+            self.refuse_unknown_text(*id, 1, expression, &row, &session)
                 .map_err(RunError::into_error)?;
             let globals = self.session_globals(*id, expression, &session)?;
             let mut remaining = session.calculation_budget();
@@ -7646,7 +7682,7 @@ impl RecordPlan {
                                 stored_formatting,
                                 *id,
                                 (&typed, &value),
-                                before,
+                                (before, &row),
                                 field.data_type == DataType::Text,
                             )
                             .map_err(|e| {
@@ -7686,6 +7722,16 @@ impl RecordPlan {
         }
         if let Some(refusal) = unread {
             return Err(refusal);
+        }
+        let emptied = replaced
+            .iter()
+            .find(|cell| row.get(cell).is_none_or(String::is_empty));
+        if let Some(cell) = emptied {
+            let field = self.cell_field(*cell).map_or(*cell, |(field, _)| field);
+            return Err(self.unknown_text(field));
+        }
+        if let Some(marks) = &session.marks {
+            self.refuse_misplaced(marks, &row, &dirty)?;
         }
         if let Some(previous) = previous {
             if !deferred.contains(&previous) && !passed_over.contains(&previous) {
@@ -7845,6 +7891,26 @@ impl RecordPlan {
             evaluated,
             probed,
         })
+    }
+
+    /// Error 3 when the write gives a value to a stored cell whose text the
+    /// host could not read under a key it would not replace
+    /// ([`formatting::StoredCell::Misplaced`]): a cell `dirty` names that
+    /// `row` holds a value for, entered by the user, a script or the rules.
+    /// The host would leave the stored node beside the new one.
+    fn refuse_misplaced(
+        &self,
+        marks: &formatting::Marks,
+        row: &BTreeMap<u64, String>,
+        dirty: &BTreeSet<u64>,
+    ) -> Result<(), DataError> {
+        let Some(cell) = marks.misplaced(row, dirty) else {
+            return Ok(());
+        };
+        let field = self.cell_field(cell).map_or(cell, |(field, _)| field);
+        let name = self.fields.get(&field).map_or("", |f| f.name.as_str());
+        let message = formatting::Unwritable::Misplaced.message(name);
+        Err(DataError::with_code(error::UNAVAILABLE, message))
     }
 
     /// The field and repetition a cell id names: the field itself, or
@@ -8147,10 +8213,13 @@ impl RecordPlan {
         values
     }
 
-    /// Error 3 when the formula of `field`, evaluated in `repetition`,
-    /// reads or replaces a stored cell whose text the host could not read,
-    /// formatted or not: the write would read it as empty (#1429, #2012).
-    /// Else the fields with such a cell the formula may still read, which
+    /// Error 3 when the formula of `field`, evaluated in `repetition` over
+    /// `row`, reads or replaces a stored cell whose text the host could not
+    /// read, formatted or not: the write would read it as empty (#1429,
+    /// #2012). A cell the user typed a value over is read with the value
+    /// `row` holds ([`formatting::Marks::unread`],
+    /// <https://github.com/OpenMaker-Dev/openmaker/issues/2042>). Else the
+    /// fields with such a cell the formula may still read, which
     /// [`Self::mark_formatting`] makes unavailable. The measured repeating
     /// calculation reads its source's matching repetition alone
     /// (`repeating_container_filename`); any other formula may read any
@@ -8160,12 +8229,15 @@ impl RecordPlan {
         field: u64,
         repetition: u32,
         expression: &Expression,
+        row: &BTreeMap<u64, String>,
         session: &Evaluation,
     ) -> Result<BTreeSet<u64>, RunError> {
         let Some(marks) = &session.marks else {
             return Ok(BTreeSet::new());
         };
-        if marks.unknown().is_empty() {
+        let unknown = marks.unknown().iter().copied();
+        let unread: Vec<u64> = unknown.filter(|cell| marks.unread(*cell, row)).collect();
+        if unread.is_empty() {
             return Ok(BTreeSet::new());
         }
         let matching = self.fields.get(&field).is_some_and(|f| {
@@ -8177,11 +8249,11 @@ impl RecordPlan {
         let own = cell_of(field, repetition);
         let defs = self.schema.table(self.table).map(|t| &t.fields);
         let mut fields = BTreeSet::new();
-        for cell in marks.unknown() {
-            if own == Some(*cell) {
+        for cell in unread {
+            if own == Some(cell) {
                 return Err(RunError::Unread(self.unknown_text(field)));
             }
-            let (read, at) = table_cell(defs, *cell);
+            let (read, at) = table_cell(defs, cell);
             if !matching || at == repetition {
                 fields.insert(read);
             }
@@ -8343,7 +8415,7 @@ impl RecordPlan {
         let at = match repetition {
             InRepetition::Validation(n) | InRepetition::Calculation(n) => n,
         };
-        let unknown = self.refuse_unknown_text(field, at, expression, session)?;
+        let unknown = self.refuse_unknown_text(field, at, expression, row, session)?;
         let today = session.today();
         let cx = Ctx::new(&self.schema.locale, today);
         let containers = session.containers.as_deref();
@@ -8778,7 +8850,7 @@ impl RecordPlan {
             }
             if proposed != session.stored.get(&input).map_or("", String::as_str) {
                 // A cleared source clears this repetition unevaluated.
-                self.refuse_unknown_text(target, repetition, expression, session)?;
+                self.refuse_unknown_text(target, repetition, expression, row, session)?;
                 let value = if proposed.is_empty() {
                     String::new()
                 } else {

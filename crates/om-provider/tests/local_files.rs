@@ -1125,13 +1125,14 @@ fn a_replacing_auto_entry_reads_its_styled_previous_value() {
 /// edits after it. It refuses what it cannot write exactly: a face the
 /// formula sets itself, also on a new record; a change or read of a stored
 /// style's attributes; and text it cannot read, formatted or not (#1429,
-/// #2012).
+/// #2012), until the user types a value over it.
 #[test]
 fn a_calculation_adding_to_formatted_text_keeps_its_runs() {
     use fixture::{COUNT, LAYOUT, OCCURRENCE};
     use om_hbam::{serial, slot::uint_segment, OwnedNode};
 
     const LOG: u64 = 40;
+    const MODIFIED_BY: u64 = 41;
     let default = [0, 0, 0, 0, 0, 0, 0, 12, 0, 0, 0, 255, 0];
     let red = [0, 4, 0, 0, 0, 0, 0, 12, 255, 0, 0, 255, 0];
     let bold = [0, 0x10, 0, 0, 1, 0, 0, 12, 0, 0, 0, 255, 0];
@@ -1189,12 +1190,22 @@ fn a_calculation_adding_to_formatted_text_keeps_its_runs() {
     );
     let surrogate = [0x0e, 0xd8, 0].map(|b| b ^ 0x5a).to_vec();
     assert!(om_scsu::decode_scsu(&surrogate).is_err());
-    let undecodable = OwnedNode::leaf(uint_segment(LOG), surrogate);
+    let undecodable = OwnedNode::leaf(uint_segment(LOG), surrogate.clone());
+    // Record 5 holds record 3's cell under the key `00 28`, which reads as
+    // Log too, but which a write of Log, keyed `28`, would leave in place.
+    let misplaced = OwnedNode {
+        segment: vec![0, LOG as u8],
+        ..unformatted.clone()
+    };
+    // Record 2 holds record 4's bytes in ModifiedBy, under the key `00 29`.
+    let modified_by = OwnedNode::leaf(vec![0, MODIFIED_BY as u8], surrogate);
     let folder = Folder::new("calculated-formatting");
     let path = folder.file(FILE, PASSWORD, |root| {
         let mut names = fixture::names();
         names.add_field(TABLE, LOG, "Log");
         fixture::add_field(root, TABLE, LOG, "Log", 1, 1, 0, 0x88, 0);
+        // Text, auto-entering the modifying account's name.
+        fixture::add_field(root, TABLE, MODIFIED_BY, "ModifiedBy", 1, 1, 9, 0x101, 0);
         let formula = r##"Case (
             Name = "Bold" ; TextStyleAdd ( Name ; Bold ) & ¶ & Log ;
             Name = "Black" or Name = "Black again" ; TextColor ( "😀" ; RGB ( 0 ; 0 ; 0 ) ) ;
@@ -1206,13 +1217,21 @@ fn a_calculation_adding_to_formatted_text_keeps_its_runs() {
             Name = "Swap" ; Name & Substitute ( Log ; "A" ; Right ( Log ; 1 ) ) ;
             Name = "CSS" ; Name & If ( PatternCount ( GetAsCSS ( Log ) ; "#FF0000" ) ; " red" ; " other" ) ;
             Name = "Valid" ; Name & If ( IsValid ( GetAsSVG ( Log ) ) ; "" ; " invalid" ) ;
+            Log = "Empty" ; "" ;
             Name & ¶ & Log )"##;
         fixture::add_formula(root, &names, (TABLE, OCCURRENCE), LOG, 5, formula);
         let check = r##"If ( Name = "Check" ; PatternCount ( GetAsCSS ( Log ) ; "#FF0000" ) ; 1 )"##;
         fixture::set_field_validation(root, TABLE, fixture::NAME, 0x1);
         fixture::add_formula(root, &names, (TABLE, OCCURRENCE), fixture::NAME, 0x19, check);
-        fixture::add_tasks(root, 3..=4);
-        let cells = [(1, &prior), (2, &malformed), (3, &unformatted), (4, &undecodable)];
+        fixture::add_tasks(root, 3..=5);
+        let cells = [
+            (1, &prior),
+            (2, &malformed),
+            (3, &unformatted),
+            (4, &undecodable),
+            (5, &misplaced),
+            (2, &modified_by),
+        ];
         for (record, cell) in cells {
             let key = [&uint_segment(TABLE)[..], &[5], &serial::encode(record)];
             root.put(&[key[0], key[1], key[2], &cell.segment], cell.clone());
@@ -1233,12 +1252,48 @@ fn a_calculation_adding_to_formatted_text_keeps_its_runs() {
     let created = provider.create_record(layout, name("Bold")).unwrap_err();
     assert_eq!(created.code, Some(3), "{created:?}");
     // Its text is not read: the formula must not read it as empty.
-    for record in 2..=4 {
+    for record in 2..=5 {
         let unread = provider.update_record(layout, record, name("Bob"));
         let unread = unread.unwrap_err();
         assert_eq!(unread.code, Some(3), "{record}: {unread:?}");
         assert!(unread.message.contains("cannot read"), "{unread:?}");
     }
+    // A value the user types over it replaces it, and the formula reads
+    // that value (https://github.com/OpenMaker-Dev/openmaker/issues/2042).
+    // Not a script's, which its step may have computed from the cell read
+    // as empty (https://github.com/OpenMaker-Dev/openmaker/issues/2235),
+    // even an insert's the write checks as the user's entry (`typed`);
+    // nor one the formula empties, which would leave the stored bytes; nor
+    // one over record 5's, which would leave them beside the new node; nor
+    // one whose write enters a value over record 2's ModifiedBy, which
+    // would do the same.
+    let log = |text: &str| FieldChanges::from([("Log".to_owned(), Some(text.to_owned()))]);
+    let step = om_data::ScriptWrite {
+        layout,
+        record: Some(4),
+        cells: [(LOG, Some("suffix".into()))].into(),
+        ..Default::default()
+    };
+    let script = provider.write_record(&step).err();
+    let inserted = om_data::ScriptWrite {
+        typed: [LOG].into(),
+        ..step
+    };
+    let inserted = provider.write_record(&inserted).err();
+    let mut typed = |record, text| provider.update_record(layout, record, log(text)).err();
+    let refusals = [
+        ("script", script, "cannot read"),
+        ("inserted", inserted, "cannot read"),
+        ("emptied", typed(4, "Empty"), "cannot read"),
+        ("misplaced", typed(5, "Typed"), "irregular key"),
+        ("generated", typed(2, "Typed"), "irregular key"),
+    ];
+    for (case, refused, says) in refusals {
+        let refused = refused.unwrap_or_else(|| panic!("{case}: written"));
+        assert_eq!(refused.code, Some(3), "{case}: {refused:?}");
+        assert!(refused.message.contains(says), "{case}: {refused:?}");
+    }
+    provider.update_record(layout, 3, log("Typed")).unwrap();
     provider.update_record(layout, 1, name("Café")).unwrap();
     let read = |path: &Path, row: usize| {
         let file = om_hbam::HbamFile::open(path).unwrap();
@@ -1249,14 +1304,31 @@ fn a_calculation_adding_to_formatted_text_keeps_its_runs() {
         )
     };
     provider.close();
-    for (row, kept_name, kept) in [
-        (1, "Ship", &malformed),
-        (2, "Task 3", &unformatted),
-        (3, "Task 4", &undecodable),
-    ] {
+    for (row, kept_name, kept) in [(1, "Ship", &malformed), (3, "Task 4", &undecodable)] {
         let unchanged = (kept_name.into(), om_hbam::Cell::from_owned(kept));
         assert_eq!(read(&path, row), unchanged);
     }
+    // Record 5 holds its one node for Log, and record 2 for ModifiedBy:
+    // the cells by field id would hide a second one.
+    let file = om_hbam::HbamFile::open(&path).unwrap();
+    let tree = file.key_tree().unwrap();
+    for (record, field, kept) in [(5, LOG, &misplaced), (2, MODIFIED_BY, &modified_by)] {
+        let key = [uint_segment(TABLE), vec![5], serial::encode(record)];
+        let node = tree.node(&key.each_ref().map(Vec::as_slice)).unwrap();
+        let nodes: Vec<_> = node
+            .children
+            .iter()
+            .filter(|child| om_hbam::slot::be_uint(child.segment.0) == Some(field))
+            .map(|child| (child.segment.0, om_hbam::Cell::from_node(child)))
+            .collect();
+        let kept = (kept.segment.as_slice(), om_hbam::Cell::from_owned(kept));
+        assert_eq!(nodes, [kept], "record {record}");
+    }
+    let typed = om_scripts::text_node(&uint_segment(LOG), "Task 3\rTyped");
+    assert_eq!(
+        read(&path, 2),
+        ("Task 3".into(), om_hbam::Cell::from_owned(&typed))
+    );
     let written = cell(
         "Café\rAda😀",
         stream(&[(0, 0), (5, 1), (8, 2), (10, 0)], &styles(2)),
@@ -1278,7 +1350,51 @@ fn a_calculation_adding_to_formatted_text_keeps_its_runs() {
     };
     provider.write_record(&edit).unwrap();
     provider.commit_record_session(false).unwrap();
+    // A Browse save of a prepared edit commits the user's typing as a
+    // script's write that names it (`ScriptWrite::entered`): it replaces
+    // record 4's cell as the user's entry replaced record 3's. An insert
+    // step's value, which the write checks as the user's (`typed`) but
+    // does not name as the user's own entry, is refused at the commit.
+    let page = provider.record_by_id(layout, 4).unwrap();
+    let request = om_data::RecordEditRequest {
+        baseline: om_data::ContainerEditBaseline {
+            layout,
+            record: 4,
+            version: page.versions.get(&4).copied(),
+        },
+        cells: [LOG].into(),
+        fields: Default::default(),
+    };
+    let prepared = provider.prepare_record_edit(&request).unwrap();
+    assert_eq!(prepared, om_data::EditPreparation::Prepared);
+    provider.mark_record_session();
+    let inserted = om_data::ScriptWrite {
+        layout,
+        record: Some(4),
+        cells: [(LOG, Some("Typed".into()))].into(),
+        typed: [LOG].into(),
+        ..Default::default()
+    };
+    let creation = om_data::RecordCreation::Other;
+    provider
+        .write_record_in_scope(&inserted, creation, None)
+        .unwrap();
+    let refused = provider.commit_record_session(false).unwrap_err();
+    assert_eq!(refused.code, Some(3), "{refused:?}");
+    let save = om_data::ScriptWrite {
+        entered: [LOG].into(),
+        ..inserted
+    };
+    provider
+        .write_record_in_scope(&save, creation, None)
+        .unwrap();
+    provider.commit_record_session(false).unwrap();
     provider.close();
+    let typed = om_scripts::text_node(&uint_segment(LOG), "Task 4\rTyped");
+    assert_eq!(
+        read(&path, 3),
+        ("Task 4".into(), om_hbam::Cell::from_owned(&typed))
+    );
     let written = cell(
         "Bob\rCafé\rAda😀",
         stream(&[(0, 0), (9, 1), (12, 2), (14, 0)], &styles(2)),
@@ -1369,7 +1485,7 @@ fn a_calculation_adding_to_formatted_text_keeps_its_runs() {
             &[(1, plain), (1, default), (1, size)],
         ),
     );
-    for (row, expected) in [(0, edited), (4, created), (5, imported), (6, sized)] {
+    for (row, expected) in [(0, edited), (5, created), (6, imported), (7, sized)] {
         assert_eq!(read(&path, row).1, om_hbam::Cell::from_owned(&expected));
     }
 }

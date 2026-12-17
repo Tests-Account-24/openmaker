@@ -3034,10 +3034,10 @@ impl<'a> WorkerHost<'a> {
                 cells.insert(def.id, value.clone());
             }
         }
+        let mut entered = typed.clone();
         for draft in &open.related {
             if draft.table == table.id && draft.record == Some(record) {
-                cells.extend(draft.cells.clone());
-                typed.extend(draft.user_typed());
+                draft.merge_into_own(&mut cells, &mut typed, &mut entered);
             }
         }
         // The write its commit would make (`Window::commit`), in the
@@ -3050,6 +3050,7 @@ impl<'a> WorkerHost<'a> {
             cells,
             fields: state.drafts.clone(),
             typed,
+            entered,
             skip_validation: false,
             privilege_set: self.privilege_set_name(),
             record_number: open.new.then_some(open.record_number).flatten(),
