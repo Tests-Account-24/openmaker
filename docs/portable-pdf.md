@@ -143,8 +143,8 @@ read.
   directly, also take the script's `Get` answers, such as
   `Get ( ScriptName )`. A calculation field that ExecuteSQL or a summary
   evaluates runs on a host of its own without them: in a hide condition
-  or a shrinking field's format such a read refuses output, and in the
-  report's text the selector answers empty
+  or a shrinking field's format (also through the field's `Self`) such a
+  read refuses output, and in the report's text the selector answers empty
   ([Hide object when](#hide-object-when)). A Print a
   trigger held reads the initiating script's live variables when the
   trigger lets it print. If that scope has ended, the held Print is
@@ -1198,14 +1198,22 @@ takes them are unmeasured
 ([#1366](https://github.com/OpenMaker-Dev/openmaker/issues/1366)).
 
 A `Get` selector that neither the script nor the report answers leaves
-visibility unknown. Examples are `Get ( TriggerKeystroke )` outside a
-trigger, any script selector in Preview mode or during a script's page
-movement there, and a script selector read by a calculation field that
-the condition's ExecuteSQL or a summary evaluates. Those fields evaluate
+visibility unknown, as does a `Get ( ScriptParameter )` or
+`Get ( ScriptResult )` the script calculated from a failed field read
+([scripting](scripting.md)). Examples of the first are
+`Get ( TriggerKeystroke )` outside a trigger, any script selector in
+Preview mode or during a script's page movement there, and a script
+selector read by a calculation field that the condition's ExecuteSQL or
+a summary evaluates. Those fields evaluate
 on a host of their own, which has no script answers and reports its
-unknown answers back to the condition. An unstored calculation field the
-condition reads directly evaluates on the condition's own host and takes
-the script's answers.
+unknown answers back to the condition. That host counts every selector
+the script answers as unknown, even one its session answers otherwise:
+in a trigger, `Get ( TriggerCurrentPanel )` and
+`Get ( TriggerTargetPanel )` would give the answers outside any trigger.
+An unstored calculation field the condition reads directly evaluates on
+the condition's own host and takes the script's answers. A shrinking
+field's conditional formats read its `Self` on that host too, and as in
+Browse its reads count for a condition that reads `Self`.
 
 Preview waits for pending reads. A failed read, an unknown answer
 reported by the calculation host or an unreadable condition refuses

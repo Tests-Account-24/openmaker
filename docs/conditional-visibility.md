@@ -122,9 +122,10 @@ context (any `Get` selector or `GetLayoutObjectAttribute`) also expires when
 that context changes. This covers another current record within the same page,
 the window's name, view, geometry and focus, the active field's text, the
 record's changed fields, the sort, the found count, the layout and the
-privilege sets. Results that read only data keep. Field contents keep their
-existing refresh rules; an unstored field that reads `Get` is not re-evaluated
-by a context change alone. When FileMaker re-evaluates a hide condition after
+privilege sets. Results that read only data keep. Stored field contents keep
+their existing refresh rules. An unstored field's cached value expires on such
+a change when its calculation read the context, also through a calculation
+field that its ExecuteSQL or a summary evaluates. When FileMaker re-evaluates a hide condition after
 such a change is only partly measured. In local FileMaker Pro 26.0.3,
 `Get ( FoundCount ) = 1` hid a text object immediately after a Find changed
 the found set from three records to one, then showed it on Show All Records

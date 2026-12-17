@@ -34,8 +34,10 @@ struct Server {
     report_slides: bool,
     /// Signed (7), an unstored calculation of a `$$` and a `$` variable,
     /// Queried (8), which reads a row's Signed through ExecuteSQL,
-    /// Rated (14) and RatedTotal (15), for a variable-dependent total, and
-    /// Stamped (16), which reads `Get ( ScriptName )`.
+    /// Rated (14) and RatedTotal (15), for a variable-dependent total,
+    /// Stamped (16), which reads `Get ( ScriptName )`, Restamped (17), which
+    /// reads a row's Stamped through ExecuteSQL, and PanelLength (18), the
+    /// length of `Get ( TriggerCurrentPanel )`.
     report_variables: bool,
     scripts: BTreeMap<String, Vec<Script>>,
     rows: BTreeMap<String, String>,
@@ -214,6 +216,18 @@ impl Provider {
                     "Stamped",
                     ValueType::Text,
                     r#""by:" & Get ( ScriptName )"#,
+                ),
+                (
+                    17,
+                    "Restamped",
+                    ValueType::Text,
+                    r#"GetValue ( ExecuteSQL ( "SELECT \"Stamped\" FROM \"Rows\"" ; "" ; "" ) ; 1 )"#,
+                ),
+                (
+                    18,
+                    "PanelLength",
+                    ValueType::Number,
+                    "Length ( Get ( TriggerCurrentPanel ) )",
                 ),
             ] {
                 let mut cx = om_data::formula::Context::new(schema.names());

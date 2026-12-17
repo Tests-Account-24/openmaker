@@ -211,6 +211,12 @@ pub struct FileCalc<'a> {
     /// The generator `Random` draws from ([`Self::with_random`]); `None`:
     /// the process's (`om_calc::eval::shared_random`).
     random: Option<&'a Mutex<Lcg>>,
+    /// The `Get` answers of the script step this evaluation serves
+    /// ([`FileHost::answer_script`]). A host made from this data for a
+    /// calculation evaluated on its own (a field ExecuteSQL reads, a
+    /// summary's inputs) does not answer from them, as a script's own
+    /// ExecuteSQL does not, and counts its read of one as unknown.
+    script: Option<&'a om_scripts::runtime::ScriptState>,
 }
 
 /// One copy of a caller's `$` and `$$` variables for what `FileCalc`
@@ -254,6 +260,7 @@ impl<'a> FileCalc<'a> {
             reads: None,
             variables: None,
             random: None,
+            script: None,
         }
     }
 
@@ -910,11 +917,9 @@ pub struct FileHost<'a> {
     /// The UUID of the layout object whose calculation this is
     /// (`LayoutObjectUUID`), in FileMaker's form.
     pub layout_object: Option<String>,
-    /// The `Get` answers of the script whose step evaluates here (the
-    /// report it prints), as the step's own calculations read them:
-    /// `Get ( ScriptName )`, `Get ( ScriptParameter )` and the others the
-    /// runtime answers. `None` outside a step.
-    pub script: Option<&'a om_scripts::runtime::ScriptState>,
+    /// The `Get` answers of the script whose step evaluates here
+    /// ([`Self::answer_script`]). `None` outside a step.
+    script: Option<&'a om_scripts::runtime::ScriptState>,
     /// What the evaluations on this host read besides data.
     pub reads: HostReads,
     /// Dependencies of the object's Self, acquired only when it is read.
@@ -986,6 +991,29 @@ impl<'a> FileHost<'a> {
     /// Include nested summary inputs and cached summary dependencies.
     pub fn read_provenance(&self) -> HostReads {
         self.reads.union(self.nested_reads.get())
+    }
+
+    /// What the evaluations so far read ([`Self::read_provenance`]),
+    /// leaving none: a caller that reads an object's Self first keeps
+    /// those reads for [`Self::self_reads`], as Browse does.
+    pub fn take_reads(&mut self) -> HostReads {
+        let reads = self.read_provenance();
+        self.reads = HostReads::default();
+        self.nested_reads.set(HostReads::default());
+        reads
+    }
+
+    /// Answer the `Get` selectors of the script whose step evaluates here
+    /// (the report it prints) as the step's own calculations read them:
+    /// `Get ( ScriptName )`, `Get ( ScriptParameter )` and the others the
+    /// runtime answers. A calculation evaluated on a host of its own (a
+    /// field ExecuteSQL reads, a summary's inputs) gets no answers from
+    /// the script, as in the step's own ExecuteSQL; its read of a
+    /// selector the script answers counts as unknown, even where the
+    /// session has an answer of its own (a trigger's panel selectors).
+    pub fn answer_script(&mut self, script: &'a om_scripts::runtime::ScriptState) {
+        self.script = Some(script);
+        self.file.script = Some(script);
     }
 
     /// `read` over [`Self::file`] with a copy of this host's variables, for
@@ -1233,6 +1261,10 @@ impl CalcHost for FileHost<'_> {
                 }
                 return Ok(value);
             }
+        } else if let Some(script) = self.file.script {
+            // A host of its own inside the step's evaluation: what the
+            // step answers here, it cannot.
+            self.reads.unknown |= script.get(selector, None).is_some();
         }
         self.reads.unknown |= self.session.unknown_answer(selector);
         self.session

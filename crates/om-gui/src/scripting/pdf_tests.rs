@@ -1746,6 +1746,41 @@ fn sliding_address_blocks_close_up_and_resize_parts_in_pdf_print_and_preview_pag
         .is_some_and(|f| f.contains("conditional format could not be evaluated")));
     assert_eq!(std::fs::read(&path).unwrap(), saved);
     assert_eq!(fake.jobs.lock().unwrap().len(), 1);
+    // The same holds behind Self: Notes shows Restamped, which reads
+    // Stamped's `Get ( ScriptName )` through ExecuteSQL, where the script
+    // does not answer. A condition reading Self refuses, as it would with
+    // the query in its own formula.
+    let mut queried = sliding_document();
+    let notes = (queried.layout.objects.objects.iter_mut())
+        .find(|o| o.id == 55)
+        .unwrap();
+    let spec = notes
+        .field_obj
+        .as_mut()
+        .unwrap()
+        .field_spec
+        .as_mut()
+        .unwrap();
+    spec.field_key = 17;
+    notes.calcs.conditions[0].formula = Some(conditional_formula(
+        r#"Get ( ScriptName ) = "Run" and Self = "by:Run""#,
+    ));
+    {
+        let mut server = c.server.lock().unwrap();
+        server.refresh_render = Some(queried);
+        server.report_variables = true;
+    }
+    c.session.s.file.schema = None;
+    c.session.s.file.rendered.clear();
+    c.run_in(state.clone());
+    assert!(c.result().starts_with("3|3|3|"), "{}", c.result());
+    assert!(crate::scripting::host::last_failure()
+        .as_deref()
+        .is_some_and(|f| f.contains("conditional format could not be evaluated")));
+    assert_eq!(std::fs::read(&path).unwrap(), saved);
+    assert_eq!(fake.jobs.lock().unwrap().len(), 1);
+    c.server.lock().unwrap().report_variables = false;
+    c.session.s.file.schema = None;
 
     // Unsupported sliding refuses atomically: the PDF stays, nothing spools.
     let mut left = sliding_document();
@@ -2740,6 +2775,50 @@ fn conditional_formatting_and_hide_conditions_follow_the_printed_record() {
     let failure = crate::scripting::host::last_failure();
     assert!(menu.exists(), "{failure:?}");
     assert_eq!(rows(&menu), 0);
+
+    // In OnLayoutEnter the trigger answers `Get ( TriggerCurrentPanel )`
+    // (empty). A calculation field ExecuteSQL reads gets the session's
+    // answer outside any trigger instead, so the condition refuses rather
+    // than print Row 07, and the last PDF stays.
+    let triggered = output.join("triggered.pdf");
+    std::fs::write(&triggered, b"kept").unwrap();
+    let mut report = conditional_document();
+    report.layout.objects.objects[2].calcs.hide = Some(conditional_formula(
+        r#"Get ( ScriptName ) = "Run" and GetValue ( ExecuteSQL ( "SELECT \"PanelLength\" FROM \"Rows\"" ; "" ; "" ) ; 1 ) = "0""#,
+    ));
+    let mut c = client(vec![
+        self::pdf(&crate::scripting::files::file_line(&triggered), false),
+        var("$$pdfError", "Get ( LastError )"),
+    ]);
+    {
+        let mut server = c.server.lock().unwrap();
+        server.refresh_render = Some(report);
+        server.report_variables = true;
+    }
+    let desktop = crate::desktop::placement(&egui::Context::default(), None, true, 0.0, false, 0.0);
+    c.start_in(
+        WindowState {
+            placement: Some(desktop),
+            ..window()
+        },
+        Start::Trigger {
+            event: TriggerEvent::LayoutEnter,
+            script: 1,
+            file_reference: None,
+            parameter: None,
+            modes: 1,
+            action: None,
+            info: Default::default(),
+            prepare: false,
+        },
+    );
+    let failure = crate::scripting::host::last_failure();
+    let locale = Locale::en_us();
+    let cx = Ctx::new(&locale, Date::from_ymd(2026, 1, 1).unwrap());
+    let error = c.session.runtime.globals(0).get("$$pdfError", 1);
+    let error = error.map(|v| v.to_text(&cx).as_str().to_owned());
+    assert_eq!(error.as_deref(), Some("3"), "{failure:?}");
+    assert_eq!(std::fs::read(&triggered).unwrap(), b"kept");
 }
 
 #[test]

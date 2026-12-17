@@ -769,7 +769,9 @@ impl HostContent<'_, '_, '_> {
                 // The printing step's script answers its Get selectors.
                 // Page movement in Preview lends none, so there they stay
                 // unanswered.
-                host.script = self.host.lent_script.as_ref();
+                if let Some(script) = self.host.lent_script.as_ref() {
+                    host.answer_script(script);
+                }
                 let result = evaluate(&mut host);
                 if source.has_missing() || host.read_provenance().unknown {
                     return Err(unresolved());
@@ -855,29 +857,39 @@ impl report::ReportContent for HostContent<'_, '_, '_> {
         context: report::ContentContext,
     ) -> Result<Option<Vec<usize>>, ReportError> {
         let record = self.host.report_at(self.found, self.selected, context);
-        let (text, own) =
-            self.host
-                .pdf_text(object, self.occurrence, record, context, self.schema)?;
-        let at = report::in_row(Context::record(self.occurrence, record), context.portal)
-            .with_self(own.unwrap_or_else(|| Value::text(text.value)));
-        let at = report::format_context(object, at);
+        let unresolved = || {
+            ReportError::unsupported("A report field's conditional format could not be evaluated")
+        };
+        // Self, only when a condition may read it, as in Browse. It is read
+        // on the checked host too, so what its value read besides data (a
+        // script selector inside a query) counts for a condition that reads
+        // it, not the fallback the report's text took.
+        let reads_self = object
+            .calcs
+            .conditions
+            .iter()
+            .filter_map(|c| c.formula.as_ref())
+            .any(|f| f.polish.may_read_self());
         let uuid = || {
             object
                 .uuid
                 .as_ref()
                 .map(om_data::host::layout_objects::uuid_text)
         };
-        self.checked_calculation(
-            || {
-                ReportError::unsupported(
-                    "A report field's conditional format could not be evaluated",
-                )
-            },
-            |host| {
-                host.layout_object = uuid();
-                Ok(Some(om_data::host::layout::conditions(host, object, &at)))
-            },
-        )
+        let origin = self.occurrence;
+        self.checked_calculation(unresolved, |host| {
+            let mut at = report::in_row(Context::record(origin, record), context.portal);
+            if reads_self {
+                let own = report::visibility::self_value(
+                    host, object, origin, record, context, unresolved,
+                )?;
+                host.self_reads = host.take_reads();
+                at = at.with_self(own);
+            }
+            let at = report::format_context(object, at);
+            host.layout_object = uuid();
+            Ok(Some(om_data::host::layout::conditions(host, object, &at)))
+        })
     }
 
     fn checkbox_values(&self, object: &LayoutObject) -> Result<Vec<&str>, ReportError> {

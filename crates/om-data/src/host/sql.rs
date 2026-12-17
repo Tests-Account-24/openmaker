@@ -524,6 +524,7 @@ impl<'a> FileSql<'a> {
                 // Its inputs' reads are the query's, as for a calculation.
                 let file = FileCalc {
                     reads: self.file.reads,
+                    script: self.file.script,
                     ..FileCalc::new(self.file.schema, &source, self.file.today)
                 }
                 .with_session(&self.session)
@@ -576,7 +577,10 @@ impl<'a> FileSql<'a> {
             table,
             found,
         };
-        let file = FileCalc::new(self.file.schema, &source, self.file.today);
+        let file = FileCalc {
+            script: self.file.script,
+            ..FileCalc::new(self.file.schema, &source, self.file.today)
+        };
         // The formula is its table's file's, whichever occurrence reads it.
         let owner = file.schema.table_file(table);
         let mut host = FileHost::with_vars(file, &self.session, self.vars.reborrow());
