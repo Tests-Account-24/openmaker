@@ -41,6 +41,10 @@ om-gui      calculation dialog, Script Workspace editing and the desktop
 `om-formula` and `om-calc` have no dependency on the protocol or GUI crates.
 `om-formula` knows nothing about values: number literals stay in their
 stored decimal form, and `om-calc` converts them.
+When showing a formula, OpenMaker escapes a
+[full-width backslash](https://github.com/OpenMaker-Dev/openmaker/issues/1114)
+in a text literal so recompiling preserves it and any preceding ASCII
+backslash. FileMaker Pro's display of this pair is unmeasured.
 
 In `om-scripts`, a [variable target](https://github.com/OpenMaker-Dev/openmaker/issues/1820)
 uses text slot 32 for its name when the field spec is inline. Trigger
@@ -177,6 +181,31 @@ error 104 and the server is not called, and a callback in another file is
 error 3 ([#372](https://github.com/OpenMaker-Dev/openmaker/issues/372)). The step text writes the list key's hex digits
 a-f in upper case ([#371](https://github.com/OpenMaker-Dev/openmaker/issues/371)), and pasting the step as FileMaker XML
 refuses its callback ([#370](https://github.com/OpenMaker-Dev/openmaker/issues/370)).
+
+On Windows, Send Event (57) asks Windows to open one document or application,
+or to print one document with its registered application. A File source
+uses the first existing drive path in the step's list after variable
+expansion. Text and Calculation take an absolute Windows path. Enclose it
+in double quotes if it contains spaces. A missing file or an unquoted
+space gives error 100 ([Windows trials](re/script-steps.md) 12.3).
+
+OpenMaker always shows the path and asks before handing the file to
+Windows, even with error capture on. Cancel gives 1. Printing requires
+printing privileges. The foreground option asks Windows to activate the
+application or leave it in the background. A successful step means Windows
+accepted the request. It does not establish that the application opened the
+document or completed a print job.
+
+OpenMaker uses the user's file type selection, falling back to the registered
+extension class when there is no selection. It passes the class and file
+separately so that opening the Windows app chooser alone cannot count as a
+successful handoff. Policy overrides and the user selection's hash are
+not checked. Unknown handlers, unsupported events, wait or copy requests,
+command arguments and network share paths are outside this implementation
+([#92](https://github.com/OpenMaker-Dev/openmaker/issues/92)). OpenMaker
+does not run a command line. File and Calculation sources, successful
+printing, application launch and foreground behavior have not been
+compared with FileMaker Pro. Other desktops and the server return error 3.
 
 Send Mail (63) through the email client, with dialog, opens a new message
 in the system's mail client on the desktop: a `mailto:` URL (RFC 6068,
@@ -515,8 +544,8 @@ and OnWindowTransaction, as FileMaker Server's engine answered them
   including unstored calculations and summaries over the record, and so
   does a return to the record later in the transaction. Only the field
   reference was compared with FileMaker; the rest is inferred.
-  Another window's calculations read the saved values until Commit
-  Transaction, as FileMaker keeps a transaction to its window
+  For existing records, another window's calculations read the saved
+  values until Commit Transaction, as FileMaker keeps a transaction to its window
   (script-runtime.md 8.5; inferred). That holds for a change the other
   window itself made, which [joins the transaction](https://github.com/OpenMaker-Dev/openmaker/issues/282).
   Record pages differ: every window's Browse display shows
@@ -524,16 +553,32 @@ and OnWindowTransaction, as FileMaker Server's engine answered them
   For existing records, a page computes [unstored calculations and summaries](https://github.com/OpenMaker-Dev/openmaker/issues/2015)
   over staged values in the window that opened the transaction and
   saved values in another window, as that window's script calculations
-  do. A page reads records [created in the transaction](https://github.com/OpenMaker-Dev/openmaker/issues/2376)
+  do. When [Import Records updates an existing record](https://github.com/OpenMaker-Dev/openmaker/issues/2423),
+  those calculations and SQL queries use the imported values with any
+  later edits or clears applied. A page reads records
+  [created in the transaction](https://github.com/OpenMaker-Dev/openmaker/issues/2376)
   from the transaction, including new imports. In any window whose
   found set includes them, they show their unstored calculations and
-  count toward summaries even when offscreen. This Browse behavior
-  is inferred and has not been measured in FileMaker Pro.
+  count toward summaries even when offscreen. Page calculations on a new
+  record use its staged match fields to find
+  [related records](https://github.com/OpenMaker-Dev/openmaker/issues/2425)
+  before commit.
+  This Browse behavior is inferred and has not been measured in FileMaker Pro.
   For an existing record edited in that transaction, a script's
   [indexed `ExecuteSQL` query](https://github.com/OpenMaker-Dev/openmaker/issues/2382)
   checks the staged value in the window that opened the transaction,
-  just as a scan does. This is unmeasured in FileMaker Pro.
-  Until Commit Transaction, a staged record's
+  just as a scan does. In every window of the file, both script and
+  page queries include [new records](https://github.com/OpenMaker-Dev/openmaker/issues/2396)
+  and skip [deleted records](https://github.com/OpenMaker-Dev/openmaker/issues/2387)
+  in the script transaction. A script's SQL scan gets its own list when
+  a transaction adds or removes records. Portal navigation still uses
+  the original table list to rebuild a relationship, so inserting a file
+  in a new portal row leaves the next creation row available.
+  A page query sees the additions and deletions even when it reads
+  another table before the window has displayed it. A new record in an
+  ordinary record session stays in its own window. These query results
+  are unmeasured in FileMaker Pro.
+  Until Commit Transaction, an existing record's
   [stored calculations](https://github.com/OpenMaker-Dev/openmaker/issues/2007)
   keep their stored values, and its related sets follow its stored match
   fields.
@@ -1190,6 +1235,18 @@ dBase, and for imports Excel 97-2004 `.xls` too.
   Server. Server scripts run the data file steps in the same folders;
   a session's data files close when its script ends or is aborted
   (script-steps.md, Paths on OpenMaker Server).
+  On Windows, use `file:` or `filewin:` with the path from
+  `Get ( DocumentsPath )` or `Get ( TemporaryPath )`. Relative names
+  use the session's temporary folder. Its volume must support persistent
+  access lists. The server refuses links, including junctions and cloud
+  placeholders marked as reparse points. It also refuses UNC paths,
+  streams and device names. A hard-linked file cannot be opened for
+  reading or editing. An export can replace its name without changing
+  the other links. Use the folder spelling returned by Get. Matching
+  the root after the drive letter is case-sensitive. A rename, including
+  publication of an export, requires listing each ancestor from the
+  volume root. An inaccessible ancestor or a mounted folder can prevent
+  it. These Windows rules have not been compared with FileMaker Server.
 - The desktop shows FileMaker's export, import mapping and summary
   dialogs. The export dialog's Save as shows the step's first stored path
   this machine reads (another platform's line is skipped), or the file's
@@ -2624,10 +2681,24 @@ that script itself entered and left the same target field before
 the redraw. This timing is inferred from
 the [portal observations](re/script-runtime.md#1324-portal-rows-s35-portals).
 
-A focus change [between a portal and a field outside it](https://github.com/OpenMaker-Dev/openmaker/issues/1527)
-can still leave a queued script with no active field or with the old
-outside field. After the redraw the editor with focus determines the
-active row.
+When a script puts the focus in a field of the layout's own table, a
+[script starting before that field's editor draws](https://github.com/OpenMaker-Dev/openmaker/issues/1527)
+on the same layout and record starts in that field with no active
+portal row. This holds whether a portal field, another field or no
+field had the focus before. The field's selection is unknown until its
+editor draws. Text the script put in the field with an insert step
+counts as typed, as in the drawn editor, so a step that leaves the
+field runs its OnObjectValidate and OnObjectSave triggers first. A
+redraw that shows the record without the field (hidden, or not on the
+layout) ends the request, and so does the user putting the keyboard in
+another field. From then on the editor with the keyboard determines the
+active field and row. When a script leaves such a field with Go to
+Field and no field, or by selecting just a portal row, the field's
+editor gives up the focus at the next redraw without running its exit
+triggers again. A script starting before or after that redraw sees no
+active field and the selected row, if any. FileMaker's timing here is
+unmeasured. OpenMaker follows the focus the script asked for, as for
+portal fields above.
 
 Entering a field outside the portal supersedes the row. An
 [exit trigger](https://github.com/OpenMaker-Dev/openmaker/issues/1516)

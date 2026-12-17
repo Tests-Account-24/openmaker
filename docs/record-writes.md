@@ -1684,7 +1684,7 @@ for the unsupported operation.
 "Include only related values starting from", file-metadata.md 6.4) is
 checked by the desktop at the commit (`om-provider` `related_lists.rs`).
 - **How:** the list is computed as a choice list computes it
-  (`FileCalc::value_list_entries`, with the session's global values) for
+  (`FileCalc::typed_value_list_items`, with the session's globals) for
   the record as the write leaves it. A changed value not among its values
   is refused with 506. Text compares as the list's field keys it in its
   value index, its index language's form, language 0 being that of the
@@ -1698,12 +1698,13 @@ checked by the desktop at the commit (`om-provider` `related_lists.rs`).
   groups together (case or accents in Unicode raw or standard, `v` and `w`
   in a Swedish file). If a text value matches only by calculation equality,
   the check returns 3 because deduplication may have dropped an exact match.
-  This comparison reads the candidate in the listed field's locale and
-  uses the list owner's collation. The check reparses each rendered list
-  item in the list owner's locale, which can misread a number retaining
-  its original spelling. For example, a US list can read a German `1,500`
-  as 1500 and return 3 for that candidate instead of 506
-  ([#634](https://github.com/OpenMaker-Dev/openmaker/issues/634)). A refusal
+  This comparison reads the candidate in the listed field's locale,
+  keeps the typed value the list used to group its items and uses the
+  list owner's collation. For example, when a US list offers a German
+  number stored as `1,500`, a text field accepts that spelling. Entering
+  `1,5` gives 3 because both spellings mean 1.5. Entering `1500` gives
+  [506](https://github.com/OpenMaker-Dev/openmaker/issues/634) if no
+  other item matches. FileMaker's behavior here is unmeasured. A refusal
   with 3 ends an import (scripting.md). A numeric destination's miss
   returns 506 and skips the row, even if the stored text compares equal.
 - **An existing record** is among its own related records with its

@@ -268,6 +268,10 @@ pub struct CalcData {
     /// `None`: there is no such record.
     pub records: HashMap<(u64, u64), Option<Arc<RecordValues>>>,
     pub tables: HashMap<u64, Arc<[u64]>>,
+    /// SQL scan candidates when a transaction changes a table's record
+    /// list. The same Records request supplies both lists. A relationship
+    /// scan must not count a portal's pending creation row a second time.
+    pub sql_tables: HashMap<u64, Arc<[u64]>>,
     /// Found sets by occurrence.
     pub found: HashMap<u64, Arc<[u64]>>,
     /// The found sets' sort fields in priority order
@@ -374,6 +378,7 @@ impl CalcData {
         self.failures.clear();
         if flush_joins {
             self.tables.clear();
+            self.sql_tables.clear();
             self.related_ids.clear();
             self.related_first.clear();
             self.lookups.clear();
@@ -394,6 +399,7 @@ impl CalcData {
             self.related_ids.remove(&join);
             self.related_first.remove(&join);
             self.tables.clear();
+            self.sql_tables.clear();
             self.lookups.clear();
         }
     }
@@ -417,6 +423,11 @@ impl CalcData {
             self.sorts.remove(occurrence);
         }
         self.records.extend(other.records);
+        // A fresh table list can also end a previous SQL override.
+        for table in other.tables.keys() {
+            self.sql_tables.remove(table);
+        }
+        self.sql_tables.extend(other.sql_tables);
         self.tables.extend(other.tables);
         self.found.extend(other.found);
         self.sorts.extend(other.sorts);
@@ -490,6 +501,7 @@ impl CalcData {
     pub fn invalidate_record(&mut self, table: u64, record: u64) {
         self.records.remove(&(table, record));
         self.tables.remove(&table);
+        self.sql_tables.remove(&table);
         self.found.clear();
         self.sorts.clear();
         self.related.clear();
@@ -601,6 +613,11 @@ pub trait CalcSource {
 
     /// Every record of a table in creation order.
     fn records(&self, table: u64) -> Result<Arc<[u64]>, CalcError>;
+
+    /// The candidates for an SQL table scan, including staged records.
+    fn sql_records(&self, table: u64) -> Result<Arc<[u64]>, CalcError> {
+        self.records(table)
+    }
 
     /// A table's global field values.
     fn globals(&self, table: u64) -> Result<Arc<RecordValues>, CalcError>;
@@ -2191,6 +2208,15 @@ impl CalcSource for CachedSource<'_> {
     fn records(&self, table: u64) -> Result<Arc<[u64]>, CalcError> {
         self.cached(CalcNeed::Records { table }, |d| {
             d.tables.get(&table).cloned()
+        })
+    }
+
+    fn sql_records(&self, table: u64) -> Result<Arc<[u64]>, CalcError> {
+        self.cached(CalcNeed::Records { table }, |d| {
+            d.sql_tables
+                .get(&table)
+                .or_else(|| d.tables.get(&table))
+                .cloned()
         })
     }
 
