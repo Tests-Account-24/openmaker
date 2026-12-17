@@ -577,12 +577,19 @@ impl OpenMakerApp {
             // The user's own typing counts once the field is left. A
             // selected container is not typed into. Before the editor of
             // a field a script asked for draws, the script's own typing
-            // into it counts, not every draft (#1527).
+            // into it counts, not every draft (#1527). Its draft is the
+            // record's by id: a record the script just made may have no
+            // page yet, and then no `drafts`.
             typing: match self.requested_focus() {
                 Some(requested) => requested
                     .typing
                     .then(|| requested.field.clone())
-                    .filter(|f| drafts.contains_key(f)),
+                    .filter(|f| {
+                        drafts.contains_key(f)
+                            || layout.zip(record).is_some_and(|(layout, record)| {
+                                self.w.document.edited_fields(layout, record).contains(f)
+                            })
+                    }),
                 None => self.w.document.active.clone().filter(|f| {
                     !pending
                         && drafts.contains_key(f)
@@ -5480,6 +5487,24 @@ mod queued_window_tests {
         app.w.document.end_frame();
         assert_eq!(app.w.document.active, None);
         assert_eq!(read(&app), on_row, "redrawn");
+
+        // The script made a record, which no page shows yet, and typed
+        // into the field it asked for: that typing still counts, so the
+        // next script's step leaving the field validates it. A Set Field
+        // into it is not typing.
+        let mut made = to_name.clone();
+        made.data_changed = true;
+        made.state.index = 2;
+        made.state.record = Some(3);
+        made.state.typing = Some("Name".into());
+        made.state.drafts = [("Name".to_owned(), Some("abc".to_owned()))].into();
+        made.state.uncommitted.new = true;
+        finish_with(&mut app, &made);
+        assert!(app.w.session.as_ref().unwrap().current_record().is_none());
+        assert_eq!(app.window_state().typing.as_deref(), Some("Name"));
+        made.state.typing = None;
+        finish_with(&mut app, &made);
+        assert_eq!(app.window_state().typing, None);
     }
 
     #[test]

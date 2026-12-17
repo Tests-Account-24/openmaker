@@ -244,7 +244,8 @@ pub(crate) struct DocumentState {
     /// yet and a script starting meanwhile on that layout and record
     /// starts in that field. `end_frame` lets it go.
     pub scripted_focus: Option<ScriptedFocus>,
-    /// This frame painted the current record's objects, its records read.
+    /// This frame painted the current record, its records read
+    /// (`painted_current`).
     painted_record: bool,
     /// This frame could not tell yet whether some of what it painted
     /// shows (`visibility_undecided`).
@@ -1978,6 +1979,16 @@ impl DocumentState {
             read.or_else(|| self.shown_portals.iter().find_map(|f| f.get(&key).cloned()))?;
         self.shown_portals[0].insert(key, std::sync::Arc::clone(&records));
         Some(records)
+    }
+
+    /// This frame painted the current record (its form, its List view row
+    /// or one of its objects), whatever it shows, with its records read:
+    /// a field a script asked for that this frame does not draw cannot
+    /// take the focus (`end_frame`).
+    fn painted_current(&mut self, session: &Session) {
+        if !session.is_loading_records() {
+            self.painted_record = true;
+        }
     }
 
     /// What this frame paints cannot tell yet whether some of it shows (a
@@ -4016,6 +4027,8 @@ fn show_document(
                         &mut visited,
                     );
                 }
+                // Also a form with no object painted the current record.
+                state.painted_current(session);
                 state.empty_field_click = None;
                 if background.clicked() {
                     state.drop_portal_click();
@@ -4637,6 +4650,10 @@ fn paint_part(
 ) {
     let layout = &document.layout;
     let current = part.kind() == om_layout::PartKind::Body && record_index == session.current;
+    // Also a List view row with no object painted the current record.
+    if current {
+        state.painted_current(session);
+    }
     paint_box(
         ui,
         rect,
@@ -5530,10 +5547,8 @@ fn paint_object_repetition(
     if !state.layout_cache.on_layout(layout, id) {
         return;
     }
-    // The current record shows: a field a script asked for that this frame
-    // does not draw cannot take the focus (`end_frame`).
-    if portal.is_none() && record_index == session.current && !session.is_loading_records() {
-        state.painted_record = true;
+    if portal.is_none() && record_index == session.current {
+        state.painted_current(session);
     }
     // A popover shows only while its button holds it open, and only on the
     // current record (layout-model.md 5.3).

@@ -3282,52 +3282,65 @@ fn selecting_a_portal_row_leaves_the_records_own_field() {
 /// redraw cannot enter Name, so the request goes. Continue reads the first
 /// portal row's Body the user put the keyboard in meanwhile, and an Insert
 /// Text with no target replaces that row's text, not Name's. With no such
-/// click Continue reads no field, and the insert has no field (102).
+/// click Continue reads no field, and the insert has no field (102). So
+/// on a form with no objects at all, loaded before the script starts.
 #[test]
 fn a_hidden_field_a_script_asked_for_leaves_the_focus_to_the_user() {
-    for (click, expected, body) in [
-        (true, "asked Body:1:0:0", "zzz"),
-        (false, "asked :0:102:0", "first"),
+    for (blank, click, expected, body) in [
+        (false, true, "asked Body:1:0:0", "zzz"),
+        (false, false, "asked :0:102:0", "first"),
+        (true, false, "asked :0:102:0", "first"),
     ] {
         let hosted = host_with("hidden-name-request", |root| {
-            // Name's hide condition (attribute key 141): 1.
             let (layout, name) = (uint_segment(PORTALS), serial::encode(TASK_NAME));
-            root.put(
-                &[&[4], &[5], &layout, &[5], &name, &[141], &[6]],
-                OwnedNode::leaf(Vec::new(), calc("1").polish.unwrap()),
-            );
+            if blank {
+                // An empty object store.
+                root.put(
+                    &[&[4], &[5], &layout, &[7]],
+                    OwnedNode::leaf(Vec::new(), Vec::new()),
+                );
+            } else {
+                // Name's hide condition (attribute key 141): 1.
+                root.put(
+                    &[&[4], &[5], &layout, &[5], &name, &[141], &[6]],
+                    OwnedNode::leaf(Vec::new(), calc("1").polish.unwrap()),
+                );
+            }
             let mut insert = ScriptStep::new(61);
             insert.set_text(0, Some("zzz"));
             insert.set_flag(flag::SELECT_ALL, true);
-            add_script(
-                root,
-                &fixture::script(
-                    90,
-                    "Ask for hidden Name",
-                    vec![
-                        fixture::on(86, true),
-                        fixture::go_to_layout(PORTALS),
-                        fixture::go_to_record(1),
-                        go_to_field(OCCURRENCE, NAME),
-                        ScriptStep::new(62),
-                        note(
-                            "$field",
-                            "Get ( ActiveFieldName ) & \":\" & Get ( ActivePortalRowNumber )",
-                        ),
-                        insert,
-                        note("$inserted", "Get ( LastError )"),
-                        without_dialog(75),
-                        show(r#""asked " & $field & ":" & $inserted & ":" & Get ( LastError )"#),
-                    ],
+            let mut steps = vec![fixture::on(86, true)];
+            if !blank {
+                steps.extend([fixture::go_to_layout(PORTALS), fixture::go_to_record(1)]);
+            }
+            steps.extend([
+                go_to_field(OCCURRENCE, NAME),
+                ScriptStep::new(62),
+                note(
+                    "$field",
+                    "Get ( ActiveFieldName ) & \":\" & Get ( ActivePortalRowNumber )",
                 ),
-            );
+                insert,
+                note("$inserted", "Get ( LastError )"),
+                without_dialog(75),
+                show(r#""asked " & $field & ":" & $inserted & ":" & Get ( LastError )"#),
+            ]);
+            add_script(root, &fixture::script(90, "Ask for hidden Name", steps));
         });
         let mut app = open(&hosted);
         let names = stored(&hosted, TABLE, &[(NAME, 1)]);
+        if blank {
+            common::select_layout(&mut app, "Portals");
+            common::wait_until(&mut app, "the blank form", |app| {
+                app.state().is_settled() && common::find_text_field(app, "Name").is_none()
+            });
+        }
         run_to_pause(&mut app, "Ask for hidden Name");
-        common::wait_until(&mut app, "the first portal row", |app| {
-            app.query_all(body_editor()).next().and_then(|n| n.value()) == Some("first".into())
-        });
+        if !blank {
+            common::wait_until(&mut app, "the first portal row", |app| {
+                app.query_all(body_editor()).next().and_then(|n| n.value()) == Some("first".into())
+            });
+        }
         assert!(
             common::find_text_field(&app, "Name").is_none(),
             "Name shows"
@@ -3343,13 +3356,17 @@ fn a_hidden_field_a_script_asked_for_leaves_the_focus_to_the_user() {
         app.run_steps(2);
         common::click(&mut app, "Continue");
         expect_shown(&mut app, expected);
-        assert_eq!(stored(&hosted, TABLE, &[(NAME, 1)]), names, "click {click}");
+        assert_eq!(
+            stored(&hosted, TABLE, &[(NAME, 1)]),
+            names,
+            "click {click}, blank {blank}"
+        );
         let first = stored(&hosted, NOTES, &[(BODY, 1)])
             .into_iter()
             .find(|(id, _)| *id == 2)
             .unwrap()
             .1;
-        assert_eq!(first, [body], "click {click}");
+        assert_eq!(first, [body], "click {click}, blank {blank}");
     }
 }
 
@@ -3359,12 +3376,16 @@ fn a_hidden_field_a_script_asked_for_leaves_the_focus_to_the_user() {
 /// ([#1527](https://github.com/OpenMaker-Dev/openmaker/issues/1527)).
 /// Leaving Code runs its OnObjectValidate, OnObjectSave and OnObjectExit
 /// once each, and the commit stores the typing. A validation that refuses
-/// keeps the focus in Code and stores nothing.
+/// keeps the focus in Code and stores nothing. So when OnLayoutEnter made
+/// the record first (New Record) and OnRecordLoad only commits: the next
+/// script may start before the new record's page arrives.
 #[test]
 fn a_queued_script_leaving_a_field_typed_into_validates_and_saves_it() {
-    for (tag, valid, expected, code) in [
-        ("typed-code-saved", "True", "report vsx/0:0", "abc"),
-        ("typed-code-refused", "False", "report vv/20:20", ""),
+    for (tag, new, valid, expected, code) in [
+        ("typed-code-saved", false, "True", "report vsx/0:0", "abc"),
+        ("typed-code-refused", false, "False", "report vv/20:20", ""),
+        ("typed-new-saved", true, "True", "report vsx/0:0", "abc"),
+        ("typed-new-refused", true, "False", "report vv/20:20", ""),
     ] {
         let hosted = host_with(tag, |root| {
             add_layout_trigger_script(root, TriggerEvent::LayoutEnter, 90, "enter");
@@ -3381,24 +3402,34 @@ fn a_queued_script_leaving_a_field_typed_into_validates_and_saves_it() {
             let mut insert = ScriptStep::new(61);
             insert.set_text(0, Some("abc"));
             insert.set_flag(flag::SELECT_ALL, true);
+            // New Record, which loads a record too: only an OnRecordLoad
+            // that starts once OnLayoutEnter is done does anything.
+            let made = new.then(|| ScriptStep::new(7));
+            let typing = [go_to_field(OCCURRENCE, CODE), insert, note("$$ready", "1")];
             add_script(
                 root,
                 &hidden(fixture::script(
                     90,
                     "Type into Code",
-                    vec![go_to_field(OCCURRENCE, CODE), insert],
+                    made.into_iter().chain(typing).collect(),
                 )),
             );
-            let mut select = go_to_portal_row_number("1");
-            select.set_flag(flag::SELECT_ALL, true);
+            let mut leave = go_to_portal_row_number("1");
+            leave.set_flag(flag::SELECT_ALL, true);
+            if new {
+                leave = without_dialog(75);
+            }
             add_script(
                 root,
                 &hidden(fixture::script(
                     91,
                     "Select a row",
                     vec![
+                        fixture::with_calc(68, "IsEmpty ( $$ready )"),
+                        fixture::exit_with("\"\""),
+                        ScriptStep::new(70),
                         fixture::on(86, true),
-                        select,
+                        leave,
                         note("$selected", "Get ( LastError )"),
                         without_dialog(75),
                         show(r#""report " & $$log & "/" & $selected & ":" & Get ( LastError )"#),
@@ -3414,10 +3445,25 @@ fn a_queued_script_leaving_a_field_typed_into_validates_and_saves_it() {
             }
         });
         let mut app = open(&hosted);
+        let records = stored(&hosted, TABLE, &[]).len();
         common::select_layout(&mut app, "Portals");
         expect_shown(&mut app, expected);
+        // Record 1 holds the typing, or the record the script made, which
+        // a refusal does not store.
         let codes = stored(&hosted, TABLE, &[(CODE, 1)]);
-        assert_eq!(codes[0], (1, vec![code.to_owned()]), "{tag}");
+        let typed = if new { &codes[records..] } else { &codes[..1] };
+        let typed: Vec<_> = typed.iter().map(|(_, code)| code[0].as_str()).collect();
+        let kept = if new && code.is_empty() {
+            vec![]
+        } else {
+            vec![code]
+        };
+        assert_eq!(typed, kept, "{tag}");
+        assert_eq!(
+            codes[0],
+            (1, vec![if new { "" } else { code }.to_owned()]),
+            "{tag}"
+        );
     }
 }
 
