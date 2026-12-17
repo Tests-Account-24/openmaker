@@ -3044,7 +3044,16 @@ its field's name on the canvas, and a field another occurrence shows (a
 portal's, say) `::Field`, FileMaker Pro's Layout mode default with View >
 Show > Sample Data off (not compared with a capture). The Objects pane
 and the Inspector name that field `Occurrence::Field`. A field of a
-related file that is not open shows its object kind. Selection resets when the layout geometry or the file changes. These
+related file that is not open shows its object kind. Charts, web viewers
+and plug-in objects are all stored as external objects and told apart by
+their external type (`CHRT`, `WEBV`): a chart is named Chart, with the
+Chart tool's icon, and a web viewer Web Viewer. A plug-in object, or an
+external object of an unknown type, is named Plug-in Object, with the
+generic shape icon.
+What FileMaker Pro shows for a chart or a plug-in object in Objects and
+the Inspector is unmeasured; "Plug-in Object" is OpenMaker's choice
+([#2458](https://github.com/OpenMaker-Dev/openmaker/issues/2458)).
+Selection resets when the layout geometry or the file changes. These
 dimensions and interactions are OpenMaker's choices: FileMaker's runtime
 behavior was not observed (re/client-ui.md, Unknowns).
 

@@ -7224,13 +7224,12 @@ fn flatten_object(
     let Some(object) = store.get(id) else {
         return;
     };
-    let kind = object.kind();
     let (selection, marquee, child_scope) = scope.visit(object);
     let mut child_offset = offset;
     if let Some(rect) = &object.bounds {
         child_offset = (offset.0 + rect.left, offset.1 + rect.top);
         output.push(ObjectGeom {
-            kind_name: object_kind(kind),
+            kind_name: object_kind(object),
             rect: GeomRect {
                 top: rect.top + offset.1,
                 left: rect.left + offset.0,
@@ -7260,10 +7259,15 @@ fn flatten_object(
 }
 
 /// An object's type as FileMaker Pro names it in the Objects pane and
-/// Inspector.
-fn object_kind(kind: om_layout::ObjectKind) -> String {
+/// Inspector. Charts, web viewers and plug-in objects are all stored as
+/// external objects, told apart by their external type (layout-model.md
+/// 5.3). FileMaker's names for a chart and a plug-in object are
+/// unmeasured; "Plug-in Object", also for an external object of an
+/// unknown type, is OpenMaker's choice.
+fn object_kind(object: &om_layout::LayoutObject) -> String {
+    use om_data::layout_selection::ExternalType;
     use om_layout::ObjectKind::*;
-    match kind {
+    match object.kind() {
         Field => "Field",
         Text => "Text",
         Graphic => "Graphic",
@@ -7276,9 +7280,11 @@ fn object_kind(kind: om_layout::ObjectKind) -> String {
         Button => "Button",
         TabControl => "Tab Control",
         TabPanel => "Tab Panel",
-        // Charts and plug-in objects share this type; web viewers are the
-        // common case.
-        External => "Web Viewer",
+        External => match ExternalType::of(object) {
+            Some(ExternalType::Chart) => "Chart",
+            Some(ExternalType::WebViewer) => "Web Viewer",
+            None => "Plug-in Object",
+        },
         PopoverButton => "Popover Button",
         Popover => "Popover",
         SlideControl => "Slide Control",
@@ -7473,6 +7479,16 @@ mod tests {
         assert_eq!(same(1), [1, 2, 8, 10]);
         assert_eq!(same(12), [12]);
         assert!(same(13).is_empty());
+        // The Objects pane and Inspector name each by its external type.
+        let kind_names: Vec<_> = geometry
+            .iter()
+            .filter(|obj| matches!(obj.key, 1 | 11..=13))
+            .map(|obj| obj.kind_name.as_str())
+            .collect();
+        assert_eq!(
+            kind_names,
+            ["Rectangle", "Chart", "Web Viewer", "Plug-in Object"]
+        );
         let locked = &geometry[1];
         assert!(locked.locked && !locked.movable && !locked.deletable);
         let frames: Vec<_> = geometry
