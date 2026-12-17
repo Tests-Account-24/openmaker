@@ -2013,7 +2013,11 @@ fn a_disk_that_fills_during_an_import_says_so() {
         folder.hold(NAME, Cursor::new(&source)).unwrap();
         sim.steps() - at
     };
-    let mut at_checkpoints = 0;
+    // A full disk at the checkpoint after the publication fails the hold
+    // with words of its own: the file is the store's, and the next start
+    // serves it without importing it again (review of #1872, round 5,
+    // note).
+    let (mut at_checkpoints, mut after_publication) = (0, 0);
     for k in 1..=calls {
         let sim = Sim::new(72);
         let folder = open(&sim);
@@ -2022,6 +2026,7 @@ fn a_disk_that_fills_during_an_import_says_so() {
         if !sim.fired().contains_key(&Fault::NoSpace) {
             continue;
         }
+        let mut published = false;
         match held {
             // A full disk the store went on past: the log's next segment,
             // made ahead of need, is made again at the next call.
@@ -2031,14 +2036,33 @@ fn a_disk_that_fills_during_an_import_says_so() {
                 assert!(said.contains("the disk is full"), "call {k}: {said}");
                 at_checkpoints += usize::from(said.contains("a checkpoint failed"));
             }
+            Err(e @ StoreError::ImportedUncheckpointed { .. }) => {
+                let said = e.to_string();
+                for words in [
+                    "the file was imported and the store holds it",
+                    "the checkpoint after its import failed",
+                    "the disk is full",
+                    "make room on that disk",
+                    "which serves the file as imported, without importing it again",
+                ] {
+                    assert!(said.contains(words), "call {k}: {said}");
+                }
+                assert!(!said.contains("nothing of the file"), "call {k}: {said}");
+                (published, at_checkpoints) = (true, at_checkpoints + 1);
+                after_publication += 1;
+            }
             Err(e) => panic!("call {k}: {e}"),
         }
         drop(folder);
         sim.restart();
         let folder = open(&sim);
-        folder.hold(NAME, Cursor::new(&source)).unwrap();
+        let again = folder.hold(NAME, Cursor::new(&source)).unwrap();
+        assert!(!(published && again.imported), "call {k}: imported again");
         assert_eq!(content(&folder, NAME).unwrap().1, whole, "call {k}");
     }
-    eprintln!("a full disk at each of {calls} calls: {at_checkpoints} at a checkpoint");
-    assert!(at_checkpoints > 0);
+    eprintln!(
+        "a full disk at each of {calls} calls: {at_checkpoints} at a checkpoint, \
+         {after_publication} after the publication"
+    );
+    assert!(at_checkpoints > 0 && after_publication > 0);
 }

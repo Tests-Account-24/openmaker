@@ -145,6 +145,12 @@ pub enum StoreError {
     /// for it (a flush's or a checkpoint's write) or refused the write and
     /// goes on. Nothing of the file being held was published.
     DiskFull { why: String, stopped: bool },
+    /// The import was published, so the store holds the file and the next
+    /// start serves it without importing it again, but the checkpoint
+    /// after it found the disk full: why, as the store says it, and
+    /// whether the store stopped for it. The hold fails: the file is not
+    /// hosted at this start.
+    ImportedUncheckpointed { why: String, stopped: bool },
     /// The source file could not be written: why. Nothing of the file was
     /// served.
     Sources(String),
@@ -356,6 +362,24 @@ impl std::fmt::Display for StoreError {
                 } else {
                     f.write_str("; make room on that disk and start the server again")
                 }
+            }
+            StoreError::ImportedUncheckpointed { why, stopped } => {
+                write!(
+                    f,
+                    "the file was imported and the store holds it, but the checkpoint after its \
+                     import failed: the disk that holds the store folder is full ({why})"
+                )?;
+                f.write_str(match stopped {
+                    true => {
+                        ", and the store has stopped, so no other file is held at this start \
+                         either"
+                    }
+                    false => "; the file is not hosted at this start",
+                })?;
+                f.write_str(
+                    ": make room on that disk and start the server again, which serves the file \
+                     as imported, without importing it again",
+                )
             }
             StoreError::Stopped(why) => write!(
                 f,
@@ -1645,7 +1669,15 @@ impl Folder {
                 entry: Some(stamp),
             },
         )?;
-        self.settle()?;
+        // The file is published: a full disk at the checkpoint after it is
+        // said as such, never as a refusal before the publication (review
+        // of #1872, round 5, note).
+        self.settle().map_err(|e| match e {
+            StoreError::DiskFull { why, stopped } => {
+                StoreError::ImportedUncheckpointed { why, stopped }
+            }
+            e => e,
+        })?;
         Ok(id)
     }
 

@@ -6463,7 +6463,17 @@ commit's error, not 0.
   is full (...): nothing of the file was published; make room on that
   disk and start the server again" (or, when the store stopped for it,
   that no file is held until then), and the source file's own write says
-  "the disk is full" in its error.
+  "the disk is full" in its error. A full disk at the checkpoint after
+  the publication, once the file is the store's, fails the hold in words
+  of its own (`StoreError::ImportedUncheckpointed`): "the file was
+  imported and the store holds it, but the checkpoint after its import
+  failed: the disk that holds the store folder is full (...)", that the
+  file is not hosted at this start (or, when the store stopped, no other
+  file either), and "make room on that disk and start the server again,
+  which serves the file as imported, without importing it again", which
+  the next start does (review of
+  [#1872](https://github.com/OpenMaker-Dev/openmaker/pull/1872), round 5;
+  `a_disk_that_fills_during_an_import_says_so`).
   A file with deferred field work pending is hosted with the work pending,
   logged ([#794](https://github.com/OpenMaker-Dev/openmaker/issues/794)).
 - **Reads.** Each file is read through a `PagedView` of the store's view
