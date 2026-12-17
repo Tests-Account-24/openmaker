@@ -1060,23 +1060,39 @@ fn insert_from_url_reads_each_variable_its_data_names_once() {
     // nothing, not even the 1 MiB `$$b`.
     let read =
         insert("-d @$$v[2] --data-urlencode n@$$V[2.5] -d @$$v[ 2 ] --data-raw @$$b -H @$$b");
-    // What the data would add is bounded before any value is copied.
-    let too_large = insert(&"-d @$$b ".repeat(257));
-    let steps = vec![
+    // What the data would add is bounded before any value is copied, each
+    // use charged as sent: 1 MiB of spaces is 3 MiB percent-encoded, and a
+    // number is its 1 MiB of digits.
+    let too_large = [
+        insert(&"-d @$$b ".repeat(257)),
+        insert(&"--data-urlencode @$$s ".repeat(86)),
+        insert(&"-d @$$n ".repeat(257)),
+    ];
+    let mut steps = vec![
         set_var_rep(&h, "$$v", "2", "42"),
         read,
         set_var(&h, "$$read", "Get ( LastError )"),
-        too_large,
-        set_var(&h, "$$too_large", "Get ( LastError )"),
     ];
+    for step in too_large {
+        steps.extend([
+            step,
+            set_var(&h, "$$too_large", "$$too_large & Get ( LastError )"),
+        ]);
+    }
     h.add_script(0, script(1, "URL", steps));
     let mut rt = Runtime::default();
-    rt.globals(0)
-        .set("$$b", 1, Value::text("x".repeat(1 << 20)));
+    let digits = om_calc::Number::from_literal(&"7".repeat(1 << 20), '.').unwrap();
+    for (name, value) in [
+        ("$$b", Value::text("x".repeat(1 << 20))),
+        ("$$s", Value::text(" ".repeat(1 << 20))),
+        ("$$n", Value::Number(digits)),
+    ] {
+        rt.globals(0).set(name, 1, value);
+    }
     run(&mut h, &mut rt, 1);
     assert_eq!(
         (g(&mut rt, "$$read"), g(&mut rt, "$$too_large")),
-        ("0".into(), "3".into())
+        ("0".into(), "333".into())
     );
     assert_eq!(h.urls.len(), 1);
     let vars = rt.globals(0);

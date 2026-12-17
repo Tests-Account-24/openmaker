@@ -1500,7 +1500,7 @@ Open items:
   (whether FileMaker takes either there is unmeasured), refuses with 3 any
   other reference (`@$v[$i]`, `@$v//x`), a file
   (`--data-urlencode n@file`) and data whose variables add more than
-  256 MiB, and
+  256 MiB as sent (each use, percent-encoded for `--data-urlencode`), and
   a cancelled transfer keeps its connection
   until the server answers or the transfer's time limit passes (the step
   itself ends at once).

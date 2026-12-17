@@ -15,14 +15,15 @@
 //! FileMaker takes a repetition or a name with spaces there is unmeasured.
 
 use om_calc::eval::Repetition;
-use om_calc::Value;
+use om_calc::{Ctx, Date, Locale, Value};
 
 use super::steps::valid_variable_name;
 
 /// The most bytes the variables a request's data reads may add to it, as
-/// many as om-url takes of a response body. Past it the request is refused
-/// (3): by step 160 before it copies any value, by om-url as it builds the
-/// data. OpenMaker's bound; FileMaker's is unmeasured.
+/// sent ([`data_sizes`]), as many as om-url takes of a response body. Past
+/// it the request is refused (3): by step 160 before it copies any value,
+/// by om-url before it copies each text. OpenMaker's bound; FileMaker's is
+/// unmeasured.
 pub const MAX_DATA: usize = 256 * 1024 * 1024;
 
 /// The options that take the next word as their value. om-url reads only
@@ -127,14 +128,18 @@ pub fn data_source<'a>(option: &str, value: &'a str) -> Option<(&'a str, &'a str
 }
 
 /// Each variable reference (`$...`) the options' data reads, in order,
-/// repeats included.
-pub fn references(options: &str) -> Vec<String> {
+/// repeats included, and whether it is sent percent-encoded
+/// (`--data-urlencode`).
+pub fn references(options: &str) -> Vec<(String, bool)> {
     arguments(options)
         .iter()
-        .filter_map(|(option, value)| data_source(option, value))
-        .map(|(_, source)| source)
-        .filter(|source| source.starts_with('$'))
-        .map(str::to_owned)
+        .filter_map(|(option, value)| {
+            let (_, source) = data_source(option, value)?;
+            let encoded = option == "--data-urlencode";
+            source
+                .starts_with('$')
+                .then(|| (source.to_owned(), encoded))
+        })
         .collect()
 }
 
@@ -167,21 +172,61 @@ pub fn key(reference: &str) -> Option<(String, Repetition)> {
     variable(reference).map(|(name, repetition)| (name.to_lowercase(), repetition))
 }
 
-/// The bytes a value's text takes, which bounds what sending it adds
-/// ([`MAX_DATA`]): a number, date or time adds a few, counted when sent.
-pub fn data_size(value: &Value) -> usize {
+/// The text a data reference sends for a value: its text form in the
+/// file's formats, as `GetAsText` gives it (`42`, `12/16/2026`; a field's
+/// stored number, date or time as the text it stored). Claris documents
+/// `@$variable` as the variable's contents; the text FileMaker sends for a
+/// number, date or time is unmeasured. A container is `None`: what
+/// FileMaker sends for one is unmeasured too, so OpenMaker sends neither
+/// its name nor its data but refuses the request (3).
+pub fn data_text(value: &Value, locale: &Locale) -> Option<String> {
+    // A value's text form does not depend on the day.
+    let today = Date::from_day(1).expect("day 1 is a date");
     match value {
-        Value::Text(text)
-        | Value::InvalidDate(text)
-        | Value::NumberText(_, text)
-        | Value::DateText(_, text)
-        | Value::TimeText(_, text)
-        | Value::TimestampText(_, text) => text.as_str().len(),
-        Value::Container(container) => {
-            container.text.as_str().len() + container.retained_data_size()
-        }
-        _ => 0,
+        Value::Container(_) => None,
+        other => Some(other.to_text(&Ctx::new(locale, today)).into_string()),
     }
+}
+
+/// The bytes a reference to `value` adds to the data: (as `-d` sends it,
+/// as `--data-urlencode` sends it percent-encoded), its text
+/// ([`data_text`]) formatted once for both. A container, which is not sent,
+/// counts its data, so step 160 does not copy a large one.
+pub fn data_sizes(value: &Value, locale: &Locale) -> (usize, usize) {
+    if let Value::Container(container) = value {
+        let size = container.text.as_str().len() + container.retained_data_size();
+        return (size, size);
+    }
+    let text = data_text(value, locale).unwrap_or_default();
+    (text.len(), sent_size(&text, true))
+}
+
+/// The bytes `text` takes as sent: as written, or percent-encoded
+/// ([`percent`]), three for each byte that is not unreserved.
+pub fn sent_size(text: &str, encoded: bool) -> usize {
+    if !encoded {
+        return text.len();
+    }
+    text.bytes()
+        .map(|byte| if unreserved(byte) { 1 } else { 3 })
+        .sum()
+}
+
+/// Percent-encode everything but unreserved characters (`--data-urlencode`).
+pub fn percent(text: &str) -> String {
+    let mut out = String::with_capacity(sent_size(text, true));
+    for byte in text.bytes() {
+        if unreserved(byte) {
+            out.push(byte as char);
+        } else {
+            out.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    out
+}
+
+fn unreserved(byte: u8) -> bool {
+    byte.is_ascii_alphanumeric() || b"-._~".contains(&byte)
 }
 
 #[cfg(test)]
@@ -198,7 +243,12 @@ mod tests {
             references(
                 r#"-d @$body -D $$h --data-urlencode q@$v[2] -d "@$my file" -d $x -d a=b -d @$body"#
             ),
-            ["$body", "$v[2]", "$my file", "$body"]
+            [
+                ("$body".into(), false),
+                ("$v[2]".into(), true),
+                ("$my file".into(), false),
+                ("$body".into(), false)
+            ]
         );
         // Literal data and other options' values read nothing.
         assert!(references(

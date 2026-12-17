@@ -6379,7 +6379,8 @@ Steps
   same). Anything else (a calculated repetition `@$v[$i]`, a comment
   `@$v//x`) and a file (`--data-urlencode n@file`) fail with 3 before
   anything is sent, as does data whose variables add more than 256 MiB
-  (OpenMaker's choices). Whether FileMaker takes a repetition or a name
+  as sent (each use, percent-encoded for `--data-urlencode`; OpenMaker's
+  choices). Whether FileMaker takes a repetition or a name
   with spaces there is unmeasured. The
   step ends with 1629 at `-m` (else an hour), also during a DNS lookup,
   and its connect timeout is cut to that limit; in a server script

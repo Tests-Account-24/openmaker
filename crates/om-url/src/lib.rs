@@ -38,10 +38,11 @@ use std::sync::{mpsc, Arc};
 use std::time::{Duration, Instant};
 
 use om_calc::eval::Repetition;
-use om_calc::{Container, Ctx, Date, Locale, Value};
+use om_calc::{Container, Locale, Value};
 
 mod smtp;
-use om_scripts::runtime::{curl, ErrorCode, UrlRequest, UrlResponse};
+use om_scripts::runtime::curl::{self, percent};
+use om_scripts::runtime::{ErrorCode, UrlRequest, UrlResponse};
 pub use smtp::{
     send_smtp, smtp_parts, Account as SmtpAccount, Auth as SmtpAuth, Message as SmtpMessage,
     Security as SmtpSecurity, SmtpError,
@@ -90,13 +91,14 @@ struct Options {
     /// data.
     container: bool,
     /// A data option names a variable holding a container, which the
-    /// request does not send ([`value_text`]).
+    /// request does not send (`curl::data_text`).
     container_data: bool,
     /// An option names a variable the runtime did not resolve
     /// (`om_scripts::runtime::curl::variable`: `$v[$i]`) or, after `@` in
     /// `--data-urlencode`, a file, which the request cannot send or write.
     unresolved: bool,
-    /// The variables the data reads add more than `curl::MAX_DATA` bytes.
+    /// The variables the data reads add more than `curl::MAX_DATA` bytes
+    /// as sent; the options are read no further.
     too_large: bool,
 }
 
@@ -272,7 +274,7 @@ pub const MAX_FILE: u64 = MAX_BODY;
 ///
 /// A request is refused with 3 before anything is sent when its option
 /// values would split it (`check_request`), its data names a variable
-/// holding a container (`value_text`), an option names a variable the
+/// holding a container (`curl::data_text`), an option names a variable the
 /// runtime did not resolve or a file, or the variables its data reads add
 /// more than `curl::MAX_DATA` bytes (`parse_options`).
 pub fn fetch(
@@ -313,6 +315,9 @@ pub fn fetch(
         )
         .timeout(limit)
         .build();
+    if options.container_data || options.unresolved || options.too_large {
+        return Err(ErrorCode::UNAVAILABLE);
+    }
     let body = (!options.data.is_empty()).then(|| options.data.join("&"));
     let method = options.method.clone().unwrap_or_else(|| {
         if options.head {
@@ -323,9 +328,6 @@ pub fn fetch(
             "GET".into()
         }
     });
-    if options.container_data || options.unresolved || options.too_large {
-        return Err(ErrorCode::UNAVAILABLE);
-    }
     check_request(
         &method,
         &options.headers,
@@ -600,52 +602,60 @@ fn transport_error(error: &ureq::Transport) -> ErrorCode {
     })
 }
 
-/// The text a variable's value is sent as: its text form in the file's
-/// formats, as `GetAsText` gives it (`42`, `12/16/2026`; a field's stored
-/// number, date or time as the text it stored). Claris documents
-/// `@$variable` as the variable's contents; the text FileMaker sends for
-/// a number, date or time is unmeasured. A container is `None`: what
-/// FileMaker sends for one is unmeasured too, so OpenMaker sends neither
-/// its name nor its data but refuses the request (3, [`fetch`]).
-fn value_text(value: &Value, cx: &Ctx) -> Option<String> {
-    match value {
-        Value::Container(_) => None,
-        other => Some(other.to_text(cx).into_string()),
-    }
-}
-
 fn parse_options(
     options: &str,
     variables: &[((String, Repetition), Value)],
     locale: &Locale,
 ) -> Options {
-    // A value's text form does not depend on the day.
-    let today = Date::from_day(1).expect("day 1 is a date");
-    let cx = Ctx::new(locale, today);
+    read_options(options, variables, locale, curl::MAX_DATA)
+}
+
+/// [`parse_options`], the variables the data reads adding at most `limit`
+/// bytes as sent.
+fn read_options(
+    options: &str,
+    variables: &[((String, Repetition), Value)],
+    locale: &Locale,
+    limit: usize,
+) -> Options {
     let mut out = Options::default();
     let values: HashMap<&(String, Repetition), &Value> =
         variables.iter().map(|(key, value)| (key, value)).collect();
-    // The text `@$name` stands for. The runtime reads every reference that
-    // names a variable, empty when it is not set; one it has no value for,
-    // or a file, cannot be sent, nor more than `curl::MAX_DATA` of them.
+    // The text `@$name` stands for, percent-encoded for `--data-urlencode`
+    // (`encoded`). The runtime reads every reference that names a variable,
+    // empty when it is not set; one it has no value for, or a file, cannot
+    // be sent. Each variable's text is formatted once, and each use is
+    // charged what it adds before it is copied.
+    let mut texts: HashMap<&(String, Repetition), Option<String>> = HashMap::new();
     let mut size = 0usize;
-    let mut content = |source: &str, out: &mut Options| {
-        let Some(value) = curl::key(source).and_then(|key| values.get(&key)) else {
+    let mut content = |source: &str, encoded: bool, out: &mut Options| {
+        let Some((&key, &value)) = curl::key(source).and_then(|key| values.get_key_value(&key))
+        else {
             out.unresolved = true;
             return String::new();
         };
-        let Some(text) = value_text(value, &cx) else {
+        let text = texts
+            .entry(key)
+            .or_insert_with(|| curl::data_text(value, locale));
+        let Some(text) = text.as_deref() else {
             out.container_data = true;
             return String::new();
         };
-        size = size.saturating_add(text.len());
-        if size > curl::MAX_DATA {
+        size = size.saturating_add(curl::sent_size(text, encoded));
+        if size > limit {
             out.too_large = true;
             return String::new();
         }
-        text
+        if encoded {
+            percent(text)
+        } else {
+            text.to_owned()
+        }
     };
     for (arg, value) in curl::arguments(options) {
+        if out.too_large {
+            break;
+        }
         let source = curl::data_source(&arg, &value);
         match arg.as_str() {
             "-X" | "--request" => out.method = Some(value.to_ascii_uppercase()),
@@ -659,7 +669,7 @@ fn parse_options(
             // literal.
             "-d" | "--data" | "--data-ascii" | "--data-binary" => {
                 let data = match source {
-                    Some((_, reference)) => content(reference, &mut out),
+                    Some((_, reference)) => content(reference, false, &mut out),
                     None => value,
                 };
                 out.data.push(data);
@@ -668,17 +678,17 @@ fn parse_options(
             // `name=content`, `content`, or `name@$var`; `name@file` names a
             // file, which is not read.
             "--data-urlencode" => {
-                let (name, content) = match source {
-                    Some((name, source)) => (name, content(source, &mut out)),
+                let (name, encoded) = match source {
+                    Some((name, source)) => (name, content(source, true, &mut out)),
                     None => match value.split_once('=') {
-                        Some((name, content)) => (name, content.to_owned()),
-                        None => ("", value.clone()),
+                        Some((name, content)) => (name, percent(content)),
+                        None => ("", percent(&value)),
                     },
                 };
                 out.data.push(if name.is_empty() {
-                    percent(&content)
+                    encoded
                 } else {
-                    format!("{name}={}", percent(&content))
+                    format!("{name}={encoded}")
                 });
             }
             "-u" | "--user" => out.user = Some(value),
@@ -704,19 +714,6 @@ fn parse_options(
             "-f" | "--fail" => out.fail = true,
             "--FM-return-container-variable" => out.container = true,
             _ => {}
-        }
-    }
-    out
-}
-
-/// Percent-encode everything but unreserved characters (`--data-urlencode`).
-fn percent(text: &str) -> String {
-    let mut out = String::new();
-    for byte in text.bytes() {
-        if byte.is_ascii_alphanumeric() || b"-._~".contains(&byte) {
-            out.push(byte as char);
-        } else {
-            out.push_str(&format!("%{byte:02X}"));
         }
     }
     out
@@ -910,6 +907,7 @@ fn base64(bytes: &[u8]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use om_calc::Date;
 
     #[test]
     fn mailto_urls_encode_each_part_as_rfc_6068_asks() {
@@ -1070,6 +1068,20 @@ mod tests {
         );
         assert_eq!(options.data, ["@file", "$v", "price=5$", "@$v", "n=a%40b"]);
         assert!(!options.unresolved);
+        // The data's variables are charged as sent, against a small limit
+        // here: three spaces are nine bytes percent-encoded, a number its
+        // text. Past the limit the options are read no further.
+        let vars = vec![
+            var("$s", Value::text("   ")),
+            var("$n", Value::number(12345)),
+        ];
+        let read = |options: &str, limit| read_options(options, &vars, &en, limit);
+        assert!(!read("--data-urlencode @$s", 9).too_large);
+        assert!(read("--data-urlencode @$s", 8).too_large);
+        assert!(!read("-d @$n -d @$n", 10).too_large);
+        let options = read("-d @$n -d @$n -d @$n", 9);
+        assert!(options.too_large);
+        assert_eq!(options.data, ["12345", ""]);
     }
 
     #[test]

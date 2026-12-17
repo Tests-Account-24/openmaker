@@ -1701,35 +1701,42 @@ impl Runtime {
                 let curl_options = self.slot_text(host, step, 1);
                 // Each variable the data reads, once however often and
                 // however spelled; a reference that names none gets no
-                // value, which refuses the request (3). What the data would
-                // add is bounded before any value is copied.
+                // value, which refuses the request (3). Each use is charged
+                // what it adds as sent, its text measured once per variable
+                // in the file's formats, before any value is copied.
+                let locale = host.locale().clone();
                 let mut keys = Vec::new();
+                let mut sizes = std::collections::HashMap::new();
                 let mut size = 0usize;
                 let references = curl_options.as_deref().map(curl::references);
-                for reference in references.unwrap_or_default() {
-                    let Some((name, repetition)) = curl::key(&reference) else {
+                for (reference, encoded) in references.unwrap_or_default() {
+                    let Some(key) = curl::key(&reference) else {
                         continue;
                     };
-                    let value = self.variables(host, &name).get(&name, repetition.clone());
-                    size = size.saturating_add(value.map_or(0, curl::data_size));
-                    keys.push((name, repetition));
+                    let (plain, percent) = *sizes.entry(key).or_insert_with_key(|key| {
+                        keys.push(key.clone());
+                        let (name, repetition) = key;
+                        let value = self.variables(host, name).get(name, repetition.clone());
+                        value.map_or((0, 0), |v| curl::data_sizes(v, &locale))
+                    });
+                    size = size.saturating_add(if encoded { percent } else { plain });
+                    if size > curl::MAX_DATA {
+                        break;
+                    }
                 }
                 let too_large = size > curl::MAX_DATA;
                 if too_large {
                     keys.clear();
                 }
                 let mut variables = Vec::new();
-                let mut seen = std::collections::HashSet::new();
                 for key in keys {
-                    if seen.insert(key.clone()) {
-                        let (name, repetition) = &key;
-                        let value = self
-                            .variables(host, name)
-                            .get(name, repetition.clone())
-                            .cloned()
-                            .unwrap_or_else(Value::empty_text);
-                        variables.push((key, value));
-                    }
+                    let (name, repetition) = &key;
+                    let value = self
+                        .variables(host, name)
+                        .get(name, repetition.clone())
+                        .cloned()
+                        .unwrap_or_else(Value::empty_text);
+                    variables.push((key, value));
                 }
                 let request = UrlRequest {
                     url: self.slot_text(host, step, 0).unwrap_or_default(),
@@ -1738,7 +1745,7 @@ impl Runtime {
                     with_dialog: dialog,
                     encode_url: !step.has_flag(flag::OPTION),
                     variables,
-                    locale: host.locale().clone(),
+                    locale,
                     target: match step.field_spec() {
                         Some(spec) if spec.is_variable() => None,
                         _ => Some(insert),
