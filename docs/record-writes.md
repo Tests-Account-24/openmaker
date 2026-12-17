@@ -1532,12 +1532,16 @@ These return error 3 and write nothing:
   the cell repairs it
   ([#2042](https://github.com/OpenMaker-Dev/openmaker/issues/2042)).
   That holds for every value of a user's own write, and for the cells a
-  script's write names as the user's entry (`ScriptWrite::typed`), as
-  the window saves a prepared edit, a portal row or a later repetition.
-  The ordered Date rules still refuse the cell. A
+  script's write names as the user's own entry (`ScriptWrite::entered`),
+  as the window saves a prepared edit, a portal row or a later
+  repetition. The ordered Date rules still refuse the cell. A
   script step's value does not, literal or not, on the desktop or on
   OpenMaker Server: the step's own expression may have read the cell as
   empty ([#2235](https://github.com/OpenMaker-Dev/openmaker/issues/2235)).
+  Nor does an insert's on the selected portal row (Insert Calculated
+  Result, or Insert Text into a Number), which the entry rules check as
+  the user's entry (`ScriptWrite::typed`, script-runtime.md 13.24), until
+  the user types another value over it.
   The refusal also stays for the field's other repetitions, and for an
   empty value: OpenMaker has no stored text to compare it with, so it
   writes no change, and the cell keeps its bytes

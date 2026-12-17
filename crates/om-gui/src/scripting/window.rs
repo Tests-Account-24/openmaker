@@ -211,6 +211,10 @@ pub(crate) struct InsertedEntry {
     /// entry of Insert Calculated Result, or of Insert Text into a Number
     /// on the selected row, which commits as the user's (13.24).
     pub scripted: Option<Option<String>>,
+    /// What the step wrote into the cell. While the cell still holds it,
+    /// it is a step's value, never the user's own entry
+    /// ([`RelatedDraft::user_entered`]), however it commits.
+    pub written: Option<Option<String>>,
 }
 
 /// A related draft's identity ([`RelatedDraft::key`]), unique in the
@@ -246,6 +250,22 @@ impl RelatedDraft {
                     .is_some_and(|value| self.cells.get(cell) == Some(value))
             })
             .collect()
+    }
+
+    /// The cells of [`Self::user_typed`] holding the user's own entry
+    /// (`ScriptWrite::entered`): all but one still holding what an insert
+    /// step wrote, which the entry rules may check as the user's (13.24)
+    /// but which may come from a calculation that read a cell the host
+    /// could not read
+    /// ([#2042](https://github.com/OpenMaker-Dev/openmaker/issues/2042)).
+    pub fn user_entered(&self) -> BTreeSet<u64> {
+        let mut cells = self.user_typed();
+        cells.retain(|cell| {
+            self.inserted
+                .get(cell)
+                .is_none_or(|entry| self.cells.get(cell) != entry.written.as_ref())
+        });
+        cells
     }
 
     /// A line an insert began on the creation row, its field not left
@@ -1454,9 +1474,11 @@ impl Window {
                     cells.insert(cell, value.clone());
                 }
             }
+            let mut entered = typed.clone();
             if let Some(draft) = own {
                 cells.extend(draft.cells.clone());
                 typed.extend(draft.user_typed());
+                entered.extend(draft.user_entered());
             }
             let pinned = own
                 .and_then(|draft| draft.version.map(|version| (draft.table, version)))
@@ -1470,6 +1492,7 @@ impl Window {
                     fields: self.state.drafts.clone(),
                     cells,
                     typed,
+                    entered,
                     skip_validation,
                     privilege_set: privilege_set.clone(),
                     // A new record keeps the place it was made at: what its
@@ -1548,6 +1571,7 @@ impl Window {
                 cells: draft.cells.clone(),
                 fields: FieldChanges::new(),
                 typed: draft.user_typed(),
+                entered: draft.user_entered(),
                 skip_validation,
                 privilege_set: privilege_set.clone(),
                 record_number: record_numbers.get(&index).copied(),
@@ -2104,6 +2128,7 @@ impl Window {
             cells,
             fields: values,
             typed: BTreeSet::new(),
+            entered: BTreeSet::new(),
             skip_validation: false,
             privilege_set,
             record_number,

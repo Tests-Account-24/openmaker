@@ -136,6 +136,7 @@ fn autoentered_list_script_edit_refuses_before_lock() {
         cells: [(NAME, Some("Ship".into()))].into(),
         fields: Default::default(),
         typed: Default::default(),
+        entered: Default::default(),
         skip_validation: false,
         privilege_set: None,
         record_number: None,

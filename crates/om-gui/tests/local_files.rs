@@ -4143,6 +4143,132 @@ fn related_totals_read_the_first_draft_then_the_saved_amount_until_commit() {
     }
 }
 
+/// An insert on the selected portal row commits as the user's entry for
+/// the entry rules (script-runtime.md 13.24), but its value is a step's.
+/// Over a saved Amount whose text OpenMaker cannot read, which the step's
+/// own expression read as empty, the commit is refused (3) and the stored
+/// bytes stay, as for Set Field
+/// (<https://github.com/OpenMaker-Dev/openmaker/issues/2042>).
+#[test]
+fn an_insert_on_a_portal_row_keeps_text_it_cannot_read() {
+    use fixture::{NOTES, NOTES_OCCURRENCE, OCCURRENCE};
+    use om_hbam::{serial, slot::uint_segment, OwnedNode};
+    use om_scripts::{flag, Calculation, ScriptStep};
+
+    const AMOUNT: u64 = 3;
+    const UNITS: u64 = 4;
+    const EXTENDED: u64 = 5;
+    let mut names = fixture::calculated_names();
+    names.add_field(NOTES, AMOUNT, "Amount");
+    names.add_field(NOTES, UNITS, "Units");
+    let mut context = om_formula::Context::new(&names);
+    context.occurrence = Some(OCCURRENCE);
+    let expr = om_formula::compile("Notes::Amount + 10", &context).unwrap();
+    let amount = fixture::set_field_in(NOTES_OCCURRENCE, AMOUNT, "0").field_spec();
+    let mut first = ScriptStep::new(99);
+    first.value = 1;
+    first.flags |= flag::MENU_SELECTION | flag::NO_INTERACT | flag::SELECT_ALL;
+    let mut calculated = ScriptStep::new(77);
+    calculated.flags |= flag::SELECT_ALL;
+    calculated.set_field_spec(0, amount);
+    let expr = Calculation::new(None, om_formula::polish::encode(&expr.expr));
+    calculated.set_calculation(0, Some(&expr));
+    let mut text = ScriptStep::new(61);
+    text.flags |= flag::SELECT_ALL;
+    text.set_field_spec(0, amount);
+    text.set_text(0, Some("10"));
+    let mut commit = ScriptStep::new(75);
+    commit.flags |= flag::NO_INTERACT;
+    let mut revert = ScriptStep::new(51);
+    revert.flags |= flag::NO_INTERACT;
+    let mut steps = vec![fixture::on(86, true)];
+    for (insert, label) in [(calculated, "calculated"), (text, "text")] {
+        let report = show(&format!(r#""{label} commit: " & Get ( LastError )"#));
+        let (first, commit, revert) = (first.clone(), commit.clone(), revert.clone());
+        steps.extend([first, insert, commit, report, revert]);
+    }
+    let mut root = related_tree(&[fixture::script(1, "Insert over unread", steps)]);
+    // Number fields with a value index, Extended a stored calculation.
+    for (field, name, kind) in [
+        (AMOUNT, "Amount", 1),
+        (UNITS, "Units", 1),
+        (EXTENDED, "Extended", 2),
+    ] {
+        fixture::add_field(&mut root, NOTES, field, name, kind, 2, 0, 0x8000_0000, 0);
+    }
+    let formula = (NOTES, NOTES_OCCURRENCE);
+    fixture::add_formula(&mut root, &names, formula, EXTENDED, 5, "Amount * Units");
+    // Note 1 is Write tests' line, its Amount a lone surrogate in masked
+    // SCSU, which does not decode.
+    let surrogate = [0x0e, 0xd8, 0].map(|b| b ^ 0x5a).to_vec();
+    let unread = OwnedNode::leaf(uint_segment(AMOUNT), surrogate);
+    let note = [uint_segment(NOTES), vec![5], serial::encode(1)];
+    let task = om_scripts::text_node(&uint_segment(fixture::TASK), "Write tests");
+    let units = om_scripts::text_node(&uint_segment(UNITS), "2");
+    for cell in [task, units, unread.clone()] {
+        root.put(
+            &[&note[0][..], &note[1], &note[2], &cell.segment],
+            cell.clone(),
+        );
+    }
+    // A portal of Notes on Tasks' layout with Amount on its rows.
+    use om_layout::encode::{bytes, double, rect, uint, PORTAL};
+    let occurrence = om_hbam::serial::id_of_raw(NOTES_OCCURRENCE).unwrap();
+    let mut options = Vec::new();
+    uint(2, occurrence, &mut options);
+    uint(3, 1, &mut options);
+    double(6, 3.0, &mut options);
+    let bounds = om_layout::Rect {
+        top: 60.0,
+        left: 10.0,
+        bottom: 140.0,
+        right: 410.0,
+        ..Default::default()
+    };
+    let mut portal = Vec::new();
+    uint(1, u64::from(PORTAL), &mut portal);
+    uint(2, 2, &mut portal);
+    bytes(4, &rect(&bounds), &mut portal);
+    uint(6, 3, &mut portal);
+    bytes(15, &options, &mut portal);
+    let editor = om_layout::encode::portal_field_object(
+        3,
+        &om_layout::Rect {
+            bottom: 20.0,
+            right: 120.0,
+            ..Default::default()
+        },
+        occurrence,
+        AMOUNT,
+    );
+    let layout = uint_segment(fixture::LAYOUT);
+    let store = root.at_mut(&[&[4], &[5], &layout, &[7]]).unwrap();
+    let store = store.value.as_mut().unwrap();
+    *store = om_layout::encode::append_to_store(store, &[2], &[portal, editor]);
+    let folder = Folder::new("insert-over-unread");
+    fixture::write_tree(&folder.file(), &root);
+    let mut app = app();
+    common::open_menu(&mut app, "File");
+    common::click(&mut app, "Open...");
+    choose(&mut app, &folder.file());
+    sign_in(&mut app, fixture::PASSWORD);
+    wait_open(&mut app);
+    common::open_menu(&mut app, "Scripts");
+    common::click(&mut app, "Insert over unread");
+    for label in ["calculated commit: 3", "text commit: 3"] {
+        common::wait_for_label(&mut app, label);
+        common::click(&mut app, "OK");
+    }
+    common::wait_until(&mut app, "the script's end", |app| {
+        app.state().is_settled() && !app.state().script_running() && !common::unsaved(app)
+    });
+    assert!(app.state().error().is_none(), "{:?}", app.state().error());
+    let file = om_hbam::HbamFile::open(folder.file()).unwrap();
+    let kept = om_hbam::Cell::from_owned(&unread);
+    assert_eq!(file.cell(NOTES, 1, AMOUNT).unwrap(), Some(kept));
+    assert_eq!(file.cell(NOTES, 1, EXTENDED).unwrap(), None);
+}
+
 fn local_first_related(probe: RelatedProbe) {
     use fixture::{BODY, NAME, NOTES, NOTES_OCCURRENCE, OCCURRENCE, TABLE, TASK};
     use om_hbam::HbamFile;

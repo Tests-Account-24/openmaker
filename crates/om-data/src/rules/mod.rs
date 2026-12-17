@@ -330,12 +330,13 @@ pub struct Entry<'a> {
     /// values. By default all cells in `changes` are explicitly set.
     pub mapped_cells: Option<&'a BTreeSet<u64>>,
     /// The cells of a script's write that hold the user's own entry
-    /// (`ScriptWrite::typed`): a Browse save of a prepared edit, a portal
+    /// (`ScriptWrite::entered`): a Browse save of a prepared edit, a portal
     /// row's or a later repetition's. A value entered there over a stored
     /// cell whose text the host could not read replaces it, as a user's
     /// own write does (`formatting::Marks::type_over`). The write's other
-    /// values, a step's or an import's, do not.
-    pub typed_cells: Option<&'a BTreeSet<u64>>,
+    /// values, a step's or an import's, do not, an insert step's that the
+    /// entry rules check as the user's included.
+    pub entered_cells: Option<&'a BTreeSet<u64>>,
     /// Relookup Field Contents through this stored calculation match field
     /// ([`RecordPlan::relookup_through`]): the lookups matching through it
     /// fire as a write of the field would fire them, with the stored value
@@ -355,7 +356,7 @@ impl Entry<'_> {
             keep_written: false,
             imported: false,
             mapped_cells: None,
-            typed_cells: None,
+            entered_cells: None,
             relookup: None,
         }
     }
@@ -373,15 +374,18 @@ impl Entry<'_> {
             keep_written: true,
             imported: true,
             mapped_cells: None,
-            typed_cells: None,
+            entered_cells: None,
             relookup: None,
         }
     }
 
     /// Whether the value a write gives `cell` is the user's own entry:
-    /// any value of a user's write, the typed cells of a script's.
+    /// any value of a user's write, the entered cells of a script's.
     fn user_entered(&self, cell: u64) -> bool {
-        !self.script || self.typed_cells.is_some_and(|cells| cells.contains(&cell))
+        !self.script
+            || self
+                .entered_cells
+                .is_some_and(|cells| cells.contains(&cell))
     }
 
     /// Whether auto-enter leaves `cell`, which the write sets in `changes`,
@@ -7093,7 +7097,7 @@ impl RecordPlan {
         // (https://github.com/OpenMaker-Dev/openmaker/issues/2042). One a rule
         // empties again is refused below: the host would keep its stored
         // text. A script step's value is not trusted, only the cells a
-        // script's write names as the user's entry (`Entry::typed_cells`).
+        // script's write names as the user's entry (`Entry::entered_cells`).
         let mut replaced = BTreeSet::new();
         if let Some(marks) = session.marks.as_mut() {
             // A value the write or the auto-entry above gives such a cell

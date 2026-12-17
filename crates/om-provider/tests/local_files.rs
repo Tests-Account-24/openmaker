@@ -1261,7 +1261,8 @@ fn a_calculation_adding_to_formatted_text_keeps_its_runs() {
     // A value the user types over it replaces it, and the formula reads
     // that value (https://github.com/OpenMaker-Dev/openmaker/issues/2042).
     // Not a script's, which its step may have computed from the cell read
-    // as empty (https://github.com/OpenMaker-Dev/openmaker/issues/2235);
+    // as empty (https://github.com/OpenMaker-Dev/openmaker/issues/2235),
+    // even an insert's the write checks as the user's entry (`typed`);
     // nor one the formula empties, which would leave the stored bytes; nor
     // one over record 5's, which would leave them beside the new node; nor
     // one whose write enters a value over record 2's ModifiedBy, which
@@ -1274,9 +1275,15 @@ fn a_calculation_adding_to_formatted_text_keeps_its_runs() {
         ..Default::default()
     };
     let script = provider.write_record(&step).err();
+    let inserted = om_data::ScriptWrite {
+        typed: [LOG].into(),
+        ..step
+    };
+    let inserted = provider.write_record(&inserted).err();
     let mut typed = |record, text| provider.update_record(layout, record, log(text)).err();
     let refusals = [
         ("script", script, "cannot read"),
+        ("inserted", inserted, "cannot read"),
         ("emptied", typed(4, "Empty"), "cannot read"),
         ("misplaced", typed(5, "Typed"), "irregular key"),
         ("generated", typed(2, "Typed"), "irregular key"),
@@ -1344,8 +1351,10 @@ fn a_calculation_adding_to_formatted_text_keeps_its_runs() {
     provider.write_record(&edit).unwrap();
     provider.commit_record_session(false).unwrap();
     // A Browse save of a prepared edit commits the user's typing as a
-    // script's write that names it (`ScriptWrite::typed`): it replaces
-    // record 4's cell as the user's entry replaced record 3's.
+    // script's write that names it (`ScriptWrite::entered`): it replaces
+    // record 4's cell as the user's entry replaced record 3's. An insert
+    // step's value, which the write checks as the user's (`typed`) but
+    // does not name as the user's own entry, is refused at the commit.
     let page = provider.record_by_id(layout, 4).unwrap();
     let request = om_data::RecordEditRequest {
         baseline: om_data::ContainerEditBaseline {
@@ -1359,7 +1368,7 @@ fn a_calculation_adding_to_formatted_text_keeps_its_runs() {
     let prepared = provider.prepare_record_edit(&request).unwrap();
     assert_eq!(prepared, om_data::EditPreparation::Prepared);
     provider.mark_record_session();
-    let save = om_data::ScriptWrite {
+    let inserted = om_data::ScriptWrite {
         layout,
         record: Some(4),
         cells: [(LOG, Some("Typed".into()))].into(),
@@ -1367,6 +1376,15 @@ fn a_calculation_adding_to_formatted_text_keeps_its_runs() {
         ..Default::default()
     };
     let creation = om_data::RecordCreation::Other;
+    provider
+        .write_record_in_scope(&inserted, creation, None)
+        .unwrap();
+    let refused = provider.commit_record_session(false).unwrap_err();
+    assert_eq!(refused.code, Some(3), "{refused:?}");
+    let save = om_data::ScriptWrite {
+        entered: [LOG].into(),
+        ..inserted
+    };
     provider
         .write_record_in_scope(&save, creation, None)
         .unwrap();

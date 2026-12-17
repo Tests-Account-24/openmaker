@@ -341,6 +341,11 @@ pub(crate) struct Held {
     /// Commit Transaction checks them against a related-values list by a
     /// user's rules (#1074). A script's later write of one takes it out.
     typed: BTreeSet<u64>,
+    /// The cells of `typed` holding the user's own entry
+    /// (`ScriptWrite::entered`): only these replace a stored cell whose
+    /// text the host could not read ([`Entry::entered_cells`]). A script's
+    /// later write of one takes it out.
+    entered: BTreeSet<u64>,
     /// Caller inputs before serials and generated creation values are merged.
     /// None means their provenance was not captured (for example an import).
     supplied: Option<BTreeSet<u64>>,
@@ -1231,7 +1236,7 @@ impl NativeProvider {
             keep_written: false,
             imported: false,
             mapped_cells: None,
-            typed_cells: None,
+            entered_cells: None,
             relookup: None,
         }
     }
@@ -1266,6 +1271,7 @@ impl NativeProvider {
                 preview: before.and_then(|h| h.preview),
                 created: before.and_then(|h| h.created.clone()),
                 typed: before.map(|h| h.typed.clone()).unwrap_or_default(),
+                entered: before.map(|h| h.entered.clone()).unwrap_or_default(),
                 supplied: match &change {
                     Change::Edit { values, .. } => Some(values.keys().copied().collect()),
                     _ => before.and_then(|h| h.supplied.clone()),
@@ -2016,7 +2022,7 @@ impl NativeProvider {
         &mut self,
         table: u64,
         record: Option<i64>,
-        (cells, typed): (&Cells, &BTreeSet<u64>),
+        (cells, typed, entered): (&Cells, &BTreeSet<u64>, &BTreeSet<u64>),
         origin: Origin,
     ) -> Result<Record, DataError> {
         self.refuse_imported_table(table)?;
@@ -2061,14 +2067,17 @@ impl NativeProvider {
             ),
         }?;
         ClockDraft::keep(draws.clock);
-        // Which of its held cells the user typed, as this write leaves them.
+        // Which of its held cells the user typed or entered, as this write
+        // leaves them.
         let key = (table.id, u64::try_from(held.id).unwrap_or_default());
         if let Some(held) = self.transaction.as_mut().and_then(|t| t.held.get_mut(&key)) {
             for cell in cells.keys() {
-                match typed.contains(cell) {
-                    true => held.typed.insert(*cell),
-                    false => held.typed.remove(cell),
-                };
+                for (marked, set) in [(typed, &mut held.typed), (entered, &mut held.entered)] {
+                    match marked.contains(cell) {
+                        true => set.insert(*cell),
+                        false => set.remove(cell),
+                    };
+                }
             }
         }
         Ok(held)
@@ -4395,7 +4404,7 @@ impl NativeProvider {
             keep_written: false,
             imported: false,
             mapped_cells: None,
-            typed_cells: None,
+            entered_cells: None,
             relookup: None,
         };
         let environment = self.record_environment()?;
@@ -4530,7 +4539,7 @@ impl NativeProvider {
                 let entry = Entry {
                     script: held.script,
                     keep_written: held.script && *mode == WriteMode::Create,
-                    typed_cells: Some(&held.typed),
+                    entered_cells: Some(&held.entered),
                     ..entry
                 };
                 if self.held_reads_ready(
@@ -4594,12 +4603,12 @@ impl NativeProvider {
             if let Some(created) = &held.created {
                 created.stamp.apply(&mut environment);
             }
-            // The user's typing in a held script write is the user's own
-            // entry (`Held::typed`).
+            // The user's own entry in a held script write
+            // (`Held::entered`).
             let entry = Entry {
                 script: held.script,
                 keep_written: held.script && matches!(held.change, Change::New(_)),
-                typed_cells: Some(&held.typed),
+                entered_cells: Some(&held.entered),
                 ..entry
             };
             if let Change::Imported {
