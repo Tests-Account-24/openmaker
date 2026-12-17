@@ -7218,7 +7218,13 @@ impl RecordPlan {
                 let value = Value::Text(styled.clone());
                 let text_field = field.data_type == DataType::Text;
                 let runs = marks
-                    .written(stored_formatting, *cell, (&value, text), before, text_field)
+                    .written(
+                        stored_formatting,
+                        *cell,
+                        (&value, text),
+                        (before, &row),
+                        text_field,
+                    )
                     .map_err(|e| {
                         DataError::with_code(error::UNAVAILABLE, e.message(&field.name))
                     })?;
