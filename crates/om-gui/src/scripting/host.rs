@@ -307,15 +307,8 @@ pub(crate) struct WorkerHost<'a> {
     /// host performs a step itself ([`Self::lend`]): the rows of the report
     /// it prints read them (#596).
     lent: Option<(Variables, Variables)>,
-    /// The running script's `Get` answers at that step, which the same
-    /// rows read (`ScriptName`, `ScriptParameter`, `LastError`...).
-    lent_script: Option<om_data::runtime::ScriptState>,
     /// A calculation of this step read a field the provider refused.
     unavailable_read: std::cell::Cell<bool>,
-    /// What a report's evaluations on this host read besides data: answers
-    /// that are not FileMaker's, as a report's checked `FileHost` counts
-    /// them ([`pdf::HostContent`]).
-    report_reads: std::cell::Cell<om_data::host::HostReads>,
     /// The step which may create or commit a record in this window.
     commit_scope: Option<RecordScope>,
     /// Reuse a snapshot while a script runs steps without assigning locals.
@@ -347,9 +340,7 @@ impl<'a> WorkerHost<'a> {
             report_session: None,
             report_object: None,
             lent: None,
-            lent_script: None,
             unavailable_read: std::cell::Cell::new(false),
-            report_reads: Default::default(),
             commit_scope: None,
             last_locals: None,
             refused_move: None,
@@ -360,24 +351,17 @@ impl<'a> WorkerHost<'a> {
     /// rows of a report it prints read and set (`CalcHost::variables`),
     /// and give the script what they hold after it. The script's own are
     /// left as they were until then, so a step that unwinds (a panic the
-    /// worker recovers from) loses no variable. The same rows read the
-    /// script's `Get` answers as they were when the step began.
+    /// worker recovers from) loses no variable.
     pub(super) fn lend<R>(
         &mut self,
         variables: om_data::runtime::StepVariables<'_>,
         step: impl FnOnce(&mut Self) -> R,
     ) -> R {
-        let om_data::runtime::StepVariables {
-            locals,
-            globals,
-            script,
-        } = variables;
-        let outer = self.lent.replace((locals.clone(), globals.clone()));
-        let outer_script = self.lent_script.replace(script);
+        let copies = (variables.locals.clone(), variables.globals.clone());
+        let outer = self.lent.replace(copies);
         let result = step(self);
-        self.lent_script = outer_script;
-        if let Some((lent_locals, lent_globals)) = std::mem::replace(&mut self.lent, outer) {
-            (*locals, *globals) = (lent_locals, lent_globals);
+        if let Some((locals, globals)) = std::mem::replace(&mut self.lent, outer) {
+            (*variables.locals, *variables.globals) = (locals, globals);
         }
         result
     }
@@ -2816,11 +2800,10 @@ impl<'a> WorkerHost<'a> {
             source = source.with_calculation_session(info);
         }
         let file = FileCalc::new(&schema, &source, self.today);
-        let script = self.lent_script.as_ref();
-        let file = self.report_session.as_ref().map_or(file, |info| {
-            file.with_session(info)
-                .reporting(&self.report_reads, script)
-        });
+        let file = self
+            .report_session
+            .as_ref()
+            .map_or(file, |info| file.with_session(info));
         let result = f(&file, &source);
         let waited = source
             .missing()
@@ -5090,18 +5073,6 @@ impl CalcHost for WorkerHost<'_> {
                 window.toolbar_locked,
             ));
         }
-        // A report row answers as the step printing it would
-        // (`lent_script`), as it reads the step's variables.
-        if self.report_record.is_some() {
-            let unavailable = Some(&self.unavailable_read);
-            if let Some(value) = self
-                .lent_script
-                .as_ref()
-                .and_then(|s| s.get(selector, unavailable))
-            {
-                return Ok(value);
-            }
-        }
         let context = without_begun(context);
         let context = &*context;
         if let Some((record, index, page)) = self.report_record {
@@ -5120,13 +5091,11 @@ impl CalcHost for WorkerHost<'_> {
         if let Some(file) = self.schema().and_then(|s| s.context_file(context)) {
             use om_data::host::session::selector::{FILE_LOCALE_ELEMENTS, FILE_NAME, FILE_PATH};
             if let Some(value) = file.privilege_selector(selector) {
-                self.unknown_read(file.unknown_privilege(selector));
                 return Ok(value);
             }
             match selector {
                 om_data::host::session::selector::ACCOUNT_TYPE
                 | om_data::host::session::selector::ACCOUNT_PASSWORD_DAYS_REMAINING => {
-                    self.unknown_read(file.account_info.unknown(selector));
                     let account = file.account_info.clone();
                     let today = self.session_info().evaluation_date();
                     return Ok(account
@@ -5234,7 +5203,6 @@ impl CalcHost for WorkerHost<'_> {
                             &FileCalc::new(&schema, &source, self.today),
                         )
                     });
-                self.unknown_read(answer.is_none() || info.unknown_answer(selector));
                 return answer.unwrap_or_else(|| Ok(Value::empty_text()));
             }
         })
@@ -5306,9 +5274,7 @@ impl CalcHost for WorkerHost<'_> {
                     .unwrap_or(Err(CalcError::TABLE_MISSING));
             }
         }
-        let result = default_call(function);
-        self.unknown_read(matches!(result, Err(error) if error == CalcError::NOT_SUPPORTED));
-        result
+        default_call(function)
     }
 
     fn call_reporting(
@@ -5322,14 +5288,6 @@ impl CalcHost for WorkerHost<'_> {
 }
 
 impl WorkerHost<'_> {
-    /// Count a read whose answer is not FileMaker's: no answer, or one
-    /// given without what FileMaker answers from ([`Self::report_reads`]).
-    fn unknown_read(&self, unknown: bool) {
-        let mut reads = self.report_reads.get();
-        reads.unknown |= unknown;
-        self.report_reads.set(reads);
-    }
-
     /// `ExecuteSQL` and `ExecuteSQLe` query the file through the provider,
     /// waiting for what they read as other script calculations do, with
     /// the window's unsaved edits on the current record.
@@ -5359,8 +5317,7 @@ impl WorkerHost<'_> {
             }
             let file = FileCalc::new(&schema, &source, self.today);
             let file = if self.report_session.is_some() {
-                let script = self.lent_script.as_ref();
-                (file.with_session(&info)).reporting(&self.report_reads, script)
+                file.with_session(&info)
             } else {
                 file
             };
@@ -5947,8 +5904,6 @@ impl Navigation for WorkerHost<'_> {
                         selected: &found,
                         occurrence: *occurrence,
                         schema,
-                        printed: None,
-                        unknown_variables: false,
                     },
                 ),
                 // Without records only a report of no record content plans.

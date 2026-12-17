@@ -138,16 +138,7 @@ read.
   as PDF or Print (unstored calculation fields, hide conditions, conditional
   formats and ExecuteSQL's own reads in them), read the running script's `$` variables and
   its file's `$$` variables as the script set them before the step
-  ([#596](https://github.com/OpenMaker-Dev/openmaker/issues/596)). The
-  report's own formulas, and the unstored calculation fields they read
-  directly, also take the script's `Get` answers, such as
-  `Get ( ScriptName )`. A calculation field that ExecuteSQL or a summary
-  evaluates runs on a host of its own without them: in a hide condition
-  or a shrinking field's format (also through an object's `Self`, or a
-  variable a printed object assigned) such a read refuses output. In the report's text the selector takes the
-  session's answer outside a script: empty for most, and panel 0 (`"0\r"`)
-  for `Get ( TriggerCurrentPanel )` and `Get ( TriggerTargetPanel )`, also
-  inside a trigger ([Hide object when](#hide-object-when)). A Print a
+  ([#596](https://github.com/OpenMaker-Dev/openmaker/issues/596)). A Print a
   trigger held reads the initiating script's live variables when the
   trigger lets it print. If that scope has ended, the held Print is
   canceled ([#616](https://github.com/OpenMaker-Dev/openmaker/issues/616)). The
@@ -1235,54 +1226,13 @@ FileMaker Pro in one trailing grand summary (layout-model.md 5.8).
 Other record contexts, spacing elsewhere, sorted rows, field objects,
 `Self`, row numbers, Preview and physical printing are inferred.
 
-Each hide condition reads a snapshot of the report's variables as they
-were before its object. Assignments within that evaluation stay local to
-it. This lets a calculation that waits for data run again without
-applying side effects twice. In PDF and Print output, a condition that
-may read `Self` takes it from the one evaluation of the object that also
-prints it: `Self` is the text, or a field object's value, that prints. If
-the object hides, that evaluation's assignments are undone. FileMaker's
-handling of these assignments is unmeasured.
-
-When a script step saves or prints the report, the conditions (with a
-shrinking field's conditional formats and the report's other
-calculations) read the script's `Get` answers as that step's own
-calculations read them. They are taken when the step runs, or for a
-Print an OnRecordCommit trigger held, when the trigger lets it print:
-`Get ( ScriptName )`, `Get ( ScriptParameter )`, `Get ( ScriptResult )`,
-`Get ( LastError )`, `Get ( LastMessageChoice )` and the other selectors
-the script runtime answers. Save Records as PDF or Print chosen from a
-menu while no script runs is a step outside any script:
-`Get ( ScriptName )` and `Get ( ScriptParameter )` are empty, as in
-Browse, and the other selectors give the runtime's answers outside a
-script (`Get ( LastError )` is 0, where Browse's own layout calculations
-answer empty). This rule is inferred: FileMaker's answers and when it
-takes them are unmeasured
-([#1366](https://github.com/OpenMaker-Dev/openmaker/issues/1366)).
-
-A `Get` selector that neither the script nor the report answers leaves
-visibility unknown, as does a failed field read in the condition (a field
-the account cannot read, even inside `IsValid`), and a variable,
-`Get ( ScriptParameter )` or `Get ( ScriptResult )` the script calculated
-from one ([scripting](scripting.md)). Only the condition's own reads
-count, not the step's other calculations. Examples of the first are
-`Get ( TriggerKeystroke )` outside a trigger, any script selector in
-Preview mode or during a script's page movement there, and a script
-selector read by a calculation field that the condition's ExecuteSQL or
-a summary evaluates. Those fields evaluate
-on a host of their own, which has no script answers and reports its
-unknown answers back to the condition. That host counts every selector
-the script answers as unknown, even one its session answers otherwise:
-in a trigger, `Get ( TriggerCurrentPanel )` and
-`Get ( TriggerTargetPanel )` would give the answers outside any trigger.
-An unstored calculation field the condition reads directly evaluates on
-the condition's own host and takes the script's answers. `Self` keeps
-what its evaluation read: an unknown answer there, or a failed field
-read, leaves a condition that reads `Self` unknown. When the evaluation
-of any printed object reads an unknown answer and assigns a variable,
-every later hide condition and checked conditional format of the report
-is unknown, whether or not it reads that variable
-([conditional formatting](#conditional-formatting)).
+Each hide condition reads a snapshot of the report's variables.
+Assignments within that evaluation stay local to it. This lets a
+calculation that waits for data run again without applying side effects
+twice. FileMaker's handling of these assignments is unmeasured.
+An unanswered `Get` selector, such as `Get ( ScriptName )` without the
+script frame, leaves visibility unknown. As in Browse, nested ExecuteSQL
+evaluations do not report their own unknown answers.
 
 Preview waits for pending reads. A failed read, an unknown answer
 reported by the calculation host or an unreadable condition refuses
@@ -1335,10 +1285,6 @@ shows them, record by record:
   the same snapshot and read checks as hide conditions.
   A failed read or an unknown answer, including an unavailable script
   selector, stops output with error 3 even if the formula returns a value.
-  In PDF and Print output each object is evaluated once for its formats
-  and its printing: the conditions read its value as `Self`, with what
-  that evaluation read, and the variables as it leaves them, whether or
-  not they read `Self`.
 
 Refused (error 3, before any output file or print job):
 

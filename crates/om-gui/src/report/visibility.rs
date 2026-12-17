@@ -17,23 +17,18 @@ pub(crate) fn unresolved() -> ReportError {
 }
 
 /// The caller checks for pending and failed provider reads as well.
-/// `printed` is Self as the caller prints it, with its reads in
-/// [`FileHost::self_reads`]; `None` reads it here.
 pub(crate) fn hidden(
     host: &mut FileHost<'_>,
     object: &LayoutObject,
     origin: u64,
     record: u64,
     report: ContentContext,
-    printed: Option<Value>,
 ) -> Result<bool, ReportError> {
     let formula = object.calcs.hide.as_ref().ok_or_else(unresolved)?;
     let mut context = in_row(Context::record(origin, record), report.portal);
     // Do not fetch an object's content to decide whether to print it
     // unless the calculation can actually use Self.
-    if let (true, Some(own)) = (formula.polish.may_read_self(), printed) {
-        context = context.with_self(own);
-    } else if formula.polish.may_read_self() {
+    if formula.polish.may_read_self() {
         let schema = host.file.schema;
         let mut own = None;
         let text = object_text(object, origin, schema, |piece| {

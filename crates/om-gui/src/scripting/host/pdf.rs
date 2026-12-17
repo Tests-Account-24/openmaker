@@ -1,6 +1,6 @@
 //! Save Records as PDF (144): generic runtime call, portable report backend.
 
-use om_data::calc::eval::{evaluate, CalcHost, Context, Variables};
+use om_data::calc::eval::{evaluate, CalcHost, Context};
 use om_data::calc::{Ctx, Value, ValueType};
 use om_data::formula::{Expr, Field};
 use om_data::runtime::{Arg, ErrorCode, FieldRef, HostError, HostResult, Mode, StepCall};
@@ -351,8 +351,6 @@ impl WorkerHost<'_> {
                 selected: &selected,
                 occurrence,
                 schema: &schema,
-                printed: None,
-                unknown_variables: false,
             },
             view,
             page,
@@ -363,10 +361,9 @@ impl WorkerHost<'_> {
     }
 
     /// One report object's text for `selected[context.record]` on its
-    /// physical page, with Get ( RecordNumber ) at its found-set position,
-    /// and a field object's value: what output and Preview page movement
-    /// read alike. The caller sets `report_session` around the report and
-    /// clears it afterwards.
+    /// physical page, with Get ( RecordNumber ) at its found-set position:
+    /// what output and Preview page movement read alike. The caller sets
+    /// `report_session` around the report and clears it afterwards.
     pub(super) fn report_content(
         &mut self,
         found: &[i64],
@@ -375,21 +372,22 @@ impl WorkerHost<'_> {
         schema: &om_data::host::CalcSchema,
         object: &LayoutObject,
         context: report::ContentContext,
-    ) -> Result<(report::ReportText, Option<Value>), ReportError> {
+    ) -> Result<report::ReportText, ReportError> {
         let record = self.report_at(found, selected, context);
-        self.pdf_text(object, occurrence, record, context, schema)
+        let (text, _) = self.pdf_text(object, occurrence, record, context, schema)?;
+        Ok(text)
     }
 
     /// The conditional formats of `object` that hold for
-    /// `selected[context.record]` on its physical page, with `own` as
-    /// `Self`: a field object's value as [`Self::report_content`] read it,
+    /// `selected[context.record]` on its physical page, as
+    /// [`Self::report_content`] reads it. `Self` is a field object's value,
     /// otherwise the object's text, as in Browse.
     fn report_conditions(
         &mut self,
         found: &[i64],
         selected: &[i64],
         occurrence: u64,
-        own: Value,
+        schema: &om_data::host::CalcSchema,
         object: &LayoutObject,
         context: report::ContentContext,
     ) -> Result<Vec<usize>, ReportError> {
@@ -397,8 +395,9 @@ impl WorkerHost<'_> {
             return Ok(Vec::new());
         }
         let record = self.report_at(found, selected, context);
-        let context =
-            report::in_row(Context::record(occurrence, record), context.portal).with_self(own);
+        let (text, own) = self.pdf_text(object, occurrence, record, context, schema)?;
+        let context = report::in_row(Context::record(occurrence, record), context.portal)
+            .with_self(own.unwrap_or_else(|| Value::text(text.value)));
         let context = report::format_context(object, context);
         // `LayoutObjectUUID` is the object's, as in Browse.
         self.report_object = (object.uuid.as_ref()).map(om_data::host::layout_objects::uuid_text);
@@ -571,6 +570,10 @@ impl WorkerHost<'_> {
             repetition,
         } = target;
         let def = report::field_def(schema, target, object)?;
+        // A container field object prints its data ([`Self::report_container`]).
+        if def.value_type == ValueType::Container {
+            return Ok((Value::text(String::new()), String::new()));
+        }
         let expr = Expr::Field(Field::new(occurrence, field, true));
         let context = report::in_row(
             Context {
@@ -601,11 +604,6 @@ impl WorkerHost<'_> {
                 evaluated.value
             }
         };
-        // A container field object prints its data
-        // ([`Self::report_container`]), not text. Its value is its Self.
-        if def.value_type == ValueType::Container {
-            return Ok((value, String::new()));
-        }
         let text = self.text(&value);
         if report::checkbox::is_set(object) {
             return Ok((value, text));
@@ -747,138 +745,29 @@ pub(super) struct HostContent<'h, 'a, 'r> {
     pub selected: &'r [i64],
     pub occurrence: u64,
     pub schema: &'r om_data::host::CalcSchema,
-    /// The object [`Self::print`] read for its rules, until it is drawn.
-    pub printed: Option<Printed>,
-    /// An evaluation with an unknown read changed the variables the
-    /// report's calculations read ([`Self::print`]).
-    pub unknown_variables: bool,
 }
-
-/// A report object's one evaluation in one context ([`HostContent::print`]).
-pub(super) struct Printed {
-    at: PrintedAt,
-    text: report::ReportText,
-    /// A field object's value.
-    own: Option<Value>,
-    /// It read an answer that is not FileMaker's, or failed to read a
-    /// field.
-    unknown: bool,
-}
-
-impl Printed {
-    /// Self: a field object's value, otherwise the object's text.
-    fn self_value(&self) -> Value {
-        (self.own.clone()).unwrap_or_else(|| Value::text(self.text.value.clone()))
-    }
-}
-
-/// A field object (its id and bound repetition) in a report context.
-type PrintedAt = (u64, Option<i32>, report::ContentContext);
-
-fn printed_at(object: &LayoutObject, context: report::ContentContext) -> PrintedAt {
-    let repetition = object.field_spec().map(|spec| spec.repetition);
-    (object.id, repetition, context)
-}
-
-type ReportVariables = (Variables, Variables);
 
 impl HostContent<'_, '_, '_> {
-    /// A copy of the variables the report's calculations read: the
-    /// script's ([`WorkerHost::lend`]), or the window's without a step.
-    fn variables(&self) -> ReportVariables {
-        self.host.lent.clone().unwrap_or_else(|| {
-            let vars = &self.host.s.file.variables;
-            (vars.clone(), vars.clone())
-        })
-    }
-
-    fn restore(&mut self, (locals, globals): ReportVariables) {
-        match &mut self.host.lent {
-            Some(lent) => *lent = (locals, globals),
-            None => self.host.s.file.variables = locals,
-        }
-    }
-
-    fn revisions(&self) -> (u64, u64) {
-        match &self.host.lent {
-            Some((locals, globals)) => (locals.revision(), globals.revision()),
-            None => (self.host.s.file.variables.revision(), 0),
-        }
-    }
-
-    /// `object`'s text in `context`, evaluated once on the host that
-    /// prints it, for its rules and its drawing alike, with what the
-    /// evaluation read. If it read an answer that is not FileMaker's and
-    /// assigned a variable, the report's checked calculations can no
-    /// longer rely on any variable.
-    fn print(
-        &mut self,
-        object: &LayoutObject,
-        context: report::ContentContext,
-    ) -> Result<Printed, ReportError> {
-        let at = printed_at(object, context);
-        if let Some(printed) = self.printed.take().filter(|p| p.at == at) {
-            return Ok(printed);
-        }
-        let start = self.revisions();
-        let reads = self.host.report_reads.take();
-        let earlier = self.host.unavailable_read.replace(false);
-        let result = self.host.report_content(
-            self.found,
-            self.selected,
-            self.occurrence,
-            self.schema,
-            object,
-            context,
-        );
-        // The step keeps its failed reads, as before.
-        let failed = self.host.unavailable_read.get();
-        self.host.unavailable_read.set(earlier || failed);
-        let unknown = self.host.report_reads.replace(reads).unknown || failed;
-        let (text, own) = result?;
-        self.unknown_variables |= unknown && self.revisions() != start;
-        Ok(Printed {
-            at,
-            text,
-            own,
-            unknown,
-        })
-    }
-
     /// Visibility and the height of a shrinking field must not depend
-    /// on a fallback answer from an incomplete read. The evaluation
-    /// starts from `variables`, or the variables as they are.
+    /// on a fallback answer from an incomplete read.
     fn checked_calculation<T>(
         &self,
-        variables: Option<&ReportVariables>,
         unresolved: fn() -> ReportError,
         evaluate: impl Fn(&mut om_data::host::FileHost<'_>) -> Result<T, ReportError>,
     ) -> Result<T, ReportError> {
-        if self.unknown_variables {
-            return Err(unresolved());
-        }
         let session = self.host.report_session.as_ref().ok_or_else(unresolved)?;
         self.host
             .file_with_source(|file, source| {
                 // A schema fetch may cause this evaluation to be repeated.
                 // Read the script's variables without changing them on retry.
-                let (mut locals, mut globals) =
-                    variables.cloned().unwrap_or_else(|| self.variables());
+                let (mut locals, mut globals) = self.host.lent.clone().unwrap_or_else(|| {
+                    let vars = &self.host.s.file.variables;
+                    (vars.clone(), vars.clone())
+                });
                 let mut host =
                     om_data::host::FileHost::new(*file, session, &mut locals, &mut globals);
-                // The printing step's script answers its Get selectors.
-                // Page movement in Preview lends none, so there they stay
-                // unanswered.
-                if let Some(script) = self.host.lent_script.as_ref() {
-                    host.answer_script(script);
-                }
-                // This evaluation's failed reads, apart from the step's
-                // earlier ones: a field the account cannot read, or a
-                // variable or script answer calculated from one.
-                let earlier = self.host.unavailable_read.replace(false);
                 let result = evaluate(&mut host);
-                let failed = self.host.unavailable_read.replace(earlier);
-                if source.has_missing() || host.read_provenance().unknown || failed {
+                if source.has_missing() || host.read_provenance().unknown {
                     return Err(unresolved());
                 }
                 result
@@ -902,7 +791,14 @@ impl report::ReportContent for HostContent<'_, '_, '_> {
         object: &LayoutObject,
         context: report::ContentContext,
     ) -> Result<report::ReportText, ReportError> {
-        self.print(object, context).map(|printed| printed.text)
+        self.host.report_content(
+            self.found,
+            self.selected,
+            self.occurrence,
+            self.schema,
+            object,
+            context,
+        )
     }
 
     fn container(
@@ -920,37 +816,16 @@ impl report::ReportContent for HostContent<'_, '_, '_> {
         )
     }
 
-    /// A hide condition decides whether the object prints, before it does:
-    /// it reads the variables as they were before the object, Self or not.
-    /// Its Self is the object's one evaluation, which prints it if it shows
-    /// and whose effects are undone if it hides.
     fn hidden(
         &mut self,
         object: &LayoutObject,
         context: report::ContentContext,
     ) -> Result<bool, ReportError> {
         use report::visibility;
-        let reads_self = (object.calcs.hide.as_ref()).is_some_and(|f| f.polish.may_read_self());
-        let (mut before, mut own) = (None, None);
-        if reads_self {
-            before = Some(self.variables());
-            let printed = self.print(object, context)?;
-            own = Some((printed.self_value(), printed.unknown));
-            self.printed = Some(printed);
-        }
         let record = self.host.report_at(self.found, self.selected, context);
-        let hidden = self.checked_calculation(before.as_ref(), visibility::unresolved, |host| {
-            let own = own.as_ref().map(|(value, unknown)| {
-                host.self_reads.unknown = *unknown;
-                value.clone()
-            });
-            visibility::hidden(host, object, self.occurrence, record, context, own)
-        })?;
-        if let (true, Some(before)) = (hidden, before) {
-            self.restore(before);
-            self.printed = None;
-        }
-        Ok(hidden)
+        self.checked_calculation(visibility::unresolved, |host| {
+            visibility::hidden(host, object, self.occurrence, record, context)
+        })
     }
 
     fn conditions(
@@ -958,34 +833,29 @@ impl report::ReportContent for HostContent<'_, '_, '_> {
         object: &LayoutObject,
         context: report::ContentContext,
     ) -> Result<Option<Vec<usize>>, ReportError> {
-        let printed = self.print(object, context)?;
-        let own = printed.self_value();
-        self.printed = Some(printed);
         self.host
             .report_conditions(
                 self.found,
                 self.selected,
                 self.occurrence,
-                own,
+                self.schema,
                 object,
                 context,
             )
             .map(Some)
     }
 
-    /// The conditions read the object's one evaluation, Self or not: its
-    /// value as Self, with what it read, and the variables it leaves.
     fn checked_conditions(
         &mut self,
         object: &LayoutObject,
         context: report::ContentContext,
     ) -> Result<Option<Vec<usize>>, ReportError> {
-        let printed = self.print(object, context)?;
-        let (own, unknown) = (printed.self_value(), printed.unknown);
-        self.printed = Some(printed);
         let record = self.host.report_at(self.found, self.selected, context);
-        let at =
-            report::in_row(Context::record(self.occurrence, record), context.portal).with_self(own);
+        let (text, own) =
+            self.host
+                .pdf_text(object, self.occurrence, record, context, self.schema)?;
+        let at = report::in_row(Context::record(self.occurrence, record), context.portal)
+            .with_self(own.unwrap_or_else(|| Value::text(text.value)));
         let at = report::format_context(object, at);
         let uuid = || {
             object
@@ -994,14 +864,12 @@ impl report::ReportContent for HostContent<'_, '_, '_> {
                 .map(om_data::host::layout_objects::uuid_text)
         };
         self.checked_calculation(
-            None,
             || {
                 ReportError::unsupported(
                     "A report field's conditional format could not be evaluated",
                 )
             },
             |host| {
-                host.self_reads.unknown = unknown;
                 host.layout_object = uuid();
                 Ok(Some(om_data::host::layout::conditions(host, object, &at)))
             },
