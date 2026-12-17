@@ -2395,7 +2395,11 @@ mod tests {
         /// at the tree; later ones append once the greatest key is proven.
         /// Since #1656 a leaf the entry enters outside the range its
         /// separators give it fails both alike, naming the leaf: the right
-        /// leaf below its separator.
+        /// leaf below its separator. And a leaf of long keys out of order
+        /// that the entry copies fails both alike, naming the leaf
+        /// ([`crate::tree::Check::WriteOrder`]): the two cases of spilled keys out of
+        /// order assert that, and compare the two paths with that check
+        /// left out, as before it.
         #[test]
         fn trees_the_writer_never_makes_give_what_the_general_put_gives() {
             let key = |path: &[&[u8]]| crate::tree::key::encode(path);
@@ -2523,44 +2527,67 @@ mod tests {
             ];
             for (name, leaves, seps, edits, appends) in cases {
                 let seps: Vec<&[u8]> = seps.iter().map(Vec::as_slice).collect();
-                let general = MemStore::new(Numbering::Sequential);
-                let root = crate::tree::built::tree(&general, &leaves, &seps).root;
-                let tried = |store: &MemStore, root, appends| {
-                    let mut unit = store.begin().unwrap();
-                    let new = apply_with(store, &mut unit, Some(root), 2, &edits, appends)?;
-                    unit.commit().unwrap();
-                    Ok::<_, crate::tree::Error>(new)
+                let spilled = name.starts_with("spilled keys out of order");
+                if spilled {
+                    for appends in [false, true] {
+                        let store = MemStore::new(Numbering::Sequential);
+                        let root = crate::tree::built::tree(&store, &leaves, &seps).root;
+                        let mut unit = store.begin().unwrap();
+                        let got = apply_with(&store, &mut unit, Some(root), 2, &edits, appends);
+                        let why = crate::page::Fault::Malformed(crate::tree::read::NOT_FOLLOWING);
+                        assert_eq!(
+                            got,
+                            Err(crate::tree::fault(root.page, root.hash, why)),
+                            "{name}"
+                        );
+                    }
+                }
+                let left_out: &[crate::tree::Check] = if spilled {
+                    &[crate::tree::Check::WriteOrder]
+                } else {
+                    &[]
                 };
-                let expected = tried(&general, root, false);
-                let store = MemStore::new(Numbering::Sequential);
-                let root = crate::tree::built::tree(&store, &leaves, &seps).root;
-                let (got, made) = appended(|| tried(&store, root, true));
-                let hash =
-                    |root: &Result<Root, _>| root.as_ref().map(|r| r.hash).map_err(Clone::clone);
-                assert_eq!(hash(&got), hash(&expected), "{name}");
-                assert_eq!(made, appends, "{name}: puts the append path made");
-                // The root #759's `apply` gave for round 2's first input,
-                // run at deaee759a.
-                if name == "spilled keys out of order, one put again" {
-                    let root = expected.as_ref().unwrap();
-                    assert_eq!(
-                        format!("{:?}", root.hash),
-                        "Hash(9412f12652d6ccf1)",
-                        "{name}"
-                    );
-                }
-                if name == "a right leaf below its separator, split" {
-                    let top = store.read(root.page, &root.hash).unwrap();
-                    let leaf = top.child(1);
-                    let outside = crate::page::Fault::Malformed("a key outside its separators");
-                    let want = crate::tree::fault(leaf.number, leaf.hash, outside);
-                    assert_eq!(got, Err(want), "{name}");
-                }
-                if name == "a key without its parent, split up to the root" {
-                    let got = got.unwrap();
-                    let top = store.read(got.page, &got.hash).unwrap();
-                    assert_eq!(top.level(), 2, "{name}: the root index split");
-                }
+                crate::tree::leaving_out(left_out, || {
+                    let general = MemStore::new(Numbering::Sequential);
+                    let root = crate::tree::built::tree(&general, &leaves, &seps).root;
+                    let tried = |store: &MemStore, root, appends| {
+                        let mut unit = store.begin().unwrap();
+                        let new = apply_with(store, &mut unit, Some(root), 2, &edits, appends)?;
+                        unit.commit().unwrap();
+                        Ok::<_, crate::tree::Error>(new)
+                    };
+                    let expected = tried(&general, root, false);
+                    let store = MemStore::new(Numbering::Sequential);
+                    let root = crate::tree::built::tree(&store, &leaves, &seps).root;
+                    let (got, made) = appended(|| tried(&store, root, true));
+                    let hash = |root: &Result<Root, _>| {
+                        root.as_ref().map(|r| r.hash).map_err(Clone::clone)
+                    };
+                    assert_eq!(hash(&got), hash(&expected), "{name}");
+                    assert_eq!(made, appends, "{name}: puts the append path made");
+                    // The root #759's `apply` gave for round 2's first input,
+                    // run at deaee759a.
+                    if name == "spilled keys out of order, one put again" {
+                        let root = expected.as_ref().unwrap();
+                        assert_eq!(
+                            format!("{:?}", root.hash),
+                            "Hash(9412f12652d6ccf1)",
+                            "{name}"
+                        );
+                    }
+                    if name == "a right leaf below its separator, split" {
+                        let top = store.read(root.page, &root.hash).unwrap();
+                        let leaf = top.child(1);
+                        let outside = crate::page::Fault::Malformed("a key outside its separators");
+                        let want = crate::tree::fault(leaf.number, leaf.hash, outside);
+                        assert_eq!(got, Err(want), "{name}");
+                    }
+                    if name == "a key without its parent, split up to the root" {
+                        let got = got.unwrap();
+                        let top = store.read(got.page, &got.hash).unwrap();
+                        assert_eq!(top.level(), 2, "{name}: the root index split");
+                    }
+                });
             }
         }
 
