@@ -216,7 +216,7 @@ pub fn install(ctx: &egui::Context) {
 
 /// Inter stands in for the macOS system font (SF Pro): similar metrics, an
 /// open license, and identical rendering on every platform.
-fn fonts() -> FontDefinitions {
+pub(crate) fn fonts() -> FontDefinitions {
     let mut fonts = FontDefinitions::default();
     fonts.font_data.insert(
         "Inter".to_owned(),

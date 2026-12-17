@@ -3,6 +3,7 @@
 //! variables and the script `Get` selectors answered by the runtime
 //! (script-runtime.md 3.8, 4.6, 5; calc-values.md 8.3).
 
+use std::cell::Cell;
 use std::sync::Arc;
 
 use om_calc::eval::{
@@ -39,33 +40,48 @@ pub mod selector {
     pub const REVERT_TRANSACTION_ON_ERROR_STATE: u8 = 136;
 }
 
-/// The script state `Get` reads, captured for one evaluation.
-#[derive(Clone, Debug, Default)]
-pub(crate) struct ScriptState {
-    pub script_name: Option<Arc<str>>,
-    pub parameter: Option<Arc<FrameValue>>,
-    pub result: Option<Arc<FrameValue>>,
-    pub last_error: i32,
-    pub last_error_detail: String,
-    pub last_error_location: String,
-    pub capture: bool,
-    pub allow_abort: bool,
-    pub revert_on_error: bool,
-    pub animation: bool,
-    pub transaction_open: bool,
-    pub last_message_choice: Option<i64>,
-    pub session_identifier: Option<Value>,
-    pub trigger: Option<Arc<TriggerInfo>>,
+/// The script state `Get` reads, captured for one evaluation. A host
+/// that evaluates calculations of its own in a step (the report a step
+/// prints) receives the step's copy ([`StepVariables::script`]). The
+/// default is what a fresh runtime answers outside any script.
+#[derive(Clone, Debug)]
+pub struct ScriptState {
+    pub(crate) script_name: Option<Arc<str>>,
+    pub(crate) parameter: Option<Arc<FrameValue>>,
+    pub(crate) result: Option<Arc<FrameValue>>,
+    pub(crate) last_error: i32,
+    pub(crate) last_error_detail: String,
+    pub(crate) last_error_location: String,
+    pub(crate) capture: bool,
+    pub(crate) allow_abort: bool,
+    pub(crate) revert_on_error: bool,
+    pub(crate) animation: bool,
+    pub(crate) transaction_open: bool,
+    pub(crate) last_message_choice: Option<i64>,
+    pub(crate) session_identifier: Option<Value>,
+    pub(crate) trigger: Option<Arc<TriggerInfo>>,
+}
+
+impl Default for ScriptState {
+    fn default() -> Self {
+        super::Runtime::default().script_state_at(None, None, 0)
+    }
 }
 
 impl ScriptState {
     /// The runtime's answer to `Get ( selector )`, or `None` for the host.
-    fn get(&self, selector: u8, host: &dyn ScriptHost) -> Option<Value> {
+    /// A parameter or result calculated from a failed read sets
+    /// `unavailable`, the reading step's flag
+    /// ([`CalcHost::unavailable_input`]).
+    pub fn get(&self, selector: u8, unavailable: Option<&Cell<bool>>) -> Option<Value> {
         use selector::*;
         let flag = |b: bool| Some(Value::boolean(b));
         let text = |t: Option<&str>| Some(Value::text(t.unwrap_or_default()));
         let shared = |v: &Option<Arc<FrameValue>>| {
-            Some(v.as_ref().map_or_else(Value::empty_text, |v| v.read(host)))
+            Some(
+                v.as_ref()
+                    .map_or_else(Value::empty_text, |v| v.read(unavailable)),
+            )
         };
         let trigger = self.trigger.as_deref();
         match selector {
@@ -98,6 +114,26 @@ impl ScriptState {
             }
             TRIGGER_EXTERNAL_EVENT => trigger.and_then(|t| t.external_event).map(Value::number),
             _ => None,
+        }
+    }
+
+    /// Whether a report may rely on the answer to `Get ( selector )`
+    /// before it prints
+    /// ([#1366](https://github.com/OpenMaker-Dev/openmaker/issues/1366)):
+    /// it comes from the runtime's own state, not from a calculation whose
+    /// reads the report cannot see. A parameter or result is proved only
+    /// when absent or produced by a literal that Perform Script or Exit
+    /// Script evaluated. One whose calculation is stored but cannot be
+    /// decoded is not absent. The session identifier, which Set Session
+    /// Identifier calculates, never is.
+    pub fn proven(&self, selector: u8) -> bool {
+        use selector::*;
+        let literal = |v: &Option<Arc<FrameValue>>| v.as_ref().is_none_or(|v| v.literal);
+        match selector {
+            SCRIPT_PARAMETER => literal(&self.parameter),
+            SCRIPT_RESULT => literal(&self.result),
+            SESSION_IDENTIFIER => false,
+            _ => true,
         }
     }
 }
@@ -362,7 +398,7 @@ impl CalcHost for ScriptCalc<'_> {
     }
 
     fn get(&mut self, selector: u8, context: &om_calc::eval::Context) -> Result<Value, CalcError> {
-        match self.state.get(selector, self.host) {
+        match self.state.get(selector, self.host.unavailable_input()) {
             Some(value) => Ok(value),
             None => self.host.get(selector, context),
         }
@@ -423,6 +459,7 @@ impl CalcHost for ScriptCalc<'_> {
                 StepVariables {
                     locals: self.locals,
                     globals: self.globals,
+                    script: self.state.clone(),
                 },
             ),
         }

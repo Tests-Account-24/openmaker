@@ -33,9 +33,14 @@ struct Server {
     /// lines) of each report row, for sliding address blocks.
     report_slides: bool,
     /// Signed (7), an unstored calculation of a `$$` and a `$` variable,
-    /// Queried (8), which reads a row's Signed through ExecuteSQL, and
-    /// Rated (14) and RatedTotal (15), for a variable-dependent total.
+    /// Queried (8), which reads a row's Signed through ExecuteSQL,
+    /// Rated (14) and RatedTotal (15), for a variable-dependent total,
+    /// Stamped (16), which reads `Get ( ScriptName )`, Counted (17), which
+    /// counts its evaluations in `$$counter`, and Secret (19), stored and
+    /// unavailable on every row.
     report_variables: bool,
+    /// What the provider no longer gives a report's calculations.
+    report_withheld: Option<Withheld>,
     scripts: BTreeMap<String, Vec<Script>>,
     rows: BTreeMap<String, String>,
     events: Vec<String>,
@@ -87,6 +92,15 @@ struct Server {
     /// without scans defers them, as the hosted provider defers a
     /// relationship that would scan its whole table (#1245).
     unindexed: BTreeSet<u64>,
+}
+/// Report row 2 deleted after the found set was read (its record reads
+/// `None`), row 2 withheld from the account (`no_access`, no values), or
+/// the global Setting (2) unavailable, with no value.
+#[derive(Clone, Copy, PartialEq)]
+enum Withheld {
+    Deleted,
+    NoAccess,
+    Global,
 }
 struct Provider {
     server: Arc<Mutex<Server>>,
@@ -208,6 +222,18 @@ impl Provider {
                     ValueType::Number,
                     "If ( IsEmpty ( $$signer ) Or IsEmpty ( $who ) ; -1 ; 10 )",
                 ),
+                (
+                    16,
+                    "Stamped",
+                    ValueType::Text,
+                    r#""by:" & Get ( ScriptName )"#,
+                ),
+                (
+                    17,
+                    "Counted",
+                    ValueType::Text,
+                    r#"Let ( $$counter = $$counter + 1 ; "Count " & $$counter )"#,
+                ),
             ] {
                 let mut cx = om_data::formula::Context::new(schema.names());
                 cx.occurrence = Some(5);
@@ -230,6 +256,7 @@ impl Provider {
                     ..FieldDef::data(15, "RatedTotal", ValueType::Number)
                 },
             );
+            schema.add_field(5, FieldDef::data(19, "Secret", ValueType::Text));
         }
         if self.server.lock().unwrap().report_groups {
             use om_data::host::{JoinOp, JoinPredicate, RelationshipDef};
@@ -513,8 +540,21 @@ impl DataProvider for Provider {
         row.set(1, 1, Value::text(self.value()));
         source.put_record(5, 1, row);
         let rows = self.server.lock().unwrap().pdf_rows.clone();
+        let withheld = self.server.lock().unwrap().report_withheld;
         if !rows.is_empty() {
             for &id in &rows {
+                match withheld {
+                    Some(Withheld::Deleted) if id == 2 => continue,
+                    Some(Withheld::NoAccess) if id == 2 => {
+                        let row = RecordValues {
+                            no_access: true,
+                            ..Default::default()
+                        };
+                        source.put_record(5, 2, row);
+                        continue;
+                    }
+                    _ => {}
+                }
                 let mut row = RecordValues::default();
                 row.set(1, 1, Value::text(format!("Row {id:02} - café")));
                 row.set(3, 1, Value::number(id * 125));
@@ -526,6 +566,9 @@ impl DataProvider for Provider {
                 row.set(11, 1, Value::text(street));
                 row.set(12, 1, Value::text(suite));
                 row.set(13, 1, Value::text(notes));
+                if self.server.lock().unwrap().report_variables {
+                    row.unavailable_fields = Some(Arc::new([19].into()));
+                }
                 source.put_record(5, id as u64, row);
             }
             let sort = self.server.lock().unwrap().report_sort.clone();
@@ -554,7 +597,10 @@ impl DataProvider for Provider {
             source.put_record(table.id, 1, row);
         }
         let mut globals = RecordValues::default();
-        globals.set(2, 1, Value::text(format!("{}-setting", self.file)));
+        match withheld {
+            Some(Withheld::Global) => globals.unavailable_fields = Some(Arc::new([2].into())),
+            _ => globals.set(2, 1, Value::text(format!("{}-setting", self.file))),
+        }
         source.set_globals(5, globals);
         let recorder = Recorder::new(&source);
         let cx = Ctx::new(&schema.locale, Date::from_ymd(2026, 1, 1).unwrap());

@@ -536,7 +536,10 @@ struct OpenRecord {
     /// step last opened or changed the record ([`ServerHost::step_context`]):
     /// what its formulas read at the commit, which may come after the
     /// script went to another layout or left a step running with full
-    /// access (Commit Transaction, #187).
+    /// access (Commit Transaction, #187). A new record's also keeps, from
+    /// its creation, its place in the found set and the values New Record
+    /// gave auto-entries that do not replace an existing value
+    /// ([`ServerHost::preview_new_record`]).
     /// Boxed: an open record is held in a transaction's [`Change`].
     context: Box<rules::WriteContext>,
     /// Staged by Relookup Field Contents with no edit of its own (any
@@ -555,9 +558,10 @@ struct OpenRecord {
     /// A new record's values as its rules would compute them now
     /// ([`ServerHost::preview_new_record`]), by cell: what a script reads of
     /// the open record over `node`, and only that. They are not the
-    /// record's: its commit computes them again, and nothing else reads
-    /// them (a duplicate, a transaction's other records, its unique
-    /// values), so `node` holds only what the steps set.
+    /// record's: its commit computes them again (keeping what its creation
+    /// gave a non-replacing auto-entry), and nothing else reads them (a
+    /// duplicate, a transaction's other records, its unique values), so
+    /// `node` holds only what the steps set.
     preview: BTreeMap<u64, String>,
 }
 
@@ -1651,7 +1655,7 @@ impl ServerHost {
         if let Some(mut record) = self.record.take() {
             self.rebase(&mut record);
             self.record = Some(record);
-            self.preview_new_record();
+            self.preview_new_record(false);
         }
         if let Some(mut transaction) = self.transaction.take() {
             transaction.rebase_each(|record| self.rebase(record));
@@ -2006,7 +2010,7 @@ impl ServerHost {
                 self.record = Some(record);
                 // Its preview is computed again, with what it reads now.
                 if new {
-                    self.preview_new_record();
+                    self.preview_new_record(false);
                 }
                 return Ok(self.record.as_mut().expect("reopened"));
             }
@@ -2280,10 +2284,27 @@ impl ServerHost {
     /// (a serial number not taken yet, a formula it cannot answer) is left
     /// out. Run after New Record, after a change of a cell the rules compute
     /// from, and when the record is opened again.
-    fn preview_new_record(&mut self) {
+    ///
+    /// `at_creation`: run by New Record or Duplicate Record, as the record
+    /// is created. The nonempty values it gives calculated auto-entries
+    /// that do not replace an existing value are then kept in the record's
+    /// context (`RecordPlan::keep_entered_at_creation`, the desktop's rule
+    /// for a held new record): later previews and the commit keep them
+    /// when a step changes an input, unless one sets the field itself, as
+    /// FileMaker Pro does in a local file (auto-entry.md, "A changed input
+    /// before the first commit"). FileMaker Server's engine is unmeasured
+    /// here. A value with character formatting is kept as text alone, so
+    /// the commit refuses it (3), as it refuses one the commit computes.
+    fn preview_new_record(&mut self, at_creation: bool) {
         let Some(record) = self.record.as_mut() else {
             return;
         };
+        // Duplicate Record previews its record again once it is copied:
+        // what the creation gave is what this run gives, not New Record's
+        // empty record. The server keeps nothing else in these defaults.
+        if at_creation {
+            record.context.creation_defaults = None;
+        }
         // An existing record, or one an import's rules already ran on (its
         // node holds their values), has no preview.
         if !record.new || record.ruled.is_some() {
@@ -2323,7 +2344,7 @@ impl ServerHost {
             (WriteMode::Create, &existing, &changes, entry),
             &mut environment,
             |environment| {
-                plan.pending_row(
+                plan.pending_row_formatted(
                     WriteMode::Create,
                     &existing,
                     &changes,
@@ -2335,7 +2356,7 @@ impl ServerHost {
         let fields = self.schema.catalog.table(table).cloned();
         let record = self.record.as_mut().expect("the new record");
         record.preview.clear();
-        let Ok((row, unknown)) = preview else {
+        let Ok((row, unknown, formatted, evaluated)) = preview else {
             return;
         };
         let field_of = |cell: u64| match fields.as_ref().and_then(|t| t.field(cell)) {
@@ -2362,6 +2383,48 @@ impl ServerHost {
                 }
             }
             record.preview.insert(cell, text);
+        }
+        // What the preview shows, a value it cannot know left out, is what
+        // New Record entered; the cells the steps set are given.
+        if at_creation {
+            let entered: BTreeMap<u64, Option<String>> = record
+                .preview
+                .iter()
+                .map(|(cell, text)| (*cell, Some(text.clone())))
+                .collect();
+            plan.keep_entered_at_creation(&mut record.context, (&entered, &formatted), &changes);
+            // A copied value its formula does not replace was not computed
+            // from that formula's inputs, nor what was computed from it.
+            plan.keep_given_at_creation(&mut record.context, &changes, &evaluated);
+            // The preview read a copied cell it cannot read as empty: what
+            // it computed from one is computed again at the commit, which
+            // refuses it (3, `unread_cells`). It also read as empty a
+            // copied cell of a data field that it was not given, or given
+            // without text: Duplicate Record gives the rules only a field's
+            // first repetition, and no container, and a cell with character
+            // formatting has no text for them
+            // (https://github.com/OpenMaker-Dev/openmaker/issues/1428). What
+            // it computed from one is computed again too, so the commit
+            // judges it over its own inputs.
+            let data = |cell: u64| {
+                fields
+                    .as_ref()
+                    .and_then(|t| t.field(field_of(cell)))
+                    .is_some_and(|f| f.kind == FieldKind::Normal)
+            };
+            let omitted = record
+                .node
+                .children
+                .iter()
+                .filter(|cell| cell.segment != [modcount::MOD_COUNT])
+                .filter_map(|cell| om_hbam::slot::be_uint(&cell.segment))
+                .filter(|cell| {
+                    !matches!(changes.get(cell), Some(Some(_)))
+                        && !record.serials.contains_key(cell)
+                        && data(*cell)
+                });
+            let unread = crate::recalc::unread_cells(&record.node);
+            plan.forget_entered_from_cells(&mut record.context, unread.chain(omitted));
         }
     }
 
@@ -2392,6 +2455,13 @@ impl ServerHost {
             }
         }
         let plan = self.plan(record.table)?;
+        // A value New Record gave that read the record's place, which it
+        // no longer has here or in a transaction of several new records,
+        // is computed again, so the commit refuses it (3) as it refuses a
+        // replacing one.
+        if record.context.record_number.is_none() {
+            plan.forget_entered_reading(&mut record.context, selector::RECORD_NUMBER);
+        }
         if record
             .ruled
             .as_ref()
@@ -3094,9 +3164,11 @@ impl ServerHost {
         let key = uint_segment(cell);
         let before = record.node.child(&key).cloned();
         record.before_change();
-        // The place New Record gave the record stays its own.
+        // The place New Record gave the record stays its own, and so do
+        // the values it entered that the record keeps (`preview_new_record`).
         let context = rules::WriteContext {
             record_number: record.context.record_number,
+            creation_defaults: record.context.creation_defaults.clone(),
             ..context
         };
         let context_changed = *record.context != context;
@@ -3125,7 +3197,7 @@ impl ServerHost {
                 || context_changed && !plan.context_reads().is_empty()
         });
         if new && again {
-            self.preview_new_record();
+            self.preview_new_record(false);
         }
         Ok(())
     }
@@ -5262,7 +5334,7 @@ impl Records for ServerHost {
         }
         // The first field of the tab order gets the focus (s31, s33).
         self.focus_first_field();
-        self.preview_new_record();
+        self.preview_new_record(true);
         Ok(())
     }
 
@@ -5330,7 +5402,7 @@ impl Records for ServerHost {
             }
             record.node.set_child(cell);
         }
-        self.preview_new_record();
+        self.preview_new_record(true);
         Ok(())
     }
 

@@ -1368,8 +1368,8 @@ the rows, stacked at the window's bottom however few the rows. They do
 not scroll sideways with the columns. Their fields show the current
 record, and a web viewer in one of them shows one page that follows the
 current record, as in a List's header and footer. Limits:
-- **Zoom:** the parts zoom with the table. Pro keeps the navigation
-  parts at 100% ([#981](https://github.com/OpenMaker-Dev/openmaker/issues/981)).
+- **Zoom:** the header and footer zoom with the table; the navigation
+  parts stay at 100%, as in Pro ([Zoom](#zoom)).
 - **Tab:** Tab goes through the table's cells as it does without the
   parts; from a part's field that has the keyboard it goes to the first
   cell (Shift-Tab: the last). New Record's first field is the table's.
@@ -1629,14 +1629,15 @@ A transformed layer alone would magnify glyph bitmaps rasterized at the
 screen's ordinary density. For painted Browse text the renderer instead
 rasterizes at the final size and converts geometry back to document
 coordinates. Logical line breaks are kept, and row origins snap to final
-physical pixels. Converted galleys are bounded and keyed by the font cache's
-atlas identity, zoom and logical job. Different logical sizes may share a
-raster job; they must not share converted geometry. An atlas or font
-replacement invalidates the identity. Text whose row and source mapping
-cannot be verified, justified text and elided text keep the ordinary
-renderer, as does text zoomed in so far that a glyph's raster would pass
-epaint's 1024-pixel limit, past which epaint draws no glyph. The notes
-OpenMaker draws itself in a zoomed Browse layout are rasterized at the
+physical pixels. Converted galleys are bounded and keyed by the unzoomed
+job's galley in epaint's cache, the zoom and the logical job. epaint drops
+that galley with its atlas or fonts, which invalidates the key, and it
+rounds a finite wrap width before caching, so logical jobs whose widths
+round alike share it; their converted geometry stays apart. Text whose row
+and source mapping cannot be verified, justified text and elided text keep
+the ordinary renderer, as does text zoomed in so far that a glyph's raster
+would pass epaint's 1024-pixel limit, past which epaint draws no glyph.
+The notes OpenMaker draws itself in a zoomed Browse layout are rasterized at the
 final size too: a sub-summary part's note, List view's notice and
 "Loading…", the warning sign for a calculated icon, the note under a media
 file that does not play and a web viewer's note. So are the texts of a
@@ -1647,10 +1648,112 @@ Layout mode canvas's own captions
 ([#2129](https://github.com/OpenMaker-Dev/openmaker/issues/2129)) keep the
 unzoomed raster.
 
+Zoomed rasters share epaint's one font atlas with all other text, and they
+take it within a budget (`scaled_text`). epaint 0.37 clears the atlas at the
+start of a pass, any window's, only once it is more than 80% full, and a
+glyph that does not fit below the last row of glyphs is written a third of
+the way down, over glyphs the pass may be drawing. So a galley's 100%
+rasters are laid out first, and it gets zoomed rasters only while they keep
+the atlas within 70% of its side. They are counted per distinct raster, not
+per occurrence: per 100% raster, whose position in the atlas stands for one
+glyph (a cluster such as a letter and a combining mark, or a contextual
+form, is a glyph of its own), and zoomed font size, up to four subpixel
+positions each, without those already zoomed from it to that size. The
+position says the size in pixels, not points: two sizes a rounding apart can
+share a 100% raster and still zoom to two. A zoomed raster is the glyph's
+raster at a larger size, which other text may draw at 100%, so it counts
+only for the text zoomed to it. When the count does not fit, a character's
+ordinary glyph is found at each position by laying the character out alone,
+so its 100% rasters count as one. That can rasterize the glyph anew, so it
+is done only while a raster of the largest size epaint keeps (1024 texels)
+still fits within the budget: a job that stays soft keeps its 100% rasters
+intact. epaint shapes a section's text between hard line breaks as a whole,
+and the zoomed layout shapes each of its lines apart to keep the line
+breaks, so where the text wrapped any glyph of that text may come out as
+another (Inter raises `+` between capitals; wrapped before the second `I`,
+`I + I` gets a plain plus), however far from the wrap. Each glyph of such
+text counts as a raster of its own and says nothing about what any 100%
+raster zooms to. Text no wrap splits is shaped in the same pieces as at
+100%: the zoomed layout keeps the job's sections apart even where the zoom
+makes two of their formats equal (line heights a rounding apart), which
+epaint would otherwise join and shape as one. A long wrapped paragraph therefore costs a raster per
+character: on a 2048-texel atlas a 17-line, 12 pt field is zoomed at 200%
+and stays soft at 300% and 400%, and on 4096 it is zoomed at 400%. Each
+raster is no larger than its 100% raster times the zoom and a few texels,
+and they are packed as epaint packs them. For a glyph shaped otherwise
+across a wrap, that size is assumed (a contextual form about as large as
+the form it replaces), not known. A glyph that is not whitespace and has no
+100% raster, too small to leave ink (Inter's `¹` at 1.5 pt and 1 pixel per
+point, 2 by 3 texels at 400%) or already past epaint's limit, counts as a
+raster three times its font's row height square at the zoomed size, a
+little more than a color glyph's three-em canvas (for that `¹`, 26 texels
+a side at 400% against 18); that its ink fits in it is assumed. Epaint
+also gives each combining mark of decomposed text (`e` then U+0301) an
+empty glyph of its own, and each is counted the same way, so decomposed
+accents can leave a label soft at 300% and 400% on an otherwise empty
+2048-texel atlas where precomposed `é` stays sharp. Past the budget, text
+keeps its 100% raster, which the layer scales: soft, and a glyph whose
+100% raster was empty stays invisible.
+
+Within that assumption, zoomed text never takes the atlas past 80%:
+OpenMaker draws a window before the windows it shows, and a clear at their
+pass would drop the rasters of text the first window has not painted yet.
+The budget is kept once per atlas across windows and pixel densities. An
+atlas is told apart by its fonts' font data, which `theme::fonts` makes anew
+for each egui context; two contexts given clones of one set of definitions
+would share one budget, and either could count the other's zoomed rasters as
+its own. The 10% up to the clear is for text laid out at 100% later in the
+pass, so a frame drawn again holds the atlas; a frame that took an atlas
+past the clear anyway zooms less in the next one, by what its 100% text took
+up to its last zoomed text (100% text after that is not seen, and such a
+frame can clear the atlas each time). The last 30% is that text's room
+before an overflow, so zoomed text corrupts no glyph only while a pass lays
+out no more 100% text than that after its zoomed text. A caller with more,
+such as a page of large text, lays it out first, as an option set does with
+its labels. Text past the budget stays soft until epaint clears the atlas
+for other text.
+
 List view draws its header, records and footer in the same zoomed layer,
 in the layout's coordinates, so its rows scroll and take clicks as at 100%.
 Find mode draws its request as Form view draws a record, so it was already
 drawn at the window's zoom; its commands now change it there too.
+
+The top and bottom navigation parts are not zoomed
+([#981](https://github.com/OpenMaker-Dev/openmaker/issues/981)). In Form,
+List and Table view, and in Find mode's request, they stay at 100% at the
+window's top and bottom, and the rest of the layout zooms and scrolls
+between them; they do not scroll, sideways either. Claris's
+[Layout part types](https://help.claris.com/en/pro-help/content/layout-part-types.html)
+says navigation parts cannot be scrolled or zoomed. FileMaker Pro 26.1.1
+was measured doing so in Table view only
+([layout-model.md](re/layout-model.md) 4.2); Form and List view follow the
+documentation [I]. The parts paint in a layer of their own over the zoomed
+one (`zoom::show_unzoomed`), so a popover one of them opens shows over the
+rest of the layout; only the parts and that popover take the pointer
+there. A popover Form view's rest opens paints over the parts in turn, at
+the zoom and clipped to the document's area rather than to the space
+between the parts, so its controls stay within reach
+(`zoom::show_raised`); the wheel or a trackpad over it scrolls its own
+portals, and, while the pointer is over the popover between the
+navigation parts, the layout by what they leave at their ends, a frame
+later than without navigation parts; over a navigation part the rest is
+dropped.
+The layout scrolls on as far as that popover reaches, and where the zoom
+puts its top above the top parts it moves down by that much; its fields
+scroll with the layout's for Scroll Window [To Selection]. A popover goes
+with its button: one in the body that a navigation part's button opens
+stays at 100% with the part, and in Form view the other way round
+(OpenMaker's choice). List and Table view leave one that lies in a
+navigation part with that part, at 100%, since List view clips a
+record's objects to its row; one in the other navigation part stays with
+that part, which Table view can leave out
+([#2413](https://github.com/OpenMaker-Dev/openmaker/issues/2413)). A
+popover a part opens does not scroll with the rest: it moves into the
+document as far as it fits, and scrolls there where it does not
+(OpenMaker's choice). A navigation part's objects stack in the layout's
+attach order, as Form view's do. Their fields come after the rest's in
+paint order, which decides Tab's order on a layout with no tab order of
+its own.
 
 Table view draws its grid, header and scroll areas in the zoomed layer too,
 whatever the layout (the grid is the found set's), so column widths, rows
@@ -1672,11 +1775,8 @@ scroll bars still work.
 A field being typed in lays its text out at the zoom as well, in Form, List
 and Find (`field_galley`, and the single-line editor's layouter), so its text
 stays as sharp as the field's text at rest; an empty editor's placeholder
-keeps egui's unzoomed raster ([#2128](https://github.com/OpenMaker-Dev/openmaker/issues/2128)). It
-waits for a budget on the font atlas the zoomed rasters fill
-([#2223](https://github.com/OpenMaker-Dev/openmaker/issues/2223)): a long
-placeholder rasterized at 400% overflows the atlas, even while the field's
-text hides it.
+keeps egui's unzoomed raster
+([#2374](https://github.com/OpenMaker-Dev/openmaker/issues/2374)).
 Text `scaled_text` cannot rebuild (justified, elided or with leading space)
 keeps the unzoomed raster in the editor too, as do lines that a small zoom
 and font would put on one pixel row. A new zoom brings a scrolling
@@ -4353,15 +4453,19 @@ Limits:
   checks this alone, as a commit does not name its layout. FileMaker
   Pro's behavior here is unmeasured.
 - **Typing a refused change** covers edit boxes, drop-down lists and
-  calendars of the layout's own record, and Table view's cells. Checkbox
-  and radio button sets, pop-up menus, containers, portal rows and
-  related fields are not covered: most are not entered, and a set or
-  pop-up menu says why where the pointer rests on it. A field without
-  access is not entered. A
-  record the set may not edit refuses before a view-only field does, and
-  a text global under a set that edits no record is refused like any
-  field; both are OpenMaker's choices, as FileMaker Pro is unmeasured
-  there. Cut puts the selection on the clipboard before it is refused.
+  calendars of the layout's own record, and Table view's cells. It does
+  not cover containers, portal rows or related fields. A field without
+  access is not entered. Browse checks the record's edit rule before the
+  field's own access. A set that edits no record also cannot change a
+  text global. Both rules are OpenMaker's choices, unmeasured in
+  FileMaker Pro. Cut copies the selection before Browse refuses the edit.
+- **Choosing a value.** When an edit formula makes the layout's own
+  record [view only](https://github.com/OpenMaker-Dev/openmaker/issues/2428),
+  Browse disables its checkboxes, radio buttons and pop-up menus. Rest
+  the pointer on one to see why. A drop-down list or calendar still
+  lets you enter the field but offers no choices. In List view each
+  row uses its own record's access. A global field the account can edit
+  still accepts choices. FileMaker Pro's behavior here is unmeasured.
 - **Records without access through a layout** the set shows (#707):
   the account opens, and on that layout every record-bound field object,
   related field, portal cell and merge field shows `<No Access>` (a text

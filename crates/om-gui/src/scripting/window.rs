@@ -199,7 +199,10 @@ pub(crate) struct PreparedDraft {
 /// ([`RelatedDraft::inserted`]).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct InsertedEntry {
-    /// The field's stored text: the editor's original.
+    /// The field's stored text: the editor's original. A Set Field
+    /// assignment the insert replaced stays the editor's baseline in
+    /// [`RelatedDraft::assigned_inputs`]
+    /// ([#1869](https://github.com/OpenMaker-Dev/openmaker/issues/1869)).
     pub original: String,
     /// This entry's own key. The window shows each entry once, so a
     /// repeated update cannot overwrite what the user typed since, and a
@@ -464,6 +467,24 @@ pub(crate) struct Uncommitted {
 impl Uncommitted {
     pub(super) fn single_script_field(&self, cells: &Cells, typed: &BTreeSet<u64>) -> bool {
         self.single_field_step && typed.is_empty() && cells.len() == 1 && self.related.is_empty()
+    }
+
+    /// The styled text its commit writes, of `cells` with the user's
+    /// `typed` ones as [`Window::commit`] writes them: a step's styles
+    /// while the cell holds its text untyped over (#1990).
+    pub(super) fn kept_styles(
+        &self,
+        cells: &Cells,
+        typed: &BTreeSet<u64>,
+    ) -> BTreeMap<u64, om_data::calc::Text> {
+        self.styled
+            .iter()
+            .filter(|(cell, text)| {
+                !typed.contains(cell)
+                    && cells.get(cell).and_then(Option::as_deref) == Some(text.as_str())
+            })
+            .map(|(cell, text)| (*cell, text.clone()))
+            .collect()
     }
 
     /// Close File must distinguish input the worker can commit (including
@@ -1507,16 +1528,7 @@ impl Window {
                 .and_then(|draft| draft.version.map(|version| (draft.table, version)))
                 .filter(|(table, version)| provider.retain_related_record(*table, id, *version));
             let single_field_step = open.single_script_field(&cells, &typed);
-            // A step's styles, while the cell holds its text untyped over.
-            let styled = open
-                .styled
-                .iter()
-                .filter(|(cell, text)| {
-                    !typed.contains(cell)
-                        && cells.get(cell).and_then(Option::as_deref) == Some(text.as_str())
-                })
-                .map(|(cell, text)| (*cell, text.clone()))
-                .collect();
+            let styled = open.kept_styles(&cells, &typed);
             let result = provider.write_record_in_scope(
                 &ScriptWrite {
                     layout,

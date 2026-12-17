@@ -524,6 +524,33 @@ impl<'a> FileCalc<'a> {
         self.field_value(occurrence, record, field, repetition)
     }
 
+    /// Whether [`Self::field_value`] of `field` on `record` reads what the
+    /// source withholds: a record it no longer has, a row the account may
+    /// not view, or a field or global it marks unavailable. The read errs
+    /// or reads empty, which a calculation can turn into an ordinary
+    /// answer (`IsEmpty`), so a caller whose output must not rest on such
+    /// a read asks. A read still to be fetched is the source's to report.
+    pub fn withheld(&self, occurrence: u64, record: u64, field: u64) -> bool {
+        let (Some(def), Some(table)) = (
+            self.schema.field(occurrence, field),
+            self.schema.table_of(occurrence),
+        ) else {
+            return false;
+        };
+        if def.global {
+            return (self.source.globals(table.id)).is_ok_and(|values| values.unavailable(field));
+        }
+        if def.class == FieldClass::Summary || def.is_unstored_calculation() || record == NO_RECORD
+        {
+            return false;
+        }
+        match self.source.record(table.id, record) {
+            Ok(Some(values)) => values.no_access || values.unavailable(field),
+            Ok(None) => true,
+            Err(_) => false,
+        }
+    }
+
     /// The parent whose related set a summary of `occurrence` read from
     /// `context` summarizes; `None` for the found set.
     fn summary_related_from(&self, context: &Context, occurrence: u64) -> Option<(u64, u64)> {
@@ -910,6 +937,14 @@ pub struct FileHost<'a> {
     /// The UUID of the layout object whose calculation this is
     /// (`LayoutObjectUUID`), in FileMaker's form.
     pub layout_object: Option<String>,
+    /// The `Get` answers of the script whose step evaluates here
+    /// ([`Self::answer_script`]). `None` outside a step.
+    script: Option<&'a om_scripts::runtime::ScriptState>,
+    /// A field read of what the source withholds ([`FileCalc::withheld`])
+    /// counts as an unknown answer ([`HostReads::unknown`]), even where
+    /// the calculation turns its error or empty value into an ordinary
+    /// one: for output that must not rest on it, a printed report's rules.
+    pub withheld_unknown: bool,
     /// What the evaluations on this host read besides data.
     pub reads: HostReads,
     /// Dependencies of the object's Self, acquired only when it is read.
@@ -967,6 +1002,8 @@ impl<'a> FileHost<'a> {
             sql_depth: 0,
             window_match_keys: false,
             layout_object: None,
+            script: None,
+            withheld_unknown: false,
             reads: HostReads::default(),
             self_reads: HostReads::default(),
             interrupted: None,
@@ -980,6 +1017,28 @@ impl<'a> FileHost<'a> {
     /// Include nested summary inputs and cached summary dependencies.
     pub fn read_provenance(&self) -> HostReads {
         self.reads.union(self.nested_reads.get())
+    }
+
+    /// Answer the `Get` selectors of the script whose step evaluates here
+    /// (the report it prints) as the step's own calculations read them:
+    /// `Get ( ScriptName )`, `Get ( ScriptParameter )` and the others the
+    /// runtime answers. Calculations this host evaluates on hosts of their
+    /// own (a field ExecuteSQL reads, a summary's inputs) get no answers
+    /// from the script, as in the step's own ExecuteSQL.
+    pub fn answer_script(&mut self, script: &'a om_scripts::runtime::ScriptState) {
+        self.script = Some(script);
+    }
+
+    /// With [`Self::withheld_unknown`], mark a read of what the source
+    /// withholds unknown before it is read.
+    fn note_withheld(&self, occurrence: u64, record: u64, field: u64) {
+        if self.withheld_unknown && self.file.withheld(occurrence, record, field) {
+            let reads = self.nested_reads.get();
+            self.nested_reads.set(HostReads {
+                unknown: true,
+                ..reads
+            });
+        }
     }
 
     /// `read` over [`Self::file`] with a copy of this host's variables, for
@@ -1056,6 +1115,7 @@ impl CalcHost for FileHost<'_> {
         field: u64,
         repetition: u32,
     ) -> Result<Value, CalcError> {
+        self.note_withheld(occurrence, record, field);
         self.file
             .with_reads(&self.nested_reads)
             .field_value(occurrence, record, field, repetition)
@@ -1069,6 +1129,7 @@ impl CalcHost for FileHost<'_> {
         field: u64,
         repetition: u32,
     ) -> Result<Value, CalcError> {
+        self.note_withheld(occurrence, record, field);
         // Only a summary reads unstored calculations itself.
         let summary = (self.file.schema.field(occurrence, field))
             .is_some_and(|def| def.class == FieldClass::Summary);
@@ -1212,13 +1273,29 @@ impl CalcHost for FileHost<'_> {
                 _ => {}
             }
         }
+        if let Some(script) = self.script {
+            let failed = std::cell::Cell::new(false);
+            if let Some(value) = script.get(selector, Some(&failed)) {
+                // A parameter or result calculated from a failed read is
+                // no answer either: it marks the step, as a script's own
+                // calculation would, and a hide condition takes no
+                // fallback from it.
+                if failed.get() {
+                    self.reads.unknown = true;
+                    if let Some(input) = self.unavailable_input() {
+                        input.set(true);
+                    }
+                }
+                return Ok(value);
+            }
+        }
         self.reads.unknown |= self.session.unknown_answer(selector);
         self.session
             .get(selector, context, &self.file)
             .unwrap_or_else(|| {
-                // A report's FileHost has no script frame for selectors
-                // such as ScriptName. Its empty fallback must never decide
-                // that a conditionally hidden object can print.
+                // A selector neither the session nor a lent script answers,
+                // such as ScriptName in Preview. Its empty fallback must
+                // never decide that a conditionally hidden object can print.
                 self.reads.unknown |= self.session.report_page_number.is_some();
                 Ok(Value::empty_text())
             })

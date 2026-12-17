@@ -713,6 +713,13 @@ impl ScriptStep {
         Calculation::decode(self.slot_child(slot, 0x05)?)
     }
 
+    /// Whether a slot stores a calculation [`Self::calculation`] cannot
+    /// decode (its `05` child a leaf), rather than none at all.
+    pub fn undecodable_calculation(&self, slot: u16) -> bool {
+        self.slot_child(slot, 0x05)
+            .is_some_and(|node| Calculation::decode(node).is_none())
+    }
+
     /// The text in a slot.
     pub fn text(&self, slot: u16) -> Option<String> {
         node_text(self.slot_child(slot, 0x01)?)

@@ -375,7 +375,9 @@ have not been read back from a file FileMaker saved [U].
 - **Not measured** [U]: how the header, footer and bottom navigation
   parts' objects behave when the table scrolls sideways (the measured
   parts held no objects), whether Tab reaches the parts' fields, and the
-  pages of web viewers in them.
+  pages of web viewers in them. Nor whether Form and List view keep the
+  navigation parts at 100% and in place, as Layout part types says
+  navigation parts are; only Table view was measured.
 
 ### 4.3 Parts
 
@@ -3468,24 +3470,69 @@ OpenMaker's runtime (`om-gui` `web_viewer`, the `web-viewer` feature):
     status 1 and winit's error, `openmaker: winit EventLoopError: os error
     at <winit's source file>:89: Could not find wayland compositor`.
     Observed with `WAYLAND_DISPLAY` naming no socket and `DISPLAY` unset
-    or naming no X server, also with `OPENMAKER_WEB_VIEWER_BACKEND=x11`. A
-    `WAYLAND_SOCKET` naming no open descriptor, with `DISPLAY` unset,
-    aborted the debug build instead (status 134, "IO Safety violation:
-    owned file descriptor already closed"): wayland-client takes the
-    number as a descriptor of its own without checking it, and closes it
-    when it fails. A release build skips the standard library's check
-    that aborts, and would exit with winit's error, "WAYLAND_SOCKET was
-    set but contained garbage" (read from the source, not run). The
-    message names no display and no remedy
-    ([#2465](https://github.com/OpenMaker-Dev/openmaker/issues/2465)).
+    or naming no X server, also with `OPENMAKER_WEB_VIEWER_BACKEND=x11`.
+    The message names no display and no remedy
+    ([#2465](https://github.com/OpenMaker-Dev/openmaker/issues/2465)). A
+    `WAYLAND_SOCKET` naming no open descriptor is not left to winit when
+    the X server is asked (`om_gui` `windowing`) [I, OpenMaker's choice]:
+    wayland-client takes the number as a descriptor of its own without
+    checking it and closes it when it fails, which aborted the debug build
+    (status 134, "IO Safety violation: owned file descriptor already
+    closed"). `om_gui::native_options` returns an error instead, and
+    `om-gui` exits with it before building the event loop, with status 1
+    and `openmaker: app creation error: no display to open the windows on:
+    WAYLAND_SOCKET names descriptor 93, which is not open, and no X server
+    answers that winit's X11 backend can use` (observed 2026-12-17 with
+    both builds, `DISPLAY` unset). While the X check runs, that number is
+    held open, so the check's connection gets another. Before, a
+    connection the check left behind when it timed out could have the
+    number, and winit took it for its Wayland connection: it sent Wayland
+    requests to the X server and waited for their answer without end. Such
+    a connection may still be made once the check is over (x11rb trying
+    the display's next socket), so no event loop is built after the error.
+    The number is left to winit as before when the X server is not asked
+    (`OPENMAKER_WEB_VIEWER_BACKEND=wayland`), and when it cannot be held
+    open while it is asked (no descriptor left under the open-file limit).
 
-  Builds without the feature always leave the backend to winit: native
-  Wayland on a Wayland session, and the same exit when its display does
-  not answer, even where an X server answers. Observed under Xvfb with
-  `WAYLAND_DISPLAY` naming no socket: the build without the feature
-  exited with status 1, and the `web-viewer` build opened its window on
-  X11 ([#2466](https://github.com/OpenMaker-Dev/openmaker/issues/2466)).
-  Through XWayland:
+  Builds without the feature make the same two checks at startup
+  (`om_gui` `windowing`) [I, OpenMaker's choice]: the windows open on
+  Wayland when the session's Wayland display answers (natively on a
+  Wayland session), else on winit's X11 backend when an X server answers,
+  else where winit puts them, so a `WAYLAND_DISPLAY` left from a
+  compositor that went no longer ends the app where X11 works
+  ([#2466](https://github.com/OpenMaker-Dev/openmaker/issues/2466)).
+  Each check has 2 s [I, OpenMaker's choice]: the Wayland display
+  answers when its socket takes a connection in that time, and an X
+  server when it also sends its reply to the connection's setup. Neither
+  check exchanges a Wayland message, so a socket whose peer does not
+  speak Wayland counts as answering. An X server that takes the connection
+  and then says nothing does not answer, where the check would otherwise
+  hold the app before its first window. With no Wayland variable set
+  nothing is asked, and winit takes X11.
+  Observed 2026-12-16 with debug builds of both kinds and the mock
+  provider under Xvfb, with a private headless sway 1.12 (no XWayland) as
+  the Wayland display: with `WAYLAND_DISPLAY` naming no socket, both open
+  an X11 window; with sway's display, both open an `xdg_shell` window,
+  also with `DISPLAY` set; with `WAYLAND_DISPLAY` naming no socket and
+  `DISPLAY` unset, both exit with status 1 and winit's "Could not find
+  wayland compositor"; with no Wayland variable, both open on X11; with
+  `WAYLAND_DISPLAY` naming a socket whose listener's queue is full, both
+  open on X11. With `WAYLAND_DISPLAY` naming no socket and `DISPLAY` a
+  loopback listener that reads the setup request and never answers, the
+  build without the feature exits with status 1 and winit's error after
+  2.0 s. With `WAYLAND_SOCKET=3` naming no open descriptor in place of
+  `WAYLAND_DISPLAY` (2026-12-17), it exits with status 1 and the error
+  above after 2.0 s, the X server getting the connection's setup request
+  only; with Xvfb in place of the listener it opens on X11. The
+  `web-viewer` build does the same with `WEBKIT_DISABLE_DMABUF_RENDERER=1`.
+  Without it, that build waits without end on the listener, in its DRI3
+  check (`web_viewer::gtk::prepare_environment`), which connects to the X
+  server before the backend is chosen
+  ([#2480](https://github.com/OpenMaker-Dev/openmaker/issues/2480)). With
+  no Wayland variable and that listener, both wait without end in winit's
+  own X11 connection, the `web-viewer` build once its DRI3 check is done
+  or skipped (`WEBKIT_DISABLE_DMABUF_RENDERER=1`); otherwise it waits in
+  that check first. Through XWayland:
   - **Scale** comes from the X server: XSETTINGS `Xft/DPI`, then the
     `Xft.dpi` resource, then each monitor's size in RandR (winit 0.30: its
     pixel density over 96 dpi, rounded to twelfths, at least 1), unless

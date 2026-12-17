@@ -301,6 +301,19 @@ impl Scroll {
         ));
     }
 
+    /// The origin [`Self::origin`] set, until the scroll area finishes.
+    pub fn content_origin(&self) -> Option<(Pos2, f32)> {
+        self.origin
+    }
+
+    /// Sets an origin [`Self::content_origin`] returned, or none: an open
+    /// popover that paints after the scroll area, over parts that do not
+    /// scroll, places its fields in the content by it
+    /// (`document::navigation_parts`).
+    pub fn set_content_origin(&mut self, origin: Option<(Pos2, f32)>) {
+        self.origin = origin;
+    }
+
     pub fn field(&mut self, ui: &Ui, name: &str, rect: egui::Rect) {
         self.field_with_id(
             ui,
