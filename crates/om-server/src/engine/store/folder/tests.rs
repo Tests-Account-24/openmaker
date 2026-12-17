@@ -237,13 +237,18 @@ fn an_import_stopped_at_any_step_leaves_the_file_whole_or_as_it_was() {
 }
 
 /// An import stopped part way and done again leaves no page of the first
-/// behind: once the next open discarded its group and two checkpoints let
-/// its pages go, the page file holds as many pages in use as after an
-/// import that was not stopped and the same checkpoints.
+/// behind: once the next open discarded its group and checkpoints let its
+/// pages go, the page file holds as many pages in use as after an import
+/// that was not stopped and the same checkpoints. Three, each of an entry
+/// of its own (the store takes no second checkpoint of the newest one's
+/// entry, review of #1872, round 5): the last two then differ by that
+/// entry alone in both runs, and a page a map on disk recorded unsettled,
+/// held until every checkpoint on disk was taken after it, is gone.
 #[test]
 fn an_import_stopped_and_done_again_leaves_no_page_behind() {
     let source = file("store-again", 600);
     let in_use = |folder: &StoreFolder| {
+        folder.checkpoint_and_reclaim();
         folder.checkpoint_and_reclaim();
         folder.checkpoint_and_reclaim();
         let space = folder.space();

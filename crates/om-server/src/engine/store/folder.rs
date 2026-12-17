@@ -455,6 +455,14 @@ fn open_words(error: &om_store::store::OpenError) -> (String, &'static str) {
             "the disk has no room to open it",
             "make room on that disk and start the server again, or ",
         ),
+        // A start's own entry the log or the page file had no room for,
+        // also when no checkpoint could free any but by giving up the
+        // fallback (`Store::checkpoint`; review of #1872, round 5, finding
+        // 2).
+        OpenError::Start(failed) if failed.disk_full() => said(
+            "the disk has no room to open it",
+            "make room on that disk and start the server again, or ",
+        ),
         // Said in its own words by `StoreError::Open`'s display.
         OpenError::Locked => said("another process holds it", ""),
         OpenError::Lock(e) => unread("lock file", e),
@@ -1148,10 +1156,18 @@ impl StoreFolder {
     }
 
     /// A checkpoint and as much reclaiming as the page file can do, for
-    /// tests of the space a discard gives back.
+    /// tests of the space a discard gives back: of an entry of its own (a
+    /// `mark`, which changes nothing a file holds), as the store takes no
+    /// second checkpoint of the newest one's entry.
     #[cfg(test)]
     pub(crate) fn checkpoint_and_reclaim(&self) {
         let mut folder = self.lock();
+        let mark = om_store::entry::Mark {
+            purpose: om_store::entry::Purpose::Comparison,
+            name: b"checkpoint".to_vec(),
+        };
+        folder.append(0, &Payload::Mark(mark)).unwrap();
+        folder.flush().unwrap();
         folder.store.checkpoint(None).unwrap();
         folder.store.reclaim(usize::MAX).unwrap();
     }

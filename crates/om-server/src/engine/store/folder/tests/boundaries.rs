@@ -3,7 +3,8 @@
 //! than one durable step to mean one thing: a hold that imports a name, one
 //! that replaces the store's file, one whose source changes after its parts
 //! (its group discarded), an open after a start killed during an import
-//! (its `empty` entry, its start's, its compaction), and a clean stop. Each append of a sequence
+//! (its `empty` entry, its start's, its compaction), an open after a clean
+//! stop (its start's entry), and a clean stop. Each append of a sequence
 //! in turn is made the first that does not fit the current log segment,
 //! the first that meets a full batch, and the first that needs a
 //! checkpoint, where the log allows it; then the sequence is cut at each
@@ -84,6 +85,8 @@ enum Sequence {
     /// its `empty` entry, its start's entry, and the compaction's
     /// checkpoint.
     OpenAfterKill,
+    /// An open after a clean stop: its start's entry.
+    OpenAfterStop,
     /// A clean stop: the compaction's checkpoint and retirement.
     Close,
 }
@@ -91,7 +94,7 @@ enum Sequence {
 impl Sequence {
     /// Whether the sequence is an open's.
     fn opens(self) -> bool {
-        matches!(self, Sequence::OpenAfterKill)
+        matches!(self, Sequence::OpenAfterKill | Sequence::OpenAfterStop)
     }
 }
 
@@ -421,7 +424,7 @@ impl Sources {
             Sequence::Import => vec![None, Some(self.first_import)],
             Sequence::Replacement => vec![Some(self.first_import), Some(self.second_import)],
             Sequence::OpenAfterKill => vec![None],
-            Sequence::Discard | Sequence::Close => {
+            Sequence::Discard | Sequence::OpenAfterStop | Sequence::Close => {
                 vec![Some(self.first_import)]
             }
         }
@@ -454,7 +457,10 @@ static HISTORIES: Mutex<BTreeMap<(Sequence, u64, u32), Arc<Image>>> = Mutex::new
 /// and a clean stop (a replacement, a discard, a clean stop), a start
 /// killed during the name's import, its parts durable, with `fill` bytes
 /// of fillers and `pages` page-writing ones flushed after them (an open
-/// after a kill).
+/// after a kill), or the name imported, a stop without a checkpoint, a
+/// start that replays it, the fillers flushed and a clean stop (an open
+/// after a clean stop: its checkpoint the first to hold the name's file,
+/// the older kept one before the import).
 fn history(sequence: Sequence, sources: &Sources, fill_bytes: u64, pages: u32) -> Arc<Image> {
     let key = (sequence, fill_bytes, pages);
     if let Some(image) = HISTORIES.lock().unwrap().get(&key) {
@@ -493,6 +499,29 @@ fn history(sequence: Sequence, sources: &Sources, fill_bytes: u64, pages: u32) -
             });
             assert!(held.is_err() && sim.halted(), "the killed import");
             fillers_from = probe.borrow().fillers_from.unwrap();
+            drop(folder);
+            sim.restart();
+        }
+        Sequence::OpenAfterStop => {
+            let folder = plain(&sim);
+            folder.hold(NAME, Cursor::new(&sources.first)).unwrap();
+            drop(folder);
+            sim.restart();
+            let folder = plain(&sim);
+            fillers_from = folder.lock().store.next_index();
+            // In flushed batches of at most 4 KiB, so that no batch fills.
+            for chunk in 0..fill_bytes.div_ceil(4096) {
+                let bytes = (fill_bytes - chunk * 4096).min(4096);
+                fill(&mut folder.lock().store, bytes).unwrap();
+                folder.lock().flush().unwrap();
+            }
+            let (start, other) = (
+                folder.opened.start_count,
+                content(&folder, OTHER).unwrap().0,
+            );
+            dirty(&mut folder.lock().store, start, other, pages).unwrap();
+            folder.lock().flush().unwrap();
+            folder.close();
             drop(folder);
             sim.restart();
         }
@@ -914,6 +943,7 @@ fn sweep(sequence: Sequence) {
     let appends = match sequence {
         Sequence::Close => 0,
         Sequence::OpenAfterKill => 2,
+        Sequence::OpenAfterStop => 1,
         _ => run(sequence, &sources, Arranged::PLAIN, Fate::None)
             .seen
             .len(),
@@ -1014,6 +1044,85 @@ fn an_open_after_a_kill_cut_at_every_boundary_leaves_each_name_whole() {
 }
 
 #[test]
+fn an_open_after_a_clean_stop_cut_at_every_boundary_leaves_each_name_whole() {
+    sweep(Sequence::OpenAfterStop);
+}
+
+#[test]
 fn a_clean_stop_cut_at_every_call_leaves_each_name_whole() {
     sweep(Sequence::Close);
+}
+
+/// The review's schedule (#1872, round 5, finding 2): a file imported and
+/// published without a checkpoint of its own, a stop without one, a start
+/// that replays it, fillers, and a clean stop, whose checkpoint is the
+/// first to hold the file; the older kept one is from before the import.
+/// The next start's own entry needs the log's next segment, whose
+/// creation fails once for a full disk. `ac19b0da2` took a checkpoint at
+/// the newest one's entry, which replaced the older one, and went on:
+/// both kept checkpoints named the file's root page, and that page damaged
+/// refused the store. Now no checkpoint is taken: the start fails for the
+/// room it lacked, in the words of a start that cannot go on for room,
+/// the kept checkpoints where they were; the next start goes on, and with
+/// the file's root page damaged falls back to the older one and replays
+/// the import. The same with the next segment's allocation failing with a
+/// write error, which the open never checkpointed for.
+#[test]
+fn a_start_without_room_for_its_entry_keeps_the_fallback() {
+    use om_store::apply::TreeId;
+    let sources = Sources::new();
+    let arranged = arrange(Sequence::OpenAfterStop, &sources, 0, Place::SegmentEnd).unwrap();
+    for fault in [Fault::NoSpace, Fault::FailWrite] {
+        let ran = run(
+            Sequence::OpenAfterStop,
+            &sources,
+            arranged,
+            Fate::Arm(fault),
+        );
+        assert!(ran.sim.fired().contains_key(&fault), "{fault:?}");
+        let said = match &ran.folder {
+            None => ran.error.clone().unwrap(),
+            Some(folder) => panic!(
+                "{fault:?}: the start went on, kept {:?}",
+                folder.lock().store.checkpoints()
+            ),
+        };
+        let words = match fault {
+            Fault::NoSpace => [
+                "the disk has no room to open it",
+                "make room on that disk and start the server again",
+            ],
+            _ => [
+                "the disk failed, or the server was stopped, while it opened",
+                "start the server again",
+            ],
+        };
+        for word in words {
+            assert!(said.contains(word), "{fault:?}: {said}");
+        }
+        let Ran { sim, .. } = ran;
+        sim.restart();
+        let folder = open_on(Arc::new(sim.fs()), &sim, UNREACHED).unwrap();
+        let kept = folder.kept_apart();
+        assert_eq!(folder.replayed(), 0, "{fault:?}");
+        assert_eq!(
+            kept[0], folder.opened.recovered.index,
+            "{fault:?}: {kept:?}"
+        );
+        let (id, _) = content(&folder, NAME).unwrap();
+        let root = folder.view().root(TreeId::File(id)).unwrap();
+        drop(folder);
+        sim.restart();
+        let page = root.page * om_store::page::PAGE_SIZE as u64;
+        sim.damage(om_store::pagefile::FILE, page + 100, 8).unwrap();
+        let folder = open_on(Arc::new(sim.fs()), &sim, UNREACHED)
+            .unwrap_or_else(|e| panic!("{fault:?}: the root damaged, kept {kept:?}: {e}"));
+        assert_eq!(folder.opened.checkpoint.entry.index, kept[1], "{fault:?}");
+        assert!(folder.opened.replayed > 0 && !folder.opened.incidents.is_empty());
+        assert_eq!(
+            content(&folder, NAME).map(|(_, d)| d),
+            Some(sources.first_import),
+            "{fault:?}"
+        );
+    }
 }

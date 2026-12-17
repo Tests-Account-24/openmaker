@@ -2851,7 +2851,10 @@ store whose `state` is gone, reported for a restore (server-storage.md
    segment), the `empty` entry of step 5, if any, is flushed, the
    version then published, which is durable, is checkpointed first (6.6:
    the log retired and dying pages freed as far as the checkpoints and
-   restore points on disk allow), and the entry is appended again, once. A disk that still has no room fails the open
+   restore points on disk allow), and the entry is appended again, once.
+   When the newest checkpoint on disk is of that version already (an open
+   that replayed nothing, with no `empty` entry), none is taken (6.6) and
+   the open fails at once for the room it lacked. A disk that still has no room fails the open
    with `OpenError::Start`, whose remedy is to free space; so does a write
    of the entry, or of the marker, that the disk refuses for room, the
    cause kept through the error.
@@ -3103,7 +3106,22 @@ pass the store's rules (a checkpoint of an entry not yet published, say).
 
 `Store::checkpoint(keep_as)` is refused while entries are applied past
 the published one (flush first): a checkpoint is of the published entry
-only. Then:
+only. On a single server it is refused too, with nothing written, when
+the newest checkpoint on disk is of that entry already (review of #1872,
+round 5, finding 2): it would replace the older kept checkpoint, the one
+an open falls back to when the newest's meta stream or a tree's root page
+does not check (4.7), with a second copy of the newest, so that both
+name the same pages; and what it frees, the log after the older one and
+the pages only it reaches, is what that fallback needs. A restore point
+is so kept, and a dropped one let go, by a checkpoint of a later entry.
+The rule is in `Store::checkpoint_as`, which every checkpoint of a
+single server passes after its open: the store folder's compaction and
+its import's own, the recovery checkpoint before the open's own entries
+(6.2), and any other caller of `Store::checkpoint`. A replay's
+checkpoint during an open (4.8) is of the last entry replayed, past the
+one the open started from: none can be of the newest kept one's entry.
+A member of a cluster may take two at one entry, as it does to retire
+its log while idle; the page file itself takes either. Then:
 
 1. the page file's checkpoint of that entry (4.6), kept as a restore
    point when named;

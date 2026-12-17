@@ -2601,6 +2601,16 @@ fn the_store_survives_a_crash_at_every_step() {
                 .drop_restore_point("kept")
                 .map_err(|e| e.to_string())?;
         }
+        // The checkpoint that lets the dropped point go is of an entry of
+        // its own: a single server takes no second checkpoint of the
+        // newest one's entry (review of #1872, round 5, finding 2).
+        let payload = put(&[3, 0], &[3; 300]);
+        let built = Built::new(&model.applied, store.term(), file, &payload);
+        store.append(file, &payload).map_err(|e| e.to_string())?;
+        model.apply(&built.entry()).unwrap();
+        record.push(built);
+        store.flush().map_err(|e| e.to_string())?;
+        *acked = record.len();
         store.checkpoint(None).map_err(|e| e.to_string())?;
         Ok(())
     }

@@ -4143,7 +4143,10 @@ settled (server-storage-format.md 4.5).
    of every start, and publish it. It is part of the recovery for space:
    when the pages waiting for a checkpoint or the disk refuse it, the
    recovered version, which is durable, is checkpointed first, which
-   frees what the checkpoints and restore points on disk no longer need.
+   frees what the checkpoints and restore points on disk no longer need;
+   unless the newest checkpoint on disk is of that version already, when
+   the open fails for room instead of replacing the older checkpoint
+   with a copy of the newest (server-storage-format.md 6.6).
    A member of a cluster writes no entry at its open, since only the
    leader appends; how its start reaches the log is section 7.3's, which
    is not built (OpenMaker's reading, section 7.1, "As built").
@@ -6317,11 +6320,28 @@ commit's error, not 0.
   incident (server-storage-format.md 4.7 and 6.2; a deeper page is
   checked only when it is read, and has no fallback). Each new checkpoint
   replaces the older kept one, and it is always of an entry later than
-  the newest kept one (a compaction takes at most one, of the published
-  entry, and only when the newest is older; an import's own follow
-  entries it published), so the two are never at one entry. Before an
-  import's own checkpoint, as before the compaction's, the pages waiting
-  to die are settled.
+  the newest kept one, so the two are never at one entry: the store
+  refuses a single server's checkpoint of the newest kept one's entry,
+  whoever asks for it (`Store::checkpoint`, server-storage-format.md 6.6).
+  Where the checkpoints are taken, and at which entry: the compaction at
+  most one, of the published entry, and only when the newest is older;
+  an import's own after entries it published (a page budget passed is
+  passed by pages those entries wrote); the open's replay, of a replayed
+  entry; the open's own entries, when the page budget or the disk refuse
+  them, of the version the open published, which is the newest kept
+  one's only when the open replayed and appended nothing. That last one,
+  before round 5 of the review of
+  [#1872](https://github.com/OpenMaker-Dev/openmaker/pull/1872), was
+  taken anyway: a start whose `session` entry found no room for the log's
+  next segment after a clean stop checkpointed the stop's entry again,
+  replaced the fallback with it, and went on, so that a root page damaged
+  before the next clean stop refused the store (finding 2). Now that
+  start fails with "the disk has no room to open it" and "make room on
+  that disk and start the server again", nothing written but its `state`
+  and journal, the two kept checkpoints where they were
+  (`engine::store::folder::tests::boundaries::a_start_without_room_for_its_entry_keeps_the_fallback`).
+  Before an import's own checkpoint, as before the compaction's, the
+  pages waiting to die are settled.
 
   **What the fallback covers, and when.** What an open checks falls back
   to the older kept checkpoint, the log from it replayed, only where the

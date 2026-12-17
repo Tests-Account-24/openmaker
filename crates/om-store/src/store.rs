@@ -546,7 +546,9 @@ pub struct StartFailed {
 
 impl StartFailed {
     /// Whether the disk had no room for the entry, after a checkpoint of
-    /// the recovered version let go of what it could.
+    /// the recovered version let go of what it could, or with none taken
+    /// when the newest kept checkpoint is of that version already
+    /// ([`Store::checkpoint`]).
     pub fn disk_full(&self) -> bool {
         matches!(
             self.error,
@@ -2144,7 +2146,13 @@ impl Store {
     /// checkpoint are past their budget, or because the disk has no room,
     /// it flushes what the open appended before it, checkpoints that
     /// version, which is durable then, and appends the entry again, once.
-    /// Returns where the entry went and the checkpoints taken.
+    /// When the newest kept checkpoint is of that version already (an
+    /// open that replayed and appended nothing yet), no checkpoint is
+    /// taken ([`Store::checkpoint`]), and the entry fails with the refusal
+    /// it met: one would free room only by replacing the older kept
+    /// checkpoint, the fallback, with a copy of the newest (review of
+    /// #1872, round 5, finding 2). Returns where the entry went and the
+    /// checkpoints taken.
     fn append_own(
         &mut self,
         payload: &Payload,
@@ -2155,20 +2163,26 @@ impl Store {
             match self.append_as(0, payload, purpose, true) {
                 Ok(appended) => return Ok((appended.position, u64::from(checkpointed))),
                 Err(
-                    WriteError::CheckpointNeeded(_)
+                    error @ (WriteError::CheckpointNeeded(_)
                     | WriteError::Full(_)
-                    | WriteError::Log(LogError::NoSpace(_)),
+                    | WriteError::Log(LogError::NoSpace(_))),
                 ) if !checkpointed => {
                     checkpointed = true;
                     if !self.pending.is_empty() {
                         self.flush()?;
                     }
-                    if let Err(e) = self.checkpoint(None) {
-                        let why = format!("the checkpoint before the open's own entry: {e}");
-                        return Err(match e {
-                            CheckpointFailed::NoSpace(_) => WriteError::NoSpace(why),
-                            _ => WriteError::Failed(why),
-                        });
+                    match self.checkpoint(None) {
+                        Ok(_) => {}
+                        Err(CheckpointFailed::Refused(_)) if self.at_newest_checkpoint() => {
+                            return Err(error)
+                        }
+                        Err(e) => {
+                            let why = format!("the checkpoint before the open's own entry: {e}");
+                            return Err(match e {
+                                CheckpointFailed::NoSpace(_) => WriteError::NoSpace(why),
+                                _ => WriteError::Failed(why),
+                            });
+                        }
                     }
                 }
                 Err(error) => return Err(error),
@@ -2364,7 +2378,17 @@ impl Store {
     /// restore point `keep_as` when given, then retires the log up to what
     /// the oldest checkpoint or restore point kept still needs, and frees
     /// what the page file can. Refused while entries are applied past the
-    /// published one: flush first. A failed write stops the store.
+    /// published one: flush first. Refused, with nothing written, when the
+    /// newest checkpoint on disk is of the published entry already: it
+    /// would replace the older one, the fallback an open uses when the
+    /// newest's meta stream or a root page does not check (format section
+    /// 4.7), with a second copy of the newest, so that the two kept
+    /// checkpoints name the same pages and the older's log is retired;
+    /// what it would free is what that fallback needs (review of #1872,
+    /// round 5, finding 2). Every checkpoint of a single server after its
+    /// open passes here, whoever asks for it; the replay's own, during an
+    /// open, is of a replayed entry, past the one the open started from.
+    /// A failed write stops the store.
     pub fn checkpoint(&mut self, keep_as: Option<&str>) -> Result<Checkpoint, CheckpointFailed> {
         if self.member {
             return Err(CheckpointFailed::Refused(
@@ -2382,6 +2406,15 @@ impl Store {
         if !self.pending.is_empty() {
             return Err(CheckpointFailed::Refused(
                 "entries are applied past the published one: flush first".into(),
+            ));
+        }
+        // A member checkpoints again at one entry to retire its log while it
+        // is idle; its fallback is its cluster (section 7.5).
+        if !self.member && self.at_newest_checkpoint() {
+            return Err(CheckpointFailed::Refused(
+                "the newest checkpoint is of the published entry already: another would replace \
+                 the older one, the fallback"
+                    .into(),
             ));
         }
         let entry = self.published.position;
@@ -2422,6 +2455,14 @@ impl Store {
             examined: reclaimed.examined,
             freed: reclaimed.freed,
         })
+    }
+
+    /// Whether the newest checkpoint on disk is of the published entry.
+    fn at_newest_checkpoint(&self) -> bool {
+        self.pages
+            .kept_checkpoints()
+            .first()
+            .is_some_and(|newest| newest.entry.index == self.published.position.index)
     }
 
     /// The oldest entry the log must keep: the one after the oldest
