@@ -47,6 +47,14 @@ pub(crate) struct Styles {
 pub(crate) fn read(node: &OwnedNode) -> (Option<StoredFormatting>, Styles) {
     let mut styles = Styles::default();
     let mut cells = BTreeMap::new();
+    // The keys of each cell, which the reader takes by numeric value. A
+    // write replaces only the one in the cell id's own form (`key_bytes`).
+    let mut keys = BTreeMap::<u64, Vec<&[u8]>>::new();
+    for child in &node.children {
+        if let Some(id) = om_hbam::slot::be_uint(&child.segment) {
+            keys.entry(id).or_default().push(&child.segment);
+        }
+    }
     for child in &node.children {
         let Some(id) = om_hbam::slot::be_uint(&child.segment) else {
             continue;
@@ -77,7 +85,17 @@ pub(crate) fn read(node: &OwnedNode) -> (Option<StoredFormatting>, Styles) {
             // no text for the cell, and must not read it as empty.
             None => StoredCell::Unknown,
         };
-        cells.insert(id, formatting);
+        if cells.get(&id) != Some(&StoredCell::Unknown) {
+            cells.insert(id, formatting);
+        }
+    }
+    // Text the rules have no text for under a key a write would leave
+    // beside the new one: one in another form than the id's own, or with
+    // another key of the same id.
+    for (id, keys) in keys {
+        if cells.get(&id) == Some(&StoredCell::Unknown) && keys != [key_bytes(id).as_slice()] {
+            cells.insert(id, StoredCell::Misplaced);
+        }
     }
     let formatting = (!cells.is_empty()).then(|| {
         let known = styles

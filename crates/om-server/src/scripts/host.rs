@@ -1078,6 +1078,8 @@ pub(crate) struct ServerHost {
     /// The data files the session has open ([`files`]), closed when it
     /// ends.
     data_files: files::DataFiles,
+    #[cfg(windows)]
+    temporary: files::Temporary,
     /// Each table's record rules, read when the session first writes to it.
     plans: HashMap<u64, Result<Arc<RecordPlan>, DataError>>,
     /// How deep unstored calculations and summaries are being read inside
@@ -1162,6 +1164,8 @@ impl ServerHost {
             control: Control::unlimited(),
             calc_limits: SCRIPT_CALC_LIMITS,
             data_files: files::DataFiles::default(),
+            #[cfg(windows)]
+            temporary: files::Temporary::default(),
             plans: HashMap::new(),
             reading: Cell::new(0),
             read_unreadable: Cell::new(false),
@@ -3890,8 +3894,11 @@ fn decoded(cell: Option<&OwnedNode>) -> (Option<String>, bool) {
 /// for the rules to refuse with error 3 a calculation that reads or
 /// replaces one, rather than read it as empty and write over its bytes
 /// (<https://github.com/OpenMaker-Dev/openmaker/issues/2041>). The stored record's are marked as the desktop client
-/// marks them, even where a step gave the cell a value since
-/// (<https://github.com/OpenMaker-Dev/openmaker/issues/2042>); the open record's add a cell Duplicate Record copied.
+/// marks them, even where a step gave the cell a value since: the rules
+/// read a cell as the write's value only for a user's typed entry
+/// (<https://github.com/OpenMaker-Dev/openmaker/issues/2042>), and a step's
+/// expression may have read the cell as empty
+/// (<https://github.com/OpenMaker-Dev/openmaker/issues/2235>). The open record's add a cell Duplicate Record copied.
 /// `None` when there is no such cell.
 fn unread_cells<'a>(
     records: impl IntoIterator<Item = &'a OwnedNode>,

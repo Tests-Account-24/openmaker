@@ -69,6 +69,9 @@ const MATCHED: u64 = 7;
 const AMOUNT: u64 = 8;
 const BY_GLOBAL: u64 = 0xd0_0048;
 const BY_INDEXED: u64 = 0xd0_0049;
+/// Tasks::Log, the text field of
+/// `a_calculation_over_a_cell_the_server_cannot_read_is_refused`.
+const LOG: u64 = 47;
 /// Tasks::Memo, plain text that no rule reads, where a test adds it.
 const MEMO: u64 = 48;
 /// The occurrence of Notes related by Tasks::Setting = Task, of
@@ -94,6 +97,7 @@ fn names() -> NameTable {
     names.add_field(NOTES, GATE, "Gate");
     names.add_field(NOTES, MATCHED, "Matched");
     names.add_field(NOTES, AMOUNT, "Amount");
+    names.add_field(TABLE, LOG, "Log");
     names.add_field(TABLE, MEMO, "Memo");
     for (occurrence, name) in [
         (BY_TEXT, "ByText"),
@@ -2210,8 +2214,12 @@ fn an_entered_value_a_replacing_calculation_empties_reads_as_stored() {
 /// record 3 an 8-byte header and one chunk, the header counting one byte
 /// more than the chunk holds, and on record 4 a lone surrogate, which is
 /// not masked SCSU. Set Field into Name fails at the commit with 3, and
-/// Log keeps its bytes. So does a duplicate of record 4, which holds the
-/// copied bytes. Record 1, whose Log is empty, takes the value.
+/// Log keeps its bytes. So does Set Field into Log, whether its value
+/// reads Log or is a literal: the rules do not read a step's value as the
+/// cell's, since its expression may have read the cell as empty
+/// (<https://github.com/OpenMaker-Dev/openmaker/issues/2235>). So does a
+/// duplicate of record 4, which holds the copied bytes. Record 1, whose
+/// Log is empty, takes the value.
 ///
 /// A step's own calculation is not refused by the rules: Memo, which no
 /// rule reads, holds the lone surrogate on record 1. Set Field of Memo to
@@ -2231,11 +2239,9 @@ fn an_entered_value_a_replacing_calculation_empties_reads_as_stored() {
 /// Setting Name there, which reads no such cell, still commits.
 #[test]
 fn a_calculation_over_a_cell_the_server_cannot_read_is_refused() {
-    const LOG: u64 = 47;
     const MUDDLED: u64 = 49;
     const MATES: u64 = 0xd0_004f;
     let mut names = names();
-    names.add_field(TABLE, LOG, "Log");
     names.add_field(TABLE, MUDDLED, "Muddled");
     names.add_occurrence(MATES, "Mates", TABLE);
     let mut root = tree();
@@ -2365,12 +2371,19 @@ fn a_calculation_over_a_cell_the_server_cannot_read_is_refused() {
         &[&[17], &[5], &uint_segment(15)],
         script(15, "Find Memo", find).encode(),
     );
-    // Go to Record First, Last, and Last then Previous.
-    for (id, to) in [(8, &[1][..]), (9, &[2, 3]), (10, &[2])] {
+    // Go to Record First, Last, and Last then Previous, and set a field.
+    let bob = (NAME, "\"Bob\"");
+    for (id, to, (field, value)) in [
+        (8, &[1][..], bob),
+        (9, &[2, 3], bob),
+        (10, &[2], bob),
+        (19, &[2, 3], (LOG, "Log & \"suffix\"")),
+        (20, &[2], (LOG, "\"Typed\"")),
+    ] {
         let mut steps = vec![fixture::on(86, true)];
         steps.extend(to.iter().map(|choice| fixture::go_to_record(*choice)));
         steps.extend([
-            fixture::set_field(NAME, "\"Bob\""),
+            set_field(field, 1, value),
             ScriptStep::new(75),
             exit_with("Get ( RecordID ) & \"|\" & Get ( LastError )"),
         ]);
@@ -2404,7 +2417,12 @@ fn a_calculation_over_a_cell_the_server_cannot_read_is_refused() {
         let cell = tree.node(&path).and_then(|n| n.child(&uint_segment(field)));
         cell.map(om_hbam::Cell::from_node)
     };
-    for (script, record, cell) in [(9, 3, &chunked), (10, 4, &undecodable)] {
+    for (script, record, cell) in [
+        (9, 3, &chunked),
+        (10, 4, &undecodable),
+        (19, 3, &chunked),
+        (20, 4, &undecodable),
+    ] {
         let kept = Some(om_hbam::Cell::from_owned(cell));
         assert_eq!(stored(&mut client, record, LOG), kept, "{record}");
         assert_eq!(run(&mut client, script).1, format!("{record}|3"));

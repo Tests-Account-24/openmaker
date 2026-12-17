@@ -211,6 +211,10 @@ pub(crate) struct InsertedEntry {
     /// entry of Insert Calculated Result, or of Insert Text into a Number
     /// on the selected row, which commits as the user's (13.24).
     pub scripted: Option<Option<String>>,
+    /// What the step wrote into the cell. While the cell still holds it,
+    /// it is a step's value, never the user's own entry
+    /// ([`RelatedDraft::user_entered`]), however it commits.
+    pub written: Option<Option<String>>,
 }
 
 /// A related draft's identity ([`RelatedDraft::key`]), unique in the
@@ -246,6 +250,42 @@ impl RelatedDraft {
                     .is_some_and(|value| self.cells.get(cell) == Some(value))
             })
             .collect()
+    }
+
+    /// The cells of [`Self::user_typed`] holding the user's own entry
+    /// (`ScriptWrite::entered`): all but one still holding what an insert
+    /// step wrote, which the entry rules may check as the user's (13.24)
+    /// but which may come from a calculation that read a cell the host
+    /// could not read
+    /// ([#2042](https://github.com/OpenMaker-Dev/openmaker/issues/2042)).
+    pub fn user_entered(&self) -> BTreeSet<u64> {
+        let mut cells = self.user_typed();
+        cells.retain(|cell| {
+            self.inserted
+                .get(cell)
+                .is_none_or(|entry| self.cells.get(cell) != entry.written.as_ref())
+        });
+        cells
+    }
+
+    /// Merge this draft of the window's own record (a self-join's row)
+    /// into the write of that record (`Window::commit`, its preview):
+    /// its cells replace the window's. A cell it holds counts as the
+    /// user's own entry only if it is one of the draft's
+    /// ([`Self::user_entered`]): what the user typed into the window's
+    /// field is no longer what the cell holds
+    /// ([#2042](https://github.com/OpenMaker-Dev/openmaker/issues/2042)).
+    /// `typed`, which the entry rules check, only gains the draft's.
+    pub fn merge_into_own(
+        &self,
+        cells: &mut Cells,
+        typed: &mut BTreeSet<u64>,
+        entered: &mut BTreeSet<u64>,
+    ) {
+        cells.extend(self.cells.clone());
+        typed.extend(self.user_typed());
+        entered.retain(|cell| !self.cells.contains_key(cell));
+        entered.extend(self.user_entered());
     }
 
     /// A line an insert began on the creation row, its field not left
@@ -684,8 +724,9 @@ pub(crate) struct Window {
     /// The found set's size, once read.
     pub found: Option<u64>,
     pub sorted: bool,
-    /// The found set a find, omit or sort left, for the UI.
-    found_set: Option<FoundSet>,
+    /// The found set a find, omit or sort left, for the UI
+    /// (`WindowUpdate::found_set`).
+    found_set: Option<Option<FoundSet>>,
     /// Freeze Window defers updates until refresh, a pause or the end.
     pub frozen: bool,
     dirty: bool,
@@ -1454,9 +1495,9 @@ impl Window {
                     cells.insert(cell, value.clone());
                 }
             }
+            let mut entered = typed.clone();
             if let Some(draft) = own {
-                cells.extend(draft.cells.clone());
-                typed.extend(draft.user_typed());
+                draft.merge_into_own(&mut cells, &mut typed, &mut entered);
             }
             let pinned = own
                 .and_then(|draft| draft.version.map(|version| (draft.table, version)))
@@ -1470,6 +1511,7 @@ impl Window {
                     fields: self.state.drafts.clone(),
                     cells,
                     typed,
+                    entered,
                     skip_validation,
                     privilege_set: privilege_set.clone(),
                     // A new record keeps the place it was made at: what its
@@ -1548,6 +1590,7 @@ impl Window {
                 cells: draft.cells.clone(),
                 fields: FieldChanges::new(),
                 typed: draft.user_typed(),
+                entered: draft.user_entered(),
                 skip_validation,
                 privilege_set: privilege_set.clone(),
                 record_number: record_numbers.get(&index).copied(),
@@ -1973,6 +2016,11 @@ impl Window {
             self.leave_record();
             self.found = None;
             self.sorted = false;
+            // A found set changed on the table left still tells the UI it
+            // changed, but its size is not this table's.
+            if let Some(summary) = &mut self.found_set {
+                *summary = None;
+            }
             let shown = table.and_then(|t| self.table_index.get(&t).copied());
             self.first_visit = table.is_some() && shown.is_none();
             self.state.index = shown.unwrap_or(0);
@@ -2104,6 +2152,7 @@ impl Window {
             cells,
             fields: values,
             typed: BTreeSet::new(),
+            entered: BTreeSet::new(),
             skip_validation: false,
             privilege_set,
             record_number,
@@ -2371,15 +2420,16 @@ impl Window {
         self.leave_record();
         self.changed_data();
         self.found = None;
-        self.found_set = Some(match &result {
+        self.found_set = Some(Some(match &result {
             Ok(found) => *found,
             // A find that matched nothing: an empty part of the table.
             Err(_) => FoundSet {
                 found: 0,
                 total: u64::MAX,
                 sorted: false,
+                partial: true,
             },
-        });
+        }));
         match &result {
             Ok(found) => {
                 self.found = Some(found.found);

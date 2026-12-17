@@ -74,7 +74,7 @@ impl From<io::Error> for CopyError {
     not(any(unix, windows)),
     expect(dead_code, reason = "no backup entries on this platform")
 )]
-pub(super) enum Kind {
+pub(crate) enum Kind {
     File,
     Folder,
     Other,
@@ -82,9 +82,9 @@ pub(super) enum Kind {
 
 /// An open folder (module docs).
 #[derive(Debug)]
-pub(super) struct Folder {
+pub(crate) struct Folder {
     #[cfg(windows)]
-    handle: File,
+    pub(crate) handle: File,
     #[cfg(unix)]
     fd: std::os::fd::OwnedFd,
 }

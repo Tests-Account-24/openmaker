@@ -89,6 +89,22 @@ impl DataProvider for Provider {
         let state = self.0.lock().unwrap();
         Ok(state.found.page(fields(), &state.rows, offset, limit))
     }
+    /// A read of gText fails with 101 while it holds "unreadable": a
+    /// provider failure a script can arm.
+    fn records_with_calculations(
+        &mut self,
+        layout: u32,
+        offset: u64,
+        limit: u32,
+        names: &[String],
+    ) -> Result<RecordPage, DataError> {
+        if names.iter().any(|n| n == "gText")
+            && self.0.lock().unwrap().global.as_deref() == Some("unreadable")
+        {
+            return Err(DataError::with_code(101, "The record is missing."));
+        }
+        self.records(layout, offset, limit)
+    }
     fn change_found_set(&mut self, _: u32, change: FoundSetChange) -> Result<FoundSet, DataError> {
         let mut state = self.0.lock().unwrap();
         let State { rows, found, .. } = &mut *state;
@@ -1041,6 +1057,36 @@ fn focus_selection_and_the_records_open_state() {
                 "Code ( Get ( TriggerTargetPanel ) )",
                 "Get ( TriggerKeystroke )",
             ]),
+            // Set Selection in the new record's empty Name: 5, the
+            // insertion point at 1 (script-runtime.md 13.24).
+            {
+                let mut s = step(86);
+                s.flags |= flag::TURN_ON;
+                s
+            },
+            set_selection("Name", 1, 2),
+            probe(&[
+                "Get ( LastError )",
+                "Get ( ActiveSelectionStart )",
+                "Get ( ActiveSelectionSize )",
+                "Get ( ActiveFieldName )",
+            ]),
+            // A failed read of Set Selection's target answers the read's
+            // error and leaves Name's Select All of "Ada" as it was.
+            with_value(step(16), 1),
+            go_to_field("Name", true),
+            set_field(global(), "\"unreadable\""),
+            {
+                let mut s = set_selection("Name", 1, 2);
+                s.set_field_spec(0, Some(global()));
+                s
+            },
+            probe(&[
+                "Get ( LastError )",
+                "Get ( ActiveSelectionStart )",
+                "Get ( ActiveSelectionSize )",
+                "Get ( ActiveFieldName )",
+            ]),
         ]),
     )];
     let (mut app, state) = open(scripts);
@@ -1081,6 +1127,8 @@ fn focus_selection_and_the_records_open_state() {
     // (#892): the record is closed, still found. A held record is removed
     // (client_conflicts).
     assert_eq!(all[5], ["0", "", "4", "2", "1300048", ""]);
+    assert_eq!(all[6], ["5", "1", "0", "Name"]);
+    assert_eq!(all[7], ["101", "1", "3", "Name"]);
 }
 
 /// The layout's calculations read the window's focus, the text typed so

@@ -384,26 +384,11 @@ impl Layout {
         Some(bounds)
     }
 
-    /// How far a portal's rows sit inside `portal`: its left and top border
-    /// widths, where its style draws those borders (`border-style` neither
-    /// none nor hidden). FileMaker Server's `FieldBounds` places a portal's
-    /// fields there (layout-model.md 5.4), and FileMaker Pro's object index
-    /// keys them there (10.5).
+    /// Left and top offsets for a portal's first row and the layout's
+    /// field index (layout-model.md 5.4 and 10.17).
     pub fn portal_row_inset(&self, portal: &LayoutObject) -> (f64, f64) {
-        const BORDER_NONE: i32 = 1;
-        const BORDER_HIDDEN: i32 = 2;
-        let style = self.object_style(portal, 1, 1);
-        let drawn = |side: usize| {
-            let shown =
-                style.border_style[side].is_some_and(|s| s != BORDER_NONE && s != BORDER_HIDDEN);
-            if shown {
-                style.border_width[side].unwrap_or(0.0)
-            } else {
-                0.0
-            }
-        };
-        // Sides in CSS order: top, right, bottom, left.
-        (drawn(3), drawn(0))
+        let [top, _, _, left] = self.object_style(portal, 1, 1).portal_row_insets();
+        (left, top)
     }
 
     pub fn object_style(&self, object: &LayoutObject, component: i32, state: i32) -> ResolvedStyle {
@@ -606,6 +591,40 @@ impl Layout {
     /// Layout height in points: the bottom of the lowest part.
     pub fn height(&self) -> f64 {
         self.parts.iter().map(Part::bottom).fold(0.0, f64::max)
+    }
+
+    /// The top edge that selects an object's part in Form view. A root
+    /// popover can extend into another part, but moves with its button's
+    /// container. The popover's own coordinates still place it on screen.
+    pub fn form_part_top<'a>(&'a self, mut object: &'a LayoutObject) -> Option<f64> {
+        let opener = |object: &LayoutObject| {
+            let button = self.objects.get(object.popover.as_ref()?.button_key)?;
+            (button.popover_button.as_ref()?.popover_key == object.id).then_some(button)
+        };
+        // Bound both parent chains and popover links in malformed layouts.
+        for _ in 0..=64 {
+            if let Some(parent) = object.parent {
+                object = self.objects.get(parent)?;
+            } else if let Some(button) = opener(object) {
+                object = button;
+            } else {
+                return Some(object.bounds.as_ref()?.top);
+            }
+        }
+        None
+    }
+
+    /// The part containing a vertical position in saved layout coordinates.
+    pub fn part_at(&self, top: f64) -> Option<&Part> {
+        self.parts.iter().find(|p| top >= p.top && top < p.bottom())
+    }
+
+    /// Whether a part or root object starts below the body in layout points.
+    /// In Form view these parts move down by the height the body gains.
+    pub fn below_body(&self, top: f64) -> bool {
+        self.parts
+            .iter()
+            .any(|part| part.kind() == PartKind::Body && top >= part.bottom())
     }
 }
 

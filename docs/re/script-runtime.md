@@ -881,6 +881,11 @@ The trial read menu states only
 
 [I] The pause restricts these user commands independently of the
 script's ability to perform the corresponding steps.
+[I] Outside a pause, Show All Records needs a found set that leaves
+records out and Unsort a sorted one
+([#1487](https://github.com/OpenMaker-Dev/openmaker/issues/1487)).
+The readings had both conditions or neither, so each one alone is
+inferred.
 [U] Other shortcuts, a field with pending edits, layout buttons,
 selected portal rows, multiple windows or files, restricted menus,
 hosted files, Quick Find, the Find button, switching modes, Find mode
@@ -2693,6 +2698,12 @@ creating Attachments; its option word is 257.
   35 put the caret at 29. Selecting 2 through 1 put it at 2, and
   0 through 2 put it at 3. The empty field gave error 5, start 1
   and size 0 for all eleven, including 1 through 0.
+  [I] The range is kept inside the text: an end past it stops at the
+  last character, and a start past it puts the caret after the text.
+  A start of 0 puts the caret after the requested end, read from the
+  one row 0 through 2. [U] Negative starts, a start of 0 with an end
+  past the text, and whether FileMaker counts characters as UTF-16
+  units or as graphemes.
   [O] In two separate copies, Go to Field entered the populated
   field on the payments tab. Go to Next Field then selected the
   ten characters of the date in portal row 1. Go to Previous Field
@@ -6487,7 +6498,18 @@ Steps
   (`42`, `12/16/2026`; Claris documents it as the variable's contents,
   and FileMaker's text for a number, date or time is unmeasured); one
   holding a container fails with 3 before anything is sent
-  (OpenMaker's choice, FileMaker unmeasured). The
+  (OpenMaker's choice, FileMaker unmeasured). OpenMaker matches the
+  reference after `@` (and `-D`'s) by its shape, without evaluating it
+  (`om_scripts::runtime::curl`): a valid variable name whole
+  (`"@$my file"`, `-D "$request and response"`), else a name and a number
+  repetition (`@$v[2]`, `-D $h[2]`; a decimal truncates). One that is
+  not set is empty (5.3: an empty variable and a missing one are the
+  same). Anything else (a calculated repetition `@$v[$i]`, a comment
+  `@$v//x`) and a file (`--data-urlencode n@file`) fail with 3 before
+  anything is sent, as does data whose variables add more than 256 MiB
+  as sent (each use, percent-encoded for `--data-urlencode`; OpenMaker's
+  choices). Whether FileMaker takes a repetition or a name
+  with spaces there is unmeasured. The
   step ends with 1629 at `-m` (else an hour), also during a DNS lookup,
   and its connect timeout is cut to that limit; in a server script
   neither outlasts the script's time limit, whatever `-m` asks (the
@@ -6520,7 +6542,9 @@ Steps
   the account steps, Open File and the other database file steps, Show/Hide
   Text Ruler and the platform-bound steps in script-steps.md 7 tier 3
   that lack a desktop handler. Windows handles Enable Touch Keyboard
-  (174, section 13.25). Other desktop platforms return error 3 for it.
+  (174, section 13.25) and Send Event for a single file (57,
+  [script-steps.md](script-steps.md) 12.3). Other desktop platforms
+  return error 3 for these steps.
 
 Writes (2026-10-29; 13.20-13.22; `scripting/host/writes.rs`, `om-provider`
 `records.rs`)

@@ -4907,6 +4907,7 @@ dependencies = [
 name = "om-author"
 version = "0.0.0"
 dependencies = [
+ "cap",
  "om-crypto",
  "om-data",
  "om-formula",
@@ -5183,6 +5184,7 @@ dependencies = [
  "om-layout",
  "om-scsu",
  "om-sql",
+ "stats_alloc",
 ]
 
 [[package]]
@@ -5233,6 +5235,7 @@ dependencies = [
  "socket2",
  "ureq 3.5.2",
  "winapi-util",
+ "windows-sys 0.52.0",
  "winsafe",
  "winx",
  "zeroize",
