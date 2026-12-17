@@ -104,9 +104,10 @@ pub(crate) struct DocumentState {
     /// this document's next paint, in its own viewport.
     popover_button_focus: Option<(u64, u64)>,
     popover_paint: PopoverPaint,
-    /// Navigation parts show over Form view's layout (`navigation_parts`):
-    /// its open popover paints over them, as `lifted_popover`.
-    lift_popover: bool,
+    /// Navigation parts show over Form view's layout (`navigation_parts`),
+    /// those above it this high: its open popover paints over them, as
+    /// `lifted_popover`.
+    lift_popover: Option<f32>,
     lifted_popover: Option<LiftedPopover>,
     /// The open popover's surface, as of the last frame.
     popover_surface: Option<egui::Id>,
@@ -938,10 +939,13 @@ struct RaisedPopover {
 
 /// Form view's open popover, which `navigation_parts` paints over the
 /// navigation parts: where the traversal reached it, the zoom layer's
-/// transform, and the wheel held from the layout under it.
+/// transform (moved down, `show_form`), the scrolled content's origin its
+/// fields are placed by (`scroll::Scroll::origin`), and the wheel held from
+/// the layout under it.
 struct LiftedPopover {
     raised: RaisedPopover,
     to_global: egui::emath::TSTransform,
+    scroll_origin: Option<(egui::Pos2, f32)>,
     wheel: Option<egui::Vec2>,
 }
 
@@ -4033,16 +4037,25 @@ fn show_form(
                     }
                 }
                 let mut raised = std::mem::take(&mut state.popover_paint);
-                if let (PopoverPaint::Defer(Some(lifted)), true) = (&raised, state.lift_popover) {
+                if let (PopoverPaint::Defer(Some(lifted)), Some(above)) =
+                    (&raised, state.lift_popover)
+                {
                     // Under navigation parts it paints after them
                     // (`navigation_parts`): they would hide its controls
-                    // past the viewport's edges.
+                    // past the viewport's edges. Zoomed, what of it lies
+                    // above the layout's top can reach past the top ones,
+                    // which stay at 100%: it moves down by that much.
+                    let down = raised_bounds(layout, state, lifted)
+                        .map_or(0.0, |rect| (-rect.top() * factor - above).max(0.0));
+                    let to_global = ui
+                        .ctx()
+                        .layer_transform_to_global(ui.layer_id())
+                        .unwrap_or_default();
                     state.lifted_popover = Some(LiftedPopover {
                         raised: *lifted,
-                        to_global: ui
-                            .ctx()
-                            .layer_transform_to_global(ui.layer_id())
-                            .unwrap_or_default(),
+                        to_global: egui::emath::TSTransform::from_translation(vec2(0.0, down))
+                            * to_global,
+                        scroll_origin: state.scroll.content_origin(),
                         wheel: wheel.take(),
                     });
                     raised = PopoverPaint::InPlace;
@@ -4070,6 +4083,20 @@ fn show_form(
                     form_canvas_click(session, state, actions);
                 }
             });
+            // The layout scrolls on to the bottom of a popover over the
+            // navigation parts: zoomed, what of it lies below the layout
+            // can reach past the bottom ones, which stay at 100%.
+            if let Some(lifted) = &state.lifted_popover {
+                if let Some(rect) = raised_bounds(layout, state, &lifted.raised) {
+                    let to_content = ui
+                        .ctx()
+                        .layer_transform_to_global(ui.layer_id())
+                        .unwrap_or_default()
+                        .inverse()
+                        * lifted.to_global;
+                    ui.expand_to_include_y((to_content * rect).bottom());
+                }
+            }
             frame.hold(ui);
         });
     state.scroll.finish(frame, &output);
@@ -4688,7 +4715,7 @@ pub(crate) fn navigation_parts(
     // The rest takes what the navigation parts leave, however little.
     let rest_top = area.top() + height(&top);
     let rest_bottom = (area.bottom() - height(&bottom)).max(rest_top);
-    state.lift_popover = true;
+    state.lift_popover = Some(rest_top - area.top());
     ui.scope_builder(
         UiBuilder::new().max_rect(Rect::from_x_y_ranges(
             area.x_range(),
@@ -4696,7 +4723,7 @@ pub(crate) fn navigation_parts(
         )),
         |ui| rest(ui, state, actions),
     );
-    state.lift_popover = false;
+    state.lift_popover = None;
     release_popover_wheel(ui, wheel);
     // In the layer's coordinates, whose origin is the area's.
     let width = finite_size(layout.width()).max(area.width());
@@ -4751,20 +4778,35 @@ pub(crate) fn navigation_parts(
         }
         if let PopoverPaint::Defer(Some(raised)) = std::mem::take(&mut state.popover_paint) {
             if let Some(rect) = raised_bounds(layout, state, &raised) {
-                paint_object(
-                    &mut ui.new_child(UiBuilder::new().max_rect(rect)),
-                    session,
-                    document,
-                    state,
-                    calc,
-                    raised.origin,
-                    raised.growth,
-                    raised.id,
-                    raised.record_index,
-                    raised.portal,
-                    actions,
-                    &mut BTreeSet::new(),
-                );
+                // The rest's scrolling does not move it: it moves into the
+                // document as far as it fits, and scrolls there where it
+                // does not. The scroll area covers no more than it shows,
+                // so that it takes the pointer from nothing else.
+                let shown = Rect::from_min_size(egui::Pos2::ZERO, area.size());
+                let view = rect.translate(fit(rect, shown)).intersect(shown);
+                egui::ScrollArea::both()
+                    .id_salt(("navigation_popover", raised.id))
+                    .auto_shrink(false)
+                    .min_scrolled_width(0.0)
+                    .min_scrolled_height(0.0)
+                    .show(&mut ui.new_child(UiBuilder::new().max_rect(view)), |ui| {
+                        let placed = Rect::from_min_size(ui.max_rect().min, rect.size());
+                        ui.set_min_size(rect.size());
+                        paint_object(
+                            &mut ui.new_child(UiBuilder::new().max_rect(placed)),
+                            session,
+                            document,
+                            state,
+                            calc,
+                            raised.origin + (placed.min - rect.min),
+                            raised.growth,
+                            raised.id,
+                            raised.record_index,
+                            raised.portal,
+                            actions,
+                            &mut BTreeSet::new(),
+                        );
+                    });
             }
         }
         state.empty_field_click = None;
@@ -4775,6 +4817,9 @@ pub(crate) fn navigation_parts(
         release_popover_wheel(ui, lifted.wheel);
         let raised = lifted.raised;
         if let Some(rect) = raised_bounds(layout, state, &raised) {
+            // Its fields scroll with the layout's (Scroll Window [To
+            // Selection]); the navigation parts' do not.
+            state.scroll.set_content_origin(lifted.scroll_origin);
             zoom::show_raised(&mut strips, lifted.to_global, area, rect, |ui| {
                 paint_object(
                     ui,
@@ -4791,6 +4836,7 @@ pub(crate) fn navigation_parts(
                     &mut BTreeSet::new(),
                 );
             });
+            state.scroll.set_content_origin(None);
         }
     }
     if let Some(focus_first) = focus_first {
@@ -4800,6 +4846,17 @@ pub(crate) fn navigation_parts(
         state.focus_first = focus_first;
     }
     clicked
+}
+
+/// How far `rect` moves to lie in `area`: back from `area`'s right and
+/// bottom edges, but never past its left and top ones.
+fn fit(rect: Rect, area: Rect) -> egui::Vec2 {
+    let axis = |d: usize| {
+        (area.max[d] - rect.max[d])
+            .min(0.0)
+            .max(area.min[d] - rect.min[d])
+    };
+    vec2(axis(0), axis(1))
 }
 
 /// Where an open popover the traversal noted paints, in its layer.

@@ -1510,12 +1510,20 @@ there. A popover Form view's rest opens paints over the parts in turn, at
 the zoom and clipped to the document's area rather than to the space
 between the parts, so its controls stay within reach
 (`zoom::show_raised`); the wheel over it scrolls its own portals but not
-the layout. A popover goes with its button: one in the body that a
+the layout. The layout scrolls on as far as that popover reaches, and
+where the zoom puts its top above the top parts it moves down by that
+much; its fields scroll with the layout's for Scroll Window [To
+Selection]. A popover goes with its button: one in the body that a
 navigation part's button opens stays at 100% with the part, and the
-other way round (OpenMaker's choice). A navigation part's objects stack
-in the layout's attach order, as Form view's do. Their fields come after
-the rest's in paint order, which decides Tab's order on a layout with no
-tab order of its own.
+other way round (OpenMaker's choice); one in the other navigation part
+stays with that part, which Table view can leave out
+([#2413](https://github.com/OpenMaker-Dev/openmaker/issues/2413)). A
+popover a part opens does not scroll with the rest: it moves into the
+document as far as it fits, and scrolls there where it does not
+(OpenMaker's choice). A navigation part's objects stack in the layout's
+attach order, as Form view's do. Their fields come after the rest's in
+paint order, which decides Tab's order on a layout with no tab order of
+its own.
 
 Table view draws its grid, header and scroll areas in the zoomed layer too,
 whatever the layout (the grid is the found set's), so column widths, rows
