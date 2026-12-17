@@ -375,7 +375,9 @@ have not been read back from a file FileMaker saved [U].
 - **Not measured** [U]: how the header, footer and bottom navigation
   parts' objects behave when the table scrolls sideways (the measured
   parts held no objects), whether Tab reaches the parts' fields, and the
-  pages of web viewers in them.
+  pages of web viewers in them. Nor whether Form and List view keep the
+  navigation parts at 100% and in place, as Layout part types says
+  navigation parts are; only Table view was measured.
 
 ### 4.3 Parts
 

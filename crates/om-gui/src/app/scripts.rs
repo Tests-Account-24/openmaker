@@ -3821,7 +3821,7 @@ impl OpenMakerApp {
                 // buffers. An Insert left in the field needs a buffer too,
                 // or the redraw discards it before the user's save.
                 for &cell in &draft.typed {
-                    let original = if inserts_only {
+                    let (original, scripted) = if inserts_only {
                         let Some(entry) = draft.inserted.get(&cell) else {
                             continue;
                         };
@@ -3834,9 +3834,16 @@ impl OpenMakerApp {
                         }) {
                             continue;
                         }
-                        entry.original.as_str()
+                        // The entry is a change from Set Field's assignment
+                        // it replaced, even when it equals the stored text
+                        // ([#1869](https://github.com/OpenMaker-Dev/openmaker/issues/1869)).
+                        let assigned = draft.assigned_inputs.get(&cell);
+                        (
+                            entry.original.as_str(),
+                            assigned.map(|value| value.clone().unwrap_or_default()),
+                        )
                     } else {
-                        ""
+                        ("", None)
                     };
                     let field = crate::document::RelatedField {
                         layout: u64::from(*layout),
@@ -3855,6 +3862,7 @@ impl OpenMakerApp {
                         occurrence,
                         draft.version,
                         original,
+                        scripted,
                         value,
                     );
                 }
@@ -5849,7 +5857,7 @@ mod queued_window_tests {
                 };
                 app.w
                     .document
-                    .put_related_edit(related, 2, None, "old", "typed");
+                    .put_related_edit(related, 2, None, "old", None, "typed");
                 let mut window = crate::scripting::window::Window::default();
                 window.adopt(app.window_state());
                 let update = window.take_update(true).unwrap();
@@ -6140,7 +6148,7 @@ mod queued_window_tests {
             app.with_window(2, |app| {
                 app.w
                     .document
-                    .put_related_edit(field, 2, None, "old", value);
+                    .put_related_edit(field, 2, None, "old", None, value);
                 app.sync_related_edits();
                 app.w.uncommitted.as_ref().unwrap().2.related_input()
             })

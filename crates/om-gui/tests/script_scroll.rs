@@ -18,6 +18,9 @@ struct Provider {
     editable: bool,
     header: bool,
     duplicate: bool,
+    /// A top navigation part, and Code in a popover a button in the body
+    /// opens.
+    navigation: bool,
 }
 fn field_name(index: usize) -> String {
     if index == 0 {
@@ -281,6 +284,44 @@ impl DataProvider for Provider {
                 ..Default::default()
             });
         }
+        let mut root: Vec<u64> = (1..=self.columns as u64).chain([1000, 1001]).collect();
+        if self.navigation {
+            let bounds = |left, top, right, bottom| {
+                Some(Rect {
+                    left,
+                    top,
+                    right,
+                    bottom,
+                    ..Default::default()
+                })
+            };
+            fields[0].parent = Some(2000);
+            fields[0].bounds = bounds(10.0, 10.0, 290.0, 40.0);
+            fields.push(LayoutObject {
+                id: 2000,
+                object_type: 15,
+                children: vec![1],
+                popover: Some(om_layout::PopoverObject {
+                    button_key: 2001,
+                    ..Default::default()
+                }),
+                bounds: bounds(600.0, 25.0, 920.0, 75.0),
+                ..Default::default()
+            });
+            fields.push(LayoutObject {
+                id: 2001,
+                object_type: 14,
+                text: Some("Code panel".into()),
+                popover_button: Some(om_layout::PopoverButtonObject {
+                    popover_key: 2000,
+                    ..Default::default()
+                }),
+                bounds: bounds(600.0, 80.0, 750.0, 110.0),
+                ..Default::default()
+            });
+            root.retain(|id| *id != 1);
+            root.extend([2001, 2000]);
+        }
         if self.header {
             // The selected Code is fixed; only Field 02 repeats with the body.
             fields[0].bounds.as_mut().unwrap().top = 15.0;
@@ -297,7 +338,17 @@ impl DataProvider for Provider {
                     table_alias_key: 5,
                     ..Default::default()
                 }),
-                parts: if self.header {
+                parts: if self.navigation {
+                    let part = |id, part_type, top, height| Part {
+                        id,
+                        part_type,
+                        top,
+                        height,
+                        ..Default::default()
+                    };
+                    let height = 30.0 + self.columns as f64 * 45.0;
+                    vec![part(2, 12, 0.0, 20.0), part(1, 4, 20.0, height)]
+                } else if self.header {
                     vec![
                         Part {
                             id: 2,
@@ -324,7 +375,7 @@ impl DataProvider for Provider {
                     }]
                 },
                 objects: ObjectStore {
-                    root: (1..=self.columns as u64).chain([1000, 1001]).collect(),
+                    root,
                     objects: fields,
                     ..Default::default()
                 },
@@ -368,6 +419,7 @@ fn open_parts(
         editable,
         header,
         duplicate: false,
+        navigation: false,
     }));
     common::fill(&mut app, "Path", "fmnet:/scroll.invalid/Scroll.fmp12");
     common::click(&mut app, "Open");
@@ -485,6 +537,50 @@ fn scroll_window_selection_returns_to_the_current_field_in_virtualized_views() {
     }
 }
 
+/// A field in a popover the layout opens, which paints over its navigation
+/// parts (#981), still scrolls with the layout for Scroll Window [To
+/// Selection].
+#[test]
+fn scroll_window_selection_reaches_a_field_in_a_popover_over_navigation_parts() {
+    let mut app = common::harness(Box::new(Provider {
+        requests: Requests::default(),
+        columns: 30,
+        rich: true,
+        editable: true,
+        header: false,
+        duplicate: false,
+        navigation: true,
+    }));
+    common::fill(&mut app, "Path", "fmnet:/scroll.invalid/Scroll.fmp12");
+    common::click(&mut app, "Open");
+    assert_eq!(common::loaded_record_number(&mut app), "1");
+    common::click(&mut app, "Form View");
+    app.get_by_role_and_label(egui::Role::Button, "Code panel")
+        .click();
+    common::wait_for_value(&mut app, "Row 0001");
+    let code_shown = |a: &common::App| {
+        a.query_all(By::new().role(egui::Role::TextInput).label("Code"))
+            .any(|n| {
+                let rect = n.rect();
+                rect.top() >= 0.0 && rect.bottom() <= a.ctx.viewport_rect().bottom()
+            })
+    };
+    // Go to Field [Code], Scroll Window [End], Pause, Scroll Window [To
+    // Selection].
+    common::open_menu(&mut app, "Scripts");
+    common::click(&mut app, "Scroll Active Field");
+    common::wait_for_label(&mut app, "Continue");
+    common::wait_until(&mut app, "the end of the layout", |a| !code_shown(a));
+    common::click(&mut app, "Continue");
+    common::wait_for_label(&mut app, "Scroll result");
+    app.get_by_label("scroll:0");
+    common::click(&mut app, "OK");
+    common::wait_until(&mut app, "active field script finished", |a| {
+        !a.state().script_running()
+    });
+    common::wait_until(&mut app, "Code in view again", code_shown);
+}
+
 #[test]
 fn scroll_window_background_and_frozen_background_effects_reach_only_their_owner() {
     for name in ["Background Scroll", "Frozen Background Scroll"] {
@@ -510,6 +606,7 @@ fn open_header_duplicates(columns: usize) -> common::App {
         editable: true,
         header: true,
         duplicate: true,
+        navigation: false,
     }));
     common::fill(&mut app, "Path", "fmnet:/scroll.invalid/Scroll.fmp12");
     common::click(&mut app, "Open");

@@ -238,12 +238,16 @@ pub(crate) fn record_values(
                     let inexact = values.inexact_styles.get_or_insert_with(Default::default);
                     Arc::make_mut(inexact).insert((def.id, rep));
                 }
-            } else if def.value_type == ValueType::Text {
-                // An absent cell is empty. A stored Text cell that neither
-                // decoder could read must instead fail a calculation that
-                // asks for it, even when the row came from a cached page.
-                let unreadable = values.unreadable_cells.get_or_insert_with(Default::default);
-                Arc::make_mut(unreadable).insert((def.id, rep));
+            } else {
+                // An absent cell is empty. A stored cell that neither decoder
+                // could read is not: a lookup refuses to copy it as empty.
+                values.set_unread(def.id, rep);
+                if def.value_type == ValueType::Text {
+                    // A stored Text cell must also fail a calculation that
+                    // asks for it, even when the row came from a cached page.
+                    let unreadable = values.unreadable_cells.get_or_insert_with(Default::default);
+                    Arc::make_mut(unreadable).insert((def.id, rep));
+                }
             }
         }
     }

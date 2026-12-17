@@ -2307,10 +2307,28 @@ and report reads, and hosted files.
 
 Switching to [keyboard or dialog input](https://github.com/OpenMaker-Dev/openmaker/issues/1870)
 on the same cell can make a later total use the stored price again.
-This is unmeasured in both clients. OpenMaker stops at
+This is unmeasured in both clients.
 [Insert Calculated Result](https://github.com/OpenMaker-Dev/openmaker/issues/1869)
-on that same cell after Set Field. FileMaker Pro accepted 17 and kept
-the earlier Sum of 44. Deleting a row from the
+with Select on that same cell after Set Field is an entry over the
+assignment. In FileMaker Pro 26.1.1, after Set Field changed 7 to 11
+and Sum gave 44, inserting 17 returned 0. Sum stayed at 44 while a
+first Min gave 17 and List showed 33 and 17, before and after moving
+to row 1. Revert restored the stored prices. OpenMaker gives the same
+readings. Only a Sum read between the two steps was measured. For
+other reading orders, and for Count, Max and Average after the
+insert, OpenMaker infers the rule above: a total read before the
+insert keeps that reading, also in OnObjectSave, and one first read
+after it takes the inserted value. Commit storing the 17, Insert Text
+with Select in place of the step, and typing after the insert are
+inferred. After such typing, a total first read takes the typed
+value. An insert equal to the stored price is still a change from
+the assignment, so the window keeps it and a commit stores it. A
+clear before the insert is refused (below). A keyboard clear after
+the insert leaves Sum and Count at their earlier readings but drops
+the row's Sum from Average, which then reads 13 where sharing Sum and
+Count would give 17
+([#2452](https://github.com/OpenMaker-Dev/openmaker/issues/2452)).
+Deleting a row from the
 [Records menu](https://github.com/OpenMaker-Dev/openmaker/issues/1817)
 does not restart the readings. That case is unmeasured in FileMaker Pro.
 See the [saved-row readings](re/script-runtime.md#aggregates-while-editing-a-saved-portal-row).
@@ -2328,17 +2346,39 @@ the edited value immediately.
 
 The parent's RecordOpenState becomes 2 and returns to 0 on commit or
 revert. OnObjectSave sees the inserted amount directly. For a plain
-Number it sees the saved amount in Sum. OpenMaker requires the account
-to be able to edit every child record and the target field.
+Number with no earlier Set Field to the same field, it sees the saved
+amount in Sum. After such an assignment Sum follows the inferred
+first-reading rule above instead: with 6 set to 12, Sum read at 51 and
+5 inserted, OnObjectSave sees 51 rather than the stored total of 45.
+OpenMaker requires the account to be able to edit every child record
+and the target field.
 
 On the same saved row, [Insert Calculated Result](https://github.com/OpenMaker-Dev/openmaker/issues/1581)
-can follow a Set Field assignment to one other Number. That field
-must be editable, non-global and reached through the same occurrence.
-It must have one repetition, no validation and either no auto-enter
-calculation or the default above.
+can follow a Set Field assignment to one other Number, or a nonempty
+assignment to the
+[same Number](https://github.com/OpenMaker-Dev/openmaker/issues/1869).
+The assigned field must be editable, non-global and reached through
+the same occurrence. It must have one repetition, no validation and
+either no auto-enter calculation or the default above. The same
+Number must have no auto-enter calculation, since the default's
+readings after both steps are unmeasured. OpenMaker also refuses the
+insert after Set Field cleared the same Number (3), which is
+unmeasured in FileMaker Pro. A Sum read after the clear and a Count
+read after the insert would need Average to keep the row out of its
+sum but in its count. A saved row gives Average a single value, so
+OpenMaker cannot keep the two apart
+([#2452](https://github.com/OpenMaker-Dev/openmaker/issues/2452)).
 Both edits commit or revert together. OpenMaker refuses other
-existing drafts, a changed match key or a row whose position no
-longer matches its identity (3).
+existing drafts (3), such as assignments to two fields, a
+[second insert](https://github.com/OpenMaker-Dev/openmaker/issues/2317)
+into the row after a script selects it again, or a value the user
+typed there. A second insert into the field the first left entered
+writes through that field's editor instead, as an insert into a field
+entered on a saved portal row does ([status](#status-2026-10-29)). It
+clears the assignment, so later typing is compared with the stored
+price. It also refuses a
+changed match key or a row whose position no longer matches its
+identity (3).
 
 On a selected portal row, OpenMaker refuses an empty or
 [invalid result](https://github.com/OpenMaker-Dev/openmaker/issues/2261)
