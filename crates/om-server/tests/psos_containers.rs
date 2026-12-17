@@ -375,6 +375,18 @@ fn scripts() -> Vec<Script> {
             ],
         ),
         script(
+            29,
+            "Styled",
+            vec![
+                on(86, true),
+                go_to_record(1),
+                set_photo(r#"TextColor ( "Red" ; RGB ( 255 ; 0 ; 0 ) )"#),
+                set_variable("$e", "Get ( LastError )"),
+                ScriptStep::new(75),
+                exit_with("$e & \"|\" & Get ( LastError ) & \"|\" & GetAsText ( Tasks::Photo )"),
+            ],
+        ),
+        script(
             24,
             "Transaction reverted",
             vec![
@@ -599,8 +611,9 @@ fn truncating_and_deleting_all_records_release_every_reference() {
 /// Set Field puts data into the library with its commit, as FileMaker
 /// Server's engine stores it (script oracle s34-containers-setfield and
 /// -extensions): a new member counted once, the same data deduplicated, a
-/// copy of the table's value one more reference, text kept as text, a
-/// cleared value released; nothing for a revert or a failed save.
+/// copy of the table's value one more reference, text kept as text,
+/// styled text refused, a cleared value released; nothing for a revert or
+/// a failed save.
 #[test]
 fn set_field_stores_container_data_with_the_commit() {
     let file = TempFile::from_tree("containers-set", &with_photo());
@@ -629,6 +642,11 @@ fn set_field_stores_container_data_with_the_commit() {
     // Text stays text: no member.
     assert_eq!(run(&mut client, 19), "0|hello|5|aGVsbG8=\r\n|0");
     assert_eq!(member_state(&mut client, 4).1, vec![1, 3]);
+
+    // Text with character styles is refused (#1990): record 1 keeps
+    // its reference.
+    assert_eq!(run(&mut client, 29), "3|0|photo2.png");
+    assert_eq!(member_state(&mut client, 1), (Some(2), vec![1, 3], Some(3)));
 
     // Clearing record 1 releases its reference.
     assert_eq!(run(&mut client, 20), "0||0||1");

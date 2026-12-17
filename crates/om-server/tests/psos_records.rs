@@ -2449,6 +2449,33 @@ fn a_calculation_over_a_cell_the_server_cannot_read_is_refused() {
     assert_eq!(stored(&mut client, 1, MEMO), memo);
 }
 
+/// Set Field of text with character styles into a record's field is 3,
+/// the field keeping its value, since the server's writes store text
+/// alone; a global keeps the styled value for the session
+/// ([#1990](https://github.com/OpenMaker-Dev/openmaker/issues/1990)).
+#[test]
+fn a_styled_value_is_refused_in_a_record_and_kept_in_a_global() {
+    let mut root = tree();
+    let red = r#"TextColor ( "Red" ; RGB ( 255 ; 0 ; 0 ) )"#;
+    let steps = vec![
+        fixture::on(86, true),
+        fixture::set_field(NAME, red),
+        set_var("$name", "Get ( LastError )"),
+        fixture::set_field(fixture::SETTING, red),
+        exit_with(
+            r#"$name & "|" & Get ( LastError ) & "|" & Tasks::Name & "|" & PatternCount ( GetAsCSS ( Tasks::Setting ) ; "FF0000" )"#,
+        ),
+    ];
+    root.put(
+        &[&[17], &[5], &uint_segment(8)],
+        script(8, "Styled", steps).encode(),
+    );
+    let file = TempFile::from_tree("psos-styled-value", &root);
+    let port = server::start(&file);
+    let (mut client, _) = server::logged_in(port, "client");
+    assert_eq!(run(&mut client, 8).1, "3|0|Write tests|1");
+}
+
 /// A new record's looked-up value read before its commit (#474) is not
 /// entered: a Set Field that clears it clears it, and the commit, which
 /// keeps a value a script set over a lookup, stores it empty.

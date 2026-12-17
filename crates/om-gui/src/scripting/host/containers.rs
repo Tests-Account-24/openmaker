@@ -556,6 +556,7 @@ impl WorkerHost<'_> {
                 single_field_step: false,
                 assignments: None,
                 assigned_history: None,
+                styled: Default::default(),
             })
             .map_err(|e| self.failed(e))?;
         for (index, draft) in open.related.iter().enumerate() {
@@ -595,6 +596,7 @@ impl WorkerHost<'_> {
                     single_field_step: false,
                     assignments: None,
                     assigned_history: None,
+                    styled: Default::default(),
                 })
                 .map_err(|e| self.failed(e))?;
             if record.is_none() {

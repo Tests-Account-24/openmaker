@@ -21,7 +21,9 @@
 //! ([`DataError::code`]).
 mod date_self;
 mod formatting;
-pub use formatting::{StoredCell, StoredFormatting, StoredRuns, WrittenRuns, WrittenStyle};
+pub use formatting::{
+    new_style, StoredCell, StoredFormatting, StoredRuns, WrittenRuns, WrittenStyle,
+};
 mod global_evaluate;
 mod global_text_input;
 mod global_text_self;
@@ -922,6 +924,10 @@ pub struct WriteContext {
     pub other_globals: Option<OtherGlobalValues>,
     /// The character runs of the written record's stored text cells.
     pub stored_formatting: Option<StoredFormatting>,
+    /// Cells this write sets that a script step gave text with character
+    /// styles, by cell (#1990): the write stores their runs as it stores a
+    /// calculation's new styles, under the same rules, or refuses.
+    pub styled: BTreeMap<u64, om_calc::Text>,
 }
 
 impl WriteContext {
@@ -7065,8 +7071,11 @@ impl RecordPlan {
         } else {
             self.ordered_auto_entries(changes).collect()
         };
+        // Styled text the same as the stored text still has its runs
+        // compared with the stored ones below.
         if mode == WriteMode::Update
             && dirty.is_empty()
+            && environment.context.styled.is_empty()
             && !self.counts_plain_assignment(changes, entry)
             && !self.clears_named_number(changes, entry)
             && !history_edit
@@ -7085,6 +7094,9 @@ impl RecordPlan {
                 probed,
             });
         }
+        // Cells an auto-entered variable replaced, whose plain value drops
+        // the runs a script step gave the text it replaced (#1990).
+        let mut entered = BTreeSet::new();
         for (id, field) in &self.fields {
             if entry.skip_auto_enter {
                 break;
@@ -7123,6 +7135,7 @@ impl RecordPlan {
                             }
                         };
                     evaluated.insert(*id);
+                    entered.insert(*id);
                     assign(&mut row, &mut dirty, *id, value.clone());
                 }
             }
@@ -7184,6 +7197,42 @@ impl RecordPlan {
         }
         let mut formatting = BTreeMap::new();
         let mut formatted = BTreeSet::new();
+        // A script step's text with character styles (#1990) keeps the
+        // runs a calculation's result could keep, and later formulas read
+        // the cell with them. An auto-entered variable, formula or lookup
+        // that replaces the cell replaces its runs.
+        if let Some(marks) = session.marks.as_mut() {
+            for (cell, styled) in &environment.context.styled {
+                if entered.contains(cell) {
+                    continue;
+                }
+                let field = self.cell_field(*cell).map(|(id, _)| &self.fields[&id]);
+                let (Some(field), Some(Some(text))) = (field, changes.get(cell)) else {
+                    return Err(DataError::with_code(
+                        error::UNAVAILABLE,
+                        "Character formatting was given for a field this write does not set. \
+                         No values were changed.",
+                    ));
+                };
+                let before = existing.get(cell).map_or("", String::as_str);
+                let value = Value::Text(styled.clone());
+                let text_field = field.data_type == DataType::Text;
+                let runs = marks
+                    .written(
+                        stored_formatting,
+                        *cell,
+                        (&value, text),
+                        (before, &row),
+                        text_field,
+                    )
+                    .map_err(|e| {
+                        DataError::with_code(error::UNAVAILABLE, e.message(&field.name))
+                    })?;
+                if let Some(runs) = runs {
+                    formatting.insert(*cell, runs);
+                }
+            }
+        }
         let mut dates = if preview
             .is_some_and(|needed| !self.date_limits().any(|(id, _)| needed.contains(&id)))
         {
@@ -7298,6 +7347,7 @@ impl RecordPlan {
                                 ));
                             }
                             assign(&mut row, &mut dirty, *id, value.clone());
+                            formatting.remove(id);
                         }
                     }
                     _ => {
@@ -7449,6 +7499,7 @@ impl RecordPlan {
                                 })?;
                         }
                         assign(&mut row, &mut dirty, *id, value);
+                        formatting.remove(id);
                     }
                     Ok(None) => {}
                     Err(_) if !validate => {
@@ -7509,6 +7560,7 @@ impl RecordPlan {
                         }
                         for (cell, value) in updates {
                             assign(&mut row, &mut dirty, cell, value);
+                            formatting.remove(&cell);
                             if dirty.contains(&cell) {
                                 dirty.insert(*id);
                             }
@@ -7688,9 +7740,10 @@ impl RecordPlan {
                             .map_err(|e| {
                                 DataError::with_code(error::UNAVAILABLE, e.message(&field.name))
                             })?;
-                        if let Some(runs) = runs {
-                            formatting.insert(*id, runs);
-                        }
+                        match runs {
+                            Some(runs) => formatting.insert(*id, runs),
+                            None => formatting.remove(id),
+                        };
                     } else if let Some(text) = typed.as_text().filter(|text| !text.is_plain()) {
                         formatted.insert(*id);
                         if mode == WriteMode::Create {
@@ -7710,6 +7763,7 @@ impl RecordPlan {
                     {
                         continue;
                     }
+                    formatting.remove(id);
                     String::new()
                 }
                 Err(_) if !validate => {
@@ -12495,6 +12549,7 @@ mod tests {
             file_variables: None,
             other_globals: None,
             stored_formatting: None,
+            styled: BTreeMap::new(),
         };
         let created = write(known.clone(), WriteMode::Create).unwrap();
         assert_eq!(
@@ -13695,6 +13750,59 @@ mod tests {
             |limit| plan.prepare(WriteMode::Update, &existing, &changes, &with_budget(limit));
         assert_eq!(update(1).err().unwrap().code, Some(7));
         assert_eq!(update(2).err().unwrap().code, Some(507));
+    }
+
+    /// A replacing auto-entry that gives back its stored red text over a
+    /// script's blue value (#1990) leaves the cell as stored, and a later
+    /// formula reads the cell with its stored run, not plain.
+    #[test]
+    fn a_replacement_back_to_stored_text_keeps_its_runs_for_later_formulas() {
+        use om_calc::{CharStyle, Text};
+
+        const RED: u32 = 7;
+        let mut table = table();
+        table.fields.retain(|f| f.id == 1);
+        table.fields.extend([
+            field(2, FieldKind::Normal, DataType::Text, 0, 0x88, 0),
+            field(14, FieldKind::Calculation, DataType::Text, 0, 0, 0),
+        ]);
+        let formulas = [(2, 5, "Left ( Field1 ; 5 )"), (14, 5, "Field2 & Field1")];
+        let plan = plan_of(&table, &formulas, &[]).unwrap();
+        let red = WrittenStyle::Color(0xff_0000);
+        let stored = BTreeMap::from([
+            (1, StoredCell::Runs(vec![(0..5, RED)])),
+            (2, StoredCell::Runs(vec![(0..5, RED)])),
+            (14, StoredCell::Runs(vec![(0..10, RED)])),
+        ]);
+        let stored = StoredFormatting::new(stored, 100).with_calculated_styles([(RED, red)].into());
+        let colored = |text: &str, rgb| {
+            let style = CharStyle {
+                color: Some(rgb),
+                ..CharStyle::default()
+            };
+            Text::styled(text, style)
+        };
+        let mut env = environment();
+        env.context.stored_formatting = Some(stored);
+        env.context.styled = BTreeMap::from([
+            (1, colored("Apple!", 0xff_0000)),
+            (2, colored("Hello", 0xff)),
+        ]);
+        let existing = BTreeMap::from([
+            (1, "Apple".into()),
+            (2, "Apple".into()),
+            (14, "AppleApple".into()),
+        ]);
+        let changes = BTreeMap::from([(1, Some("Apple!".into())), (2, Some("Hello".into()))]);
+        let prepared = plan
+            .prepare(WriteMode::Update, &existing, &changes, &env)
+            .unwrap();
+        assert!(!prepared.formatting.contains_key(&2));
+        assert_eq!(decoded(&prepared, 14).as_deref(), Some("AppleApple!"));
+        assert_eq!(
+            prepared.formatting[&14],
+            [(0..5, Some(WrittenStyle::Stored(RED))), (5..11, Some(red))]
+        );
     }
 
     /// A ladder of unstored calculations that each read both of the level

@@ -1549,11 +1549,37 @@ leaves the stored bytes untouched. The masks follow
 [observed record cells](re/auto-entry.md#a-styled-previous-value).
 FileMaker Pro's handling of these client writes is unmeasured.
 
+Set Field, and the desktop steps that write a calculated value the same
+way, keep such a color or size on the current record's Text field
+([#1990](https://github.com/OpenMaker-Dev/openmaker/issues/1990)). The
+commit stores the value's runs as it stores a calculation's result,
+under the same rules, and the formulas it computes after read the cell
+with them; an auto-entered value that replaces the text, such as a
+modification account name, replaces its runs too, and one that gives
+back the stored text leaves the stored runs, which later formulas read.
+A script's own reads before the commit see the text alone
+([#2391](https://github.com/OpenMaker-Dev/openmaker/issues/2391)). The
+step returns 3 and leaves the field as it was for a style these rules
+refuse, for the stored text in other styles, and for styled text into a
+global, a related field or a non-Text field, a container field among
+them, or inside a script's transaction
+([#2390](https://github.com/OpenMaker-Dev/openmaker/issues/2390)). A
+global's session value is text alone, so a styled global set to itself
+is refused too rather than stripped of its styles. A related field or
+portal row's record is found only when the step writes it, so styled
+text there is refused even when that record already holds it. The commit
+refuses styled text in a record of another file's table. Writing back
+the text and styles the current record's cell stores leaves it as it is.
+Insert Calculated Result still stores its value's text alone
+([#2389](https://github.com/OpenMaker-Dev/openmaker/issues/2389)).
+Claris documents that a field stores formatted text; that Set Field
+stores these runs as the calculations above do is inferred.
+
 These return error 3 and write nothing:
 
 - any other new style, including a font, bold, or a color and size on
   the same run. Non-Text fields and OpenMaker Server's own script
-  writes still refuse all new styles;
+  writes, its Set Field among them, still refuse all new styles;
 - a style of any kind, a color or size included, on a value New Record
   gave a non-replacing auto-entry that a held new record keeps (above),
   whether its formula set it or kept it from another field's result: the

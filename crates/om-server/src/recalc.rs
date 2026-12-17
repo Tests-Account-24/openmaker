@@ -327,6 +327,7 @@ fn clock_environment(account: &str, uuid: String, now: &jiff::Zoned) -> RecordEn
             file_variables: None,
             other_globals: None,
             stored_formatting: None,
+            styled: Default::default(),
         },
         timestamp,
         date,

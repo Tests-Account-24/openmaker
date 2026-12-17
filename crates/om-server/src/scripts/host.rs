@@ -2185,6 +2185,7 @@ impl ServerHost {
             file_variables: None,
             other_globals: None,
             stored_formatting: None,
+            styled: Default::default(),
         }
     }
 
@@ -3012,11 +3013,18 @@ impl ServerHost {
             return Ok(());
         }
         let cell = cell_id(field.field, field.repetition).ok_or(HostError::Unsupported)?;
+        let container = def.data_type == DataType::Container;
+        // The server's record writes store text alone, so text with
+        // character styles is refused before anything changes rather than
+        // stored plain, in a container field too, whose data it would
+        // replace (#1990). A global above keeps the styled value.
+        if !matches!(value, Value::Container(_)) && !value.to_text(&self.cx()).is_plain() {
+            return Err(ErrorCode::UNAVAILABLE.into());
+        }
         // Checked before a container's data is held for the edit: a
         // refused step leaves nothing in the session (`open_current`
         // checks again).
         self.require_edit()?;
-        let container = def.data_type == DataType::Container;
         let mut stored = if container {
             // Data, a reference or text ([`containers`]).
             self.container_text(table, &value)

@@ -115,6 +115,7 @@ fn write(
         single_field_step: false,
         assignments: None,
         assigned_history: None,
+        styled: Default::default(),
     })
 }
 fn text(page: &RecordPage, id: i64, field: &str) -> Option<String> {
@@ -473,6 +474,7 @@ fn typed_script_cell_keeps_data_entry_validation_and_refuses_before_effects() {
         single_field_step: false,
         assignments: None,
         assigned_history: None,
+        styled: Default::default(),
     });
     assert_eq!(result.unwrap_err().code, Some(3));
     assert_eq!(effects(&h), before);

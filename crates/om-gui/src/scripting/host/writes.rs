@@ -18,9 +18,14 @@
 //! - a related field writes the active portal row's record, else the
 //!   first related record, else creates one when the relationship allows
 //!   it ([`super::portals`]); the related records are committed with the
-//!   current record.
+//!   current record;
+//! - text with character styles keeps them in the current record's Text
+//!   field when the record writer can store them on new text (a color
+//!   alone or a size alone, `rules::new_style`); any other style, and
+//!   styled text into another field, is 3 at the step (#1990).
 
-use om_data::calc::Value;
+use om_data::calc::eval::CalcHost;
+use om_data::calc::{Ctx, Text, Value};
 use om_data::host::FieldClass;
 use om_data::runtime::{ErrorCode, FieldRef, HostError, HostResult, Mode};
 
@@ -254,9 +259,9 @@ impl WorkerHost<'_> {
         let direct_set_field = assignment == Assignment::SetField;
         let Some(mut schema) = self.schema().cloned() else {
             // Without a calculation schema only the layout's own fields
-            // are known, by name.
+            // are known, by name, and written as text.
+            let text = self.schemaless_text(value)?;
             let name = self.field_name(field)?;
-            let text = self.text(value);
             return self.set_named(&name, text);
         };
         if schema.field(field.occurrence, field.field).is_none() {
@@ -289,10 +294,9 @@ impl WorkerHost<'_> {
         }
         // A stored time or timestamp keeps its spelling only in a field of
         // its own type or text (`Value::parsed_for_field`).
-        let mut text = match value.parsed_for_field(def.value_type) {
-            Some(parsed) => self.text(&parsed),
-            None => self.text(value),
-        };
+        let parsed = value.parsed_for_field(def.value_type);
+        let written = parsed.as_ref().unwrap_or(value);
+        let mut text = self.text(written);
         if def.global {
             // A global field holds this session's value, in Browse and
             // Find mode alike (it takes no criterion, script-runtime.md
@@ -301,6 +305,12 @@ impl WorkerHost<'_> {
             // fields").
             if def.value_type == om_data::calc::ValueType::Container {
                 return Err(ErrorCode(FIELD_LOCKED).into());
+            }
+            // The session's global values are text alone (#2390), so text
+            // with character styles is refused, even the global's own,
+            // whose styles a plain session value would drop.
+            if !self.styled_text(written).is_plain() {
+                return Err(ErrorCode::UNAVAILABLE.into());
             }
             self.p()
                 .set_global(table, def.id, repetition, &text)
@@ -329,6 +339,12 @@ impl WorkerHost<'_> {
         }
         let related = self.is_related(field.occurrence);
         if def.value_type == om_data::calc::ValueType::Container {
+            // Text with character styles is no container data and would
+            // replace the field's data as plain text: refused before the
+            // field changes (#1990).
+            if !matches!(value, Value::Container(_)) && !self.styled_text(value).is_plain() {
+                return Err(ErrorCode::UNAVAILABLE.into());
+            }
             // Container data is written through the field's library, not
             // as text (containers.md).
             if repetition > 1 {
@@ -344,6 +360,32 @@ impl WorkerHost<'_> {
                 return self.set_related_container(field, table, data);
             }
             return self.set_container(&def.name, value.clone());
+        }
+        // The record writer stores styles on the current record's Text
+        // fields only, and a script's transaction would hold them with its
+        // latest write alone (`DataProvider::write_record`). A history
+        // assignment below writes its own style. The commit compares the
+        // current record's styles with its stored cell, a new record's
+        // with none. A related field or portal row's record is found only
+        // when it is written below, so its styled text is not compared
+        // with another record's cell and is refused even if it matches.
+        let state = &self.s.file.window.state;
+        let elsewhere = related || target.is_some();
+        let saved = state
+            .record
+            .filter(|_| !state.uncommitted.new && !elsewhere);
+        let styled = self.new_styles(written, |host| {
+            saved
+                .and_then(|record| u64::try_from(record).ok())
+                .and_then(|record| host.stored_values(table, record))
+                .and_then(|stored| stored.get(def.id, repetition).cloned())
+        });
+        if !matches!(styled, Ok(None))
+            && (def.value_type != om_data::calc::ValueType::Text
+                || elsewhere
+                || self.s.file.transaction.is_some())
+        {
+            return Err(ErrorCode::UNAVAILABLE.into());
         }
         let cell = cell_of(def.id, repetition);
         if !cfg!(any(target_os = "ios", target_os = "android"))
@@ -498,6 +540,16 @@ impl WorkerHost<'_> {
         if let Some(assignment) = &assigned {
             text = assignment.text().to_owned();
         }
+        let styled = match assigned {
+            Some(_) => None,
+            None => styled?,
+        };
+        if styled
+            .as_ref()
+            .is_some_and(|styled| styled.as_str() != text)
+        {
+            return Err(HostError::Unsupported);
+        }
         window
             .set_cell(
                 provider,
@@ -510,7 +562,63 @@ impl WorkerHost<'_> {
         if assigned.is_some() {
             window.state.uncommitted.assigned_history = assigned;
         }
+        if let Some(styled) = styled {
+            window.state.uncommitted.styled.insert(cell, styled);
+        }
         Ok(())
+    }
+
+    /// `value`'s text with its character styles, as [`Self::text`] gives
+    /// its text.
+    fn styled_text(&self, value: &Value) -> Text {
+        value.to_text(&Ctx::new(CalcHost::locale(self), CalcHost::today(self)))
+    }
+
+    /// The text `value` gives a layout field written by name with no
+    /// calculation schema, which takes text alone: text with character
+    /// styles is refused (3) rather than saved plain (#1990). A Find
+    /// criterion takes the text.
+    pub(super) fn schemaless_text(&self, value: &Value) -> HostResult<String> {
+        if self.s.file.window.state.mode != Mode::Find && !self.styled_text(value).is_plain() {
+            return Err(ErrorCode::UNAVAILABLE.into());
+        }
+        Ok(self.text(value))
+    }
+
+    /// The styled text `value` gives a field for its commit to write
+    /// (`ScriptWrite::styled`, #1990), compared with what the field holds,
+    /// read by `held` only for styled text: `None` for text with no styles,
+    /// or the text and styles it holds, which a write leaves as they are.
+    /// Refused (3): the held text in other styles, as a calculation that
+    /// changes only the formatting of its text is (record-writes.md), and
+    /// a style the record writer cannot store on new text
+    /// (`rules::new_style`).
+    fn new_styles(
+        &mut self,
+        value: &Value,
+        held: impl FnOnce(&mut Self) -> Option<Value>,
+    ) -> HostResult<Option<Text>> {
+        let styled = self.styled_text(value);
+        if styled.is_plain() {
+            return Ok(None);
+        }
+        if let Some(held) = held(self) {
+            let held = self.styled_text(&held);
+            if held == styled {
+                return Ok(None);
+            }
+            if held.as_str() == styled.as_str() {
+                return Err(ErrorCode::UNAVAILABLE.into());
+            }
+        }
+        let writable = styled
+            .styled_runs()
+            .iter()
+            .all(|(_, style)| om_data::rules::new_style(style).is_some());
+        if !writable {
+            return Err(ErrorCode::UNAVAILABLE.into());
+        }
+        Ok(Some(styled))
     }
 
     /// Write `text` into field `name` of the layout's table (the insert,
