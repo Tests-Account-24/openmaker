@@ -1184,7 +1184,7 @@ fn main() {
             .with_position([0.0, 0.0]),
         // The app's own options, which put the windows on X11 for the X11
         // backend, also with a `WAYLAND_DISPLAY` inherited from a session.
-        ..om_gui::native_options()
+        ..om_gui::native_options().expect("a display to open the windows on")
     };
     let result = eframe::run_native(
         "OpenMaker web viewer windows test",

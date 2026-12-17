@@ -127,22 +127,28 @@ pub fn provider_from_env() -> Result<Box<dyn DataProvider>, String> {
 /// belong on Wayland: when the session's Wayland display does not answer,
 /// or, with the `web-viewer` feature, whenever web viewers are X11 child
 /// windows, also on a Wayland session (through XWayland). Otherwise winit
-/// chooses (`windowing`). Where winit must not be left to try (a
-/// `WAYLAND_SOCKET` naming a descriptor that is not open, and no X server
-/// to use), [`run`] fails before building the event loop, and these
-/// options leave the choice to winit.
+/// chooses (`windowing`).
+///
+/// An error where winit must not be left to try: a `WAYLAND_SOCKET` naming
+/// a descriptor that is not open, with no X server to use. The caller must
+/// not build an event loop then, as [`run`] does not: an X check that timed
+/// out may still connect, and its connection could get the number
+/// `WAYLAND_SOCKET` names, which winit would take for its Wayland
+/// connection.
 #[cfg(not(any(target_os = "ios", target_os = "android")))]
-pub fn native_options() -> eframe::NativeOptions {
+pub fn native_options() -> eframe::Result<eframe::NativeOptions> {
     #[cfg(target_os = "linux")]
     {
-        eframe::NativeOptions {
-            event_loop_builder: windowing::event_loop_hook().ok().flatten(),
+        let event_loop_builder = windowing::event_loop_hook()
+            .map_err(|reason| eframe::Error::AppCreation(reason.into()))?;
+        Ok(eframe::NativeOptions {
+            event_loop_builder,
             ..window_options()
-        }
+        })
     }
     #[cfg(not(target_os = "linux"))]
     {
-        window_options()
+        Ok(window_options())
     }
 }
 
@@ -248,14 +254,7 @@ pub fn run(provider: Box<dyn DataProvider>) -> eframe::Result {
     }
     // A display that cannot be used is reported here, before winit is left
     // to try it (`windowing`).
-    #[cfg(target_os = "linux")]
-    let options = eframe::NativeOptions {
-        event_loop_builder: windowing::event_loop_hook()
-            .map_err(|reason| eframe::Error::AppCreation(reason.into()))?,
-        ..window_options()
-    };
-    #[cfg(not(target_os = "linux"))]
-    let options = native_options();
+    let options = native_options()?;
     // On an event loop of the app's own, which tells the keypad's Enter
     // from Return (`keypad`).
     keypad::run(

@@ -13,7 +13,9 @@ use std::time::{Duration, Instant};
 /// setup request and nothing else. The X check's connection, left behind
 /// when the check timed out, once had the named number, and winit took it
 /// for its Wayland connection: the program sent Wayland requests to the X
-/// server and waited for their answer without end.
+/// server and waited for their answer without end. The error is
+/// `om_gui::native_options`', which the program returns before building
+/// its event loop.
 #[test]
 fn a_closed_wayland_socket_and_a_silent_x_server_end_the_program() {
     let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("a listening socket");
@@ -63,19 +65,27 @@ fn a_closed_wayland_socket_and_a_silent_x_server_end_the_program() {
     listener
         .set_nonblocking(true)
         .expect("a nonblocking listener");
-    let mut sent = Vec::new();
-    if let Ok((mut connection, _)) = listener.accept() {
+    let sent = listener.accept().ok().map(|(mut connection, _)| {
         connection
             .set_nonblocking(false)
             .expect("a blocking connection");
         let _ = connection.set_read_timeout(Some(Duration::from_secs(5)));
+        let mut sent = Vec::new();
         let _ = connection.read_to_end(&mut sent);
-    }
+        sent
+    });
     let status = status.unwrap_or_else(|| {
         panic!(
             "om-gui still ran after 30 s, having sent the X server {sent:?}; its errors: {errors}"
         )
     });
+    // The X server is asked before the program gives up: this needs the
+    // libraries winit's X11 backend opens, as the GUI tests do.
+    let sent = sent.unwrap_or_else(|| panic!("om-gui did not connect to the X server: {errors}"));
+    assert!(
+        sent.len() >= 12,
+        "the X server gets a whole setup request: {sent:?}"
+    );
     assert_eq!(
         sent.len(),
         setup_request_length(&sent),
@@ -91,11 +101,8 @@ fn a_closed_wayland_socket_and_a_silent_x_server_end_the_program() {
 /// The length of the X connection setup request `bytes` starts with: 12
 /// bytes, then the authorization's name and data, each padded to 4 bytes,
 /// their lengths in the byte order the first byte names (X11 protocol,
-/// "Connection Setup"). Fewer than 12 bytes are all taken as the request.
+/// "Connection Setup"). `bytes` has at least the first 12.
 fn setup_request_length(bytes: &[u8]) -> usize {
-    if bytes.len() < 12 {
-        return bytes.len();
-    }
     let length = |at: usize| {
         let pair = [bytes[at], bytes[at + 1]];
         usize::from(if bytes[0] == b'l' {

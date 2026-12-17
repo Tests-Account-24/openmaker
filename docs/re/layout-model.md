@@ -3450,20 +3450,26 @@ OpenMaker's runtime (`om-gui` `web_viewer`, the `web-viewer` feature):
     or naming no X server, also with `OPENMAKER_WEB_VIEWER_BACKEND=x11`.
     The message names no display and no remedy
     ([#2465](https://github.com/OpenMaker-Dev/openmaker/issues/2465)). A
-    `WAYLAND_SOCKET` naming no open descriptor is not left to winit
-    (`om_gui` `windowing`) [I, OpenMaker's choice]: wayland-client takes
-    the number as a descriptor of its own without checking it and closes
-    it when it fails, which aborted the debug build (status 134, "IO
-    Safety violation: owned file descriptor already closed"). `om-gui`
-    exits before building the event loop instead, with status 1 and
-    `openmaker: app creation error: no display to open the windows on:
+    `WAYLAND_SOCKET` naming no open descriptor is not left to winit when
+    the X server is asked (`om_gui` `windowing`) [I, OpenMaker's choice]:
+    wayland-client takes the number as a descriptor of its own without
+    checking it and closes it when it fails, which aborted the debug build
+    (status 134, "IO Safety violation: owned file descriptor already
+    closed"). `om_gui::native_options` returns an error instead, and
+    `om-gui` exits with it before building the event loop, with status 1
+    and `openmaker: app creation error: no display to open the windows on:
     WAYLAND_SOCKET names descriptor 93, which is not open, and no X server
     answers that winit's X11 backend can use` (observed 2026-12-17 with
     both builds, `DISPLAY` unset). While the X check runs, that number is
     held open, so the check's connection gets another. Before, a
     connection the check left behind when it timed out could have the
     number, and winit took it for its Wayland connection: it sent Wayland
-    requests to the X server and waited for their answer without end.
+    requests to the X server and waited for their answer without end. Such
+    a connection may still be made once the check is over (x11rb trying
+    the display's next socket), so no event loop is built after the error.
+    The number is left to winit as before when the X server is not asked
+    (`OPENMAKER_WEB_VIEWER_BACKEND=wayland`), and when it cannot be held
+    open while it is asked (no descriptor left under the open-file limit).
 
   Builds without the feature make the same two checks at startup
   (`om_gui` `windowing`) [I, OpenMaker's choice]: the windows open on

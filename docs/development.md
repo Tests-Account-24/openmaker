@@ -90,7 +90,11 @@ no fallback to X11. Then:
   <winit's source file>: Could not find wayland compositor`
   ([#2465](https://github.com/OpenMaker-Dev/openmaker/issues/2465)). A
   `WAYLAND_SOCKET` naming a descriptor that is not open ends it before
-  winit is given the number, with status 1 and an error saying so.
+  winit is given the number, with status 1 and an error saying so, when
+  the X server was asked: not with `OPENMAKER_WEB_VIEWER_BACKEND=wayland`,
+  and not when the number cannot be held open while it is asked (no
+  descriptor left under the open-file limit), which leave the number to
+  winit as before.
 
 A page host that is there but fails to start also leaves the web viewers
 showing a note; `OPENMAKER_WEB_VIEWER_BACKEND=x11` then chooses the X11

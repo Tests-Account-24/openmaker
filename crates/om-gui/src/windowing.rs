@@ -35,7 +35,9 @@ const ANSWER_TIMEOUT: Duration = Duration::from_secs(2);
 /// An error, why no display can be used, when a `WAYLAND_SOCKET` names a
 /// descriptor that is not open and X11 cannot be used: winit would take
 /// that number for its Wayland connection, which fails, and in a debug
-/// build aborts the program on closing a descriptor that is not open.
+/// build aborts the program on closing a descriptor that is not open. No
+/// event loop may be built then: a connection the X check leaves behind
+/// when it times out may still be made, and get that number.
 pub(crate) fn event_loop_hook() -> Result<Option<eframe::EventLoopBuilderHook>, String> {
     if !wayland_named() {
         return Ok(None);
@@ -69,9 +71,10 @@ pub(crate) fn event_loop_hook() -> Result<Option<eframe::EventLoopBuilderHook>, 
 
 /// The descriptor number a `WAYLAND_SOCKET` names, as wayland-client reads
 /// it, with that number held open on `/dev/null` when it was not: `None`
-/// when the value is not a number or the number is open. A new descriptor
-/// gets the lowest number not open, so a check that connects while the
-/// number is held gets another.
+/// when the value is not a number, the number is open, or it cannot be held
+/// (no descriptor left under the process's limit, for one). A new
+/// descriptor gets the lowest number not open, so a check that connects
+/// while the number is held gets another.
 fn hold_wayland_socket_number() -> Option<(i32, std::os::fd::OwnedFd)> {
     use std::os::fd::{AsRawFd as _, OwnedFd};
     let number = std::env::var("WAYLAND_SOCKET")

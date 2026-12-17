@@ -734,7 +734,7 @@ mod linux {
                 .with_title("OpenMaker composited web viewer test")
                 .with_inner_size([1000.0, 760.0])
                 .with_position([0.0, 0.0]),
-            ..om_gui::native_options()
+            ..om_gui::native_options().expect("a display to open the windows on")
         };
         let result = eframe::run_native(
             "OpenMaker composited web viewer test",
