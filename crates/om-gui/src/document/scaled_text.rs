@@ -31,7 +31,7 @@ use egui::{
         text::{FontData, FontsView, TextWrapping, MAX_GLYPH_SIZE},
         TextShape,
     },
-    text::{Galley, LayoutJob},
+    text::{ByteIndex, Galley, LayoutJob, LayoutSection},
     Color32, Pos2,
 };
 
@@ -497,7 +497,8 @@ fn sections(job: &LayoutJob, galley: &Galley) -> Vec<usize> {
 /// reach across spaces, by as far as the font says (Inter raises `+`
 /// between capitals). The forced rows shape such text on either side of a
 /// line it wrapped at apart, so any glyph of it may change. Other text is
-/// shaped from the same characters with the same neighbors both times.
+/// shaped from the same characters with the same neighbors both times: the
+/// forced rows keep the job's sections apart ([`force_logical_rows`]).
 fn reshaped(galley: &Galley, sections: &[usize]) -> Vec<bool> {
     let (mut texts, mut paragraph) = (Vec::new(), 0);
     for (index, row) in galley.rows.iter().enumerate() {
@@ -620,7 +621,15 @@ fn force_logical_rows(job: &LayoutJob, original: &Galley) -> Option<LayoutJob> {
             let from = section.byte_range.start.0.max(start);
             let to = section.byte_range.end.0.min(end);
             if from < to {
-                forced.append(&job.text[from..to], 0.0, section.format.clone());
+                // Not `append`: it joins a section to the last when their
+                // formats are equal, as the zoom can make two (line heights
+                // a rounding apart), and epaint shapes a section as a whole.
+                let at = forced.text.len();
+                forced.text += &job.text[from..to];
+                forced.sections.push(LayoutSection {
+                    byte_range: ByteIndex(at)..ByteIndex(forced.text.len()),
+                    ..section.clone()
+                });
             }
         }
         if index + 1 < original.rows.len() {
@@ -1095,6 +1104,41 @@ mod tests {
             .collect();
         let mut fonts = atlas(2048);
         pass(&mut fonts.with_pixels_per_point(2.5), &raised, &raised, 4.0);
+
+        // Line heights a rounding apart keep `I + ` and the last `I` in two
+        // sections, shaped apart with a plain plus; zoomed 300% the two
+        // formats are one, and joined they would raise the plus, with no
+        // wrap. The plain plus and `I` are zoomed first at each offset.
+        let parted = |space: usize, parts: &[(&str, Option<f32>)]| {
+            let mut job = LayoutJob::default();
+            let format = |size: f32, line_height| TextFormat {
+                line_height,
+                ..TextFormat::simple(FontId::proportional(size), Color32::BLACK)
+            };
+            job.append(" ", 0.0, format(space as f32, None));
+            for &(text, height) in parts {
+                job.append(text, 0.0, format(53.0, height));
+            }
+            job
+        };
+        let prefixes = ("I+×<>±÷≈=−".chars())
+            .flat_map(|chr| (2..18).map(move |space| parted(space, &[(&chr.to_string(), None)])));
+        let operators = ("+×<>±÷≈=−".chars()).flat_map(|op| {
+            (2..18).map(move |space| {
+                parted(
+                    space,
+                    &[
+                        (&format!("I {op} "), Some(53.000008)),
+                        ("I", Some(53.00001)),
+                    ],
+                )
+            })
+        });
+        let joined: Vec<_> = (prefixes.chain(glyphs(letters(), 19.0)))
+            .chain(operators)
+            .collect();
+        let mut fonts = atlas(2048);
+        pass(&mut fonts.with_pixels_per_point(2.5), &joined, &joined, 3.0);
 
         // Characters each drawn five times at two offsets, in an atlas half
         // full of them: laying each out alone would rasterize more than

@@ -1638,7 +1638,10 @@ breaks, so where the text wrapped any glyph of that text may come out as
 another (Inter raises `+` between capitals; wrapped before the second `I`,
 `I + I` gets a plain plus), however far from the wrap. Each glyph of such
 text counts as a raster of its own and says nothing about what any 100%
-raster zooms to. A long wrapped paragraph therefore costs a raster per
+raster zooms to. Text no wrap splits is shaped in the same pieces as at
+100%: the zoomed layout keeps the job's sections apart even where the zoom
+makes two of their formats equal (line heights a rounding apart), which
+epaint would otherwise join and shape as one. A long wrapped paragraph therefore costs a raster per
 character: on a 2048-texel atlas a 17-line, 12 pt field is zoomed at 200%
 and stays soft at 300% and 400%, and on 4096 it is zoomed at 400%. Each
 raster is no larger than its 100% raster times the zoom and a few texels,
