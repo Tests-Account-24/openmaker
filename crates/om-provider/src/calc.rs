@@ -232,6 +232,12 @@ pub(crate) fn record_values(
             };
             if let Some(value) = stored_cell(cell, def.value_type, cx, fonts) {
                 values.set(def.id, rep, value);
+                if def.value_type == ValueType::Text
+                    && !crate::records::formatting::read_exactly(cell)
+                {
+                    let inexact = values.inexact_styles.get_or_insert_with(Default::default);
+                    Arc::make_mut(inexact).insert((def.id, rep));
+                }
             } else if def.value_type == ValueType::Text {
                 // An absent cell is empty. A stored Text cell that neither
                 // decoder could read must instead fail a calculation that

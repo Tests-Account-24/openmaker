@@ -3732,17 +3732,21 @@ impl<'a> WorkerHost<'a> {
         focused: bool,
     ) -> (om_data::calc::Text, Option<(u64, u64)>) {
         let whole = current.as_str();
-        // The byte offset of each character, and of the end.
-        let at: Vec<usize> = whole
-            .char_indices()
-            .map(|(at, _)| at)
-            .chain([whole.len()])
-            .collect();
-        let chars = at.len() - 1;
+        let chars = whole.chars().count();
         let (start, size) = self.replaced(chars, select_all, focused);
-        let mut text = current.slice(0..at[start]);
+        // The byte offset of character `n`: a search only inside the text,
+        // for a selection in it.
+        let at = |n: usize| match n {
+            0 => 0,
+            n if n == chars => whole.len(),
+            n => whole
+                .char_indices()
+                .nth(n)
+                .map_or(whole.len(), |(at, _)| at),
+        };
+        let mut text = current.slice(0..at(start));
         text.push(inserted);
-        text.push(&current.slice(at[start + size]..whole.len()));
+        text.push(&current.slice(at(start + size)..whole.len()));
         let caret = start + inserted.as_str().chars().count();
         let at_end = start + size == chars;
         (text, (!at_end).then_some((caret as u64 + 1, 0)))
@@ -6790,7 +6794,8 @@ impl Fields for WorkerHost<'_> {
                 .map_err(data_error)?
                 .unwrap_or_default()
         };
-        let selection = match self.styled_insert(&name, &value, &current)? {
+        let styled = self.styled_insert(&name, &value, &current, target.select_all, focused)?;
+        let selection = match styled {
             // Text with character styles goes in with them, written as
             // Set Field writes it, or the step is 3 and the field is
             // unchanged (#2389).

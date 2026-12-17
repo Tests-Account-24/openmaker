@@ -631,12 +631,16 @@ impl WorkerHost<'_> {
     /// writes styled text ([`Self::write_field`]). `None` for text with no
     /// styles, and in Find mode, whose criterion takes the text: the
     /// caller inserts the text. A field reached by name alone takes text
-    /// alone, so styled text is 3 there.
+    /// alone, so styled text is 3 there, and so is an insert that keeps
+    /// stored text whose formatting its value does not carry exactly,
+    /// which the write would restyle.
     pub(super) fn styled_insert(
         &mut self,
         name: &str,
         value: &Value,
         current: &str,
+        select_all: bool,
+        focused: bool,
     ) -> HostResult<Option<(FieldRef, Text, Text)>> {
         // A styled value is text, which `Value::parsed_for_field` leaves
         // as it is.
@@ -645,7 +649,17 @@ impl WorkerHost<'_> {
             return Ok(None);
         }
         let field = self.own_field(name).ok_or(ErrorCode::UNAVAILABLE)?;
-        let held = self.held_styles(field, current);
+        let held = match self.held_styles(field, current) {
+            Some(held) => held,
+            // Nothing is lost when the insert replaces all of it.
+            None => {
+                let len = current.chars().count();
+                if self.replaced(len, select_all, focused).1 < len {
+                    return Err(ErrorCode::UNAVAILABLE.into());
+                }
+                Text::plain(current)
+            }
+        };
         Ok(Some((field, held, inserted)))
     }
 
@@ -653,10 +667,11 @@ impl WorkerHost<'_> {
     /// `field` holds as `current`: the styled text a step left in the
     /// draft, else the stored cell's while the field holds the stored
     /// text, else `current` alone, which a write of text alone or the
-    /// user's typing gave it. Stored formatting the client cannot decode
-    /// (paragraph styles, an unknown stream) reads as text alone, so the
-    /// write drops it (record-writes.md).
-    fn held_styles(&self, field: FieldRef, current: &str) -> Text {
+    /// user's typing gave it. `None` for stored text whose value does not
+    /// carry its formatting exactly (`RecordValues::inexact_styles`: a
+    /// color's alpha, paragraph styles, a form the record writer does not
+    /// read).
+    fn held_styles(&self, field: FieldRef, current: &str) -> Option<Text> {
         let repetition = field.repetition.max(1);
         let state = &self.s.file.window.state;
         let draft = state
@@ -664,7 +679,7 @@ impl WorkerHost<'_> {
             .styled
             .get(&cell_of(field.field, repetition));
         if let Some(styled) = draft.filter(|styled| styled.as_str() == current) {
-            return styled.clone();
+            return Some(styled.clone());
         }
         let saved = state
             .record
@@ -676,11 +691,16 @@ impl WorkerHost<'_> {
             .map(|table| table.id);
         let stored = saved
             .zip(table)
-            .and_then(|(record, table)| self.stored_values(table, record))
-            .and_then(|stored| stored.get(field.field, repetition).cloned());
-        match stored.map(|stored| self.styled_text(&stored)) {
-            Some(stored) if stored.as_str() == current => stored,
-            _ => Text::plain(current),
+            .and_then(|(record, table)| self.stored_values(table, record));
+        let held = stored
+            .as_ref()
+            .and_then(|stored| stored.get(field.field, repetition));
+        match held.map(|held| self.styled_text(held)) {
+            Some(held) if held.as_str() == current => {
+                let inexact = stored.is_some_and(|s| s.inexact_styles(field.field, repetition));
+                (!inexact).then_some(held)
+            }
+            _ => Some(Text::plain(current)),
         }
     }
 
