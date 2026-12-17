@@ -198,6 +198,8 @@ pub(crate) enum Act {
 
 mod containers;
 mod databases;
+#[cfg(windows)]
+mod event;
 mod mail;
 mod page_setup;
 mod pdf;
@@ -5329,6 +5331,8 @@ impl ScriptHost for WorkerHost<'_> {
                 self.require_options(true, false)?;
                 self.print_records(call).map(|()| None)
             }
+            #[cfg(windows)]
+            57 => self.send_event(call).map(|()| None),
             // Saving records as PDF is printing (FileMaker Pro Help,
             // "Editing other privileges").
             144 => {

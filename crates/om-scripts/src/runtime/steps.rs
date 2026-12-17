@@ -1975,11 +1975,16 @@ impl Runtime {
         };
         let mut args = Vec::new();
         for parameter in step.parameters() {
-            // PDF output uses the same path-list variable expansion as data
-            // file and transfer steps, before crossing the generic host API.
-            if step.id() == 144 && parameter.schema.name == "File paths" {
+            // Expand file lists here, where the script variables are known.
+            // Send Event also stores text and calculation sources under
+            // "Source". Only its Document choice uses a path list.
+            let event_file = cfg!(windows)
+                && step.id() == 57
+                && step.number(3) == Some(0)
+                && parameter.schema.name == "Source";
+            if event_file || (step.id() == 144 && parameter.schema.name == "File paths") {
                 args.push(StepArg {
-                    parameter: "File paths",
+                    parameter: &parameter.schema.name,
                     location: crate::Location::Key(0x82),
                     value: Arg::Text(self.paths(host, step).join("\n")),
                 });

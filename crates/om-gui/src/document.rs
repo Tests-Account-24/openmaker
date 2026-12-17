@@ -610,6 +610,8 @@ struct FieldClickWait {
     object: u64,
     /// This frame painted its field's row or could not tell yet.
     seen: bool,
+    /// The pop-up that can open this frame and whether its parent is current.
+    ready_popup: Option<(egui::Id, bool)>,
 }
 
 /// A field with the focus or edited, and the layout object showing it
@@ -1758,6 +1760,20 @@ impl DocumentState {
     pub fn drop_portal_click(&mut self) {
         self.portal_click = None;
         self.field_click = None;
+    }
+
+    /// Finish a waiting click only after every control has handled input.
+    /// A newer choice can cancel it even if the pop-up painted first.
+    pub fn open_ready_popup(&mut self, ctx: &egui::Context) {
+        if let Some((id, current)) = self.field_click.and_then(|wait| wait.ready_popup) {
+            self.field_click = None;
+            if current {
+                self.selected_row = None;
+            }
+            ctx.memory_mut(|memory| memory.request_focus(id));
+            egui::Popup::open_id(ctx, popup::menu_id(id));
+            ctx.request_repaint();
+        }
     }
 
     /// [`Self::cancel_pending_focus`], for a script that ended with the
@@ -7536,7 +7552,11 @@ fn paint_related_option_set(
             response.request_focus();
         }
     }
-    if enabled && response.clicked() && response.interact_pointer_pos().is_some() {
+    // A checkbox or radio item handles its own click. The set owns the keyboard.
+    let item_clicked = !pop_up && matches!(shown.input, Some(options::Input::Click { .. }));
+    if enabled
+        && (item_clicked || (response.clicked() && response.interact_pointer_pos().is_some()))
+    {
         response.request_focus();
     }
     // A stale row's pop-up click waits for the same related record,
@@ -7547,6 +7567,7 @@ fn paint_related_option_set(
                 field,
                 object: object.id,
                 seen: true,
+                ready_popup: None,
             });
         }
         if let Some(wait) = state
@@ -7556,10 +7577,7 @@ fn paint_related_option_set(
         {
             wait.seen = true;
             if enabled {
-                state.field_click = None;
-                response.request_focus();
-                egui::Popup::open_id(ui.ctx(), popup::menu_id(id));
-                ui.ctx().request_repaint();
+                wait.ready_popup = Some((id, current));
             }
         }
     }
@@ -7784,6 +7802,7 @@ fn related_field(
                     field,
                     object: object.id,
                     seen: true,
+                    ready_popup: None,
                 });
             }
             return Some(response);
@@ -10970,7 +10989,11 @@ fn paint_box_with(
             }
         }
     }
-    let border = |side| {
+    let portal_lines = (kind == ObjectKind::Portal).then(|| style.portal_line_styles());
+    let border = |side: usize| {
+        if portal_lines.is_some_and(|lines| lines[side] == Some(1)) {
+            return None;
+        }
         let width = border_width(style, side)?;
         let tint = style.border_color[side]
             .map(color)
@@ -11022,8 +11045,7 @@ pub(crate) fn omit_unstyled_borders(style: &mut ResolvedStyle) {
 
 /// The width of the rule `style` draws on `side` (top, right, bottom,
 /// left), `None` when it draws none: no positive width, or border style 0
-/// or 1 (none, layout-model.md). Painting and the space a frame takes from
-/// its contents (a portal's rows) both follow this.
+/// or 1 (none, layout-model.md). Portal frames have their own rules.
 fn border_width(style: &ResolvedStyle, side: usize) -> Option<f32> {
     let width = style.border_width[side]?.clamp(0.0, 1000.0) as f32;
     (width > 0.0 && !matches!(style.border_style[side], Some(0 | 1))).then_some(width)
@@ -11738,6 +11760,7 @@ mod tests {
             },
             object: 7,
             seen: true,
+            ready_popup: None,
         };
         state.field_click = Some(wait);
         state.begin_frame();

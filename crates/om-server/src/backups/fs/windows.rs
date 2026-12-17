@@ -90,7 +90,7 @@ impl Folder {
         )
     }
 
-    fn entry(&self, name: &OsStr, access: u32) -> io::Result<File> {
+    pub(crate) fn entry(&self, name: &OsStr, access: u32) -> io::Result<File> {
         OpenOptions::default()
             .desired_access(access | ATTRIBUTES)
             .open_path_at(&self.handle, child(name)?)

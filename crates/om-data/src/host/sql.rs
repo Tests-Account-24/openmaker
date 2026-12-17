@@ -464,7 +464,7 @@ impl<'a> FileSql<'a> {
     /// without one).
     fn cursor_found(&mut self, table: u64, cursor: &Cursor) -> Result<Arc<[u64]>, CalcError> {
         let Some(found) = &cursor.found else {
-            return self.file.source.records(table);
+            return self.file.source.sql_records(table);
         };
         if let Some((rc, shared)) = &self.found {
             if Rc::ptr_eq(rc, found) {
@@ -730,7 +730,7 @@ impl SqlSource for FileSql<'_> {
         let Some(t) = self.schema().table_of(table.id) else {
             return Ok(Vec::new());
         };
-        Ok(self.file.source.records(t.id)?.to_vec())
+        Ok(self.file.source.sql_records(t.id)?.to_vec())
     }
 
     fn value(
@@ -948,6 +948,10 @@ impl CalcSource for CursorSource<'_> {
 
     fn records(&self, table: u64) -> Result<Arc<[u64]>, CalcError> {
         self.inner.records(table)
+    }
+
+    fn sql_records(&self, table: u64) -> Result<Arc<[u64]>, CalcError> {
+        self.inner.sql_records(table)
     }
 
     fn globals(&self, table: u64) -> Result<Arc<super::RecordValues>, CalcError> {

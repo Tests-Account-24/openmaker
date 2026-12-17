@@ -1848,6 +1848,9 @@ impl Desktop {
             !other_steps.is_empty(),
             "WorkerHost::other_step was not read"
         );
+        // Reading the source also sees the Windows-only Send Event arm.
+        #[cfg(not(windows))]
+        other_steps.remove(&57);
         Desktop {
             other_steps,
             client: crate::scripting::host::options().client,

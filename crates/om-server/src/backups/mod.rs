@@ -98,6 +98,8 @@
 
 mod config;
 mod fs;
+#[cfg(windows)]
+pub(crate) use fs::{Folder as WindowsFolder, Kind as WindowsKind};
 
 use std::collections::HashMap;
 use std::ffi::{OsStr, OsString};

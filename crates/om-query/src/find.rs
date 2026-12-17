@@ -1090,7 +1090,9 @@ fn find_program(
         finders
             .iter()
             .enumerate()
-            .map(|(i, f)| leaf(i as u8 + 1, f.clone()))
+            // Serial keys keep the leaves in byte order even for a
+            // request with hundreds of words (query-program.md 6.1).
+            .map(|(i, f)| OwnedNode::leaf(om_hbam::serial::encode(i as u64 + 1), f.clone()))
             .collect(),
     )];
     if let Some(master) = master {
@@ -1714,6 +1716,25 @@ mod tests {
         )
         .unwrap();
         assert_eq!(two.len(), 2);
+
+        // Every word must reach the host, including those beyond the
+        // range of a one-byte finder number.
+        let words = (0..300)
+            .map(|i| format!("w{i}"))
+            .collect::<Vec<_>>()
+            .join(" ");
+        let bytes: Vec<_> = finders(TABLE, 2, DataType::Text, &words, DateOrder::MonthDayYear)
+            .unwrap()
+            .into_iter()
+            .map(|f| f.bytes)
+            .collect();
+        assert_eq!(bytes.len(), 300);
+        let parsed = crate::Program::parse(&program(1, TABLE, &bytes, None)).unwrap();
+        let spot = parsed.spot(&[vec![2], vec![1]]).unwrap().unwrap();
+        assert_eq!(spot.children.len(), bytes.len());
+        for (leaf, finder) in spot.children.iter().zip(&bytes) {
+            assert_eq!(leaf.value.as_ref(), Some(finder));
+        }
     }
 
     #[test]

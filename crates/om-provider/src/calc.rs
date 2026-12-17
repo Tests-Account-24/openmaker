@@ -1674,7 +1674,8 @@ impl NativeProvider {
                     .with_fonts(&provider.calc.fonts)
                     .with_external(&provider.external);
                 source.seed(&seed);
-                let over = held::HeldSource::for_page(&source, provider, table.id, &schema, today);
+                let over =
+                    held::HeldSource::for_page(&source, provider, &schema, &session_info, today);
                 let reads: &dyn CalcSource = match &over {
                     Some(held) => held,
                     None => &source,
@@ -2224,12 +2225,28 @@ impl NativeProvider {
     /// host's, and only the answer has the held cells, not the working set
     /// of the host's records.
     fn overlay_held_edits(&self, schema: &CalcSchema, data: &mut CalcData, today: Date) {
-        let held = self.held_edits();
-        if held.is_empty() {
+        if !self.has_held_records() {
             return;
         }
+        let held = self.held_edits();
+        let mut changes = BTreeMap::new();
+        for (&table, ids) in &data.tables {
+            let staged = self.held_ids(table);
+            let mut candidates = Arc::clone(ids);
+            held::overlay_ids(&mut candidates, &staged);
+            if !Arc::ptr_eq(ids, &candidates) {
+                data.sql_tables.insert(table, candidates);
+            }
+            changes.insert(table, staged);
+        }
         for (&(table, field, _), found) in &mut data.lookups {
-            held::include_edited(&held, schema, table, field, None, found);
+            let staged = changes.entry(table).or_insert_with(|| self.held_ids(table));
+            if !held.is_empty() || !staged.created.is_empty() {
+                held::include_edited(&held, schema, table, field, &staged.created, found);
+            }
+        }
+        if held.is_empty() {
+            return;
         }
         for (&key, row) in &mut data.records {
             if let Some(row) = row {

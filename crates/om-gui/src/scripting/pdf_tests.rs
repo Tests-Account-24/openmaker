@@ -544,7 +544,8 @@ fn static_pictures_embed_once_in_pdf_and_fake_print_and_bad_images_refuse_atomic
     let text = String::from_utf8_lossy(&saved);
     assert!(text.contains("/Count 3"));
     // Seven static formats, including a PNG alpha mask, are embedded once
-    // for the whole report, however many parts and pages repeat them.
+    // for the whole report, however many parts, pages and image fills
+    // repeat them.
     assert_eq!(text.matches("/Subtype /Image").count(), 8);
     assert_eq!(text.matches("/SMask").count(), 1);
     // The header PNG's unit square, top row first, covers its whole frame
@@ -554,6 +555,13 @@ fn static_pictures_embed_once_in_pdf_and_fake_print_and_bad_images_refuse_atomic
         "160 0 0 48 {} {} cm",
         margins.left + 320.0,
         792.0 - margins.top - 64.0
+    )));
+    // So does the first body's image fill (object 46, layout 488, 172 to
+    // 532, 208), the JPEG the body's picture embeds.
+    assert!(text.contains(&format!(
+        "44 0 0 36 {} {} cm",
+        margins.left + 488.0,
+        792.0 - margins.top - 208.0
     )));
 
     let layout = &picture_document().layout;
@@ -643,6 +651,19 @@ fn static_pictures_embed_once_in_pdf_and_fake_print_and_bad_images_refuse_atomic
         .unwrap()
         .parent = Some(40);
     assert_eq!(refuse(&layout), "Nested report objects are unsupported");
+    // An image fill whose image is missing refuses as a picture does.
+    layout = picture_document().layout;
+    layout
+        .objects
+        .objects
+        .iter_mut()
+        .find(|o| o.id == 46)
+        .unwrap()
+        .style = crate::report::tests::image_filled(9);
+    assert_eq!(
+        refuse(&layout),
+        "The image fill of report object 46 (library image 9) is missing"
+    );
     assert!(!c
         .server
         .lock()
@@ -2853,6 +2874,57 @@ fn desktop_pdf_continues_a_fixed_body_only_at_a_clear_break_and_checks_overflow(
         panic!("first page only")
     };
     assert_eq!(text_origins(&text, 2, "Second"), [(1, x, y)]);
+    // The body's image fill, a JPEG no graphic shows (red over blue on the
+    // left), is stretched over the whole body, not over each page's piece:
+    // page one shows its top half and page two its bottom half. Each page
+    // binds the image in its own resources; the document embeds it once.
+    {
+        use crate::report::tests::{image_filled, jpeg, JPEG_KEY};
+        use hayro::hayro_interpret::hayro_syntax::Pdf;
+        let mut filled = tall.clone();
+        let mut fill = image_filled(JPEG_KEY as u8);
+        // Its image alone: a part prints square.
+        let local = fill.as_mut().and_then(|s| s.local_styles.as_mut());
+        local.unwrap().components[0]
+            .properties
+            .retain(|p| p.id == 1);
+        filled.parts[0].style = fill;
+        filled.library_images.insert(
+            JPEG_KEY,
+            om_layout::LibraryImage {
+                format: om_layout::LibraryImageFormat::Jpeg,
+                data: jpeg(),
+            },
+        );
+        let report = crate::report::render_pdf(&filled, 1, paper.clone(), &[], |o, _| {
+            Ok(o.text.clone().unwrap())
+        })
+        .unwrap();
+        let text = String::from_utf8_lossy(&report.bytes);
+        assert_eq!(text.matches("/Subtype /Image").count(), 1);
+        let pdf = Pdf::new(Arc::new(report.bytes.clone())).unwrap();
+        let bound: Vec<_> = (pdf.pages().iter())
+            .map(|page| page.resources().x_objects.get_ref("Im0"))
+            .collect();
+        assert!(bound.len() == 2 && bound[0].is_some() && bound[0] == bound[1]);
+        for (page, ys, expected) in [
+            (0, [100.0, 600.0], [220, 30, 30]),
+            (1, [840.0, 1340.0], [30, 30, 220]),
+        ] {
+            let raster = raster(&report.bytes, page);
+            let piece = &report.plan.pages[page][0];
+            let x = report.plan.paper.margins.left + 100.0;
+            for y in ys {
+                let at = piece.top + y - piece.body_offset.unwrap();
+                let pixel = raster.get_pixel(x as u32, at as u32);
+                assert!(
+                    (0..3).all(|i| pixel[i].abs_diff(expected[i]) <= 40),
+                    "page {}: body point {y} at ({x}, {at}) is {pixel:?}, expected {expected:?}",
+                    page + 1
+                );
+            }
+        }
+    }
     // A label can end at the break. Crossing it or even starting on
     // it changed the origin on page two in FileMaker Pro.
     for top in [700.0, 710.0, 720.0] {
@@ -6571,9 +6643,11 @@ fn container_fields_print_pictures_by_graphic_format_and_files_by_name() {
         fn container(
             &mut self,
             object: &LayoutObject,
-            _: ContentContext,
+            context: ContentContext,
         ) -> Result<Option<Arc<StoredContainer>>, ReportError> {
             let (name, kind, data) = match object.id {
+                // The turned picture is on the first page only.
+                44 if context.page > 0 => return Ok(None),
                 // 40 x 20: red and blue halves, top left marked green.
                 40 | 44 => {
                     let mut png = std::io::Cursor::new(Vec::new());
@@ -6687,7 +6761,8 @@ fn container_fields_print_pictures_by_graphic_format_and_files_by_name() {
     ]);
     layout.objects.root = layout.objects.objects.iter().map(|o| o.id).collect();
     let paper = om_layout::pagination::PageSize::for_layout(layout).unwrap();
-    let report = crate::report::render_pdf_with(layout, 1, paper, &[], &mut Containers).unwrap();
+    let report =
+        crate::report::render_pdf_with(layout, 1, paper.clone(), &[], &mut Containers).unwrap();
     let page = crate::report::prepare_page(
         layout,
         &report.plan,
@@ -6758,6 +6833,51 @@ fn container_fields_print_pictures_by_graphic_format_and_files_by_name() {
     assert_eq!(at(center, frame.bottom - 10.0), [0, 0, 255, 255]);
     // The rest of the frame stays the field's own.
     assert_eq!(at(image.left + 5.0, clip.top + 2.0), [255, 255, 255, 255]);
+    let images = |bytes: &[u8]| {
+        String::from_utf8_lossy(bytes)
+            .matches("/Subtype /Image")
+            .count()
+    };
+    assert_eq!(images(&report.bytes), 2);
+
+    // Three pages, the second and third showing the upright picture only.
+    // Within the container budget (both 40 x 20 pictures) the document is
+    // the unbounded one, byte for byte. Past it (one picture, then none) the
+    // cache lets a picture go and the document embeds it once its page is
+    // written, freeing its samples; the upright picture decoded again for
+    // the later pages uses the image already written. The cache keeps no
+    // more than the budget, and every page prints as before
+    // ([#930](https://github.com/OpenMaker-Dev/openmaker/issues/930)).
+    let mut paper = paper;
+    // The header, one 140-point body and the footer: a record a page.
+    paper.height = paper.margins.top + paper.margins.bottom + 300.0;
+    let report = crate::report::render_pdf_with(layout, 3, paper, &[], &mut Containers).unwrap();
+    assert_eq!(report.plan.pages.len(), 3);
+    assert_eq!(images(&report.bytes), 2);
+    let picture = 40 * 20 * 4;
+    for budget in [2 * picture, picture, 0] {
+        let pictures = Pictures::with_container_budget(budget);
+        let bounded = crate::report::render_planned(
+            layout,
+            report.plan.clone(),
+            &mut Containers,
+            Default::default(),
+            Default::default(),
+            &pictures,
+        )
+        .unwrap();
+        assert_eq!(pictures.container_bytes(), budget, "{budget}");
+        // After each page the writer holds no samples the cache let go.
+        assert_eq!(pictures.writer_only(), [0; 3], "{budget}");
+        assert_eq!(images(&bounded.bytes), 2, "{budget}");
+        if budget == 2 * picture {
+            assert!(bounded.bytes == report.bytes);
+        }
+        for page in 0..3 {
+            let expected = self::raster(&report.bytes, page);
+            assert!(self::raster(&bounded.bytes, page) == expected, "{budget}");
+        }
+    }
 }
 
 /// [`document`] with Signed (7, `$$signer & " / " & $who`) and Queried
