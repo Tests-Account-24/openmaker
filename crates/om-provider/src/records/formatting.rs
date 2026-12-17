@@ -109,6 +109,38 @@ pub(crate) fn read(node: &OwnedNode) -> (Option<StoredFormatting>, Styles) {
     (formatting, styles)
 }
 
+/// Whether a calculation's value of stored `cell` carries its character
+/// formatting exactly (`RecordValues::inexact_styles`): it has none, or
+/// this writer reads it and a calculation can set each of its styles,
+/// so text written back in the styles the value gives it keeps them
+/// (<https://github.com/OpenMaker-Dev/openmaker/issues/2389>). A color's
+/// alpha other than 255, a size of 0 points (a calculation reads no size
+/// from it, and a write of the text keeps none), an attribute or form
+/// this writer does not read, or paragraph styles are not.
+pub(crate) fn read_exactly(cell: &Cell) -> bool {
+    let Cell::Nested(entries) = cell else {
+        return true;
+    };
+    if !entries
+        .iter()
+        .any(|(path, _)| path.first().is_some_and(|key| key == &[0xff]))
+    {
+        return true;
+    }
+    let mut node = OwnedNode::list(Vec::new(), Vec::new());
+    for (path, value) in entries {
+        let path: Vec<&[u8]> = path.iter().map(Vec::as_slice).collect();
+        node.ensure(&path).value.clone_from(value);
+    }
+    stored(&node).is_some_and(|stored| {
+        stored.runs.iter().all(|(_, style)| {
+            (style[..2] == [0, 0] && style[12] == 0)
+                || calculated_style(style)
+                    .is_some_and(|style| !matches!(style, WrittenStyle::Size { points: 0, .. }))
+        })
+    })
+}
+
 /// A new record or one with no stored formatting can acquire styles.
 pub(crate) fn blank() -> StoredFormatting {
     // Most records have no styles. Share the two empty maps across

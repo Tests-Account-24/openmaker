@@ -1637,10 +1637,31 @@ portal row's record is found only when the step writes it, so styled
 text there is refused even when that record already holds it. The commit
 refuses styled text in a record of another file's table. Writing back
 the text and styles the current record's cell stores leaves it as it is.
-Insert Calculated Result still stores its value's text alone
-([#2389](https://github.com/OpenMaker-Dev/openmaker/issues/2389)).
-Claris documents that a field stores formatted text; that Set Field
-stores these runs as the calculations above do is inferred.
+
+Insert Calculated Result, and the other desktop insert steps given such
+a value, join it with the text the field holds
+([#2389](https://github.com/OpenMaker-Dev/openmaker/issues/2389)). The
+text before and after the insertion point or selection keeps its own
+runs, read from the styled text an earlier step left in the draft or
+from the stored cell, and the inserted text keeps the value's runs,
+equal neighbours joined. The step writes the result as Set Field writes
+styled text, under the same refusals, so a face or a font in the
+field's own text is 3 as well, and so is styled text into the field
+entered on a portal row or a related field's editor, before either
+changes. So is an insert that keeps stored text whose formatting the
+calculation value does not carry exactly, which the write would
+restyle: a color whose alpha is not 255, read as the color alone, a
+size of 0 points, read as no size, an attribute or a stream form the
+record writer does not read, or paragraph styles, and so is an insert
+that keeps the text of a saved record the step could not read. An
+insert that replaces all of that text goes in.
+OpenMaker Server keeps an inserted styled value only in a global, after
+the global's own styled text when the step has no Select, also with no
+current record; into a record's field it is 3, as its Set Field is.
+Claris documents that a field stores formatted text; that Set Field and
+the inserts store these runs as the calculations above do is inferred,
+and how FileMaker styles inserted text and the text around it is
+unmeasured.
 
 These return error 3 and write nothing:
 

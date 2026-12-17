@@ -753,10 +753,16 @@ and OnWindowTransaction, as FileMaker Server's engine answered them
   formula sets or clears the flag. Editing only the value leaves it alone.
 - Set Field keeps a color alone or a point size alone on new text of the
   current record's Text field, and the commit stores it as a
-  calculation's result is stored. Other styles, and styled text into a
-  global, a related field or portal row (even its own value), a non-Text
-  field (a container among them) or inside a script's transaction,
-  return 3 with the field unchanged ([record-writes.md](record-writes.md),
+  calculation's result is stored. Insert Calculated Result puts such
+  text in at the insertion point or over the selection, the field's own
+  text keeping its colors and sizes, and writes the result the same way
+  ([#2389](https://github.com/OpenMaker-Dev/openmaker/issues/2389)).
+  Other styles, the field's own text included, an insert that keeps
+  stored text in formatting its value does not carry exactly (a color's
+  alpha), and styled text into a global, a related field or portal row
+  (even its own value), a non-Text field (a container among them) or
+  inside a script's transaction, return 3 with the field unchanged
+  ([record-writes.md](record-writes.md),
   [#1990](https://github.com/OpenMaker-Dev/openmaker/issues/1990),
   [#2390](https://github.com/OpenMaker-Dev/openmaker/issues/2390);
   inferred, FileMaker is unmeasured). Before the commit a script reads
@@ -1113,10 +1119,13 @@ codes and timing (script-runtime.md 13.21, 291 engine runs):
   ([#2002](https://github.com/OpenMaker-Dev/openmaker/issues/2002);
   OpenMaker's choice, FileMaker is unmeasured).
 - Existing value is Commit's 505.
-- Text with character styles set into a record's field, a container
-  field included, is 3, since the server's writes store text alone; a
-  global keeps the styled value for the session
-  ([#1990](https://github.com/OpenMaker-Dev/openmaker/issues/1990)).
+- Text with character styles set or inserted into a record's field, a
+  container field included, is 3, since the server's writes store text
+  alone; a global keeps the styled value for the session, and Insert
+  Calculated Result without Select appends it to the global's own
+  styled text, with or without a current record
+  ([#1990](https://github.com/OpenMaker-Dev/openmaker/issues/1990),
+  [#2389](https://github.com/OpenMaker-Dev/openmaker/issues/2389)).
 
 Replace Field Contents (91) visits the found records in order and applies
 Set Field's checks to each replacement (script-runtime.md, "Steps"). The
