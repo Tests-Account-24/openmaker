@@ -2417,15 +2417,19 @@ fn a_calculation_over_a_cell_the_server_cannot_read_is_refused() {
         let cell = tree.node(&path).and_then(|n| n.child(&uint_segment(field)));
         cell.map(om_hbam::Cell::from_node)
     };
-    for (script, record, cell) in [
-        (9, 3, &chunked),
-        (10, 4, &undecodable),
-        (19, 3, &chunked),
-        (20, 4, &undecodable),
+    // Set Field of Log to `Log & "suffix"` (19) is refused at the step,
+    // whose own calculation reads Log, so its commit has nothing to save
+    // (#2235). The literal (20) is refused at the commit.
+    for (script, record, cell, error) in [
+        (9, 3, &chunked, 3),
+        (10, 4, &undecodable, 3),
+        (19, 3, &chunked, 0),
+        (20, 4, &undecodable, 3),
     ] {
         let kept = Some(om_hbam::Cell::from_owned(cell));
         assert_eq!(stored(&mut client, record, LOG), kept, "{record}");
-        assert_eq!(run(&mut client, script).1, format!("{record}|3"));
+        let ran = run(&mut client, script).1;
+        assert_eq!(ran, format!("{record}|{error}"), "script {script}");
         assert_eq!(stored(&mut client, record, LOG), kept, "{record}");
     }
     let memo = Some(om_hbam::Cell::from_owned(&memo));
