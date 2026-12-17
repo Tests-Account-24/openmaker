@@ -681,7 +681,15 @@ and named styles, padding, borders, fonts, styled text runs, static text,
 literal placeholders, merge fields, tab and slide panels, portals, popovers,
 button bars, conditional formatting and hide conditions, and field values
 from the current record page. Stored anchors resize objects within their
-containers. Record changes keep the user's selected panels. Clicking a
+containers. In a taller window the body takes the extra height. The
+[parts below the body](https://github.com/OpenMaker-Dev/openmaker/issues/2395)
+move down with their objects. A bottom anchor in a header or footer keeps
+the object at the same distance from that part's bottom. A footer button's
+popover moves with it even when the popover opens upward over the body.
+`GetLayoutObjectAttribute` reports bounds with the same placement.
+FileMaker Pro's placement in these cases is unmeasured.
+
+Record changes keep the user's selected panels. Clicking a
 visible navigation dot in Browse selects its slide panel. The dots use
 the slide control's stored sizes, insets and normal and active colors.
 Slide panel contents use their own fill and border and clip their children
