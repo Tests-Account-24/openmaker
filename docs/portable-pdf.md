@@ -643,8 +643,13 @@ OpenMaker places report text as FileMaker Pro 26 does on the starters
   - A button label's is its label box ([Buttons and groups](#buttons-and-groups)),
     less 2 points at the top and 1 at the left on the sides where the
     button's inner border stores no padding. When its text padding and
-    these points leave no width or height, the label does not print, as
-    Browse shows none there; the button's icon still prints.
+    these points leave no width or height, the label does not print and
+    the button's icon still does. Browse has no such inset, so where it
+    leaves a strip of at most 1 point Browse still draws a clipped sliver
+    of the label that the report leaves out. A label stacked above or
+    below its icon (types 2 and 3) is still measured when only its height
+    is used up, so a character the report cannot shape still refuses it
+    there (error 3).
 - **The first baseline** sits the font's ascent, rounded to a whole point,
   below the text box's top: 12 points for 13-point Arial, 14 for 16-point.
   Later lines follow at the same pitch as before.
