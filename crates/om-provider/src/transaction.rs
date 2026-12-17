@@ -408,6 +408,7 @@ impl Held {
         let mut context = if self.preview.is_some() {
             WriteContext {
                 record_number: context.record_number.or(self.context.record_number),
+                styled: context.styled,
                 ..self.context.clone()
             }
         } else if matches!(self.change, Change::New(_)) {

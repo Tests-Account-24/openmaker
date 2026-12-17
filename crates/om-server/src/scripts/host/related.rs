@@ -719,6 +719,21 @@ impl ServerHost {
         record: u64,
         related: u64,
     ) -> Result<Vec<u64>, CalcError> {
+        self.related_set_for(occurrence, record, related, true)
+    }
+
+    /// [`Self::related_set`] for a reader that uses the set's order only
+    /// when `ordered`. Otherwise (an aggregate no order changes,
+    /// [`om_calc::eval::CalcHost::unordered_records`]) the set is still
+    /// sorted, for the sort's errors, but a key it reads is not noted
+    /// ([`ServerHost::unnoted`]).
+    pub(super) fn related_set_for(
+        &self,
+        occurrence: u64,
+        record: u64,
+        related: u64,
+        ordered: bool,
+    ) -> Result<Vec<u64>, CalcError> {
         let schema = self.calc_schema().ok_or(CalcError::NOT_SUPPORTED)?;
         let cx = self.cx();
         let source = SessionSource { host: self };
@@ -733,7 +748,9 @@ impl ServerHost {
             .and_then(|path| path.last().and_then(|hop| hop.sort.clone()))
             .filter(|spec| !spec.fields.is_empty());
         if let Some(spec) = sort {
-            records = self.sorted(related, records, &spec).map_err(|e| {
+            let sort = || self.sorted(related, records, &spec);
+            let sorted = if ordered { sort() } else { self.unnoted(sort) };
+            records = sorted.map_err(|e| {
                 CalcError::from_code(e.0 as u16).unwrap_or(CalcError::NOT_SUPPORTED)
             })?;
         }

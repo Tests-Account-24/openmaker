@@ -1061,7 +1061,9 @@ support [Date limits from other fields](re/auto-entry.md#ordered-date-limits).
 OpenMaker replays the assignments in order for calculation reads
 before Commit and for the saved row. For example, raising a start
 date can raise an end date. Moving the start back before Commit
-leaves the end at the later date.
+leaves the end at the later date. A save without an order, such as
+Browse typing, supports one of these rules: the
+[measured Case on another Date](re/auto-entry.md#date-self-with-a-same-table-date-dependency).
 
 - A replacing Case sets a blank to today or keeps it empty, according
   to its first branch. Earlier nonempty dates rise to the lower limit.
@@ -1085,10 +1087,31 @@ leaves the end at the later date.
 - An incomplete assignment sequence, an invalid date or exceeding the
   calculation budget stops evaluation with error 3. One local field
   step on an otherwise unchanged record can supply its value alone.
+- Browse typing, Open Transaction, Insert, Paste, Replace Field
+  Contents and dialog input supply no order. A local update without
+  one is evaluated only when it changes a single Date with the
+  measured Case: a blank gives today, an earlier date rises to another
+  Date of the record, and that other Date is plain (option word 0) and
+  unchanged by the update. No other limit may read the changed Date.
+  Its result then needs only its last value and the stored reference,
+  whatever the order of the field exits. Any other such change of
+  these Dates returns error 3: a Date that a limit reads
+  ([#2313](https://github.com/OpenMaker-Dev/openmaker/issues/2313)),
+  more than one of these Dates, a reference with its own auto-entry,
+  and the other rules above. A new record before its first commit is
+  a creation, so typing such a Date into it also returns error 3. The
+  saved result matches FileMaker's measurement for Browse typing. For
   Open Transaction, Insert, Paste, Replace Field Contents and dialog
-  input do not supply the ordered sequence. Browse typing can refuse on
-  save ([#1217](https://github.com/OpenMaker-Dev/openmaker/issues/1217)).
-  Hosted, routed, mobile, related and import writes with auto-entry
+  input it is inferred.
+- On the desktop the editor keeps the typed text until the save,
+  where FileMaker showed the result at Tab. A clear back to a stored
+  blank equals the stored value, so it reaches the save as no change
+  and the field stays blank. FileMaker probably shows today at Tab
+  there (inferred). Both are open
+  ([#2501](https://github.com/OpenMaker-Dev/openmaker/issues/2501)),
+  as is the display of a clear while the other Date is later than
+  today ([#2314](https://github.com/OpenMaker-Dev/openmaker/issues/2314)).
+- Hosted, routed, mobile, related and import writes with auto-entry
   remain outside this support. A table with the indirect GetField
   rule still needs direct Set Field for ordered writes.
 
@@ -1568,11 +1591,37 @@ leaves the stored bytes untouched. The masks follow
 [observed record cells](re/auto-entry.md#a-styled-previous-value).
 FileMaker Pro's handling of these client writes is unmeasured.
 
+Set Field, and the desktop steps that write a calculated value the same
+way, keep such a color or size on the current record's Text field
+([#1990](https://github.com/OpenMaker-Dev/openmaker/issues/1990)). The
+commit stores the value's runs as it stores a calculation's result,
+under the same rules, and the formulas it computes after read the cell
+with them; an auto-entered value that replaces the text, such as a
+modification account name, replaces its runs too, and one that gives
+back the stored text leaves the stored runs, which later formulas read.
+A script's own reads before the commit see the text alone
+([#2391](https://github.com/OpenMaker-Dev/openmaker/issues/2391)). The
+step returns 3 and leaves the field as it was for a style these rules
+refuse, for the stored text in other styles, and for styled text into a
+global, a related field or a non-Text field, a container field among
+them, or inside a script's transaction
+([#2390](https://github.com/OpenMaker-Dev/openmaker/issues/2390)). A
+global's session value is text alone, so a styled global set to itself
+is refused too rather than stripped of its styles. A related field or
+portal row's record is found only when the step writes it, so styled
+text there is refused even when that record already holds it. The commit
+refuses styled text in a record of another file's table. Writing back
+the text and styles the current record's cell stores leaves it as it is.
+Insert Calculated Result still stores its value's text alone
+([#2389](https://github.com/OpenMaker-Dev/openmaker/issues/2389)).
+Claris documents that a field stores formatted text; that Set Field
+stores these runs as the calculations above do is inferred.
+
 These return error 3 and write nothing:
 
 - any other new style, including a font, bold, or a color and size on
   the same run. Non-Text fields and OpenMaker Server's own script
-  writes still refuse all new styles;
+  writes, its Set Field among them, still refuse all new styles;
 - a style of any kind, a color or size included, on a value New Record
   gave a non-replacing auto-entry that a held new record keeps (above),
   whether its formula set it or kept it from another field's result: the

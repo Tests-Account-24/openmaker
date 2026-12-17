@@ -20,6 +20,7 @@ use std::fmt;
 pub use crate::page::Root;
 pub use check::{check, Report};
 pub use key::Key;
+pub(crate) use read::Below;
 pub use read::{Children, Cursor, Item, Place, Tree};
 pub use write::apply;
 
