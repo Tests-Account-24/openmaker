@@ -5132,8 +5132,11 @@ Server engine (11.3, 11.5)
   `GetNthRecord`, `List`, `Last`, and `Max` and `Min` (which keep the
   first of values that compare equal). It does not for a set of one
   record, or for `Average`, `Count`, `StDev`, `StDevP`, `Sum`, `Variance`
-  and `VarianceP` over a related field, whose result is the same in any
-  order; the cells they aggregate still count. Nor does counting the rows
+  and `VarianceP` over a related stored or global field, whose result is
+  the same in any order; the cells they aggregate still count. Over an
+  unstored calculation it does: each related record's value is evaluated
+  in the set's order and can see the variables the evaluation before it
+  set, so the order can change even a `Count`. Nor does counting the rows
   of the active portal, which Replace Field Contents does again on each
   record: no step's value comes from it. FileMaker
   reads these cells; the refusal is OpenMaker's (AGENTS.md rule 5), and

@@ -360,8 +360,10 @@ pub trait CalcHost {
 
     /// [`Self::aggregate_records`] for an aggregate whose result no order
     /// of the rows changes (`Average`, `Count`, `StDev`, `StDevP`, `Sum`,
-    /// `Variance`, `VarianceP`): a host can tell that the relationship's
-    /// sort decides nothing here. By default the same rows.
+    /// `Variance`, `VarianceP`) over a stored or global field: a host can
+    /// tell that the relationship's sort decides nothing here. Not over an
+    /// unstored calculation, whose evaluations can depend on their order.
+    /// By default the same rows.
     fn unordered_records(
         &mut self,
         occurrence: u64,

@@ -2221,7 +2221,10 @@ fn an_entered_value_a_replacing_calculation_empties_reads_as_stored() {
 /// (<https://github.com/OpenMaker-Dev/openmaker/issues/2235>). So does
 /// Set Field of Memo to `Mates::Memo & "suffix"`, where Mates, the tasks
 /// of the same Group (records 1 and 2), is sorted by Memo descending: the
-/// sort read record 1's Memo as empty to put record 2's `a` first. In Find
+/// sort read record 1's Memo as empty to put record 2's `a` first. So does
+/// Set Field of Memo to `Count ( Mates::Seen )`, where Seen, an unstored
+/// calculation, is 1 only when the first of the names its evaluations
+/// collect in `$seen` is record 1's: the order decides the count. In Find
 /// mode the insert appends to the request's criterion and succeeds.
 /// Setting Name there, which reads no such cell, still commits.
 #[test]
@@ -2268,6 +2271,16 @@ fn a_calculation_over_a_cell_the_server_cannot_read_is_refused() {
         let field = uint_segment(field);
         root.put(&[&key[0], &key[1], &key[2], &field], text_node(&[], text));
     }
+    // Seen, an unstored (0x2_0000) Number calculation.
+    fixture::add_field(&mut root, TABLE, SEEN, "Seen", 2, 2, 0, 0x2_0000, 0);
+    fixture::add_formula(
+        &mut root,
+        &names,
+        (TABLE, OCCURRENCE),
+        SEEN,
+        5,
+        "Let ( $seen = $seen & Name ; If ( Left ( $seen ; 1 ) = \"W\" ; 1 ; \"\" ) )",
+    );
     fixture::add_occurrence(&mut root, MATES, "Mates", TABLE);
     fixture::add_relationship(
         &mut root,
@@ -2285,17 +2298,21 @@ fn a_calculation_over_a_cell_the_server_cannot_read_is_refused() {
         &[&[3], &[0xfb], &[5], &[31], &[2]],
         OwnedNode::leaf(Vec::new(), definition),
     );
-    let mut ctx = om_formula::Context::new(&names);
-    ctx.occurrence = Some(OCCURRENCE);
-    let compiled = om_formula::compile("Mates::Memo & \"suffix\"", &ctx).unwrap();
-    let mut related = set_field(MEMO, 1, "\"\"");
-    related.set_calculation(
-        0,
-        Some(&Calculation::new(
-            Some(om_formula::formatted::encode(&compiled.tokens)),
-            om_formula::polish::encode(&compiled.expr),
-        )),
-    );
+    // Set Field [Memo; `text`], over Mates.
+    let set_memo = |text: &str| {
+        let mut ctx = om_formula::Context::new(&names);
+        ctx.occurrence = Some(OCCURRENCE);
+        let compiled = om_formula::compile(text, &ctx).unwrap();
+        let mut step = set_field(MEMO, 1, "\"\"");
+        step.set_calculation(
+            0,
+            Some(&Calculation::new(
+                Some(om_formula::formatted::encode(&compiled.tokens)),
+                om_formula::polish::encode(&compiled.expr),
+            )),
+        );
+        step
+    };
     // Insert Calculated Result [Memo; "suffix"], Select off, and Set Next
     // Serial Value [Count; Memo & "1"].
     let mut insert = set_field(MEMO, 1, "\"suffix\"");
@@ -2306,7 +2323,8 @@ fn a_calculation_over_a_cell_the_server_cannot_read_is_refused() {
         (12, set_field(MEMO, 1, "Memo & \"suffix\"")),
         (13, insert.clone()),
         (14, serial),
-        (16, related),
+        (16, set_memo("Mates::Memo & \"suffix\"")),
+        (17, set_memo("Count ( Mates::Seen )")),
     ] {
         let steps = vec![
             fixture::on(86, true),
@@ -2380,7 +2398,7 @@ fn a_calculation_over_a_cell_the_server_cannot_read_is_refused() {
         assert_eq!(stored(&mut client, record, LOG), kept, "{record}");
     }
     let memo = Some(om_hbam::Cell::from_owned(&memo));
-    for script in [12, 13, 14, 16] {
+    for script in [12, 13, 14, 16, 17] {
         assert_eq!(run(&mut client, script), (0, "3|0".into()), "{script}");
         assert_eq!(stored(&mut client, 1, MEMO), memo, "{script}");
     }
