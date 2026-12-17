@@ -394,6 +394,10 @@ token [O]:
   precision 800 prints a point and 800 zeros, or `1.0E+800`).
 - text literals: `Text::MakeLiteral`: wrapped in `"`, with `"` and `\`
   escaped by `\` [O for the escape characters, I for the full rule, 6.1].
+  The scanner classifies U+FF3C (full-width backslash) as a backslash
+  (6.1). How Specify Calculation displays it is unmeasured. OpenMaker
+  prefixes it with an ASCII backslash to preserve its width when read
+  back, and doubles an ASCII backslash immediately before it.
 - whitespace and comments: verbatim; a separator `03` prints as `;` (it has
   its own case in `UnTokenizeToFunctor`; a locale-dependent form is not
   ruled out) [I].
