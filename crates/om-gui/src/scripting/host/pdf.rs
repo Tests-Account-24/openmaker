@@ -326,6 +326,16 @@ impl WorkerHost<'_> {
                 |paper| paper.for_layout(&document.layout),
             )
             .map_err(|e| self.report_error(ReportError::unsupported(e)))?;
+        // Before any part of it renders, refuse a report whose rules may
+        // read what its checks cannot see
+        // ([#1366](https://github.com/OpenMaker-Dev/openmaker/issues/1366)).
+        admit_rules(
+            &document.layout,
+            occurrence,
+            &schema,
+            self.lent_script.as_ref(),
+        )
+        .map_err(|e| self.report_error(e))?;
         let selected_ids: Vec<u64> = selected.iter().map(|id| *id as u64).collect();
         let breaks = self
             .report_groups(&document.layout, occurrence, &schema, &selected_ids, true)
@@ -351,6 +361,7 @@ impl WorkerHost<'_> {
                 selected: &selected,
                 occurrence,
                 schema: &schema,
+                output: true,
             },
             view,
             page,
@@ -735,6 +746,127 @@ impl WorkerHost<'_> {
     }
 }
 
+/// Refuse a report whose hide conditions or conditional formats may read
+/// what the checked host cannot see, before it renders
+/// ([#1366](https://github.com/OpenMaker-Dev/openmaker/issues/1366)).
+/// The checked host answers a rule from a copy of the variables and the
+/// step's script answers, while the report prints on the step's host;
+/// only what both answer alike, and what cannot carry a failed or
+/// unanswered read, is admitted. Every branch of every object's rules
+/// counts, whether or not it is reached or the object prints.
+///
+/// Admitted: literals, comparisons, `not`, `and`, `or`, `xor`, `&`, `If`,
+/// `IsEmpty`, `LayoutObjectUUID` on an object with a UUID, `Get` of the
+/// record's ID and number, the page number, the window mode and the
+/// calculation's repetition, a script selector the step's script answers
+/// without a failed read and from a known origin
+/// ([`ScriptState::proven`](om_data::runtime::ScriptState::proven)), a
+/// stored data field of the report's occurrence that is not a container
+/// (also global, repeating or subscripted), and `Self` on a field object
+/// bound to such a field. Everything else refuses (3): calculated,
+/// summary, related and container fields, ExecuteSQL, GetSummary,
+/// GetNthRecord, Evaluate, custom and plug-in functions, Let and any `$`
+/// or `$$` variable.
+fn admit_rules(
+    layout: &om_layout::Layout,
+    occurrence: u64,
+    schema: &om_data::host::CalcSchema,
+    script: Option<&om_data::runtime::ScriptState>,
+) -> Result<(), ReportError> {
+    use om_data::formula::Opcode;
+    use om_data::host::session::selector::{PAGE_NUMBER, RECORD_ID, RECORD_NUMBER, WINDOW_MODE};
+    const CALCULATION_REPETITION_NUMBER: u8 = 68;
+    const IS_EMPTY: Opcode = Opcode(0x4e);
+    const LAYOUT_OBJECT_UUID: Opcode = Opcode(2911);
+    let data = |table: Option<u64>, field: Option<u64>| {
+        table == Some(occurrence)
+            && field
+                .and_then(|field| schema.field(occurrence, field))
+                .is_some_and(|def| {
+                    def.class == om_data::host::FieldClass::Data
+                        && def.value_type != ValueType::Container
+                })
+    };
+    let answered = |selector: u8| {
+        let Some(script) = script else {
+            return false;
+        };
+        let failed = std::cell::Cell::new(false);
+        let answer = script.get(selector, Some(&failed));
+        answer.is_some_and(|value| !value.is_invalid()) && !failed.get() && script.proven(selector)
+    };
+    for object in &layout.objects.objects {
+        let own = object.kind() == ObjectKind::Field
+            && object.field_spec().is_some_and(|spec| {
+                data(om_layout::occurrence_id(spec.table_key), spec.field_id())
+            });
+        let hide = (object.calcs.hide.iter()).map(|f| (f, "hide condition"));
+        let formats = (object.calcs.conditions.iter())
+            .filter_map(|c| c.formula.as_ref())
+            .map(|f| (f, "conditional format"));
+        for (formula, kind) in hide.chain(formats) {
+            let mut stack = vec![&formula.polish];
+            while let Some(expr) = stack.pop() {
+                let admitted = match expr {
+                    Expr::Empty | Expr::Number(_) | Expr::Boolean(_) | Expr::Text(_) => true,
+                    Expr::Field(field) => data(field.occurrence.id(), field.field.id()),
+                    Expr::Get(selector) => {
+                        matches!(
+                            *selector,
+                            RECORD_ID
+                                | RECORD_NUMBER
+                                | PAGE_NUMBER
+                                | WINDOW_MODE
+                                | CALCULATION_REPETITION_NUMBER
+                        ) || answered(*selector)
+                    }
+                    Expr::Call { op, args } => match *op {
+                        Opcode::NOT
+                        | Opcode::AND
+                        | Opcode::OR
+                        | Opcode::XOR
+                        | Opcode::LESS
+                        | Opcode::LESS_OR_EQUAL
+                        | Opcode::LESS_OR_EQUAL_SIGN
+                        | Opcode::EQUAL
+                        | Opcode::NOT_EQUAL
+                        | Opcode::NOT_EQUAL_SIGN
+                        | Opcode::GREATER_OR_EQUAL
+                        | Opcode::GREATER_OR_EQUAL_SIGN
+                        | Opcode::GREATER
+                        | Opcode::CONCAT
+                        | Opcode::IF
+                        | IS_EMPTY => true,
+                        // `Rows::Cells[2]` names its field in the operand:
+                        // a direct read, checked as one. The index is walked.
+                        Opcode::GET_REPETITION => match args.split_first() {
+                            Some((Expr::FieldRef(field) | Expr::Field(field), index))
+                                if data(field.occurrence.id(), field.field.id()) =>
+                            {
+                                stack.extend(index);
+                                continue;
+                            }
+                            _ => false,
+                        },
+                        Opcode::SELF => own,
+                        LAYOUT_OBJECT_UUID => object.uuid.is_some(),
+                        _ => false,
+                    },
+                    _ => false,
+                };
+                if !admitted {
+                    return Err(ReportError::unsupported(format!(
+                        "Report object {}'s {kind} reads what OpenMaker cannot check before printing",
+                        object.id
+                    )));
+                }
+                expr.for_each_child(|child| stack.push(child));
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Save Records as PDF's report content: the host's text, container data
 /// and conditional formatting for the selected records.
 pub(super) struct HostContent<'h, 'a, 'r> {
@@ -745,11 +877,18 @@ pub(super) struct HostContent<'h, 'a, 'r> {
     pub selected: &'r [i64],
     pub occurrence: u64,
     pub schema: &'r om_data::host::CalcSchema,
+    /// Save Records as PDF or Print, whose rules [`admit_rules`] admitted:
+    /// every conditional format is checked, with the step's script
+    /// answers, and a rule's failed read refuses. Preview's page movement
+    /// keeps its evaluation.
+    pub output: bool,
 }
 
 impl HostContent<'_, '_, '_> {
     /// Visibility and the height of a shrinking field must not depend
-    /// on a fallback answer from an incomplete read.
+    /// on a fallback answer from an incomplete read. In output, the
+    /// printing step's script answers its `Get` selectors
+    /// ([`WorkerHost::lend`]); Preview's page movement has none.
     fn checked_calculation<T>(
         &self,
         unresolved: fn() -> ReportError,
@@ -766,6 +905,13 @@ impl HostContent<'_, '_, '_> {
                 });
                 let mut host =
                     om_data::host::FileHost::new(*file, session, &mut locals, &mut globals);
+                if let (true, Some(script)) = (self.output, self.host.lent_script.as_ref()) {
+                    host.answer_script(script);
+                }
+                // In output, a rule's read of a deleted record, a row the
+                // account may not view or an unavailable global refuses,
+                // even where `IsEmpty` turned it into an answer.
+                host.withheld_unknown = self.output;
                 let result = evaluate(&mut host);
                 if source.has_missing() || host.read_provenance().unknown {
                     return Err(unresolved());
@@ -773,6 +919,18 @@ impl HostContent<'_, '_, '_> {
                 result
             })
             .ok_or_else(unresolved)?
+    }
+
+    /// Run `read` with the step's failed-read flag set aside, and say
+    /// whether a read in it failed: a field the account cannot read, or a
+    /// script answer calculated from one. Only these reads count, not the
+    /// step's earlier ones; the step keeps its flag with these added.
+    fn failed_reads<T>(&mut self, read: impl FnOnce(&mut Self) -> T) -> (T, bool) {
+        let earlier = self.host.unavailable_read.replace(false);
+        let result = read(self);
+        let failed = self.host.unavailable_read.get();
+        self.host.unavailable_read.set(earlier || failed);
+        (result, failed)
     }
 }
 
@@ -823,9 +981,18 @@ impl report::ReportContent for HostContent<'_, '_, '_> {
     ) -> Result<bool, ReportError> {
         use report::visibility;
         let record = self.host.report_at(self.found, self.selected, context);
-        self.checked_calculation(visibility::unresolved, |host| {
-            visibility::hidden(host, object, self.occurrence, record, context)
-        })
+        let occurrence = self.occurrence;
+        let (hidden, failed) = self.failed_reads(|content| {
+            content.checked_calculation(visibility::unresolved, |host| {
+                visibility::hidden(host, object, occurrence, record, context)
+            })
+        });
+        // In output, even where `IsValid` or `IsEmpty` turned it into an
+        // answer.
+        match hidden {
+            Ok(_) if failed && self.output => Err(visibility::unresolved()),
+            hidden => hidden,
+        }
     }
 
     fn conditions(
@@ -833,6 +1000,9 @@ impl report::ReportContent for HostContent<'_, '_, '_> {
         object: &LayoutObject,
         context: report::ContentContext,
     ) -> Result<Option<Vec<usize>>, ReportError> {
+        if self.output {
+            return self.checked_conditions(object, context);
+        }
         self.host
             .report_conditions(
                 self.found,
@@ -850,10 +1020,15 @@ impl report::ReportContent for HostContent<'_, '_, '_> {
         object: &LayoutObject,
         context: report::ContentContext,
     ) -> Result<Option<Vec<usize>>, ReportError> {
+        let unresolved = || {
+            ReportError::unsupported("A report field's conditional format could not be evaluated")
+        };
         let record = self.host.report_at(self.found, self.selected, context);
-        let (text, own) =
-            self.host
-                .pdf_text(object, self.occurrence, record, context, self.schema)?;
+        let (occurrence, schema) = (self.occurrence, self.schema);
+        let (text, text_failed) = self.failed_reads(|content| {
+            (content.host).pdf_text(object, occurrence, record, context, schema)
+        });
+        let (text, own) = text?;
         let at = report::in_row(Context::record(self.occurrence, record), context.portal)
             .with_self(own.unwrap_or_else(|| Value::text(text.value)));
         let at = report::format_context(object, at);
@@ -863,17 +1038,35 @@ impl report::ReportContent for HostContent<'_, '_, '_> {
                 .as_ref()
                 .map(om_data::host::layout_objects::uuid_text)
         };
-        self.checked_calculation(
-            || {
-                ReportError::unsupported(
-                    "A report field's conditional format could not be evaluated",
-                )
-            },
-            |host| {
+        let (held, failed) = self.failed_reads(|content| {
+            content.checked_calculation(unresolved, |host| {
                 host.layout_object = uuid();
                 Ok(Some(om_data::host::layout::conditions(host, object, &at)))
-            },
-        )
+            })
+        });
+        // In output, as for hide conditions. The text read above is Self:
+        // its failed read counts when a condition may read it, and so does
+        // a read of what the source withholds.
+        let reads_self = (object.calcs.conditions.iter())
+            .filter_map(|c| c.formula.as_ref())
+            .any(|f| f.polish.may_read_self());
+        let withheld = || {
+            let bound = object.field_spec().and_then(|spec| {
+                Some((om_layout::occurrence_id(spec.table_key)?, spec.field_id()?))
+            });
+            bound.is_some_and(|(occurrence, field)| {
+                let withheld = self
+                    .host
+                    .file(|file| file.withheld(occurrence, record, field));
+                withheld.unwrap_or(true)
+            })
+        };
+        match held {
+            Ok(_) if self.output && (failed || (reads_self && (text_failed || withheld()))) => {
+                Err(unresolved())
+            }
+            held => held,
+        }
     }
 
     fn checkbox_values(&self, object: &LayoutObject) -> Result<Vec<&str>, ReportError> {

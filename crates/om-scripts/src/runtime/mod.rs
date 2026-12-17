@@ -44,7 +44,7 @@ use om_calc::{CalcError, Ctx, Value};
 use om_formula::Expr;
 
 pub use crate::catalog::Client;
-pub use calc::selector;
+pub use calc::{selector, ScriptState};
 pub use debug::{DebugCommand, DebugFrame, DebugStop};
 pub use error::{confirm_alert, map_error, never_suppressed, ErrorCode};
 pub use host::{
@@ -66,7 +66,7 @@ pub use trigger::{Fired, Suppressed, Trigger, TriggerAction, TriggerEvent, Trigg
 
 use crate::catalog::{is_supported, OBSOLETE_STEP_IDS};
 use crate::{Calculation, Script, ScriptStep};
-use calc::{ScriptCalc, ScriptState};
+use calc::ScriptCalc;
 
 /// Step ids the runtime uses by name.
 pub(crate) mod id {
@@ -306,6 +306,11 @@ impl StepLocation {
 pub(crate) struct FrameValue {
     value: Value,
     unavailable: bool,
+    /// Perform Script's parameter or Exit Script's result calculation is a
+    /// single literal that evaluated without error, so the value carries
+    /// no read at all. Only a report's rules consult it
+    /// ([`ScriptState::proven`]); every other origin is unproved.
+    literal: bool,
 }
 
 impl FrameValue {
@@ -313,19 +318,39 @@ impl FrameValue {
         Arc::new(Self {
             value,
             unavailable: false,
+            literal: false,
         })
     }
 
     fn calculated(host: &dyn ScriptHost, value: Value) -> Arc<Self> {
+        Self::evaluated(host, value, false)
+    }
+
+    fn evaluated(host: &dyn ScriptHost, value: Value, literal: bool) -> Arc<Self> {
         Arc::new(Self {
             value,
             unavailable: host.unavailable_input().is_some_and(|flag| flag.get()),
+            literal,
         })
     }
 
-    fn read(&self, host: &dyn ScriptHost) -> Value {
+    /// What Exit Script leaves when it stores its calculation in a form
+    /// OpenMaker cannot decode: the value it runs with (`kept`, empty when
+    /// none), as before, but never proved for a report
+    /// ([`ScriptState::proven`]). Perform Script marks its frame instead
+    /// (`unproved_parameter`), and the snapshot of that frame's state
+    /// carries this value.
+    fn unproved(kept: Option<&Self>) -> Arc<Self> {
+        Arc::new(Self {
+            value: kept.map_or_else(Value::empty_text, |v| v.value.clone()),
+            unavailable: kept.is_some_and(|v| v.unavailable),
+            literal: false,
+        })
+    }
+
+    fn read(&self, unavailable: Option<&std::cell::Cell<bool>>) -> Value {
         if self.unavailable {
-            if let Some(input) = host.unavailable_input() {
+            if let Some(input) = unavailable {
                 input.set(true);
             }
         }
@@ -342,6 +367,12 @@ enum FrameKind {
         index: isize,
         vars: Variables,
         parameter: Option<Arc<FrameValue>>,
+        /// Perform Script stored the parameter's calculation in a form
+        /// OpenMaker cannot decode. The script runs with the button's
+        /// parameter or none, as before, and the stack guard counts only
+        /// that, but a report may not rely on the answer
+        /// ([`ScriptState::proven`]).
+        unproved_parameter: bool,
     },
     /// A button's single step (`ScriptStackElementStep`): no variables of
     /// its own.
@@ -1042,7 +1073,8 @@ impl Runtime {
         let Some(scope) = scope.filter(|_| action.proceed) else {
             return host.trigger_action(action);
         };
-        if let Some(variables) = self.held_step_variables(scope) {
+        let here = host.current_file();
+        if let Some(variables) = self.held_step_variables(scope, here) {
             return host.trigger_action_with(action, variables);
         }
         // Drop the held action when its caller has gone away.
@@ -1060,34 +1092,58 @@ impl Runtime {
             .map_or_else(|| host.current_file(), |f| f.file)
     }
 
-    /// The running script's variables, as its steps' calculations read
-    /// them ([`Self::calc`]): its `$` variables (level 0's without a
-    /// script) and the `$$` variables of `file`, its file
-    /// ([`Self::script_file`]), for the host to lend to what
-    /// it evaluates in a step it performs ([`ScriptHost::other_step_with`],
+    /// The running script's variables and `Get` answers, as its steps'
+    /// calculations read them ([`Self::calc`]): its `$` variables (level
+    /// 0's without a script), the `$$` variables of `file`, its file
+    /// ([`Self::script_file`]), and its state in the host's current file
+    /// `here`, for the host to lend to what it evaluates in a step it
+    /// performs ([`ScriptHost::other_step_with`],
     /// [`ScriptHost::trigger_action_with`]).
-    pub(crate) fn step_variables(&mut self, file: FileId) -> StepVariables<'_> {
-        self.variables_at(self.script_frame_index(), file)
+    pub(crate) fn step_variables(&mut self, file: FileId, here: FileId) -> StepVariables<'_> {
+        let step = self.stack.len().checked_sub(1);
+        self.variables_at(self.script_frame_index(), step, file, here)
     }
 
-    fn held_step_variables(&mut self, scope: StepVariableScope) -> Option<StepVariables<'_>> {
-        if !self.stack.iter().any(|frame| frame.id == scope.owner) {
-            return None;
-        }
+    /// The variables of the step a trigger held, when its script is still
+    /// running, and the `Get` answers of that script as they are now. The
+    /// step's own frame (`scope.owner`) answers its result and trigger,
+    /// not a script the trigger's exit started above it.
+    fn held_step_variables(
+        &mut self,
+        scope: StepVariableScope,
+        here: FileId,
+    ) -> Option<StepVariables<'_>> {
+        let owner = self
+            .stack
+            .iter()
+            .position(|frame| frame.id == scope.owner)?;
         let local_index = match scope.locals {
             Some(id) => Some(self.stack.iter().position(|frame| frame.id == id)?),
             None => None,
         };
-        Some(self.variables_at(local_index, scope.file))
+        Some(self.variables_at(local_index, Some(owner), scope.file, here))
     }
 
-    fn variables_at(&mut self, index: Option<usize>, file: FileId) -> StepVariables<'_> {
+    /// The variables of the script frame at `index` and the `Get` answers
+    /// of the step that frame `step` runs.
+    fn variables_at(
+        &mut self,
+        index: Option<usize>,
+        step: Option<usize>,
+        file: FileId,
+        here: FileId,
+    ) -> StepVariables<'_> {
+        let script = self.script_state_at(index, step, here);
         let locals = match index.map(|i| &mut self.stack[i].kind) {
             Some(FrameKind::Script { vars, .. }) => vars,
             _ => &mut self.level0,
         };
         let globals = self.globals.entry(file).or_default();
-        StepVariables { locals, globals }
+        StepVariables {
+            locals,
+            globals,
+            script,
+        }
     }
 
     /// Finish a step that returned [`HostError::Pending`] with its outcome
@@ -1740,6 +1796,7 @@ impl Runtime {
                 index: -1,
                 vars: Variables::new(),
                 parameter,
+                unproved_parameter: false,
             },
             file,
             window,
@@ -1976,20 +2033,39 @@ impl Runtime {
             .rposition(|f| matches!(f.kind, FrameKind::Script { .. }))
     }
 
-    /// The script state `Get` reads.
-    fn script_state(&self) -> ScriptState {
-        let frame = self.script_frame_index().map(|i| &self.stack[i]);
+    /// The script state `Get` reads in a calculation in the host's
+    /// current file `here`: the name and parameter of the script frame at
+    /// `index` (none outside a script), and the result and trigger of the
+    /// frame at `step`, which runs the step (the stack top unless a
+    /// trigger held it).
+    fn script_state_at(
+        &self,
+        index: Option<usize>,
+        step: Option<usize>,
+        here: FileId,
+    ) -> ScriptState {
+        let frame = index.map(|i| &self.stack[i]);
         let (name, parameter) = match frame.map(|f| &f.kind) {
             Some(FrameKind::Script {
-                script, parameter, ..
-            }) => (Some(Arc::from(script.name.as_str())), parameter.clone()),
+                script,
+                parameter,
+                unproved_parameter,
+                ..
+            }) => {
+                // An undecodable parameter answers as none, but unproved.
+                let parameter = match parameter {
+                    None if *unproved_parameter => Some(FrameValue::unproved(None)),
+                    parameter => parameter.clone(),
+                };
+                (Some(Arc::from(script.name.as_str())), parameter)
+            }
             _ => (None, None),
         };
-        let trigger = self.stack.last().and_then(|f| f.trigger_info.clone());
+        let step = step.and_then(|i| self.stack.get(i));
         ScriptState {
             script_name: name,
             parameter,
-            result: self.stack.last().and_then(|f| f.result.clone()),
+            result: step.and_then(|f| f.result.clone()),
             last_error: self.last_error.0,
             last_error_detail: self.last_error_detail.clone(),
             last_error_location: self
@@ -2001,13 +2077,10 @@ impl Runtime {
             allow_abort: self.allow_abort,
             revert_on_error: self.revert_on_error,
             animation: self.animation,
-            transaction_open: self
-                .transaction
-                .as_ref()
-                .is_some_and(|t| t.file == self.current_file()),
+            transaction_open: self.transaction.as_ref().is_some_and(|t| t.file == here),
             last_message_choice: self.last_message_choice,
             session_identifier: self.session_identifier.clone(),
-            trigger,
+            trigger: step.and_then(|f| f.trigger_info.clone()),
         }
     }
 
@@ -2021,11 +2094,8 @@ impl Runtime {
         host: &'a mut dyn ScriptHost,
         file: Option<FileId>,
     ) -> ScriptCalc<'a> {
-        let mut state = self.script_state();
-        state.transaction_open = self
-            .transaction
-            .as_ref()
-            .is_some_and(|t| t.file == host.current_file());
+        let step = self.stack.len().checked_sub(1);
+        let state = self.script_state_at(self.script_frame_index(), step, host.current_file());
         let file = file.unwrap_or_else(|| {
             self.stack
                 .last()
@@ -2116,6 +2186,27 @@ impl Runtime {
     ) -> Option<Evaluation> {
         let calc = step.calculation(slot)?;
         Some(self.eval(host, &calc))
+    }
+
+    /// [`Self::eval_slot`] for a script's parameter or result, and whether
+    /// the calculation is a single text or number literal that evaluated
+    /// without error ([`FrameValue::literal`]).
+    fn eval_slot_literal(
+        &mut self,
+        host: &mut dyn ScriptHost,
+        step: &ScriptStep,
+        slot: u16,
+    ) -> Option<(Value, bool)> {
+        let calc = step.calculation(slot)?;
+        let literal = self
+            .expression(host, &calc)
+            .is_ok_and(|expr| matches!(*expr, Expr::Text(_) | Expr::Number(_) | Expr::Boolean(_)));
+        let evaluated = self.eval(host, &calc);
+        let literal = literal
+            && evaluated.error.is_none()
+            && !evaluated.pending_execution
+            && !evaluated.value.is_invalid();
+        Some((evaluated.value, literal))
     }
 
     /// A slot's value as text (empty when not stored).
