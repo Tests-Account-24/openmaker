@@ -530,9 +530,10 @@ and OnWindowTransaction, as FileMaker Server's engine answered them
   [created in the transaction](https://github.com/OpenMaker-Dev/openmaker/issues/2376)
   from the transaction, including new imports. In any window whose
   found set includes them, they show their unstored calculations and
-  count toward summaries even when offscreen. A page still asks the host
-  for [related records](https://github.com/OpenMaker-Dev/openmaker/issues/2425),
-  so a calculation can miss matches on a new record's staged key.
+  count toward summaries even when offscreen. Page calculations on a new
+  record use its staged match fields to find
+  [related records](https://github.com/OpenMaker-Dev/openmaker/issues/2425)
+  before commit.
   This Browse behavior is inferred and has not been measured in FileMaker Pro.
   For an existing record edited in that transaction, a script's
   [indexed `ExecuteSQL` query](https://github.com/OpenMaker-Dev/openmaker/issues/2382)
@@ -548,7 +549,7 @@ and OnWindowTransaction, as FileMaker Server's engine answered them
   another table before the window has displayed it. A new record in an
   ordinary record session stays in its own window. These query results
   are unmeasured in FileMaker Pro.
-  Until Commit Transaction, a staged record's
+  Until Commit Transaction, an existing record's
   [stored calculations](https://github.com/OpenMaker-Dev/openmaker/issues/2007)
   keep their stored values, and its related sets follow its stored match
   fields.

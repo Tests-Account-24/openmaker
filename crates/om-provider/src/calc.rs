@@ -1674,7 +1674,8 @@ impl NativeProvider {
                     .with_fonts(&provider.calc.fonts)
                     .with_external(&provider.external);
                 source.seed(&seed);
-                let over = held::HeldSource::for_page(&source, provider, &schema, today);
+                let over =
+                    held::HeldSource::for_page(&source, provider, &schema, &session_info, today);
                 let reads: &dyn CalcSource = match &over {
                     Some(held) => held,
                     None => &source,

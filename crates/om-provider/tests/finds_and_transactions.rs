@@ -3012,7 +3012,19 @@ fn finds_compute_unstored_calculations_and_skip_summaries_and_globals() {
 
 #[test]
 fn a_transaction_commits_both_tables_together_or_nothing() {
-    let file = file_with("transaction", &[], fixture::add_calculated);
+    let file = file_with("transaction", &[], |root| {
+        fixture::add_calculated(root);
+        // An existing note already names the task the transaction creates.
+        root.put(
+            &[
+                &uint_segment(fixture::NOTES),
+                &[5],
+                &serial::encode(1),
+                &uint_segment(fixture::TASK),
+            ],
+            text_node(&[], "New"),
+        );
+    });
     let (port, ca_pem) = host(&file.0);
     let mut a = open(port, &ca_pem);
     let mut b = open(port, &ca_pem);
@@ -3057,6 +3069,7 @@ fn a_transaction_commits_both_tables_together_or_nothing() {
     assert_eq!(text(&seen, task.id, "Creator"), Some(ACCOUNT));
     assert_eq!(text(&seen, task.id, "Doubled"), Some("8"));
     assert_eq!(text(&seen, task.id, "Label"), Some("New (4)"));
+    assert_eq!(text(&seen, task.id, "Notes"), Some("1"));
     assert_eq!(text(&seen, task.id, "Total"), Some("12"));
     assert_eq!(
         (all_records(&mut b, tasks), all_records(&mut b, notes)),
@@ -3070,6 +3083,7 @@ fn a_transaction_commits_both_tables_together_or_nothing() {
     a.commit_transaction(false).unwrap();
     let after = all_records(&mut b, tasks);
     assert_eq!(text(&after, 1, "Name"), Some("Renamed"));
+    assert_eq!(text(&after, task.id, "Notes"), Some("1"));
     // Auto-enter ran at the commit.
     assert_eq!(text(&after, task.id, "Creator"), Some(ACCOUNT));
     assert_eq!(
