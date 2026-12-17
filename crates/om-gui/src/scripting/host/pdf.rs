@@ -837,7 +837,17 @@ fn admit_rules(
                         | Opcode::CONCAT
                         | Opcode::IF
                         | IS_EMPTY => true,
-                        Opcode::GET_REPETITION => matches!(args.first(), Some(Expr::Field(_))),
+                        // `Rows::Cells[2]` names its field in the operand:
+                        // a direct read, checked as one. The index is walked.
+                        Opcode::GET_REPETITION => match args.split_first() {
+                            Some((Expr::FieldRef(field) | Expr::Field(field), index))
+                                if data(field.occurrence.id(), field.field.id()) =>
+                            {
+                                stack.extend(index);
+                                continue;
+                            }
+                            _ => false,
+                        },
                         Opcode::SELF => own,
                         LAYOUT_OBJECT_UUID => object.uuid.is_some(),
                         _ => false,
@@ -898,6 +908,10 @@ impl HostContent<'_, '_, '_> {
                 if let (true, Some(script)) = (self.output, self.host.lent_script.as_ref()) {
                     host.answer_script(script);
                 }
+                // In output, a rule's read of a deleted record, a row the
+                // account may not view or an unavailable global refuses,
+                // even where `IsEmpty` turned it into an answer.
+                host.withheld_unknown = self.output;
                 let result = evaluate(&mut host);
                 if source.has_missing() || host.read_provenance().unknown {
                     return Err(unresolved());
@@ -1031,12 +1045,26 @@ impl report::ReportContent for HostContent<'_, '_, '_> {
             })
         });
         // In output, as for hide conditions. The text read above is Self:
-        // its failed read counts when a condition may read it.
+        // its failed read counts when a condition may read it, and so does
+        // a read of what the source withholds.
         let reads_self = (object.calcs.conditions.iter())
             .filter_map(|c| c.formula.as_ref())
             .any(|f| f.polish.may_read_self());
+        let withheld = || {
+            let bound = object.field_spec().and_then(|spec| {
+                Some((om_layout::occurrence_id(spec.table_key)?, spec.field_id()?))
+            });
+            bound.is_some_and(|(occurrence, field)| {
+                let withheld = self
+                    .host
+                    .file(|file| file.withheld(occurrence, record, field));
+                withheld.unwrap_or(true)
+            })
+        };
         match held {
-            Ok(_) if self.output && (failed || (text_failed && reads_self)) => Err(unresolved()),
+            Ok(_) if self.output && (failed || (reads_self && (text_failed || withheld()))) => {
+                Err(unresolved())
+            }
             held => held,
         }
     }

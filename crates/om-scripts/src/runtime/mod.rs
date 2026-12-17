@@ -334,6 +334,18 @@ impl FrameValue {
         })
     }
 
+    /// What Perform Script or Exit Script leaves when it stores its
+    /// calculation in a form OpenMaker cannot decode: the value it runs
+    /// with (`kept`, empty when none), as before, but never proved for a
+    /// report ([`ScriptState::proven`]).
+    fn unproved(kept: Option<&Self>) -> Arc<Self> {
+        Arc::new(Self {
+            value: kept.map_or_else(Value::empty_text, |v| v.value.clone()),
+            unavailable: kept.is_some_and(|v| v.unavailable),
+            literal: false,
+        })
+    }
+
     fn read(&self, unavailable: Option<&std::cell::Cell<bool>>) -> Value {
         if self.unavailable {
             if let Some(input) = unavailable {

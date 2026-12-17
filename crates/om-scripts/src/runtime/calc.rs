@@ -123,7 +123,8 @@ impl ScriptState {
     /// it comes from the runtime's own state, not from a calculation whose
     /// reads the report cannot see. A parameter or result is proved only
     /// when absent or produced by a literal that Perform Script or Exit
-    /// Script evaluated; the session identifier, which Set Session
+    /// Script evaluated. One whose calculation is stored but cannot be
+    /// decoded is not absent. The session identifier, which Set Session
     /// Identifier calculates, never is.
     pub fn proven(&self, selector: u8) -> bool {
         use selector::*;

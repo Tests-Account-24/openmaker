@@ -246,21 +246,28 @@ impl Runtime {
         let boolean = result.as_ref().map_or(true, |v| v.is_true(&cx));
         let is_trigger = self.stack.last().is_some_and(|f| f.trigger.is_some());
         let is_final = self.stack.last().map(|f| f.id) == self.final_frame;
-        if let (Some(value), false) = (&result, is_trigger) {
+        // A result OpenMaker cannot decode runs as none, but leaves the
+        // caller's result unproved for a report.
+        let undecodable = step.has_flag(flag::CALCULATION) && step.undecodable_calculation(0);
+        if !is_trigger && (result.is_some() || undecodable) {
             // Results keep their data type (script-runtime.md 13.5); the
             // final frame's goes to the request instead of a caller (11.3).
             let below = self.stack.len().saturating_sub(1);
             let caller = self.stack[..below]
                 .iter()
                 .rposition(|f| matches!(f.kind, FrameKind::Script { .. }));
-            match caller {
-                _ if is_final => self.final_result = Some(value.clone()),
-                Some(i) => {
+            match (&result, caller) {
+                (Some(value), _) if is_final => self.final_result = Some(value.clone()),
+                (Some(value), Some(i)) => {
                     let literal = literal.unwrap_or_default();
                     self.stack[i].result =
                         Some(FrameValue::evaluated(host, value.clone(), literal));
                 }
-                None => {}
+                (None, Some(i)) if !is_final => {
+                    let kept = self.stack[i].result.take();
+                    self.stack[i].result = Some(FrameValue::unproved(kept.as_deref()));
+                }
+                _ => {}
             }
         }
         self.exit_frame(host, boolean);
@@ -621,6 +628,9 @@ impl Runtime {
         };
         let parameter = match self.eval_slot_literal(host, step, 0) {
             Some((value, literal)) => Some(FrameValue::evaluated(host, value, literal)),
+            None if step.undecodable_calculation(0) => {
+                Some(FrameValue::unproved(button.clone().flatten().as_deref()))
+            }
             None => button.clone().flatten(),
         };
         let parent_full_access = self.stack.last().is_some_and(|f| f.full_access);

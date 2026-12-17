@@ -1516,8 +1516,9 @@ fn report_cells_keep_the_starting_repetition_and_blank_slots() {
     // #1388: a field decides Hide object when once, in its first displayed
     // repetition (layout-model.md 5.4). A row, a single cell and a stack
     // each start at repetition 2 ("Oak"); the upper conditions are false
-    // there and the lower ones true. Rows::Setting is a non-repeating
-    // global, as in FileMaker's third trial.
+    // there and the lower ones true. A subscript reads its repetition
+    // wherever it is. Rows::Setting is a non-repeating global, as in
+    // FileMaker's third trial.
     let mut jobs = 5;
     for (upper, lower) in [
         (
@@ -1525,6 +1526,7 @@ fn report_cells_keep_the_starting_repetition_and_blank_slots() {
             "Get ( CalculationRepetitionNumber ) = 2",
         ),
         (r#"Rows::Cells = "Skip""#, r#"Rows::Cells = "Oak""#),
+        (r#"Rows::Cells[1] = "Oak""#, r#"Rows::Cells[2] = "Oak""#),
         ("IsEmpty ( Rows::Setting )", "not IsEmpty ( Rows::Setting )"),
     ] {
         let mut hiding = document();
@@ -2747,6 +2749,57 @@ fn conditional_formatting_and_hide_conditions_follow_the_printed_record() {
     field.calcs.undecodable.push(om_layout::calcs::HIDE);
     assert!(refuse(&invalid.layout).contains("calculations OpenMaker cannot read"));
 
+    // A rule's read of row 2, deleted after the found set was read or
+    // withheld from the account, or of an unavailable global errs or
+    // reads empty, which `IsEmpty` turns into an answer. Output refuses,
+    // keeping the file and submitting no job: for a static label whose
+    // rule is the only read of the row, and for a field's format reading
+    // `Self` on the withheld row.
+    for (withheld, rule, on_self) in [
+        (Withheld::Deleted, "IsEmpty ( Rows::Text )", false),
+        (Withheld::NoAccess, "not IsEmpty ( Rows::Text )", false),
+        (Withheld::Global, "not IsEmpty ( Rows::Setting )", false),
+        (Withheld::NoAccess, "IsEmpty ( Self )", true),
+    ] {
+        let mut labels = conditional_document();
+        let objects = &mut labels.layout.objects;
+        let kept = |id: u64| !(3..=5).contains(&id) || (on_self && id == 3);
+        objects.objects.retain(|o| kept(o.id));
+        objects.root.retain(|id| kept(*id));
+        let formula = conditional_formula(&format!(r#"Get ( ScriptName ) = "Run" and {rule}"#));
+        for object in &mut objects.objects {
+            match object.id {
+                3 => {
+                    object.flags &= !0x4;
+                    object.calcs.hide = None;
+                    object.calcs.conditions[0].formula = Some(formula.clone());
+                }
+                6 if on_self => {
+                    object.flags &= !0x4;
+                    object.calcs.hide = None;
+                }
+                6 => object.calcs.hide = Some(formula.clone()),
+                _ => {}
+            }
+        }
+        {
+            let mut server = c.server.lock().unwrap();
+            server.refresh_render = Some(labels);
+            server.report_withheld = Some(withheld);
+        }
+        *c.session.s.file.cache.borrow_mut() = Default::default();
+        c.session.s.file.rendered.clear();
+        c.run_in(WindowState {
+            layout: Some(1),
+            record: Some(9),
+            index: 2,
+            ..Default::default()
+        });
+        assert_eq!(c.result(), "3|3", "{rule}");
+        assert_eq!(std::fs::read(&path).unwrap(), saved, "{rule}");
+        assert_eq!(fake.jobs.lock().unwrap().len(), 1, "{rule}");
+    }
+
     // A hide condition reads the Get answers of the script that saves the
     // report, as the step's own calculations do
     // ([#1366](https://github.com/OpenMaker-Dev/openmaker/issues/1366)):
@@ -2772,9 +2825,31 @@ fn conditional_formatting_and_hide_conditions_follow_the_printed_record() {
     let scripted = output.join("scripted.pdf");
     let failed = r#"Rows::Secret & "arg""#;
     let (private, named) = (r#""Private""#, r#"Get ( ScriptName ) = "Report" and "#);
+    // No calculation, and one stored in a form OpenMaker cannot decode:
+    // it runs as none, but the report cannot rely on it.
+    const ABSENT: &str = "";
+    const MALFORMED: &str = "?";
     // Each row's parameter, Sign's result if Report performs Sign, the
     // rule after the script's name, and how many names print (None: 3).
     for (parameter, result, rule, printed) in [
+        (
+            ABSENT,
+            None,
+            r#"Get ( ScriptParameter ) = "Private""#,
+            Some(9),
+        ),
+        (
+            MALFORMED,
+            None,
+            r#"Get ( ScriptParameter ) = "Private""#,
+            None,
+        ),
+        (
+            private,
+            Some(MALFORMED),
+            r#"Get ( ScriptResult ) = "Private""#,
+            None,
+        ),
         (
             private,
             None,
@@ -2828,9 +2903,17 @@ fn conditional_formatting_and_hide_conditions_follow_the_printed_record() {
             report_variables: true,
             ..Default::default()
         }));
+        let slot = |step: &mut ScriptStep, source: &str| match source {
+            ABSENT => {}
+            MALFORMED => {
+                step.set_slot_child(0, 0x05, Some(OwnedNode::leaf([0x05], *b"?")));
+                step.flags |= flag::CALCULATION;
+            }
+            source => step.set_calculation(0, Some(&calc_in(&names, source))),
+        };
         let mut perform = ScriptStep::new(1);
         perform.set_script_key(StoredKey::from_id(2));
-        perform.set_calculation(0, Some(&calc_in(&names, parameter)));
+        slot(&mut perform, parameter);
         let mut c = client(vec![perform, exit("Get ( ScriptResult )")]);
         let mut steps = vec![var("$copy", "Get ( ScriptParameter )")];
         if let Some(result) = result {
@@ -2839,7 +2922,7 @@ fn conditional_formatting_and_hide_conditions_follow_the_printed_record() {
             sign.set_script_key(StoredKey::from_id(3));
             steps.push(sign);
             let mut exit = ScriptStep::new(103);
-            exit.set_calculation(0, Some(&calc_in(&names, result)));
+            slot(&mut exit, result);
             let mut signed = script(vec![exit]);
             (signed.id, signed.name) = (3, "Sign".into());
             let mut server = c.server.lock().unwrap();

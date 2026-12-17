@@ -1227,11 +1227,16 @@ Apply in Find mode has no effect here. Spacing was compared with
 FileMaker Pro in one trailing grand summary (layout-model.md 5.8).
 Other record contexts, spacing elsewhere, sorted rows, field objects,
 `Self`, row numbers, Preview and physical printing are inferred.
+OpenMaker's Preview follows this. Its PDF and Print output support
+less: a rule that reads a related field, such as that label's, refuses
+output with error 3 (see the checks below).
 
-Each hide condition reads a snapshot of the report's variables.
-Assignments within that evaluation stay local to it. This lets a
-calculation that waits for data run again without applying side effects
-twice. FileMaker's handling of these assignments is unmeasured.
+In Preview, each hide condition reads a snapshot of the report's
+variables. Assignments within that evaluation stay local to it. This
+lets a calculation that waits for data run again without applying side
+effects twice. FileMaker's handling of these assignments is unmeasured.
+In PDF and Print output, a rule that reads or assigns a variable
+refuses instead.
 An unanswered `Get` selector, such as `Get ( ScriptName )` in Preview
 ([#2325](https://github.com/OpenMaker-Dev/openmaker/issues/2325)), leaves
 visibility unknown. As in Browse, nested ExecuteSQL evaluations do not
@@ -1269,17 +1274,23 @@ ExecuteSQL, GetSummary, GetNthRecord, Evaluate, custom and plug-in
 functions, `Let`, and any `$` or `$$` variable. So does a script selector
 the step does not answer (`Get ( TriggerKeystroke )` outside a trigger),
 `Get ( SessionIdentifier )`, and a script parameter or result that a
-calculation other than a single literal produced, or that read a field
-the account cannot read. These limits are OpenMaker's own: the host that
+calculation other than a single literal produced, whose calculation is
+stored in a form OpenMaker cannot decode, or that read a field the
+account cannot read. These limits are OpenMaker's own: the host that
 checks a rule cannot otherwise be sure it sees what prints. They refuse
 some reports FileMaker presumably prints
 ([#2510](https://github.com/OpenMaker-Dev/openmaker/issues/2510)).
 
 Preview waits for pending reads. A failed read, an unknown answer
 reported by the calculation host or an unreadable condition refuses
-the report (error 3 for PDF and Print). In PDF and Print, a field the
-account cannot read refuses even inside `IsEmpty`, and so does a field
-object's own value that a conditional format reads as `Self`. As a precaution, a mismatch
+the report (error 3 for PDF and Print). In PDF and Print, a rule
+refuses when it reads a field the account cannot read, a record deleted
+since the found set was read, a row the account may not view or a
+global the host marks unavailable, even inside `IsEmpty`, where such a
+read would otherwise err or read empty. So does a field object's own
+value that a conditional format reads as `Self`, read from any of
+these. A field that is merely empty still reads as empty. As a
+precaution, a mismatch
 between flag `0x4` and the stored formula also refuses output, even
 though FileMaker shows an object with the flag alone. Hide conditions
 on objects other than text and fields are unsupported.
