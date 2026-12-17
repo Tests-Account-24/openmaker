@@ -5122,11 +5122,14 @@ Server engine (11.3, 11.5)
   Replace Field Contents stops at the record whose calculation read one,
   the records before it replaced. A step that reads no such cell, Insert
   Text with Select among them, writes as usual. In Find mode an Insert
-  without Select appends to the current request's criterion, which is
-  what a calculation reads there, so no record's cell is read. Reads the
-  server makes for its own purposes do not count: sort keys (Sort
-  Records, a relationship's sort order) and the rows of the active portal,
-  which Replace Field Contents counts again on each record. FileMaker
+  without Select appends to what a calculation reads there, so no
+  record's cell is read: the current request's criterion, except for an
+  unstored calculation or a repetition above 1
+  ([#2485](https://github.com/OpenMaker-Dev/openmaker/issues/2485)). A
+  sort key read counts, a relationship's sort order among them, since the
+  order picks the related record a calculation reads. Counting the rows
+  of the active portal, which Replace Field Contents does again on each
+  record, does not: no step's value comes from it. FileMaker
   reads these cells; the refusal is OpenMaker's (AGENTS.md rule 5), and
   what FileMaker Server does with such a cell is unmeasured. So is which
   related record comes first when a relationship sorts by such a cell,

@@ -3443,10 +3443,11 @@ impl ServerHost {
         }
     }
 
-    /// `read`, which the host makes for its own purposes (the rows of the
-    /// active portal, sort keys) and not for a step's value: a cell it
-    /// reads that cannot be read is not noted ([`Self::note_unread`]),
-    /// and one a calculation of the step read before stays noted.
+    /// `read`, which the host makes for its own purposes (counting the
+    /// active portal's rows) and not for a step's value: a cell it reads
+    /// that cannot be read is not noted ([`Self::note_unread`]), and one a
+    /// calculation of the step read before stays noted. Not a sort's keys:
+    /// a relationship's order picks the related record a calculation reads.
     fn unnoted<T>(&self, read: impl FnOnce() -> T) -> T {
         let noted = self.read_unreadable.get();
         let out = read();

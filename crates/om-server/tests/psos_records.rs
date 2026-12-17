@@ -2218,14 +2218,19 @@ fn an_entered_value_a_replacing_calculation_empties_reads_as_stored() {
 /// `Memo & "suffix"`, Insert Calculated Result into Memo without Select,
 /// which appends to what Memo holds, and Set Next Serial Value of Count to
 /// `Memo & "1"` fail with 3, and Memo keeps its bytes
-/// (<https://github.com/OpenMaker-Dev/openmaker/issues/2235>). In Find
+/// (<https://github.com/OpenMaker-Dev/openmaker/issues/2235>). So does
+/// Set Field of Memo to `Mates::Memo & "suffix"`, where Mates, the tasks
+/// of the same Group (records 1 and 2), is sorted by Memo descending: the
+/// sort read record 1's Memo as empty to put record 2's `a` first. In Find
 /// mode the insert appends to the request's criterion and succeeds.
 /// Setting Name there, which reads no such cell, still commits.
 #[test]
 fn a_calculation_over_a_cell_the_server_cannot_read_is_refused() {
     const LOG: u64 = 47;
+    const MATES: u64 = 0xd0_004f;
     let mut names = names();
     names.add_field(TABLE, LOG, "Log");
+    names.add_occurrence(MATES, "Mates", TABLE);
     let mut root = tree();
     // Auto-entered calculation (0x8) that replaces an existing value (0x80).
     fixture::add_field(&mut root, TABLE, LOG, "Log", 1, 1, 0, 0x88, 0);
@@ -2255,6 +2260,42 @@ fn a_calculation_over_a_cell_the_server_cannot_read_is_refused() {
         let key = [uint_segment(TABLE), vec![5], serial::encode(record)];
         root.put(&[&key[0], &key[1], &key[2], &cell.segment], cell.clone());
     }
+    // Tasks::Group = Mates::Group, sorted by Mates::Memo descending
+    // (`SORT_LEFT_TO_RIGHT` 0x40).
+    fixture::add_field(&mut root, TABLE, GROUP_KEY, "Group", 1, 1, 0, 0, 0);
+    for (record, field, text) in [(1, GROUP_KEY, "g"), (2, GROUP_KEY, "g"), (2, MEMO, "a")] {
+        let key = [uint_segment(TABLE), vec![5], serial::encode(record)];
+        let field = uint_segment(field);
+        root.put(&[&key[0], &key[1], &key[2], &field], text_node(&[], text));
+    }
+    fixture::add_occurrence(&mut root, MATES, "Mates", TABLE);
+    fixture::add_relationship(
+        &mut root,
+        31,
+        (OCCURRENCE, GROUP_KEY),
+        0,
+        (MATES, GROUP_KEY),
+    );
+    let mut definition = key(OCCURRENCE);
+    definition.extend(key(MATES));
+    definition.extend(spec(false, vec![entry(MATES, MEMO, true, None)]).encode());
+    definition.extend(spec(false, Vec::new()).encode());
+    definition.extend(0x40u32.to_be_bytes());
+    root.put(
+        &[&[3], &[0xfb], &[5], &[31], &[2]],
+        OwnedNode::leaf(Vec::new(), definition),
+    );
+    let mut ctx = om_formula::Context::new(&names);
+    ctx.occurrence = Some(OCCURRENCE);
+    let compiled = om_formula::compile("Mates::Memo & \"suffix\"", &ctx).unwrap();
+    let mut related = set_field(MEMO, 1, "\"\"");
+    related.set_calculation(
+        0,
+        Some(&Calculation::new(
+            Some(om_formula::formatted::encode(&compiled.tokens)),
+            om_formula::polish::encode(&compiled.expr),
+        )),
+    );
     // Insert Calculated Result [Memo; "suffix"], Select off, and Set Next
     // Serial Value [Count; Memo & "1"].
     let mut insert = set_field(MEMO, 1, "\"suffix\"");
@@ -2265,6 +2306,7 @@ fn a_calculation_over_a_cell_the_server_cannot_read_is_refused() {
         (12, set_field(MEMO, 1, "Memo & \"suffix\"")),
         (13, insert.clone()),
         (14, serial),
+        (16, related),
     ] {
         let steps = vec![
             fixture::on(86, true),
@@ -2338,7 +2380,7 @@ fn a_calculation_over_a_cell_the_server_cannot_read_is_refused() {
         assert_eq!(stored(&mut client, record, LOG), kept, "{record}");
     }
     let memo = Some(om_hbam::Cell::from_owned(&memo));
-    for script in [12, 13, 14] {
+    for script in [12, 13, 14, 16] {
         assert_eq!(run(&mut client, script), (0, "3|0".into()), "{script}");
         assert_eq!(stored(&mut client, 1, MEMO), memo, "{script}");
     }

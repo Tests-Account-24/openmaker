@@ -225,23 +225,22 @@ impl ServerHost {
         }
         // A related sort field's related set may be sorted too.
         let _nesting = om_data::host::SortNesting::enter().ok_or(UNSUPPORTED)?;
-        // The keys order the records; they are not a step's value
-        // ([`ServerHost::unnoted`]).
-        let mut keyed = self.unnoted(|| {
-            let mut keyed = Vec::with_capacity(records.len());
-            for (i, record) in records.into_iter().enumerate() {
-                // A key may evaluate a calculation or follow a relationship.
-                if i % super::ABORT_CHECK == 0 && self.aborted() {
-                    return Err(ErrorCode::CANCELED);
-                }
-                let keys = levels
-                    .iter()
-                    .map(|level| self.level_key(occurrence, record, level))
-                    .collect::<Result<Vec<_>, _>>()?;
-                keyed.push((record, keys));
+        // A key read as empty because its cell cannot be read is noted
+        // ([`ServerHost::note_unread`]): the order decides which related
+        // record a calculation reads, which may be the very record whose
+        // cell it was.
+        let mut keyed = Vec::with_capacity(records.len());
+        for (i, record) in records.into_iter().enumerate() {
+            // A key may evaluate a calculation or follow a relationship.
+            if i % super::ABORT_CHECK == 0 && self.aborted() {
+                return Err(ErrorCode::CANCELED);
             }
-            Ok(keyed)
-        })?;
+            let keys = levels
+                .iter()
+                .map(|level| self.level_key(occurrence, record, level))
+                .collect::<Result<Vec<_>, _>>()?;
+            keyed.push((record, keys));
+        }
         let cx = self.cx();
         keyed.sort_by(|(a_id, a), (b_id, b)| {
             levels
