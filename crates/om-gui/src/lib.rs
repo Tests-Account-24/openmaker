@@ -127,9 +127,28 @@ pub fn provider_from_env() -> Result<Box<dyn DataProvider>, String> {
 /// belong on Wayland: when the session's Wayland display does not answer,
 /// or, with the `web-viewer` feature, whenever web viewers are X11 child
 /// windows, also on a Wayland session (through XWayland). Otherwise winit
-/// chooses (`windowing`).
+/// chooses (`windowing`). Where winit must not be left to try (a
+/// `WAYLAND_SOCKET` naming a descriptor that is not open, and no X server
+/// to use), [`run`] fails before building the event loop, and these
+/// options leave the choice to winit.
 #[cfg(not(any(target_os = "ios", target_os = "android")))]
 pub fn native_options() -> eframe::NativeOptions {
+    #[cfg(target_os = "linux")]
+    {
+        eframe::NativeOptions {
+            event_loop_builder: windowing::event_loop_hook().ok().flatten(),
+            ..window_options()
+        }
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        window_options()
+    }
+}
+
+/// [`native_options`] without the choice of windowing system.
+#[cfg(not(any(target_os = "ios", target_os = "android")))]
+fn window_options() -> eframe::NativeOptions {
     let mut viewport = egui::ViewportBuilder::default()
         .with_title(APP_TITLE)
         .with_app_id("openmaker")
@@ -140,8 +159,6 @@ pub fn native_options() -> eframe::NativeOptions {
     viewport.icon = app_icon();
     eframe::NativeOptions {
         viewport,
-        #[cfg(target_os = "linux")]
-        event_loop_builder: windowing::event_loop_hook(),
         ..Default::default()
     }
 }
@@ -229,11 +246,21 @@ pub fn run(provider: Box<dyn DataProvider>) -> eframe::Result {
             eprintln!("openmaker: {err}");
         }
     }
+    // A display that cannot be used is reported here, before winit is left
+    // to try it (`windowing`).
+    #[cfg(target_os = "linux")]
+    let options = eframe::NativeOptions {
+        event_loop_builder: windowing::event_loop_hook()
+            .map_err(|reason| eframe::Error::AppCreation(reason.into()))?,
+        ..window_options()
+    };
+    #[cfg(not(target_os = "linux"))]
+    let options = native_options();
     // On an event loop of the app's own, which tells the keypad's Enter
     // from Return (`keypad`).
     keypad::run(
         APP_TITLE,
-        native_options(),
+        options,
         Box::new(|cc| {
             install_theme(&cc.egui_ctx);
             Ok(Box::new(OpenMakerApp::new(provider).with_desktop_startup()))

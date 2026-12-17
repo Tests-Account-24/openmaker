@@ -122,8 +122,9 @@ wayland-client = "0.31"
 # D-Bus library and version eframe's accessibility already builds
 # (accesskit_unix), with its blocking calls (MIT).
 zbus = { version = "5.19", default-features = false, features = ["async-io", "blocking-api"] }
-# `om-gui-pdf-worker` turns off its core dumps (`prctl`); already in the
-# workspace through om-data.
+# `om-gui-pdf-worker` turns off its core dumps (`prctl`), and `windowing`
+# holds a descriptor number (`fcntl`); already in the workspace through
+# om-data.
 rustix = { version = "1.1", features = ["process"] }
 # The `web-viewer` feature's backend (wry and gtk-rs: MIT OR Apache-2.0).
 wry = { version = "0.58", default-features = false, features = ["os-webview"], optional = true }

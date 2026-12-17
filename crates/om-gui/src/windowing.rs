@@ -31,22 +31,62 @@ const ANSWER_TIMEOUT: Duration = Duration::from_secs(2);
 /// X11 child windows, so its windows go to X11, through XWayland on a
 /// Wayland session. With no Wayland display named, nothing is asked: winit
 /// takes X11 then.
-pub(crate) fn event_loop_hook() -> Option<eframe::EventLoopBuilderHook> {
+///
+/// An error, why no display can be used, when a `WAYLAND_SOCKET` names a
+/// descriptor that is not open and X11 cannot be used: winit would take
+/// that number for its Wayland connection, which fails, and in a debug
+/// build aborts the program on closing a descriptor that is not open.
+pub(crate) fn event_loop_hook() -> Result<Option<eframe::EventLoopBuilderHook>, String> {
     if !wayland_named() {
-        return None;
+        return Ok(None);
     }
     let wayland = if cfg!(feature = "web-viewer") {
         crate::web_viewer::composited()
     } else {
         session_answers()
     };
-    if wayland || !x11_answers() {
-        return None;
+    if wayland {
+        return Ok(None);
     }
-    Some(Box::new(|builder| {
-        use winit::platform::x11::EventLoopBuilderExtX11 as _;
-        builder.with_x11();
-    }))
+    // A connection the X check makes, and leaves behind when it times out,
+    // must not have the number `WAYLAND_SOCKET` names: winit would take it
+    // for its Wayland connection and talk Wayland to the X server.
+    let held = hold_wayland_socket_number();
+    if x11_answers() {
+        return Ok(Some(Box::new(|builder| {
+            use winit::platform::x11::EventLoopBuilderExtX11 as _;
+            builder.with_x11();
+        })));
+    }
+    match held {
+        Some((number, _)) => Err(format!(
+            "no display to open the windows on: WAYLAND_SOCKET names descriptor {number}, \
+             which is not open, and no X server answers that winit's X11 backend can use"
+        )),
+        None => Ok(None),
+    }
+}
+
+/// The descriptor number a `WAYLAND_SOCKET` names, as wayland-client reads
+/// it, with that number held open on `/dev/null` when it was not: `None`
+/// when the value is not a number or the number is open. A new descriptor
+/// gets the lowest number not open, so a check that connects while the
+/// number is held gets another.
+fn hold_wayland_socket_number() -> Option<(i32, std::os::fd::OwnedFd)> {
+    use std::os::fd::{AsRawFd as _, OwnedFd};
+    let number = std::env::var("WAYLAND_SOCKET")
+        .ok()?
+        .parse::<i32>()
+        .ok()
+        .filter(|number| *number >= 0)?;
+    let null = OwnedFd::from(std::fs::File::open("/dev/null").ok()?);
+    if null.as_raw_fd() == number {
+        return Some((number, null));
+    }
+    // The lowest number not open from `number` up: `number` itself when it
+    // is not open.
+    let copy = rustix::io::fcntl_dupfd_cloexec(&null, number).ok()?;
+    (copy.as_raw_fd() == number).then_some((number, copy))
 }
 
 /// Whether the environment names a Wayland display as winit 0.30 reads it:
@@ -247,7 +287,9 @@ mod tests {
     /// without a limit). The server is a TCP listener that never accepts,
     /// as display `127.0.0.1:<port - 6000>`: x11rb 0.13 takes a display
     /// naming a socket's path to mean `/tmp/.X11-unix/X0`, which may be a
-    /// real X server.
+    /// real X server. The test waits for the check on a thread of its own,
+    /// with a deadline of its own, so a check that waits without end fails
+    /// it, and the listener is closed.
     #[test]
     fn a_silent_x_server_does_not_answer() {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("a listening socket");
@@ -255,7 +297,14 @@ mod tests {
         let display = port.checked_sub(6000).expect("a port from 6000 up");
         let display = format!("127.0.0.1:{display}");
         let started = std::time::Instant::now();
-        assert!(!super::x_server_answers(Some(display)));
+        let (sender, receiver) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = sender.send(super::x_server_answers(Some(display)));
+        });
+        let answered = receiver
+            .recv_timeout(std::time::Duration::from_secs(30))
+            .expect("the check returns within its time");
+        assert!(!answered);
         assert!(started.elapsed() >= super::ANSWER_TIMEOUT, "it was asked");
     }
 

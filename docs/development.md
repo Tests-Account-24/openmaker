@@ -88,7 +88,9 @@ no fallback to X11. Then:
   no display is usable: `om-gui` exits before any window opens, with
   status 1 and winit's error, `openmaker: winit EventLoopError: os error at
   <winit's source file>: Could not find wayland compositor`
-  ([#2465](https://github.com/OpenMaker-Dev/openmaker/issues/2465)).
+  ([#2465](https://github.com/OpenMaker-Dev/openmaker/issues/2465)). A
+  `WAYLAND_SOCKET` naming a descriptor that is not open ends it before
+  winit is given the number, with status 1 and an error saying so.
 
 A page host that is there but fails to start also leaves the web viewers
 showing a note; `OPENMAKER_WEB_VIEWER_BACKEND=x11` then chooses the X11
