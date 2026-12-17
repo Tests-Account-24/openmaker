@@ -1723,20 +1723,45 @@ impl Runtime {
                 // but cannot change the chosen repetition (13.6).
                 let variable = self.result_variable(host, step);
                 let curl_options = self.slot_text(host, step, 1);
-                let variables = curl_options
-                    .as_deref()
-                    .map(option_variables)
-                    .unwrap_or_default()
-                    .into_iter()
-                    .map(|name| {
-                        let value = self
-                            .variables(host, &name)
-                            .get(&name, 1)
-                            .cloned()
-                            .unwrap_or_else(Value::empty_text);
-                        (name, value)
-                    })
-                    .collect();
+                // Each variable the data reads, once however often and
+                // however spelled; a reference that names none gets no
+                // value, which refuses the request (3). Each use is charged
+                // what it adds as sent, its text measured once per variable
+                // in the file's formats, before any value is copied.
+                let locale = host.locale().clone();
+                let mut keys = Vec::new();
+                let mut sizes = std::collections::HashMap::new();
+                let mut size = 0usize;
+                let references = curl_options.as_deref().map(curl::references);
+                for (reference, encoded) in references.unwrap_or_default() {
+                    let Some(key) = curl::key(&reference) else {
+                        continue;
+                    };
+                    let (plain, percent) = *sizes.entry(key).or_insert_with_key(|key| {
+                        keys.push(key.clone());
+                        let (name, repetition) = key;
+                        let value = self.variables(host, name).get(name, repetition.clone());
+                        value.map_or((0, 0), |v| curl::data_sizes(v, &locale))
+                    });
+                    size = size.saturating_add(if encoded { percent } else { plain });
+                    if size > curl::MAX_DATA {
+                        break;
+                    }
+                }
+                let too_large = size > curl::MAX_DATA;
+                if too_large {
+                    keys.clear();
+                }
+                let mut variables = Vec::new();
+                for key in keys {
+                    let (name, repetition) = &key;
+                    let value = self
+                        .variables(host, name)
+                        .get(name, repetition.clone())
+                        .cloned()
+                        .unwrap_or_else(Value::empty_text);
+                    variables.push((key, value));
+                }
                 let request = UrlRequest {
                     url: self.slot_text(host, step, 0).unwrap_or_default(),
                     curl_options,
@@ -1744,7 +1769,7 @@ impl Runtime {
                     with_dialog: dialog,
                     encode_url: !step.has_flag(flag::OPTION),
                     variables,
-                    locale: host.locale().clone(),
+                    locale,
                     target: match step.field_spec() {
                         Some(spec) if spec.is_variable() => None,
                         _ => Some(insert),
@@ -1754,13 +1779,16 @@ impl Runtime {
                     Ok(target) => target,
                     Err(code) => return Exec::error(code),
                 };
+                if too_large {
+                    return Exec::error(ErrorCode::UNAVAILABLE);
+                }
                 let response = match host.fetch_url(&request) {
                     Ok(response) => response,
                     Err(e) => return Exec::from_host(Err(e)),
                 };
-                for (name, value) in response.variables {
-                    if valid_variable_name(&name) {
-                        self.variables(host, &name).set(&name, 1, value);
+                for (reference, value) in response.variables {
+                    if let Some((name, repetition)) = curl::variable(&reference) {
+                        self.variables(host, &name).set(&name, repetition, value);
                     }
                 }
                 return self.write_target(host, step, response.body, insert, variable);
@@ -1975,11 +2003,16 @@ impl Runtime {
         };
         let mut args = Vec::new();
         for parameter in step.parameters() {
-            // PDF output uses the same path-list variable expansion as data
-            // file and transfer steps, before crossing the generic host API.
-            if step.id() == 144 && parameter.schema.name == "File paths" {
+            // Expand file lists here, where the script variables are known.
+            // Send Event also stores text and calculation sources under
+            // "Source". Only its Document choice uses a path list.
+            let event_file = cfg!(windows)
+                && step.id() == 57
+                && step.number(3) == Some(0)
+                && parameter.schema.name == "Source";
+            if event_file || (step.id() == 144 && parameter.schema.name == "File paths") {
                 args.push(StepArg {
-                    parameter: "File paths",
+                    parameter: &parameter.schema.name,
                     location: crate::Location::Key(0x82),
                     value: Arg::Text(self.paths(host, step).join("\n")),
                 });
@@ -2297,33 +2330,6 @@ fn path_stream(bytes: &[u8]) -> Option<String> {
     (at == bytes.len()).then(|| lines.join("\r"))
 }
 
-/// The variables a cURL option string names (`$name`, `$$name`, also
-/// after `@` or `name@`), in order, without repeats.
-fn option_variables(options: &str) -> Vec<String> {
-    let mut names: Vec<String> = Vec::new();
-    let chars: Vec<char> = options.chars().collect();
-    let mut i = 0;
-    while i < chars.len() {
-        if chars[i] == '$' && (i == 0 || !chars[i - 1].is_alphanumeric()) {
-            let start = i;
-            i += 1;
-            if chars.get(i) == Some(&'$') {
-                i += 1;
-            }
-            while i < chars.len() && (chars[i].is_alphanumeric() || chars[i] == '_') {
-                i += 1;
-            }
-            let name: String = chars[start..i].iter().collect();
-            if valid_variable_name(&name) && !names.contains(&name) {
-                names.push(name);
-            }
-        } else {
-            i += 1;
-        }
-    }
-    names
-}
-
 /// A dialog input's target.
 enum DialogTarget {
     Variable(String, i64),
@@ -2481,15 +2487,6 @@ mod tests {
         ] {
             assert!(!valid_variable_name(bad), "{bad}");
         }
-    }
-
-    #[test]
-    fn curl_options_name_their_variables() {
-        assert_eq!(
-            option_variables("-X POST -d @$body -D $$headers --data-urlencode q@$q -d $body"),
-            ["$body", "$$headers", "$q"]
-        );
-        assert!(option_variables("--data price=5$").is_empty());
     }
 
     #[test]

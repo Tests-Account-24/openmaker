@@ -684,8 +684,9 @@ pub(crate) struct Window {
     /// The found set's size, once read.
     pub found: Option<u64>,
     pub sorted: bool,
-    /// The found set a find, omit or sort left, for the UI.
-    found_set: Option<FoundSet>,
+    /// The found set a find, omit or sort left, for the UI
+    /// (`WindowUpdate::found_set`).
+    found_set: Option<Option<FoundSet>>,
     /// Freeze Window defers updates until refresh, a pause or the end.
     pub frozen: bool,
     dirty: bool,
@@ -1973,6 +1974,11 @@ impl Window {
             self.leave_record();
             self.found = None;
             self.sorted = false;
+            // A found set changed on the table left still tells the UI it
+            // changed, but its size is not this table's.
+            if let Some(summary) = &mut self.found_set {
+                *summary = None;
+            }
             let shown = table.and_then(|t| self.table_index.get(&t).copied());
             self.first_visit = table.is_some() && shown.is_none();
             self.state.index = shown.unwrap_or(0);
@@ -2371,15 +2377,16 @@ impl Window {
         self.leave_record();
         self.changed_data();
         self.found = None;
-        self.found_set = Some(match &result {
+        self.found_set = Some(Some(match &result {
             Ok(found) => *found,
             // A find that matched nothing: an empty part of the table.
             Err(_) => FoundSet {
                 found: 0,
                 total: u64::MAX,
                 sorted: false,
+                partial: true,
             },
-        });
+        }));
         match &result {
             Ok(found) => {
                 self.found = Some(found.found);

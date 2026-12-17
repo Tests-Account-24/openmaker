@@ -559,9 +559,23 @@ pub fn related_number_self(field: &FieldDef) -> Option<RelatedNumberSelf> {
 /// calls in their field's evaluation order.
 #[derive(Clone, Debug, Default)]
 pub struct CreationUtcClock {
-    samples: Arc<Mutex<BTreeMap<u64, Vec<Value>>>>,
+    samples: Arc<Mutex<ClockLog>>,
     /// Replays the samples drawn and draws none ([`Self::replay_only`]).
     replay_only: bool,
+}
+
+/// A [`CreationUtcClock`]'s samples, by field in call order.
+#[derive(Clone, Debug, Default)]
+struct ClockLog {
+    /// The record's: what its writes and previews replay.
+    drawn: BTreeMap<u64, Vec<Value>>,
+    /// What the record's last preview computed again drew
+    /// ([`CreationUtcClock::show`], #2162), by field, until the field is
+    /// evaluated again ([`CreationUtcClock::evaluated`]). A draw of a call
+    /// with no sample in `drawn` takes the one shown for it, if any,
+    /// rather than a new one. A replaying view never reads these, so a
+    /// pending read or a kept stamp sees only `drawn`.
+    shown: BTreeMap<u64, Vec<Value>>,
 }
 
 impl PartialEq for CreationUtcClock {
@@ -586,13 +600,10 @@ impl CreationUtcClock {
 
     /// A log of its own that starts with the samples drawn so far: what a
     /// write draws, its check included, stays with the write until
-    /// [`Self::adopt`] gives it to the record (#2032).
+    /// [`Self::adopt`] gives it to the record (#2032), and what a preview
+    /// computed again draws stays with the preview ([`Self::show`]).
     pub fn private_copy(&self) -> Self {
-        let samples = self
-            .samples
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .clone();
+        let samples = self.log().clone();
         Self {
             samples: Arc::new(Mutex::new(samples)),
             replay_only: self.replay_only,
@@ -602,19 +613,41 @@ impl CreationUtcClock {
     /// Takes the samples of `copy`, a [`Self::private_copy`] of this log
     /// that a write drew into, once the write succeeded. Nothing draws into
     /// this log meanwhile, so `copy` holds its samples and the new ones.
+    /// What a preview showed stays only for the fields the write did not
+    /// evaluate, as one reading a related record that its commit computes
+    /// (#2162): their commit takes it for the same call.
     pub fn adopt(&self, copy: &Self) {
         if Arc::ptr_eq(&self.samples, &copy.samples) {
             return;
         }
-        let samples = copy
-            .samples
+        let samples = copy.log().clone();
+        *self.log() = samples;
+    }
+
+    /// Keeps what `preview`, a [`Self::private_copy`] of this log that a
+    /// new record's preview computed again drew into, showed (#2162). The
+    /// record's samples stay as they were, so a sample drawn only for a
+    /// previewed change is never saved. A later draw of the same call, by
+    /// a write, its commit or the next preview, takes the sample shown, so
+    /// a change written as the window showed it stores the value shown.
+    pub fn show(&self, preview: &Self) {
+        let shown = preview.log().drawn.clone();
+        self.log().shown = shown;
+    }
+
+    /// Field `field` was evaluated with this log drawing: what it took of
+    /// the samples shown for it is among the record's now, and a call it
+    /// did not make keeps none (#2162). A replaying view changes nothing.
+    fn evaluated(&self, field: u64) {
+        if !self.replay_only {
+            self.log().shown.remove(&field);
+        }
+    }
+
+    fn log(&self) -> std::sync::MutexGuard<'_, ClockLog> {
+        self.samples
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .clone();
-        *self
-            .samples
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = samples;
     }
 
     /// The single-pair Case draws once when its condition holds.
@@ -628,7 +661,7 @@ impl CreationUtcClock {
         let samples = self.samples.lock().map_err(|_| {
             DataError::with_code(error::UNAVAILABLE, "Cannot read the creation clock.")
         })?;
-        let Some(sample) = samples.get(&field).and_then(|values| values.first()) else {
+        let Some(sample) = samples.drawn.get(&field).and_then(|values| values.first()) else {
             return Ok(None);
         };
         if let (DataType::Text | DataType::Number, Value::Number(n)) = (ty, sample) {
@@ -650,21 +683,26 @@ impl CreationUtcClock {
         if call >= MAX_CLOCK_CALLS {
             return Err(om_calc::CalcError::NOT_SUPPORTED);
         }
-        let mut by_field = self
+        let mut log = self
             .samples
             .lock()
             .map_err(|_| om_calc::CalcError::NOT_SUPPORTED)?;
-        if let Some(value) = by_field.get(&field).and_then(|samples| samples.get(call)) {
+        if let Some(value) = log.drawn.get(&field).and_then(|samples| samples.get(call)) {
             return Ok(Some(value.clone()));
         }
         if self.replay_only {
             return Ok(None);
         }
-        let value = match scripted::utc() {
-            Some(sample) => Value::number(sample),
-            None => crate::host::session::utc_milliseconds()?,
+        // The sample the last preview showed for this call, if it drew one
+        // (#2162).
+        let value = match log.shown.get(&field).and_then(|samples| samples.get(call)) {
+            Some(shown) => shown.clone(),
+            None => match scripted::utc() {
+                Some(sample) => Value::number(sample),
+                None => crate::host::session::utc_milliseconds()?,
+            },
         };
-        by_field.entry(field).or_default().push(value.clone());
+        log.drawn.entry(field).or_default().push(value.clone());
         Ok(Some(value))
     }
 }
@@ -1499,6 +1537,15 @@ pub struct RecordPlan {
     grouped_self_joins: BTreeSet<(u64, u64, u64, GroupedAutoEntry)>,
     /// Directed reads for which Pro ignored the second, global match field.
     first_key_only: BTreeSet<(u64, u64)>,
+    /// Directed reads over the same pair of keys that ordinary reads
+    /// compare both of, unmeasured
+    /// ([#1444](https://github.com/OpenMaker-Dev/openmaker/issues/1444)),
+    /// with this table's second key and why. They are not read ahead; a
+    /// formula reading one is refused (3) when it is evaluated
+    /// ([`Self::unmeasured_read`]). The second key is not one of its
+    /// dependencies: a change of it is checked once the row has settled
+    /// (`compute_inner`).
+    unmeasured_reads: BTreeMap<(u64, u64), (u64, String)>,
     /// Plain fields whose text would be evaluated by global auto-entry.
     /// This plan supports only creation where these fields start empty.
     blank_evaluate_inputs: BTreeSet<u64>,
@@ -3703,6 +3750,7 @@ impl RecordPlan {
             .collect();
         let mut grouped_self_joins = BTreeSet::new();
         let mut first_key_only = BTreeSet::new();
+        let mut unmeasured_reads = BTreeMap::new();
         for id in reading {
             let field = &fields[&id];
             // Only the auto-entered formula's own reads evaluate it again;
@@ -3774,6 +3822,9 @@ impl RecordPlan {
                     .map_err(|reason| DataError::new(format!("Field {}: {reason}", field.name)))?;
                     if hop.first_key_only {
                         first_key_only.insert((context, *occurrence));
+                    }
+                    if let Some(unmeasured) = hop.unmeasured {
+                        unmeasured_reads.insert((context, *occurrence), unmeasured);
                     }
                     if let Some((group, key, mode)) = hop.grouped_keys {
                         grouped_self_joins.insert((id, group, key, mode));
@@ -4084,6 +4135,7 @@ impl RecordPlan {
             evaluation_order,
             grouped_self_joins,
             first_key_only,
+            unmeasured_reads,
             blank_evaluate_inputs,
             schema: Arc::new(schema),
         })
@@ -4543,6 +4595,27 @@ impl RecordPlan {
                 .any(|id| validators.contains(id)))
     }
 
+    /// The second key and the reason of each read of `expression` through
+    /// [`Self::unmeasured_reads`].
+    fn unmeasured_reads_of<'a>(
+        &'a self,
+        expression: &'a Expression,
+    ) -> impl Iterator<Item = &'a (u64, String)> + 'a {
+        let context = expression.formula.occurrence();
+        expression
+            .related
+            .iter()
+            .filter_map(move |(occurrence, _)| self.unmeasured_reads.get(&(context?, *occurrence)))
+    }
+
+    /// Why evaluating `expression` is refused: it reads through one of
+    /// [`Self::unmeasured_reads`].
+    fn unmeasured_read<'a>(&'a self, expression: &'a Expression) -> Option<&'a str> {
+        self.unmeasured_reads_of(expression)
+            .next()
+            .map(|(_, reason)| reason.as_str())
+    }
+
     /// Use the same predicates for dependencies, prefetch, index narrowing
     /// and the evaluation's rescan. The catalog and reverse path stay intact.
     fn write_path(&self, from: u64, to: u64) -> Option<Vec<crate::host::Hop>> {
@@ -4630,6 +4703,9 @@ impl RecordPlan {
                     continue;
                 };
                 for (occurrence, read) in &expression.related {
+                    if self.unmeasured_reads.contains_key(&(context, *occurrence)) {
+                        continue;
+                    }
                     let Some(hop) = self
                         .write_path(context, *occurrence)
                         .and_then(|p| p.first().cloned())
@@ -7616,6 +7692,48 @@ impl RecordPlan {
                 session.settled.insert(previous);
             }
         }
+        // An auto-entry reading through one of `unmeasured_reads` is
+        // evaluated, and so refused, on a change of either key: on an empty
+        // field, with a key filled. The second key is not a dependency, so
+        // the field's turn above saw neither its change nor its value
+        // ([#1444](https://github.com/OpenMaker-Dev/openmaker/issues/1444)).
+        for (id, field) in &self.fields {
+            let Some(expression) = field.expression.as_ref() else {
+                continue;
+            };
+            let Some(reason) = self.unmeasured_read(expression) else {
+                continue;
+            };
+            let uses_self = field.auto_enter_self != AutoEntrySelf::Unused;
+            if entry.skip_auto_enter
+                || entry.keeps_calculated(changes, *id, uses_self)
+                || evaluated.contains(id)
+                || deferred.contains(id)
+                || preview.is_some_and(|needed| !needed.contains(id))
+                || row.get(id).is_some_and(|value| !value.is_empty())
+            {
+                continue;
+            }
+            let keys: BTreeSet<u64> = self
+                .unmeasured_reads_of(expression)
+                .map(|(key, _)| *key)
+                .chain(expression.dependencies.iter().copied())
+                .collect();
+            let filled = |key: &u64| row.get(key).is_some_and(|value| !value.is_empty());
+            let changed = mode == WriteMode::Create || keys.iter().any(|key| dirty.contains(key));
+            let unknown = keys.iter().any(|key| deferred.contains(key));
+            if !unknown && !(changed && keys.iter().any(filled)) {
+                continue;
+            }
+            if !validate {
+                deferred.insert(*id);
+                continue;
+            }
+            return Err(DataError::with_code(
+                error::UNAVAILABLE,
+                format!("Field {}: {reason}", field.name),
+            ));
+        }
         // Validation (script oracle s17 against FileMaker Server's engine;
         // Claris: "In a repeating field, FileMaker Pro validates each
         // repetition individually"): not empty holds when any repetition
@@ -8189,6 +8307,13 @@ impl RecordPlan {
                 .filter(|entry| std::ptr::eq(*entry, expression))
                 .and(field.named_auto_entry)
         });
+        if let Some(reason) = self.unmeasured_read(expression) {
+            let output = &self.fields[&field].name;
+            return Err(RunError::Unread(DataError::with_code(
+                error::UNAVAILABLE,
+                format!("Field {output}: {reason}"),
+            )));
+        }
         if let Some(input) = named {
             let occurrence = expression.formula.occurrence().unwrap_or_default();
             let name = row.get(&input).map_or("", String::as_str);
@@ -8608,6 +8733,9 @@ impl RecordPlan {
             )));
         }
         let text = display(&result.value, &host);
+        if let Some(clock) = &session.creation_utc_clock {
+            clock.evaluated(field);
+        }
         Ok((result.value, text))
     }
 
@@ -9153,6 +9281,7 @@ impl Expression {
             evaluation_order: Vec::new(),
             grouped_self_joins: BTreeSet::new(),
             first_key_only: BTreeSet::new(),
+            unmeasured_reads: BTreeMap::new(),
             blank_evaluate_inputs: BTreeSet::new(),
             schema: Arc::new(schema),
         };
@@ -10198,6 +10327,10 @@ fn compile_stored_evaluate_text(
 
 struct RelatedWriteHop {
     first_key_only: bool,
+    /// This table's second key and why the formula cannot be evaluated,
+    /// where the write would select by the first key but reads compare
+    /// both. The key is not among [`Self::match_fields`].
+    unmeasured: Option<(u64, String)>,
     match_fields: Vec<u64>,
     /// The equality and inequality keys of the measured self-join.
     grouped_keys: Option<(u64, u64, GroupedAutoEntry)>,
@@ -10299,14 +10432,37 @@ fn related_hop(
     } else {
         None
     };
-    // Each formula reaches this check with the full path. A second
-    // reader outside this case still fails the global check below.
-    let first_key_only = direct_number
-        && schema.table_of(context).is_some_and(|t| t.id != to.table)
-        && schema.table_context(to.table).is_none()
-        && has_global_second_key(hop, fields, to_table, field);
+    // Each formula reaches this check with the full path. The hop is
+    // shortened only where ordinary reads shorten it, so that they
+    // return the Number saved here
+    // ([#1444](https://github.com/OpenMaker-Dev/openmaker/issues/1444)).
+    // A second reader outside this case still fails the global check below.
+    let by_first_key = direct_number && writes_by_first_key(hop, fields, to_table, field);
+    let first_key_only = by_first_key && schema.reads_by_first_key_only(context, occurrence);
+    // The write selected by the first key in the rest of the trial's
+    // shape too, the relationship stored in reverse or a first key with
+    // other options, where reads compare both keys. Until FileMaker is
+    // measured the table stays writable, and the auto-entry is refused (3)
+    // only when a change of either key evaluates it. The second key does
+    // not join its dependencies, which order the evaluation: it may be
+    // computed from the field itself, which never gets a value here.
+    let unmeasured =
+        if by_first_key && !first_key_only && schema.has_global_second_key(context, occurrence) {
+            let name = |id| to_table.fields.get(&id).map_or("?", |f| f.name.as_str());
+            let (to, read, gate) = (&to.name, name(field), name(hop.predicates[1].right));
+            Some((
+                hop.predicates[1].left,
+                format!(
+                    "auto-entry of {to}::{read} through the related global match field \
+                     {to}::{gate} is unsupported for this relationship until FileMaker is \
+                     measured."
+                ),
+            ))
+        } else {
+            None
+        };
     let mut matches = Vec::new();
-    let predicates = if first_key_only {
+    let predicates = if first_key_only || unmeasured.is_some() {
         &hop.predicates[..1]
     } else {
         &hop.predicates
@@ -10344,6 +10500,7 @@ fn related_hop(
     }
     Ok(RelatedWriteHop {
         first_key_only,
+        unmeasured,
         match_fields: matches,
         grouped_keys,
     })
@@ -10351,9 +10508,13 @@ fn related_hop(
 
 /// Pro selected a related Number by the ordinary Text key alone, even
 /// with an empty calculated key or an empty global (auto-entry.md,
-/// Calculations over related fields). The first equality and the stored
-/// Number still pass the usual type, storage and repetition checks.
-fn has_global_second_key(
+/// Calculations over related fields). The relationship's shape is the
+/// one ordinary reads select by that key
+/// ([`CalcSchema::reads_by_first_key_only`]). This adds what the write
+/// itself needs: it reads a stored Number data field, gives the first
+/// key, and computes the second. The first equality and the Number still
+/// pass the usual type, storage and repetition checks.
+fn writes_by_first_key(
     hop: &crate::host::Hop,
     fields: &BTreeMap<u64, PlannedField>,
     target: &crate::host::TableDef,
@@ -10362,29 +10523,19 @@ fn has_global_second_key(
     let [first, second] = hop.predicates.as_slice() else {
         return false;
     };
-    !hop.sorted()
-        && target
-            .fields
-            .get(&read)
-            .is_some_and(|f| f.value_type == ValueType::Number && f.class == FieldClass::Data)
+    target
+        .fields
+        .get(&read)
+        .is_some_and(|f| f.value_type == ValueType::Number && f.class == FieldClass::Data)
         && fields
             .get(&first.left)
             .is_some_and(|f| f.given() && f.data_type == DataType::Text)
-        && target
-            .fields
-            .get(&first.right)
-            .is_some_and(|f| f.class == FieldClass::Data)
         && fields.get(&second.left).is_some_and(|f| {
             f.stored_calculation()
                 && f.data_type == DataType::Text
-                && f.options.options == 0x8000_0000
                 && f.options.max_repetitions == 1
                 && f.expression.is_some()
         })
-        && target
-            .fields
-            .get(&second.right)
-            .is_some_and(crate::host::FieldDef::is_constant_text_global)
 }
 
 fn single_line_key(value: &str) -> bool {
@@ -10717,11 +10868,13 @@ mod tests {
                 .samples
                 .lock()
                 .unwrap()
+                .drawn
                 .insert(2, vec![Value::number(sample)]);
             clock
                 .samples
                 .lock()
                 .unwrap()
+                .drawn
                 .insert(5, vec![Value::number(sample + 1)]);
             env.context.creation_utc_clock = Some(clock);
             let stored = plan
@@ -14645,6 +14798,7 @@ mod tests {
             left,
             right,
         };
+        let unrelated = file.clone();
         file.add_relationship(RelationshipDef::new(
             1,
             0xd0_0002,
@@ -14670,32 +14824,39 @@ mod tests {
             row.set(3, 1, Value::number(price));
             source.put_record(0x8003, id, row);
         }
+        let write_in = |plan: &RecordPlan,
+                        mode,
+                        old: &BTreeMap<u64, String>,
+                        changes: &BTreeMap<u64, Option<String>>|
+         -> Result<PreparedRecord, DataError> {
+            let mut env = environment();
+            let needs = Arc::new(RelatedNeeds::default());
+            env.related_needs = Some(Arc::clone(&needs));
+            let mut keyed = BTreeMap::new();
+            for pass in 0..2 {
+                env.lookups = plan.read_lookups_with(
+                    mode,
+                    old,
+                    changes,
+                    Entry::default(),
+                    &source,
+                    (&keyed, Written::Unknown),
+                )?;
+                let result = plan.prepare(mode, old, changes, &env);
+                keyed = needs.take();
+                if keyed.is_empty() {
+                    return result;
+                }
+                assert_eq!(pass, 0, "only the calculated key needs a second read");
+            }
+            unreachable!()
+        };
         let create_in =
             |plan: &RecordPlan, key: &str, tokens: &str| -> Result<Option<String>, DataError> {
-                let mut env = environment();
-                let old = BTreeMap::new();
                 let changes =
                     BTreeMap::from([(1, Some(key.to_owned())), (2, Some(tokens.to_owned()))]);
-                let needs = Arc::new(RelatedNeeds::default());
-                env.related_needs = Some(Arc::clone(&needs));
-                let mut keyed = BTreeMap::new();
-                for pass in 0..2 {
-                    env.lookups = plan.read_lookups_with(
-                        WriteMode::Create,
-                        &old,
-                        &changes,
-                        Entry::default(),
-                        &source,
-                        (&keyed, Written::Unknown),
-                    )?;
-                    let result = plan.prepare(WriteMode::Create, &old, &changes, &env);
-                    keyed = needs.take();
-                    if keyed.is_empty() {
-                        return Ok(decoded(&result?, 4));
-                    }
-                    assert_eq!(pass, 0, "only the calculated key needs a second read");
-                }
-                unreachable!()
+                write_in(plan, WriteMode::Create, &BTreeMap::new(), &changes)
+                    .map(|created| decoded(&created, 4))
             };
         for global in [false, true] {
             let mut gate = FieldDef::data(2, "Gate", ValueType::Text);
@@ -14744,6 +14905,90 @@ mod tests {
             } else {
                 both.unwrap();
             }
+        }
+        // Ordinary reads keep both equalities for the relationship stored
+        // from the related side and for a first key with the replacement
+        // bit, neither of them measured. The table stays writable: an edit
+        // that does not evaluate the auto-entry saves, and one that does
+        // is refused rather than saving a Number those reads do not return
+        // ([#1444](https://github.com/OpenMaker-Dev/openmaker/issues/1444)).
+        let mut reversed = unrelated;
+        reversed.add_field(0x8003, file.field(0xd0_0003, 2).unwrap().clone());
+        reversed.add_relationship(RelationshipDef::new(
+            1,
+            0xd0_0003,
+            0xd0_0002,
+            vec![equal(1, 1), equal(2, 3)],
+        ));
+        let mut noted = table.clone();
+        noted
+            .fields
+            .push(field(5, FieldKind::Normal, DataType::Text, 0, 0, 0));
+        let mut replacing = noted.clone();
+        replacing.fields[0] = field(1, FieldKind::Normal, DataType::Text, 0, 0x80, 0);
+        // Field3 computed from Field2, or from Field4 itself: the second key
+        // orders nothing, since the auto-entry never gets a value.
+        let mut cyclic = KeyTree::default();
+        let number = reference(4);
+        for (id, code) in [(&[3][..], &number), (&[4][..], &price)] {
+            for (key, value) in [(&[4][..], CONTEXT), (&[6][..], code.as_slice())] {
+                let path = [&[0x80, 2][..], &[3], &[5], id, &[5], key].map(KeySegment);
+                cyclic
+                    .insert(&path, om_hbam::slot::ChunkKind::Leaf, Some(value))
+                    .unwrap();
+            }
+        }
+        // (Field4 saved, the edit, saved or refused). A change of either
+        // key evaluates the auto-entry while a key is filled; the Number
+        // keeps its value.
+        let rows = [
+            ("316", (5, "Note"), true),
+            ("", (5, "Note"), true),
+            ("316", (1, "K2"), true),
+            ("", (1, "K2"), false),
+            ("", (2, "Other"), false),
+            ("", (1, ""), false),
+        ];
+        let cyclic_rows = [
+            ("316", (5, "Note"), true),
+            ("", (1, "K2"), false),
+            ("", (1, ""), true),
+        ];
+        for (table, file, (tree, from_number), rows) in [
+            (&noted, &reversed, (&tree, false), &rows[..]),
+            (&replacing, &file, (&tree, false), &rows[..]),
+            (&noted, &reversed, (&cyclic, true), &cyclic_rows[..]),
+        ] {
+            let plan = RecordPlan::from_desktop_file_schema(table, tree, file, true).unwrap();
+            let saved = |price: &str| {
+                let second = if from_number { price } else { "Match" };
+                BTreeMap::from([
+                    (1, "K1".to_owned()),
+                    (2, "Match".to_owned()),
+                    (3, second.to_owned()),
+                    (4, price.to_owned()),
+                ])
+            };
+            for &(price, change, saves) in rows {
+                let changes = BTreeMap::from([(change.0, Some(change.1.to_owned()))]);
+                let written = write_in(&plan, WriteMode::Update, &saved(price), &changes);
+                if saves {
+                    let written = written.unwrap();
+                    assert_eq!(decoded(&written, change.0).unwrap_or_default(), change.1);
+                    assert!(!written.values.contains_key(&4));
+                    continue;
+                }
+                let refused = written.err().unwrap();
+                assert_eq!(refused.code, Some(3), "{}", refused.message);
+                assert_eq!(
+                    refused.message,
+                    "Field Field4: auto-entry of Samples::Price through the related global \
+                     match field Samples::Gate is unsupported for this relationship until \
+                     FileMaker is measured."
+                );
+            }
+            let created = create_in(&plan, "K1", "Match").err().unwrap();
+            assert_eq!(created.code, Some(3), "{}", created.message);
         }
         // Through a match field indexed in Swedish, whose keys OpenMaker
         // does not build, which samples relate is not known: the Price an

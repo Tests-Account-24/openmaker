@@ -16,13 +16,11 @@
 //!   calculations read) has the held new records in every window
 //!   (calc.rs, `overlay_held_new`) and the held edits only in the window
 //!   the transaction was opened in (`overlay_held_edits`); another window
-//!   reads the saved values. A page's unstored calculations and summaries
-//!   read the held edits as calculation data does (calc/held.rs), but not
-//!   the held new records
-//!   ([#2376](https://github.com/OpenMaker-Dev/openmaker/issues/2376)).
-//!   A page's index reads add the records whose field is held edited;
-//!   calculation data's do not yet
-//!   ([#2382](https://github.com/OpenMaker-Dev/openmaker/issues/2382)).
+//!   reads the saved values of existing records. A page's unstored
+//!   calculations and summaries and a script's ExecuteSQL read the same
+//!   held values. Table reads include new records and skip deleted ones
+//!   even across tables. Index lookups also include records whose indexed
+//!   field has a held edit (calc/held.rs).
 //!   Finds run on the host and see its committed records only, and so do
 //!   the related sets of an edited record; its stored calculations keep
 //!   their stored values until Commit Transaction computes them.
@@ -78,6 +76,7 @@ use om_data::runtime::TransactionOptions;
 use om_data::FieldChanges;
 use om_hbam::OwnedNode;
 use om_protocol::write;
+use std::borrow::Cow;
 
 /// Whose transaction it is (#1006): a window's commit of a record with its
 /// related records, or a script's Open Transaction. Both commit alike
@@ -449,7 +448,8 @@ pub(crate) fn kept_from_creation(created: &WriteContext, context: WriteContext) 
 
 /// The `Get ( CurrentTimeUTCMilliseconds )` samples one write of a record
 /// draws (#2032), in a private copy of the log the record keeps (a held new
-/// record's, a preview's, or a new record's fresh one). The write's
+/// record's, for one written from a preview a copy of the preview's of its
+/// own, or a new record's fresh one). The write's
 /// related-value-list check and the values the write holds compute with
 /// this one copy, so the check judges the values the write holds. The
 /// record keeps the samples only once the write succeeded
@@ -505,6 +505,67 @@ struct Draws {
 /// n` for repetition n; stored text, `None` empty.
 type Cells = BTreeMap<u64, Option<String>>;
 
+/// Changes to a table's record list in the transactions this window sees.
+/// An edit to an existing record leaves both sets unchanged.
+#[derive(Default)]
+pub(crate) struct HeldIds {
+    pub(crate) created: RidList,
+    pub(crate) deleted: RidList,
+}
+
+impl HeldIds {
+    pub(crate) fn apply(&self, mut all: RidList) -> RidList {
+        all |= &self.created;
+        if self.deleted.is_empty() {
+            all
+        } else {
+            all.and_not(&self.deleted)
+        }
+    }
+}
+
+/// Changes over a saved record. Import Records keeps encoded text for
+/// the write. Subsequent edits, including clears, take precedence.
+pub(crate) struct EditedCells<'a> {
+    imported: Option<&'a EncodedChanges>,
+    values: &'a Cells,
+}
+
+impl Held {
+    fn edits(&self) -> Option<EditedCells<'_>> {
+        let (imported, values) = match &self.change {
+            Change::Edit { values, .. } => (None, values),
+            Change::Imported {
+                mod_count: Some(_),
+                cells,
+                later,
+                ..
+            } => (Some(cells), later),
+            _ => return None,
+        };
+        Some(EditedCells { imported, values })
+    }
+}
+
+impl EditedCells<'_> {
+    fn contains(&self, cell: &u64) -> bool {
+        self.values.contains_key(cell)
+            || self.imported.is_some_and(|cells| cells.contains_key(cell))
+    }
+
+    /// No entry leaves the saved value alone. A clear supplies empty text.
+    pub(crate) fn text(&self, cell: u64) -> Result<Option<Cow<'_, str>>, om_scsu::DecodeError> {
+        if let Some(value) = self.values.get(&cell) {
+            return Ok(Some(Cow::Borrowed(value.as_deref().unwrap_or_default())));
+        }
+        match self.imported.and_then(|cells| cells.get(&cell)) {
+            Some(Some(bytes)) => om_scsu::decode_scsu(bytes).map(|s| Some(Cow::Owned(s))),
+            Some(None) => Ok(Some(Cow::Borrowed(""))),
+            None => Ok(None),
+        }
+    }
+}
+
 /// The held records of the transactions a window's calculations read
 /// ([`NativeProvider::held_edits`]), in the order a page applies them
 /// ([`NativeProvider::overlay_page`]): a later one's cells win.
@@ -518,13 +579,10 @@ impl<'a> HeldEdits<'a> {
     /// The cells held over existing record `key`, in that order. A lookup
     /// per record, so that an answer costs what it reads, not every record
     /// the transaction holds.
-    pub(crate) fn of(&self, key: (u64, u64)) -> impl Iterator<Item = &'a Cells> + '_ {
+    pub(crate) fn of(&self, key: (u64, u64)) -> impl Iterator<Item = EditedCells<'a>> + '_ {
         self.0
             .iter()
-            .filter_map(move |held| match &held.get(&key)?.change {
-                Change::Edit { values, .. } => Some(values),
-                _ => None,
-            })
+            .filter_map(move |held| held.get(&key)?.edits())
     }
 
     /// The existing records of `table` held with a value in one of
@@ -537,13 +595,12 @@ impl<'a> HeldEdits<'a> {
     ) -> impl Iterator<Item = u64> + 's {
         self.0.iter().flat_map(move |held| {
             held.range((table, 0)..=(table, u64::MAX))
-                .filter_map(move |(&(_, record), held)| match &held.change {
-                    Change::Edit { values, .. }
-                        if cells.iter().any(|cell| values.contains_key(cell)) =>
-                    {
-                        Some(record)
-                    }
-                    _ => None,
+                .filter_map(move |(&(_, record), held)| {
+                    let edits = held.edits()?;
+                    cells
+                        .iter()
+                        .any(|cell| edits.contains(cell))
+                        .then_some(record)
                 })
         })
     }
@@ -853,42 +910,42 @@ impl NativeProvider {
             .map(|h| &h.change)
     }
 
-    /// `all`, the host's record ids of `table`, with the transaction's new
-    /// records and without its deleted ones.
-    pub(crate) fn with_held(&self, table: u64, all: RidList) -> RidList {
-        let mut all = all;
-        let mut deleted = RidList::new();
+    /// A page can query any table, including one held in a related file.
+    pub(crate) fn has_held_records(&self) -> bool {
+        self.shown_transactions().any(|t| !t.held.is_empty())
+            || !self.owner_transaction.unstaged()
+            || self
+                .record_sessions
+                .get(&self.window)
+                .is_some_and(|s| !s.owner.unstaged())
+    }
+
+    pub(crate) fn local_held_ids(&self, table: u64) -> HeldIds {
+        let mut ids = HeldIds::default();
         let held = self
             .shown_transactions()
-            .flat_map(|transaction| &transaction.held);
-        for ((t, record), held) in held {
-            if *t != table {
-                continue;
-            }
+            .flat_map(|transaction| transaction.held.range((table, 0)..=(table, u64::MAX)));
+        for ((_, record), held) in held {
             match held.change {
                 Change::New(_)
                 | Change::Imported {
                     mod_count: None, ..
                 } => {
-                    all.insert(*record);
+                    ids.created.insert(*record);
                 }
                 Change::Deleted => {
-                    deleted.insert(*record);
+                    ids.deleted.insert(*record);
                 }
                 Change::Edit { .. } | Change::Imported { .. } => {}
             }
         }
-        all.and_not(&deleted)
+        ids
     }
 
-    /// `all`, the host's record ids of imported table `table`, with the
-    /// records the open transaction holds of it in its related file
-    /// (`write_routed_related`, the window's record session's new record of
-    /// a related file's layout among them): its new ones in, its deleted
-    /// ones out.
-    pub(crate) fn with_routed_held(&self, table: u64, all: RidList) -> RidList {
-        let mut all = all;
-        let mut deleted = RidList::new();
+    /// Include records held in a related file for an imported table,
+    /// including the window's own record session set aside for a script.
+    pub(crate) fn held_ids(&self, table: u64) -> HeldIds {
+        let mut ids = self.local_held_ids(table);
         let aside = self
             .record_sessions
             .get(&self.window)
@@ -896,12 +953,16 @@ impl NativeProvider {
             .flat_map(|session| session.owner.held_of(table));
         for (record, _, new, gone) in self.owner_transaction.held_of(table).chain(aside) {
             if gone {
-                deleted.insert(record);
+                ids.deleted.insert(record);
             } else if new {
-                all.insert(record);
+                ids.created.insert(record);
             }
         }
-        all.and_not(&deleted)
+        // A related file can report both the creation and the later deletion.
+        if !ids.deleted.is_empty() {
+            ids.created = ids.created.and_not(&ids.deleted);
+        }
+        ids
     }
 
     /// Where `record` of imported table `table` is held as new by its
@@ -2038,7 +2099,17 @@ impl NativeProvider {
         if let Some(id) = record.and_then(|id| u64::try_from(id).ok()) {
             self.unpark(table.id, id);
         }
-        let context = self.origin_context(&plan, origin)?;
+        let mut context = self.origin_context(&plan, origin)?;
+        // A record written from a preview draws into a copy of the
+        // preview's clock samples of its own, which it keeps through its
+        // edits and commit: a reverted or refused attempt leaves the
+        // preview's samples, those it showed included, for the next one
+        // (#2162).
+        if prepared.is_some() {
+            if let Some(clock) = &mut context.creation_utc_clock {
+                *clock = clock.private_copy();
+            }
+        }
         let draws =
             self.preflight_held(&table, &plan, (record, prepared), cells, entry, &context)?;
         let held = match record {

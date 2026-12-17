@@ -1495,10 +1495,29 @@ and after Revert. [U] A creation row, an open edit and hosted files.
 Repetitions [O: `FieldRepetitions`, 2026-10-29]: `numOfReps` is the number
 of repetitions shown, stored negative when they run across (`-9` is `9
 horizontal`, `-1` is `1 horizontal`). A portal's field objects are stored
-relative to the portal; FileMaker places them in the first row inside the
-portal's left and top borders where the portal's style draws them
-(`FieldBounds`: `+0, +1` for the templates' portals, whose left and right
-borders are `none`; `+1, +1` for the FMS sample's, all four solid).
+relative to the portal. In the templates, `FieldBounds` adds 0 points
+on the left and 1 on top (left and right borders `none`). In the FMS
+sample it adds 1 on each axis (all four solid).
+
+[O, FileMaker Pro 26.1.1 on macOS, local copies,
+[portal frame comparison](https://github.com/OpenMaker-Dev/openmaker/issues/1301)]
+Changing the portal frame's top and left styles (component 1, properties
+24 and 27) with widths fixed at 4 and 6 points gave these offsets. The
+field's left and top before the inset were 1024 and 229. A script read
+`FieldBounds`. Separate Browse screenshots with red edges showed the
+first row's position and whether the frame drew either line.
+
+| Resolved style | FieldBounds left, top | Browse inset left, top | Red lines |
+|---|---|---|---|
+| Absent from object and theme | 1024, 229 | 0, 0 | No |
+| 0 | 1030, 233 | 6, 4 | No |
+| 1 | 1024, 229 | 0, 0 | No |
+| 2 | 1030, 233 | 0, 0 | No |
+| 5 | 1030, 233 | 6, 4 | Yes |
+
+With the styles absent locally but solid in the theme, `FieldBounds`
+also returned 1030, 233. [U] Right and bottom edges, printing and the
+saved object index for styles 0 and 2 were not measured.
 
 [O] In Browse, FileMaker Pro 26.1.1 on macOS showed two horizontal
 seven-cell fields bound to the same repeating global Text field on
@@ -1944,8 +1963,10 @@ nonzero vertical padding were not compared in this check.
 OpenMaker's Browse and Layout mode share these placement directions for
 buttons and popover buttons. Browse supplies evaluated calculated icons.
 Layout mode supplies stored library icons. An image-only button keeps its
-stored label as its accessible name in Browse. Reports support types 1
-and 4 (portable-pdf.md, Buttons and groups).
+stored label as its accessible name in Browse. Reports place types 1
+to 5 and the padding by the same rule (portable-pdf.md, Buttons and
+groups). [U] How FileMaker Pro prints types 2, 3 and 5, and a padded
+button.
 
 ### 5.7 Anchoring (autosizing)
 
@@ -3129,6 +3150,13 @@ for display; PDF output via an embedded PDFHummus writer (`PDFWriter`,
 (`ChartDirector_Render_OutputChart`). Color schemes match the theme metadata
 names (Resources `Chart*ColourSchemeThumb.tiff`).
 
+Storage [O]: a chart is object type 13 whose `externalObj` type is
+`0x43485254`, the four-character code `CHRT`. A read-only scan of a large
+starter solution found 23 stored charts, all `CHRT`, and counted its 24 web
+viewers (`WEBV`, 9.6) separately
+([#2132](https://github.com/OpenMaker-Dev/openmaker/issues/2132)). A
+chart's `externalObj` subtype and flags are undecoded.
+
 ### 9.6 Web viewer
 
 [O] Mac: WKWebView (`PlatformWKWebViewerMac`, `WKNavigationDelegate`,
@@ -3419,9 +3447,45 @@ OpenMaker's runtime (`om-gui` `web_viewer`, the `web-viewer` feature):
   startup (`om_gui::native_options`); on a Wayland session that is
   XWayland. When no X server answers (XWayland turned off), or a
   library that winit's X11 backend opens is missing (libX11, libX11-xcb,
-  libXcursor, libXi, libxkbcommon-x11), the windows stay on Wayland, and
-  every web viewer shows "Web viewer: unavailable on this display." Builds without the feature stay on native
-  Wayland. Through XWayland:
+  libXcursor, libXi, libxkbcommon-x11), the build leaves the backend to
+  winit, which (0.30) takes Wayland whenever `WAYLAND_DISPLAY` or
+  `WAYLAND_SOCKET` has a nonempty value and does not fall back to X11 when that
+  connection fails. What happens then depends on the Wayland display (runs
+  of a debug build with winit 0.30.13 and the mock provider, 2026-12-16):
+  - **It answers** (no page host that can be run, or
+    `OPENMAKER_WEB_VIEWER_BACKEND=x11`): the windows open on Wayland, and
+    every web viewer shows an unavailable note: in the main window "Web
+    viewer: unavailable on this display.", in a second native window "Web
+    viewer: this window has no native window to show it in."
+    Observed: on a headless sway 1.12 with no `DISPLAY` and
+    `OPENMAKER_WEB_VIEWER_HOST` naming no file, the window opened as a
+    native Wayland (`xdg_shell`) window. The note was not looked at (the
+    mock provider has no web viewer); that it shows is read from the
+    source: the X11 backend's GTK may use only X11, and a Wayland window
+    can have no X11 child.
+  - **It does not** (a `WAYLAND_DISPLAY` left from a compositor that went):
+    no display is usable, and `om-gui` exits before any window opens, with
+    status 1 and winit's error, `openmaker: winit EventLoopError: os error
+    at <winit's source file>:89: Could not find wayland compositor`.
+    Observed with `WAYLAND_DISPLAY` naming no socket and `DISPLAY` unset
+    or naming no X server, also with `OPENMAKER_WEB_VIEWER_BACKEND=x11`. A
+    `WAYLAND_SOCKET` naming no open descriptor, with `DISPLAY` unset,
+    aborted the debug build instead (status 134, "IO Safety violation:
+    owned file descriptor already closed"): wayland-client takes the
+    number as a descriptor of its own without checking it, and closes it
+    when it fails. A release build skips the standard library's check
+    that aborts, and would exit with winit's error, "WAYLAND_SOCKET was
+    set but contained garbage" (read from the source, not run). The
+    message names no display and no remedy
+    ([#2465](https://github.com/OpenMaker-Dev/openmaker/issues/2465)).
+
+  Builds without the feature always leave the backend to winit: native
+  Wayland on a Wayland session, and the same exit when its display does
+  not answer, even where an X server answers. Observed under Xvfb with
+  `WAYLAND_DISPLAY` naming no socket: the build without the feature
+  exited with status 1, and the `web-viewer` build opened its window on
+  X11 ([#2466](https://github.com/OpenMaker-Dev/openmaker/issues/2466)).
+  Through XWayland:
   - **Scale** comes from the X server: XSETTINGS `Xft/DPI`, then the
     `Xft.dpi` resource, then each monitor's size in RandR (winit 0.30: its
     pixel density over 96 dpi, rounded to twelfths, at least 1), unless
@@ -3530,7 +3594,12 @@ OpenMaker's runtime (`om-gui` `web_viewer`, the `web-viewer` feature):
   with embedded viewports, and on a card over the app's window, whose
   close box lies over a row's viewer; on Linux a real click on that close
   box then closes the card, and the page the card covered shows, painted,
-  as it does again once something egui drew over it has gone
+  as it does again once something egui drew over it has gone. On X11 it
+  also opens the second window at 200% and changes its zoom to 100% and
+  back: at each level each row's page has the viewer's size and left
+  edge at that zoom, lies a row's height below the one before, fills its
+  frame edge to edge, and shows nowhere outside it
+  ([#1046](https://github.com/OpenMaker-Dev/openmaker/issues/1046))
   (`tests/web_viewer_windows_native.rs`).
 - [Documented] [Claris, Working with web viewers on layouts](https://help.claris.com/en/pro-help/content/web-viewers.html)
   describes pages in Form and List; in Table view only in the header,
@@ -4925,7 +4994,8 @@ name 26.0.3.307a.
    `maxWidth`, `FMLayout::OpenResponsive`).
 4. Binary formats of the per-object records in 5.5 (calc storage, extended
    attributes) and of `KExternalOptions` for charts; external object
-   four-char codes other than `WEBV` (web viewers: 9.6). (Script trigger lists: resolved in
+   four-char codes other than `WEBV` (web viewers: 9.6) and `CHRT` (charts:
+   9.5), and a chart's `externalObj` subtype and flags. (Script trigger lists: resolved in
    [file-metadata.md](file-metadata.md) section 7.)
 5. Remaining text object/name storage variants and unmodeled styled-text
    attributes (`CharacterStyle::Read`, `ParagraphStyle::Read`); character

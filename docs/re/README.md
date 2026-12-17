@@ -274,6 +274,7 @@ before a capture session (`defaults export com.filemaker.client.pro12
 | F170 | When OnObjectExit changed layouts during Go to Field into a portal, an empty layout gave 102 and no active row. A duplicate layout brought the portal panel forward and entered row 1. | observation (FileMaker Pro 26.1.1, [#1688](https://github.com/OpenMaker-Dev/openmaker/issues/1688)) | [script-runtime.md 13.24](script-runtime.md#1324-portal-rows-s35-portals) |
 | F171 | A writable file open in Pro denied a second writer. Pro refused a file still locked after an OpenMaker save and read the new record after close. | observation (FileMaker Pro 26.1.1 on Windows, one starter, [#30](https://github.com/OpenMaker-Dev/openmaker/issues/30)) | [local-files.md](local-files.md#12-concurrent-opens-on-windows) |
 | F172 | Windows Print Setup showed A4 landscape even with Letter portrait in both common copies. Save Records as PDF produced Letter portrait. Print wrote a Windows ticket at `[2, 88]`. | observation (FileMaker Pro 26.1.1, Microsoft Print to PDF, [#955](https://github.com/OpenMaker-Dev/openmaker/issues/955#issuecomment-7774779504)) | [file-format.md](file-format.md) 3.8 |
+| F173 | Portal frame style 0 reserves space without a line. For style 2, `FieldBounds` includes the border width even though Browse places the row against the edge. | observation (FileMaker Pro 26.1.1 on macOS, [#1301](https://github.com/OpenMaker-Dev/openmaker/issues/1301)) | [layout-model.md](layout-model.md) 5.4 |
 
 ## Tooling notes
 

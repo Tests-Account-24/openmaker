@@ -56,6 +56,11 @@ pub struct BrowseCommands {
     /// A record is loaded for the single-record delete confirmation.
     /// The found count can still be positive while its page is in flight.
     pub current_record: bool,
+    /// The found set leaves out records of its table; `None` while its
+    /// size is unknown.
+    pub partial: Option<bool>,
+    /// The found set is sorted; `None` while unknown.
+    pub sorted: Option<bool>,
 }
 
 impl BrowseCommands {
@@ -65,8 +70,13 @@ impl BrowseCommands {
             7 | 8 => self.create && !self.paused,
             9 => self.delete && !self.paused && self.current_record,
             10 => self.delete && !self.paused,
-            // Unsort, Show All, Omit, Omit Multiple, Show Omitted, Sort.
-            21 | 23 | 25..=27 | 39 => !self.paused,
+            // Unsort and Show All need a sort to drop or records to bring
+            // back (script-runtime.md 6.2). With the found set unknown
+            // they stay on, which is unmeasured.
+            21 => !self.paused && self.sorted != Some(false),
+            23 => !self.paused && self.partial != Some(false),
+            // Omit, Omit Multiple, Show Omitted, Sort.
+            25..=27 | 39 => !self.paused,
             // Import Records, Export Records, Save a Copy As, and Save
             // Records as Excel and as Snapshot Link. Print (43) and Save
             // Records as PDF (144) stay.

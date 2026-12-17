@@ -559,6 +559,40 @@ pub struct ResolvedStyle {
 }
 
 impl ResolvedStyle {
+    // FieldBounds counts style 2 even though Browse leaves no room for
+    // it. Style 0 takes space in both, but draws no line (layout-model.md 5.4).
+    fn portal_field_inset(&self, side: usize) -> f64 {
+        match self.border_style[side] {
+            None | Some(1) => 0.0,
+            _ => self.border_width[side]
+                .filter(|w| w.is_finite() && *w > 0.0)
+                .unwrap_or(0.0)
+                .min(1000.0),
+        }
+    }
+
+    /// Left and top offsets reported by `FieldBounds` for a portal field.
+    pub fn portal_field_bounds_inset(&self) -> (f64, f64) {
+        (self.portal_field_inset(3), self.portal_field_inset(0))
+    }
+
+    /// Space inside the portal frame before the rows, in CSS side order.
+    pub fn portal_row_insets(&self) -> [f64; 4] {
+        std::array::from_fn(|side| match self.border_style[side] {
+            Some(2) => 0.0,
+            _ => self.portal_field_inset(side),
+        })
+    }
+
+    /// Frame styles for painting only. Treat invisible edges as none (1)
+    /// after positioning the rows, so style 0 still reserves its space.
+    pub fn portal_line_styles(&self) -> [Option<i32>; 4] {
+        self.border_style.map(|line| match line {
+            None | Some(0 | 2) => Some(1),
+            _ => line,
+        })
+    }
+
     /// Take every property `other` sets, keeping this style's others (how
     /// a conditional format applies over the cascaded style).
     pub fn overlay(&mut self, other: &ResolvedStyle) {
