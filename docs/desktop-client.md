@@ -1650,9 +1650,15 @@ across a wrap, that size is assumed (a contextual form about as large as
 the form it replaces), not known. A glyph that is not whitespace and has no
 100% raster, too small to leave ink (Inter's `¹` at 1.5 pt and 1 pixel per
 point, 2 by 3 texels at 400%) or already past epaint's limit, counts as a
-raster three ems square at the zoomed size, a color glyph's canvas; that
-its ink fits in it is assumed. Past the budget, text keeps its 100%
-raster, which the layer scales: soft.
+raster three times its font's row height square at the zoomed size, a
+little more than a color glyph's three-em canvas (for that `¹`, 26 texels
+a side at 400% against 18); that its ink fits in it is assumed. Epaint
+also gives each combining mark of decomposed text (`e` then U+0301) an
+empty glyph of its own, and each is counted the same way, so decomposed
+accents can leave a label soft at 300% and 400% on an otherwise empty
+2048-texel atlas where precomposed `é` stays sharp. Past the budget, text
+keeps its 100% raster, which the layer scales: soft, and a glyph whose
+100% raster was empty stays invisible.
 
 Within that assumption, zoomed text never takes the atlas past 80%:
 OpenMaker draws a window before the windows it shows, and a clear at their

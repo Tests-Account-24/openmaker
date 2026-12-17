@@ -552,7 +552,11 @@ fn demand(
         if uv.is_nothing() {
             // Too small to leave ink, which it may gain zoomed in (Inter's
             // `¹` at 1.5 points and 1 pixel per point), or past epaint's
-            // limit already: counted as three ems, a color glyph's canvas.
+            // limit already: counted as a square three times its row height
+            // (epaint's `font_height`) at the zoomed size, a little more
+            // than a color glyph's three-em canvas. A combining mark's
+            // empty continuation glyph is counted the same way, so
+            // decomposed accents can leave text soft.
             if !glyph.chr.is_whitespace() {
                 let ems = glyph.font_height * original.pixels_per_point * 3.0;
                 alone.push([(ems * scale + 4.0).min(most); 2]);
