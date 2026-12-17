@@ -377,6 +377,12 @@ impl super::FileEngine {
         self.switch().replay_always.store(true, Ordering::Relaxed);
     }
 
+    /// Keep every store copy as its import left it, never stopped and
+    /// opened again (`Server::keeping_store_copies`).
+    pub(crate) fn keep_store_copies(&self) {
+        self.switch().kept.store(true, Ordering::Relaxed);
+    }
+
     /// Fail every read of `path` (and below it) in the file named `file`,
     /// answering reads through the test view alone
     /// (`ServerHandle::failing_reads`).
@@ -419,6 +425,9 @@ pub(crate) struct Switch {
     /// Every copy's store replays its log at a restart
     /// (`Server::replaying_store_copies`).
     replay_always: AtomicBool,
+    /// Every copy's store is kept as its import left it, never restarted
+    /// (`Server::keeping_store_copies`).
+    kept: AtomicBool,
 }
 
 /// One test in this many, by its name, has the first store copy its
@@ -476,6 +485,7 @@ impl Default for Switch {
             prepared: Default::default(),
             replays: replays(test.as_deref()),
             replay_always: AtomicBool::new(false),
+            kept: AtomicBool::new(false),
             test,
             counts: Default::default(),
         }
@@ -748,11 +758,14 @@ impl Switch {
             reading.file().name
         );
         if let Some(copy) = self.store_copy(reading) {
-            let restarted = copy
-                .held
-                .write()
-                .unwrap_or_else(PoisonError::into_inner)
-                .next(|| self.replay_now());
+            let restarted = match self.kept.load(Ordering::Relaxed) {
+                true => None,
+                false => copy
+                    .held
+                    .write()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .next(|| self.replay_now()),
+            };
             if let Some(what) = restarted {
                 match what {
                     "replayed" => self.count(|c| &mut c.replayed, what),

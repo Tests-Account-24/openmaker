@@ -52,7 +52,14 @@ fn a_summary_past_the_page_is_refused_without_copying_its_names() {
         root.put(&at, format.clone());
     }
     let file = TempFile::from_tree("author-bulk-allocation", &root);
-    let host = host(&file, "OpenMaker Server test");
+    // A debug build's checking reads restart a store copy of the file
+    // inside the request (om-server's `engine::copies`), which allocates
+    // past the cap with the copy's simulated disk: not the page's own.
+    let host = host_configured(&file, "OpenMaker Server test", |server| {
+        #[cfg(debug_assertions)]
+        let server = server.keeping_store_copies();
+        server
+    });
     let mut service = Service::new(target(&host, ACCOUNT, PASSWORD));
 
     let summary = usize::from(FORMATS) * name.len();

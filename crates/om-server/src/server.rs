@@ -611,6 +611,18 @@ impl Server {
         self
     }
 
+    /// Keep every store copy of [`Self::checking_reads`] as its import left
+    /// it, never stopped and opened again before a read (`engine::copies`):
+    /// for a test that caps its process's allocations, which a restart
+    /// inside a client's request would pass, its simulated disk's files
+    /// growing with the copy's store. Only in debug builds.
+    #[cfg(debug_assertions)]
+    #[doc(hidden)]
+    pub fn keeping_store_copies(self) -> Self {
+        self.shared.engine.keep_store_copies();
+        self
+    }
+
     /// Answer a client's find on a field without the index it reads as
     /// FileMaker Server does: with no records, building the index
     /// afterwards for later finds (query-program.md 7.1). By default the

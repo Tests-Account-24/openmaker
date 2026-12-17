@@ -141,6 +141,15 @@ impl Engine {
         }
     }
 
+    /// Keep every store copy of the test view as its import left it
+    /// (`Server::keeping_store_copies`): the file engine's alone.
+    #[cfg(debug_assertions)]
+    pub(crate) fn keep_store_copies(&self) {
+        if let Engine::File(engine) = self {
+            engine.keep_store_copies();
+        }
+    }
+
     /// Make the store copy of `file` the test view compares its reads on
     /// ([`EngineRef::prepare_store_copy`]).
     #[cfg(debug_assertions)]

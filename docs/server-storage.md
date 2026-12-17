@@ -747,7 +747,11 @@ after a clean stop little; before every copy's second and third of every
 four compared reads they took half again the processor time of
 `om-server`'s debug suite (review of
 [#1872](https://github.com/OpenMaker-Dev/openmaker/pull/1872), round 3,
-P2-2). The third read takes
+P2-2). A server that asks for it (`Server::keeping_store_copies`) keeps
+every copy as its import left it, never restarted: `om-author`'s
+`source_allocation`, which caps its process's allocations during one
+request, does, as a restart inside that request grows the copy's
+simulated disk past the cap. The third read takes
 the file engine's state of the file that is not a version's (read-only,
 the work reads leave waiting), not the store engine's.
 
