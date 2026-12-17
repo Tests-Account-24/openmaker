@@ -5885,6 +5885,7 @@ impl Navigation for WorkerHost<'_> {
                         selected: &found,
                         occurrence: *occurrence,
                         schema,
+                        printed: None,
                     },
                 ),
                 // Without records only a report of no record content plans.

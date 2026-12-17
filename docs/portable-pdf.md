@@ -144,8 +144,10 @@ read.
   `Get ( ScriptName )`. A calculation field that ExecuteSQL or a summary
   evaluates runs on a host of its own without them: in a hide condition
   or a shrinking field's format (also through the field's `Self`) such a
-  read refuses output, and in the report's text the selector answers empty
-  ([Hide object when](#hide-object-when)). A Print a
+  read refuses output. In the report's text the selector takes the
+  session's answer outside a script: empty for most, and panel 0 (`"0\r"`)
+  for `Get ( TriggerCurrentPanel )` and `Get ( TriggerTargetPanel )`, also
+  inside a trigger ([Hide object when](#hide-object-when)). A Print a
   trigger held reads the initiating script's live variables when the
   trigger lets it print. If that scope has ended, the held Print is
   canceled ([#616](https://github.com/OpenMaker-Dev/openmaker/issues/616)). The
@@ -1254,9 +1256,11 @@ takes them are unmeasured
 ([#1366](https://github.com/OpenMaker-Dev/openmaker/issues/1366)).
 
 A `Get` selector that neither the script nor the report answers leaves
-visibility unknown, as does a `Get ( ScriptParameter )` or
-`Get ( ScriptResult )` the script calculated from a failed field read
-([scripting](scripting.md)). Examples of the first are
+visibility unknown, as does a failed field read in the condition (a field
+the account cannot read, even inside `IsValid`), and a variable,
+`Get ( ScriptParameter )` or `Get ( ScriptResult )` the script calculated
+from one ([scripting](scripting.md)). Only the condition's own reads
+count, not the step's other calculations. Examples of the first are
 `Get ( TriggerKeystroke )` outside a trigger, any script selector in
 Preview mode or during a script's page movement there, and a script
 selector read by a calculation field that the condition's ExecuteSQL or
@@ -1268,8 +1272,8 @@ in a trigger, `Get ( TriggerCurrentPanel )` and
 `Get ( TriggerTargetPanel )` would give the answers outside any trigger.
 An unstored calculation field the condition reads directly evaluates on
 the condition's own host and takes the script's answers. A shrinking
-field's conditional formats read its `Self` on that host too, and as in
-Browse its reads count for a condition that reads `Self`.
+field's conditional formats read its `Self` on that host too
+([conditional formatting](#conditional-formatting)).
 
 Preview waits for pending reads. A failed read, an unknown answer
 reported by the calculation host or an unreadable condition refuses
@@ -1322,6 +1326,14 @@ shows them, record by record:
   the same snapshot and read checks as hide conditions.
   A failed read or an unknown answer, including an unavailable script
   selector, stops output with error 3 even if the formula returns a value.
+  When a condition may read `Self`, the field's text is read once for both
+  the format and the printing, and the conditions start from the
+  variables as they were before it. The checked host reads `Self` again.
+  As in Browse, what that read besides data counts only for a condition
+  that reads `Self`, but if it also set a variable, the format refuses.
+  A `Self` other than the value that prints also counts as unknown: a
+  volatile function, or `Get ( RecordNumber )` inside `GetNthRecord`,
+  which the printed text answers with the report row's number.
 
 Refused (error 3, before any output file or print job):
 

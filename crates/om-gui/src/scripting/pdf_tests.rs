@@ -1767,39 +1767,50 @@ fn sliding_address_blocks_close_up_and_resize_parts_in_pdf_print_and_preview_pag
         .is_some_and(|f| f.contains("conditional format could not be evaluated")));
     assert_eq!(std::fs::read(&path).unwrap(), saved);
     assert_eq!(fake.jobs.lock().unwrap().len(), 1);
-    // The same holds behind Self: Notes shows Restamped, which reads
-    // Stamped's `Get ( ScriptName )` through ExecuteSQL, where the script
-    // does not answer. A condition reading Self refuses, as it would with
-    // the query in its own formula.
-    let mut queried = sliding_document();
-    let notes = (queried.layout.objects.objects.iter_mut())
-        .find(|o| o.id == 55)
-        .unwrap();
-    let spec = notes
-        .field_obj
-        .as_mut()
-        .unwrap()
-        .field_spec
-        .as_mut()
-        .unwrap();
-    spec.field_key = 17;
-    notes.calcs.conditions[0].formula = Some(conditional_formula(
-        r#"Get ( ScriptName ) = "Run" and Self = "by:Run""#,
-    ));
-    {
-        let mut server = c.server.lock().unwrap();
-        server.refresh_render = Some(queried);
-        server.report_variables = true;
+    // The same holds behind Self. Restamped reads Stamped's `Get (
+    // ScriptName )` through ExecuteSQL, where the script does not answer:
+    // a condition reading Self refuses, as it would with the query in its
+    // own formula. Remembered keeps that query's answer in `$$remember`,
+    // which a condition then reads instead of Self. First is the first
+    // record's `Get ( RecordNumber )`, which the printed text answers with
+    // the report row's number, so on row 2 it prints 2 where the checked
+    // host's Self would be 1.
+    for (key, rule) in [
+        (17, r#"Get ( ScriptName ) = "Run" and Self = "by:Run""#),
+        (
+            21,
+            r#"If ( Get ( ScriptName ) = "Run" ; $$remember = "by:Run" ; Self = "other" )"#,
+        ),
+        (23, "Self = 1"),
+    ] {
+        let mut queried = sliding_document();
+        let notes = (queried.layout.objects.objects.iter_mut())
+            .find(|o| o.id == 55)
+            .unwrap();
+        let spec = notes
+            .field_obj
+            .as_mut()
+            .unwrap()
+            .field_spec
+            .as_mut()
+            .unwrap();
+        spec.field_key = key;
+        notes.calcs.conditions[0].formula = Some(conditional_formula(rule));
+        {
+            let mut server = c.server.lock().unwrap();
+            server.refresh_render = Some(queried);
+            server.report_variables = true;
+        }
+        c.session.s.file.schema = None;
+        c.session.s.file.rendered.clear();
+        c.run_in(state.clone());
+        assert!(c.result().starts_with("3|3|3|"), "{rule}: {}", c.result());
+        assert!(crate::scripting::host::last_failure()
+            .as_deref()
+            .is_some_and(|f| f.contains("conditional format could not be evaluated")));
+        assert_eq!(std::fs::read(&path).unwrap(), saved, "{rule}");
+        assert_eq!(fake.jobs.lock().unwrap().len(), 1, "{rule}");
     }
-    c.session.s.file.schema = None;
-    c.session.s.file.rendered.clear();
-    c.run_in(state.clone());
-    assert!(c.result().starts_with("3|3|3|"), "{}", c.result());
-    assert!(crate::scripting::host::last_failure()
-        .as_deref()
-        .is_some_and(|f| f.contains("conditional format could not be evaluated")));
-    assert_eq!(std::fs::read(&path).unwrap(), saved);
-    assert_eq!(fake.jobs.lock().unwrap().len(), 1);
     c.server.lock().unwrap().report_variables = false;
     c.session.s.file.schema = None;
 
@@ -2458,6 +2469,7 @@ pub(super) fn conditional_formula(source: &str) -> om_data::formula::Formula {
             ..FieldDef::data(2, "Setting", ValueType::Text)
         },
     );
+    schema.add_field(5, FieldDef::data(19, "Secret", ValueType::Text));
     let mut cx = om_data::formula::Context::new(schema.names());
     cx.support_self = true;
     let compiled = om_data::formula::compile(source, &cx).unwrap();
@@ -2731,31 +2743,66 @@ fn conditional_formatting_and_hide_conditions_follow_the_printed_record() {
         ..Default::default()
     };
     let scripted = output.join("scripted.pdf");
-    for (source, error, printed) in [
+    // A parameter calculated from a field the account cannot read is no
+    // answer, read directly or copied into a variable, and neither is the
+    // field's own read (`IsValid` would answer 0).
+    let failed = r#"Rows::Secret & "arg""#;
+    for (parameter, source, error, printed) in [
         (
+            r#""Private""#,
             r#"Get ( ScriptName ) = "Report" and Get ( ScriptParameter ) = "Private""#,
             "0",
             0,
         ),
         (
+            r#""Private""#,
             r#"Get ( ScriptName ) = "Report" and GetValue ( ExecuteSQL ( "SELECT \"Stamped\" FROM \"Rows\"" ; "" ; "" ) ; 1 ) = "by:Report""#,
             "3",
             0,
         ),
         (
+            r#""Private""#,
             r#"Get ( ScriptName ) = "Run" or Get ( ScriptParameter ) = "Public""#,
             "0",
             9,
         ),
-        (r#"Get ( TriggerKeystroke ) = "Private""#, "3", 9),
+        (
+            r#""Private""#,
+            r#"Get ( TriggerKeystroke ) = "Private""#,
+            "3",
+            9,
+        ),
+        (
+            failed,
+            r#"Get ( ScriptName ) = "Report" and Get ( ScriptParameter ) = "Private""#,
+            "3",
+            9,
+        ),
+        (
+            failed,
+            r#"Get ( ScriptName ) = "Report" and $copy = "Private""#,
+            "3",
+            9,
+        ),
+        (
+            r#""Private""#,
+            r#"Get ( ScriptName ) = "Report" and IsValid ( Rows::Secret )"#,
+            "3",
+            9,
+        ),
     ] {
         let mut report = conditional_document();
         report.layout.objects.objects[2].calcs.hide = Some(conditional_formula(source));
+        let names = Arc::new(Mutex::new(Server {
+            report_variables: true,
+            ..Default::default()
+        }));
         let mut perform = ScriptStep::new(1);
         perform.set_script_key(StoredKey::from_id(2));
-        perform.set_calculation(0, Some(&calc("\"Private\"")));
+        perform.set_calculation(0, Some(&calc_in(&names, parameter)));
         let mut c = client(vec![perform, exit("Get ( ScriptResult )")]);
         let mut called = script(vec![
+            var("$copy", "Get ( ScriptParameter )"),
             self::pdf(&crate::scripting::files::file_line(&scripted), false),
             exit("Get ( LastError )"),
         ]);
@@ -2765,7 +2812,7 @@ fn conditional_formatting_and_hide_conditions_follow_the_printed_record() {
             let mut server = c.server.lock().unwrap();
             server.scripts.get_mut("Root.fmp12").unwrap().push(called);
             server.refresh_render = Some(report);
-            server.report_variables = source.contains("Stamped");
+            server.report_variables = true;
         }
         c.run_in(window());
         let failure = crate::scripting::host::last_failure();

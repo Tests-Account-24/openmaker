@@ -1,6 +1,6 @@
 //! Save Records as PDF (144): generic runtime call, portable report backend.
 
-use om_data::calc::eval::{evaluate, CalcHost, Context};
+use om_data::calc::eval::{evaluate, CalcHost, Context, Variables};
 use om_data::calc::{Ctx, Value, ValueType};
 use om_data::formula::{Expr, Field};
 use om_data::runtime::{Arg, ErrorCode, FieldRef, HostError, HostResult, Mode, StepCall};
@@ -351,6 +351,7 @@ impl WorkerHost<'_> {
                 selected: &selected,
                 occurrence,
                 schema: &schema,
+                printed: None,
             },
             view,
             page,
@@ -745,13 +746,38 @@ pub(super) struct HostContent<'h, 'a, 'r> {
     pub selected: &'r [i64],
     pub occurrence: u64,
     pub schema: &'r om_data::host::CalcSchema,
+    /// A field object's text, read with its Self in
+    /// [`report::ReportContent::checked_conditions`] for the text read
+    /// that follows: one evaluation gives both.
+    pub printed: Option<(PrintedAt, report::ReportText)>,
 }
 
+/// A field object (its id and bound repetition) in a report context.
+pub(super) type PrintedAt = (u64, Option<i32>, report::ContentContext);
+
+fn printed_at(object: &LayoutObject, context: report::ContentContext) -> PrintedAt {
+    let repetition = object.field_spec().map(|spec| spec.repetition);
+    (object.id, repetition, context)
+}
+
+type ReportVariables = (Variables, Variables);
+
 impl HostContent<'_, '_, '_> {
+    /// A copy of the variables the report's calculations read: the
+    /// script's ([`WorkerHost::lend`]), or the window's without a step.
+    fn variables(&self) -> ReportVariables {
+        self.host.lent.clone().unwrap_or_else(|| {
+            let vars = &self.host.s.file.variables;
+            (vars.clone(), vars.clone())
+        })
+    }
+
     /// Visibility and the height of a shrinking field must not depend
-    /// on a fallback answer from an incomplete read.
+    /// on a fallback answer from an incomplete read. The evaluation
+    /// starts from `variables`, or the variables as they are.
     fn checked_calculation<T>(
         &self,
+        variables: Option<&ReportVariables>,
         unresolved: fn() -> ReportError,
         evaluate: impl Fn(&mut om_data::host::FileHost<'_>) -> Result<T, ReportError>,
     ) -> Result<T, ReportError> {
@@ -760,10 +786,8 @@ impl HostContent<'_, '_, '_> {
             .file_with_source(|file, source| {
                 // A schema fetch may cause this evaluation to be repeated.
                 // Read the script's variables without changing them on retry.
-                let (mut locals, mut globals) = self.host.lent.clone().unwrap_or_else(|| {
-                    let vars = &self.host.s.file.variables;
-                    (vars.clone(), vars.clone())
-                });
+                let (mut locals, mut globals) =
+                    variables.cloned().unwrap_or_else(|| self.variables());
                 let mut host =
                     om_data::host::FileHost::new(*file, session, &mut locals, &mut globals);
                 // The printing step's script answers its Get selectors.
@@ -772,8 +796,13 @@ impl HostContent<'_, '_, '_> {
                 if let Some(script) = self.host.lent_script.as_ref() {
                     host.answer_script(script);
                 }
+                // This evaluation's failed reads, apart from the step's
+                // earlier ones: a field the account cannot read, or a
+                // variable or script answer calculated from one.
+                let earlier = self.host.unavailable_read.replace(false);
                 let result = evaluate(&mut host);
-                if source.has_missing() || host.read_provenance().unknown {
+                let failed = self.host.unavailable_read.replace(earlier);
+                if source.has_missing() || host.read_provenance().unknown || failed {
                     return Err(unresolved());
                 }
                 result
@@ -797,6 +826,11 @@ impl report::ReportContent for HostContent<'_, '_, '_> {
         object: &LayoutObject,
         context: report::ContentContext,
     ) -> Result<report::ReportText, ReportError> {
+        if let Some((at, text)) = self.printed.take() {
+            if at == printed_at(object, context) {
+                return Ok(text);
+            }
+        }
         self.host.report_content(
             self.found,
             self.selected,
@@ -829,7 +863,7 @@ impl report::ReportContent for HostContent<'_, '_, '_> {
     ) -> Result<bool, ReportError> {
         use report::visibility;
         let record = self.host.report_at(self.found, self.selected, context);
-        self.checked_calculation(visibility::unresolved, |host| {
+        self.checked_calculation(None, visibility::unresolved, |host| {
             visibility::hidden(host, object, self.occurrence, record, context)
         })
     }
@@ -860,10 +894,7 @@ impl report::ReportContent for HostContent<'_, '_, '_> {
         let unresolved = || {
             ReportError::unsupported("A report field's conditional format could not be evaluated")
         };
-        // Self, only when a condition may read it, as in Browse. It is read
-        // on the checked host too, so what its value read besides data (a
-        // script selector inside a query) counts for a condition that reads
-        // it, not the fallback the report's text took.
+        // Self, only when a condition may read it, as in Browse.
         let reads_self = object
             .calcs
             .conditions
@@ -877,13 +908,46 @@ impl report::ReportContent for HostContent<'_, '_, '_> {
                 .map(om_data::host::layout_objects::uuid_text)
         };
         let origin = self.occurrence;
-        self.checked_calculation(unresolved, |host| {
+        // The field's text is read here, once, for the text read that
+        // follows: its variable effects happen once, and Self can be held
+        // to the value that prints. The conditions start from the
+        // variables as they were before it.
+        let (mut before, mut printed) = (None, None);
+        if reads_self {
+            before = Some(self.variables());
+            let (text, own) = self
+                .host
+                .pdf_text(object, origin, record, context, self.schema)?;
+            printed = Some(own.unwrap_or_else(|| Value::text(text.value.clone())));
+            self.printed = Some((printed_at(object, context), text));
+        }
+        self.checked_calculation(before.as_ref(), unresolved, |host| {
             let mut at = report::in_row(Context::record(origin, record), context.portal);
-            if reads_self {
+            if let Some(printed) = &printed {
+                // Self is read again on the checked host, which keeps what
+                // it read besides data (a script selector inside a query)
+                // apart: it counts only for a condition that reads Self, as
+                // in Browse. A failed read counts too, and so does a value
+                // other than the one that prints (a volatile function, an
+                // answer only the printing host gives), except a
+                // container's, which prints no text.
+                let revisions = |host: &om_data::host::FileHost<'_>| {
+                    let (locals, globals) = host.vars.maps();
+                    (locals.revision(), globals.revision())
+                };
+                let start = revisions(host);
                 let own = report::visibility::self_value(
                     host, object, origin, record, context, unresolved,
                 )?;
-                host.self_reads = host.take_reads();
+                let mut reads = host.take_reads();
+                reads.unknown |= self.host.unavailable_read.replace(false)
+                    || (own.value_type() != ValueType::Container
+                        && format!("{own:?}") != format!("{printed:?}"));
+                // A variable it set may carry such a read to any condition.
+                if reads.unknown && revisions(host) != start {
+                    return Err(unresolved());
+                }
+                host.self_reads = reads;
                 at = at.with_self(own);
             }
             let at = report::format_context(object, at);

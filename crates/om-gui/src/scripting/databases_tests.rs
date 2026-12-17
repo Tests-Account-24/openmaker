@@ -36,8 +36,11 @@ struct Server {
     /// Queried (8), which reads a row's Signed through ExecuteSQL,
     /// Rated (14) and RatedTotal (15), for a variable-dependent total,
     /// Stamped (16), which reads `Get ( ScriptName )`, Restamped (17), which
-    /// reads a row's Stamped through ExecuteSQL, and PanelLength (18), the
-    /// length of `Get ( TriggerCurrentPanel )`.
+    /// reads a row's Stamped through ExecuteSQL, PanelLength (18), the
+    /// length of `Get ( TriggerCurrentPanel )`, Secret (19), stored and
+    /// unavailable on every row, Remembered (21), which keeps Restamped's
+    /// query in `$$remember`, and First (23), the first record's Numbered
+    /// (22, `Get ( RecordNumber )`).
     report_variables: bool,
     scripts: BTreeMap<String, Vec<Script>>,
     rows: BTreeMap<String, String>,
@@ -229,6 +232,19 @@ impl Provider {
                     ValueType::Number,
                     "Length ( Get ( TriggerCurrentPanel ) )",
                 ),
+                (
+                    21,
+                    "Remembered",
+                    ValueType::Text,
+                    r#"Let ( $$remember = GetValue ( ExecuteSQL ( "SELECT \"Stamped\" FROM \"Rows\"" ; "" ; "" ) ; 1 ) ; "Safe" )"#,
+                ),
+                (22, "Numbered", ValueType::Number, "Get ( RecordNumber )"),
+                (
+                    23,
+                    "First",
+                    ValueType::Number,
+                    "GetNthRecord ( Numbered ; 1 )",
+                ),
             ] {
                 let mut cx = om_data::formula::Context::new(schema.names());
                 cx.occurrence = Some(5);
@@ -251,6 +267,7 @@ impl Provider {
                     ..FieldDef::data(15, "RatedTotal", ValueType::Number)
                 },
             );
+            schema.add_field(5, FieldDef::data(19, "Secret", ValueType::Text));
         }
         if self.server.lock().unwrap().report_groups {
             use om_data::host::{JoinOp, JoinPredicate, RelationshipDef};
@@ -547,6 +564,9 @@ impl DataProvider for Provider {
                 row.set(11, 1, Value::text(street));
                 row.set(12, 1, Value::text(suite));
                 row.set(13, 1, Value::text(notes));
+                if self.server.lock().unwrap().report_variables {
+                    row.unavailable_fields = Some(Arc::new([19].into()));
+                }
                 source.put_record(5, id as u64, row);
             }
             let sort = self.server.lock().unwrap().report_sort.clone();
