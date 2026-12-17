@@ -2069,6 +2069,27 @@ fn a_list_layout_repeats_the_body_and_fetches_as_it_scrolls() {
         "header is not repeated"
     );
     app.get_by_label("Client 1").hover();
+    app.step();
+    // A short trackpad flick can arrive in a single pass. The end must
+    // leave both moves in the list and still end the gesture.
+    let top = app.get_by_label("Client 5").rect().top();
+    let trackpad = |phase, dy| egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point,
+        delta: egui::vec2(0.0, dy),
+        modifiers: egui::Modifiers::NONE,
+        phase,
+        source: egui::MouseWheelSource::Trackpad,
+    };
+    app.input_mut().events.extend([
+        trackpad(egui::TouchPhase::Start, 0.0),
+        trackpad(egui::TouchPhase::Move, -10.0),
+        trackpad(egui::TouchPhase::Move, -12.0),
+        trackpad(egui::TouchPhase::End, 0.0),
+    ]);
+    app.run_steps(3);
+    assert_eq!(top - app.get_by_label("Client 5").rect().top(), 22.0);
+    assert!(!app.ctx.input(|i| i.is_scrolling()));
+
     app.event(egui::Event::MouseWheel {
         unit: egui::MouseWheelUnit::Point,
         delta: egui::vec2(0.0, -1600.0),

@@ -35,6 +35,7 @@ pub mod mobile;
 mod portal_clicks;
 mod recovery;
 mod scripts;
+mod trackpad;
 mod web_viewers;
 mod window_styles;
 pub use window_styles::CardFrame;
@@ -1553,6 +1554,9 @@ impl OpenMakerApp {
             ctx.options_mut(|options| options.zoom_with_keyboard = false);
             // Keys go to the keystroke triggers before egui sees them.
             ctx.add_plugin(scripts::KeyGate::default());
+            if self.mobile.is_none() {
+                ctx.add_plugin(trackpad::TrackpadScroll::default());
+            }
             // A dialog reopened by a quick click comes in front of the one
             // it was opened from.
             ctx.add_plugin(crate::widgets::RaiseOpened::default());
