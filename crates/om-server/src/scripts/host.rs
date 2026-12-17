@@ -2392,11 +2392,29 @@ impl ServerHost {
             plan.keep_given_at_creation(&mut record.context, &changes, &evaluated);
             // The preview read a copied cell it cannot read as empty: what
             // it computed from one is computed again at the commit, which
-            // refuses it (3, `unread_cells`).
-            plan.forget_entered_from_cells(
-                &mut record.context,
-                crate::recalc::unread_cells(&record.node),
-            );
+            // refuses it (3, `unread_cells`). It also read as empty a
+            // copied cell of a data field that is not among its inputs:
+            // Duplicate Record gives the rules only a field's first
+            // repetition, and no container. What it computed from one is
+            // computed again too, so the commit judges it over its own
+            // inputs.
+            let data = |cell: u64| {
+                fields
+                    .as_ref()
+                    .and_then(|t| t.field(field_of(cell)))
+                    .is_some_and(|f| f.kind == FieldKind::Normal)
+            };
+            let omitted = record
+                .node
+                .children
+                .iter()
+                .filter(|cell| cell.segment != [modcount::MOD_COUNT])
+                .filter_map(|cell| om_hbam::slot::be_uint(&cell.segment))
+                .filter(|cell| {
+                    !changes.contains_key(cell) && !record.serials.contains_key(cell) && data(*cell)
+                });
+            let unread = crate::recalc::unread_cells(&record.node);
+            plan.forget_entered_from_cells(&mut record.context, unread.chain(omitted));
         }
     }
 

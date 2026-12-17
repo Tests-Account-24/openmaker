@@ -1837,6 +1837,51 @@ fn a_new_records_non_replacing_auto_entry_keeps_its_value_when_its_input_changes
     assert_eq!(error, 0);
     assert_eq!(set, format!("{year}/{year}|1999/2020|1999/2020|0"));
     assert_eq!(stored, "1999/2020");
+
+    // Record 4 holds Tags[2] and record 3 the text of the container Photo.
+    // Duplicate Record gives the rules neither (a field's first repetition
+    // alone, and no container), so its creation reads them as empty, and
+    // Stamp (0x28), formatted when either is not empty, gets plain text.
+    // That value is not kept: the commit computes Stamp over the step's
+    // new Tags[2] or Photo and refuses the formatted text (3).
+    const PHOTO: u64 = 54;
+    let mut names = names;
+    names.add_field(TABLE, PHOTO, "Photo");
+    let mut root = tree();
+    fixture::add_field(&mut root, TABLE, PHOTO, "Photo", 1, 6, 0, 0, 0);
+    fixture::add_field(&mut root, TABLE, STAMP, "Stamp", 1, 1, 0, 0x28, 0);
+    let stamp = "If ( IsEmpty ( GetRepetition ( Tags ; 2 ) ) and IsEmpty ( Photo ) ; \"plain\" ; \
+                 TextColor ( \"styled\" ; RGB ( 255 ; 0 ; 0 ) ) )";
+    fixture::add_formula(&mut root, &names, (TABLE, OCCURRENCE), STAMP, 5, stamp);
+    for (record, cell) in [(4, TAGS * 256 + 2), (3, PHOTO)] {
+        let key = [uint_segment(TABLE), serial::encode(record)];
+        root.put(
+            &[&key[0], &[5], &key[1], &uint_segment(cell)],
+            text_node(&[], "red"),
+        );
+    }
+    for (id, name, to, field) in [(8, "Tags", &[2][..], TAGS), (9, "Photo", &[2, 3], PHOTO)] {
+        let mut steps = vec![fixture::on(86, true)];
+        steps.extend(to.iter().map(|choice| fixture::go_to_record(*choice)));
+        let repetition = if field == TAGS { 2 } else { 1 };
+        steps.extend([
+            ScriptStep::new(8),
+            set_field(field, repetition, "\"blue\""),
+            ScriptStep::new(75),
+            exit_with("Get ( LastError )"),
+        ]);
+        root.put(
+            &[&[17], &[5], &uint_segment(id)],
+            script(id, name, steps).encode(),
+        );
+    }
+    let file = TempFile::from_tree("psos-kept-auto-entry-unread-copy", &root);
+    let port = server::start(&file);
+    let (mut client, _) = server::logged_in(port, "client");
+    let tasks = server::records_of(&mut client, TABLE);
+    assert_eq!(run(&mut client, 8).1, "3");
+    assert_eq!(run(&mut client, 9).1, "3");
+    assert_eq!(server::records_of(&mut client, TABLE), tasks);
 }
 
 #[test]

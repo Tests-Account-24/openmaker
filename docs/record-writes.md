@@ -329,11 +329,16 @@ comes only at the commit, it presumably sees nothing until then
     fields, from a copied cell the server cannot read, which the preview
     reads as empty and the commit refuses (3,
     [#2041](https://github.com/OpenMaker-Dev/openmaker/issues/2041)),
-    and those reading `Get ( RecordNumber )` once the record has lost its
+    those computed from a copied cell the rules are not given (a later
+    repetition, a container), which the preview and the commit read as
+    empty unless a step sets it
+    ([#2505](https://github.com/OpenMaker-Dev/openmaker/issues/2505)), and
+    those reading `Get ( RecordNumber )` once the record has lost its
     place, which the commit refuses too (`Get ( RecordNumber )` below).
-    A copied value whose formula does not replace it was not computed
-    from that formula's inputs, so a value computed from the copy is kept
-    [I]. One with character formatting refuses the commit (3), as the
+    A nonempty copied value of a single-repetition field whose
+    auto-entered formula does not replace it was not computed from that
+    formula's inputs, so a value computed from the copy is kept [I]. One
+    with character formatting refuses the commit (3), as the
     server's commit refuses a formatted value it computes. Unlike the
     desktop's New Record, the preview reads related records, so a nonempty
     related value it gave is kept too [I]. A Set Field of a
@@ -1970,8 +1975,9 @@ record's place in what the rules read:
   auto-entry that does not replace an existing value and was given the
   number at New Record (above). The server
   stages a duplicate with its copied values. The effective write rules
-  replace a copied calculated auto-entry value in the preview and at
-  commit, including when the result is empty. An import updating a
+  replace a copied value of a calculated auto-entry that replaces an
+  existing value in the preview and at commit, including when the
+  result is empty. An import updating a
   staged duplicate protects the cells it maps from auto-entry. With
   auto-entry off it also keeps unmapped copied values. With auto-entry
   on an unmapped calculation that needs the unavailable record number
