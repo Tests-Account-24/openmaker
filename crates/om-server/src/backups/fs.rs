@@ -1,22 +1,21 @@
 //! The file system work of backups, through open folder handles.
 //!
 //! **Folders.** A [`Folder`] is an open folder. Every name below it is
-//! opened relative to it, never through a link: folders with `O_DIRECTORY
-//! | O_NOFOLLOW`, files with `O_NOFOLLOW`. The same holds for listing,
-//! renaming, linking and removing. A target folder is resolved once per
-//! operation (the administrator's links followed) and then opened a name
-//! at a time from the root without following any
-//! ([`Folder::open_configured`]). A later change to the configured path,
-//! or to a folder above it, cannot redirect what the operation reads,
-//! renames or deletes.
+//! opened relative to it, never through a link. Unix uses `O_NOFOLLOW`
+//! and Windows opens the reparse point itself. A target is resolved once
+//! per operation (configured links followed, [`Folder::open_configured`]).
+//! A later change to the configured path cannot redirect a deletion.
 //!
 //! **Protection.** [`Protected`] holds the folders that hold hosted files
 //! and their container data, found where the server reads them (links
-//! followed). Each comes with the device and inode numbers of it and every
-//! folder above it, read by walking `..` from the open folder. A folder
+//! followed). Each comes with the identities of it and every folder
+//! above it, by device and inode or Windows volume and file index. A folder
 //! *holds* one of them when its own numbers are in that chain; a target
 //! *lies in* container data when the chain of the target holds a container
 //! folder's numbers. Numbers do not change when a path is relinked.
+//!
+//! On Windows the relative opens and deletions use directory handles. See
+//! `windows` for publication, which also holds each ancestor open.
 //!
 //! **Other platforms.** On platforms without these calls, every operation
 //! fails as unsupported, so backups are refused there.
@@ -25,8 +24,6 @@ use std::ffi::OsStr;
 use std::fs::{File, Permissions};
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
-
-use log::warn;
 
 /// How many bytes are copied between two checks for a cancel.
 const CHUNK: u64 = 8 << 20;
@@ -39,11 +36,11 @@ pub(super) const MAX_TREE_DEPTH: usize = 32;
 
 /// The deepest a removal goes: a backup's own folders, the database
 /// folders it mirrors and container trees.
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 const MAX_REMOVE_DEPTH: usize = 128;
 
 /// How many folders up a chain of ancestors goes.
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 const MAX_ANCESTORS: usize = 4096;
 
 /// A file's or folder's device and inode numbers.
@@ -73,6 +70,10 @@ impl From<io::Error> for CopyError {
 
 /// What a name in a folder is, a link as itself.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(
+    not(any(unix, windows)),
+    expect(dead_code, reason = "no backup entries on this platform")
+)]
 pub(super) enum Kind {
     File,
     Folder,
@@ -82,6 +83,8 @@ pub(super) enum Kind {
 /// An open folder (module docs).
 #[derive(Debug)]
 pub(super) struct Folder {
+    #[cfg(windows)]
+    handle: File,
     #[cfg(unix)]
     fd: std::os::fd::OwnedFd,
 }
@@ -95,6 +98,7 @@ pub(super) struct Protected {
     /// of each folder above it.
     chains: Vec<Vec<Id>>,
     /// The numbers of each folder that holds a hosted file.
+    #[cfg(any(unix, windows))]
     homes: Vec<Id>,
     /// The numbers of each `RC_Data_FMS` and `RC_Data_FMS/<file>`.
     containers: Vec<Id>,
@@ -108,6 +112,7 @@ impl Protected {
     /// Record `folder`, which holds a hosted file.
     pub fn add_home(&mut self, folder: &Folder) -> io::Result<()> {
         let chain = folder.chain()?;
+        #[cfg(any(unix, windows))]
         self.homes.push(chain[0]);
         self.chains.push(chain);
         Ok(())
@@ -140,6 +145,7 @@ impl Protected {
     }
 
     /// Whether `folder` holds a hosted file.
+    #[cfg(any(unix, windows))]
     pub fn is_home(&self, folder: &Folder) -> io::Result<bool> {
         Ok(self.homes.contains(&folder.id()?))
     }
@@ -170,6 +176,15 @@ impl Identity {
 /// A backup exports each file into a folder of it
 /// (`crate::engine::export`), by its descriptor.
 impl crate::engine::export::Folder for Folder {
+    #[cfg(windows)]
+    fn create_backup(&self, name: &OsStr) -> io::Result<crate::staged::Staged> {
+        let directory = self.flush_handle()?;
+        Ok(crate::staged::Staged::backup(
+            self.create_file(name, 0o600)?,
+            directory,
+        ))
+    }
+
     #[cfg(unix)]
     fn descriptor(&self) -> std::os::fd::BorrowedFd<'_> {
         std::os::fd::AsFd::as_fd(&self.fd)
@@ -251,14 +266,14 @@ fn file_id(file: &File) -> io::Result<Id> {
     Ok((metadata.dev(), metadata.ino()))
 }
 
-#[cfg(not(unix))]
+#[cfg(not(any(unix, windows)))]
 fn file_id(_file: &File) -> io::Result<Id> {
     Err(unsupported())
 }
 
 /// The error of every folder operation where there are no
 /// descriptor-relative calls.
-#[cfg(not(unix))]
+#[cfg(not(any(unix, windows)))]
 fn unsupported() -> io::Error {
     io::Error::new(
         io::ErrorKind::Unsupported,
@@ -292,8 +307,8 @@ impl Walk<'_> {
 /// folder of the same names below `dest`, with their permissions. A
 /// folder that ends up without files is not kept. `None` when the folder
 /// is absent; a part that is a link or not a folder, or that cannot be
-/// read, is an error. Below it, links and other special entries are left
-/// out and logged. At most [`MAX_TREE_DEPTH`] folders deep and
+/// read, is an error. Below it, Unix logs and skips special entries.
+/// Windows refuses them. At most [`MAX_TREE_DEPTH`] folders deep and
 /// [`MAX_TREE_ENTRIES`] entries, or it fails. Returns how many files it
 /// copied. Every folder it keeps is flushed. `base` is the
 /// administrator's: links in its path are followed.
@@ -345,6 +360,7 @@ fn copy_into(
     let before = walk.files;
     copy_into(&folder, below, from, depth, walk)?;
     if walk.files == before && made {
+        #[cfg(any(unix, windows))]
         drop(folder);
         into.remove_empty(name)?;
     } else {
@@ -387,7 +403,20 @@ fn copy_entries(
                 )?;
                 walk.files += 1;
             }
-            Kind::Other => warn!(
+            // Windows uses reparse points for some data files too. A
+            // skipped file could cost the last complete backup at retention.
+            #[cfg(windows)]
+            Kind::Other => {
+                return Err(CopyError::Io(io::Error::new(
+                    io::ErrorKind::Unsupported,
+                    format!(
+                        "{}: reparse point or special container entry",
+                        name.to_string_lossy()
+                    ),
+                )));
+            }
+            #[cfg(not(windows))]
+            Kind::Other => log::warn!(
                 "{}: not backed up: a link or special file",
                 name.to_string_lossy()
             ),
@@ -667,39 +696,6 @@ mod unix {
             self.remove_empty(name)
         }
 
-        /// The bytes of the regular files in this folder tree, links not
-        /// followed, within the walk's bounds.
-        pub fn size(&self) -> u64 {
-            fn walk(folder: &Folder, depth: usize, left: &mut usize) -> u64 {
-                let Ok(entries) = folder.entries() else {
-                    return 0;
-                };
-                let mut size = 0u64;
-                for (name, kind) in entries {
-                    if *left == 0 {
-                        break;
-                    }
-                    *left -= 1;
-                    match kind {
-                        Kind::File => {
-                            if let Ok(Some((_, _, bytes))) = folder.stat(&name) {
-                                size = size.saturating_add(bytes);
-                            }
-                        }
-                        Kind::Folder if depth < MAX_REMOVE_DEPTH => {
-                            if let Ok(below) = folder.open(&name) {
-                                size = size.saturating_add(walk(&below, depth + 1, left));
-                            }
-                        }
-                        _ => {}
-                    }
-                }
-                size
-            }
-            let mut left = MAX_TREE_ENTRIES;
-            walk(self, 0, &mut left)
-        }
-
         /// A second handle on this folder.
         pub fn duplicate(&self) -> io::Result<Folder> {
             Ok(Folder {
@@ -709,7 +705,48 @@ mod unix {
     }
 }
 
-#[cfg(not(unix))]
+#[cfg(windows)]
+mod windows;
+#[cfg(windows)]
+use windows::file_id;
+
+#[cfg(any(unix, windows))]
+impl Folder {
+    /// The bytes of the regular files in this folder tree, links not
+    /// followed, within the walk's bounds.
+    pub fn size(&self) -> u64 {
+        fn walk(folder: &Folder, depth: usize, left: &mut usize) -> u64 {
+            let Ok(entries) = folder.entries() else {
+                return 0;
+            };
+            let mut size = 0u64;
+            for (name, kind) in entries {
+                if *left == 0 {
+                    break;
+                }
+                *left -= 1;
+                match kind {
+                    Kind::File => {
+                        if let Ok(Some((_, _, bytes))) = folder.stat(&name) {
+                            size = size.saturating_add(bytes);
+                        }
+                    }
+                    Kind::Folder if depth < MAX_REMOVE_DEPTH => {
+                        if let Ok(below) = folder.open(&name) {
+                            size = size.saturating_add(walk(&below, depth + 1, left));
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            size
+        }
+        let mut left = MAX_TREE_ENTRIES;
+        walk(self, 0, &mut left)
+    }
+}
+
+#[cfg(not(any(unix, windows)))]
 mod other {
     use std::ffi::{OsStr, OsString};
     use std::fs::File;

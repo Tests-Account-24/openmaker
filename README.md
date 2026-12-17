@@ -90,7 +90,9 @@ OpenMaker is released under the [MIT license](LICENSE). Bundled
 third-party data keeps its own license next to it: the Inter font
 (`crates/om-gui/assets/fonts/Inter-LICENSE.txt`, SIL Open Font License), the
 Liberation Sans font (`crates/om-gui/assets/fonts/LiberationSans-LICENSE.txt`,
-SIL Open Font License) and Unicode collation data
+SIL Open Font License), a subset of Noto Sans holding only U+FFFD
+(`crates/om-gui/assets/fonts/NotoSans-LICENSE.txt`, SIL Open Font License)
+and Unicode collation data
 (`crates/om-collate/data/LICENSE-UNICODE`).
 
 FileMaker and Claris are trademarks of Claris International Inc. OpenMaker

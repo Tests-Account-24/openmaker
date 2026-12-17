@@ -32,7 +32,7 @@ struct Stop {
 }
 
 pub(super) fn visible(layout: &om_layout::Layout, state: &WindowState) -> impl Fn(u64) -> bool {
-    let panels = PanelContents::new(&layout.objects);
+    let panels = PanelContents::for_window(&layout.objects);
     let front = crate::calc::front_panels(&state.panels, state.layout);
     let open = state
         .popovers

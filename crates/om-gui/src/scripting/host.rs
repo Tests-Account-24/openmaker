@@ -71,14 +71,17 @@ pub(crate) const OPENED_MENU_ITEMS: [u16; 2] = [OPEN_MANAGE_DATABASE, OPEN_SCRIP
 const OPEN_MANAGE_DATABASE: u16 = 38;
 const OPEN_SCRIPT_WORKSPACE: u16 = 88;
 
-/// The window's flag a Show/Hide step changes for `bar`. The desktop has
-/// no text ruler and no touch keyboard: `None`, error 3; the alpha
-/// scorecard counts those steps from here.
+/// The window flag a Show/Hide step changes. The alpha scorecard also
+/// uses this lookup to identify unsupported steps (error 3).
 pub(crate) fn bar_flag(state: &mut super::WindowState, bar: Bar) -> Option<&mut bool> {
     match bar {
         Bar::Toolbars { .. } => Some(&mut state.toolbar),
         Bar::Menubar => Some(&mut state.menubar),
-        Bar::TextRuler | Bar::TouchKeyboard => None,
+        #[cfg(target_os = "windows")]
+        Bar::TouchKeyboard => Some(&mut state.touch_keyboard),
+        #[cfg(not(target_os = "windows"))]
+        Bar::TouchKeyboard => None,
+        Bar::TextRuler => None,
     }
 }
 
@@ -133,6 +136,12 @@ pub(crate) enum PortalTarget {
 #[derive(Clone, Debug)]
 pub(crate) enum Act {
     Layout(u32),
+    // Keep the destination and the ids together while an exit or commit
+    // trigger holds the move. The trigger can itself change layouts.
+    RecordList {
+        layout: u32,
+        ids: Vec<i64>,
+    },
     Record(u64),
     /// Go to Portal Row in a found-set portal. A different record
     /// needs a commit, but selecting the current row leaves it open.
@@ -298,6 +307,8 @@ pub(crate) struct WorkerHost<'a> {
     /// The running script's `Get` answers at that step, which the same
     /// rows read (`ScriptName`, `ScriptParameter`, `LastError`...).
     lent_script: Option<om_data::runtime::ScriptState>,
+    /// A calculation of this step read a field the provider refused.
+    unavailable_read: std::cell::Cell<bool>,
     /// The step which may create or commit a record in this window.
     commit_scope: Option<RecordScope>,
     /// Reuse a snapshot while a script runs steps without assigning locals.
@@ -330,6 +341,7 @@ impl<'a> WorkerHost<'a> {
             report_object: None,
             lent: None,
             lent_script: None,
+            unavailable_read: std::cell::Cell::new(false),
             commit_scope: None,
             last_locals: None,
             refused_move: None,
@@ -1446,6 +1458,7 @@ impl<'a> WorkerHost<'a> {
         if let Some(draft) = draft {
             let value = draft.cells.get(&saving.cell).cloned().flatten();
             draft.saved.insert(saving.cell, value);
+            draft.field_saved();
         }
     }
 
@@ -1512,12 +1525,14 @@ impl<'a> WorkerHost<'a> {
         };
         let mut stages = Vec::new();
         match act {
-            Act::Layout(_) => {
+            Act::Layout(id) | Act::RecordList { layout: id, .. } => {
                 leaving_object(&mut stages, true);
                 if modified {
                     stages.push((TriggerEvent::RecordCommit, None));
                 }
-                stages.push((TriggerEvent::LayoutExit, None));
+                if matches!(act, Act::Layout(_)) || self.s.file.window.state.layout != Some(*id) {
+                    stages.push((TriggerEvent::LayoutExit, None));
+                }
             }
             Act::FoundRow { from, row, .. } => {
                 leaving_object(&mut stages, true);
@@ -1663,6 +1678,14 @@ impl<'a> WorkerHost<'a> {
                 self.commit_window()?;
                 self.show_layout(id);
                 self.after_layout_entered();
+            }
+            Act::RecordList { layout, ids } => {
+                self.commit_window()?;
+                if self.s.file.window.state.layout != Some(layout) {
+                    self.show_layout(layout);
+                    self.after_layout_entered();
+                }
+                self.change(FoundSetChange::Records(ids))?;
             }
             Act::Record(index) => {
                 self.commit_window()?;
@@ -2579,6 +2602,22 @@ impl<'a> WorkerHost<'a> {
     /// before is released.
     fn set_container(&mut self, name: &str, value: Value) -> HostResult {
         self.check_record_edit()?;
+        let state = &self.s.file.window.state;
+        let clean = state.uncommitted.is_empty() && state.drafts.is_empty();
+        let result = self.assign_container(name, value);
+        // A refused insert or a copy of the stored value can leave a
+        // newly locked record with nothing to save. Release only the
+        // session this assignment opened, never an earlier edit.
+        let (window, provider) = self.wp();
+        if clean && window.state.uncommitted.session && !window.is_modified() {
+            provider.revert_record_session().map_err(data_error)?;
+            window.state.uncommitted.session = false;
+            window.state.uncommitted.attachment_field = None;
+        }
+        result
+    }
+
+    fn assign_container(&mut self, name: &str, value: Value) -> HostResult {
         let layout = self.s.file.window.state.layout.unwrap_or_default();
         let mut taken = None;
         let text = match &value {
@@ -2595,6 +2634,18 @@ impl<'a> WorkerHost<'a> {
                             .ok_or(ErrorCode::RECORD_MISSING)?
                             .1
                             .id;
+                        // Take the ordinary record lock before extending it
+                        // with attachment recovery. The library may have no
+                        // identity for recovery, and after upload set_named
+                        // can no longer open the record session.
+                        if !window.state.uncommitted.session
+                            && window.state.record_version.is_some()
+                            && !provider.transaction_open()
+                        {
+                            window
+                                .prepare_named_edit(provider, name)
+                                .map_err(data_error)?;
+                        }
                         (record, window.state.record_version)
                     };
                     let field = self.layout_field_ids().get(name).copied();
@@ -2673,6 +2724,16 @@ impl<'a> WorkerHost<'a> {
 
     // ----- calculations -------------------------------------------------------
 
+    /// A step can turn a failed field read into text ("?" in a
+    /// concatenation) or catch it with IsValid. Neither result is safe
+    /// to write over stored data.
+    fn check_step_input(&self) -> HostResult {
+        if self.unavailable_read.get() {
+            return Err(ErrorCode::UNAVAILABLE.into());
+        }
+        Ok(())
+    }
+
     /// Run `f` on the file's data through the provider's calculation
     /// schema, with the window's drafts on the current record. `None`
     /// without a schema.
@@ -2705,7 +2766,9 @@ impl<'a> WorkerHost<'a> {
         let schema = Arc::clone(schema);
         let provider = &self.provider;
         let fetch = |needs: &[CalcNeed]| provider.borrow_mut().calc_data(needs).ok();
-        let mut source = CachedSource::new(&self.s.file.cache).with_fetch(&fetch);
+        let mut source = CachedSource::new(&self.s.file.cache)
+            .with_fetch(&fetch)
+            .noting_unavailable(&self.unavailable_read);
         for (table, record, values) in self.overlays(&schema) {
             source = source.with_overlay(table, record, values);
         }
@@ -2842,7 +2905,10 @@ impl<'a> WorkerHost<'a> {
                 let pending = self.pending_own(table, record);
                 if let Some(pending) = &pending {
                     if !pending.unavailable.is_empty() {
-                        values.unavailable_fields = Some(Arc::new(pending.unavailable.clone()));
+                        let unavailable = values
+                            .unavailable_fields
+                            .get_or_insert_with(Default::default);
+                        Arc::make_mut(unavailable).extend(&pending.unavailable);
                     }
                     let known: super::Cells = pending
                         .values
@@ -3099,9 +3165,13 @@ impl<'a> WorkerHost<'a> {
     /// focused field (`om_data::host::layout_objects`), in screen points
     /// from the desktop area as the window was last drawn
     /// (calc-functions.md 6.3 O5).
-    fn layout_object_attribute(&mut self, args: &[Value], context: &Context) -> Value {
+    fn layout_object_attribute(
+        &mut self,
+        args: &[Value],
+        context: &Context,
+    ) -> Result<Value, CalcError> {
         let Some(schema) = self.schema().cloned() else {
-            return Value::empty_text();
+            return Ok(Value::empty_text());
         };
         let info = self.session_info();
         om_data::host::layout_objects::answer(self, &schema, &info, args, context)
@@ -3339,6 +3409,7 @@ impl<'a> WorkerHost<'a> {
                 let mut info = p.window_info(state.toolbar, state.menubar, state.zoom, &state.uuid);
                 info.toolbar_locked = state.toolbar_locked;
                 info.formatting_allowed = state.formatting_allowed;
+                info.touch_keyboard = state.touch_keyboard;
                 info.style = state.style.number();
                 info
             }),
@@ -3525,17 +3596,19 @@ impl<'a> WorkerHost<'a> {
 
     /// Insert Calculated Result or Insert Text with Select into a named
     /// field: a related Number on the selected portal row is entered as
-    /// the step's editor (script-runtime.md 13.24). Only Insert
-    /// Calculated Result may begin a line on the creation row. FileMaker
-    /// left the line Insert Text began there out of RecordOpenCount while
-    /// the field stayed entered, but a draft here counts once it exists
+    /// the step's editor (script-runtime.md 13.24). On the creation row
+    /// the step begins a line, which a later insert into the field enters
+    /// again; the line counts as open once its field is left
     /// ([#2017](https://github.com/OpenMaker-Dev/openmaker/issues/2017)).
-    fn insert_selecting(&mut self, field: FieldRef, value: Value, creates: bool) -> HostResult {
+    fn insert_selecting(&mut self, field: FieldRef, value: Value) -> HostResult {
         // A related field in another table has no name on the layout's
         // own record. Resolve its editor before asking for that name.
         if !matches!(value, Value::Container(_)) {
             if let Some(editor) = self.insert_editor(field) {
-                if !creates && matches!(editor.target, portals::Target::Create) {
+                // Refuse before leaving another editor or starting a draft.
+                // An unreadable calculation displays as "?", which is also
+                // valid literal input. Check the value before converting it.
+                if value.is_invalid() || self.text(&value).is_empty() {
                     return Err(HostError::Unsupported);
                 }
                 let window = &self.s.file.window;
@@ -3544,9 +3617,6 @@ impl<'a> WorkerHost<'a> {
                     .portal
                     .filter(|row| row.field.is_some_and(|object| object != editor.object))
                 {
-                    if self.text(&value).is_empty() {
-                        return Err(HostError::Unsupported);
-                    }
                     return self.run_act(
                         Act::InsertAssigned {
                             window: window.id(),
@@ -3609,8 +3679,7 @@ impl<'a> WorkerHost<'a> {
     /// Insert Text or Insert Calculated Result has no target or names
     /// that field. `None` leaves the step to [`Fields::insert`]: a row
     /// being created, or the creation row, keeps the named path there
-    /// ([#2017](https://github.com/OpenMaker-Dev/openmaker/issues/2017),
-    /// [#2182](https://github.com/OpenMaker-Dev/openmaker/issues/2182)).
+    /// ([#2182](https://github.com/OpenMaker-Dev/openmaker/issues/2182)).
     fn entered_insert_target(&mut self, target: InsertTarget) -> Option<(FieldRef, u64)> {
         let field = self.entered_portal_field().filter(|entered| {
             target.field.is_none_or(|field| {
@@ -4792,7 +4861,9 @@ impl CalcHost for WorkerHost<'_> {
         // Read through the same provider cache without the window's
         // pending edits. List and direct reads keep using the overlays.
         let fetch = |needs: &[CalcNeed]| self.provider.borrow_mut().calc_data(needs).ok();
-        let source = CachedSource::new(&self.s.file.cache).with_fetch(&fetch);
+        let source = CachedSource::new(&self.s.file.cache)
+            .with_fetch(&fetch)
+            .noting_unavailable(&self.unavailable_read);
         let file = FileCalc::new(self.schema()?, &source, self.today);
         Some(file.field_value(field.occurrence, record, field.field, 1))
     }
@@ -4951,6 +5022,12 @@ impl CalcHost for WorkerHost<'_> {
 
     fn get(&mut self, selector: u8, context: &Context) -> Result<Value, CalcError> {
         // A newly opened window can be queried before its first paint.
+        #[cfg(target_os = "windows")]
+        if selector == om_data::host::session::selector::TOUCH_KEYBOARD_STATE {
+            return Ok(Value::number(i64::from(
+                self.s.file.window.state.touch_keyboard,
+            )));
+        }
         if selector == om_data::host::session::selector::ALLOW_FORMATTING_BAR_STATE {
             return Ok(Value::number(i64::from(
                 self.s.file.window.state.formatting_allowed,
@@ -4966,7 +5043,12 @@ impl CalcHost for WorkerHost<'_> {
         // A report row answers as the step printing it would
         // (`lent_script`), as it reads the step's variables.
         if self.report_record.is_some() {
-            if let Some(value) = self.lent_script.as_ref().and_then(|s| s.get(selector)) {
+            let unavailable = Some(&self.unavailable_read);
+            if let Some(value) = self
+                .lent_script
+                .as_ref()
+                .and_then(|s| s.get(selector, unavailable))
+            {
                 return Ok(value);
             }
         }
@@ -5105,6 +5187,10 @@ impl CalcHost for WorkerHost<'_> {
         })
     }
 
+    fn unavailable_input(&self) -> Option<&std::cell::Cell<bool>> {
+        Some(&self.unavailable_read)
+    }
+
     /// The script's variables ([`Self::lend`]) while a report row is
     /// evaluated (`report_record`). Everything else the step evaluates, a
     /// Browse portal filter in Print's checks before the report say, keeps
@@ -5143,7 +5229,7 @@ impl CalcHost for WorkerHost<'_> {
         }
         if let HostFunction::Named(name) = function {
             if name.eq_ignore_ascii_case("GetLayoutObjectAttribute") {
-                return Ok(self.layout_object_attribute(args, context));
+                return self.layout_object_attribute(args, context);
             }
             // A script's calculation is no layout object's (error 10); a
             // report's layout calculation is its object's.
@@ -5199,7 +5285,9 @@ impl WorkerHost<'_> {
             let overlays = self.overlays(&schema);
             let provider = &self.provider;
             let fetch = |needs: &[CalcNeed]| provider.borrow_mut().calc_data(needs).ok();
-            let mut source = CachedSource::new(&self.s.file.cache).with_fetch(&fetch);
+            let mut source = CachedSource::new(&self.s.file.cache)
+                .with_fetch(&fetch)
+                .noting_unavailable(&self.unavailable_read);
             for (table, record, values) in overlays {
                 source = source.with_overlay(table, record, values);
             }
@@ -5479,6 +5567,7 @@ impl ScriptHost for WorkerHost<'_> {
     }
 
     fn before_step(&mut self) {
+        self.unavailable_read.set(false);
         // Words belong to the step that gave them (#818).
         begin_step();
     }
@@ -5686,8 +5775,8 @@ impl ScriptHost for WorkerHost<'_> {
     }
 }
 
-impl Navigation for WorkerHost<'_> {
-    fn go_to_layout(&mut self, layout: &LayoutTarget, _animation: Option<u32>) -> HostResult {
+impl WorkerHost<'_> {
+    fn resolve_layout(&mut self, layout: &LayoutTarget) -> HostResult<u32> {
         let layouts = self.layouts();
         let id = match layout {
             LayoutTarget::Key(id) => layouts
@@ -5706,13 +5795,22 @@ impl Navigation for WorkerHost<'_> {
             LayoutTarget::Original => self.s.file.window.original_layout,
         }
         .ok_or(HostError::Error(ErrorCode::LAYOUT_MISSING))?;
+        // Explicitly targeting the current layout stops naming it if
+        // Go to Related Record revealed a hidden layout (#696).
+        if Some(id) == self.s.file.window.state.layout {
+            self.s.file.window.state.hidden_named = false;
+        }
+        Ok(id)
+    }
+}
+
+impl Navigation for WorkerHost<'_> {
+    fn go_to_layout(&mut self, layout: &LayoutTarget, _animation: Option<u32>) -> HostResult {
+        let id = self.resolve_layout(layout)?;
         // A layout the account may not see is entered, as FileMaker Pro
         // enters it, and shows `<No Access>`: the provider reads nothing
         // through it (#137's reading).
         if Some(id) == self.s.file.window.state.layout {
-            // Going there names it no more, as any way to a layout but Go
-            // to Related Record (#696).
-            self.s.file.window.state.hidden_named = false;
             return Ok(());
         }
         self.run_act(Act::Layout(id), 0)
@@ -5922,15 +6020,17 @@ impl Navigation for WorkerHost<'_> {
             // give theirs.
             self.move_resize_window(&WindowTarget::Current, window.bounds, false)?;
         }
-        if let Some(layout) = &request.layout {
-            self.go_to_layout(layout, request.animation)?;
-        }
-        let ids: Vec<i64> = request
+        let current = self.s.file.window.state.layout;
+        let layout = match &request.layout {
+            Some(target) => self.resolve_layout(target)?,
+            None => current.ok_or(ErrorCode::RECORD_MISSING)?,
+        };
+        let ids = request
             .ids
             .split(['\r', '\n'])
             .filter_map(|line| line.trim().parse().ok())
             .collect();
-        self.change(FoundSetChange::Records(ids))
+        self.run_act(Act::RecordList { layout, ids }, 0)
     }
 
     fn enter_mode(&mut self, mode: Mode, _pause: bool, requests: Option<&OwnedNode>) -> HostResult {
@@ -6431,6 +6531,7 @@ impl Fields for WorkerHost<'_> {
     }
 
     fn set_field(&mut self, field: FieldRef, value: Value) -> HostResult {
+        self.check_step_input()?;
         self.assign_script_field(field, &value, writes::Assignment::SetField)
     }
 
@@ -6439,6 +6540,7 @@ impl Fields for WorkerHost<'_> {
     }
 
     fn set_field_by_name(&mut self, name: &str, value: Value) -> HostResult {
+        self.check_step_input()?;
         if self.schema().is_none() {
             let field = name.rsplit_once("::").map_or(name, |(_, f)| f).to_owned();
             let text = self.text(&value);
@@ -6559,11 +6661,12 @@ impl Fields for WorkerHost<'_> {
     }
 
     fn insert_calculated(&mut self, field: FieldRef, value: Value) -> HostResult {
-        self.insert_selecting(field, value, true)
+        self.check_step_input()?;
+        self.insert_selecting(field, value)
     }
 
     fn insert_text(&mut self, field: FieldRef, value: Value) -> HostResult {
-        self.insert_selecting(field, value, false)
+        self.insert_selecting(field, value)
     }
 
     /// The field entered on a portal row has no name on the layout's
@@ -6572,6 +6675,7 @@ impl Fields for WorkerHost<'_> {
     /// any name is asked for
     /// ([#2150](https://github.com/OpenMaker-Dev/openmaker/issues/2150)).
     fn insert_entry(&mut self, target: InsertTarget, value: Value) -> HostResult {
+        self.check_step_input()?;
         if let Some((field, record)) = self.entered_insert_target(target) {
             return self.insert_entered(field, record, target.select_all, &value);
         }
@@ -6582,6 +6686,7 @@ impl Fields for WorkerHost<'_> {
     /// text replaces its selection, as typing does, and the insertion
     /// point follows it; the field is being typed into until it is left.
     fn insert(&mut self, target: InsertTarget, value: Value) -> HostResult {
+        self.check_step_input()?;
         let name = self.target_name(target.field)?;
         if let Some(field) = target.field.filter(|&field| self.related_insert(field)) {
             // An entire text replacement needs no selection or text read
@@ -6866,6 +6971,7 @@ impl Fields for WorkerHost<'_> {
                     .ok_or(HostError::Error(ErrorCode::UNAVAILABLE))?,
                 Replacement::Calculation(evaluate) => {
                     let value = evaluate(self);
+                    self.check_step_input()?;
                     self.written_text(field, &name, &value)
                 }
             };
@@ -7677,7 +7783,7 @@ impl Network for WorkerHost<'_> {
     /// Send Mail through the email client, with dialog: a new message in
     /// the system's mail client, handed over as a `mailto:` URL to the
     /// application the system registers for `mailto:`
-    /// ([`mail::open_mailto`]; refused on Windows for now), for the user to
+    /// ([`mail::open_mailto`]), for the user to
     /// look over and send. What a `mailto:` URL cannot
     /// carry is 3, as FileMaker fails a step it cannot run: SMTP and OAuth,
     /// no dialog (sending unseen), attachments, one email per record, and

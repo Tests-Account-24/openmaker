@@ -185,6 +185,47 @@ fn edits_text(event: &egui::Event) -> bool {
     )
 }
 
+/// The keys that move to another field depend on the field's options.
+#[derive(Clone, Copy)]
+struct FieldTraversal {
+    enter: bool,
+    return_key: bool,
+}
+
+impl FieldTraversal {
+    fn matches(self, event: &egui::Event) -> bool {
+        crate::document::tab_key(event).is_some()
+            || (self.enter && crate::keypad::is_enter_press(event))
+            || (self.return_key && crate::keypad::is_return_press(event))
+    }
+}
+
+/// Insert has first claim on Command-minus and Shift-Command-N while
+/// editing. The input queue and the menu dispatcher must agree on them.
+fn insert_shortcut(event: &egui::Event) -> Option<u16> {
+    let egui::Event::Key {
+        key,
+        pressed: true,
+        modifiers,
+        ..
+    } = event
+    else {
+        return None;
+    };
+    let (required, step) = match key {
+        Key::Minus => (Modifiers::COMMAND, steps::INSERT_CURRENT_DATE),
+        Key::Semicolon => (Modifiers::COMMAND, steps::INSERT_CURRENT_TIME),
+        Key::N => (
+            Modifiers::COMMAND.plus(Modifiers::SHIFT),
+            steps::INSERT_CURRENT_USER_NAME,
+        ),
+        Key::I => (Modifiers::COMMAND, steps::INSERT_FROM_INDEX),
+        Key::Quote => (Modifiers::COMMAND, steps::INSERT_FROM_LAST_VISITED),
+        _ => return None,
+    };
+    modifiers.matches_logically(required).then_some(step)
+}
+
 /// A menu step on the field entered: a menu shown outside egui (the macOS
 /// system menu bar, OpenMaker Go's) runs it on the field it was chosen for.
 fn native_field_step(step: u16) -> bool {
@@ -354,11 +395,13 @@ impl LayoutTool {
     /// (Claris: "Click the tool for the type of object to select, then
     /// choose Edit menu > Select All"). Only the Selection and Rectangle
     /// tools were measured. Without sub-tools, Shape Tools stands for the
-    /// Rectangle tool. Charts, web viewers and plug-in objects share one
-    /// stored kind, and the Panel tools' controls are selected through
-    /// their panels, so those tools have no Select All here.
+    /// Rectangle tool. The Chart and Web Viewer tools select their own
+    /// external type, not each other's or plug-in objects (inferred from
+    /// "the same type"). Panel Tools has no Select All here: whether it
+    /// selects the controls or their panels is unmeasured, and Select All
+    /// represents a control by its panels.
     fn select_all_filter(self) -> Option<om_data::layout_selection::SelectAll> {
-        use om_data::layout_selection::SelectAll;
+        use om_data::layout_selection::{ExternalType, SelectAll};
         use om_layout::ObjectKind;
         match self {
             Self::Selection => Some(SelectAll::Layout),
@@ -367,7 +410,9 @@ impl LayoutTool {
             Self::Field => Some(SelectAll::Kind(ObjectKind::Field)),
             Self::Button => Some(SelectAll::Kind(ObjectKind::Button)),
             Self::Portal => Some(SelectAll::Kind(ObjectKind::Portal)),
-            Self::Panel | Self::Chart | Self::WebViewer | Self::FormatPainter | Self::Part => None,
+            Self::Chart => Some(SelectAll::External(ExternalType::Chart)),
+            Self::WebViewer => Some(SelectAll::External(ExternalType::WebViewer)),
+            Self::Panel | Self::FormatPainter | Self::Part => None,
         }
     }
 }
@@ -1140,10 +1185,14 @@ pub struct OpenMakerApp {
     /// in it: Shift or Option was held as File > Open was chosen.
     open_file_asking: bool,
     viewport_windows: crate::web_viewer::ViewportWindows,
-    /// The layer of the viewport being drawn: the root's background, or the
-    /// egui window an embedded viewport is shown in. Web viewers hide under
-    /// what egui paints above it (`web_viewers.rs`).
-    viewport_layer: egui::LayerId,
+    /// The layer the window being drawn paints in: its viewport's (the
+    /// root's background, or the egui window an embedded viewport is shown
+    /// in), or a card's own layer (`window_styles.rs`). Web viewers hide
+    /// under what egui paints above it (`web_viewers.rs`).
+    window_layer: egui::LayerId,
+    /// The close box of the card being drawn, in window points: native web
+    /// views are kept out of it (`web_viewers.rs`).
+    card_close_box: Option<egui::Rect>,
     /// Open the form's file when the app first draws (`open_on_launch`).
     open_on_launch: bool,
     /// The reconnect of a file whose connection was lost (recovery.rs).
@@ -1266,7 +1315,8 @@ impl OpenMakerApp {
             file_panel: None,
             open_file_asking: false,
             viewport_windows: Default::default(),
-            viewport_layer: egui::LayerId::background(),
+            window_layer: egui::LayerId::background(),
+            card_close_box: None,
             open_on_launch: false,
             reconnect: None,
             open_file: None,
@@ -1409,7 +1459,7 @@ impl OpenMakerApp {
             && (self.w.connection_lost.is_some() || !self.w.calcs.awaiting_data())
             && !self.w.document.awaiting_portal()
             && !self.w.document.preparing_edit()
-            && !self.w.layout_workspace.saving
+            && !self.w.layout_workspace.edits_held()
     }
 
     /// Sends a change of the layout's parts from this window, holding its
@@ -1636,6 +1686,11 @@ impl OpenMakerApp {
                     }
                 });
             }
+        }
+        // All windows have taken their input and requested any edit locks.
+        // Continue or a permitted Cancel may already have ended the pause.
+        if let Some((owner, id)) = self.script.pause_request.take() {
+            self.answer_pause_window(&ctx, owner, Some(id));
         }
         self.present_window(&ctx);
         // After every window has noted its input: a key pressed in another
@@ -2021,13 +2076,18 @@ impl OpenMakerApp {
             layout_edit: self.w.mode == Mode::Layout
                 && self.w.connection_lost.is_none()
                 && self.w.layout_workspace.has_changes()
-                && !self.w.layout_workspace.saving,
-            layout_revert: self.w.mode == Mode::Layout
-                && self.w.session.as_ref().is_some_and(|session| {
-                    let workspace = &self.w.layout_workspace;
-                    !workspace.saving
-                        && (workspace.has_changes() || workspace.draft_edits(session).1)
-                }),
+                && !self.w.layout_workspace.edits_held(),
+            layout_revert: self.w.session.as_ref().is_some_and(|session| {
+                let workspace = &self.w.layout_workspace;
+                if workspace.edits_held() {
+                    return false;
+                }
+                if self.w.mode == Mode::Layout {
+                    workspace.has_changes() || workspace.draft_edits(session).1
+                } else {
+                    self.w.connection_lost.is_some() && workspace.has_changes()
+                }
+            }),
             layout_history: if input {
                 self.layout_history_commands(ctx)
             } else {
@@ -2048,7 +2108,7 @@ impl OpenMakerApp {
             layout_delete: self.w.mode == Mode::Layout
                 && self.design_allowed()
                 && self.w.session.as_ref().is_some_and(|session| {
-                    !self.w.layout_workspace.saving
+                    !self.w.layout_workspace.edits_held()
                         && self.w.layout_workspace.selection_count(session) > 0
                 }),
             insert_part: self.can_insert_part(),
@@ -2057,7 +2117,7 @@ impl OpenMakerApp {
                 Some(session)
                     if self.w.mode == Mode::Layout
                         && self.design_allowed()
-                        && !self.w.layout_workspace.saving =>
+                        && !self.w.layout_workspace.edits_held() =>
                 {
                     self.w.layout_workspace.arrangeable_count(session)
                 }
@@ -2471,6 +2531,7 @@ impl OpenMakerApp {
                     );
                     window.toolbar_locked = self.w.toolbar_locked;
                     window.formatting_allowed = self.w.formatting_allowed;
+                    window.touch_keyboard = self.w.touch_keyboard;
                     window.style = self.w.style.number();
                     window
                 });
@@ -3130,11 +3191,12 @@ impl OpenMakerApp {
                     layout,
                     resize.revision,
                     &self.w.connection_lost,
-                    self.w.layout_workspace.saving,
+                    self.w.layout_workspace.edits_held(),
                 ) {
                     let change = om_data::layout_placement::PartsChange {
                         layout,
                         expected,
+                        added_top: None,
                         change: om_data::layout_placement::PartChange::Resize {
                             part: resize.part,
                             part_type: resize.part_type,
@@ -3257,7 +3319,7 @@ impl OpenMakerApp {
         // own may not be seen (a Wayland session). They were read as the
         // command was chosen, before any close of the front file.
         let asking = matches!(launch, Launch::OpenFile { asking: true })
-            || ctx.input(|i| i.modifiers.shift || i.modifiers.alt);
+            || crate::file_panel::asks_for_account(ctx);
         let wake = ctx.clone();
         let shown =
             crate::file_panel::FilePanel::show(request, parent, move || wake.request_repaint());
@@ -3312,7 +3374,7 @@ impl OpenMakerApp {
     fn open_chosen(&mut self, ctx: &egui::Context, path: std::path::PathBuf, asking: bool) {
         self.open_file = None;
         if self.status == ConnectStatus::Idle && self.w.session.is_none() {
-            let ask = asking || ctx.input(|i| i.modifiers.shift || i.modifiers.alt);
+            let ask = asking || crate::file_panel::asks_for_account(ctx);
             self.open_local_with(
                 ctx,
                 om_data::LocalFile {
@@ -3976,7 +4038,7 @@ impl OpenMakerApp {
                 && self.w.connection_lost.is_none()
                 && self.design_allowed()
                 && self.full_menus()
-                && !self.w.layout_workspace.saving
+                && !self.w.layout_workspace.edits_held()
                 && !self.dialog_over_document()
                 && !self.script.busy()
                 && self.script.prompt.is_none()
@@ -4089,6 +4151,19 @@ impl OpenMakerApp {
             .and_then(|object| object.field_obj.as_ref())
     }
 
+    fn field_traversal(&self, enter_keys: bool) -> FieldTraversal {
+        let field = self.active_field_object();
+        FieldTraversal {
+            enter: enter_keys && field.is_some_and(om_layout::FieldObject::next_object_on_enter),
+            return_key: field.is_some_and(om_layout::FieldObject::next_object_on_return),
+        }
+    }
+
+    fn insert_shortcuts_enabled(&self) -> bool {
+        self.text_field_entered()
+            && self.menu_commands() != om_data::host::privilege_set::MenuCommands::Minimum
+    }
+
     fn shortcuts(&self, ui: &Ui, actions: &mut Vec<Action>) {
         let open = self.w.session.is_some();
         // Document shortcuts must not act through dialogs or while searching
@@ -4113,8 +4188,7 @@ impl OpenMakerApp {
         let mut record_move = Vec::new();
         // Insert's shortcuts, into the field entered (the menu's own
         // availability: Editing only keeps them too).
-        let inserts = self.text_field_entered()
-            && self.menu_commands() != om_data::host::privilege_set::MenuCommands::Minimum;
+        let inserts = self.insert_shortcuts_enabled();
         // Copy with no field entered or other widget typing: the record's
         // (Edit > Copy's availability).
         let record_copy = browse
@@ -4136,17 +4210,9 @@ impl OpenMakerApp {
         let enter_keys = browse
             && !egui::Popup::is_any_open(ui.ctx())
             && (self.w.document.active.is_some() || !typing);
-        let field = self.active_field_object();
-        // Return goes on as the field that receives it draws
-        // (`document::return_goes_on`).
-        let enter_goes_next =
-            enter_keys && field.is_some_and(om_layout::FieldObject::next_object_on_enter);
-        let return_goes_next = field.is_some_and(om_layout::FieldObject::next_object_on_return);
-        let traverses_fields = |event: &egui::Event| {
-            crate::document::tab_key(event).is_some()
-                || (enter_goes_next && crate::keypad::is_enter_press(event))
-                || (return_goes_next && crate::keypad::is_return_press(event))
-        };
+        let traversal = self.field_traversal(enter_keys);
+        let enter_goes_next = traversal.enter;
+        let traverses_fields = |event: &egui::Event| traversal.matches(event);
         // A commit or record key after typing in the same frame waited for
         // this one: the editor has applied the typing (below). It goes back
         // only in the next frame, and only to the file, mode, layout, record
@@ -4317,30 +4383,15 @@ impl OpenMakerApp {
                     || input.events.iter().any(traverses_fields)
                     || self.has_pending_keystroke(traverses_fields);
                 // Before New Record: egui's match of Command-N ignores Shift.
-                for (modifiers, key, step) in [
-                    (Modifiers::COMMAND, Key::Minus, steps::INSERT_CURRENT_DATE),
-                    (
-                        Modifiers::COMMAND,
-                        Key::Semicolon,
-                        steps::INSERT_CURRENT_TIME,
-                    ),
-                    (
-                        Modifiers::COMMAND.plus(Modifiers::SHIFT),
-                        Key::N,
-                        steps::INSERT_CURRENT_USER_NAME,
-                    ),
-                    (Modifiers::COMMAND, Key::I, steps::INSERT_FROM_INDEX),
-                    (
-                        Modifiers::COMMAND,
-                        Key::Quote,
-                        steps::INSERT_FROM_LAST_VISITED,
-                    ),
-                ] {
-                    if input.consume_shortcut(&KeyboardShortcut::new(modifiers, key)) && !traversing
-                    {
+                input.events.retain(|event| {
+                    let Some(step) = insert_shortcut(event) else {
+                        return true;
+                    };
+                    if !traversing {
                         actions.push(Action::FieldMenuStep(step, 0, Box::new(target.clone())));
                     }
-                }
+                    false
+                });
             }
             // With no field entered, Copy copies the record, as Edit > Copy
             // does then (`menubar::edit_menu`).
@@ -5601,7 +5652,7 @@ impl OpenMakerApp {
             Action::ShowOpenFile => {
                 // Read now: a close of the front file comes first, and the
                 // keys may be let go meanwhile.
-                let asking = ctx.input(|i| i.modifiers.shift || i.modifiers.alt);
+                let asking = crate::file_panel::asks_for_account(ctx);
                 self.launch(ctx, Launch::OpenFile { asking });
             }
             Action::ShowHome(tab) => self.launch(ctx, Launch::Home(tab)),
@@ -5793,9 +5844,10 @@ impl OpenMakerApp {
             }
             Action::DismissManageLayouts => self.manage_layouts = None,
 
-            // A change with the host: Part Setup would read the layout as
-            // it was.
-            Action::PartSetup | Action::InsertPart(_) if self.w.layout_workspace.saving => {
+            // Setup would use the layout as it was before the save.
+            Action::LayoutSetup | Action::PartSetup | Action::InsertPart(_)
+                if self.w.layout_workspace.edits_held() =>
+            {
                 self.error = Some(
                     "This layout's last change is still being saved; try again when it is.".into(),
                 );
@@ -5891,7 +5943,7 @@ impl OpenMakerApp {
                 }
             }
             Action::SaveLayout => {
-                if self.w.layout_workspace.has_changes() {
+                if !self.w.layout_workspace.edits_held() && self.w.layout_workspace.has_changes() {
                     self.save_layout(ctx);
                 }
             }
@@ -5905,7 +5957,7 @@ impl OpenMakerApp {
                 }
             }
             // The field Save Layout sent stays until the host answers.
-            Action::RevertLayout if !self.w.layout_workspace.saving => {
+            Action::RevertLayout if !self.w.layout_workspace.edits_held() => {
                 self.w.layout_workspace.revert();
             }
             Action::RevertLayout => {}
@@ -5942,7 +5994,7 @@ impl OpenMakerApp {
                     return;
                 };
                 let workspace = &mut self.w.layout_workspace;
-                if !workspace.saving
+                if !workspace.edits_held()
                     && !workspace.delete_selected(session)
                     && workspace.selection_count(session) > 0
                 {
@@ -5959,7 +6011,7 @@ impl OpenMakerApp {
             Action::Arrange(arrangement) => {
                 if self.w.mode == Mode::Layout
                     && self.design_allowed()
-                    && !self.w.layout_workspace.saving
+                    && !self.w.layout_workspace.edits_held()
                 {
                     let Some(session) = self.w.session.as_ref() else {
                         return;
@@ -6359,14 +6411,15 @@ impl OpenMakerApp {
         self.request_layout_with_origin(ctx, key, false);
     }
 
+    /// Returns whether the worker accepted a geometry request.
     fn request_layout_with_origin(
         &mut self,
         ctx: &egui::Context,
         key: Option<PageKey>,
         scripted: bool,
-    ) {
-        // Even a reread of this layout can change its triggers. Replies
-        // carry only the layout id, so the earlier reply could arrive first.
+    ) -> bool {
+        // Even a reread can change triggers. RenderLayout replies carry
+        // only the layout id, so the earlier reply could arrive first.
         if key.is_some() {
             self.resume_after_layout(ctx, None);
         }
@@ -6385,7 +6438,7 @@ impl OpenMakerApp {
             self.w.record_capabilities = Default::default();
             self.request_page(ctx, key);
             ctx.request_repaint();
-            return;
+            return false;
         }
         if let Some(key) = key {
             // First, so the window is on the record a local file was closed
@@ -6412,14 +6465,17 @@ impl OpenMakerApp {
                     scripted,
                 },
             );
-            self.request(
+            let queued = self.enqueue_request(
                 ctx,
                 Request::LayoutGeometry {
                     layout_id: key.layout_id,
+                    refresh: Some(key.revision),
                 },
             );
             self.request_page(ctx, Some(key));
+            return queued;
         }
+        false
     }
 
     fn request_page(&mut self, ctx: &egui::Context, key: Option<PageKey>) {
@@ -7167,10 +7223,12 @@ impl OpenMakerApp {
         }
     }
 
-    /// Every window of this window's file reads its layout again, as the
-    /// host now stores it.
+    /// Every window of the file reads its layout again. Only windows on
+    /// the changed layout must wait to edit it. Track the read we actually
+    /// queued, since the host can also return an unchanged revision.
     fn reread_file_layouts(&mut self, ctx: &egui::Context) {
         let file = self.w.file_id;
+        let changed = self.w.session.as_ref().and_then(|s| s.layout);
         for id in self.window_ids() {
             self.with_window(id, |app| {
                 if app.w.file_id != file {
@@ -7178,8 +7236,12 @@ impl OpenMakerApp {
                 }
                 app.w.document.clear_layout_cache();
                 app.w.calcs.data_changed();
-                let key = app.w.session.as_mut().and_then(Session::refresh);
-                app.request_layout(ctx, key);
+                if let Some(key) = app.w.session.as_mut().and_then(Session::refresh) {
+                    let queued = app.request_layout_with_origin(ctx, Some(key), false);
+                    if queued && Some(key.layout_id) == changed {
+                        app.w.layout_workspace.geometry_refresh = Some(key.revision);
+                    }
+                }
             });
         }
     }
@@ -7230,6 +7292,7 @@ impl OpenMakerApp {
             (name, occurrence),
             def,
             in_menus,
+            &session.paper.clone().unwrap_or_default(),
         ));
     }
 
@@ -7258,7 +7321,7 @@ impl OpenMakerApp {
             && !self.script.busy()
             && session.layout.is_some()
             && geometry.revision.is_some()
-            && !self.w.layout_workspace.saving
+            && !self.w.layout_workspace.edits_held()
             && !self.w.layout_workspace.has_changes()
             && self.part_setup.is_none()
             && om_data::layout_placement::ADDABLE_PARTS
@@ -7282,7 +7345,7 @@ impl OpenMakerApp {
             && !self.script.busy()
             && session.layout.is_some()
             && geometry.revision.is_some()
-            && !self.w.layout_workspace.saving
+            && !self.w.layout_workspace.edits_held()
             && self.w.layout_workspace.can_insert_field()
     }
 
@@ -7351,29 +7414,24 @@ impl OpenMakerApp {
         ));
     }
 
-    /// The host's answer to New Layout/Report: every window of the file
-    /// reads its layout list and the calculation schema again, and this
-    /// window opens the new layout in Layout mode once its list has it.
-    fn layout_created(
-        &mut self,
-        ctx: &egui::Context,
-        result: Result<om_data::layout_catalog::CreatedLayout, DataError>,
-    ) {
-        match &result {
-            Ok(created) => self.w.new_layout = Some(created.layout),
-            Err(err) => self.fail(err),
-        }
-        if result.as_ref().is_err_and(|err| err.lost) {
-            return;
+    /// New, Duplicate and Delete Layout change the file's catalog. Even
+    /// after a refusal the host may have a newer list. Include windows
+    /// hidden by a script, which can be shown again without reopening.
+    fn refresh_layout_catalog(&mut self, ctx: &egui::Context, error: Option<DataError>) {
+        if let Some(err) = error {
+            self.fail(&err);
+            if err.lost {
+                return;
+            }
         }
         self.request(ctx, Request::CalcSchema);
-        let file = self.w.file_id;
-        for id in self.window_ids() {
-            self.with_window(id, |app| {
-                if app.w.file_id == file {
-                    app.request(ctx, Request::Layouts);
-                }
-            });
+        let windows: Vec<_> = self
+            .docs()
+            .filter(|doc| doc.file_id == self.w.file_id)
+            .map(|doc| doc.id)
+            .collect();
+        for id in windows {
+            self.with_window(id, |app| app.request(ctx, Request::Layouts));
         }
     }
 
@@ -7391,33 +7449,6 @@ impl OpenMakerApp {
                  them before deleting the layout."
                     .into()
             })
-    }
-
-    /// The host's answer to Delete Layout: every window of the file reads
-    /// its layout list again, a window that showed the layout going to
-    /// another; this window shows the layout after it, in Layout mode.
-    fn layout_deleted(
-        &mut self,
-        ctx: &egui::Context,
-        result: Result<om_data::layout_catalog::RemovedLayout, DataError>,
-    ) {
-        let next = self.w.after_delete.take();
-        match &result {
-            Ok(_) => self.w.new_layout = next,
-            Err(err) => self.fail(err),
-        }
-        if result.as_ref().is_err_and(|err| err.lost) {
-            return;
-        }
-        self.request(ctx, Request::CalcSchema);
-        let file = self.w.file_id;
-        for id in self.window_ids() {
-            self.with_window(id, |app| {
-                if app.w.file_id == file {
-                    app.request(ctx, Request::Layouts);
-                }
-            });
-        }
     }
 
     fn object_edit_refused(
@@ -7498,14 +7529,15 @@ impl OpenMakerApp {
                 Err(PollError::Stopped) => {
                     if !self.worker_stopped {
                         self.worker_stopped = true;
-                        self.script.closing_windows.clear();
-                        self.script.closing_peer = None;
+                        self.stop_worker_scripts();
                         // No answer will come for what waits on one.
                         self.part_setup = None;
                         // Hidden windows too, which Quit counts.
                         let ids: Vec<u32> = self.docs().map(|d| d.id).collect();
                         for id in ids {
-                            self.with_window(id, |app| app.w.layout_workspace.abandon_parts());
+                            self.with_window(id, |app| {
+                                app.w.layout_workspace.abandon_layout_reads()
+                            });
                         }
                         self.fail(&worker::stopped_error());
                     }
@@ -7555,8 +7587,8 @@ impl OpenMakerApp {
                     return;
                 }
                 app.w.connection_lost = Some(err.message.clone());
-                // Nor does a held parts change get its answer or read.
-                app.w.layout_workspace.abandon_parts();
+                // A pending layout read will no longer reach the window.
+                app.w.layout_workspace.abandon_layout_reads();
                 let doc = &mut app.w;
                 let restored = doc
                     .session
@@ -7665,7 +7697,12 @@ impl OpenMakerApp {
         true
     }
 
+    #[cfg(test)]
     fn on_reply(&mut self, ctx: &egui::Context, reply: Reply) {
+        self.on_reply_from(ctx, self.w.id, reply);
+    }
+
+    fn on_reply_from(&mut self, ctx: &egui::Context, sender: u32, reply: Reply) {
         // A dismissed/reopened dialog or another file cannot consume this reply.
         if matches!(
             &reply,
@@ -7709,7 +7746,7 @@ impl OpenMakerApp {
             // window's file takes the schema before the answer.
             Reply::Grown { grown, then } => {
                 self.accept_calc_schema(grown.result, grown.warnings, grown.sign_ins, true);
-                self.on_reply(ctx, *then);
+                self.on_reply_from(ctx, sender, *then);
             }
             Reply::RecordEditPrepared(token, request, result) => {
                 let layout = request.baseline.layout;
@@ -7991,7 +8028,14 @@ impl OpenMakerApp {
                     self.apply(ctx, Action::SetMode(Mode::Layout));
                 }
             }
-            Reply::LayoutGeometry { layout_id, result } => {
+            Reply::LayoutGeometry {
+                layout_id,
+                refresh,
+                result,
+            } => {
+                if self.w.layout_workspace.geometry_refresh == refresh {
+                    self.w.layout_workspace.geometry_refresh = None;
+                }
                 let Some(session) = self.w.session.as_mut() else {
                     return;
                 };
@@ -8357,7 +8401,13 @@ impl OpenMakerApp {
                                 .flatten()
                         });
                         if let Some(layout_id) = shown {
-                            self.request(ctx, Request::LayoutGeometry { layout_id });
+                            self.request(
+                                ctx,
+                                Request::LayoutGeometry {
+                                    layout_id,
+                                    refresh: None,
+                                },
+                            );
                         }
                     }
                     // A refusal (one Login, noted for the session): the
@@ -8493,8 +8543,26 @@ impl OpenMakerApp {
             Reply::FieldControlSet(result) => self.control_set(ctx, result),
             Reply::LayoutTextSet(result) => self.words_set(ctx, result),
             Reply::ObjectsDeleted(result) => self.objects_deleted(ctx, result),
-            Reply::LayoutCreated(result) => self.layout_created(ctx, result),
-            Reply::LayoutDeleted(result) => self.layout_deleted(ctx, result),
+            // Only the window that asked opens the new layout or chooses
+            // the neighbour of a deleted one. Another window may have its
+            // own navigation waiting on the host.
+            Reply::LayoutCreated(result) => {
+                if self.w.id == sender {
+                    if let Ok(created) = &result {
+                        self.w.new_layout = Some(created.layout);
+                    }
+                }
+                self.refresh_layout_catalog(ctx, result.err());
+            }
+            Reply::LayoutDeleted(result) => {
+                if self.w.id == sender {
+                    let next = self.w.after_delete.take();
+                    if result.is_ok() {
+                        self.w.new_layout = next;
+                    }
+                }
+                self.refresh_layout_catalog(ctx, result.err());
+            }
             Reply::PartOptionsSet(sent, result) => {
                 // Part Setup shows the part as saved, at the layout's new
                 // revision; every window of the file reads the layout again.
@@ -8658,6 +8726,7 @@ mod tests {
         let sent = PartsSent::Parts(PartsChange {
             layout: 1,
             expected: [1; 32],
+            added_top: None,
             change: PartChange::Add {
                 part_type: 1,
                 size: 110.0,
@@ -10122,6 +10191,11 @@ mod tests {
 
     #[test]
     fn reverting_a_disconnected_layout_draft_allows_close() {
+        check_offline_layout_revert(Mode::Layout);
+        check_offline_layout_revert(Mode::Browse);
+    }
+
+    fn check_offline_layout_revert(mode: Mode) {
         let ctx = egui::Context::default();
         let mut app = OpenMakerApp::new(Box::new(om_data::mock::MockProvider::new()));
         app.w = window_with_records(1, &["Ada"]);
@@ -10141,11 +10215,31 @@ mod tests {
             },
         );
         let commands = |app: &OpenMakerApp| {
-            app.with_menu_context(&ctx, true, false, None, |menu| {
-                (menu.layout_edit, menu.layout_revert)
-            })
+            use crate::menu_record::{Recorder, Row};
+            let mut items = Vec::new();
+            app.with_menu_context(&ctx, true, true, None, |context| {
+                menubar::menus(context, &mut Vec::new(), &mut |title, rows| {
+                    if title == "Layouts" {
+                        let mut chosen = None;
+                        let mut menu = Recorder::new(title.into(), &mut chosen, false, false);
+                        rows(&mut menu);
+                        items = menu.rows;
+                    }
+                });
+            });
+            let enabled = |name: &str| {
+                items.iter().any(
+                    |row| matches!(row, Row::Item { label, enabled: true, .. } if label == name),
+                )
+            };
+            (enabled("Save Layout"), enabled("Revert Layout"))
         };
         assert_eq!(commands(&app), (true, true));
+        // A script can leave the draft in Browse before the host disconnects.
+        app.w.mode = mode;
+        if mode == Mode::Browse {
+            assert_eq!(commands(&app), (false, false));
+        }
         app.lose_connection(&DataError::new("Connection lost"));
         assert!(app.w.connection_lost.is_some());
         assert_eq!(commands(&app), (false, true));
@@ -10156,6 +10250,8 @@ mod tests {
         app.apply(&ctx, Action::DismissAlert);
         app.apply(&ctx, Action::RevertLayout);
         assert!(!app.layout_unsaved());
+        assert!(app.w.session.is_some());
+        assert_eq!(commands(&app), (false, false));
         app.apply(&ctx, Action::CloseWindow);
         assert!(app.w.session.is_none());
         assert!(app.error.is_none());
@@ -10649,6 +10745,67 @@ mod tests {
         assert_eq!(app.layout_history_commands(&ctx), (true, true));
         app.apply(&ctx, Action::EditLayoutDraft(DraftEdit::Redo));
         assert_eq!(app.w.layout_workspace.new_field().unwrap().left, 22.0);
+    }
+
+    #[test]
+    fn insert_field_waits_for_the_geometry_after_save_layout() {
+        let ctx = egui::Context::default();
+        let mut app = two_record_windows();
+        app.w.mode = Mode::Layout;
+        let geometry = |revision| om_data::LayoutGeometry {
+            width: 400.0,
+            parts: vec![om_data::PartGeom {
+                identity: Some(om_data::PartIdentity {
+                    key: 1,
+                    part_type: 4,
+                }),
+                kind_name: "Body".into(),
+                top: 0.0,
+                height: 200.0,
+            }],
+            revision: Some(revision),
+            ..Default::default()
+        };
+        let session = app.w.session.as_mut().unwrap();
+        session.geometry = crate::session::Geometry::Loaded(geometry([1; 32]));
+        app.w
+            .layout_workspace
+            .select_all(session, om_data::layout_selection::SelectAll::Layout);
+        assert!(app.can_insert_field());
+
+        app.objects_framed(
+            &ctx,
+            Ok(om_data::layout_objects::FramedObjects {
+                changed: true,
+                revision: [2; 32],
+            }),
+        );
+        app.apply(&ctx, Action::InsertField);
+        assert!(app.w.layout_workspace.new_field().is_none());
+        let refresh = app.w.session.as_ref().unwrap().pending.unwrap();
+        // A read requested before the save cannot unlock this layout.
+        app.on_reply(
+            &ctx,
+            Reply::LayoutGeometry {
+                layout_id: refresh.layout_id,
+                refresh: Some(refresh.revision - 1),
+                result: Ok(Some(geometry([1; 32]))),
+            },
+        );
+        assert!(!app.can_insert_field());
+        app.on_reply(
+            &ctx,
+            Reply::LayoutGeometry {
+                layout_id: refresh.layout_id,
+                refresh: Some(refresh.revision),
+                result: Ok(Some(geometry([2; 32]))),
+            },
+        );
+        app.apply(&ctx, Action::InsertField);
+        assert_eq!(
+            app.w.layout_workspace.new_field().unwrap().revision,
+            Some([2; 32])
+        );
     }
 
     #[test]
@@ -11703,6 +11860,60 @@ mod tests {
             [("Notes::Body".to_owned(), "==Smith".to_owned())]
         );
     }
+
+    #[test]
+    fn a_closed_windows_layout_reply_refreshes_its_file_without_moving_a_survivor() {
+        use om_data::layout_catalog::{CreatedLayout, RemovedLayout};
+        let ctx = egui::Context::default();
+        let mut app = three_windows();
+        app.windows[0].file_id = 7;
+        app.windows[1].file_id = 7;
+        app.remove_window(2);
+        let (worker, jobs) = worker::Worker::capture_jobs();
+        app.worker = worker;
+        // Window 3 has its own delete in flight. Window 4 is hidden.
+        let mut hidden = windows::Doc::new(4);
+        hidden.file_id = 7;
+        hidden.hidden = true;
+        app.windows.push(hidden);
+        app.windows[0].after_delete = Some(4);
+        for reply in [
+            Reply::LayoutCreated(Ok(CreatedLayout {
+                layout: 5,
+                changed: true,
+            })),
+            Reply::LayoutDeleted(Ok(RemovedLayout {
+                layout: 6,
+                changed: true,
+            })),
+            Reply::LayoutDeleted(Err(DataError::new("refused"))),
+        ] {
+            app.on_response(
+                &ctx,
+                worker::Response {
+                    epoch: app.epoch,
+                    window: 2,
+                    reply,
+                },
+            );
+            let schema = jobs.try_recv().unwrap();
+            assert_eq!(schema.window, 3);
+            assert!(matches!(schema.request, Request::CalcSchema));
+            let lists: Vec<_> = jobs
+                .try_iter()
+                .map(|job| {
+                    assert!(matches!(job.request, Request::Layouts));
+                    job.window
+                })
+                .collect();
+            assert_eq!(lists, [3, 4]);
+            assert_eq!(app.windows[0].new_layout, None);
+            assert_eq!(app.windows[0].after_delete, Some(4));
+            assert_eq!(app.w.id, 1);
+        }
+        assert_eq!(app.error(), Some("refused"));
+    }
+
     #[test]
     fn a_peer_loss_and_schema_reply_preserve_the_other_files_windows() {
         let mut app = two_record_windows();

@@ -3,6 +3,7 @@
 //! variables and the script `Get` selectors answered by the runtime
 //! (script-runtime.md 3.8, 4.6, 5; calc-values.md 8.3).
 
+use std::cell::Cell;
 use std::sync::Arc;
 
 use om_calc::eval::{
@@ -14,6 +15,7 @@ use om_formula::Names;
 
 use super::host::{ScriptHost, StepVariables};
 use super::trigger::TriggerInfo;
+use super::FrameValue;
 
 /// `Get` selectors the runtime answers (catalogs/get-selectors.csv).
 pub mod selector {
@@ -45,8 +47,8 @@ pub mod selector {
 #[derive(Clone, Debug)]
 pub struct ScriptState {
     pub(crate) script_name: Option<Arc<str>>,
-    pub(crate) parameter: Option<Arc<Value>>,
-    pub(crate) result: Option<Arc<Value>>,
+    pub(crate) parameter: Option<Arc<FrameValue>>,
+    pub(crate) result: Option<Arc<FrameValue>>,
     pub(crate) last_error: i32,
     pub(crate) last_error_detail: String,
     pub(crate) last_error_location: String,
@@ -68,12 +70,19 @@ impl Default for ScriptState {
 
 impl ScriptState {
     /// The runtime's answer to `Get ( selector )`, or `None` for the host.
-    pub fn get(&self, selector: u8) -> Option<Value> {
+    /// A parameter or result calculated from a failed read sets
+    /// `unavailable`, the reading step's flag
+    /// ([`CalcHost::unavailable_input`]).
+    pub fn get(&self, selector: u8, unavailable: Option<&Cell<bool>>) -> Option<Value> {
         use selector::*;
         let flag = |b: bool| Some(Value::boolean(b));
         let text = |t: Option<&str>| Some(Value::text(t.unwrap_or_default()));
-        let shared =
-            |v: &Option<Arc<Value>>| Some(v.as_deref().cloned().unwrap_or_else(Value::empty_text));
+        let shared = |v: &Option<Arc<FrameValue>>| {
+            Some(
+                v.as_ref()
+                    .map_or_else(Value::empty_text, |v| v.read(unavailable)),
+            )
+        };
         let trigger = self.trigger.as_deref();
         match selector {
             LAST_ERROR => Some(Value::number(i64::from(self.last_error))),
@@ -352,10 +361,14 @@ impl CalcHost for ScriptCalc<'_> {
     }
 
     fn get(&mut self, selector: u8, context: &om_calc::eval::Context) -> Result<Value, CalcError> {
-        match self.state.get(selector) {
+        match self.state.get(selector, self.host.unavailable_input()) {
             Some(value) => Ok(value),
             None => self.host.get(selector, context),
         }
+    }
+
+    fn unavailable_input(&self) -> Option<&std::cell::Cell<bool>> {
+        self.host.unavailable_input()
     }
 
     fn variables(&mut self, scope: VarScope) -> &mut Variables {

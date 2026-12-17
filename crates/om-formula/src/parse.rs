@@ -1898,6 +1898,48 @@ mod tests {
         assert_eq!(crate::print(&compiled.tokens, &ctx), text);
     }
 
+    /// A number prints as text that compiles to the same token, value,
+    /// stored precision (2.2) and format word alike, so a web address
+    /// checked by printing it is not refused (#1160).
+    #[test]
+    fn numbers_print_as_text_that_compiles_to_the_same_token() {
+        let point = Context::new(&NoNames);
+        let comma = Context {
+            decimal_comma: true,
+            ..point
+        };
+        for (ctx, text, shown) in [
+            (
+                point,
+                "1/3 + 0.0000000000000000000",
+                "1/3 + .0000000000000000000",
+            ),
+            (point, "1.50", "1.5"),
+            (point, "0.0", "0"),
+            (point, "0.12345678901234567890", ".12345678901234567890"),
+            (point, "7.000000000000000000", "7.000000000000000000"),
+            (comma, "0,0000000000000000000", ",0000000000000000000"),
+            (point, "1E20", "1.0E+20"),
+            (point, "1E-15", "1.0E-15"),
+            (point, "1E-16", "1E-16"),
+            (point, "1E-400", "1E-400"),
+            (point, "1.50E-20", "1.50E-20"),
+            (point, "0E5", "0.0E+0"),
+            (point, "0E-20", "0.0E-19"),
+        ] {
+            let compiled = compile(text, &ctx).unwrap();
+            let printed = crate::print(&compiled.tokens, &ctx);
+            assert_eq!(printed, shown, "{text}");
+            let again = compile(&printed, &ctx).unwrap();
+            assert_eq!(again.tokens, compiled.tokens, "{text}");
+            assert_eq!(
+                polish::encode(&again.expr),
+                polish::encode(&compiled.expr),
+                "{text}"
+            );
+        }
+    }
+
     #[test]
     fn let_slots_follow_the_binding_positions() {
         // calc-encoding.md 5.5, CURLExecute ( URL ; Post Text ; HTTP Headers ).

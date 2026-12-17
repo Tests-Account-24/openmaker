@@ -343,7 +343,8 @@ impl PopoverButtonObject {
 /// viewer, chart or plug-in object (layout-model.md 5.3, 9.6).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ExternalObject {
-    /// `type`: a four-character code, `WEBV` for a web viewer.
+    /// `type`: a four-character code, `WEBV` for a web viewer and `CHRT`
+    /// for a chart; a plug-in object has its plug-in's own code.
     pub type_code: u32,
     pub sub_type: u32,
     /// `flags`: for a web viewer, its setup options ([`WebViewerOptions`]).
@@ -355,6 +356,8 @@ pub struct ExternalObject {
 impl ExternalObject {
     /// The external type of a web viewer.
     pub const WEB_VIEWER: u32 = u32::from_be_bytes(*b"WEBV");
+    /// The external type of a chart.
+    pub const CHART: u32 = u32::from_be_bytes(*b"CHRT");
 
     pub fn decode(buf: &[u8]) -> Result<Self> {
         let mut out = ExternalObject::default();
@@ -904,6 +907,16 @@ impl LayoutObject {
         }
     }
 
+    /// A button can retain text at key 1 even when its label is the
+    /// calculation at key 2 (layout-model.md 5.3.4).
+    pub(crate) fn uses_calculated_label(&self) -> bool {
+        self.button.as_ref().is_some_and(|b| b.flags & 0x2 != 0)
+            || self
+                .popover_button
+                .as_ref()
+                .is_some_and(|b| b.flags & 0x2 != 0)
+    }
+
     /// Whether a button's stored label shows. Button Setup's "Image only"
     /// (display type 1, layout-model.md 5.6.1) shows its icon alone, centered,
     /// whatever label the object stores; every other button and object shows
@@ -1345,7 +1358,7 @@ mod tests {
         let mut chart = Vec::new();
         uint(1, 13, &mut chart);
         let mut external = Vec::new();
-        uint(1, u64::from(u32::from_be_bytes(*b"CHRT")), &mut external);
+        uint(1, u64::from(ExternalObject::CHART), &mut external);
         bytes(11, &external, &mut chart);
         assert_eq!(LayoutObject::decode(&chart).unwrap().web_viewer(), None);
     }

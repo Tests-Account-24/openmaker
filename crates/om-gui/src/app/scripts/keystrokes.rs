@@ -30,7 +30,7 @@ use egui::{Event, Key, Modifiers, ViewportId};
 use om_data::runtime::{TriggerEvent, TriggerInfo};
 
 use super::Held;
-use crate::app::{Mode, OpenMakerApp};
+use crate::app::{insert_shortcut, FieldTraversal, Mode, OpenMakerApp};
 
 /// A key the user typed that the window's keystroke triggers can see.
 #[derive(Clone, Debug)]
@@ -169,6 +169,8 @@ enum Capture {
     /// A Tab and later keys may arrive before exit or entry triggers start.
     /// Leave ordinary typing to the document as usual.
     PortalTab,
+    /// The editor takes its own typing until an Insert step needs its caret.
+    Insert,
 }
 
 /// The window whose triggers see the viewport's next keys.
@@ -181,6 +183,8 @@ struct Arm {
     /// An option set uses a Space key event and keeps arrow navigation
     /// inside the set. Preserve those events through the same owner gate.
     option_set: bool,
+    /// When Insert shortcuts apply, which keys can move to another field.
+    inserts: Option<FieldTraversal>,
     pass: u64,
 }
 
@@ -197,14 +201,21 @@ impl egui::plugin::Plugin for KeyGate {
         let pass = self.pass;
         let fresh = move |set: u64| set + 1 >= pass;
         let mac = ctx.os() == egui::os::OperatingSystem::Mac;
-        let arm = self.armed.remove(&viewport).filter(|arm| {
-            fresh(arm.pass)
-                && (arm.capture != Capture::PortalTab
-                    || input
-                        .events
-                        .iter()
-                        .any(|e| crate::document::tab_key(e).is_some()))
+        let arm = self.armed.remove(&viewport).filter(|arm| fresh(arm.pass));
+        let capture_from_start = arm.is_some_and(|a| match a.capture {
+            Capture::Triggers | Capture::Waiting => true,
+            Capture::PortalTab => input
+                .events
+                .iter()
+                .any(|e| crate::document::tab_key(e).is_some()),
+            Capture::Insert => false,
         });
+        // Leave a shortcut sharing a batch with traversal for the app to
+        // consume without running. Never replay it in the next field.
+        let inserts = arm
+            .and_then(|a| a.inserts)
+            .is_some_and(|keys| !input.events.iter().any(|e| keys.matches(e)));
+        let mut after_insert = false;
         let mut modifiers = self.modifiers.get(&viewport).copied().unwrap_or_default();
         let mut taken: Vec<Keystroke> = Vec::new();
         input.events.retain(|event| {
@@ -216,6 +227,14 @@ impl egui::plugin::Plugin for KeyGate {
             let Some(arm) = arm else {
                 return true;
             };
+            // Insert reads the caret after the editor applies earlier
+            // input. Queue the shortcut too, so an earlier edit can finish
+            // preparation before the worker runs the step.
+            let insert = inserts && insert_shortcut(event).is_some();
+            after_insert |= insert;
+            if !after_insert && !capture_from_start {
+                return true;
+            }
             // Tab can land on a layout set. It must receive just one
             // option key, and only if its trigger lets Space through.
             if matches!(event, Event::Text(text) if text == " ") {
@@ -227,10 +246,28 @@ impl egui::plugin::Plugin for KeyGate {
                     return false;
                 }
             }
-            let all = arm.capture != Capture::Triggers
+            let all = after_insert
+                || arm.capture != Capture::Triggers
                 || !taken.is_empty()
                 || (arm.option_set && space_key(event));
             let mut key = keystroke(event, modifiers, mac, all);
+            // Command keys such as Select All and Commit have no trigger
+            // character, but still operate on the result of the Insert.
+            if insert
+                || (after_insert
+                    && key.is_none()
+                    && matches!(event, Event::Key { key, pressed: true, modifiers, .. }
+                    if (modifiers.command || modifiers.mac_cmd || modifiers.ctrl || modifiers.alt)
+                        && (navigation(*key).is_some() || untriggered(*key)
+                            || matches!(key, Key::A | Key::Z | Key::Y))))
+            {
+                key = Some(Keystroke {
+                    event: event.clone(),
+                    space_text: false,
+                    text: None,
+                    modifiers: super::modifier_keys(modifiers),
+                });
+            }
             if arm.option_set
                 && matches!(
                     event,
@@ -287,6 +324,7 @@ impl KeyGate {
         escape: bool,
         capture: Capture,
         option_set: bool,
+        inserts: Option<FieldTraversal>,
     ) {
         let pass = self.pass;
         self.armed.insert(
@@ -296,6 +334,7 @@ impl KeyGate {
                 escape,
                 capture,
                 option_set,
+                inserts,
                 pass,
             },
         );
@@ -623,6 +662,14 @@ impl OpenMakerApp {
             && !self.recovery_holds()
             && !self.keyboard_elsewhere(ctx);
         if gated {
+            let inserts = self
+                .insert_shortcuts_enabled()
+                .then(|| self.field_traversal(!ctx.any_popup_open()))
+                .filter(|keys| {
+                    !self.w.document.tab_in_progress()
+                        && self.w.keys.navigation.is_none()
+                        && !self.has_pending_keystroke(|e| keys.matches(e))
+                });
             let capture = if self.keys_waiting() || portal_trigger {
                 Capture::Waiting
             } else if self.script.busy() {
@@ -633,6 +680,8 @@ impl OpenMakerApp {
                 && self.w.document.tab_can_start_portal_trigger(ctx)
             {
                 Capture::PortalTab
+            } else if inserts.is_some() {
+                Capture::Insert
             } else {
                 return;
             };
@@ -645,7 +694,7 @@ impl OpenMakerApp {
                 .and_then(|object| self.option_set_keys(object))
                 .is_some();
             ctx.with_plugin(|gate: &mut KeyGate| {
-                gate.arm(viewport, id, escape, capture, option_set)
+                gate.arm(viewport, id, escape, capture, option_set, inserts)
             });
         }
     }
@@ -654,8 +703,15 @@ impl OpenMakerApp {
     /// being saved.
     fn may_dispatch_key(&self) -> bool {
         let id = self.w.id;
+        let insert = self
+            .w
+            .keys
+            .ahead
+            .front()
+            .is_some_and(|(_, _, key)| insert_shortcut(&key.event).is_some());
         !self.script.busy()
             && !self.w.document.pending
+            && !(insert && self.w.document.preparing_edit())
             && !self.script.held.values().any(|(w, _)| *w == id)
     }
 
@@ -912,7 +968,7 @@ mod tests {
         let mut raw = input(root, vec![key(Key::Backspace, Modifiers::NONE)]);
         gate.input_hook(&ctx, &mut raw);
         assert_eq!(raw.events.len(), 1);
-        gate.arm(root, 7, false, Capture::Triggers, false);
+        gate.arm(root, 7, false, Capture::Triggers, false, None);
         let typed = vec![
             Event::Text("a".into()),
             key(Key::Escape, Modifiers::NONE),
@@ -938,7 +994,7 @@ mod tests {
             Event::Ime(egui::ImeEvent::Commit("é".into())),
             Event::Paste("more".into()),
         ];
-        gate.arm(root, 7, false, Capture::Waiting, false);
+        gate.arm(root, 7, false, Capture::Waiting, false, None);
         let mut raw = input(root, edits.to_vec());
         gate.input_hook(&ctx, &mut raw);
         assert!(raw.events.is_empty());
@@ -956,7 +1012,7 @@ mod tests {
         ];
         ctx.add_plugin(KeyGate::default());
         for (set, allow) in [(false, false), (true, true)] {
-            gate.arm(root, 7, false, Capture::PortalTab, set);
+            gate.arm(root, 7, false, Capture::PortalTab, set, None);
             let mut raw = input(root, grouped.to_vec());
             gate.input_hook(&ctx, &mut raw);
             assert!(raw.events.is_empty());
@@ -1126,7 +1182,7 @@ mod tests {
         let other = ViewportId::from_hash_of("window 2");
         gate.input_hook(&ctx, &mut input(ViewportId::ROOT, Vec::new()));
         gate.release(other, Event::Text("a".into()));
-        gate.arm(other, 2, true, Capture::Triggers, false);
+        gate.arm(other, 2, true, Capture::Triggers, false, None);
         // Two root passes go by without the window's viewport.
         gate.input_hook(&ctx, &mut input(ViewportId::ROOT, Vec::new()));
         gate.input_hook(&ctx, &mut input(ViewportId::ROOT, Vec::new()));
