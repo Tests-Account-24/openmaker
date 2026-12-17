@@ -1010,9 +1010,11 @@ fn navigation_card(layout: &mut Layout) {
 /// Popovers on [`navigation_card`], whose bottom navigation part is 90
 /// points high here: two popover buttons at one place in the top
 /// navigation part, the front one stored first but attached last, whose
-/// popover lies in the body and holds a close button near its bottom, and
-/// a popover button in the body whose popover's own close button lies where
-/// the bottom navigation part is.
+/// popover lies in the body and holds a close button near its bottom; a
+/// popover button in the body whose popover covers the layout between the
+/// navigation parts, its own close button where the bottom navigation part
+/// is; and one in the body whose popover lies in the bottom navigation
+/// part.
 fn navigation_popovers(layout: &mut Layout) {
     layout.parts[4].height = 90.0;
     let button = |id, text: &str, popover_key, x, y| LayoutObject {
@@ -1023,13 +1025,13 @@ fn navigation_popovers(layout: &mut Layout) {
         }),
         ..object(id, 14, None, x, y, 110.0, 24.0)
     };
-    let popover = |id, button_key, children, x, y, height| LayoutObject {
+    let popover = |id, button_key, children, x, y, width, height| LayoutObject {
         children,
         popover: Some(PopoverObject {
             button_key,
             ..Default::default()
         }),
-        ..object(id, 15, None, x, y, 320.0, height)
+        ..object(id, 15, None, x, y, width, height)
     };
     let close = |id, text, popover, y| LayoutObject {
         parent: Some(popover),
@@ -1038,15 +1040,19 @@ fn navigation_popovers(layout: &mut Layout) {
     layout.objects.objects.extend([
         button(90, "Front", 92, 520.0, 10.0),
         button(91, "Back", 93, 520.0, 10.0),
-        popover(92, 90, vec![94, 99], 520.0, 90.0, 235.0),
+        popover(92, 90, vec![94, 99], 520.0, 90.0, 320.0, 235.0),
         label(94, Some(92), "Inside the navigation popover", 10.0, 10.0),
         close(99, "Close navigation", 92, 200.0),
-        button(95, "Details", 96, 520.0, 129.0),
-        popover(96, 95, vec![98, 97], 460.0, 200.0, 222.0),
+        button(95, "Details", 96, 200.0, 129.0),
+        popover(96, 95, vec![98, 97], 0.0, 44.0, 790.0, 378.0),
         label(98, Some(96), "Inside the details popover", 10.0, 10.0),
-        close(97, "Close details", 96, 198.0),
+        close(97, "Close details", 96, 354.0),
+        button(100, "Notes", 101, 340.0, 129.0),
+        popover(101, 100, vec![102, 103], 640.0, 339.0, 320.0, 73.0),
+        label(102, Some(101), "Inside the notes popover", 10.0, 10.0),
+        close(103, "Close notes", 101, 40.0),
     ]);
-    layout.objects.root.extend([91, 90, 92, 95, 96]);
+    layout.objects.root.extend([91, 90, 92, 95, 96, 100, 101]);
 }
 
 /// Render the window to `name`.png in the `OM_SCREENSHOTS` folder and add
@@ -2724,11 +2730,13 @@ fn zoomed_form_keeps_chrome_size_and_edits_the_clicked_field() {
 
 /// Popovers on a layout with navigation parts (#981). A popover of the
 /// zoomed rest shows over them, and the layout scrolls as far as it
-/// reaches, so its controls stay within reach at every zoom; of two
-/// navigation buttons at one place the one attached last takes the click,
-/// as in Form view's rest; and a popover a navigation button opens stays at
-/// 100% with it, though it lies in the body, moves into a window too short
-/// for it where it is, and scrolls in one shorter than it.
+/// reaches, also with the wheel over the popover, so its controls stay
+/// within reach at every zoom; of two navigation buttons at one place the
+/// one attached last takes the click, as in Form view's rest; a popover a
+/// navigation button opens stays at 100% with it, though it lies in the
+/// body, moves into a window too short for it where it is, and scrolls in
+/// one shorter than it; and in List view a popover that lies in a
+/// navigation part stays with that part, though a record's button opens it.
 #[test]
 fn popovers_show_over_navigation_parts_and_follow_their_buttons() {
     let mut provider = DocumentProvider::new(false);
@@ -2743,13 +2751,13 @@ fn popovers_show_over_navigation_parts_and_follow_their_buttons() {
             .toggled()
             == Some(egui::accesskit::Toggled::True)
     };
-    // The wheel at `at`, as far down as it goes.
-    let wheel = |app: &mut common::App, at: egui::Pos2| {
+    // The wheel at `at`, as far down as it goes, or up.
+    let wheel = |app: &mut common::App, at: egui::Pos2, up: bool| {
         app.hover_at(at);
         app.run_steps(2);
         app.event(egui::Event::MouseWheel {
             unit: egui::MouseWheelUnit::Point,
-            delta: egui::vec2(0.0, -2000.0),
+            delta: egui::vec2(0.0, if up { 2000.0 } else { -2000.0 }),
             modifiers: egui::Modifiers::NONE,
             phase: egui::TouchPhase::Move,
             source: egui::MouseWheelSource::Wheel,
@@ -2792,14 +2800,30 @@ fn popovers_show_over_navigation_parts_and_follow_their_buttons() {
     click_at(&mut app, front.center());
     assert!(!toggled(&app, "Front"));
 
-    // At 150% the layout scrolls on to the details popover's bottom, past
-    // the bottom navigation part's top.
-    app.get_by_role_and_label(Role::Button, "Details").click();
-    common::wait_for_label(&mut app, "Inside the details popover");
-    wheel(&mut app, egui::pos2(200.0, 300.0));
-    let close = close_button(&app, "Close details");
-    click_at(&mut app, close.center());
-    assert!(app.query_by_label("Inside the details popover").is_none());
+    // At 150% and 200% the layout scrolls on to the details popover's
+    // bottom, past the bottom navigation part's top, with the wheel over the
+    // popover, which covers the layout between the navigation parts.
+    for zoom in [150, 200] {
+        let at = egui::pos2(200.0, 300.0);
+        if zoom == 200 {
+            common::open_menu(&mut app, "View");
+            common::click(&mut app, "Zoom In");
+            wheel(&mut app, at, true);
+        }
+        app.get_by_role_and_label(Role::Button, "Details").click();
+        common::wait_for_label(&mut app, "Inside the details popover");
+        assert!(
+            app.get_by_label("Inside the details popover").rect().top() < at.y,
+            "probe setup: the wheel must be over the details popover at {zoom}%"
+        );
+        wheel(&mut app, at, false);
+        let close = close_button(&app, "Close details");
+        click_at(&mut app, close.center());
+        assert!(
+            app.query_by_label("Inside the details popover").is_none(),
+            "{zoom}%"
+        );
+    }
 
     // The navigation popover moves up into a shorter window, and scrolls
     // in one shorter than it.
@@ -2809,10 +2833,37 @@ fn popovers_show_over_navigation_parts_and_follow_their_buttons() {
         click_at(&mut app, front.center());
         common::wait_for_label(&mut app, "Inside the navigation popover");
         let inside = app.get_by_label("Inside the navigation popover").rect();
-        wheel(&mut app, inside.center());
+        wheel(&mut app, inside.center(), false);
         let close = close_button(&app, "Close navigation");
         click_at(&mut app, close.center());
         assert!(!toggled(&app, "Front"), "{height}");
+    }
+
+    // List view clips a record's objects to its row: the notes popover,
+    // which lies in the bottom navigation part, stays with that part, and
+    // its close button takes the click rather than the next record's row.
+    app.set_size(egui::vec2(1420.0, 920.0));
+    common::click(&mut app, "List View");
+    for zoom in [200, 150, 100] {
+        if zoom != 200 {
+            common::open_menu(&mut app, "View");
+            common::click(&mut app, "Zoom Out");
+        }
+        app.run_steps(3);
+        let notes = app
+            .get_all_by_role_and_label(Role::Button, "Notes")
+            .next()
+            .expect("the first record's Notes")
+            .rect();
+        click_at(&mut app, notes.center());
+        common::wait_for_label(&mut app, "Inside the notes popover");
+        let close = close_button(&app, "Close notes");
+        click_at(&mut app, close.center());
+        assert!(
+            app.query_by_label("Inside the notes popover").is_none(),
+            "{zoom}%"
+        );
+        assert_eq!(common::record_number(&app), "1", "{zoom}%");
     }
 }
 

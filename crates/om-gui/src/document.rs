@@ -109,6 +109,10 @@ pub(crate) struct DocumentState {
     /// `lifted_popover`.
     lift_popover: Option<f32>,
     lifted_popover: Option<LiftedPopover>,
+    /// The wheel over the lifted popover that its own scroll areas left,
+    /// for the layout's scroll area, which has finished when the popover
+    /// paints: it takes the wheel in the next frame (`show_form`).
+    lifted_wheel: egui::Vec2,
     /// The open popover's surface, as of the last frame.
     popover_surface: Option<egui::Id>,
     pub capabilities: RecordCapabilities,
@@ -3938,6 +3942,7 @@ fn show_form(
         scroll = scroll.scroll_offset(offset);
     }
     let scroll = scroll.stick_to_bottom(frame.at_end());
+    let mut over_lifted = false;
     let output = scroll
         .id_salt(("document", layout.id))
         .auto_shrink([false, false])
@@ -3997,7 +4002,7 @@ fn show_form(
                     .objects
                     .iter()
                     .filter(|object| {
-                        let placed = placed_by(&state.layout_cache, layout, object);
+                        let placed = placed_by(&state.layout_cache, layout, object, ViewMode::Form);
                         object.parent.is_none() && in_navigation(layout, placed)
                     })
                     .map(|object| object.id)
@@ -4083,6 +4088,21 @@ fn show_form(
                     form_canvas_click(session, state, actions);
                 }
             });
+            // The wheel over a popover over the navigation parts scrolls
+            // the layout by what the popover's own scroll areas leave, as
+            // under a popover where no navigation parts show. They paint
+            // after this scroll area (`navigation_parts`), so it takes what
+            // they left in the last frame, after the layout's own scroll
+            // areas, which the popover covers.
+            let unused = std::mem::take(&mut state.lifted_wheel);
+            over_lifted = state
+                .lifted_popover
+                .as_ref()
+                .is_some_and(|lifted| lifted.wheel.is_some());
+            if over_lifted {
+                ui.ctx()
+                    .input_mut(|input| input.smooth_scroll_delta += unused);
+            }
             // The layout scrolls on to the bottom of a popover over the
             // navigation parts: zoomed, what of it lies below the layout
             // can reach past the bottom ones, which stay at 100%.
@@ -4099,6 +4119,12 @@ fn show_form(
             }
             frame.hold(ui);
         });
+    if over_lifted {
+        // Nor do the navigation parts' scroll areas under the popover take
+        // what the layout leaves.
+        ui.ctx()
+            .input_mut(|input| input.smooth_scroll_delta = egui::Vec2::ZERO);
+    }
     state.scroll.finish(frame, &output);
 }
 
@@ -4317,6 +4343,7 @@ fn show_list(
             state,
             calc,
             part,
+            ViewMode::List,
             rect,
             session.current,
             actions,
@@ -4429,6 +4456,7 @@ fn show_list(
                         state,
                         calc,
                         part,
+                        ViewMode::List,
                         rect,
                         index as u64,
                         actions,
@@ -4500,6 +4528,7 @@ fn show_list(
             state,
             calc,
             part,
+            ViewMode::List,
             rect,
             session.current,
             actions,
@@ -4586,6 +4615,7 @@ pub(crate) fn show_table(
             state,
             calc,
             part,
+            ViewMode::Table,
             rect,
             session.current,
             actions,
@@ -4622,15 +4652,22 @@ fn in_navigation(layout: &om_layout::Layout, object: &LayoutObject) -> bool {
 /// The object whose top edge places `object`, one with no parent, in a
 /// part (`in_part`): itself, but a popover whose button is on the other
 /// side of a navigation part's edge goes with the button's top-level
-/// object, so that it zooms and scrolls as its button does (#981).
+/// object, so that it zooms and scrolls as its button does (#981). Only
+/// Form view takes one that lies in a navigation part out of it, since it
+/// paints its open popover over the parts (`LiftedPopover`); List view
+/// would clip it to its button's row.
 fn placed_by<'a>(
     cache: &layout_cache::LayoutCache,
     layout: &'a om_layout::Layout,
     object: &'a LayoutObject,
+    view: ViewMode,
 ) -> &'a LayoutObject {
     let Some(button) = object.popover.as_ref().map(|popover| popover.button_key) else {
         return object;
     };
+    if view != ViewMode::Form && in_navigation(layout, object) {
+        return object;
+    }
     let mut opener = cache.object(layout, button);
     // Bounded: a malformed file's parents can form a cycle.
     for _ in 0..layout.objects.objects.len() {
@@ -4771,6 +4808,7 @@ pub(crate) fn navigation_parts(
                 state,
                 calc,
                 part,
+                view,
                 rect,
                 session.current,
                 actions,
@@ -4814,6 +4852,7 @@ pub(crate) fn navigation_parts(
     // Form view's open popover, over the parts and clipped to the
     // document's area, with the zoom layer's transform.
     if let Some(lifted) = state.lifted_popover.take() {
+        let held = lifted.wheel.is_some();
         release_popover_wheel(ui, lifted.wheel);
         let raised = lifted.raised;
         if let Some(rect) = raised_bounds(layout, state, &raised) {
@@ -4837,6 +4876,11 @@ pub(crate) fn navigation_parts(
                 );
             });
             state.scroll.set_content_origin(None);
+        }
+        if held {
+            state.lifted_wheel = ui
+                .ctx()
+                .input_mut(|input| std::mem::take(&mut input.smooth_scroll_delta));
         }
     }
     if let Some(focus_first) = focus_first {
@@ -4948,6 +4992,7 @@ fn paint_band(
         state,
         calc,
         part,
+        ViewMode::List,
         rect,
         index as u64,
         actions,
@@ -4969,6 +5014,7 @@ fn paint_part(
     state: &mut DocumentState,
     calc: Option<&Evaluator<'_>>,
     part: &om_layout::Part,
+    view: ViewMode,
     rect: Rect,
     record_index: u64,
     actions: &mut Vec<Action>,
@@ -5000,7 +5046,8 @@ fn paint_part(
         .filter_map(|&id| state.layout_cache.object(layout, id))
         .collect();
     for object in listed.into_iter().chain(&layout.objects.objects) {
-        if object.parent.is_some() || !in_part(placed_by(&state.layout_cache, layout, object), part)
+        if object.parent.is_some()
+            || !in_part(placed_by(&state.layout_cache, layout, object, view), part)
         {
             continue;
         }

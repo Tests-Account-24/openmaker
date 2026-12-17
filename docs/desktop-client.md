@@ -1509,14 +1509,17 @@ rest of the layout; only the parts and that popover take the pointer
 there. A popover Form view's rest opens paints over the parts in turn, at
 the zoom and clipped to the document's area rather than to the space
 between the parts, so its controls stay within reach
-(`zoom::show_raised`); the wheel over it scrolls its own portals but not
-the layout. The layout scrolls on as far as that popover reaches, and
-where the zoom puts its top above the top parts it moves down by that
-much; its fields scroll with the layout's for Scroll Window [To
-Selection]. A popover goes with its button: one in the body that a
-navigation part's button opens stays at 100% with the part, and the
-other way round (OpenMaker's choice); one in the other navigation part
-stays with that part, which Table view can leave out
+(`zoom::show_raised`); the wheel over it scrolls its own portals, and the
+layout by what they leave, a frame later than without navigation parts.
+The layout scrolls on as far as that popover reaches, and where the zoom
+puts its top above the top parts it moves down by that much; its fields
+scroll with the layout's for Scroll Window [To Selection]. A popover goes
+with its button: one in the body that a navigation part's button opens
+stays at 100% with the part, and in Form view the other way round
+(OpenMaker's choice). List and Table view leave one that lies in a
+navigation part with that part, at 100%, since List view clips a
+record's objects to its row; one in the other navigation part stays with
+that part, which Table view can leave out
 ([#2413](https://github.com/OpenMaker-Dev/openmaker/issues/2413)). A
 popover a part opens does not scroll with the rest: it moves into the
 document as far as it fits, and scrolls there where it does not
