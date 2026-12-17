@@ -1078,6 +1078,8 @@ pub(crate) struct ServerHost {
     /// The data files the session has open ([`files`]), closed when it
     /// ends.
     data_files: files::DataFiles,
+    #[cfg(windows)]
+    temporary: files::Temporary,
     /// Each table's record rules, read when the session first writes to it.
     plans: HashMap<u64, Result<Arc<RecordPlan>, DataError>>,
     /// How deep unstored calculations and summaries are being read inside
@@ -1158,6 +1160,8 @@ impl ServerHost {
             control: Control::unlimited(),
             calc_limits: SCRIPT_CALC_LIMITS,
             data_files: files::DataFiles::default(),
+            #[cfg(windows)]
+            temporary: files::Temporary::default(),
             plans: HashMap::new(),
             reading: Cell::new(0),
             pending: containers::Pending::default(),

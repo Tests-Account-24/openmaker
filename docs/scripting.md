@@ -1190,6 +1190,15 @@ dBase, and for imports Excel 97-2004 `.xls` too.
   Server. Server scripts run the data file steps in the same folders;
   a session's data files close when its script ends or is aborted
   (script-steps.md, Paths on OpenMaker Server).
+  On Windows, use `file:` or `filewin:` with the path from
+  `Get ( DocumentsPath )` or `Get ( TemporaryPath )`. Relative names
+  use the session's temporary folder. Its volume must support persistent
+  access lists. The server refuses links, including junctions and cloud
+  placeholders marked as reparse points. It also refuses UNC paths,
+  streams and device names. A hard-linked file cannot be opened for
+  reading or editing. An export can replace its name without changing
+  the other links. These Windows rules have not been compared with
+  FileMaker Server.
 - The desktop shows FileMaker's export, import mapping and summary
   dialogs. The export dialog's Save as shows the step's first stored path
   this machine reads (another platform's line is skipped), or the file's

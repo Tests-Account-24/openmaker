@@ -106,8 +106,14 @@ fn server_scripts_export_and_import_in_their_folders() {
     // temporary directory is /var/folders, a link to /private/var/folders),
     // and names the folder the export wrote to.
     let shown = std::path::absolute(&documents).unwrap();
-    assert_eq!(result, format!("0|{}/", shown.display()));
+    #[cfg(windows)]
+    let shown = format!("/{}", shown.display().to_string().replace('\\', "/"));
+    #[cfg(not(windows))]
+    let shown = shown.display().to_string();
+    assert_eq!(result, format!("0|{shown}/"));
     let path = result.strip_prefix("0|").unwrap();
+    #[cfg(windows)]
+    let path = path.strip_prefix('/').unwrap();
     assert_eq!(
         std::fs::canonicalize(path).unwrap(),
         std::fs::canonicalize(&documents).unwrap()
@@ -1496,13 +1502,13 @@ fn imported_rows_keep_unique_values_unique() {
 }
 
 /// A data file step naming `paths` (variables expanded by the runtime).
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 fn file_step(id: u16, paths: &[&str]) -> ScriptStep {
     transfer::with_paths(ScriptStep::new(id), paths)
 }
 
 /// A step whose slot 0 is the file id `$id`, and slot 1 `second`.
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 fn on_file(id: u16, second: Option<&str>) -> ScriptStep {
     let mut step = ScriptStep::new(id);
     step.set_calculation(0, Some(&fixture::calc("$id")));
@@ -1512,7 +1518,7 @@ fn on_file(id: u16, second: Option<&str>) -> ScriptStep {
     step
 }
 
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 fn into(mut step: ScriptStep, variable: &str) -> ScriptStep {
     step.set_variable_target(0, variable);
     step
@@ -1533,7 +1539,7 @@ fn open_files_naming(tag: &str) -> Vec<String> {
 /// The data file steps in server scripts (#255): beneath the Documents and
 /// temporary folders, with FileMaker's errors, and the session's files
 /// closed when its script ends, also at an abort.
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 #[test]
 fn server_scripts_use_data_files_in_their_folders() {
     let tag = format!(
