@@ -14,12 +14,12 @@ use crate::{LayoutObject, ObjectKind, ObjectStore};
 /// canvas, field traversal, `GetLayoutObjectAttribute`, Preview, Print and
 /// PDF) chooses among these, so with a malformed child list (a missing id,
 /// another control's panel, tab and slide panels mixed) each chooses from
-/// the same panels, and a listed panel outside them never shows. The
-/// order of choice still differs by view: after a window's own choice,
-/// Browse, scripted field traversal, reports and a host with a window take
-/// the default panel before the current one, while the Layout canvas and a
-/// host without a window take the current panel first. How FileMaker
-/// treats such a list is unmeasured.
+/// the same panels, and a listed panel outside them never shows through
+/// that control. The order of choice still differs by view: after a
+/// window's own choice, Browse, scripted field traversal, reports and a
+/// host with a window take the default panel before the current one, while
+/// the Layout canvas and a host without a window take the current panel
+/// first. How FileMaker treats such a list is unmeasured.
 pub fn control_panels<'a, F>(
     control: &'a LayoutObject,
     object: F,
@@ -48,8 +48,9 @@ pub struct PanelContents {
     popovers: BTreeSet<u64>,
     /// Tab and slide panels that no control claims ([`control_panels`])
     /// and whose parent is a tab or slide control, or is missing while a
-    /// control lists them. Browse never draws one, so neither do the canvas
-    /// and traversal. A panel whose parent is a group still shows.
+    /// control lists them. Browse doesn't draw one through a control, so
+    /// the canvas and traversal hide it. A panel whose parent is a group
+    /// still shows, even when no control claims it.
     rejected: BTreeSet<u64>,
 }
 
@@ -139,7 +140,7 @@ impl PanelContents {
 
     /// Whether every enclosing panel is frontmost and every enclosing
     /// popover is open. The popover itself is subject to the same rule.
-    /// A panel no control claims never is.
+    /// An object inside a rejected panel (see `rejected`) never is.
     pub fn visible(
         &self,
         object: u64,
@@ -191,7 +192,7 @@ impl PanelContents {
 
     /// Bring the object's enclosing panels to the front in the window's
     /// view. The store stays untouched. Nothing can reveal an object
-    /// inside a panel no control claims.
+    /// inside a rejected panel (see `rejected`).
     pub fn reveal(&self, object: u64, front: &mut BTreeMap<u64, u64>) {
         let mut enclosing = Vec::new();
         if self.walk(object, |key| {
