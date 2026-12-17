@@ -10,6 +10,16 @@
 //! `web-viewer` feature only changes when the windows belong on Wayland.
 
 use std::io::{BufRead as _, BufReader, Read as _};
+use std::os::unix::net::UnixStream;
+use std::path::PathBuf;
+use std::time::Duration;
+
+/// How long a display has to answer each startup check. One that works
+/// answers within milliseconds. One that takes the connection and then says
+/// nothing would otherwise hold the app before its first window: x11rb
+/// waits for the X server's setup reply, and a Unix socket's connect for
+/// room in its listener's queue, without a limit.
+const ANSWER_TIMEOUT: Duration = Duration::from_secs(2);
 
 /// How the app's event loop is built: on winit's X11 backend when the
 /// windows do not belong on Wayland and an X server answers, otherwise as
@@ -19,8 +29,12 @@ use std::io::{BufRead as _, BufReader, Read as _};
 /// answers. With it they belong there only when the pages are painted (the
 /// Wayland backend, `web_viewer::composited`): the X11 backend's views are
 /// X11 child windows, so its windows go to X11, through XWayland on a
-/// Wayland session.
+/// Wayland session. With no Wayland display named, nothing is asked: winit
+/// takes X11 then.
 pub(crate) fn event_loop_hook() -> Option<eframe::EventLoopBuilderHook> {
+    if !wayland_named() {
+        return None;
+    }
     let wayland = if cfg!(feature = "web-viewer") {
         crate::web_viewer::composited()
     } else {
@@ -35,11 +49,42 @@ pub(crate) fn event_loop_hook() -> Option<eframe::EventLoopBuilderHook> {
     }))
 }
 
+/// Whether the environment names a Wayland display as winit 0.30 reads it:
+/// `WAYLAND_DISPLAY` or `WAYLAND_SOCKET` with a nonempty Unicode value.
+fn wayland_named() -> bool {
+    ["WAYLAND_DISPLAY", "WAYLAND_SOCKET"]
+        .into_iter()
+        .any(|name| std::env::var(name).is_ok_and(|value| !value.is_empty()))
+}
+
 /// Whether an X server answers (`DISPLAY`) and the libraries winit's X11
 /// backend opens are there: without either the windows stay where winit
 /// puts them.
 fn x11_answers() -> bool {
-    x11_libraries() && x11rb::connect(None).is_ok()
+    x11_libraries() && x_server_answers(None)
+}
+
+/// Whether the X server `display` names (`DISPLAY` when `None`) takes a
+/// connection and completes its setup within [`ANSWER_TIMEOUT`].
+fn x_server_answers(display: Option<String>) -> bool {
+    within_timeout(move || x11rb::connect(display.as_deref()).is_ok()) == Some(true)
+}
+
+/// What `check` returns within [`ANSWER_TIMEOUT`], or `None` when it has
+/// not returned by then or cannot be run. It runs on a thread of its own,
+/// joined when it returns in time and otherwise left blocked, with its
+/// connection, until the peer answers or closes or the process ends.
+fn within_timeout<T: Send + 'static>(check: impl FnOnce() -> T + Send + 'static) -> Option<T> {
+    let (sender, receiver) = std::sync::mpsc::sync_channel(1);
+    let thread = std::thread::Builder::new()
+        .name("display check".into())
+        .spawn(move || {
+            let _ = sender.send(check());
+        })
+        .ok()?;
+    let answer = receiver.recv_timeout(ANSWER_TIMEOUT).ok()?;
+    let _ = thread.join();
+    Some(answer)
 }
 
 /// Whether the libraries winit's X11 backend opens at run time are there,
@@ -62,17 +107,40 @@ fn x11_libraries() -> bool {
 /// not turn the windows from an X server that answers to none. A
 /// `WAYLAND_SOCKET` is a connection made for the program, which only winit
 /// may take: it counts as answering when it names a connected Unix stream
-/// socket (looked at, not taken), and as not answering otherwise, since
-/// winit, and any client, tries it before `WAYLAND_DISPLAY`. Whether the
-/// peer speaks Wayland is not asked: in safe Rust, talking on an inherited
-/// descriptor means owning it, and closing it after would leave winit
-/// nothing to connect with.
+/// socket (looked at, not taken), and as not answering otherwise, also when
+/// empty, since winit, and any client, tries it before `WAYLAND_DISPLAY`.
+/// A `WAYLAND_DISPLAY` answers when its socket takes a connection within
+/// [`ANSWER_TIMEOUT`] and the Wayland client library winit uses can be
+/// loaded. Either way the check establishes a connection only: no Wayland
+/// message is exchanged, so a peer that does not speak Wayland counts as
+/// answering. On a `WAYLAND_SOCKET` nothing more can be asked: in safe
+/// Rust, talking on an inherited descriptor means owning it, and closing it
+/// after would leave winit nothing to connect with.
 pub(crate) fn session_answers() -> bool {
-    if let Some(socket) = std::env::var_os("WAYLAND_SOCKET").filter(|s| !s.is_empty()) {
+    if let Some(socket) = std::env::var_os("WAYLAND_SOCKET") {
         return names_a_socket(&socket);
     }
-    std::env::var_os("WAYLAND_DISPLAY").is_some_and(|d| !d.is_empty())
-        && wayland_client::Connection::connect_to_env().is_ok()
+    let Some(path) = wayland_display_path() else {
+        return false;
+    };
+    // Only the connect runs on the checking thread, which may be left
+    // blocked in it: libwayland reads the environment, which
+    // `web_viewer::prepare_environment` changes once this check is done.
+    within_timeout(move || UnixStream::connect(path).ok())
+        .flatten()
+        .is_some_and(|stream| wayland_client::Connection::from_socket(stream).is_ok())
+}
+
+/// The socket a nonempty `WAYLAND_DISPLAY` names, where wayland-client
+/// looks for it: the value itself when it is an absolute path, otherwise in
+/// `XDG_RUNTIME_DIR`, which must be one.
+fn wayland_display_path() -> Option<PathBuf> {
+    let name = PathBuf::from(std::env::var_os("WAYLAND_DISPLAY").filter(|d| !d.is_empty())?);
+    if name.is_absolute() {
+        return Some(name);
+    }
+    let runtime = PathBuf::from(std::env::var_os("XDG_RUNTIME_DIR")?);
+    runtime.is_absolute().then(|| runtime.join(name))
 }
 
 /// Whether `value` (a `WAYLAND_SOCKET`) is the number of a descriptor this
@@ -173,6 +241,24 @@ fn connected_stream(row: &[u8], inode: u64) -> bool {
 
 #[cfg(test)]
 mod tests {
+    /// An X server that takes the connection and never sends its setup
+    /// reply does not answer once the check's time is up: the check must
+    /// not hold the app before its first window (x11rb waits for that reply
+    /// without a limit). The server is a TCP listener that never accepts,
+    /// as display `127.0.0.1:<port - 6000>`: x11rb 0.13 takes a display
+    /// naming a socket's path to mean `/tmp/.X11-unix/X0`, which may be a
+    /// real X server.
+    #[test]
+    fn a_silent_x_server_does_not_answer() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("a listening socket");
+        let port = listener.local_addr().expect("its address").port();
+        let display = port.checked_sub(6000).expect("a port from 6000 up");
+        let display = format!("127.0.0.1:{display}");
+        let started = std::time::Instant::now();
+        assert!(!super::x_server_answers(Some(display)));
+        assert!(started.elapsed() >= super::ANSWER_TIMEOUT, "it was asked");
+    }
+
     /// A `WAYLAND_SOCKET` counts only when it names a connected stream
     /// socket of this process: with anything else (a listening socket, a
     /// datagram one, a file, a malformed value) winit fails before opening

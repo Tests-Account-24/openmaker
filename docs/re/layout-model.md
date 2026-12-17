@@ -3465,13 +3465,31 @@ OpenMaker's runtime (`om-gui` `web_viewer`, the `web-viewer` feature):
   else where winit puts them, so a `WAYLAND_DISPLAY` left from a
   compositor that went no longer ends the app where X11 works
   ([#2466](https://github.com/OpenMaker-Dev/openmaker/issues/2466)).
+  Each check has 2 s [I, OpenMaker's choice]: the Wayland display
+  answers when its socket takes a connection in that time, and an X
+  server when it also sends its reply to the connection's setup. Neither
+  check exchanges a Wayland message, so a socket whose peer does not
+  speak Wayland counts as answering. A display that takes the connection
+  and then says nothing does not answer, where the check would otherwise
+  hold the app before its first window. With no Wayland variable set
+  nothing is asked, and winit takes X11.
   Observed 2026-12-16 with debug builds of both kinds and the mock
   provider under Xvfb, with a private headless sway 1.12 (no XWayland) as
   the Wayland display: with `WAYLAND_DISPLAY` naming no socket, both open
   an X11 window; with sway's display, both open an `xdg_shell` window,
-  also with `DISPLAY` set; with neither display, both exit with status 1
-  and winit's "Could not find wayland compositor"; with no Wayland
-  variable, both open on X11. Through XWayland:
+  also with `DISPLAY` set; with `WAYLAND_DISPLAY` naming no socket and
+  `DISPLAY` unset, both exit with status 1 and winit's "Could not find
+  wayland compositor"; with no Wayland variable, both open on X11; with
+  `WAYLAND_DISPLAY` naming a socket whose listener's queue is full, both
+  open on X11. With `WAYLAND_DISPLAY` naming no socket and `DISPLAY` a
+  loopback listener that reads the setup request and never answers, the
+  build without the feature exits with status 1 and winit's error after
+  2.0 s. The `web-viewer` build waits without end there, in its DRI3
+  check (`web_viewer::gtk::prepare_environment`), which connects to the X
+  server before the backend is chosen
+  ([#2480](https://github.com/OpenMaker-Dev/openmaker/issues/2480)). With
+  no Wayland variable and that listener, both wait without end in winit's
+  own X11 connection. Through XWayland:
   - **Scale** comes from the X server: XSETTINGS `Xft/DPI`, then the
     `Xft.dpi` resource, then each monitor's size in RandR (winit 0.30: its
     pixel density over 96 dpi, rounded to twelfths, at least 1), unless
