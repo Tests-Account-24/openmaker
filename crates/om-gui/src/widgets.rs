@@ -81,6 +81,9 @@ pub(crate) const TOOLBAR_ICON_Y: f32 = 18.0;
 pub(crate) const TOOLBAR_CAPTION_Y: f32 = 43.0;
 /// Toolbar icons are drawn in a square this big.
 pub(crate) const TOOLBAR_ICON_SIZE: f32 = 20.0;
+/// The rounded box behind a toolbar button's glyph that is on (Objects,
+/// Inspector), centered on the icon.
+pub(crate) const TOOLBAR_HIGHLIGHT: egui::Vec2 = vec2(32.0, 22.0);
 
 /// The width a toolbar caption needs.
 pub(crate) fn caption_width(ui: &Ui, caption: &str) -> f32 {
@@ -139,6 +142,17 @@ pub(crate) fn put_label(
     });
 }
 
+/// Where a toolbar button draws its focus ring.
+#[derive(Clone, Copy)]
+pub(crate) enum ToolbarRing {
+    /// Around the column, glyph and caption.
+    Column,
+    /// Around the glyph (and its chevron) only, above the caption: for a
+    /// column a neighbour's caption runs into, as Layout mode's tool
+    /// palette does to Manage and Inspector in a narrow window.
+    Glyph,
+}
+
 /// A status-toolbar button: a glyph above a small caption, with no frame,
 /// occupying `column` (the full toolbar height). `chevron` adds the small
 /// options arrow FileMaker shows on split and menu buttons.
@@ -149,6 +163,27 @@ pub(crate) fn toolbar_button(
     caption: &str,
     enabled: bool,
     chevron: bool,
+) -> Response {
+    toolbar_button_ringed(
+        ui,
+        column,
+        icon,
+        caption,
+        enabled,
+        chevron,
+        ToolbarRing::Column,
+    )
+}
+
+/// [`toolbar_button`] with its focus ring drawn as `ring` says.
+pub(crate) fn toolbar_button_ringed(
+    ui: &mut Ui,
+    column: Rect,
+    icon: Icon,
+    caption: &str,
+    enabled: bool,
+    chevron: bool,
+    ring: ToolbarRing,
 ) -> Response {
     // A disabled bar (a set's reduced menus) disables its buttons too.
     let enabled = enabled && ui.is_enabled();
@@ -185,18 +220,23 @@ pub(crate) fn toolbar_button(
     }
     toolbar_caption(ui, column, caption, enabled);
     if response.has_focus() {
-        // The button has no bezel: the ring follows its column, inside the
-        // toolbar and clear of the neighboring columns, widened where a
-        // caption nearly fills the column (New Layout / Report's is 106 pt
-        // of 108), so its sides stay 3 pt clear of the caption and its
-        // rounded corners clear it too.
-        let ring = column.shrink2(vec2(4.0, 6.0));
-        let width = ring.width().max(caption_width(ui, caption) + 2.0);
-        focus_ring(
-            ui.painter(),
-            Rect::from_center_size(ring.center(), vec2(width, ring.height())),
-            theme::CONTROL_RADIUS,
-        );
+        let ring = match ring {
+            // The button has no bezel: the ring follows its column, inside
+            // the toolbar and clear of the neighboring columns, widened
+            // where a caption nearly fills the column (New Layout /
+            // Report's is 106 pt of 108), so its sides stay 3 pt clear of
+            // the caption and its rounded corners clear it too.
+            ToolbarRing::Column => {
+                let ring = column.shrink2(vec2(4.0, 6.0));
+                let width = ring.width().max(caption_width(ui, caption) + 2.0);
+                Rect::from_center_size(ring.center(), vec2(width, ring.height()))
+            }
+            // The box Objects and Inspector highlight while on: it holds
+            // the glyph and its chevron, and its ring stays above the
+            // caption.
+            ToolbarRing::Glyph => Rect::from_center_size(icon_center, TOOLBAR_HIGHLIGHT),
+        };
+        focus_ring(ui.painter(), ring, theme::CONTROL_RADIUS);
     }
     response.widget_info(|| WidgetInfo::labeled(Role::Button, enabled, caption));
     response
@@ -274,6 +314,9 @@ pub(crate) fn bar_button(ui: &mut Ui, label: &str, enabled: bool) -> Response {
         Stroke::new(1.0, theme::BUTTON_BORDER),
         StrokeKind::Inside,
     );
+    if response.has_focus() {
+        bar_focus_ring(painter, rect);
+    }
     painter.text(
         rect.center(),
         Align2::CENTER_CENTER,
@@ -285,9 +328,6 @@ pub(crate) fn bar_button(ui: &mut Ui, label: &str, enabled: bool) -> Response {
             theme::DISABLED
         },
     );
-    if response.has_focus() {
-        focus_ring(painter, rect, 4);
-    }
     response.widget_info(|| WidgetInfo::labeled(Role::Button, enabled, label));
     response
 }
@@ -345,6 +385,9 @@ pub(crate) fn popup_button(
         Stroke::new(1.0, theme::POPUP_BORDER),
         StrokeKind::Inside,
     );
+    if response.has_focus() {
+        bar_focus_ring(painter, rect);
+    }
     let text_rect = Rect::from_min_max(rect.min + vec2(7.0, 0.0), rect.max - vec2(18.0, 0.0));
     let color = if enabled {
         theme::TEXT
@@ -376,9 +419,6 @@ pub(crate) fn popup_button(
         },
         fill,
     );
-    if response.has_focus() {
-        focus_ring(painter, rect, 4);
-    }
     response.widget_info(|| {
         let mut info = WidgetInfo::labeled(Role::ComboBox, enabled, label);
         info.current_text_value = Some(text.to_owned());
@@ -415,8 +455,14 @@ pub(crate) fn glyph_toggle(
     icons::paint(ui.painter(), glyph, icon, color, theme::LAYOUT_BAR_BG);
     if response.has_focus() {
         // Around the glyph rather than the wider hit box, so the ring stays
-        // inside the layout bar and clear of the next toggle's glyph.
-        focus_ring(ui.painter(), glyph, 4);
+        // clear of the next toggle's glyph, and 1 pt out rather than 2, so
+        // 1 pt of the bar stays between it and each of the bar's rules.
+        ui.painter().rect_stroke(
+            glyph.expand(1.0),
+            CornerRadius::same(5),
+            Stroke::new(2.0, theme::FOCUS_RING),
+            StrokeKind::Outside,
+        );
     }
     response.widget_info(|| WidgetInfo::selected(Role::Button, enabled, selected, label));
     response
@@ -475,22 +521,17 @@ pub(crate) fn segmented(ui: &mut Ui, segments: &[&str], selected: usize) -> Opti
             clicked = Some(index);
         }
     }
-    // After every segment, so the next one's fill cannot cover it, and
-    // across the segment's edge rather than outside it: the layout bar
-    // leaves 4.5 pt above and below the control, too little to keep a ring
-    // 2 pt outside it clear of the bar's rules. A 1 pt `CONTROL_BG` band
-    // either side keeps the ring 3:1 where it crosses a selected
-    // segment's `ICON` fill.
+    // After every segment, so the next one's fill cannot cover it. A 1 pt
+    // `CONTROL_BG` band either side keeps the ring 3:1 where it crosses a
+    // selected segment's `ICON` fill.
     if let Some(segment_rect) = focused {
-        let corners = CornerRadius::same(4);
-        for (width, color) in [(4.0, theme::CONTROL_BG), (2.0, theme::FOCUS_RING)] {
-            painter.rect_stroke(
-                segment_rect,
-                corners,
-                Stroke::new(width, color),
-                StrokeKind::Middle,
-            );
-        }
+        painter.rect_stroke(
+            segment_rect,
+            CornerRadius::same(4),
+            Stroke::new(4.0, theme::CONTROL_BG),
+            StrokeKind::Middle,
+        );
+        bar_focus_ring(painter, segment_rect);
     }
     // Labels last, so the band never covers a descender.
     for (center, text, color) in labels {
@@ -709,5 +750,20 @@ pub(crate) fn focus_ring(painter: &egui::Painter, rect: Rect, radius: u8) {
         CornerRadius::same(radius.saturating_add(2)),
         Stroke::new(2.0, theme::FOCUS_RING),
         StrokeKind::Outside,
+    );
+}
+
+/// The focus ring of a 16 pt control in the 25 pt layout bar (a bar
+/// button, a pop-up, a segment), drawn in `rect` with corners rounded by
+/// 4 pt: across the control's edge rather than outside it. The bar leaves
+/// 4.5 pt above and below the control, too little for a ring 2 pt outside
+/// it, which reaches the bar's rules; this one keeps 2.5 pt of the bar
+/// between itself and each rule (`docs/design.md`, "Focus ring").
+pub(crate) fn bar_focus_ring(painter: &egui::Painter, rect: Rect) {
+    painter.rect_stroke(
+        rect,
+        CornerRadius::same(4),
+        Stroke::new(2.0, theme::FOCUS_RING),
+        StrokeKind::Middle,
     );
 }

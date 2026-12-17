@@ -263,13 +263,18 @@ popovers a smaller one (offset 4, blur 14, black at 18%).
 - **Focus ring.** A 2 pt `FOCUS_RING` ring 2 pt outside a control, its
   corners following the control's (`widgets::focus_ring`), drawn while the
   control has the keyboard focus: push buttons (Specify Calculation's and
-  the step dialogs' too), the bars' buttons and pop-ups, the options half
-  of a split toolbar button and Home's controls around their shape; a
-  frameless toolbar button around its column, widened where needed so its
-  sides stay 3 pt clear of the caption; a glyph toggle around its glyph.
-  A segmented control's ring is the exception: it straddles the focused
-  segment's edge, so it stays clear of the layout bar's rules 4.5 pt above
-  and below the control, between 1 pt `CONTROL_BG` bands that keep it 3:1
+  the step dialogs' too), the options half of a split toolbar button and
+  Home's controls around their shape; a frameless toolbar button around
+  its column, widened where needed so its sides stay 3 pt clear of the
+  caption, or around its glyph only, above the captions, where Layout
+  mode's tool palette runs into Manage's or Inspector's column in a narrow
+  window.
+  The layout bar leaves 4.5 pt above and below its 16 pt controls, too
+  little for that ring, which reaches the bar's rules. There a button's, a
+  pop-up's or a segment's ring straddles the control's edge
+  (`widgets::bar_focus_ring`), 2.5 pt clear of each rule, and a glyph
+  toggle's is 1 pt outside its glyph, 1 pt clear of each rule. A segment's
+  ring also has 1 pt `CONTROL_BG` bands either side, which keep it 3:1
   where it crosses a selected segment's `ICON` fill (1.1:1 there without
   them).
   egui gives such a control the focus from Tab or a request (assistive

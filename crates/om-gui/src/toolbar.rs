@@ -15,7 +15,7 @@ use crate::app::{steps, Action, FindState, LayoutTool, Mode};
 use crate::icons::{self, Icon};
 use crate::session::Session;
 use crate::theme;
-use crate::widgets::{self, toolbar_button, TOOLBAR_ICON_Y};
+use crate::widgets::{self, toolbar_button, toolbar_button_ringed, ToolbarRing, TOOLBAR_ICON_Y};
 
 /// Mutable toolbar state owned by the app.
 #[derive(Default)]
@@ -586,7 +586,7 @@ fn layout(ui: &mut Ui, bar: Rect, context: &ToolbarContext<'_>, actions: &mut Ve
         ui.painter().rect_filled(
             Rect::from_center_size(
                 pos2(bar.left() + 31.0, bar.top() + TOOLBAR_ICON_Y),
-                vec2(32.0, 22.0),
+                widgets::TOOLBAR_HIGHLIGHT,
             ),
             CornerRadius::same(5),
             theme::HOVER_FILL,
@@ -646,16 +646,31 @@ fn layout(ui: &mut Ui, bar: Rect, context: &ToolbarContext<'_>, actions: &mut Ve
         }
     }
 
-    let manage = toolbar_button(
+    // In a narrow window the palette runs into Manage's column, and below
+    // about 880 pt into Inspector's. A ring around such a column would
+    // cross the palette's last caption, so the button rings only its glyph,
+    // above the captions. The palette's captions end half a gap (2 pt or
+    // more) before `x`; a column's ring reaches the column's edge.
+    let palette_end = x;
+    let ring = |column: Rect| {
+        if palette_end + 1.0 > column.left() {
+            ToolbarRing::Glyph
+        } else {
+            ToolbarRing::Column
+        }
+    };
+    let manage = Rect::from_center_size(
+        pos2(bar.right() - 112.0, bar.center().y),
+        vec2(56.0, bar.height()),
+    );
+    let manage = toolbar_button_ringed(
         ui,
-        Rect::from_center_size(
-            pos2(bar.right() - 112.0, bar.center().y),
-            vec2(56.0, bar.height()),
-        ),
+        manage,
         Icon::Manage,
         "Manage",
         context.design,
         true,
+        ring(manage),
     );
     egui::Popup::menu(&manage)
         .style(theme::menu_popup_style)
@@ -670,12 +685,22 @@ fn layout(ui: &mut Ui, bar: Rect, context: &ToolbarContext<'_>, actions: &mut Ve
     if context.inspector {
         let highlight = Rect::from_center_size(
             pos2(inspector.center().x, bar.top() + TOOLBAR_ICON_Y),
-            vec2(32.0, 22.0),
+            widgets::TOOLBAR_HIGHLIGHT,
         );
         ui.painter()
             .rect_filled(highlight, CornerRadius::same(5), theme::HOVER_FILL);
     }
-    if toolbar_button(ui, inspector, Icon::Inspector, "Inspector", true, false).clicked() {
+    if toolbar_button_ringed(
+        ui,
+        inspector,
+        Icon::Inspector,
+        "Inspector",
+        true,
+        false,
+        ring(inspector),
+    )
+    .clicked()
+    {
         actions.push(Action::ToggleInspector);
     }
 }

@@ -448,3 +448,103 @@ fn omit_multiple_asks_how_many_records_to_omit() {
     app.get_by_label("Found (Unsorted)");
     assert!(app.state().error().is_none(), "{:?}", app.state().error());
 }
+
+/// A focused chrome control's ring paints only its bar's own surface: not
+/// a caption or glyph, not the layout bar's rules. Layout mode's
+/// tool palette runs into Manage's column at 946 pt; the layout bar leaves
+/// 4.5 pt above and below its 16 pt controls.
+#[test]
+fn focus_rings_paint_only_their_bars_surface() {
+    // `theme::TOOLBAR_BG` and `theme::LAYOUT_BAR_BG`.
+    const TOOLBAR: [u8; 3] = [0xF4, 0xF4, 0xF4];
+    const LAYOUT_BAR: [u8; 3] = [0xDE, 0xDE, 0xDF];
+    let mut faults = Vec::new();
+    for (width, pixels_per_point) in [(946.0, 1.0), (946.0, 2.0), (1060.0, 1.0), (1060.0, 2.0)] {
+        common::use_svg_worker();
+        let mut app = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(width, 600.0))
+            .with_pixels_per_point(pixels_per_point)
+            .renderer(common::renderer())
+            .build_eframe(|_| {
+                om_gui::OpenMakerApp::new(Box::new(om_data::mock::MockProvider::new()))
+            });
+        connect_to_mock(&mut app);
+        assert_eq!(app.ctx.content_rect().width(), width);
+        let mut check = |app: &mut common::App, label, surface, inside| {
+            if let Err(fault) = ring_on_surface(app, label, surface, inside) {
+                faults.push(format!("{width} pt at {pixels_per_point}x: {fault}"));
+            }
+        };
+        // A layout bar control's ring may cover the control's own edge.
+        for label in ["Layout", "Preview", "Edit Layout", "List View"] {
+            let control = app.get_by_label(label).rect();
+            check(&mut app, label, LAYOUT_BAR, control);
+        }
+        click(&mut app, "Find");
+        // A segment's, its neighbour's edge too.
+        let control = app.get_by_label("Include").rect();
+        let control = control.union(app.get_by_label("Omit").rect());
+        check(&mut app, "Omit", LAYOUT_BAR, control);
+        click(&mut app, "Cancel Find");
+        click(&mut app, "Edit Layout");
+        for label in ["New Layout / Report", "Manage", "Inspector"] {
+            check(&mut app, label, TOOLBAR, egui::Rect::NOTHING);
+        }
+    }
+    assert!(faults.is_empty(), "{}", faults.join("\n"));
+}
+
+/// Focus `label` and compare the window with the one rendered before:
+/// every pixel the ring paints outside `inside` (the part of the control
+/// it may cover) was `surface`, and so were its neighbours outside
+/// `inside`, so the ring keeps a pixel of the surface between itself and
+/// anything else.
+fn ring_on_surface(
+    app: &mut common::App,
+    label: &str,
+    surface: [u8; 3],
+    inside: egui::Rect,
+) -> Result<(), String> {
+    let before = common::rendered(app);
+    app.get_by_label(label).focus();
+    let after = common::rendered(app);
+    if let Some(id) = app.ctx.memory(|memory| memory.focused()) {
+        app.ctx.memory_mut(|memory| memory.surrender_focus(id));
+    }
+    app.run_steps(2);
+    let ppp = app.ctx.pixels_per_point();
+    let inside = |x: u32, y: u32| {
+        let center = egui::pos2(x as f32 + 0.5, y as f32 + 0.5);
+        inside.contains(center / ppp)
+    };
+    let on_surface = |x: u32, y: u32| {
+        let pixel = before.get_pixel(x, y).0;
+        (0..3).all(|i| pixel[i].abs_diff(surface[i]) <= 8)
+    };
+    let (mut changed, mut covered) = (0, Vec::new());
+    for (x, y, pixel) in after.enumerate_pixels() {
+        // A tint of 16 or less (a ring's faintest antialiased edge) is not
+        // paint.
+        let was = before.get_pixel(x, y).0;
+        if (0..3).all(|i| pixel[i].abs_diff(was[i]) <= 16) || inside(x, y) {
+            continue;
+        }
+        changed += 1;
+        let near = (x.saturating_sub(1)..=x + 1)
+            .flat_map(|nx| (y.saturating_sub(1)..=y + 1).map(move |ny| (nx, ny)))
+            .filter(|&(nx, ny)| nx < before.width() && ny < before.height() && !inside(nx, ny));
+        if let Some((nx, ny)) = near.into_iter().find(|&(nx, ny)| !on_surface(nx, ny)) {
+            covered.push((nx, ny));
+        }
+    }
+    if changed == 0 {
+        return Err(format!("{label:?} draws no focus ring"));
+    }
+    match covered.first() {
+        None => Ok(()),
+        Some((x, y)) => Err(format!(
+            "{label:?}'s ring touches {} pixels besides its bar's surface, first at ({x}, {y}) px",
+            covered.len()
+        )),
+    }
+}
