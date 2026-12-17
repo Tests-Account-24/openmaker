@@ -4485,16 +4485,18 @@ fn local_new_record_keeps_utc_clock_samples_through_commit() {
     // again drew is saved only by a write that makes the same call (#2162).
     // SourceTime, a creation Timestamp, is cleared at New Record, so Stamp,
     // `Case ( SourceTime ; clock )`, has no sample. Code is blank for an
-    // empty or even Stamp and "Ship" for an odd one, and is checked always
-    // against a value list of a related file's field, which refuses any
-    // value (error 3). NoteStamp, `Case ( Notes::Body = "Hi" ; clock )`
+    // empty or even Stamp and "Ship" for an odd one or a Name of "No", and
+    // is checked always against a value list of a related file's field,
+    // which refuses any value (error 3). NoteStamp, `Case ( Notes::Body = "Hi" ; clock )`
     // through Topic = Notes::Body, reads a related record, so only a preview
-    // over the window's records and the commit compute it. The test gives
-    // the clock its samples, so a second draw decides otherwise.
+    // over the window's records and the commit compute it. NameStamp is
+    // `Case ( Name = "Hi" ; clock )`, replacing. The test gives the clock
+    // its samples, so a second draw decides otherwise.
     const SOURCE: u64 = 42;
     const STAMP: u64 = 43;
     const TOPIC: u64 = 44;
     const NOTE_STAMP: u64 = 45;
+    const NAME_STAMP: u64 = 46;
     const EVEN: i64 = 63_933_015_796_508;
     const ODD: i64 = EVEN + 1;
     const SET: &str = "12/16/2026 10:00:00 AM";
@@ -4505,23 +4507,28 @@ fn local_new_record_keeps_utc_clock_samples_through_commit() {
         names.add_field(TABLE, STAMP, "Stamp");
         names.add_field(TABLE, TOPIC, "Topic");
         names.add_field(TABLE, NOTE_STAMP, "NoteStamp");
+        names.add_field(TABLE, NAME_STAMP, "NameStamp");
         fixture::add_field(root, TABLE, SOURCE, "SourceTime", 1, 5, 2, 1, 0);
         fixture::add_field(root, TABLE, STAMP, "Stamp", 1, 2, 0, 8, 0);
         fixture::add_field(root, TABLE, TOPIC, "Topic", 1, 1, 0, 0, 0);
         fixture::add_field(root, TABLE, NOTE_STAMP, "NoteStamp", 1, 2, 0, 0x88, 0);
+        fixture::add_field(root, TABLE, NAME_STAMP, "NameStamp", 1, 2, 0, 0x88, 0);
         let clock = "Case ( SourceTime ; Get ( CurrentTimeUTCMilliseconds ) )";
         fixture::add_formula(root, &names, (TABLE, OCCURRENCE), STAMP, 5, clock);
         let notes = (fixture::NOTES_OCCURRENCE, fixture::BODY);
         fixture::add_relationship(root, 1, (OCCURRENCE, TOPIC), 0, notes);
         let noted = "Case ( Notes::Body = \"Hi\" ; Get ( CurrentTimeUTCMilliseconds ) )";
         fixture::add_formula(root, &names, (TABLE, OCCURRENCE), NOTE_STAMP, 5, noted);
+        let named = "Case ( Name = \"Hi\" ; Get ( CurrentTimeUTCMilliseconds ) )";
+        fixture::add_formula(root, &names, (TABLE, OCCURRENCE), NAME_STAMP, 5, named);
         fixture::code_in_list_of(root, NAME);
         let list = [&[0x21][..], &[5], &[5], &[2]];
         let mut definition = root.at(&list).unwrap().value.clone().unwrap();
         definition[5..8].copy_from_slice(&[0xd0, 0, 0x40]);
         root.put(&list, OwnedNode::leaf(Vec::new(), definition));
         fixture::set_field_options(root, TABLE, fixture::CODE, 0x88);
-        let code = "If ( IsEmpty ( Stamp ) or Mod ( Stamp ; 2 ) = 0 ; \"\" ; \"Ship\" )";
+        let code = "If ( Name <> \"No\" and ( IsEmpty ( Stamp ) or Mod ( Stamp ; 2 ) = 0 ) ; \
+                    \"\" ; \"Ship\" )";
         fixture::add_formula(root, &names, (TABLE, OCCURRENCE), fixture::CODE, 5, code);
     });
     folder.file("Peer.fmp12", PASSWORD, |_| {});
@@ -4660,16 +4667,55 @@ fn local_new_record_keeps_utc_clock_samples_through_commit() {
     assert_eq!(refused.code, Some(3), "{refused:?}");
     let retry = provider.write_record(&ScriptWrite {
         prepared: Some(prepared),
-        ..cleared
+        ..cleared.clone()
     });
     assert_eq!(om_data::rules::script_creation_utc_samples([]), [EVEN]);
     let retried = retry.unwrap().id;
+
+    // A preview computed again with Name "Hi" shows an even NameStamp. An
+    // attempt that computes NameStamp with no clock call leaves it for the
+    // next: one refused outside a transaction (Name "No" makes Code
+    // "Ship"), and one held with Name "Other", then reverted. The request
+    // shown, written again, saves the NameStamp shown and draws nothing
+    // (#2162's review).
+    let named = |prepared, name: &str| ScriptWrite {
+        prepared,
+        cells: [(SOURCE, None), (NAME, Some(name.to_owned()))].into(),
+        typed: [SOURCE, NAME].into(),
+        ..request.clone()
+    };
+    let mut retried_shown = Vec::new();
+    for held in [false, true] {
+        let id = provider.preview_new_record(&cleared).unwrap().unwrap().id;
+        om_data::rules::script_creation_utc_samples([EVEN]);
+        let again = named(Some(id), "Hi");
+        let shown = provider.preview_new_record(&again).unwrap().unwrap();
+        assert_eq!(shown.values[&NAME_STAMP], Some(EVEN.to_string()));
+        om_data::rules::script_creation_utc_samples([ODD]);
+        if held {
+            provider.begin_record_commit().unwrap();
+            provider.write_record(&named(Some(id), "Other")).unwrap();
+            provider.revert_record_session().unwrap();
+        } else {
+            let refused = provider.write_record(&named(Some(id), "No")).unwrap_err();
+            assert_eq!(refused.code, Some(3), "{refused:?}");
+        }
+        let record = provider.write_record(&again).unwrap().id;
+        let unused = om_data::rules::script_creation_utc_samples([]);
+        assert_eq!(unused, [ODD], "held {held}");
+        retried_shown.push(record);
+    }
     provider.close();
     let file = om_hbam::HbamFile::open(&path).unwrap();
     let records = file.records(TABLE).unwrap();
     let stored = records.iter().find(|r| r.id == retried as u64).unwrap();
     for field in [SOURCE, STAMP, fixture::CODE] {
         assert_eq!(stored.text(field).transpose().unwrap(), None, "{field}");
+    }
+    for record in retried_shown {
+        let stored = records.iter().find(|r| r.id == record as u64).unwrap();
+        let text = |field| stored.text(field).transpose().unwrap();
+        assert_eq!(text(NAME_STAMP), Some(EVEN.to_string()), "{record}");
     }
     for (held, case) in saved {
         let stored = records.iter().find(|r| r.id == held as u64).unwrap();

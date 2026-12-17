@@ -457,14 +457,16 @@ before the record commit writes it.
   a preview, never given the preview's number. Outside a transaction the
   write consumes the snapshot when it sends op71. A refusal before then
   leaves the snapshot available for a retry. The retry replays the
-  preview's clock samples, excluding any [drawn only by the refused
+  preview's clock samples, those it showed included, excluding any [drawn
+  only by the refused
   write](https://github.com/OpenMaker-Dev/openmaker/issues/2346).
   FileMaker Pro's behavior here is unmeasured. In a transaction the held
   record takes the serial numbers at New Record (`hold_new`) and keeps the
   clock, UUID and context for Commit Transaction, also when a later write
   of the transaction changes it (which gives only a record number, when it
-  gives one); a commit that submits uses the preview up, and a reverted or
-  refused one leaves it for the next attempt.
+  gives one). It draws into a copy of the preview's clock samples of its
+  own, so a commit that submits uses the preview up, and a reverted or
+  refused one leaves it, its samples as they were, for the next attempt.
 - **Op71 in a transaction.** The held write sends op71 as New Record does;
   a formula the preview left out is refused by Commit Transaction, before
   op14 or op70, as for any held record (the id stays used).
@@ -1232,9 +1234,17 @@ them, and the record keeps what it drew only as what the window shows.
 The next evaluation of a field that can draw, by the write naming the
 preview, by its commit or by the next preview, takes the sample shown
 for each call it makes instead of drawing a new one, and drops the ones
-shown for calls it does not make. A field the write leaves to its
+shown for calls it does not make. A field left unevaluated because its
+inputs are all empty keeps the samples shown for it, and a later edit
+that makes the call takes them. A field whose calculation failed in the
+preview is left out of it, but the samples it drew are shown, and a
+write making the same call takes them. A field the write leaves to its
 commit, as one reading a related record, keeps the samples shown for it
-until the commit evaluates it. Pending reads and the kept stamp
+until the commit evaluates it. Each write naming the preview draws into a
+copy of the preview's samples of its own, which a held record keeps
+through its edits and commit: a refused write, or a held record reverted
+or refused at its commit, leaves the samples the preview drew and showed
+for the next attempt. Pending reads and the kept stamp
 described below never read a shown sample. So a change written as the
 window showed it stores the value shown, and a sample drawn only for a
 change that is never written is not saved: when the source of that stamp

@@ -448,7 +448,8 @@ pub(crate) fn kept_from_creation(created: &WriteContext, context: WriteContext) 
 
 /// The `Get ( CurrentTimeUTCMilliseconds )` samples one write of a record
 /// draws (#2032), in a private copy of the log the record keeps (a held new
-/// record's, a preview's, or a new record's fresh one). The write's
+/// record's, for one written from a preview a copy of the preview's of its
+/// own, or a new record's fresh one). The write's
 /// related-value-list check and the values the write holds compute with
 /// this one copy, so the check judges the values the write holds. The
 /// record keeps the samples only once the write succeeded
@@ -2098,7 +2099,17 @@ impl NativeProvider {
         if let Some(id) = record.and_then(|id| u64::try_from(id).ok()) {
             self.unpark(table.id, id);
         }
-        let context = self.origin_context(&plan, origin)?;
+        let mut context = self.origin_context(&plan, origin)?;
+        // A record written from a preview draws into a copy of the
+        // preview's clock samples of its own, which it keeps through its
+        // edits and commit: a reverted or refused attempt leaves the
+        // preview's samples, those it showed included, for the next one
+        // (#2162).
+        if prepared.is_some() {
+            if let Some(clock) = &mut context.creation_utc_clock {
+                *clock = clock.private_copy();
+            }
+        }
         let draws =
             self.preflight_held(&table, &plan, (record, prepared), cells, entry, &context)?;
         let held = match record {
