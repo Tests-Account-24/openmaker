@@ -373,11 +373,14 @@ impl Marks {
         // FileMaker kept the stored run when the measured history kept its
         // text. Its masked-out slots changed, which no reader shows. Runs
         // the evaluator joined are the same formatting.
-        if text == existing
-            && merged(&result, calculated_styles)
-                == merged(&own(stored, cell, existing), calculated_styles)
-        {
-            return Ok(None);
+        if text == existing {
+            let kept = own(stored, cell, existing);
+            if merged(&result, calculated_styles) == merged(&kept, calculated_styles) {
+                // Later formulas read the cell as stored, even where a
+                // script's value for it was read before (#1990).
+                self.set(cell, text, &kept);
+                return Ok(None);
+            }
         }
         if result
             .iter()

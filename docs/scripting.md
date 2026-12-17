@@ -739,9 +739,9 @@ and OnWindowTransaction, as FileMaker Server's engine answered them
 - Set Field keeps a color alone or a point size alone on new text of the
   current record's Text field, and the commit stores it as a
   calculation's result is stored. Other styles, and styled text into a
-  global (even its own value), a related or non-Text field (a container
-  among them) or inside a script's transaction, return 3 with the field
-  unchanged ([record-writes.md](record-writes.md),
+  global, a related field or portal row (even its own value), a non-Text
+  field (a container among them) or inside a script's transaction,
+  return 3 with the field unchanged ([record-writes.md](record-writes.md),
   [#1990](https://github.com/OpenMaker-Dev/openmaker/issues/1990),
   [#2390](https://github.com/OpenMaker-Dev/openmaker/issues/2390);
   inferred, FileMaker is unmeasured).

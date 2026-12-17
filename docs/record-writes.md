@@ -1494,8 +1494,9 @@ way, keep such a color or size on the current record's Text field
 commit stores the value's runs as it stores a calculation's result,
 under the same rules, and the formulas it computes after read the cell
 with them; an auto-entered value that replaces the text, such as a
-modification account name, replaces its runs too. A script's own reads
-before the commit see the text alone
+modification account name, replaces its runs too, and one that gives
+back the stored text leaves the stored runs, which later formulas read.
+A script's own reads before the commit see the text alone
 ([#2391](https://github.com/OpenMaker-Dev/openmaker/issues/2391)). The
 step returns 3 and leaves the field as it was for a style these rules
 refuse, for the stored text in other styles, and for styled text into a
@@ -1503,10 +1504,12 @@ global, a related field or a non-Text field, a container field among
 them, or inside a script's transaction
 ([#2390](https://github.com/OpenMaker-Dev/openmaker/issues/2390)). A
 global's session value is text alone, so a styled global set to itself
-is refused too rather than stripped of its styles. The commit refuses
-styled text in a record of another file's table. Writing back the text
-and styles a record's cell stores leaves it as it is. Insert
-Calculated Result still stores its value's text alone
+is refused too rather than stripped of its styles. A related field or
+portal row's record is found only when the step writes it, so styled
+text there is refused even when that record already holds it. The commit
+refuses styled text in a record of another file's table. Writing back
+the text and styles the current record's cell stores leaves it as it is.
+Insert Calculated Result still stores its value's text alone
 ([#2389](https://github.com/OpenMaker-Dev/openmaker/issues/2389)).
 Claris documents that a field stores formatted text; that Set Field
 stores these runs as the calculations above do is inferred.

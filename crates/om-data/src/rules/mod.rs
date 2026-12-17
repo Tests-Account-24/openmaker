@@ -13419,6 +13419,59 @@ mod tests {
         assert_eq!(update(2).err().unwrap().code, Some(507));
     }
 
+    /// A replacing auto-entry that gives back its stored red text over a
+    /// script's blue value (#1990) leaves the cell as stored, and a later
+    /// formula reads the cell with its stored run, not plain.
+    #[test]
+    fn a_replacement_back_to_stored_text_keeps_its_runs_for_later_formulas() {
+        use om_calc::{CharStyle, Text};
+
+        const RED: u32 = 7;
+        let mut table = table();
+        table.fields.retain(|f| f.id == 1);
+        table.fields.extend([
+            field(2, FieldKind::Normal, DataType::Text, 0, 0x88, 0),
+            field(14, FieldKind::Calculation, DataType::Text, 0, 0, 0),
+        ]);
+        let formulas = [(2, 5, "Left ( Field1 ; 5 )"), (14, 5, "Field2 & Field1")];
+        let plan = plan_of(&table, &formulas, &[]).unwrap();
+        let red = WrittenStyle::Color(0xff_0000);
+        let stored = BTreeMap::from([
+            (1, StoredCell::Runs(vec![(0..5, RED)])),
+            (2, StoredCell::Runs(vec![(0..5, RED)])),
+            (14, StoredCell::Runs(vec![(0..10, RED)])),
+        ]);
+        let stored = StoredFormatting::new(stored, 100).with_calculated_styles([(RED, red)].into());
+        let colored = |text: &str, rgb| {
+            let style = CharStyle {
+                color: Some(rgb),
+                ..CharStyle::default()
+            };
+            Text::styled(text, style)
+        };
+        let mut env = environment();
+        env.context.stored_formatting = Some(stored);
+        env.context.styled = BTreeMap::from([
+            (1, colored("Apple!", 0xff_0000)),
+            (2, colored("Hello", 0xff)),
+        ]);
+        let existing = BTreeMap::from([
+            (1, "Apple".into()),
+            (2, "Apple".into()),
+            (14, "AppleApple".into()),
+        ]);
+        let changes = BTreeMap::from([(1, Some("Apple!".into())), (2, Some("Hello".into()))]);
+        let prepared = plan
+            .prepare(WriteMode::Update, &existing, &changes, &env)
+            .unwrap();
+        assert!(!prepared.formatting.contains_key(&2));
+        assert_eq!(decoded(&prepared, 14).as_deref(), Some("AppleApple!"));
+        assert_eq!(
+            prepared.formatting[&14],
+            [(0..5, Some(WrittenStyle::Stored(RED))), (5..11, Some(red))]
+        );
+    }
+
     /// A ladder of unstored calculations that each read both of the level
     /// below has 2^30 paths over 60 fields: planning a formula over its top
     /// follows each calculation once (a hostile file must not hang it), and
