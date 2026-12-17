@@ -4013,6 +4013,7 @@ impl WorkerHost<'_> {
             cells: draft.cells.clone(),
             fields: om_data::FieldChanges::new(),
             typed: draft.user_typed(),
+            entered: draft.user_entered(),
             skip_validation: false,
             privilege_set: set.clone(),
             record_number: numbers.get(&index).copied(),

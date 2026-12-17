@@ -401,6 +401,7 @@ fn a_lookup_through_a_tailored_index_does_not_clear_the_stored_value() {
         cells: cells.clone(),
         fields: Default::default(),
         typed: Default::default(),
+        entered: Default::default(),
         skip_validation: false,
         privilege_set: None,
         record_number: None,

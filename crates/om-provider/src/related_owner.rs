@@ -2011,12 +2011,15 @@ fn routed_write(
                 &table,
                 &plan,
                 (write.record, write.prepared, om_data::RecordCreation::Other),
-                (&cells, &write.typed),
+                (&cells, &write.typed, &write.entered),
                 write.skip_validation,
                 context,
             )
         }
-        None => owner.hold_script(wire, write.record, (&cells, &write.typed), owner_context),
+        None => {
+            let cells = (&cells, &write.typed, &write.entered);
+            owner.hold_script(wire, write.record, cells, owner_context)
+        }
     }
 }
 

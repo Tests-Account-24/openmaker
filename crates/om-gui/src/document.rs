@@ -4821,14 +4821,15 @@ fn paint_portal_web_viewers(
             object.kind(),
             ObjectKind::TabControl | ObjectKind::SlideControl
         ) {
-            let panels: Vec<_> = children
-                .iter()
-                .filter_map(|id| state.layout_cache.object(layout, *id))
-                .filter(|o| matches!(o.kind(), ObjectKind::TabPanel | ObjectKind::SlidePanel))
-                .collect();
-            let active = selected_panel(state, layout, object, &panels);
-            let panel_ids: Vec<u64> = panels.iter().map(|p| p.id).collect();
-            children.retain(|id| !panel_ids.contains(id) || *id == active);
+            // Only the front panel draws, as in `paint_object`. A listed
+            // panel that is not the control's own can never be the front.
+            let active = selected_panel(state, layout, object);
+            children.retain(|&id| {
+                Some(id) == active
+                    || !state.layout_cache.object(layout, id).is_some_and(|o| {
+                        matches!(o.kind(), ObjectKind::TabPanel | ObjectKind::SlidePanel)
+                    })
+            });
         }
         pending.extend(children.iter().rev().map(|&child| (child, depth + 1)));
     }
@@ -6216,16 +6217,13 @@ fn paint_object_repetition(
             return;
         }
         ObjectKind::TabControl | ObjectKind::SlideControl => {
-            let panels: Vec<_> = object
-                .children
-                .iter()
-                .filter_map(|id| state.layout_cache.object(layout, *id))
-                .filter(|o| matches!(o.kind(), ObjectKind::TabPanel | ObjectKind::SlidePanel))
-                .collect();
+            let panels: Vec<_> = om_layout::panels::control_panels(object, |id| {
+                state.layout_cache.object(layout, id)
+            })
+            .collect();
             // Drawing a default is not a change of selection. Inserting
             // it in the map would expire session calculations on first paint.
-            let active = selected_panel(state, layout, object, &panels);
-            let mut selected = active;
+            let active = selected_panel(state, layout, object);
             let clip = ui.clip_rect();
             let contents = if !finding && object.kind() == ObjectKind::SlideControl {
                 slide::paint_contents(ui, layout, object, rect)
@@ -6235,10 +6233,11 @@ fn paint_object_repetition(
             if let Some(contents) = contents {
                 ui.set_clip_rect(clip.intersect(contents));
             }
+            // A listed panel that is not one of `panels` never draws.
             for &child in &object.children {
                 if state.layout_cache.object(layout, child).is_some_and(|o| {
                     matches!(o.kind(), ObjectKind::TabPanel | ObjectKind::SlidePanel)
-                }) && child != active
+                }) && Some(child) != active
                 {
                     continue;
                 }
@@ -6260,6 +6259,12 @@ fn paint_object_repetition(
             if contents.is_some() {
                 ui.set_clip_rect(clip);
             }
+            // With no front panel the control has no panels of its own, so
+            // there are no tabs or dots to draw.
+            let Some(active) = active else {
+                return;
+            };
+            let mut selected = active;
             if object.kind() == ObjectKind::TabControl {
                 let focus_record = session
                     .current_record()
@@ -10182,18 +10187,14 @@ fn svg_root_content_offset(svg: &str) -> Option<usize> {
     }
 }
 
-fn selected_panel(
-    state: &DocumentState,
-    layout: &Layout,
-    control: &LayoutObject,
-    panels: &[&LayoutObject],
-) -> u64 {
+/// None when the control has no panels of its own. Not 0: a decoded
+/// object can have id 0, and it may be another control's panel.
+fn selected_panel(state: &DocumentState, layout: &Layout, control: &LayoutObject) -> Option<u64> {
     om_data::host::layout_objects::window_panel(
         control,
         state.panels.get(&(layout.id, control.id)).copied(),
-        panels.iter().map(|p| p.id),
+        |id| state.layout_cache.object(layout, id),
     )
-    .unwrap_or(0)
 }
 
 fn tab_headers(

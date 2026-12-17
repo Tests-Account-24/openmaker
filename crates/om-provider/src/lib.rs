@@ -4625,7 +4625,7 @@ impl DataProvider for NativeProvider {
             self.script_native_record(
                 table,
                 Some(id),
-                (&cells, &BTreeSet::new()),
+                (&cells, &BTreeSet::new(), &BTreeSet::new()),
                 false,
                 records::Origin {
                     layout: Some(layout_id),
@@ -4849,7 +4849,7 @@ impl DataProvider for NativeProvider {
                     &table,
                     &plan,
                     (write.record, prepared, om_data::RecordCreation::Other),
-                    (&cells, &write.typed),
+                    (&cells, &write.typed, &write.entered),
                     write.skip_validation,
                     context,
                 )
@@ -4871,7 +4871,7 @@ impl DataProvider for NativeProvider {
         let record = self.script_native_record(
             table,
             write.record,
-            (&cells, &write.typed),
+            (&cells, &write.typed, &write.entered),
             write.skip_validation,
             records::Origin {
                 layout: Some(write.layout),

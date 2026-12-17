@@ -2,11 +2,12 @@
 //! "Supported cURL options" that apply to HTTP: `-X`, `-H`, `-d`,
 //! `--data-ascii`, `--data-binary`, `--data-raw`, `--data-urlencode`, `-u`,
 //! `-L`, `-I`, `-D`, `-A`, `-e`, `-m`, `--connect-timeout`, `-S`, `-f`.
-//! A FileMaker variable stands in for a file (`-d @$data`, `-D $headers`);
-//! the runtime reads the named variables before the request and sets the
-//! written ones after it. A variable is sent as its text in the file's
-//! formats, as `GetAsText` gives it. Other options are ignored, as
-//! FileMaker ignores unsupported ones.
+//! A FileMaker variable stands in for a file (`-d @$data`, `-D $headers`,
+//! a repetition `$v[2]`, `om_scripts::runtime::curl`); the runtime reads the
+//! named variables before the request and sets the written ones after it.
+//! A variable is sent as its text in the file's formats, as `GetAsText`
+//! gives it. Other options are ignored, as FileMaker ignores unsupported
+//! ones.
 //!
 //! Errors are Claris's codes: 1626 protocol not supported, 1627
 //! authentication failed (a 401 without `--show-error`), 1628 SSL, 1629
@@ -14,8 +15,10 @@
 //! `--show-error`, any status of 400 or more), 1634 certificate
 //! verification. Other statuses are not errors; the body is the result.
 //! A request whose option values would split it (a method or header with
-//! CR or LF, framing headers that disagree with the body) or whose data
-//! names a container variable is not sent: 3 ([`fetch`]).
+//! CR or LF, framing headers that disagree with the body), whose data names
+//! a container variable or reads more than 256 MiB of variables, or which
+//! names a variable the runtime could not resolve or a file is not sent: 3
+//! ([`fetch`]).
 //!
 //! The response becomes its target's value ([`response`]): text, or, into
 //! a container field (or a variable with `--FM-return-container-variable`)
@@ -29,13 +32,17 @@
 //!
 //! Shared by the desktop client and OpenMaker Server.
 
+use std::borrow::Cow;
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicU8, AtomicUsize, Ordering};
 use std::sync::{mpsc, Arc};
 use std::time::{Duration, Instant};
 
-use om_calc::{Container, Ctx, Date, Locale, Value};
+use om_calc::eval::Repetition;
+use om_calc::{Container, Locale, Value};
 
 mod smtp;
+use om_scripts::runtime::curl::{self, percent};
 use om_scripts::runtime::{ErrorCode, UrlRequest, UrlResponse};
 pub use smtp::{
     send_smtp, smtp_parts, Account as SmtpAccount, Auth as SmtpAuth, Message as SmtpMessage,
@@ -85,8 +92,15 @@ struct Options {
     /// data.
     container: bool,
     /// A data option names a variable holding a container, which the
-    /// request does not send ([`value_text`]).
+    /// request does not send (`curl::data_text`).
     container_data: bool,
+    /// An option names a variable the runtime did not resolve
+    /// (`om_scripts::runtime::curl::variable`: `$v[$i]`) or, after `@` in
+    /// `--data-urlencode`, a file, which the request cannot send or write.
+    unresolved: bool,
+    /// The variables the data reads add more than `curl::MAX_DATA` bytes
+    /// as sent; the options are read no further.
+    too_large: bool,
 }
 
 /// A transfer's outcome, before it becomes a value ([`response`]).
@@ -260,8 +274,10 @@ pub const MAX_FILE: u64 = MAX_BODY;
 /// all slots are held, a new transfer fails at once with 1631.
 ///
 /// A request is refused with 3 before anything is sent when its option
-/// values would split it (`check_request`) or its data names a variable
-/// holding a container (`value_text`).
+/// values would split it (`check_request`), its data names a variable
+/// holding a container (`curl::data_text`), an option names a variable the
+/// runtime did not resolve or a file, or the variables its data reads add
+/// more than `curl::MAX_DATA` bytes (`parse_options`).
 pub fn fetch(
     request: &UrlRequest,
     deadline: Option<Instant>,
@@ -300,6 +316,9 @@ pub fn fetch(
         )
         .timeout(limit)
         .build();
+    if options.container_data || options.unresolved || options.too_large {
+        return Err(ErrorCode::UNAVAILABLE);
+    }
     let body = (!options.data.is_empty()).then(|| options.data.join("&"));
     let method = options.method.clone().unwrap_or_else(|| {
         if options.head {
@@ -310,9 +329,6 @@ pub fn fetch(
             "GET".into()
         }
     });
-    if options.container_data {
-        return Err(ErrorCode::UNAVAILABLE);
-    }
     check_request(
         &method,
         &options.headers,
@@ -587,160 +603,119 @@ fn transport_error(error: &ureq::Transport) -> ErrorCode {
     })
 }
 
-/// Split cURL options as a shell would: whitespace separates, `"..."` and
-/// `'...'` quote, a backslash escapes the next character.
-fn tokens(options: &str) -> Vec<String> {
-    let mut out = Vec::new();
-    let mut current = String::new();
-    let mut started = false;
-    let mut quote: Option<char> = None;
-    let mut chars = options.chars();
-    while let Some(c) = chars.next() {
-        match (c, quote) {
-            ('\\', q) if q != Some('\'') => {
-                if let Some(next) = chars.next() {
-                    current.push(next);
-                    started = true;
-                }
-            }
-            (c, Some(q)) if c == q => quote = None,
-            (c, Some(_)) => current.push(c),
-            ('"' | '\'', None) => {
-                quote = Some(c);
-                started = true;
-            }
-            (c, None) if c.is_whitespace() => {
-                if started {
-                    out.push(std::mem::take(&mut current));
-                    started = false;
-                }
-            }
-            (c, None) => {
-                current.push(c);
-                started = true;
-            }
-        }
-    }
-    if started {
-        out.push(current);
-    }
-    out
+fn parse_options(
+    options: &str,
+    variables: &[((String, Repetition), Value)],
+    locale: &Locale,
+) -> Options {
+    read_options(options, variables, locale, curl::MAX_DATA)
 }
 
-/// A variable's text, for `@$name` and `$name` values.
-fn variable<'a>(variables: &'a [(String, Value)], name: &str) -> Option<&'a Value> {
-    variables.iter().find(|(n, _)| n == name).map(|(_, v)| v)
-}
-
-/// The text a variable's value is sent as: its text form in the file's
-/// formats, as `GetAsText` gives it (`42`, `12/16/2026`; a field's stored
-/// number, date or time as the text it stored). Claris documents
-/// `@$variable` as the variable's contents; the text FileMaker sends for
-/// a number, date or time is unmeasured. A container is `None`: what
-/// FileMaker sends for one is unmeasured too, so OpenMaker sends neither
-/// its name nor its data but refuses the request (3, [`fetch`]).
-fn value_text(value: &Value, cx: &Ctx) -> Option<String> {
-    match value {
-        Value::Container(_) => None,
-        other => Some(other.to_text(cx).into_string()),
-    }
-}
-
-fn parse_options(options: &str, variables: &[(String, Value)], locale: &Locale) -> Options {
-    // A value's text form does not depend on the day.
-    let today = Date::from_day(1).expect("day 1 is a date");
-    let cx = Ctx::new(locale, today);
+/// [`parse_options`], the variables the data reads adding at most `limit`
+/// bytes as sent.
+fn read_options(
+    options: &str,
+    variables: &[((String, Repetition), Value)],
+    locale: &Locale,
+    limit: usize,
+) -> Options {
     let mut out = Options::default();
-    // The text `@$name` stands for; empty for a variable that is not set.
-    let content = |name: &str, out: &mut Options| match variable(variables, name) {
-        None => String::new(),
-        Some(value) => value_text(value, &cx).unwrap_or_else(|| {
+    let values: HashMap<&(String, Repetition), &Value> =
+        variables.iter().map(|(key, value)| (key, value)).collect();
+    // The text `@$name` stands for, percent-encoded for `--data-urlencode`
+    // (`encoded`). The runtime reads every reference that names a variable,
+    // empty when it is not set; one it has no value for, or a file, cannot
+    // be sent. Each variable's text is borrowed where it is stored or
+    // formatted once, and each use is charged what it adds before it is
+    // copied.
+    let mut texts: HashMap<&(String, Repetition), Option<Cow<str>>> = HashMap::new();
+    let mut size = 0usize;
+    let mut content = |source: &str, encoded: bool, out: &mut Options| {
+        let Some((&key, &value)) = curl::key(source).and_then(|key| values.get_key_value(&key))
+        else {
+            out.unresolved = true;
+            return String::new();
+        };
+        let text = texts
+            .entry(key)
+            .or_insert_with(|| curl::data_text(value, locale));
+        let Some(text) = text.as_deref() else {
             out.container_data = true;
-            String::new()
-        }),
+            return String::new();
+        };
+        size = size.saturating_add(curl::sent_size(text, encoded));
+        if size > limit {
+            out.too_large = true;
+            return String::new();
+        }
+        if encoded {
+            percent(text)
+        } else {
+            text.to_owned()
+        }
     };
-    let mut args = tokens(options).into_iter();
-    while let Some(arg) = args.next() {
-        // `--opt=value` is not cURL syntax; options take the next word.
-        let mut value = || args.next().unwrap_or_default();
+    for (arg, value) in curl::arguments(options) {
+        if out.too_large {
+            break;
+        }
+        let source = curl::data_source(&arg, &value);
         match arg.as_str() {
-            "-X" | "--request" => out.method = Some(value().to_ascii_uppercase()),
+            "-X" | "--request" => out.method = Some(value.to_ascii_uppercase()),
             "-H" | "--header" => {
-                let header = value();
-                if let Some((name, val)) = header.split_once(':') {
+                if let Some((name, val)) = value.split_once(':') {
                     out.headers
                         .push((name.trim().to_owned(), val.trim().to_owned()));
                 }
             }
+            // `@$var` stands for the variable's content; anything else is
+            // literal.
             "-d" | "--data" | "--data-ascii" | "--data-binary" => {
-                let v = value();
-                // `@$var` stands for the variable's content; anything else
-                // is literal.
-                let data = match v.strip_prefix('@') {
-                    Some(name) if name.starts_with('$') => content(name, &mut out),
-                    _ => v,
+                let data = match source {
+                    Some((_, reference)) => content(reference, false, &mut out),
+                    None => value,
                 };
                 out.data.push(data);
             }
-            "--data-raw" => out.data.push(value()),
+            "--data-raw" => out.data.push(value),
+            // `name=content`, `content`, or `name@$var`; `name@file` names a
+            // file, which is not read.
             "--data-urlencode" => {
-                let v = value();
-                let encoded = match v.split_once('=') {
-                    Some((name, content)) if !name.contains('@') => {
-                        if name.is_empty() {
-                            percent(content)
-                        } else {
-                            format!("{name}={}", percent(content))
-                        }
-                    }
-                    _ => match v.split_once('@') {
-                        Some((name, var)) => {
-                            let content = content(var, &mut out);
-                            if name.is_empty() {
-                                percent(&content)
-                            } else {
-                                format!("{name}={}", percent(&content))
-                            }
-                        }
-                        None => percent(&v),
+                let (name, encoded) = match source {
+                    Some((name, source)) => (name, content(source, true, &mut out)),
+                    None => match value.split_once('=') {
+                        Some((name, content)) => (name, percent(content)),
+                        None => ("", percent(&value)),
                     },
                 };
-                out.data.push(encoded);
+                out.data.push(if name.is_empty() {
+                    encoded
+                } else {
+                    format!("{name}={encoded}")
+                });
             }
-            "-u" | "--user" => out.user = Some(value()),
+            "-u" | "--user" => out.user = Some(value),
             "-L" | "--location" | "--location-trusted" => out.location = true,
             "-I" | "--head" => out.head = true,
+            // The same reading step 160 writes the headers by.
             "-D" | "--dump-header" => {
-                let v = value();
-                if v.starts_with('$') {
-                    out.dump_header = Some(v);
+                if value.starts_with('$') {
+                    match curl::variable(&value) {
+                        Some(_) => out.dump_header = Some(value),
+                        None => out.unresolved = true,
+                    }
                 }
             }
-            "-A" | "--user-agent" => out.headers.push(("User-Agent".into(), value())),
+            "-A" | "--user-agent" => out.headers.push(("User-Agent".into(), value)),
             "-e" | "--referer" => {
-                let v = value();
-                let v = v.strip_suffix(";auto").unwrap_or(&v).to_owned();
+                let v = value.strip_suffix(";auto").unwrap_or(&value).to_owned();
                 out.headers.push(("Referer".into(), v));
             }
-            "-m" | "--max-time" => out.max_time = value().parse().ok(),
-            "--connect-timeout" => out.connect_timeout = value().parse().ok(),
+            "-m" | "--max-time" => out.max_time = value.parse().ok(),
+            "--connect-timeout" => out.connect_timeout = value.parse().ok(),
             "-S" | "--show-error" => out.show_error = true,
             "-f" | "--fail" => out.fail = true,
             "--FM-return-container-variable" => out.container = true,
             _ => {}
-        }
-    }
-    out
-}
-
-/// Percent-encode everything but unreserved characters (`--data-urlencode`).
-fn percent(text: &str) -> String {
-    let mut out = String::new();
-    for byte in text.bytes() {
-        if byte.is_ascii_alphanumeric() || b"-._~".contains(&byte) {
-            out.push(byte as char);
-        } else {
-            out.push_str(&format!("%{byte:02X}"));
         }
     }
     out
@@ -934,6 +909,7 @@ fn base64(bytes: &[u8]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use om_calc::Date;
 
     #[test]
     fn mailto_urls_encode_each_part_as_rfc_6068_asks() {
@@ -1001,7 +977,9 @@ mod tests {
     #[test]
     fn options_parse_with_quotes_and_variables() {
         let en = Locale::en_us();
-        let vars = vec![("$body".to_owned(), Value::text("{\"a\":1}"))];
+        // What step 160 sends: each variable once, by `curl::key`.
+        let var = |reference: &str, value| (curl::key(reference).unwrap(), value);
+        let vars = vec![var("$body", Value::text("{\"a\":1}"))];
         let options = parse_options(
             r#"-X put --header "Content-Type: application/json" -d @$body -D $$h -L --data-urlencode "q=a b""#,
             &vars,
@@ -1015,25 +993,21 @@ mod tests {
         assert_eq!(options.data, ["{\"a\":1}", "q=a%20b"]);
         assert_eq!(options.dump_header.as_deref(), Some("$$h"));
         assert!(options.location);
-        assert_eq!(tokens(r#"-d "say \"hi\"""#), ["-d", "say \"hi\""]);
         // A field's stored time is sent as the text it stored.
         let at = om_calc::Time::from_micros(48_600_000_000, om_calc::TimeStyle::TimeOfDay);
-        let vars = vec![(
-            "$t".to_owned(),
+        let vars = vec![var(
+            "$t",
             Value::TimeText(at, om_calc::Text::plain("13:30")),
         )];
         assert_eq!(parse_options("-d @$t", &vars, &en).data, ["13:30"]);
         // Other values are sent as `GetAsText` gives them in the file's
         // formats; container data is not sent (#1954).
         let vars = vec![
-            ("$n".to_owned(), Value::number(42)),
-            (
-                "$d".to_owned(),
-                Value::Date(Date::from_ymd(2026, 12, 16).unwrap()),
-            ),
+            var("$n", Value::number(42)),
+            var("$d", Value::Date(Date::from_ymd(2026, 12, 16).unwrap())),
             // `Time ( 13 ; 30 ; 0 )`.
-            (
-                "$t".to_owned(),
+            var(
+                "$t",
                 Value::Time(om_calc::Time::from_micros(
                     48_600_000_000,
                     om_calc::TimeStyle::Elapsed,
@@ -1044,9 +1018,72 @@ mod tests {
         assert_eq!(options.data, ["42", "d=12%2F16%2F2026", "13:30:00"]);
         assert!(!options.container_data);
         let png = om_calc::functions::typed_file("a.png", "a.png", vec![1, 2], None);
-        let vars = vec![("$c".to_owned(), Value::Container(png))];
+        let vars = vec![var("$c", Value::Container(png))];
         assert!(parse_options("-d @$c", &vars, &en).container_data);
         assert!(parse_options("--data-urlencode c@$c", &vars, &en).container_data);
+        // A repetition in any spelling, a quoted name with a space, a
+        // global and an empty variable.
+        let vars = vec![
+            var("$v[2]", Value::number(42)),
+            var("$my file", Value::text("a b")),
+            var("$$g", Value::text("g")),
+            var("$e", Value::empty_text()),
+        ];
+        let options = parse_options(
+            r#"-d before -d @$v[2] --data-urlencode n@$V[2.5] -d "@$my file" -d @$$g -d @$e -d after -D $h[2]"#,
+            &vars,
+            &en,
+        );
+        assert_eq!(
+            options.data,
+            ["before", "42", "n=42", "a b", "g", "", "after"]
+        );
+        assert_eq!(options.dump_header.as_deref(), Some("$h[2]"));
+        assert!(!options.unresolved);
+        // A header target is a name taken whole before a repetition.
+        let options = parse_options(r#"-D "$request and response""#, &[], &en);
+        assert_eq!(
+            options.dump_header.as_deref(),
+            Some("$request and response")
+        );
+        // What the runtime could not resolve, or a file, is refused (3,
+        // `fetch`) rather than sent as empty data.
+        for unresolved in [
+            "-d @$v[2]",
+            "-d @$v[$i]",
+            "--data-urlencode n@$v[x]",
+            "--data-urlencode n@file",
+            "-D $h[$i]",
+            "-d @$body//extra",
+            "-D $$h//extra",
+        ] {
+            assert!(
+                parse_options(unresolved, &[], &en).unresolved,
+                "{unresolved}"
+            );
+        }
+        // Options that name no variable are sent as written.
+        let options = parse_options(
+            "-d @file -d $v -d price=5$ --data-raw @$v --data-urlencode n=a@b -H @$v",
+            &[],
+            &en,
+        );
+        assert_eq!(options.data, ["@file", "$v", "price=5$", "@$v", "n=a%40b"]);
+        assert!(!options.unresolved);
+        // The data's variables are charged as sent, against a small limit
+        // here: three spaces are nine bytes percent-encoded, a number its
+        // text. Past the limit the options are read no further.
+        let vars = vec![
+            var("$s", Value::text("   ")),
+            var("$n", Value::number(12345)),
+        ];
+        let read = |options: &str, limit| read_options(options, &vars, &en, limit);
+        assert!(!read("--data-urlencode @$s", 9).too_large);
+        assert!(read("--data-urlencode @$s", 8).too_large);
+        assert!(!read("-d @$n -d @$n", 10).too_large);
+        let options = read("-d @$n -d @$n -d @$n", 9);
+        assert!(options.too_large);
+        assert_eq!(options.data, ["12345", ""]);
     }
 
     #[test]
@@ -1269,6 +1306,8 @@ mod tests {
             "-X \"GET /a HTTP/1.1\r\nX-Injected: yes\r\n\r\nDELETE\"",
             "-H \"Content-Length: 0\" -d \"GET /b HTTP/1.1\r\nHost: x\r\n\r\n\"",
             "-H \"Transfer-Encoding: Chunked\" -d \"0\r\n\r\nGET /b HTTP/1.1\r\n\r\n\"",
+            // A reference the runtime gave no value for is not sent empty.
+            "-d before -d @$v[2] -d after",
         ] {
             let refused = fetch(&request(url.clone(), options), None, &mut || false);
             assert_eq!(refused.unwrap_err(), ErrorCode::UNAVAILABLE, "{options:?}");
