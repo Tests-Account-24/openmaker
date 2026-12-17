@@ -337,6 +337,53 @@ fn a_retained_edit_answers_to_the_version_its_window_showed() {
     provider.close();
 }
 
+#[test]
+fn an_unreadable_modification_count_only_blocks_changes_to_its_own_record() {
+    use om_hbam::{serial, slot::uint_segment, OwnedNode};
+
+    let mut root = fixture::tree(&[], true);
+    // Record 1 claims two bytes for a one-byte key. Record 2 has no
+    // count, as on a newly created record.
+    root.put(
+        &[
+            &uint_segment(fixture::TABLE),
+            &[5],
+            &serial::encode(1),
+            &[0xfc],
+        ],
+        OwnedNode::leaf(Vec::new(), vec![2, 1]),
+    );
+    let file = TempFile::from_tree("provider-page-count", &root);
+    let (port, _handle, ca_pem) = host(&file.0, Duration::from_secs(60));
+    let mut provider = open(port, &ca_pem, Duration::from_secs(30));
+    let layout = u32::try_from(LAYOUT).unwrap();
+    let page = provider.records(layout, 0, 10).unwrap();
+    assert_eq!(page.total, 2);
+    assert_eq!(page.records.len(), 2);
+    assert_eq!(first_value(&page, "Name").as_deref(), Some("Write tests"));
+    assert!(!page.versions.contains_key(&1));
+    assert_eq!(page.versions.get(&2), Some(&0));
+
+    // A lock reply of zero cannot make the unreadable count a baseline.
+    let refused = provider
+        .update_record(layout, 1, name("Overwrite"))
+        .unwrap_err();
+    assert_eq!(refused.code, Some(306));
+    let refused = provider.delete_record(layout, 1).unwrap_err();
+    assert_eq!(refused.code, Some(306));
+    assert!(provider.record_by_id(layout, 1).is_err());
+    provider.update_record(layout, 2, name("Saved")).unwrap();
+    let page = provider.records(layout, 0, 10).unwrap();
+    assert_eq!(first_value(&page, "Name").as_deref(), Some("Write tests"));
+    assert!(!page.versions.contains_key(&1));
+    assert_eq!(page.versions.get(&2), Some(&1));
+    assert_eq!(
+        first_value(&provider.record_by_id(layout, 2).unwrap(), "Name").as_deref(),
+        Some("Saved")
+    );
+    provider.close();
+}
+
 /// A draft with no accepted host version cannot borrow a newer backend
 /// observation. An explicit successful readback can establish its basis.
 #[test]

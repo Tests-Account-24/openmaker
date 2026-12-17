@@ -744,11 +744,10 @@ impl<'a> FileCalc<'a> {
         context: &Context,
     ) -> Result<Vec<String>, CalcError> {
         Ok(self
-            .list_entries(list, context, false, usize::MAX)?
-            .into_iter()
-            .flatten()
-            .map(|entry| entry.value)
-            .collect())
+            .list_entries(list, context, false, usize::MAX, |value, _, cx| {
+                value.to_text(cx).into_string()
+            })?
+            .unwrap_or_default())
     }
 
     /// The items of [`Self::value_list_items`], in the same order, each
@@ -764,19 +763,37 @@ impl<'a> FileCalc<'a> {
         context: &Context,
         limit: usize,
     ) -> Result<Option<Vec<ValueListEntry>>, CalcError> {
-        self.list_entries(list, context, true, limit)
+        self.list_entries(list, context, true, limit, |value, second, cx| {
+            let value = value.to_text(cx).into_string();
+            let label = second.map_or_else(|| value.clone(), |s| s.to_text(cx).into_string());
+            ValueListEntry { value, label }
+        })
+    }
+
+    /// [`Self::value_list_items`] before display formatting, or `None`
+    /// past `limit` items. Validation needs the same values the
+    /// list compared for equality, including a number's original spelling
+    /// and numeric value when its field belongs to another file.
+    pub fn typed_value_list_items(
+        &self,
+        list: &ValueList,
+        context: &Context,
+        limit: usize,
+    ) -> Result<Option<Vec<Value>>, CalcError> {
+        self.list_entries(list, context, false, limit, |value, _, _| value)
     }
 
     /// The list's items, or `None` past `limit` of them; with `labels`, a
     /// second-field display reads the second field too (`ValueListItems`
     /// never needs it).
-    fn list_entries(
+    fn list_entries<T>(
         &self,
         list: &ValueList,
         context: &Context,
         labels: bool,
         limit: usize,
-    ) -> Result<Option<Vec<ValueListEntry>>, CalcError> {
+        entry: impl Fn(Value, Option<Value>, &Ctx) -> T,
+    ) -> Result<Option<Vec<T>>, CalcError> {
         // In the formats of the file owning the list.
         let schema = self.schema;
         // A list the account's custom set gives no access has no items to
@@ -790,8 +807,9 @@ impl<'a> FileCalc<'a> {
         let cx = Ctx::new(locale, self.today);
         let (primary, secondary, start) = match &list.source {
             ValueSource::Custom(values) => {
-                let items: Vec<ValueListEntry> = ValueListEntry::custom_values(values)
-                    .map(ValueListEntry::same)
+                let items: Vec<_> = ValueListEntry::custom_values(values)
+                    .take(limit.saturating_add(1))
+                    .map(|s| entry(Value::text(s), None, &cx))
                     .collect();
                 return Ok((items.len() <= limit).then_some(items));
             }
@@ -951,12 +969,7 @@ impl<'a> FileCalc<'a> {
         Ok(Some(
             items
                 .into_iter()
-                .map(|(_, (_, value, second))| {
-                    let value = value.to_text(&cx).into_string();
-                    let label =
-                        second.map_or_else(|| value.clone(), |s| s.to_text(&cx).into_string());
-                    ValueListEntry { value, label }
-                })
+                .map(|(_, (_, value, second))| entry(value, second, &cx))
                 .collect(),
         ))
     }
@@ -1058,13 +1071,6 @@ impl ValueListEntry {
             .iter()
             .flat_map(|v| v.split(super::VALUE_SEPARATORS))
             .filter(|v| !v.is_empty())
-    }
-
-    fn same(value: &str) -> Self {
-        Self {
-            value: value.to_owned(),
-            label: value.to_owned(),
-        }
     }
 }
 

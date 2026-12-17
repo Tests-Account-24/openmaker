@@ -11,7 +11,7 @@ use om_layout::{Layout, ObjectKind, TextRun};
 
 use super::{
     color, layout_cache::LayoutCache, line, paint_box, paint_label_icon, paint_library_image,
-    paint_turned_text, rich_text, ButtonIconMode, LabelTurn, Session,
+    paint_styled_box, paint_turned_text, rich_text, ButtonIconMode, LabelTurn, Session,
 };
 
 pub(crate) struct Surface<'a> {
@@ -60,7 +60,8 @@ impl<'a> Surface<'a> {
                 continue;
             }
             let style = self.cache.part_style(self.layout, part, 1, 1);
-            paint_box(ui, rect, &style, ObjectKind::Rectangle);
+            let library = (self.cache, self.layout);
+            paint_styled_box(ui, library, rect, &style, ObjectKind::Rectangle);
         }
     }
 
@@ -332,6 +333,9 @@ impl<'a> Surface<'a> {
         if kind == ObjectKind::Popover
             && style.background.is_none()
             && (0..4).all(|side| super::border_width(&style, side).is_none())
+            && super::background_images(self.layout, &style, kind)
+                .next()
+                .is_none()
         {
             return false;
         }
@@ -339,7 +343,8 @@ impl<'a> Surface<'a> {
             line::paint(ui.painter(), rect, object.flags, &style);
             return true;
         }
-        paint_box(ui, rect, &style, kind);
+        let library = (self.cache, self.layout);
+        paint_styled_box(ui, library, rect, &LabelTurn::frame(object, &style), kind);
         if (web_viewer || matches!(kind, ObjectKind::Field | ObjectKind::Text))
             && !(0..4).any(|side| {
                 super::border_width(&style, side).is_some()

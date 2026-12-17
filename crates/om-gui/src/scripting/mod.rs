@@ -34,7 +34,7 @@ use om_data::runtime::{
 use om_data::{Calculation, FieldChanges, ScriptStep};
 
 pub(crate) use session::ScriptSession;
-pub(crate) use window::{Cells, DraftKey, InsertedEntry, RelatedDraft, Uncommitted};
+pub(crate) use window::{Cells, DraftKey, InsertedEntry, InsertedLine, RelatedDraft, Uncommitted};
 
 /// The window's view (View As: 1 Form, 2 List, 3 Table).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -649,6 +649,9 @@ impl ImportSourceDialog {
 /// chosen by path, absolute or relative to the Documents folder.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct ContainerFileDialog {
+    /// Insert Picture offers image filters in the Windows file dialog.
+    #[cfg(target_os = "windows")]
+    pub pictures: bool,
     /// The step's name: "Insert Picture", "Export Field Contents".
     pub title: String,
     /// The field, as `Table::Field`.
@@ -730,10 +733,10 @@ pub(crate) enum Answer {
     CloseWindow(Result<(), String>),
     /// Whether the target file's windows can close without losing a layout draft.
     CloseFile(Result<(), String>),
-    /// Continue a paused script from the window as the user left it.
-    Resume(Box<WindowState>),
-    /// The script's window when a pause ends, if still open.
-    PauseWindow(Option<Box<WindowState>>),
+    /// Continue from the chosen window, with its file's other windows.
+    Resume(Box<WindowState>, Vec<WindowState>),
+    /// The paused window, if still open, and its file's other windows.
+    PauseWindow(Option<Box<WindowState>>, Vec<WindowState>),
     /// Cancel with the paused window's edits, if it is still open.
     CancelPause(Option<Box<WindowState>>),
 }

@@ -536,6 +536,13 @@ pub trait CalcHost {
     /// variables (calc-values.md 8.3).
     fn variables(&mut self, scope: VarScope) -> &mut Variables;
 
+    /// A host guarding writes can remember an unavailable input across
+    /// calculations in one step. Assignments carry that fact to later
+    /// steps, which set the flag again only when they read the variable.
+    fn unavailable_input(&self) -> Option<&std::cell::Cell<bool>> {
+        None
+    }
+
     /// The key [`Self::variables`] stores variable `name` under for a
     /// formula solved in `context`. `$$` variables belong to the file that
     /// owns the formula (script-runtime.md 5.1), so a host keeping several

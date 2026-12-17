@@ -1,7 +1,7 @@
 //! A field validated against a related-values value list ("Include only
 //! related values starting from", file-metadata.md 6.4): the list is
 //! computed for the record as the write leaves it, through the calculation
-//! host's own list (`FileCalc::value_list_entries`, the choice path), and
+//! host's own list (`FileCalc::typed_value_list_items`, the choice path), and
 //! a changed value not among its values is refused (506) at the commit.
 //!
 //! The record's own place in its list is what F91 measured for a related
@@ -623,7 +623,7 @@ impl NativeProvider {
                 record: Some(record),
                 ..Context::default()
             };
-            let items = calc.value_list_entries(&list, &context, MAX_ITEMS);
+            let items = calc.typed_value_list_items(&list, &context, MAX_ITEMS);
             // A download that failed is the write's refusal, not the list's.
             let root_failure = root.as_ref().and_then(|(root, _, _, others)| {
                 root.take_failure()
@@ -652,9 +652,14 @@ impl NativeProvider {
                 };
                 om_data::rules::value_text_keys(def.language, file_language)
             });
+            let list_locale = schema
+                .value_list_context(list.id)
+                .map_or(&schema.locale, |file| &file.locale);
+            let list_cx = Ctx::new(list_locale, today);
             let mut found = false;
             for item in &items {
-                match om_data::rules::same_list_value(data_type, &item.value, &text, &cx, keys) {
+                let shown = item.to_text(&list_cx);
+                match om_data::rules::same_list_value(data_type, shown.as_str(), &text, &cx, keys) {
                     Some(true) => {
                         found = true;
                         break;
@@ -685,16 +690,13 @@ impl NativeProvider {
                         .and_then(|source| schema.table_context(source.id))
                         .map_or(&schema.locale, |file| &file.locale);
                     let listed_cx = Ctx::new(listed_locale, today);
-                    let list_locale = schema
-                        .value_list_context(list.id)
-                        .map_or(&schema.locale, |file| &file.locale);
-                    let list_cx = Ctx::new(list_locale, today);
                     let checked = om_data::host::stored_value(&text, listed_type, &listed_cx);
+                    // A stored number can retain its source file's decimal
+                    // separator. Reading its text in the list owner's locale
+                    // would change the number the list actually compared.
                     if items.iter().any(|item| {
-                        let listed =
-                            om_data::host::stored_value(&item.value, listed_type, &list_cx);
                         matches!(
-                            om_data::calc::ops::compare(&listed, &checked, &list_cx),
+                            om_data::calc::ops::compare(item, &checked, &list_cx),
                             om_data::calc::ops::Comparison::Ordered(std::cmp::Ordering::Equal)
                         )
                     }) {

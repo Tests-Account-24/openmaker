@@ -297,6 +297,9 @@ pub struct NativeProvider {
     /// The refusal of the Login [`Self::open_at`] last sent, for the
     /// provider that opened this one as a peer to remember.
     login_refusal: Option<DataError>,
+    /// The status the host refused the Open [`Self::open_at`] last sent
+    /// with ([`Self::refused_open`]).
+    refused_open: Option<u16>,
     /// Open a local file asking for an account, without File Options'
     /// "Log in using" ([`DataProvider::open_local_asking`]).
     ask_for_account: bool,
@@ -309,7 +312,8 @@ pub struct NativeProvider {
     host_version: String,
     /// The modification count of each record as last read, by (table,
     /// record), to refuse saving over another client's change.
-    mod_counts: BTreeMap<(u64, u64), u64>,
+    /// An entry with no count marks a record read with malformed metadata.
+    mod_counts: BTreeMap<(u64, u64), Option<u64>>,
     /// The checked version of a retained draft, by window, table and record.
     /// `None` means the draft has no accepted version: refuse its save
     /// until a successful explicit readback establishes one.
@@ -718,6 +722,7 @@ impl NativeProvider {
             desktop_owner: None,
             login_refusals: Default::default(),
             login_refusal: None,
+            refused_open: None,
             ask_for_account: false,
             password_change_due: None,
             privileges: privileges::CatalogPrivileges::default(),
@@ -2169,10 +2174,22 @@ impl NativeProvider {
     }
 
     fn saw_version(&mut self, key: (u64, u64), version: u64) {
-        self.mod_counts.insert(key, version);
+        self.mod_counts.insert(key, Some(version));
+    }
+
+    fn last_version(&self, key: (u64, u64)) -> Result<Option<u64>, DataError> {
+        match self.mod_counts.get(&key) {
+            Some(Some(version)) => Ok(Some(*version)),
+            Some(None) => Err(DataError::with_code(
+                306,
+                "This record's modification count is unreadable. The record cannot be changed.",
+            )),
+            None => Ok(None),
+        }
     }
 
     pub(crate) fn observed_version(&self, key: (u64, u64)) -> Result<Option<u64>, DataError> {
+        let last = self.last_version(key)?;
         match self.pinned.get(&(self.window, key.0, key.1)) {
             Some(Some(version)) => Ok(Some(*version)),
             Some(None) => Err(DataError::with_code(
@@ -2180,7 +2197,7 @@ impl NativeProvider {
                 "The version of the record shown when editing began is unavailable. \
                  Check the record before saving.",
             )),
-            None => Ok(self.mod_counts.get(&key).copied()),
+            None => Ok(last),
         }
     }
 
@@ -2192,7 +2209,7 @@ impl NativeProvider {
         let own = (self.window, key.0, key.1);
         match version {
             Some(version) => {
-                self.mod_counts.insert(key, version);
+                self.saw_version(key, version);
             }
             None => {
                 self.mod_counts.remove(&key);
@@ -2711,17 +2728,13 @@ impl NativeProvider {
             self.invalidate_calc_data();
         }
         self.invalidate_calc_notifications();
+        let mut page = record_page(rows.clone(), &table, found.len() as u64)?;
         let mut changed = false;
-        for row in &rows {
-            let key = (table.id, row.id);
-            let version = records::mod_count(row)?;
-            // A record changed since this client last saw it, whether or
-            // not a notification said so: what was read from it is stale.
-            changed |= self
-                .mod_counts
-                .get(&key)
-                .is_some_and(|seen| *seen != version);
-            self.saw_version(key, version);
+        for row in &page.records {
+            let version = page.versions.get(&row.id).copied();
+            let previous = self.mod_counts.insert((table.id, row.id as u64), version);
+            // Without a readable count we cannot reuse earlier calculations.
+            changed |= version.is_none() || previous.is_some_and(|seen| seen != version);
         }
         if changed {
             self.invalidate_calc_data();
@@ -2732,13 +2745,16 @@ impl NativeProvider {
             om_data::host::CalcData::default()
         };
         let all: Vec<u64> = all.iter().collect();
-        let mut page = record_page(rows.clone(), &table, found.len() as u64)?;
         let occurrence = layout_occurrence(&layout)?;
         let sets = calc::PageSets {
             all: &all,
             found: &found,
             kept,
         };
+        // Include the new rows before filling their unstored fields.
+        // Only the downloaded rows seed the provider's cache.
+        self.overlay_page(&table, &page_ids, &mut page);
+        self.overlay_routed(&table, &page_ids, &mut page);
         self.calc.page = self.calculate_page(
             occurrence,
             &table,
@@ -2747,8 +2763,6 @@ impl NativeProvider {
             &mut page,
             calculated_fields,
         )?;
-        self.overlay_page(&table, &page_ids, &mut page);
-        self.overlay_routed(&table, &page_ids, &mut page);
         Ok((page, summary))
     }
 }
@@ -2765,6 +2779,7 @@ impl NativeProvider {
         via: Via,
     ) -> Result<(), DataError> {
         self.login_refusal = None;
+        self.refused_open = None;
         let local = endpoint.local.is_some();
         // On demand, the layout and theme catalogs' indexes first, and each
         // member when a layout is first read or decoded, as FileMaker Pro 26
@@ -2836,19 +2851,19 @@ impl NativeProvider {
             let login = match joined.take() {
                 Some(login) => login,
                 None => {
-                    session
-                        .open_file(&connection.host, &connection.file)
-                        .map_err(|e| match session.refused_open().map(i32::from) {
-                            // Block New Users: FileMaker Pro's alert, with its
-                            // error (network-protocol.md 5.6.4, admin-console.md 9).
-                            Some(1638) => DataError::with_code(1638, HOST_BLOCKS_NEW_USERS),
-                            // FileMaker defers the install code check to Open.
-                            Some(CLIENT_LICENSE_REFUSED) if !local => DataError::with_code(
-                                CLIENT_LICENSE_REFUSED,
-                                format!("open hosted file: {e}"),
-                            ),
-                            _ => failure("open hosted file", e),
-                        })?;
+                    let opened = session.open_file(&connection.host, &connection.file);
+                    self.refused_open = session.refused_open();
+                    opened.map_err(|e| match self.refused_open.map(i32::from) {
+                        // Block New Users: FileMaker Pro's alert, with its
+                        // error (network-protocol.md 5.6.4, admin-console.md 9).
+                        Some(1638) => DataError::with_code(1638, HOST_BLOCKS_NEW_USERS),
+                        // FileMaker defers the install code check to Open.
+                        Some(CLIENT_LICENSE_REFUSED) if !local => DataError::with_code(
+                            CLIENT_LICENSE_REFUSED,
+                            format!("open hosted file: {e}"),
+                        ),
+                        _ => failure("open hosted file", e),
+                    })?;
                     canceled()?;
                     let (creation, file_node) = session
                         .fetch_status()
@@ -3221,6 +3236,15 @@ impl NativeProvider {
         self.open_catalog(connection, false)
     }
 
+    /// The status the host refused this provider's last Open with
+    /// ([`Session::refused_open`]), such as
+    /// [`om_protocol::OpenReply::FILE_NOT_FOUND`]: `None` after an Open it
+    /// accepted, one that failed before the host answered, or an open that
+    /// sent none.
+    pub fn refused_open(&self) -> Option<u16> {
+        self.refused_open
+    }
+
     fn open_catalog(&mut self, connection: &Connection, browse: bool) -> Result<(), DataError> {
         self.open_catalog_on(connection, browse, Via::Own)
     }
@@ -3591,13 +3615,12 @@ impl NativeProvider {
         if self.external.route(table).is_none() {
             self.require_delete(table, record_id)?;
         }
-        // The record this window's editing locked (`record.prepare_edit`)
-        // is deleted under that lock; a session holding more (a related
-        // record's write, container data) goes first, which lets it go.
+        // Delete under the edit lock. When the session holds other work,
+        // send only the deletion and discard the drafts after readback.
         if let Ok(record) = u64::try_from(record_id) {
             match self.session_edit(table, record) {
                 Some(true) => return self.delete_edited(table, record_id),
-                Some(false) => om_data::DataProvider::revert_record_session(self)?,
+                Some(false) => return self.delete_with_drafts(table, record),
                 None => {}
             }
         }
@@ -6627,6 +6650,9 @@ impl DataProvider for NativeProvider {
         self.scalar_refusal = None;
         self.recreated.clear();
         self.unrecreated.clear();
+        // Every open closes first, so an open that sends no Open (a missing
+        // name, a local file) does not report the last one's refusal.
+        self.refused_open = None;
     }
 }
 
@@ -7108,7 +7134,11 @@ fn record_page(
         .map(|row| {
             let id = i64::try_from(row.id)
                 .map_err(|_| DataError::new("A server record id exceeds the supported range."))?;
-            versions.insert(id, records::mod_count(&row)?);
+            // An absent count is a valid zero. Only omit a malformed one,
+            // so the record stays readable without a save baseline.
+            if let Ok(version) = records::mod_count(&row) {
+                versions.insert(id, version);
+            }
             Ok(Record {
                 id,
                 values: page_values(&row, table),
@@ -7194,13 +7224,12 @@ fn flatten_object(
     let Some(object) = store.get(id) else {
         return;
     };
-    let kind = object.kind();
-    let (selection, marquee, child_scope) = scope.visit(id, kind);
+    let (selection, marquee, child_scope) = scope.visit(object);
     let mut child_offset = offset;
     if let Some(rect) = &object.bounds {
         child_offset = (offset.0 + rect.left, offset.1 + rect.top);
         output.push(ObjectGeom {
-            kind_name: object_kind(kind),
+            kind_name: object_kind(object),
             rect: GeomRect {
                 top: rect.top + offset.1,
                 left: rect.left + offset.0,
@@ -7230,10 +7259,15 @@ fn flatten_object(
 }
 
 /// An object's type as FileMaker Pro names it in the Objects pane and
-/// Inspector.
-fn object_kind(kind: om_layout::ObjectKind) -> String {
+/// Inspector. Charts, web viewers and plug-in objects are all stored as
+/// external objects, told apart by their external type (layout-model.md
+/// 5.3). FileMaker's names for a chart and a plug-in object are
+/// unmeasured; "Plug-in Object", also for an external object of an
+/// unknown type, is OpenMaker's choice.
+fn object_kind(object: &om_layout::LayoutObject) -> String {
+    use om_data::layout_selection::ExternalType;
     use om_layout::ObjectKind::*;
-    match kind {
+    match object.kind() {
         Field => "Field",
         Text => "Text",
         Graphic => "Graphic",
@@ -7246,9 +7280,11 @@ fn object_kind(kind: om_layout::ObjectKind) -> String {
         Button => "Button",
         TabControl => "Tab Control",
         TabPanel => "Tab Panel",
-        // Charts and plug-in objects share this type; web viewers are the
-        // common case.
-        External => "Web Viewer",
+        External => match ExternalType::of(object) {
+            Some(ExternalType::Chart) => "Chart",
+            Some(ExternalType::WebViewer) => "Web Viewer",
+            None => "Plug-in Object",
+        },
         PopoverButton => "Popover Button",
         Popover => "Popover",
         SlideControl => "Slide Control",
@@ -7345,9 +7381,9 @@ mod tests {
     #[test]
     fn selection_geometry_preserves_groups_locked_objects_and_both_panels() {
         use om_data::layout_selection::{
-            marquee, Coverage, MarqueeFrame, SameKinds, Scope, SelectAll,
+            marquee, Coverage, ExternalType, MarqueeFrame, SameKinds, Scope, SelectAll,
         };
-        use om_layout::{LayoutObject, ObjectKind, ObjectStore, Rect};
+        use om_layout::{ExternalObject, LayoutObject, ObjectKind, ObjectStore, Rect};
 
         let object =
             |id, object_type, flags, children, [left, top, right, bottom]: [f64; 4]| LayoutObject {
@@ -7364,8 +7400,16 @@ mod tests {
                 }),
                 ..Default::default()
             };
+        // Charts, web viewers and plug-in objects are all type 13.
+        let external = |id, code: &[u8; 4], bounds| LayoutObject {
+            external: Some(ExternalObject {
+                type_code: u32::from_be_bytes(*code),
+                ..Default::default()
+            }),
+            ..object(id, 13, 0, vec![], bounds)
+        };
         let store = ObjectStore {
-            root: vec![1, 2, 3, 6],
+            root: vec![1, 2, 3, 6, 12, 13],
             objects: vec![
                 object(1, 5, 0, vec![], [100.0, 100.0, 160.0, 140.0]),
                 object(2, 5, 2, vec![], [100.0, 215.0, 160.0, 255.0]),
@@ -7375,8 +7419,12 @@ mod tests {
                 object(6, 11, 0, vec![7, 9], [485.0, 205.0, 765.0, 425.0]),
                 object(7, 12, 0, vec![8], [0.0, 0.0, 280.0, 220.0]),
                 object(8, 5, 0, vec![], [45.0, 65.0, 105.0, 105.0]),
-                object(9, 12, 0, vec![10], [0.0, 0.0, 280.0, 220.0]),
+                object(9, 12, 0, vec![10, 11], [0.0, 0.0, 280.0, 220.0]),
                 object(10, 5, 0, vec![], [175.0, 120.0, 235.0, 160.0]),
+                external(11, b"CHRT", [20.0, 20.0, 140.0, 100.0]),
+                external(12, b"WEBV", [850.0, 100.0, 1050.0, 250.0]),
+                // A plug-in object, with its plug-in's own code.
+                external(13, b"PLGN", [850.0, 300.0, 1050.0, 400.0]),
             ],
             ..Default::default()
         };
@@ -7400,23 +7448,47 @@ mod tests {
                 .map(|obj| obj.key)
                 .collect::<Vec<_>>()
         };
-        assert_eq!(selected(SelectAll::Layout), [1, 2, 3, 7, 8, 9, 10]);
+        assert_eq!(
+            selected(SelectAll::Layout),
+            [1, 2, 3, 7, 8, 9, 10, 11, 12, 13]
+        );
         assert_eq!(
             selected(SelectAll::Kind(ObjectKind::Rectangle)),
             [1, 2, 8, 10]
         );
+        // The Chart and Web Viewer tools tell their objects apart by the
+        // external type, the chart on the back panel included. Neither
+        // selects the plug-in object.
+        assert_eq!(selected(SelectAll::External(ExternalType::Chart)), [11]);
+        assert_eq!(selected(SelectAll::External(ExternalType::WebViewer)), [12]);
+        // The stored kind alone still takes all three.
+        assert_eq!(
+            selected(SelectAll::Kind(ObjectKind::External)),
+            [11, 12, 13]
+        );
+        let same = |key| {
+            let selected = geometry.iter().filter(|obj| obj.key == key);
+            let same = SameKinds::of(selected.map(|obj| obj.selection));
+            geometry
+                .iter()
+                .filter(|obj| same.includes(obj.selection))
+                .map(|obj| obj.key)
+                .collect::<Vec<_>>()
+        };
         // Select Same with the unlocked rectangle selected, as measured.
-        let same = SameKinds::of([geometry[0].selection]);
-        let same: Vec<_> = geometry
+        assert_eq!(same(1), [1, 2, 8, 10]);
+        assert_eq!(same(12), [12]);
+        assert!(same(13).is_empty());
+        // The Objects pane and Inspector name each by its external type.
+        let kind_names: Vec<_> = geometry
             .iter()
-            .filter(|obj| same.includes(obj.selection))
-            .map(|obj| obj.key)
+            .filter(|obj| matches!(obj.key, 1 | 11..=13))
+            .map(|obj| obj.kind_name.as_str())
             .collect();
-        assert_eq!(same, [1, 2, 8, 10]);
-        // Web viewers, charts and plug-in objects share one kind, so a
-        // selected one gives Select Same nothing to match.
-        let external = om_data::layout_selection::Target::Object(om_layout::ObjectKind::External);
-        assert!(SameKinds::of([external]).is_empty());
+        assert_eq!(
+            kind_names,
+            ["Rectangle", "Chart", "Web Viewer", "Plug-in Object"]
+        );
         let locked = &geometry[1];
         assert!(locked.locked && !locked.movable && !locked.deletable);
         let frames: Vec<_> = geometry
@@ -7426,7 +7498,7 @@ mod tests {
                 index,
                 object: Some(object),
                 rect: object.rect,
-                visible: !matches!(object.key, 9 | 10),
+                visible: !matches!(object.key, 9..=11),
             })
             .collect();
         let select_box = |[left, top, right, bottom]: [f64; 4], coverage| {
@@ -7459,7 +7531,7 @@ mod tests {
         );
         assert_eq!(
             select_box([460.0, 184.0, 790.0, 444.0], Coverage::Intersects),
-            (vec![7, 8, 9, 10], true, vec![6])
+            (vec![7, 8, 9, 10, 11], true, vec![6])
         );
     }
 

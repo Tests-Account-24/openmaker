@@ -171,7 +171,6 @@ impl Layout {
                 .collect(),
         };
         let mut layout = Self::decode(&raw)?;
-        layout.library_images = library::decode_images(tree, &layout.objects);
         // Modern files keep the effective view flags in the layout's catalog
         // member key 0xf1, not in `LayoutDef.flags` (layout-model.md 4.1,
         // 4.2); the protobuf's usual zero would lose the default and allowed
@@ -357,6 +356,9 @@ impl Layout {
                 }
             }
         }
+        // After the theme and the objects' conditional formats: their
+        // styles can show library images too.
+        layout.library_images = library::decode_images(tree, &layout);
         Ok(Some(layout))
     }
 
@@ -382,26 +384,11 @@ impl Layout {
         Some(bounds)
     }
 
-    /// How far a portal's rows sit inside `portal`: its left and top border
-    /// widths, where its style draws those borders (`border-style` neither
-    /// none nor hidden). FileMaker Server's `FieldBounds` places a portal's
-    /// fields there (layout-model.md 5.4), and FileMaker Pro's object index
-    /// keys them there (10.5).
+    /// Left and top offsets for a portal's first row and the layout's
+    /// field index (layout-model.md 5.4 and 10.17).
     pub fn portal_row_inset(&self, portal: &LayoutObject) -> (f64, f64) {
-        const BORDER_NONE: i32 = 1;
-        const BORDER_HIDDEN: i32 = 2;
-        let style = self.object_style(portal, 1, 1);
-        let drawn = |side: usize| {
-            let shown =
-                style.border_style[side].is_some_and(|s| s != BORDER_NONE && s != BORDER_HIDDEN);
-            if shown {
-                style.border_width[side].unwrap_or(0.0)
-            } else {
-                0.0
-            }
-        };
-        // Sides in CSS order: top, right, bottom, left.
-        (drawn(3), drawn(0))
+        let [top, _, _, left] = self.object_style(portal, 1, 1).portal_row_insets();
+        (left, top)
     }
 
     pub fn object_style(&self, object: &LayoutObject, component: i32, state: i32) -> ResolvedStyle {
@@ -468,8 +455,10 @@ impl Layout {
         if !enabled(0x02) {
             resolved.color = None;
         }
+        // Inferred: an image fill belongs to the fill option.
         if !enabled(0x04) {
             resolved.background = None;
+            resolved.background_images = None;
         }
         if !enabled(0x10) {
             resolved.font_size = None;
