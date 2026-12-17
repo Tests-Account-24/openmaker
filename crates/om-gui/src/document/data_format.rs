@@ -177,19 +177,42 @@ fn format_date(date: Date, format: &DateFormat, cx: &Ctx<'_>) -> Option<String> 
             Some(elements.join(&format.separator.to_string()))
         }
         code @ 3..=6 => english_named_date(date, cx.locale, code),
-        9 => {
-            static SYSTEM: LazyLock<Option<Locale>> =
-                LazyLock::new(om_data::new_file::configured_system_locale);
-            english_named_date(date, SYSTEM.as_ref()?, 4)
-        }
+        8 => short_system_date(date, system_locale()?),
+        9 => english_named_date(date, system_locale()?, 4),
         _ => None,
     }
+}
+
+/// The configured system locale, which Short and Long System Date follow
+/// instead of the file's; `None` for a locale OpenMaker has no record of.
+fn system_locale() -> Option<&'static Locale> {
+    static SYSTEM: LazyLock<Option<Locale>> =
+        LazyLock::new(om_data::new_file::configured_system_locale);
+    SYSTEM.as_ref()
+}
+
+/// Whether `locale` is month-first English, the only system the date
+/// presets were measured on.
+fn month_first_english(locale: &Locale) -> bool {
+    locale.language == Language::English && locale.date_order == DateOrder::MonthDayYear
+}
+
+/// Short System Date on the measured month-first English system: month,
+/// day and the year's last two digits (`12/25/24`). That a single-digit
+/// month or day has no padding (`1/5/24`) is inferred from the system's
+/// short date form; FileMaker showed only two-digit ones.
+fn short_system_date(date: Date, system: &Locale) -> Option<String> {
+    if !month_first_english(system) {
+        return None;
+    }
+    let (year, month, day) = date.ymd();
+    Some(format!("{month}/{day}/{:02}", year.rem_euclid(100)))
 }
 
 /// The measured month-first English presets. The caller supplies the
 /// selected locale because fixed and system presets can differ.
 fn english_named_date(date: Date, locale: &Locale, code: u8) -> Option<String> {
-    if locale.language != Language::English || locale.date_order != DateOrder::MonthDayYear {
+    if !month_first_english(locale) {
         return None;
     }
     let (year, month, day) = date.ymd();
@@ -565,13 +588,26 @@ mod tests {
     }
 
     #[test]
-    fn system_long_date_and_hour_minute_presets_show_measured_forms() {
+    fn system_date_and_hour_minute_presets_show_measured_forms() {
         let date = Date::from_ymd(2026, 11, 26).unwrap();
         assert_eq!(
             english_named_date(date, &Locale::en_us(), 4).as_deref(),
             Some("November 26, 2026")
         );
         assert!(english_named_date(date, &Locale::de_de(), 4).is_none());
+        // Short System Date (data-format.md): a field holding 12/25/2024
+        // and a Date symbol on 11/26/2026. Another system keeps the value
+        // as entered.
+        let field = Date::from_ymd(2024, 12, 25).unwrap();
+        assert_eq!(
+            short_system_date(field, &Locale::en_us()).as_deref(),
+            Some("12/25/24")
+        );
+        assert_eq!(
+            short_system_date(date, &Locale::en_us()).as_deref(),
+            Some("11/26/26")
+        );
+        assert!(short_system_date(field, &Locale::de_de()).is_none());
 
         let locale = Locale::en_us();
         let style = TimeFormat {

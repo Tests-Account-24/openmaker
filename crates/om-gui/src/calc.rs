@@ -67,6 +67,82 @@ pub(crate) struct RelatedRecord {
     pub version: Option<u64>,
 }
 
+/// The cell a field object shows in its occurrence's table ([`field_cell`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct FieldCell {
+    pub occurrence: u64,
+    pub field: u64,
+    /// 1-based.
+    pub repetition: u32,
+    /// The stored cell key (`om_data::rules::cell_of`).
+    pub cell: u64,
+}
+
+/// The cell field object `spec` shows: a repetition its field defines,
+/// whose key can be formed. `None` for an unresolved field, a repetition
+/// past the field's count, or one without a key. Browse's related editors
+/// ([`Evaluator::related_record`], [`Evaluator::new_related_field`]) take
+/// only such a cell; the scorecard's mirror of them reads it here too.
+pub(crate) fn field_cell(schema: &CalcSchema, spec: &FieldSpec) -> Option<FieldCell> {
+    let occurrence = om_layout::occurrence_id(spec.table_key)?;
+    let field = spec.field_id()?;
+    let repetition = u32::try_from(spec.repetition.max(1)).ok()?;
+    if repetition > schema.field(occurrence, field)?.repetitions.max(1) {
+        return None;
+    }
+    Some(FieldCell {
+        occurrence,
+        field,
+        repetition,
+        cell: om_data::rules::cell_of(field, repetition)?,
+    })
+}
+
+/// Whether field object `spec` shows `<No Access>` by the account's set
+/// (#695): outside portals (`portal` `None`), or in a row of a portal of
+/// occurrence `portal` (its creation row's included) where it shows a
+/// field of that occurrence, its field is one the set gives no access, by
+/// its file's set for a related file's table. The schema's part of
+/// [`Evaluator::related_no_access`] and
+/// [`Evaluator::creation_field_denied`]; the scorecard reads it too.
+pub(crate) fn field_denied(schema: &CalcSchema, spec: &FieldSpec, portal: Option<u64>) -> bool {
+    let Some((occurrence, field)) = om_layout::occurrence_id(spec.table_key).zip(spec.field_id())
+    else {
+        return false;
+    };
+    if portal.is_some_and(|portal| portal != occurrence) {
+        return false;
+    }
+    let Some(table) = schema.table_of(occurrence).map(|table| table.id) else {
+        return false;
+    };
+    let (access, ids) = match schema.table_context(table) {
+        None => (
+            schema.authenticated_account.set_access.as_ref(),
+            (table, field),
+        ),
+        Some(file) => (
+            file.account_info.set_access.as_ref(),
+            (file.file_id(table), file.file_id(field)),
+        ),
+    };
+    access.is_some_and(|access| access.hides_field_id(ids.0, ids.1))
+}
+
+/// Whether the account's custom set gives the records through layout
+/// `layout` no access ([`Evaluator::layout_masked`], which calls it; the
+/// scorecard reads it too).
+pub(crate) fn layout_masked(schema: &CalcSchema, layout: u64) -> bool {
+    schema
+        .authenticated_account
+        .set_access
+        .as_ref()
+        .is_some_and(|access| {
+            access.shows_layout(layout)
+                && access.layout_records(layout) == om_data::host::privilege_set::AccessLevel::No
+        })
+}
+
 type ObjectKey = (u64, u64, u64, Option<PortalRow>);
 
 /// A field's list as a hosted file's host lists it: asked for when a control
@@ -2981,6 +3057,17 @@ impl<'a> Evaluator<'a> {
         (!measure.pending).then_some(plan)
     }
 
+    /// Why no page of `plan` can be drawn, known before any of its records is
+    /// read ([`crate::report::plan_refusal`]), in this layout's schema.
+    pub fn report_refusal(
+        &self,
+        layout: &om_layout::Layout,
+        plan: &om_layout::pagination::ReportPlan,
+        content: &mut impl crate::report::ReportContent,
+    ) -> Option<crate::report::ReportError> {
+        crate::report::plan_refusal(layout, plan, self.occurrence, self.schema, content)
+    }
+
     /// Report values bypass Browse's object-value cache: page context and
     /// found-set record identity may differ from the current Browse record.
     /// In a sub-summary part (`group`), a summary field of the layout's
@@ -3320,13 +3407,12 @@ impl<'a> Evaluator<'a> {
         parent: u64,
         portal: Option<PortalRow>,
     ) -> Option<RelatedRecord> {
-        let occurrence = om_layout::occurrence_id(spec.table_key)?;
-        let field = spec.field_id()?;
-        let repetition = u32::try_from(spec.repetition.max(1)).ok()?;
-        let def = self.schema.field(occurrence, field)?;
-        if repetition > def.repetitions.max(1)
-            || occurrence == self.occurrence && (repetition == 1 || portal.is_some())
-        {
+        let FieldCell {
+            occurrence,
+            repetition,
+            ..
+        } = field_cell(self.schema, spec)?;
+        if occurrence == self.occurrence && (repetition == 1 || portal.is_some()) {
             return None;
         }
         let table = self.schema.table_of(occurrence)?.id;
@@ -3424,12 +3510,9 @@ impl<'a> Evaluator<'a> {
     /// a portal of `occurrence` (no record yet, nothing stored): `None`
     /// for a field of another occurrence or an undefined repetition.
     pub fn new_related_field(&self, spec: &FieldSpec, occurrence: u64) -> Option<RelatedRecord> {
-        let field = spec.field_id()?;
-        if om_layout::occurrence_id(spec.table_key)? != occurrence
-            || occurrence == self.occurrence
-            || u32::try_from(spec.repetition.max(1)).ok()?
-                > self.schema.field(occurrence, field)?.repetitions.max(1)
-        {
+        let FieldCell { field, cell, .. } =
+            field_cell(self.schema, spec).filter(|c| c.occurrence == occurrence)?;
+        if occurrence == self.occurrence {
             return None;
         }
         let name = format!(
@@ -3442,7 +3525,7 @@ impl<'a> Evaluator<'a> {
             table: self.schema.table_of(occurrence)?.id,
             record: 0,
             field,
-            cell: om_data::rules::cell_of(field, u32::try_from(spec.repetition.max(1)).ok()?)?,
+            cell,
             name,
             stored: String::new(),
             version: None,
@@ -3474,51 +3557,19 @@ impl<'a> Evaluator<'a> {
     /// the layout's own table is the window's to judge
     /// (`DataProvider::no_access`).
     pub fn related_no_access(&self, spec: &FieldSpec, portal: Option<PortalRow>) -> bool {
-        let Some(occurrence) = om_layout::occurrence_id(spec.table_key) else {
-            return false;
-        };
-        let row = match portal {
-            Some(row) if row.occurrence == occurrence => Some(row),
-            Some(_) => return false,
-            None if occurrence == self.occurrence => {
-                return self
-                    .table_of(occurrence)
-                    .is_some_and(|table| self.field_denied(table, spec));
-            }
-            None => None,
-        };
-        let Some(table) = self.table_of(occurrence) else {
-            return false;
-        };
-        let withheld = row.is_some_and(|row| {
-            self.calcs
-                .cache
-                .borrow()
-                .records
-                .get(&(table, row.record))
-                .and_then(|values| values.as_deref())
-                .is_some_and(|values| values.no_access)
+        let withheld = portal.is_some_and(|row| {
+            om_layout::occurrence_id(spec.table_key) == Some(row.occurrence)
+                && self.table_of(row.occurrence).is_some_and(|table| {
+                    self.calcs
+                        .cache
+                        .borrow()
+                        .records
+                        .get(&(table, row.record))
+                        .and_then(|values| values.as_deref())
+                        .is_some_and(|values| values.no_access)
+                })
         });
-        withheld || self.field_denied(table, spec)
-    }
-
-    /// Whether the account's set gives field `spec` of base table `table`
-    /// no access, by its file's set for a related file's table.
-    fn field_denied(&self, table: u64, spec: &FieldSpec) -> bool {
-        let Some(field) = spec.field_id() else {
-            return false;
-        };
-        let (access, ids) = match self.schema.table_context(table) {
-            None => (
-                self.schema.authenticated_account.set_access.as_ref(),
-                (table, field),
-            ),
-            Some(file) => (
-                file.account_info.set_access.as_ref(),
-                (file.file_id(table), file.file_id(field)),
-            ),
-        };
-        access.is_some_and(|access| access.hides_field_id(ids.0, ids.1))
+        withheld || field_denied(self.schema, spec, portal.map(|row| row.occurrence))
     }
 
     /// Whether the account's custom set gives the records through this
@@ -3527,25 +3578,14 @@ impl<'a> Evaluator<'a> {
     /// `<No Access>`, while a script still reads and writes the record as
     /// the table's rules allow (#707's reading).
     pub fn layout_masked(&self) -> bool {
-        self.schema
-            .authenticated_account
-            .set_access
-            .as_ref()
-            .is_some_and(|access| {
-                access.shows_layout(self.layout)
-                    && access.layout_records(self.layout)
-                        == om_data::host::privilege_set::AccessLevel::No
-            })
+        layout_masked(self.schema, self.layout)
     }
 
     /// Whether field `spec` of the creation row of a portal of
     /// `occurrence` is one the account's set gives no access: it shows
     /// `<No Access>` there too, and takes no typing (#695's reading).
     pub fn creation_field_denied(&self, spec: &FieldSpec, occurrence: u64) -> bool {
-        om_layout::occurrence_id(spec.table_key) == Some(occurrence)
-            && self
-                .table_of(occurrence)
-                .is_some_and(|table| self.field_denied(table, spec))
+        field_denied(self.schema, spec, Some(occurrence))
     }
 
     /// Whether `occurrence` shows a table of another file that is not open
@@ -4333,6 +4373,33 @@ mod tests {
         assert_eq!(text, "Run April 11, 2017 at 21:03");
         assert_eq!(substitutions[0].source, 4..12);
         assert_eq!(&text[substitutions[0].display.clone()], "April 11, 2017");
+        // In a 12-hour file the `hhmm` preset (`0083`) and As entered
+        // (`008F`) both keep the marker, as FileMaker Pro 26.1.1 showed
+        // them (#1029); As entered also keeps the seconds. Browse reads
+        // the system clock, not a fixed reading: As entered keeps the
+        // marker there too (#1077).
+        let time = |eval: &Evaluator<'_>, flags| {
+            let time = om_layout::TimeFormat {
+                flags,
+                minute_second_style: 1,
+                separator: ':',
+                am: " AM".into(),
+                pm: " PM".into(),
+                ..Default::default()
+            };
+            let format = om_layout::DataFormat {
+                time,
+                ..format.clone()
+            };
+            eval.merge_text_in_portal("{{CurrentTime}}", None, None, Some(&format), None, false)
+                .unwrap()
+                .0
+        };
+        assert_eq!(time(&eval, 0x83), "9:03 PM");
+        assert_eq!(time(&eval, 0x8f), "9:03:04 PM");
+        eval.info.now = None;
+        let now = time(&eval, 0x8f);
+        assert!(now.ends_with(" AM") || now.ends_with(" PM"), "{now}");
     }
 
     #[test]
@@ -4769,7 +4836,7 @@ mod tests {
             cells: [(cell, Some("37".into()))].into(),
             typed: [cell].into(),
             first_totals: Default::default(),
-            inserted_original: None,
+            inserted: Default::default(),
             assigned_inputs: Default::default(),
             line_display: Default::default(),
             reserved: None,
@@ -4778,6 +4845,7 @@ mod tests {
             begun: None,
             matched: false,
             initial_number: None,
+            inserted_line: None,
             creation_parent: None,
             first_related_key: None,
             related_self: None,

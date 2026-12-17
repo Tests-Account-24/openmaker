@@ -228,7 +228,7 @@ impl WorkerHost<'_> {
         }
         // No output is opened before the report has been validated.
         self.commit_window()?;
-        let report = self.build_report(current, None, view)?;
+        let report = self.build_report(current, None, view, report::PdfPage::Layout)?;
         let create_folders = call.step.has_flag(flag::OPTION2);
         let path = match chosen {
             Some(chosen) => export_target([files::chosen_file(&chosen)?], create_folders)?,
@@ -265,12 +265,14 @@ impl WorkerHost<'_> {
         Ok(())
     }
 
-    /// One owned vector report builder for PDF export and desktop Print.
+    /// One owned vector report builder for PDF export and desktop Print,
+    /// whose pages differ only at a Page Setup scale ([`report::PdfPage`]).
     pub(super) fn build_report(
         &mut self,
         current: bool,
         override_paper: Option<&om_layout::paper::PaperSettings>,
         view: report::PdfView,
+        page: report::PdfPage,
     ) -> HostResult<report::PdfReport> {
         let layout_id = self
             .s
@@ -351,6 +353,7 @@ impl WorkerHost<'_> {
                 schema: &schema,
             },
             view,
+            page,
         );
         self.report_record = None;
         self.report_session = None;
@@ -425,7 +428,7 @@ impl WorkerHost<'_> {
                 }
             })?;
         let Some(sort) = report::portal_sort(portal)? else {
-            return Ok(records);
+            return self.unsorted_report_rows(related, records);
         };
         // A related draft has no stored id to fetch. Keep the exemption
         // for its own fields, without bypassing the cross-occurrence guard.
@@ -443,6 +446,46 @@ impl WorkerHost<'_> {
         }
         self.file(|file| report::sorted_portal_rows(file, occurrence, related, &records, &sort))
             .ok_or_else(|| ReportError::unsupported("Missing schema for a sorted report portal"))?
+    }
+
+    /// Relationship ids alone do not say which rows the account may
+    /// view. As in Go to Portal Row, check before numbering the rows.
+    fn unsorted_report_rows(
+        &self,
+        related: u64,
+        records: Vec<u64>,
+    ) -> Result<Vec<u64>, ReportError> {
+        // A new related draft has no record on the host to check.
+        if records.is_empty() || matches!(records.as_slice(), [id] if super::is_begun(*id)) {
+            return Ok(records);
+        }
+        let failed =
+            || ReportError::unsupported("A report portal's row access could not be checked");
+        self.file(|file| {
+            let table = file.schema.table_of(related).ok_or_else(failed)?.id;
+            let limited = super::portals::limits_viewing(file.schema, table);
+            let mut visible = Vec::new();
+            for batch in records.chunks(256) {
+                if limited {
+                    file.source.prefetch(table, batch).map_err(|_| failed())?;
+                }
+                for &id in batch {
+                    if limited || file.source.has_record(table, id) {
+                        let row = file
+                            .source
+                            .record(table, id)
+                            .map_err(|_| failed())?
+                            .ok_or_else(failed)?;
+                        if row.no_access {
+                            continue;
+                        }
+                    }
+                    visible.push(id);
+                }
+            }
+            Ok(visible)
+        })
+        .ok_or_else(failed)?
     }
 
     /// Make `selected[context.record]` the report's record, at its found-set

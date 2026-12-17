@@ -36,6 +36,10 @@ pub enum PartChange {
 pub struct PartsChange {
     pub layout: u32,
     pub expected: Revision,
+    /// For an addition from a layout the user saw, the top edge in points.
+    /// Operation 22 sends only the kind and height, so the provider checks
+    /// the position on readback before accepting an already-applied answer.
+    pub added_top: Option<f64>,
     pub change: PartChange,
 }
 

@@ -224,6 +224,7 @@ fn walk(
 
 /// Open a folder using the same bounded, no-link walk as file parents.
 /// Empty parts name the already-open permitted root.
+#[cfg(unix)]
 fn walk_folder(
     root: sys::Dir,
     parts: &[Part],
@@ -242,6 +243,13 @@ fn walk_folder(
         }
     }
     Ok(current)
+}
+
+// No root can be opened on this platform. Keep the refusal at the
+// root, before the walk would need a child directory handle.
+#[cfg(not(unix))]
+fn walk_folder(root: sys::Dir, _: &[Part], _: bool, _: bool) -> io::Result<sys::Dir> {
+    match root {}
 }
 
 /// A file a data file step names: its folder's handle, its name, and the
@@ -853,10 +861,6 @@ mod sys {
         unsupported()
     }
 
-    pub(super) fn open_folder(dir: &Dir, _: &OsStr, _: bool, _: bool) -> io::Result<Dir> {
-        match *dir {}
-    }
-
     pub(super) fn open_file(dir: &Dir, _: &OsStr) -> io::Result<File> {
         match *dir {}
     }
@@ -870,6 +874,7 @@ mod sys {
     }
 
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    #[expect(dead_code, reason = "the stub cannot return a directory entry")]
     pub(super) enum Kind {
         File,
         Folder,

@@ -118,6 +118,12 @@ pub struct OnDisk {
 /// A folder an export is written into, by its descriptor
 /// (`crate::staged`): a backup's folder, or a hosted file's kind of folder.
 pub trait Folder {
+    /// Only a backup has a Windows directory handle for relative creation.
+    #[cfg(windows)]
+    fn create_backup(&self, _name: &OsStr) -> io::Result<crate::staged::Staged> {
+        Err(crate::staged::Staged::unsupported())
+    }
+
     #[cfg(unix)]
     fn descriptor(&self) -> std::os::fd::BorrowedFd<'_>;
 
@@ -594,20 +600,31 @@ pub struct Prepared {
 /// made under its name stays as written, as copies always did.
 pub type Filled = (Prepared, Result<(), ExportError>);
 
+#[cfg(unix)]
+fn stage(to: &Destination<'_>) -> io::Result<crate::staged::Staged> {
+    crate::staged::Staged::new(to.folder.descriptor(), to.name)
+}
+
+#[cfg(windows)]
+fn stage(to: &Destination<'_>) -> io::Result<crate::staged::Staged> {
+    to.folder.create_backup(to.name)
+}
+
+#[cfg(not(any(unix, windows)))]
+fn stage(_to: &Destination<'_>) -> io::Result<crate::staged::Staged> {
+    Err(crate::staged::Staged::unsupported())
+}
+
 /// Make the file for `to`'s name in its folder: unnamed where the system
 /// can, else under the name, only where nothing is.
 fn prepare(to: &Destination<'_>) -> Result<Prepared, ExportError> {
-    #[cfg(unix)]
-    let mut staged = crate::staged::Staged::new(to.folder.descriptor(), to.name).map_err(|e| {
+    let mut staged = stage(to).map_err(|e| {
         if e.kind() == io::ErrorKind::AlreadyExists {
             ExportError::Exists(to.name.to_owned())
         } else {
             ExportError::Io(e)
         }
     })?;
-    #[cfg(not(unix))]
-    let mut staged: crate::staged::Staged =
-        return Err(ExportError::Io(crate::staged::Staged::unsupported()));
     if !to.folder.links() {
         staged.refuse_links();
     }
@@ -655,6 +672,11 @@ impl Prepared {
             }
         })?;
         let exported = exported(&file)?;
+        #[cfg(windows)]
+        let exported = Exported {
+            id: Some(crate::filelock::identity(&file).map_err(ExportError::Io)?),
+            ..exported
+        };
         match named {
             crate::staged::Named::Flushed => Ok(exported),
             crate::staged::Named::NotFlushed(error) => {
@@ -721,13 +743,12 @@ pub enum Kind {
 /// `crate::staged`), or a file the caller made, which it then publishes
 /// itself (the desktop's unnamed copy).
 ///
-/// A caller's file must be empty, open for reading and writing at any
-/// position, not for appending (refused before anything is written: a walk
-/// writes its pages at offsets; on systems other than Unix this is not
-/// checked), and the caller's alone while the export fills it: what
-/// another holder of the same file writes meanwhile cannot be seen, and can
-/// be overwritten or make the export wrong. It is written from its first
-/// byte and checked to be as long as the export.
+/// A caller's file must be empty and open for reading and writing at any
+/// position. A walk writes its pages at offsets, so Unix and Windows refuse
+/// an append-only handle before writing. The caller must keep the file to
+/// itself while the export fills it. Concurrent writes can be overwritten
+/// or make the export wrong. The export starts at the first byte and checks
+/// the final length.
 pub enum Target<'t, 'd> {
     #[allow(
         dead_code,
@@ -808,14 +829,25 @@ impl FileEngine {
     }
 }
 
-/// Whether `file` is open for appending.
+/// Whether writes to `file` go to the end even after a seek.
 fn appends(file: &File) -> Result<bool, ExportError> {
     #[cfg(unix)]
     {
         let flags = rustix::fs::fcntl_getfl(file).map_err(|e| ExportError::Io(e.into()))?;
         Ok(flags.contains(rustix::fs::OFlags::APPEND))
     }
-    #[cfg(not(unix))]
+    #[cfg(windows)]
+    {
+        use std::os::windows::io::AsHandle;
+        use winx::file::{query_access_information, AccessMode};
+
+        // An ordinary writable handle can also append. Only a handle
+        // without FILE_WRITE_DATA forces writes to the end after a seek.
+        let access = query_access_information(file.as_handle()).map_err(ExportError::Io)?;
+        Ok(access.contains(AccessMode::FILE_APPEND_DATA)
+            && !access.contains(AccessMode::FILE_WRITE_DATA))
+    }
+    #[cfg(not(any(unix, windows)))]
     {
         let _ = file;
         Ok(false)

@@ -3,7 +3,7 @@
 //! New... and Home's Create, which names the new file and chooses its
 //! folder; and the open panel of the Insert commands
 //! ([#50](https://github.com/OpenMaker-Dev/openmaker/issues/50)), which
-//! shows every file. FileMaker Pro shows the system's panels for each
+//! can show every file. FileMaker Pro shows the system's panels for each
 //! (Claris Help: Opening files, Creating a FileMaker Pro file, Insert
 //! Picture, Insert File).
 //!
@@ -14,8 +14,9 @@
 //!   `OpenFile` and `SaveFile`), asked from a thread of its own; a filter is
 //!   a glob of the extension. The chooser is the portal backend's: GTK's,
 //!   GNOME's or KDE's.
-//! - **Windows** and the phone and tablet shells show none yet
-//!   ([#826](https://github.com/OpenMaker-Dev/openmaker/issues/826)).
+//! - **Windows:** the shell's Open and Save dialogs on a dedicated thread,
+//!   owned by the app window. Insert Picture starts with the picture filter.
+//! - The phone and tablet shells show none yet.
 //!
 //! Each answers the path the user chose, Cancel, or
 //! [`Answer::Unavailable`] when no panel could be shown (no portal on the
@@ -29,10 +30,24 @@
 //! unsupported.
 
 // Where no panel is shown, requests are made but not read.
-#![cfg_attr(not(any(target_os = "macos", target_os = "linux")), allow(dead_code))]
+#![cfg_attr(
+    not(any(target_os = "macos", target_os = "linux", target_os = "windows")),
+    allow(dead_code)
+)]
+
+#[cfg(target_os = "windows")]
+mod windows;
+#[cfg(target_os = "windows")]
+use windows::platform_show;
 
 use std::path::PathBuf;
 use std::sync::mpsc;
+
+/// The app samples the keys at launch and again when accepting a path.
+/// On Windows Alt+O activates Open, so only Shift requests an account.
+pub(crate) fn asks_for_account(ctx: &egui::Context) -> bool {
+    ctx.input(|i| i.modifiers.shift || (!cfg!(windows) && i.modifiers.alt))
+}
 
 /// What a panel asks for.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -50,9 +65,11 @@ pub(crate) struct Request {
     pub folder: Option<PathBuf>,
     /// The save panel's proposed name ("Untitled.fmp12").
     pub name: String,
-    /// The answer says whether Shift or Option (Alt) was held as the user
-    /// chose ([`Answer::Chosen`]'s `asking`); otherwise it says no.
+    /// Report the account modifier at acceptance in [`Answer::Chosen`].
     pub modifiers: bool,
+    /// Start Insert Picture with the All Pictures filter selected.
+    #[cfg(target_os = "windows")]
+    pub pictures: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -74,6 +91,8 @@ impl Request {
             folder: None,
             name: String::new(),
             modifiers: false,
+            #[cfg(target_os = "windows")]
+            pictures: false,
         }
     }
 
@@ -87,6 +106,8 @@ impl Request {
             folder: Some(folder),
             name,
             modifiers: false,
+            #[cfg(target_os = "windows")]
+            pictures: false,
         }
     }
 
@@ -113,6 +134,8 @@ impl Request {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Parent {
     AppKit,
+    #[cfg(target_os = "windows")]
+    Win32(isize),
     /// An X11 window, by its id.
     X11(std::ffi::c_ulong),
     /// A Wayland surface: the portal is told no parent, since naming one
@@ -131,6 +154,8 @@ impl Parent {
         use raw_window_handle::{HasWindowHandle, RawWindowHandle};
         match frame.window_handle().ok()?.as_raw() {
             RawWindowHandle::AppKit(_) => Some(Parent::AppKit),
+            #[cfg(target_os = "windows")]
+            RawWindowHandle::Win32(handle) => Some(Parent::Win32(handle.hwnd.get())),
             RawWindowHandle::Xlib(handle) => Some(Parent::X11(handle.window)),
             RawWindowHandle::Xcb(handle) => Some(Parent::X11(handle.window.get().into())),
             RawWindowHandle::Wayland(_) => Some(Parent::Wayland),
@@ -144,8 +169,8 @@ impl Parent {
 pub(crate) enum Answer {
     Chosen {
         path: PathBuf,
-        /// Shift or Option (Alt) was held as the panel answered:
-        /// FileMaker's gesture for choosing the account a file opens with
+        /// The user held the key for choosing an account as the panel
+        /// answered (Shift on Windows, Shift or Option/Alt elsewhere)
         /// (docs/re/local-files.md 3.1). The panel has the keyboard, so the
         /// window's own input cannot see it.
         asking: bool,
@@ -205,6 +230,8 @@ impl FilePanel {
 
 /// The panel on screen, to close it with.
 struct Shown {
+    #[cfg(target_os = "windows")]
+    cancel: std::sync::Arc<std::sync::atomic::AtomicBool>,
     #[cfg(target_os = "macos")]
     panel: objc2::rc::Retained<objc2_app_kit::NSSavePanel>,
     #[cfg(target_os = "linux")]
@@ -319,7 +346,7 @@ fn platform_show(
     Some(Shown { request: shown })
 }
 
-#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+#[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
 fn platform_show(
     _request: &Request,
     _parent: Parent,
@@ -331,6 +358,9 @@ fn platform_show(
 
 impl Drop for Shown {
     fn drop(&mut self) {
+        #[cfg(target_os = "windows")]
+        self.cancel
+            .store(true, std::sync::atomic::Ordering::Relaxed);
         #[cfg(target_os = "macos")]
         if self.panel.isVisible() {
             self.panel.close();

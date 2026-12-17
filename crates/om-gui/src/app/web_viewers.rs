@@ -40,10 +40,15 @@ impl OpenMakerApp {
             .as_ref()
             .and_then(|s| s.layout)
             .filter(|_| browse);
-        let placements = std::mem::take(&mut self.w.document.web_viewers);
+        let mut placements = std::mem::take(&mut self.w.document.web_viewers);
+        if let Some(button) = self.card_close_box.filter(|_| !web_viewer::composited()) {
+            for placement in &mut placements {
+                keep_clear(placement, button);
+            }
+        }
         // The pages' pop-ups over everything the window drew.
         self.web.paint_popups(ctx, self.w.id);
-        let covered = covered_areas(ctx, self.viewport_layer, &self.w.document.overlays);
+        let covered = covered_areas(ctx, self.window_layer, &self.w.document.overlays);
         self.web.reconcile(
             ctx,
             &WindowFrame {
@@ -128,14 +133,33 @@ impl OpenMakerApp {
     }
 }
 
+/// A native view lies over everything egui draws and takes the pointer
+/// there, so one under a card's close box would hide the button and take
+/// its click ([#2400](https://github.com/OpenMaker-Dev/openmaker/issues/2400)).
+/// Such a view starts below the button instead: only its shown part is
+/// cut, and its page keeps its place. A page Browse paints itself
+/// (`web_viewer::composited`) stays whole, under the close box's layer.
+fn keep_clear(placement: &mut web_viewer::Placement, button: egui::Rect) {
+    // With the button's outline.
+    let button = button.expand(1.0);
+    if placement
+        .rect
+        .intersect(placement.visible)
+        .intersects(button)
+    {
+        placement.visible.min.y = placement.visible.min.y.max(button.max.y);
+    }
+}
+
 /// Whatever egui draws above the document in the viewport being drawn: its
 /// windows, menus, pop-ups and tooltips, a modal's backdrop, and the
 /// layout's open popovers (`overlays`), in window points. In the root
 /// viewport that is every layer above the background order the panels and
 /// the document paint in. An embedded viewport's panels and document paint
-/// in its egui window's layer (`host`) and its sublayers: there it is the
-/// layers egui paints after those, as of the last frame, such as another
-/// embedded window raised above it.
+/// in its egui window's layer (`host`) and its sublayers, and a card's in
+/// the card's own layer and its sublayers (its document's and its close
+/// box's): there it is the layers egui paints after those, as of the last
+/// frame, such as another embedded window raised above it.
 fn covered_areas(
     ctx: &egui::Context,
     host: egui::LayerId,

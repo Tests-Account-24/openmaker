@@ -587,7 +587,13 @@ fn sliding_preview_measures_shrunk_parts_like_the_pdf_and_keeps_browse_state() {
         .map(|id| top(&app, &format!("Row {id:02} - café")))
         .collect();
     assert_eq!(fixed.len(), 6);
-    assert!(fixed.iter().zip(&names).all(|(f, n)| near(f - n, 0.0)));
+    // Their frames share a top and their lines one face and size. Each
+    // label covers its line, and only the label has a 1-point top inset, so
+    // its line sits 1 point below the Name's on every record.
+    assert!(
+        (fixed.iter().zip(&names)).all(|(f, n)| near(f - n, 1.0)),
+        "{fixed:?} {names:?}"
+    );
     assert!(app.query_by_label("Row 06 - café").is_none());
     assert!(app.query_by_label("Region West").is_none());
     shot(&mut app, "sliding-first");
@@ -738,10 +744,11 @@ fn preview_found_set_pages_render_and_controls_preserve_browse_context() {
         app.state().w.session.as_ref().unwrap().preview_position(),
         Some((2, 3))
     );
-    // A layout none of whose pages draws (#1368). Every record is in, yet a
-    // page that fails leaves the others untried: preparing them stalled the
-    // frame and read their values. The navigator goes on to them; once every
-    // page failed it offers none, until a layout that draws.
+    // A layout none of whose pages draws (#1368). Every page prints a field
+    // refused on every record: the first page that fails shows it, the
+    // others untried
+    // ([#2073](https://github.com/OpenMaker-Dev/openmaker/issues/2073)),
+    // and the navigator offers no pages until a layout that draws.
     let refused = "Unsupported repetition or field type in a repeating report field";
     let position = |app: &Harness<'_, OpenMakerApp>| {
         let session = app.state().w.session.as_ref().unwrap();
@@ -750,8 +757,19 @@ fn preview_found_set_pages_render_and_controls_preserve_browse_context() {
             session.planned_preview_position(),
         )
     };
-    app.state_mut().w.session.as_mut().unwrap().page_size = 9;
     app.state_mut().apply(&ctx, Action::SelectLayout(2));
+    shows(&mut app, &format!("Preview unavailable: {refused}"));
+    wait(&mut app, OpenMakerApp::is_settled);
+    shot(&mut app, "preview-unavailable-at-once");
+    assert_eq!(position(&app), (None, Some((0, 3))));
+    assert_eq!(app.get_by_label("Page Number").value().as_deref(), Some(""));
+    assert!(app.get_by_label("Next").accesskit_node().is_disabled());
+    // The same field, hidden by a condition, may not print. Every record is
+    // in, yet a page that fails leaves the others untried: preparing them
+    // stalled the frame and read their values. The navigator goes on to
+    // them; once every page failed it offers none.
+    app.state_mut().w.session.as_mut().unwrap().page_size = 9;
+    app.state_mut().apply(&ctx, Action::SelectLayout(4));
     shows(
         &mut app,
         &format!("Preview unavailable for page 1: {refused}"),
@@ -970,7 +988,17 @@ fn preview_page_identity_is_per_window_and_reload_failure_cannot_show_old_page()
 
 #[test]
 fn page_setup_menu_toolbar_round_trip_changes_preview_without_record_writes() {
-    let (provider, events) = crate::scripting::session::preview_fixture();
+    // The file stores the exact ISO A4 an earlier OpenMaker saved, inside
+    // US Letter's margins, 40 points at the bottom.
+    let mut iso_a4 = om_layout::paper::PaperSettings {
+        width: 595.2756,
+        height: 841.8898,
+        ..Default::default()
+    }
+    .common_format();
+    iso_a4[33..].copy_from_slice(&((841.8898 - 58.0) as f32).to_be_bytes());
+    let (provider, events) =
+        crate::scripting::session::preview_fixture_storing(Some(iso_a4.to_vec()));
     let mut app = Harness::builder()
         .renderer(crate::test_renderer::renderer())
         .with_size(vec2(1060.0, 1000.0))
@@ -1037,6 +1065,17 @@ fn page_setup_menu_toolbar_round_trip_changes_preview_without_record_writes() {
     // Discard only this synthetic draft explicitly before Preview's own commit.
     app.state_mut().apply(&ctx, Action::RevertRecord);
     wait(&mut app, OpenMakerApp::is_settled);
+    // Leaving Width, Height and Scale without typing in them is no edit:
+    // they show 595.28, 841.89 and 100, and the OK keeps the file's sheet.
+    click(&mut app, "File");
+    click(&mut app, "Page Setup...");
+    wait(&mut app, |a| a.script.prompt.is_some());
+    for field in ["Width (pt)", "Height (pt)", "Scale"] {
+        click(&mut app, field);
+    }
+    click(&mut app, "OK");
+    wait(&mut app, |a| !a.script_running());
+    assert!(saved().is_empty());
     let key = app
         .state()
         .w
@@ -1064,8 +1103,7 @@ fn page_setup_menu_toolbar_round_trip_changes_preview_without_record_writes() {
     let session = app.state().w.session.as_ref().unwrap();
     assert_eq!(session.preview_position(), Some((0, 5)));
     let plan = session.report_plan().unwrap().unwrap();
-    assert!((plan.paper.width - 841.8898).abs() < 0.01);
-    assert!((plan.paper.height - 595.2756).abs() < 0.01);
+    assert_eq!((plan.paper.width, plan.paper.height), (842.0, 595.0));
     assert_eq!(session.page.as_ref().unwrap().key, key);
     shot(&mut app, "page-setup-a4-landscape");
     click(&mut app, "Page Setup");
@@ -1083,8 +1121,9 @@ fn page_setup_menu_toolbar_round_trip_changes_preview_without_record_writes() {
         app.state().w.session.as_ref().unwrap().paper,
         Some(session_paper())
     );
-    // A4 landscape's OK saved it in the file, as one `Comm` chunk; the
-    // OK without changes saved nothing more, the file storing it already.
+    // A4 landscape's OK saved it in the file, as one `Comm` chunk, Pro's
+    // A4 in place of the ISO one; the OK without changes saved nothing
+    // more, the file storing it already.
     assert_eq!(saved(), [hex(session_paper())]);
 
     // At 50% a page holds twice as much of the layout each way, on the
@@ -1109,8 +1148,8 @@ fn page_setup_menu_toolbar_round_trip_changes_preview_without_record_writes() {
     );
     assert_eq!(session.preview_position(), Some((0, 2)));
     let plan = session.report_plan().unwrap().unwrap();
-    assert_eq!(plan.paper.sheet(), (841.8898, 595.2756));
-    assert!((plan.paper.width - 2.0 * 841.8898).abs() < 0.01);
+    assert_eq!(plan.paper.sheet(), (842.0, 595.0));
+    assert_eq!(plan.paper.width, 2.0 * 842.0);
     shot(&mut app, "page-setup-a4-landscape-50");
     assert!(!events().iter().any(|e| e.ends_with(":write")));
     assert_eq!(
@@ -1126,8 +1165,8 @@ fn page_setup_menu_toolbar_round_trip_changes_preview_without_record_writes() {
 
     fn session_paper() -> om_layout::paper::PaperSettings {
         om_layout::paper::PaperSettings {
-            width: 595.2756,
-            height: 841.8898,
+            width: 595.0,
+            height: 842.0,
             orientation: om_layout::paper::Orientation::Landscape,
             scale: 1.0,
         }

@@ -825,6 +825,13 @@ pub fn parse_record(
     origin: Origin,
 ) -> Result<ScriptStep, String> {
     let read = read_record(record, names)?;
+    // Even a whole stored step cannot supply a callback the text failed
+    // to name. A failed lookup leaves the callback unchosen.
+    if origin == Origin::Unknown && read.step.id() == 210 {
+        if let Some(issue) = read.issues.iter().find(|i| i.part == Some(Part::Slot(3))) {
+            return Err(issue.message.clone());
+        }
+    }
     let resolved = read.step.clone();
     // The text shows another file's script as `<unknown>`: only then may a
     // stored id stand for it (`from_elsewhere`).
@@ -894,6 +901,9 @@ fn from_elsewhere(
     resolved: &ScriptStep,
     unnamed: bool,
 ) -> Result<(), String> {
+    if step.id() == 210 {
+        resolve_callback(step, resolved)?;
+    }
     // Add Account's privilege set is a key in `mReserved` that no flag
     // marks (local-files.md 2.4), a file-local id its text does not name:
     // from another file it cannot be checked, and dropping it would add the
@@ -981,6 +991,40 @@ fn from_elsewhere(
          (the text may come from another file)",
         foreign.join(", ")
     ))
+}
+
+/// A list callback's script and data source are keys written as text
+/// literals (script-steps.md 12.2), invisible to calculation_ids.
+fn resolve_callback(step: &mut ScriptStep, resolved: &ScriptStep) -> Result<(), String> {
+    let by_name = step.list_value(6) == Some(1);
+    if by_name != (resolved.list_value(6) == Some(1)) {
+        return Err("The stored callback choice differs from its text".into());
+    }
+    if by_name {
+        // FileMaker keeps the old list key when the name calculation takes over.
+        return Ok(());
+    }
+    // A script key only identifies a script within its file. A local
+    // callback may have an empty text literal in the data source slot.
+    let source_matches = match resolved.positioned_id(5) {
+        Some(source) => step.has_flag(flag::OPTION3) && step.positioned_id(5) == Some(source),
+        None => {
+            !step.has_flag(flag::OPTION3)
+                && (step.calculation(5).is_none() || step.argument_text(5).as_deref() == Some(""))
+        }
+    };
+    if !source_matches {
+        return Err("The stored callback data source differs from its text".into());
+    }
+    let named = resolved.positioned_id(3);
+    let stored = step.positioned_id(3);
+    if step.has_flag(flag::OPTION) != named.is_some() || stored.is_some() != named.is_some() {
+        return Err("The stored callback does not match the choice in its text".into());
+    }
+    if stored != named {
+        step.set_calculation(3, resolved.calculation(3).as_ref());
+    }
+    Ok(())
 }
 
 /// The script a step performs as the runtime picks it: its stored key's

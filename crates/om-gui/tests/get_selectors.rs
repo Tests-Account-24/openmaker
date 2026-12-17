@@ -818,6 +818,59 @@ fn toolbar_lock_controls_the_menu_shortcut_and_status_area_state() {
     app.get_by_label("Edit Layout");
 }
 
+/// Pro 26.1.1 on Windows without touch hardware (script-runtime.md 13.25).
+#[cfg(target_os = "windows")]
+#[test]
+fn a_new_window_inherits_the_touch_keyboard_setting_then_changes_it_independently() {
+    let keyboard = |choice| with_value(step(174), choice);
+    let read = || probe(&["Get ( LastError )", "Get ( TouchKeyboardState )"]);
+    let (mut app, state) = open(vec![
+        script(
+            250,
+            "Enable keyboard",
+            with_report(vec![
+                set_variable("$$r", "\"\""),
+                read(),
+                keyboard(1),
+                read(),
+            ]),
+        ),
+        script(
+            251,
+            "Change keyboard",
+            with_report(vec![
+                set_variable("$$r", "\"\""),
+                read(),
+                keyboard(3),
+                read(),
+                keyboard(3),
+                read(),
+                step(122),
+                read(),
+                keyboard(2),
+                read(),
+                step(121),
+                read(),
+            ]),
+        ),
+    ]);
+    assert_eq!(
+        answers(&mut app, &state, "Enable keyboard"),
+        [["0", "0"], ["0", "1"]]
+    );
+    assert_eq!(
+        answers(&mut app, &state, "Change keyboard"),
+        [
+            ["0", "1"],
+            ["0", "0"],
+            ["0", "1"],
+            ["0", "1"],
+            ["0", "0"],
+            ["0", "1"],
+        ]
+    );
+}
+
 /// Pro 26.1.1 keeps permission per window and remembers a visible bar
 /// while Allow Formatting Bar is off (script-runtime.md 13.25).
 #[test]

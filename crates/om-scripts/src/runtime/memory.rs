@@ -918,7 +918,7 @@ impl Fields for MemoryScriptHost {
         with: &mut Replacement<'_>,
         _with_dialog: bool,
     ) -> HostResult {
-        let field = field.ok_or(HostError::Unsupported)?;
+        let field = field.ok_or(HostError::Error(ErrorCode::INVALID))?;
         self.call(format!(
             "replace_field_contents {}:{}",
             field.occurrence, field.field

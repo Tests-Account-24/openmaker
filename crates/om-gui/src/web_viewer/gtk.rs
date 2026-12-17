@@ -269,6 +269,10 @@ struct Retired {
     since: std::time::Instant,
 }
 
+/// A view's X11 window's size and offset outside its parent until `place`
+/// shows it, in pixels.
+const PARKED: i16 = 64;
+
 /// How often retired windows are looked at.
 const RETIRE_INTERVAL: Duration = Duration::from_millis(100);
 /// How long a retired window waits for GTK before it goes all the same
@@ -522,16 +526,18 @@ impl State {
         };
         let parent = u32::try_from(parent).map_err(|_| "not an X11 window id".to_owned())?;
         let x11 = &self.x11;
-        let [x, y, width, height] = spec.geometry.frame;
         let window = x11.generate_id().map_err(|e| e.to_string())?;
+        // Made outside its parent, where GTK's map below shows nothing, and
+        // large enough that GDK's scale leaves it a size; `place` puts it
+        // where it shows.
         x11.create_window(
             x11rb::COPY_DEPTH_FROM_PARENT,
             window,
             parent,
-            clamp_i16(x),
-            clamp_i16(y),
-            clamp_u16(width),
-            clamp_u16(height),
+            -PARKED,
+            -PARKED,
+            PARKED.unsigned_abs(),
+            PARKED.unsigned_abs(),
             0,
             WindowClass::INPUT_OUTPUT,
             x11rb::COPY_FROM_PARENT,
@@ -544,6 +550,10 @@ impl State {
         let foreign: gtk::gdk::Window =
             gdkx11::X11Window::foreign_new_for_display(&self.display, window.into()).upcast();
         let gtk_window = gtk::Window::new(gtk::WindowType::Toplevel);
+        // What GDK takes the window's size to be, for good: it selects no
+        // events on a foreign window, so it never learns of this
+        // connection's changes.
+        gtk_window.set_default_size(foreign.width(), foreign.height());
         // Registered, the window's events reach the GTK window, and closing
         // it destroys the GTK window, which lets go of the X11 window.
         gtk_window.connect_realize(move |w| {
@@ -554,6 +564,19 @@ impl State {
         gtk_window.realize();
         let fixed = gtk::Fixed::new();
         gtk_window.add(&fixed);
+        // The GTK window is shown once, here, empty and at its default
+        // size, and stays shown: `place` maps and unmaps the X11 window and
+        // shows and hides what is in it. Showing a GTK window lays it out
+        // as a top-level window, and where it asks for another size than
+        // GDK's (with the page in it, at least the page's whole size, more
+        // than the window where it cuts the page off), GTK resizes the X11
+        // window through GDK and lays nothing out until a ConfigureNotify
+        // that never comes: shown again that way, a page stayed blank
+        // ([#2409](https://github.com/OpenMaker-Dev/openmaker/issues/2409)).
+        gtk_window.show();
+        // GDK's map reaches the server before this connection's unmap.
+        self.display.upcast_ref::<gtk::gdk::Display>().sync();
+        let _ = x11.unmap_window(window);
 
         let page = Page::new(
             &fixed,
@@ -594,9 +617,16 @@ impl State {
 
 /// Move and size the child window to the visible part, the page within it
 /// to its offset, and show or hide them.
+///
+/// The GTK window stays shown (see `State::create`): the X11 window is
+/// mapped and unmapped, and the page in it shown and hidden. Nothing runs
+/// GTK's resizes here (the window has no frame clock), so the window is
+/// allocated its size last, once the page has its size and place and is
+/// shown.
 fn place(x11: &RustConnection, hosted: &mut Hosted, geometry: Geometry, visible: bool) {
     let [x, y, width, height] = geometry.frame;
     let shown = visible && width > 0 && height > 0;
+    let scale = hosted.gtk_window.scale_factor().max(1);
     if shown {
         let _ = x11.configure_window(
             hosted.window,
@@ -606,11 +636,7 @@ fn place(x11: &RustConnection, hosted: &mut Hosted, geometry: Geometry, visible:
                 .width(width.max(1) as u32)
                 .height(height.max(1) as u32),
         );
-        let scale = hosted.gtk_window.scale_factor().max(1);
         let [cx, cy, cw, ch] = geometry.content;
-        hosted
-            .gtk_window
-            .size_allocate(&gtk::Allocation::new(0, 0, width / scale, height / scale));
         let page = hosted.page.webview.webview();
         page.set_size_request((cw / scale).max(1), (ch / scale).max(1));
         hosted.fixed.move_(&page, cx / scale, cy / scale);
@@ -623,19 +649,23 @@ fn place(x11: &RustConnection, hosted: &mut Hosted, geometry: Geometry, visible:
     if shown != hosted.shown {
         if shown {
             let _ = x11.map_window(hosted.window);
-            hosted.gtk_window.show_all();
+            hosted.fixed.show();
+            // What showing the GTK window did: the page takes the focus
+            // when nothing in the window has it (hiding the page took it).
+            if hosted.gtk_window.focused_widget().is_none() {
+                hosted
+                    .gtk_window
+                    .child_focus(gtk::DirectionType::TabForward);
+            }
         } else {
-            hosted.gtk_window.hide();
+            hosted.fixed.hide();
             let _ = x11.unmap_window(hosted.window);
         }
         hosted.shown = shown;
     }
-}
-
-fn clamp_i16(v: i32) -> i16 {
-    v.clamp(i32::from(i16::MIN), i32::from(i16::MAX)) as i16
-}
-
-fn clamp_u16(v: i32) -> u16 {
-    v.clamp(1, i32::from(u16::MAX)) as u16
+    if shown {
+        hosted
+            .gtk_window
+            .size_allocate(&gtk::Allocation::new(0, 0, width / scale, height / scale));
+    }
 }

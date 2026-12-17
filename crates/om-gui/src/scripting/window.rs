@@ -85,15 +85,17 @@ pub(crate) struct RelatedDraft {
     pub record: Option<u64>,
     pub cells: Cells,
     /// Cells edited in Browse or entered by Insert Calculated Result or
-    /// Insert Text on a portal row. These take entry validation
-    /// (`ScriptWrite::typed`).
+    /// Insert Text on a portal row: the field's editor change its triggers
+    /// see. A commit checks them by entry validation (`ScriptWrite::typed`)
+    /// except a value Insert Text wrote ([`Self::user_typed`]).
     pub typed: BTreeSet<u64>,
     /// Numeric readings for line inputs and calculated amounts.
     pub first_totals: BTreeMap<u64, FirstTotals>,
-    /// A saved field first edited by Insert Calculated Result or Insert
-    /// Text, and the original text its editor needs if the script leaves
-    /// the edit open.
-    pub inserted_original: Option<(u64, String)>,
+    /// The saved record's cells an insert step entered into their field's
+    /// editor (Insert Calculated Result, Insert Text), as typing does:
+    /// the editor the window shows for each if the script leaves the edit
+    /// open.
+    pub inserted: BTreeMap<u64, InsertedEntry>,
     /// Editor baselines on a saved line. On a new line, the inputs
     /// visible to calculations at assignment. Commit takes `cells`.
     pub assigned_inputs: Cells,
@@ -128,6 +130,9 @@ pub(crate) struct RelatedDraft {
     /// Id of the Number field assigned by the step that began this line.
     /// Its defaults can contribute before the first field save (13.24).
     pub initial_number: Option<u64>,
+    /// Insert Text or Insert Calculated Result with Select began this
+    /// record on its portal's creation row ([`InsertedLine`]).
+    pub inserted_line: Option<InsertedLine>,
     /// The stored parent (base table and record) of a script-created
     /// draft reached through an intermediate occurrence.
     pub creation_parent: Option<(u64, u64)>,
@@ -147,6 +152,22 @@ pub(crate) struct RelatedDraft {
     /// For a record to create: what its own file's rules enter, computed
     /// before its commit (#1047, [`PreparedDraft`]).
     pub prepared: Option<PreparedDraft>,
+}
+
+/// A line an insert began on a portal's creation row
+/// ([`RelatedDraft::inserted_line`],
+/// [#2017](https://github.com/OpenMaker-Dev/openmaker/issues/2017)).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct InsertedLine {
+    /// The field the insert entered. A later insert into that field is
+    /// another entry in its editor; one into another field of the line,
+    /// even one the user typed into, is not.
+    pub field: u64,
+    /// A field save of the line passed (its OnObjectSave stage, in a step
+    /// or in the window). The line then counts as open until it is
+    /// committed or discarded, even after a Set Field supersedes that save
+    /// and `saved` forgets it ([`RelatedDraft::entering`]).
+    pub left: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -174,6 +195,24 @@ pub(crate) struct PreparedDraft {
     pub context: Option<Vec<om_data::PendingRecord>>,
 }
 
+/// An insert step's entry into a saved related field's editor
+/// ([`RelatedDraft::inserted`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct InsertedEntry {
+    /// The field's stored text: the editor's original.
+    pub original: String,
+    /// This entry's own key. The window shows each entry once, so a
+    /// repeated update cannot overwrite what the user typed since, and a
+    /// later insert into the same field still shows.
+    pub key: DraftKey,
+    /// The value Insert Text wrote into the field entered on the row: a
+    /// script's, committed under a script's write rules while the cell
+    /// still holds it ([`RelatedDraft::user_typed`]). `None` for the
+    /// entry of Insert Calculated Result, or of Insert Text into a Number
+    /// on the selected row, which commits as the user's (13.24).
+    pub scripted: Option<Option<String>>,
+}
+
 /// A related draft's identity ([`RelatedDraft::key`]), unique in the
 /// process and kept by its copies.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -188,6 +227,46 @@ impl DraftKey {
 }
 
 impl RelatedDraft {
+    /// The cells of `typed` a write checks as the user's entry
+    /// (`ScriptWrite::typed`, `PendingRecord::typed`): all but one still
+    /// holding what Insert Text wrote, a script's value, which keeps a
+    /// script's write rules until the user types another value into its
+    /// editor. `typed` keeps that cell, so the field's triggers and editor
+    /// still see the entry
+    /// ([#1807](https://github.com/OpenMaker-Dev/openmaker/issues/1807)).
+    pub fn user_typed(&self) -> BTreeSet<u64> {
+        self.typed
+            .iter()
+            .copied()
+            .filter(|cell| {
+                !self
+                    .inserted
+                    .get(cell)
+                    .and_then(|entry| entry.scripted.as_ref())
+                    .is_some_and(|value| self.cells.get(cell) == Some(value))
+            })
+            .collect()
+    }
+
+    /// A line an insert began on the creation row, its field not left
+    /// yet: no step or user has saved a cell of it. FileMaker Pro 26.1.1
+    /// read RecordOpenCount 1 after Insert Text began such a line and 2
+    /// after a second insert into it, after the field was left
+    /// (script-runtime.md 13.24). That the line joins the count when the
+    /// field is left is inferred
+    /// ([#2017](https://github.com/OpenMaker-Dev/openmaker/issues/2017)).
+    pub fn entering(&self) -> bool {
+        self.record.is_none() && self.inserted_line.is_some_and(|line| !line.left)
+    }
+
+    /// A field save of this record passed: an inserted line counts as
+    /// open from now on ([`InsertedLine::left`]).
+    pub fn field_saved(&mut self) {
+        if let Some(line) = &mut self.inserted_line {
+            line.left = true;
+        }
+    }
+
     /// A refused save exposes the entry to List and numeric totals
     /// without marking it saved for the next exit (13.24).
     pub(super) fn input_visible(&self, field: u64, value: &Option<String>) -> bool {
@@ -378,9 +457,11 @@ impl Uncommitted {
 
     /// Saved records have one draft per table and id, including pending
     /// deletions. Each new draft is one more record. An edit to a later
-    /// repetition of the open parent can also be in this list (13.24).
+    /// repetition of the open parent can also be in this list (13.24). A
+    /// line an insert began counts once its field is left
+    /// ([`RelatedDraft::entering`]).
     pub fn open_related_records(&self, open_parent: Option<(u64, i64)>) -> u64 {
-        let count = self.related.len() as u64;
+        let count = self.related.iter().filter(|d| !d.entering()).count() as u64;
         let Some((table, Ok(id))) = open_parent.map(|(t, r)| (t, u64::try_from(r))) else {
             return count;
         };
@@ -1067,6 +1148,14 @@ impl Window {
         &self.state.uncommitted.cells
     }
 
+    pub(super) fn prepare_named_edit(
+        &mut self,
+        provider: &mut dyn DataProvider,
+        field: &str,
+    ) -> Result<(), DataError> {
+        self.prepare_edit(provider, BTreeSet::new(), [field.to_owned()].into())
+    }
+
     /// Set a field of the current record (a draft until committed).
     pub fn set(
         &mut self,
@@ -1119,11 +1208,7 @@ impl Window {
             self.state.uncommitted.single_field_step = single_field_step;
             return Ok(());
         }
-        self.prepare_edit(
-            provider,
-            BTreeSet::new(),
-            [field.to_owned()].into_iter().collect(),
-        )?;
+        self.prepare_named_edit(provider, field)?;
         self.state.uncommitted.single_field_step = single_field_step;
         self.state
             .drafts
@@ -1371,7 +1456,7 @@ impl Window {
             }
             if let Some(draft) = own {
                 cells.extend(draft.cells.clone());
-                typed.extend(draft.typed.iter().copied());
+                typed.extend(draft.user_typed());
             }
             let pinned = own
                 .and_then(|draft| draft.version.map(|version| (draft.table, version)))
@@ -1462,7 +1547,7 @@ impl Window {
                 record: record.or(reserved),
                 cells: draft.cells.clone(),
                 fields: FieldChanges::new(),
-                typed: draft.typed.clone(),
+                typed: draft.user_typed(),
                 skip_validation,
                 privilege_set: privilege_set.clone(),
                 record_number: record_numbers.get(&index).copied(),
@@ -1766,11 +1851,8 @@ impl Window {
         Ok(())
     }
 
-    /// Leave the current record for another one (or none): remember its
-    /// values for Insert from Last Visited.
-    /// The records the window's record was to create are not created (it
-    /// was reverted or deleted): their previews go (#1047). Their reserved
-    /// serial numbers stay used, a gap.
+    /// Forget previews of rows the window will no longer create.
+    /// Serial numbers already issued stay used (#1047).
     fn discard_previews(&self, provider: &mut dyn DataProvider) {
         for draft in &self.state.uncommitted.related {
             if let Some(prepared) = &draft.prepared {
@@ -1779,6 +1861,7 @@ impl Window {
         }
     }
 
+    /// Remember the current record for Insert from Last Visited.
     fn leave_record(&mut self) {
         self.early_line_totals.clear();
         self.reset_record();
@@ -2281,6 +2364,10 @@ impl Window {
             self.last_sort = Some(sort);
             self.last_sort_spec = None;
         }
+        // Go to List of Records can get here without a commit. Release
+        // previews before the drafts that name them go, even when a
+        // script's find replaced the found set with an empty one.
+        self.discard_previews(provider);
         self.leave_record();
         self.changed_data();
         self.found = None;

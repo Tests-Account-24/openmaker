@@ -14,7 +14,18 @@ pub struct PanelContents {
 }
 
 impl PanelContents {
+    /// The Layout canvas starts on the file's saved current panel.
     pub fn new(store: &ObjectStore) -> Self {
+        Self::build(store, false)
+    }
+
+    /// Browse starts on the default panel. A valid window choice in
+    /// [`Self::visible`] still takes precedence over this initial panel.
+    pub fn for_window(store: &ObjectStore) -> Self {
+        Self::build(store, true)
+    }
+
+    fn build(store: &ObjectStore, browse: bool) -> Self {
         use ObjectKind::{SlideControl, SlidePanel, TabControl, TabPanel};
 
         let index: BTreeMap<_, _> = store.objects.iter().rev().map(|o| (o.id, o)).collect();
@@ -44,8 +55,15 @@ impl PanelContents {
                     .tab
                     .as_ref()
                     .into_iter()
-                    .flat_map(|tab| [tab.current_panel_key, tab.default_panel_key])
-                    .find(|key| *key != 0 && contents.controls.get(key) == Some(&control.id))
+                    .flat_map(|tab| {
+                        if browse {
+                            [tab.default_panel_key, tab.current_panel_key]
+                        } else {
+                            [tab.current_panel_key, tab.default_panel_key]
+                        }
+                    })
+                    // Browse can match a child whose actual id is zero.
+                    .find(|key| (browse || *key != 0) && contents.contains(control.id, *key))
                     .unwrap_or(first);
                 contents.initial.insert(control.id, initial);
             }

@@ -72,8 +72,8 @@ impl Drop for SortNesting {
 /// Pro left a portal's rows in relationship order (script-steps.md 11.1.4,
 /// layout-model.md 5.3.2). Not when the relationships did not all decode,
 /// where a missing path does not show the tables are unrelated, nor for an
-/// occurrence waiting for its catalogs, nor for one the schema does not
-/// have: those keep failing as they did.
+/// occurrence waiting for its catalogs. Callers handle missing occurrences
+/// separately from known occurrences with no path.
 pub fn unreachable_sort_field(schema: &CalcSchema, occurrence: u64, field_occurrence: u64) -> bool {
     let (Some(table), Some(field_table)) = (
         schema.table_of(occurrence),
@@ -225,7 +225,9 @@ impl<'s> Level<'s> {
         if unreachable_sort_field(schema, occurrence, field_occurrence) {
             return None;
         }
-        let field_table = schema.table_of(field_occurrence).unwrap_or(table);
+        // Only an unqualified key defaults to the sorted occurrence above.
+        // Field numbers can name different fields in different tables.
+        let field_table = schema.table_of(field_occurrence)?;
         let related = field_table.id != table.id;
         let def = field_table.fields.get(&entry.field.field)?;
         let language = match (entry.locale, def.language) {
