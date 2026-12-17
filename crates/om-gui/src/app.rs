@@ -1444,10 +1444,14 @@ impl OpenMakerApp {
         )
     }
 
-    /// Whether the current record is one New Record made that no commit
-    /// has saved yet (`Get ( RecordOpenState )` 1). For tests and agents.
-    pub fn current_record_is_new(&self) -> bool {
-        self.uncommitted().is_some_and(|open| open.new)
+    /// The current record's id while it is one New Record made that no
+    /// commit has saved yet (`Get ( RecordOpenState )` 1). For tests and
+    /// agents.
+    pub fn current_new_record(&self) -> Option<i64> {
+        let record = self.w.session.as_ref()?.current_record()?.1.id;
+        self.uncommitted()
+            .is_some_and(|open| open.new)
+            .then_some(record)
     }
 
     /// Whether the window has settled: a file is open, its layout and

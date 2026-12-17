@@ -812,9 +812,11 @@ fn field_card(
     // Whether drop-down list `object` offers an item to pick, as Browse
     // reads its list (`Calculations::option_values`, `items_refusal`): one
     // this file defines and the set shows (`choice::value_list`), that
-    // OpenMaker reads, with items. Custom values are read here as Browse
-    // reads them. A field's values need records, which there are not
-    // here: a pick from such a list is unverified, and not counted.
+    // OpenMaker reads, with an item other than a divider (Browse draws a
+    // divider as a line, and `choice::choose` refuses it). Custom values
+    // are read here as Browse reads them. A field's values need records,
+    // which there are not here: a pick from such a list is unverified, and
+    // not counted.
     let list_pick = || -> Result<(), String> {
         let list = om_data::choice::value_list(schema, object).map_err(|e| e.message())?;
         if matches!(list.source, om_data::meta::ValueSource::Field { .. }) {
@@ -827,7 +829,15 @@ fn field_card(
         let file = om_data::host::FileCalc::new(schema, &source, today);
         let context = om_data::calc::eval::Context::new();
         let items = om_data::choice::choices(&file, list, &context).map(Arc::new);
-        crate::document::items_refusal(&items).map_or(Ok(()), Err)
+        if let Some(why) = crate::document::items_refusal(&items) {
+            return Err(why);
+        }
+        match items {
+            Ok(c) if c.items.iter().all(|item| c.is_divider(item)) => {
+                Err("The value list offers only dividers.".into())
+            }
+            _ => Ok(()),
+        }
     };
     // A container of the portal's occurrence in a portal row, saved or the
     // creation row (#584, `select_related_container`): a click selects it
@@ -1449,10 +1459,11 @@ fn fields_the_page_withholds_or_makes_view_only_score_refused() {
     // A drop-down list, and a Date field's drop-down calendar, take a pick
     // on the view-only record past the refusal of typing (`apply_option_wait`
     // writes it; the save is refused, #2428), where the list offers an
-    // item, as list 1 does. A list without items (2), a field's values (3,
-    // not read here), no list (0) and a list the set hides offer none. A
-    // calendar of a Text field does not open, and through a view-only
-    // layout the list is refused too: both input paths refuse.
+    // item, as list 1 does, and list 5 after its divider. A list without
+    // items (2), a field's values (3, not read here), a divider alone (4),
+    // no list (0) and a list the set hides offer none. A calendar of a Text
+    // field does not open, and through a view-only layout the list is
+    // refused too: both input paths refuse.
     let shown_as = |display_type: u32, value_list_key: u64| {
         let mut object = name.clone();
         if let Some(field) = object.field_obj.as_mut() {
@@ -1472,6 +1483,9 @@ fn fields_the_page_withholds_or_makes_view_only_score_refused() {
     let mut listed = schema.clone();
     listed.add_value_list(value_list(1, ValueSource::Custom(vec!["Open".into()])));
     listed.add_value_list(value_list(2, ValueSource::Custom(Vec::new())));
+    listed.add_value_list(value_list(4, ValueSource::Custom(vec!["-".into()])));
+    let divided = ValueSource::Custom(vec!["-".into(), "Open".into()]);
+    listed.add_value_list(value_list(5, divided));
     let names = om_data::specs::SpecField {
         occurrence: Some(tasks),
         field: NAME,
@@ -1496,8 +1510,16 @@ fn fields_the_page_withholds_or_makes_view_only_score_refused() {
     dated.add_field(TASKS, def(NAME, "Name", ValueType::Date));
     let picked = (true, Some("view only"), None);
     assert_eq!(card(&list, &listed, view_only.clone()), picked);
+    assert_eq!(card(&shown_as(1, 5), &listed, view_only.clone()), picked);
     assert_eq!(card(&calendar, &dated, view_only.clone()), picked);
-    for (key, schema) in [(2, &listed), (3, &listed), (0, &listed), (1, &hidden)] {
+    let none = [
+        (2, &listed),
+        (3, &listed),
+        (4, &listed),
+        (0, &listed),
+        (1, &hidden),
+    ];
+    for (key, schema) in none {
         let offers_none = card(&shown_as(1, key), schema, view_only.clone());
         assert_eq!(offers_none, refused, "list {key}");
     }
