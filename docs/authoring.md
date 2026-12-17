@@ -1575,14 +1575,15 @@ as many warnings as then fit, and `related_file_warnings_omitted` counts
 the rest. `next_cursor` is where a page ended, given back as `cursor` for
 the next page, and `stopped_by` says which bound ended it. A page always
 lists one object or match when it can. Room is kept for the page's own
-fields at their largest; a page's first `get_source` object that does not
-fit beside them, or that passes `max_bytes`, is measured against those
-fields at their size for a page of it alone (the warnings counted, none
-listed) and is listed alone, with its texts cut to fit when they must be,
-`"cut": true`, and named in the result's `cut` with its full and kept
-bytes (read a script whole with `get_script`); a search's first match shows less of
-its line, the match first, then what comes before it, then what follows,
-with `line_text_column`. When even the page's own fields, an object's
+fields at their largest; a page's first object or match that does not fit
+whole beside them is measured against those fields at their size for a
+page of it alone (the warnings counted, none listed; for a search, once
+the search has counted every match) and is listed alone. A `get_source`
+object's texts are then cut to fit when they must be, `"cut": true`, and
+it is named in the result's `cut` with its full and kept bytes (read a
+script whole with `get_script`); a search's match shows less of its line
+when it must, the match first, then what comes before it, then what
+follows, with `line_text_column`. When even the page's own fields, an object's
 summary (a name or folder path) or a match's place do not fit, the call
 fails with `invalid_request` and the `max_bytes` it `needs`.
 
@@ -1604,9 +1605,14 @@ time, to check that they read and again to print them, never an object's
 together; a stored formula whose formatted or compiled stream passes
 1 MiB (as a custom function's body is bounded; FileMaker formulas are at
 most 30,000 characters) is not decoded, and is listed with text null and
-the reason, and in a search's `not_searched`. An object's summary is measured before it is built,
+the reason, and in a search's `not_searched`. These bounds are the
+source printer's: a layout's objects are first read by the layout decoder,
+as `get_layout` reads them, which decodes the compiled streams of their
+hide conditions, conditional formats and other object formulas whatever
+their size, and keeps them while the layout is read. An object's summary is measured before it is built,
 each context occurrence's name measured once, so a summary that does not
-fit is never built with its names. The layout catalog is downloaded
+fit is never built with its names, and a first object that does not fit
+even alone is refused before its texts are rendered. The layout catalog is downloaded
 whole, as `get_layout` downloads it, up to 512 MiB: a larger one fails
 the read (`connection`), for `get_layout` too. Its layouts are read one
 at a time, each layout's objects counted, then their ids read, in the

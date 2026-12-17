@@ -1248,6 +1248,12 @@ struct Room {
     used: usize,
     listed: usize,
     stopped_by: Option<&'static str>,
+    /// Whether `used` keeps room for the page's own fields at their
+    /// largest, so a first match that does not fit whole beside them
+    /// waits to be sized once they are known; else it is cut or refused.
+    largest: bool,
+    /// A first match waits, so the page lists it alone.
+    waiting: bool,
 }
 
 /// One object's matches, found against a copy of the page so far.
@@ -1293,6 +1299,11 @@ impl Hits<'_> {
             self.room.stopped_by = Some("limit");
             return;
         }
+        if self.room.waiting {
+            let limit = self.room.limit == 1;
+            self.room.stopped_by = Some(if limit { "limit" } else { "max_bytes" });
+            return;
+        }
         let mut item = json!({
             "ref": self.reference,
             "kind": self.key.kind(),
@@ -1318,6 +1329,7 @@ impl Hits<'_> {
             .checked_sub(self.room.used + comma + skeleton)
         else {
             match first {
+                true if self.room.largest => self.wait(place),
                 true => {
                     self.error = Some(too_small(
                         self.room.max_bytes,
@@ -1338,6 +1350,9 @@ impl Hits<'_> {
             // The next page lists it whole.
             self.room.stopped_by = Some("max_bytes");
             return;
+        } else if self.room.largest {
+            self.wait(place);
+            return;
         } else if let Some(room) = room.checked_sub(column_cost) {
             let (text, from) = shrunk(view, start, end, column, room);
             (text, Some(from))
@@ -1356,6 +1371,12 @@ impl Hits<'_> {
         self.room.used += comma + json_len(&item);
         self.room.listed += 1;
         self.items.push(item);
+        self.last = Some((place, None));
+    }
+
+    /// The page's first match, at `place`, waits to be listed alone.
+    fn wait(&mut self, place: (Key, PartId, u64)) {
+        self.room.waiting = true;
         self.last = Some((place, None));
     }
 
@@ -1821,7 +1842,14 @@ impl Service {
                     stopped_by = Some("max_bytes");
                     break;
                 }
-                loaded.name_contexts(&object, &mut item);
+                // A first object that cannot fit even listed alone is
+                // refused before its texts are rendered.
+                if room.is_none() {
+                    let needs = alone(key, opened.related_file_warnings().len()) + skeleton;
+                    if needs > max_bytes {
+                        return Err(too_small(max_bytes, needs, &what()).into());
+                    }
+                }
                 let texts = Service::render_with_names(opened, &mut names, |recording| {
                     render(&object, recording, room.unwrap_or(0), !first)
                 })?;
@@ -1843,6 +1871,9 @@ impl Service {
                             .ok_or_else(|| too_small(max_bytes, needs, &what()))?
                     }
                 };
+                // Named once its summary fits, so a page does not copy
+                // names it cannot list.
+                loaded.name_contexts(&object, &mut item);
                 // Listed alone, its texts may fit whole in the room left;
                 // else they are cut, sized by the measured render.
                 let texts = if listed_alone && texts.cut() {
@@ -1991,6 +2022,8 @@ impl Service {
                 used: reserve,
                 listed: 0,
                 stopped_by: None,
+                largest: true,
+                waiting: false,
             };
             let mut matches = Vec::new();
             let mut total = 0;
@@ -2031,6 +2064,48 @@ impl Service {
                     }
                 }
             }
+            let stopped_by = room.stopped_by;
+            let next_cursor = last
+                .filter(|_| stopped_by.is_some())
+                .map(|cursor| cursor.format(&loaded.file));
+            // A first match that waits is listed alone, beside the page's
+            // own fields at their size for it: the scan has counted them
+            // and opened the files the texts name, so the warnings are
+            // all known.
+            if let Some(cursor) = last.filter(|_| room.waiting) {
+                let mut alone = envelope(
+                    1,
+                    total,
+                    objects_matched,
+                    not_searched_total,
+                    stopped_by.is_some(),
+                    stopped_by,
+                    next_cursor.clone(),
+                );
+                let warnings = opened.related_file_warnings().len();
+                if warnings > 0 {
+                    alone["related_file_warnings_omitted"] = json!(warnings);
+                }
+                alone["bytes"] = json!(max_bytes);
+                let page = Room {
+                    max_bytes,
+                    limit: 1,
+                    used: json_len(&alone),
+                    listed: 0,
+                    stopped_by: None,
+                    largest: false,
+                    waiting: false,
+                };
+                let object = loaded.object(cursor.at.0);
+                let hits = Service::render_with_names(opened, &mut names, |recording| {
+                    search_object(&object, recording, &needle, after, page, &loaded.file)
+                })?;
+                if let Some(error) = hits.error {
+                    return Err(error.into());
+                }
+                matches = hits.items;
+                room.used = hits.room.used;
+            }
             let mut listed = Vec::new();
             for entry in not_searched {
                 let needs = json_len(&entry) + usize::from(!listed.is_empty());
@@ -2039,10 +2114,6 @@ impl Service {
                     listed.push(entry);
                 }
             }
-            let stopped_by = room.stopped_by;
-            let next_cursor = last
-                .filter(|_| stopped_by.is_some())
-                .map(|cursor| cursor.format(&loaded.file));
             let mut out = envelope(
                 matches.len(),
                 total,

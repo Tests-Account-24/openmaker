@@ -1988,6 +1988,55 @@ fn bulk_source_pages_fit_max_bytes_and_cursors_hold() {
         }
     }
 
+    // A first match that does not fit beside the page's own fields at
+    // their largest, all kinds searched, is sized once they are known, and
+    // listed alone: a label named with 75 wide characters, hidden when
+    // "Ping" & "Ping".
+    let mut labeled = form_tree();
+    let mut ctx = om_formula::Context::new(&names);
+    ctx.occurrence = Some(fixture::OCCURRENCE);
+    let pings = "\"Ping\" & \"Ping\"";
+    let compiled = om_formula::compile(pings, &ctx).unwrap();
+    let hide = om_scripts::Calculation {
+        context: Some(om_formula::Key::from_id(fixture::OCCURRENCE).0),
+        formatted: Some(om_formula::formatted::encode(&compiled.tokens)),
+        polish: Some(om_formula::polish::encode(&compiled.expr)),
+    };
+    let label = [
+        &[4][..],
+        &[5],
+        &uint_segment(fixture::LAYOUT),
+        &[5],
+        &serial::encode(NAME_LABEL),
+    ];
+    labeled.put(&[&label[..], &[&[0x8d]]].concat(), hide.encode(&[]));
+    let wide = "界".repeat(75);
+    labeled.put(
+        &[&label[..], &[&[0x10]]].concat(),
+        om_scripts::text_node(&[], &wide),
+    );
+    let file = TempFile::from_tree("author-bulk-label", &labeled);
+    let copy = common::host(&file, "OpenMaker Server test");
+    let mut copied = Service::new(target(&copy, ACCOUNT, PASSWORD));
+    let mut cursor = None;
+    let mut columns = Vec::new();
+    loop {
+        let page = ok(search(&mut copied, "Ping", None, Some(1_000), cursor));
+        fits(&page);
+        assert_eq!((&page["total"], &page["listed"]), (&json!(2), &json!(1)));
+        let hit = &page["matches"][0];
+        assert_eq!(
+            (text(&hit["name"]), text(&hit["line_text"])),
+            (&*wide, pings)
+        );
+        columns.push(hit["column"].clone());
+        cursor = page["next_cursor"].as_str().map(str::to_owned);
+        if cursor.is_none() {
+            break;
+        }
+    }
+    assert_eq!(columns, [2, 11]);
+
     // Custom functions alone are read from what the connection holds only
     // once the host answers: with the host stopped and its connections
     // closed, neither command gives the copy.
