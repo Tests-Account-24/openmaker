@@ -5184,6 +5184,7 @@ dependencies = [
  "om-layout",
  "om-scsu",
  "om-sql",
+ "stats_alloc",
 ]
 
 [[package]]

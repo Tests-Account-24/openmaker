@@ -13,6 +13,8 @@ om-scsu = { path = "../om-scsu" }
 om-layout = { path = "../om-layout" }
 
 [dev-dependencies]
+# Counts what Insert from URL allocates to refuse a request (tests/curl_allocation.rs).
+stats_alloc = "0.1"
 om-sql = { path = "../om-sql" }
 
 [lints]

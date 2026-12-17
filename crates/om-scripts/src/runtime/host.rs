@@ -567,9 +567,12 @@ pub struct UrlRequest {
     pub verify_ssl: bool,
     pub with_dialog: bool,
     pub encode_url: bool,
-    /// The values of the `$` and `$$` variables the cURL options name
-    /// (`-d @$data`, `--cookie $jar`), read before the request.
-    pub variables: Vec<(String, Value)>,
+    /// The values the cURL options' data reads (`-d @$data`,
+    /// `--data-urlencode q@$v[2]`), read before the request, once each by
+    /// [`crate::runtime::curl::key`] (case-folded name, repetition): empty
+    /// for a variable that is not set. A reference that does not name a
+    /// variable has none, and the request is refused (3).
+    pub variables: Vec<((String, om_calc::eval::Repetition), Value)>,
     /// The file's formats: a variable holding a number, date, time or
     /// timestamp is sent as its text in them, as `GetAsText` gives it.
     pub locale: Locale,
@@ -584,8 +587,8 @@ pub struct UrlRequest {
 pub struct UrlResponse {
     /// What goes to the step's target.
     pub body: Value,
-    /// Variables options write (`--dump-header $headers`,
-    /// `--cookie-jar $jar`), set before the target.
+    /// Variables options write (`--dump-header $headers`), by each
+    /// reference as written (`$h[2]`), set before the target.
     pub variables: Vec<(String, Value)>,
 }
 
