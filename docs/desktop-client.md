@@ -2443,8 +2443,9 @@ records are read again as the record begins; meanwhile it shows the rows
 it showed last, so the row's editor keeps the keyboard, the caret and
 every key typed in between. Clicking a pop-up menu in a stale row opens
 the list once the same related record is ready. Using another ready
-related control cancels the waiting click
-([#288](https://github.com/OpenMaker-Dev/openmaker/issues/288)).
+related control [cancels the waiting click](https://github.com/OpenMaker-Dev/openmaker/issues/288).
+Clicking a related checkbox or radio button gives its set the keyboard
+even if the [earlier pop-up becomes ready in the same frame](https://github.com/OpenMaker-Dev/openmaker/issues/549).
 Clicking a protected text box, the layout background or a portal row's
 background also [cancels an earlier click](https://github.com/OpenMaker-Dev/openmaker/issues/1724)
 waiting for a portal refresh. The earlier editor cannot take the next

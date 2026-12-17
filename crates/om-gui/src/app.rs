@@ -2893,6 +2893,7 @@ impl OpenMakerApp {
         {
             self.w.document.drop_portal_click();
         }
+        self.w.document.open_ready_popup(&ctx);
 
         let action_for_dispatch = |action| match action {
             Action::MenuFieldExit(action) => *action,
