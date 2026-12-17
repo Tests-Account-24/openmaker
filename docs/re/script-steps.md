@@ -2353,8 +2353,11 @@ data file steps' included, as follows:
   per file on the development machine.
 - On Windows, the equivalent walk opens each child relative to the held
   folder and refuses reparse points. The same drive path can be written
-  `file:/C:/...` or `filewin:/C:/...`. The two Get functions return a
-  leading slash and forward slashes. A relative path is temporary. Stream
+  `file:/C:/...` or `filewin:/C:/...`. A native drive path also works
+  with or without the scheme, with either slash direction. The two Get
+  functions use a leading slash and forward slashes, even when Windows
+  gave the host a verbatim drive path. Only the trusted roots lose that
+  prefix. A script cannot supply it. A relative path is temporary. Stream
   names, UNC paths and device paths are refused. Renames keep the resolved
   ancestors open against moves and verify the parent by volume and file
   index. These are OpenMaker choices. Path spellings follow the desktop

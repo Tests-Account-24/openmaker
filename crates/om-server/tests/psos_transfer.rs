@@ -94,6 +94,14 @@ fn server_scripts_export_and_import_in_their_folders() {
     ];
     let file = TempFile::new("transfer", &scripts, true);
     let documents = file.0.parent().unwrap().join("Documents");
+    // Discovery and local opens pass a canonical path to the Windows host.
+    // The script still needs an ordinary drive path for the same folder.
+    #[cfg(windows)]
+    let file = {
+        let mut hosted = file;
+        hosted.0 = hosted.0.canonicalize().unwrap();
+        hosted
+    };
     std::fs::create_dir_all(&documents).unwrap();
     std::fs::write(documents.join(&source), "Alpha\t7\tab\rBeta\t8\ttoo long\r").unwrap();
     let port = server::start(&file);

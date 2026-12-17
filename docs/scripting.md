@@ -1197,8 +1197,11 @@ dBase, and for imports Excel 97-2004 `.xls` too.
   placeholders marked as reparse points. It also refuses UNC paths,
   streams and device names. A hard-linked file cannot be opened for
   reading or editing. An export can replace its name without changing
-  the other links. These Windows rules have not been compared with
-  FileMaker Server.
+  the other links. Use the folder spelling returned by Get. Matching
+  the root after the drive letter is case-sensitive. A rename, including
+  publication of an export, requires listing each ancestor from the
+  volume root. An inaccessible ancestor or a mounted folder can prevent
+  it. These Windows rules have not been compared with FileMaker Server.
 - The desktop shows FileMaker's export, import mapping and summary
   dialogs. The export dialog's Save as shows the step's first stored path
   this machine reads (another platform's line is skipped), or the file's

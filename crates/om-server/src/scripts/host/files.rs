@@ -113,7 +113,19 @@ fn lexical(path: &Path) -> Option<PathBuf> {
     let mut out = PathBuf::new();
     for c in path.components() {
         match c {
-            Component::RootDir | Component::Prefix(_) => out.push(c.as_os_str()),
+            // Windows canonicalizes local and discovered files with a
+            // verbatim drive prefix. Only the trusted folder spellings
+            // use an ordinary drive here. Keep the original for I/O.
+            #[cfg(windows)]
+            Component::Prefix(prefix) => match prefix.kind() {
+                std::path::Prefix::VerbatimDisk(letter) => {
+                    out.push(format!("{}:", char::from(letter)));
+                }
+                _ => out.push(prefix.as_os_str()),
+            },
+            #[cfg(not(windows))]
+            Component::Prefix(prefix) => out.push(prefix.as_os_str()),
+            Component::RootDir => out.push(c.as_os_str()),
             Component::CurDir => {}
             Component::ParentDir => {
                 if !out.pop() {
@@ -399,12 +411,12 @@ impl ServerHost {
             documents: vec![shown(&documents)],
             temporary: vec![shown(&temp.join(&name))],
         };
-        spellings
-            .documents
-            .extend(std::fs::canonicalize(&documents).ok());
+        // Match the resolved aliases in the same form the script sees.
+        let resolved = |folder: &Path| lexical(&std::fs::canonicalize(folder).ok()?);
+        spellings.documents.extend(resolved(&documents));
         spellings
             .temporary
-            .extend(std::fs::canonicalize(&temp).ok().map(|t| t.join(&name)));
+            .extend(resolved(&temp).map(|t| t.join(&name)));
         spellings
     }
 
@@ -1032,6 +1044,8 @@ mod tests {
                 "file:C:x",
                 "file:aux.txt",
                 r"\\host\share\x",
+                r"\\?\C:\Data\Documents\a.tab",
+                r"\\.\C:\Data\Documents\a.tab",
                 r"sub\file\",
             ] {
                 assert_eq!(locate(bad, &real), None, "{bad}");
@@ -1223,19 +1237,17 @@ mod temporary_tests {
     fn exports_into_the_temporary_folder_are_private_and_go_with_the_session() {
         let file = TempFile::new("temporary-modes", &[], true);
         let shared = shared(&file);
-        // An id no other test's session has.
+        // Like a real session, avoid reusing a crashed run's folder.
+        let session = shared.new_connection_id();
         let host = ServerHost::new(
             shared.clone(),
             hosted(&shared),
-            0x7e3a_0006,
+            session,
             fixture::ACCOUNT,
             Privileges::FullAccess,
         );
         let folder = std::env::temp_dir().join(host.temporary_name());
-        // A run that failed may have left it. Windows must never adopt
-        // or remove a folder this session did not create.
-        #[cfg(unix)]
-        let _ = std::fs::remove_dir_all(&folder);
+        assert!(!folder.exists());
         let write = || {
             host.destination(&["sub/out.tab".into()], true)
                 .expect("a destination")
@@ -1272,6 +1284,7 @@ mod temporary_tests {
             assert_eq!(mode(&folder.join("sub").join("out.tab")), 0o600);
         }
         drop(host);
+        shared.release_connection_id(session);
         assert!(!folder.exists());
     }
 }
