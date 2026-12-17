@@ -379,7 +379,7 @@ fn a_write_answers_its_layout_privilege_set_and_host_clock() {
     let mut names = fixture::names();
     names.add_field(TABLE, CONTEXT, "Context");
     names.add_field(TABLE, HOST_CLOCK, "HostClock");
-    fixture::add_field(&mut tree, TABLE, CONTEXT, "Context", 1, 1, 0, 8, 0);
+    fixture::add_field(&mut tree, TABLE, CONTEXT, "Context", 1, 1, 0, 0x88, 0);
     fixture::add_field(&mut tree, TABLE, HOST_CLOCK, "HostClock", 1, 5, 0, 8, 0);
     let report = "Get ( LayoutNumber ) & \"|\" & Get ( CurrentPrivilegeSetName )";
     fixture::add_formula(&mut tree, &names, (TABLE, OCCURRENCE), CONTEXT, 5, report);
@@ -427,6 +427,38 @@ fn a_write_answers_its_layout_privilege_set_and_host_clock() {
         text(&page, scripted.id, "Context"),
         format!("{number}|[Full Access]")
     );
+    // A replacing auto-entry on a held new record must show the set of
+    // the step that changed it, just as Commit will store it.
+    let column = page
+        .fields
+        .iter()
+        .position(|f| f.name == "Context")
+        .unwrap();
+    provider.begin_record_commit().unwrap();
+    let new = ScriptWrite {
+        layout,
+        privilege_set: Some("[Full Access]".into()),
+        ..ScriptWrite::default()
+    };
+    let created = provider.write_record(&new).unwrap();
+    assert_eq!(
+        created.values[column],
+        Some(format!("{number}|[Full Access]"))
+    );
+    let edited = provider
+        .write_record(&ScriptWrite {
+            record: Some(created.id),
+            cells: [(NAME, Some("Edited".into()))].into(),
+            privilege_set: Some("[Data Entry Only]".into()),
+            ..new
+        })
+        .unwrap();
+    provider.commit_record_session(false).unwrap();
+    let page = provider.records(layout, 0, 100).unwrap();
+    let saved = text(&page, created.id, "Context");
+    assert_eq!(saved, format!("{number}|[Data Entry Only]"));
+    assert_eq!(edited.values[column].as_deref(), Some(saved));
+
     let refused = provider
         .write_record(&ScriptWrite {
             layout,

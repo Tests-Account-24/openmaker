@@ -21,7 +21,8 @@
 //!   the card, hides. The card is narrow enough for the close box to lie
 //!   over the first row's viewer, whose page starts below the button: on
 //!   Linux a real click (XTest) on the button closes the card, and the
-//!   app's own page is mapped again.
+//!   app's own page shows, red. An egui area of the test's own then covers
+//!   it, it hides, and once the area goes the same page shows again, red.
 //!
 //! `tools/xvfb-run.sh -s "-screen 0 1920x1200x24" cargo test -p om-gui --features
 //! web-viewer --test web_viewer_windows_native` on Linux (the windows lie
@@ -914,6 +915,17 @@ mod native {
     }
 }
 
+/// The card pass once its close box was clicked.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum AfterCard {
+    /// Until the card closes and the app's page shows.
+    Closing,
+    /// The test's area covers this page, until it hides.
+    Covered(u64),
+    /// The area is gone, until the page shows again.
+    Uncovered(u64),
+}
+
 #[cfg(any(target_os = "linux", target_os = "macos", windows))]
 struct Driver {
     app: OpenMakerApp,
@@ -923,6 +935,7 @@ struct Driver {
     pixels_per_point: f32,
     /// The card's rows' pages, once the card pass clicked its close box.
     clicked: Option<Vec<u64>>,
+    after_card: AfterCard,
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos", windows))]
@@ -1057,8 +1070,9 @@ impl Driver {
     }
 
     /// After the click on the card's close box: the card closes, its pages
-    /// go, and the app's own page (Form view's) is mapped again. Not its
-    /// color: on X11 a page shown again after it hid stays blank
+    /// go, and the app's own page (Form view's, hidden since the card
+    /// opened over it) shows, red. Then the test's area covers it, and it
+    /// hides; the area goes, and the same page shows again, red
     /// ([#2409](https://github.com/OpenMaker-Dev/openmaker/issues/2409)).
     fn card_closed(&mut self, first: u64, card_pages: &[u64]) {
         let cards = self.app.cards();
@@ -1067,19 +1081,33 @@ impl Driver {
             self.native.shot(first, "timeout-card-close");
             self.native.describe(first);
             fail(format!(
-                "the card's close box did not close it: cards {cards:?}, window {first:#x} \
-                 pages {pages:?}; error {:?}",
+                "after the click on the card's close box ({:?}): cards {cards:?}, window \
+                 {first:#x} pages {pages:?}; error {:?}",
+                self.after_card,
                 self.app.error(),
             ));
         }
-        let own = matches!(pages.as_deref(), Some([page]) if !card_pages.contains(page));
-        if !cards.is_empty() || !own {
-            return;
+        let red = self.page_colors(first) == Some(vec![ROWS[0].2]);
+        match (self.after_card, pages.as_deref()) {
+            (AfterCard::Closing, Some(&[page]))
+                if cards.is_empty() && !card_pages.contains(&page) && red =>
+            {
+                println!("card: closed by its close box; window {first:#x}: page {page:#x}");
+                self.native.shot(first, "5-card-closed");
+                self.after_card = AfterCard::Covered(page);
+            }
+            (AfterCard::Covered(page), Some([])) => {
+                println!("card: page {page:#x} hid under the test's area");
+                self.after_card = AfterCard::Uncovered(page);
+            }
+            (AfterCard::Uncovered(page), Some(&[shown])) if shown == page && red => {
+                println!("card: page {page:#x} shown again");
+                self.native.shot(first, "6-page-shown-again");
+                println!("PASS (card)");
+                std::process::exit(0);
+            }
+            _ => {}
         }
-        println!("card: closed by its close box; window {first:#x}: pages {pages:?}");
-        self.native.shot(first, "5-card-closed");
-        println!("PASS (card)");
-        std::process::exit(0);
     }
 }
 
@@ -1087,6 +1115,14 @@ impl Driver {
 impl eframe::App for Driver {
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         eframe::App::ui(&mut self.app, ui, frame);
+        if let AfterCard::Covered(_) = self.after_card {
+            // Over the whole window, above the app's layers: its pages hide.
+            let size = ui.ctx().content_rect().size();
+            egui::Area::new(egui::Id::unique("test-cover"))
+                .order(egui::Order::Foreground)
+                .fixed_pos(egui::Pos2::ZERO)
+                .show(ui.ctx(), |ui| ui.allocate_space(size));
+        }
         self.pixels_per_point = ui.ctx().pixels_per_point();
         self.step(native::Native::first(frame));
         ui.ctx().request_repaint_after(Duration::from_millis(50));
@@ -1172,6 +1208,7 @@ fn main() {
                 pass,
                 pixels_per_point: 1.0,
                 clicked: None,
+                after_card: AfterCard::Closing,
             }))
         }),
     );

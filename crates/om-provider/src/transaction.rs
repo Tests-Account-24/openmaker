@@ -365,22 +365,60 @@ impl Held {
         }
     }
 
+    /// Cells a calculation can read without a stored record. An import
+    /// keeps the encoded cells it will write, then any edits made since.
+    fn new_cells(&self) -> Option<Cells> {
+        match self.shown() {
+            Change::New(values) => Some(values),
+            Change::Imported {
+                mod_count: None,
+                cells,
+                later,
+                ..
+            } => {
+                let mut values = later;
+                for (cell, bytes) in cells {
+                    if let std::collections::btree_map::Entry::Vacant(entry) = values.entry(cell) {
+                        entry.insert(
+                            bytes
+                                .as_deref()
+                                .map(om_scsu::decode_scsu)
+                                .transpose()
+                                .ok()?,
+                        );
+                    }
+                }
+                Some(values)
+            }
+            _ => None,
+        }
+    }
+
     /// The context it is held with after a later change that supplies
     /// `context` (`NativeProvider::hold`). A record written from a preview
     /// keeps the context the preview drew (preview.rs), as its clock and
     /// UUID: the change gives only a record number, when it gives one. A
     /// new record keeps what it read at creation ([`kept_from_creation`]).
     fn later_context(&self, context: WriteContext) -> WriteContext {
-        if self.preview.is_some() {
-            return WriteContext {
+        use om_data::rules::WriteSequence;
+        let mut context = if self.preview.is_some() {
+            WriteContext {
                 record_number: context.record_number.or(self.context.record_number),
                 ..self.context.clone()
-            };
+            }
+        } else if matches!(self.change, Change::New(_)) {
+            kept_from_creation(&self.context, context)
+        } else {
+            context
+        };
+        // Entry preparation can hold a lock with no cells yet. Any
+        // previous actual write makes the sequence unmeasured.
+        if context.sequence == WriteSequence::SingleLocalFieldStep
+            && !matches!(&self.change, Change::Edit { values, .. } if values.is_empty())
+        {
+            context.sequence = WriteSequence::Local;
         }
-        match self.change {
-            Change::New(_) => kept_from_creation(&self.context, context),
-            _ => context,
-        }
+        context
     }
 }
 
@@ -913,10 +951,7 @@ impl NativeProvider {
     /// among them (`held_new_cells` there).
     pub(crate) fn routed_new_cells(&self, table: u64, record: u64) -> Option<Cells> {
         match self.routed_new(table, record)? {
-            (wire, Some(part)) => match part.held.get(&(wire, record)).map(Held::shown) {
-                Some(Change::New(cells)) => Some(cells),
-                _ => None,
-            },
+            (wire, Some(part)) => part.held.get(&(wire, record))?.new_cells(),
             (wire, None) => {
                 let route = self.external.route(table)?;
                 self.external
@@ -1220,20 +1255,10 @@ impl NativeProvider {
         if let Some(transaction) = &mut self.transaction {
             let before = transaction.held.get(&(table, record));
             let script = script || before.is_some_and(|h| h.script);
-            let mut context = match before {
+            let context = match before {
                 Some(held) => held.later_context(context),
                 None => context,
             };
-            // Entry preparation can hold a lock with no cells yet. Any
-            // previous actual write makes the sequence unmeasured.
-            let prior_write = before.is_some_and(
-                |held| !matches!(&held.change, Change::Edit { values, .. } if values.is_empty()),
-            );
-            if prior_write
-                && context.sequence == om_data::rules::WriteSequence::SingleLocalFieldStep
-            {
-                context.sequence = om_data::rules::WriteSequence::Local;
-            }
             let held = Held {
                 script,
                 context,
@@ -1350,10 +1375,7 @@ impl NativeProvider {
         let held = self
             .shown_transactions()
             .find_map(|transaction| transaction.held.get(&(table, record)))?;
-        match held.shown() {
-            Change::New(cells) => Some(cells),
-            _ => None,
-        }
+        held.new_cells()
     }
 
     /// The edits of existing records the current window's calculations
@@ -1885,13 +1907,9 @@ impl NativeProvider {
         // A new record's values computed again over its changed cells, as
         // the commit will: a stored calculation follows the typed inputs.
         let created = match &change {
-            Change::New(cells) => self.created_again(
-                (table.id, record),
-                cells,
-                script,
-                context.assignments.clone(),
-                clock,
-            )?,
+            Change::New(cells) => {
+                self.created_again((table.id, record), cells, script, &context, clock)?
+            }
             _ => None,
         };
         self.hold(table.id, record, change, script, context);
@@ -1955,7 +1973,7 @@ impl NativeProvider {
         key: (u64, u64),
         cells: &Cells,
         script: bool,
-        assignments: Option<om_data::ScriptAssignments>,
+        context: &WriteContext,
         clock: Option<&ClockDraft>,
     ) -> Result<Option<crate::preview::Created>, DataError> {
         let Some(transaction) = &self.transaction else {
@@ -1968,10 +1986,9 @@ impl NativeProvider {
             return Ok(None);
         };
         let stamp = created.stamp.clone();
-        let context = WriteContext {
-            assignments,
-            ..ClockDraft::drawn(clock, held.context.clone())
-        };
+        // Recompute with the context Commit will use. The previous step
+        // may have run under a different privilege set or on another layout.
+        let context = ClockDraft::drawn(clock, held.later_context(context.clone()));
         let script = script || held.script;
         let serials = transaction.serials.get(&key).cloned().unwrap_or_default();
         let (_, plan) = self.table_plan(key.0)?;

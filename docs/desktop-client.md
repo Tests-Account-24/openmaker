@@ -684,23 +684,23 @@ Slide panel contents use their own fill and border and clip their children
 to the contents frame.
 Browse shows no authoring part tabs or object kind captions.
 
-- Browse and the Layout canvas draw [vertical Text labels](portable-pdf.md#vertical-labels)
-  and buttons turned by a quarter or half turn in the object's local
-  style (900, 1800 or 2700). A button, popover button or button bar
-  segment is laid out upright, with its frame's width and height
-  exchanged for a quarter turn (a half turn keeps them); its label, icon
-  and frame sides then turn together about the frame's center. A narrow
-  upright layout shrinks the icon's inset as a narrow upright button does
+- Browse and the Layout canvas draw Text labels and buttons turned by a
+  quarter or half turn in the object's local style (900, 1800 or 2700).
+  A button, popover button or button bar segment is laid out upright,
+  with its frame's width and height exchanged for a quarter turn (a half
+  turn keeps them); its label, icon and frame sides then turn together
+  about the frame's center. A narrow upright layout shrinks the icon's
+  inset as a narrow upright button does
   ([#2372](https://github.com/OpenMaker-Dev/openmaker/issues/2372)). It
   takes clicks and shows its Hover style in its saved frame. A Text
   object's frame keeps its sides. FileMaker Pro's direction is measured
   only for Text at 900: the turned button, its icon, frame sides and
   click area, and the half turn follow the same rule by inference
   ([#2138](https://github.com/OpenMaker-Dev/openmaker/issues/2138)).
-  Preview and print refuse turned buttons and half turns
-  ([#2365](https://github.com/OpenMaker-Dev/openmaker/issues/2365)). Other angles,
-  a turned button bar or group, a separate object rotation and rotated
-  fields still draw upright.
+  Preview and print turn Text and buttons the same way
+  ([turned labels and buttons](portable-pdf.md#turned-labels-and-buttons)).
+  Other angles, a turned button bar or group, a separate object rotation
+  and rotated fields still draw upright.
 
 - A conditional format replaces text color, fill and point size only
   for the options enabled in that rule. Otherwise the object's style or
@@ -749,10 +749,19 @@ Browse shows no authoring part tabs or object kind captions.
   variable does. One that does not compile shows `?` in Browse [I], and
   nothing shows while its value waits for data. A date or time result
   takes the object's date or time format, as a date symbol does [I].
-- Date fields, merge fields and date symbols in Browse can show the
-  fixed named month and weekday presets in month-first English (see
-  data-format.md). OpenMaker takes names from the file's locale for
-  those presets. Short System Date is still displayed as entered.
+- Date fields and merge fields in Browse, Preview and saved PDFs, and
+  date symbols in Browse, can show the fixed named month and weekday
+  presets, Short System Date and Long System Date in month-first English
+  (see data-format.md; a report refuses a date symbol in a formatted
+  object, [portable PDF](portable-pdf.md), while `{{PageNumber}}` still
+  prints). OpenMaker takes names from the file's
+  locale for the fixed presets. The two system presets follow the system
+  locale (`LC_ALL`, else `LC_TIME`, else `LANG`; none, `C` or `POSIX`
+  counts as English (United States)): there Short System Date shows
+  `12/25/24` and Long System Date `December 25, 2024`. Under any other
+  system locale both show the date as entered, since FileMaker's output
+  there is unmeasured. That Short System Date leaves a single-digit month
+  or day unpadded (`1/5/24`) is inferred [I].
 - A `{{CurrentTime}}` symbol left As entered shows `Get ( CurrentTime )`
   in the file's time-of-day format. In a 12-hour English file Browse
   shows its seconds and AM/PM marker (`4:31:08 AM`), and the `hhmm`
@@ -1066,6 +1075,23 @@ Browse shows no authoring part tabs or object kind captions.
   `31`), even when only a popover button uses an image on the layout
   ([#1061](https://github.com/OpenMaker-Dev/openmaker/issues/1061)).
   The icon component's style colors the original SVG.
+- A style can fill an object or a part with a library image
+  (`background-image`, property 1, layout-model.md 6.5 and 6.6). Browse,
+  Find and the Layout canvas load the images that the layout's objects,
+  conditional formats, parts, own styles and theme name this way, and
+  draw each image layer between the fill and the border, stretched over
+  the frame and clipped to its rounded corners, as a graphic's image is
+  drawn ([#1924](https://github.com/OpenMaker-Dev/openmaker/issues/1924)).
+  Only a property's first 16 layers are loaded and drawn, and a layer
+  whose type is none draws nothing.
+  That drawing is OpenMaker's choice: FileMaker Pro's is unmeasured, and
+  background-size, -position and -repeat (properties 2 to 4) are not
+  decoded, so a tiled, cropped or original-size image is stretched too
+  ([#2436](https://github.com/OpenMaker-Dev/openmaker/issues/2436)).
+  Ovals, the layout's background, tabs, a slide control's contents area
+  and portal rows draw no image. A border image (`border-image-source`,
+  36) is loaded but not drawn. Preview, printing and PDF draw no style
+  images ([#2437](https://github.com/OpenMaker-Dev/openmaker/issues/2437)).
 - In Browse and Layout mode, a labeled button reserves its inner border's
   padding before placing the text and icon. This leaves room for a separate
   control over the edge of the button without changing the clickable area
@@ -4028,12 +4054,18 @@ before `(` unless it takes no arguments), so `Left ( Last Name ; 1 )` colors
 as LF, character for character, and OK turns them back. `L: n C: m` follows
 the cursor (the selection's start), lines and columns from 1.
 
-**OK and errors.** OK compiles with `om_formula::compile` (the file's
-decimal separator, the context popup's occurrence) and stores the formatted
-and Polish streams. Unchanged text compiles the source exactly as it was
-printed, so a formula opened and okayed unchanged keeps its streams (unit
-test with comments, tabs, returns, escaped quotes, `¶`, a variable and
-unqualified fields). A formula that does not compile shows an alert with
+**OK and errors.** For an existing script step calculation, OK with
+[unchanged text and context](https://github.com/OpenMaker-Dev/openmaker/issues/2399)
+leaves the step intact. This also applies when opened from Step Options.
+A printed number can lose stored precision if compiled again. Preserving
+the original is OpenMaker's choice here. FileMaker Pro's behavior is
+unmeasured.
+
+For a new or edited calculation, OK compiles with `om_formula::compile`
+using the file's decimal separator and the context popup's occurrence.
+Changing the context alone recompiles unqualified field names against
+the selected occurrence. Field definitions still apply their options
+when the text is unchanged. A formula that does not compile shows an alert with
 the error code's text from `error-codes.csv` (`Abs ( 1 ; 2 )`: "Too many
 parameters in the function") and keeps the dialog; dismissing it selects
 the error's range (the engine's UTF-16 span as characters), so typing

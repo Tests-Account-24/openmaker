@@ -694,7 +694,7 @@ impl ManageDatabase {
                         action = Some(DatabaseAction::Apply(change));
                     }
                 }
-                Some(CalcOutcome::Cancel) => self.calculation = None,
+                Some(CalcOutcome::Keep) => self.calculation = None,
                 None => {}
             }
         }

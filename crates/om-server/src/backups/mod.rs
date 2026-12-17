@@ -11,19 +11,17 @@
 //! below the deepest folder that holds every hosted file, so that copying
 //! it back restores them (inf). A file's externally stored container data
 //! (`RC_Data_FMS/<file>/` beside it) is copied beside its copy, where
-//! FileMaker Server puts it (re 2.1, read in its code). Links and special
-//! files in it are left out and logged, while a container folder that is
-//! a link, or one that cannot be read, fails the run (only a missing one
-//! means "none"). Every container file is copied on every run: FileMaker
+//! FileMaker Server puts it (re 2.1, read in its code). A linked or
+//! unreadable container folder fails the run. Inside it Unix logs and
+//! skips special entries, while Windows fails the run on reparse points.
+//! Every container file is copied on every run: FileMaker
 //! links those unchanged since the last backup (re 2.3, #493).
 //!
 //! **Through folder handles** (`fs`): each operation opens its target
-//! folder once, from the path resolved then, a name at a time without
-//! following links, and lists, renames, reads markers and configs, and
-//! deletes through that handle, never through a link. A change to the
-//! configured path, or to a folder above it, during the operation cannot
-//! redirect it. Container data is read the same way. On systems without
-//! these calls (Windows) every backup operation fails as unsupported.
+//! folder once, lists and opens children relative to it, and deletes by
+//! handle without following links. Unix renames through the folder handle.
+//! Windows holds the resolved directory chain open during a rename and
+//! verifies its identity. Container data is read through handles too.
 //!
 //! **A backup folder holds only backups**: one that holds a hosted file or
 //! its container data, or lies in a hosted file's container data folder,
@@ -54,7 +52,7 @@
 //! the client. Changes a failed save left in memory are not in the copy;
 //! the run logs a warning.
 //!
-//! **Unchanged files are linked**, as FileMaker does (re 2.3): when the
+//! **On Unix unchanged files are linked**, as FileMaker does (re 2.3): when the
 //! file holds what it held at this schedule's last complete backup made in
 //! this process ([`Contents`]: on the file engine the same load of the
 //! file and no save since, `Store::saves`; on the store engine the same
@@ -62,7 +60,7 @@
 //! while that copy is still the file the run made. A file closed and
 //! opened again keeps its id, and is linked only when what it holds is
 //! the same. After a restart, the first run of each schedule copies every
-//! file.
+//! file. Windows always makes independent copies.
 //!
 //! **A run** writes `<name>_InProgress`, flushes every file and folder,
 //! and renames it to `<name>` once it is complete, so a crash never leaves
@@ -387,12 +385,17 @@ pub(crate) struct Outcome {
 /// A backup folder that refuses hard links, as some file systems do
 /// ([`Backups::refuse_hard_links`]).
 #[cfg_attr(
-    not(unix),
-    expect(dead_code, reason = "only Unix borrows the descriptor")
+    not(any(unix, windows)),
+    expect(dead_code, reason = "no backup handles on this platform")
 )]
 struct WithoutLinks<'a>(&'a fs::Folder);
 
 impl export::Folder for WithoutLinks<'_> {
+    #[cfg(windows)]
+    fn create_backup(&self, name: &OsStr) -> io::Result<crate::staged::Staged> {
+        self.0.create_backup(name)
+    }
+
     #[cfg(unix)]
     fn descriptor(&self) -> std::os::fd::BorrowedFd<'_> {
         export::Folder::descriptor(self.0)
@@ -1153,7 +1156,7 @@ fn protect(protected: &mut Protected, path: &Path) -> io::Result<()> {
 /// folder that holds them, is fine. Compared by device and inode numbers,
 /// links followed; a folder that does not exist yet by the nearest one
 /// above it, and the names it would be made by.
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 pub(crate) fn check_folder(shared: &Shared, folder: &Path) -> Result<(), String> {
     let cannot = |e: io::Error| format!("cannot check the backup folder {}: {e}", folder.display());
     let protected = protected(shared).map_err(cannot)?;
@@ -1177,7 +1180,11 @@ pub(crate) fn check_folder(shared: &Shared, folder: &Path) -> Result<(), String>
                 .strip_prefix(existing)
                 .ok()
                 .and_then(|rest| rest.components().next())
-                == Some(Component::Normal(OsStr::new(CONTAINER_FOLDER))));
+                .is_some_and(|part| {
+                    let name = part.as_os_str();
+                    name == CONTAINER_FOLDER
+                        || (cfg!(windows) && name.eq_ignore_ascii_case(CONTAINER_FOLDER))
+                }));
     if in_containers {
         return Err(format!(
             "the backup folder {} lies in a hosted file's container data folder ({CONTAINER_FOLDER})",
@@ -1196,7 +1203,7 @@ pub(crate) fn check_folder(shared: &Shared, folder: &Path) -> Result<(), String>
 
 /// Backups need descriptor-relative calls: they are refused when they
 /// run, so there is nothing to check here.
-#[cfg(not(unix))]
+#[cfg(not(any(unix, windows)))]
 pub(crate) fn check_folder(_shared: &Shared, _folder: &Path) -> Result<(), String> {
     Ok(())
 }
@@ -1830,6 +1837,9 @@ fn write_backup(
             .sync()
             .map_err(|e| Failure::io(&temporary_path.join(DATABASES).join(path).display(), &e))?;
     }
+    // Windows cannot rename a directory with open descendants.
+    #[cfg(windows)]
+    drop(folders);
     temporary
         .sync()
         .map_err(|e| Failure::io(&temporary_path.display(), &e))?;
@@ -1845,6 +1855,16 @@ fn write_backup(
         })?;
     unfinished.folder = None;
     drop(unfinished);
+    // Windows publishes by name with the directory chain held open.
+    // Never apply retention if the published entry changed under the run.
+    #[cfg(windows)]
+    {
+        let published = target.folder.open(OsStr::new(&name)).and_then(|f| f.id());
+        let io = |e: io::Error| Failure::io(&done.display(), &e);
+        if published.map_err(io)? != temporary.id().map_err(io)? {
+            return Err(exists("changed during publication"));
+        }
+    }
     if let Err(e) = temporary.remove_file(OsStr::new(MARKER)) {
         warn!("{}: cannot remove {MARKER}: {e}", done.display());
     }
@@ -2044,8 +2064,18 @@ fn process_runs(pid: u32) -> bool {
     rustix::process::test_kill_process(pid) != Err(rustix::io::Errno::SRCH)
 }
 
+/// An unknown or inaccessible writer is treated as live.
+#[cfg(windows)]
+fn process_runs(pid: u32) -> bool {
+    use winsafe::{co, HPROCESS};
+    match HPROCESS::OpenProcess(co::PROCESS::SYNCHRONIZE, false, pid) {
+        Ok(process) => process.WaitForSingleObject(Some(0)) != Ok(co::WAIT::OBJECT_0),
+        Err(error) => error != co::ERROR::INVALID_PARAMETER,
+    }
+}
+
 /// Without a way to ask, another process's backup is taken to be under way.
-#[cfg(not(unix))]
+#[cfg(not(any(unix, windows)))]
 fn process_runs(_pid: u32) -> bool {
     true
 }
@@ -2124,8 +2154,7 @@ fn remove_unfinished(
 /// (re 2.3, #493). Only a missing folder means the file has none: a folder
 /// that is a link (OpenMaker reads container data only through real
 /// folders, `scripts::host::files`), or that cannot be read, fails the
-/// backup rather than leave it without the data. Links and special files
-/// below it are left out and logged.
+/// backup rather than leave it without the data.
 fn back_up_container_data(
     hosted: &Hosted,
     into: &Folder,

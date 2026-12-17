@@ -3889,8 +3889,9 @@ fn show_document(
                     let top = part.top as f32 + if below_body { growth.y } else { 0.0 };
                     let rect =
                         Rect::from_min_size(origin + vec2(0.0, top), vec2(area.width(), height));
-                    paint_box(
+                    paint_styled_box(
                         ui,
+                        (&state.layout_cache, layout),
                         rect,
                         &state.layout_cache.part_style(layout, part, 1, 1),
                         ObjectKind::Rectangle,
@@ -4576,8 +4577,9 @@ fn paint_part(
 ) {
     let layout = &document.layout;
     let current = part.kind() == om_layout::PartKind::Body && record_index == session.current;
-    paint_box(
+    paint_styled_box(
         ui,
+        (&state.layout_cache, layout),
         rect,
         &state
             .layout_cache
@@ -4997,7 +4999,13 @@ fn paint_new_row(
     let style = state
         .layout_cache
         .formatted_style(layout, object, &[], 1, style_state);
-    paint_box(ui, rect, &style, object.kind());
+    paint_styled_box(
+        ui,
+        (&state.layout_cache, layout),
+        rect,
+        &style,
+        object.kind(),
+    );
     // A begun record a step created holds what the step set: the editor
     // starts from it.
     let mut target = target;
@@ -5667,7 +5675,13 @@ fn paint_object_repetition(
         {
             paint_outer_box_shadow(ui, rect, &style);
         }
-        paint_box(ui, rect, &LabelTurn::frame(object, &style), object.kind());
+        paint_styled_box(
+            ui,
+            (&state.layout_cache, layout),
+            rect,
+            &LabelTurn::frame(object, &style),
+            object.kind(),
+        );
     }
     if object.kind() == ObjectKind::Popover {
         let id = ui
@@ -10778,6 +10792,45 @@ fn paint_outer_box_shadow(ui: &Ui, rect: Rect, style: &ResolvedStyle) {
 }
 
 fn paint_box(ui: &Ui, rect: Rect, style: &ResolvedStyle, kind: ObjectKind) {
+    paint_box_with(ui, rect, style, kind, None);
+}
+
+/// [`paint_box`] with the style's image layers
+/// ([`ResolvedStyle::background_images`]) from `layout`'s library between
+/// the fill and the border, as CSS paints `background-image`.
+fn paint_styled_box(
+    ui: &Ui,
+    (cache, layout): (&layout_cache::LayoutCache, &Layout),
+    rect: Rect,
+    style: &ResolvedStyle,
+    kind: ObjectKind,
+) {
+    paint_box_with(ui, rect, style, kind, Some((cache, layout)));
+}
+
+/// The image layers of `style` that [`paint_styled_box`] draws on a `kind`
+/// frame, the first on top: those whose library item `layout` loaded. An
+/// oval draws none, as egui has no textured ellipse.
+fn background_images<'a>(
+    layout: &'a Layout,
+    style: &'a ResolvedStyle,
+    kind: ObjectKind,
+) -> impl DoubleEndedIterator<Item = u64> + 'a {
+    style
+        .background_images
+        .iter()
+        .flatten()
+        .copied()
+        .filter(move |key| kind != ObjectKind::Oval && layout.library_images.contains_key(key))
+}
+
+fn paint_box_with(
+    ui: &Ui,
+    rect: Rect,
+    style: &ResolvedStyle,
+    kind: ObjectKind,
+    library: Option<(&layout_cache::LayoutCache, &Layout)>,
+) {
     let painter = ui.painter();
     if kind == ObjectKind::Line {
         line::paint(painter, rect, 0, style);
@@ -10793,6 +10846,24 @@ fn paint_box(ui: &Ui, rect: Rect, style: &ResolvedStyle, kind: ObjectKind) {
             ));
         } else {
             painter.rect_filled(rect, CornerRadius::same(radius), fill);
+        }
+    }
+    // Each layer is stretched over the frame, as a graphic's library image
+    // is: OpenMaker's choice, as background-size, -position and -repeat
+    // (properties 2 to 4) are not decoded. The last layer is painted first
+    // so that the first lies on top. Rounded corners clip the layers. An
+    // offscreen frame loads no texture: `paint_at` requests it before
+    // clipping.
+    if let Some((cache, layout)) = library {
+        if rect.is_positive() && ui.is_rect_visible(rect) {
+            for key in background_images(layout, style, kind).rev() {
+                if let Some(image) = cache.library_image(layout, key, None) {
+                    egui::Image::new(image)
+                        .show_loading_spinner(false)
+                        .corner_radius(CornerRadius::same(radius))
+                        .paint_at(ui, rect);
+                }
+            }
         }
     }
     let portal_lines = (kind == ObjectKind::Portal).then(|| style.portal_line_styles());
@@ -10910,12 +10981,21 @@ impl LabelTurn {
     }
 
     pub(crate) fn point(self, center: egui::Pos2, point: egui::Pos2) -> egui::Pos2 {
-        let d = point - center;
+        if self == Self::Upright {
+            return point;
+        }
+        let (x, y) = self.offset(point.x - center.x, point.y - center.y);
+        center + vec2(x, y)
+    }
+
+    /// Where the turn takes the offset (`dx`, `dy`) from its center, the y
+    /// axis pointing down. Reports turn their page geometry by it too.
+    pub(crate) fn offset<T: std::ops::Neg<Output = T>>(self, dx: T, dy: T) -> (T, T) {
         match self {
-            Self::Upright => point,
-            Self::Clockwise => center + vec2(-d.y, d.x),
-            Self::Counterclockwise => center + vec2(d.y, -d.x),
-            Self::Half => center - d,
+            Self::Upright => (dx, dy),
+            Self::Clockwise => (-dy, dx),
+            Self::Counterclockwise => (dy, -dx),
+            Self::Half => (-dx, -dy),
         }
     }
 

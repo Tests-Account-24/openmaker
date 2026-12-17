@@ -1075,8 +1075,9 @@ fn prepare_text_pair(
     Ok((lines, height.max(value_height), false))
 }
 
-/// [`prepare_text_in`] for `object`'s displayed text, in the colors of its
-/// character runs ([`run_colors`]) and each paragraph's weight.
+/// [`prepare_text_in`] for `object`'s displayed text in `r`, upright (a
+/// turned object's from [`label_and_icon`]), in the colors of its character
+/// runs ([`run_colors`]) and each paragraph's weight.
 fn prepare_object_text(
     layout: &Layout,
     object: &LayoutObject,
@@ -1086,23 +1087,6 @@ fn prepare_object_text(
     overflow: Overflow,
     conditions: &[usize],
 ) -> Result<(Vec<TextLine>, f64, bool), ReportError> {
-    // Lay out the label before turning it. The saved bounds already
-    // enclose the rotated text. Keep their center in page coordinates.
-    let frame;
-    let r = match LabelTurn::read(object) {
-        Some(LabelTurn::Clockwise | LabelTurn::Counterclockwise) => {
-            let inset = (r.width() - r.height()) / 2.0;
-            frame = Rect {
-                left: r.left + inset,
-                right: r.right - inset,
-                top: r.top - inset,
-                bottom: r.bottom + inset,
-                ..Default::default()
-            };
-            &frame
-        }
-        _ => r,
-    };
     let value = &text.value;
     if let Some(pair) = text_pair(object) {
         return prepare_text_pair(layout, object, pair, value, r, style);
@@ -2201,31 +2185,95 @@ fn rasterize_icon(
     })
 }
 
-/// A button's icon square in `bounds`, ignoring inner padding: its side the
-/// icon size, at most the frame's; alone in the middle of the frame, or,
-/// with a label, centered 6 points plus half its side from the left edge,
-/// the label then starting its side plus 10 points from that edge. As in
-/// Browse, a frame too narrow for the icon and those 6 points takes the
-/// inset in, so the icon stays inside ([`crate::document::button_icon_inset`]).
-fn icon_square(object: &LayoutObject, bounds: &Rect, label: &str) -> Option<Rect> {
+/// The box `object`'s label is laid out in, and a button's icon square
+/// ([`icon_square`]). A turned Text object or button ([`LabelTurn`]) is
+/// laid out upright in its frame with the width and height exchanged for a
+/// quarter turn, as Browse lays it out (`paint_label_icon`). Its label box
+/// stays upright: both painters turn the lines about the frame's center
+/// ([`ReportObject::turn`]). Its icon square is where the turn takes it,
+/// and the painters turn the icon in it.
+fn label_and_icon(object: &LayoutObject, bounds: &Rect, label: &str) -> (Rect, Option<Rect>) {
+    let turn = LabelTurn::read(object).unwrap_or_default();
+    let center = (
+        (bounds.left + bounds.right) / 2.0,
+        (bounds.top + bounds.bottom) / 2.0,
+    );
+    let upright = turned_rect(turn, center, bounds);
+    let Some((icon, inset)) = icon_square(object, &upright, label) else {
+        return (upright, None);
+    };
+    // A label beside the icon starts 4 points after it: with the usual
+    // inset, its side plus 10 points from the frame's left edge, as in
+    // Browse.
+    let label = match label.is_empty() {
+        true => upright,
+        false => Rect {
+            left: upright.left + icon.width() + inset + 4.0,
+            ..upright.clone()
+        },
+    };
+    (label, Some(turned_rect(turn, center, &icon)))
+}
+
+/// A button's icon square in `bounds`, ignoring inner padding, and its
+/// inset from the left edge: its side the icon size, at most the frame's;
+/// alone in the middle of the frame, or, with a label, inset 6 points from
+/// the left edge. As in Browse, a frame too narrow for the icon and those
+/// 6 points takes the inset in, so the icon stays inside
+/// ([`crate::document::button_icon_inset`]), upright or turned.
+fn icon_square(object: &LayoutObject, bounds: &Rect, label: &str) -> Option<(Rect, f64)> {
     let button = object.button.as_ref().filter(|b| b.library_key != 0)?;
     let side = f64::from(button.icon_size.max(1))
         .min(bounds.width())
         .min(bounds.height())
         .max(0.0);
+    let inset = crate::document::button_icon_inset(6.0, bounds.width(), side);
     let x = if label.is_empty() {
         (bounds.left + bounds.right) / 2.0
     } else {
-        bounds.left + side / 2.0 + crate::document::button_icon_inset(6.0, bounds.width(), side)
+        bounds.left + side / 2.0 + inset
     };
     let y = (bounds.top + bounds.bottom) / 2.0;
-    Some(Rect {
+    let square = Rect {
         left: x - side / 2.0,
         right: x + side / 2.0,
         top: y - side / 2.0,
         bottom: y + side / 2.0,
         ..Default::default()
-    })
+    };
+    Some((square, inset))
+}
+
+/// `r` turned by `turn` about `center`, in page points: the rectangle its
+/// turned corners enclose, as `LabelTurn::rect` turns Browse's.
+fn turned_rect(turn: LabelTurn, center: (f64, f64), r: &Rect) -> Rect {
+    if turn == LabelTurn::Upright {
+        return r.clone();
+    }
+    let point = |x: f64, y: f64| {
+        let (dx, dy) = turn.offset(x - center.0, y - center.1);
+        (center.0 + dx, center.1 + dy)
+    };
+    let (a, b) = (point(r.left, r.top), point(r.right, r.bottom));
+    Rect {
+        left: a.0.min(b.0),
+        right: a.0.max(b.0),
+        top: a.1.min(b.1),
+        bottom: a.1.max(b.1),
+        ..Default::default()
+    }
+}
+
+/// The PDF matrix that turns user space by `turn` about (`x`, `y`), in PDF
+/// coordinates, whose y axis points up: the turn [`turned_rect`] applies
+/// on the page.
+fn pdf_turn(turn: LabelTurn, x: f32, y: f32) -> [f32; 6] {
+    // The page's y axis points down: take each PDF axis there and back.
+    // Adding zero clears the sign of a negated zero.
+    let (a, b) = turn.offset(1.0_f32, 0.0);
+    let (c, d) = turn.offset(0.0_f32, -1.0);
+    let [a, b, c, d] = [a + 0.0, -b + 0.0, c + 0.0, -d + 0.0];
+    [a, b, c, d, x - (a * x + c * y), y - (b * x + d * y)]
 }
 impl Pictures {
     /// Preview's pictures: an SVG picture or icon not drawn yet is drawn in
@@ -3215,13 +3263,12 @@ fn report_object<'a>(
     // 5.5.2).
     let hide = object.flags & 0x4 != 0;
     let options = object.flags & !printed_flags(object.kind()) & !alignment_flags(layout, object);
-    // Browse also turns buttons, and Text and buttons by a half turn;
-    // reports turn only Text by a quarter turn.
+    // Text and buttons turn by a quarter or half turn as Browse turns them
+    // ([`label_and_icon`]); popover buttons and button bars do not print.
+    // How a turned object slides or sits in a portal row is unmeasured.
     let unsupported_turn = match LabelTurn::read(object) {
         None if !clockwise_picture(object) => true,
         Some(LabelTurn::Upright) => false,
-        Some(LabelTurn::Half) => true,
-        Some(_) if object.kind() != ObjectKind::Text => true,
         _ => in_portal.is_some() || sliding_way(layout, object, part).is_some(),
     };
     let unsupported = if unsupported_turn {
@@ -4793,16 +4840,7 @@ fn layout_part(
         let (lines, conditions, icon) = match value {
             Some((shown, style, conditions)) if text => {
                 let object = part.objects[i].0;
-                let icon = icon_square(object, &bounds, &shown.value);
-                // A label beside an icon starts its side plus 10 points
-                // from the frame's left edge, as in Browse.
-                let label = match &icon {
-                    Some(icon) if !shown.value.is_empty() => Rect {
-                        left: bounds.left + icon.width() + 10.0,
-                        ..bounds.clone()
-                    },
-                    _ => bounds.clone(),
-                };
+                let (label, icon) = label_and_icon(object, &bounds, &shown.value);
                 (
                     prepare_object_text(
                         layout,
@@ -5033,14 +5071,7 @@ fn portal_rows(
                         true => content.text_with_fields(object, context)?,
                         false => ReportText::default(),
                     };
-                    let icon = icon_square(object, &bounds, &shown.value);
-                    let label = match &icon {
-                        Some(icon) if !shown.value.is_empty() => Rect {
-                            left: bounds.left + icon.width() + 10.0,
-                            ..bounds.clone()
-                        },
-                        _ => bounds.clone(),
-                    };
+                    let (label, icon) = label_and_icon(object, &bounds, &shown.value);
                     (
                         prepare_object_text(
                             layout,
@@ -5592,7 +5623,8 @@ pub(crate) fn prepare_page(
             // previewing (Claris, "Showing field borders and fill for the
             // current record"; FileMaker Pro 26, #263, #536). Its box keeps
             // the borders' inset, and a container keeps its picture.
-            let mut style = style;
+            // A turned button's frame sides turn with it, as in Browse.
+            let mut style = LabelTurn::frame(object, &style).into_owned();
             if object.kind() == ObjectKind::Text {
                 crate::document::omit_unstyled_borders(&mut style);
             } else if object.kind() == ObjectKind::Portal {
@@ -6090,23 +6122,25 @@ fn encode_page(
                             close(&mut c, opened);
                         }
                     }
+                    // A turned button's icon turns in its square.
                     if let Some((icon, square)) = &object.icon {
+                        let turned = object.turn != LabelTurn::Upright;
+                        if turned {
+                            let x = ((square.left + square.right) / 2.0) as f32;
+                            let y = (h - (square.top + square.bottom) / 2.0) as f32;
+                            c.save_state().transform(pdf_turn(object.turn, x, y));
+                        }
                         draw_picture(&mut c, square, h, images, icon);
+                        if turned {
+                            c.restore_state();
+                        }
                     }
                     // PDF y increases upwards. Turn the entire text layer
                     // about its frame, including clipping and decorations.
                     if object.turn != LabelTurn::Upright {
                         let x = ((r.left + r.right) / 2.0) as f32;
                         let y = (h - (r.top + r.bottom) / 2.0) as f32;
-                        let sign = object.turn.angle().signum();
-                        c.save_state().transform([
-                            0.0,
-                            -sign,
-                            sign,
-                            0.0,
-                            x - sign * y,
-                            y + sign * x,
-                        ]);
+                        c.save_state().transform(pdf_turn(object.turn, x, y));
                     }
                     for line in &object.text {
                         // An empty line (a blank paragraph) draws nothing,

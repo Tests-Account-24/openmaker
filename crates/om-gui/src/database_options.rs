@@ -455,7 +455,7 @@ impl OptionsDialog {
             Some(CalcOutcome::Ok(_)) => dialog
                 .field_formula()
                 .map(|f| (f, dialog.field_options().map(|o| o.skip_when_empty))),
-            Some(CalcOutcome::Cancel) => None,
+            Some(CalcOutcome::Keep) => None,
             None => return,
         };
         let kind = *kind;

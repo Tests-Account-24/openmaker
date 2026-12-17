@@ -2400,9 +2400,10 @@ unmeasured.
 
 [I] A turned button turns as a whole, as the Text caption does: its
 label, icon and frame about the frame's center, in the same direction,
-the saved frame being what it covers and where it takes clicks.
-FileMaker Pro's direction, icon position, frame sides, clipping and
-click area for buttons are unmeasured
+the saved frame being what it covers and where it takes clicks. It is
+taken to print the same way in Preview, PDF and Print. FileMaker Pro's
+direction, icon position, frame sides, clipping and click area for
+buttons are unmeasured, on screen and in print
 ([#2138](https://github.com/OpenMaker-Dev/openmaker/issues/2138)).
 
 **Font stretch (66).** [O] In four disposable local copies, FileMaker Pro
@@ -3547,7 +3548,9 @@ OpenMaker's runtime (`om-gui` `web_viewer`, the `web-viewer` feature):
   second window's List rows, each row its own record's, with native and
   with embedded viewports, and on a card over the app's window, whose
   close box lies over a row's viewer; on Linux a real click on that close
-  box then closes the card (`tests/web_viewer_windows_native.rs`).
+  box then closes the card, and the page the card covered shows, painted,
+  as it does again once something egui drew over it has gone
+  (`tests/web_viewer_windows_native.rs`).
 - [Documented] [Claris, Working with web viewers on layouts](https://help.claris.com/en/pro-help/content/web-viewers.html)
   describes pages in Form and List; in Table view only in the header,
   footer and top or bottom navigation parts. On portals: "You can't place a
@@ -4987,6 +4990,15 @@ name 26.0.3.307a.
     of the six starters' field styles store a Hover state; 6.1 shows one
     theme style that does
     ([#2309](https://github.com/OpenMaker-Dev/openmaker/issues/2309)).
+18. How FileMaker Pro draws an image fill whose `Image.libraryKey` names a
+    file library item (6.6): the `type` values of a gradient and of an
+    image, the stored values of `BackgroundSize.sizeValue`,
+    `BackgroundPosition.positionValue` and `BackgroundRepeat` (properties
+    2 to 4) for each of the Inspector's image fill options, whether its
+    slice option stores a border image (36 to 40), and how an oval or a
+    rounded frame clips the image
+    ([#2436](https://github.com/OpenMaker-Dev/openmaker/issues/2436)).
+    No file with an image fill has been read.
 
 ## 13. Implications for OpenMaker
 
