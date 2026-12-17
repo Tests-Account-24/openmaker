@@ -1882,6 +1882,57 @@ fn a_new_records_non_replacing_auto_entry_keeps_its_value_when_its_input_changes
     assert_eq!(run(&mut client, 8).1, "3");
     assert_eq!(run(&mut client, 9).1, "3");
     assert_eq!(server::records_of(&mut client, TABLE), tasks);
+
+    // Record 4's Name `red` has character formatting, whose text the rules
+    // are not given (https://github.com/OpenMaker-Dev/openmaker/issues/1428),
+    // so the creation reads it as empty too and Stamp gets plain text. Not
+    // kept: Commit Records, and Commit Transaction, compute Stamp over the
+    // step's new Name and refuse the formatted text (3).
+    let mut root = tree();
+    fixture::add_field(&mut root, TABLE, STAMP, "Stamp", 1, 1, 0, 0x28, 0);
+    let stamp =
+        "If ( IsEmpty ( Name ) ; \"plain\" ; TextColor ( \"styled\" ; RGB ( 255 ; 0 ; 0 ) ) )";
+    fixture::add_formula(&mut root, &names, (TABLE, OCCURRENCE), STAMP, 5, stamp);
+    let bytes = om_scsu::encode_scsu("red");
+    let header = [bytes.len() as u32, 3].map(u32::to_be_bytes).concat();
+    let style = [0, 0x17, 0, 22, 1, 0, 0, 9, 221, 0, 0, 255];
+    let runs = [1u32, 0, 0, 1, 1, style.len() as u32]
+        .map(u32::to_be_bytes)
+        .concat();
+    let styled = OwnedNode::list(
+        Vec::new(),
+        vec![
+            OwnedNode::leaf([0], header),
+            OwnedNode::leaf([1], bytes),
+            OwnedNode::list(
+                [0xff],
+                vec![OwnedNode::leaf([1], [runs, style.to_vec()].concat())],
+            ),
+        ],
+    );
+    let key = [uint_segment(TABLE), serial::encode(4)];
+    root.put(&[&key[0], &[5], &key[1], &uint_segment(NAME)], styled);
+    for (id, name, open, commit) in [(8, "Commit", None, 75), (9, "Transaction", Some(205), 206)] {
+        let mut steps = vec![fixture::on(86, true), fixture::go_to_record(2)];
+        steps.extend(open.map(ScriptStep::new));
+        steps.extend([
+            ScriptStep::new(8),
+            set_field(NAME, 1, "\"blue\""),
+            ScriptStep::new(commit),
+            exit_with("Get ( LastError )"),
+        ]);
+        root.put(
+            &[&[17], &[5], &uint_segment(id)],
+            script(id, name, steps).encode(),
+        );
+    }
+    let file = TempFile::from_tree("psos-kept-auto-entry-styled-copy", &root);
+    let port = server::start(&file);
+    let (mut client, _) = server::logged_in(port, "client");
+    let tasks = server::records_of(&mut client, TABLE);
+    assert_eq!(run(&mut client, 8).1, "3");
+    assert_eq!(run(&mut client, 9).1, "3");
+    assert_eq!(server::records_of(&mut client, TABLE), tasks);
 }
 
 #[test]

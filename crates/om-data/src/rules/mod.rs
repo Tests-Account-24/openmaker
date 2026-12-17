@@ -5753,11 +5753,15 @@ impl RecordPlan {
     /// that kept its given value ([`Self::keep_given_at_creation`]) did
     /// not read it.
     pub fn forget_entered_reading(&self, context: &mut WriteContext, selector: u8) {
-        let given = context
+        // Most writes keep nothing: no need to read every formula.
+        let Some(defaults) = context
             .creation_defaults
             .as_ref()
-            .map(|defaults| Arc::clone(&defaults.given))
-            .unwrap_or_default();
+            .filter(|defaults| !defaults.entered.is_empty())
+        else {
+            return;
+        };
+        let given = Arc::clone(&defaults.given);
         let fields = self
             .fields
             .iter()

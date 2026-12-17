@@ -332,9 +332,17 @@ comes only at the commit, it presumably sees nothing until then
     those computed from a copied cell the rules are not given (a later
     repetition, a container), which the preview and the commit read as
     empty unless a step sets it
-    ([#2505](https://github.com/OpenMaker-Dev/openmaker/issues/2505)), and
-    those reading `Get ( RecordNumber )` once the record has lost its
+    ([#2505](https://github.com/OpenMaker-Dev/openmaker/issues/2505)),
+    those computed from a copied text cell with character formatting,
+    which the preview and the commit read as empty unless a step sets it,
+    where the commit refuses an unreadable cell
+    ([#1428](https://github.com/OpenMaker-Dev/openmaker/issues/1428)),
+    and those reading `Get ( RecordNumber )` once the record has lost its
     place, which the commit refuses too (`Get ( RecordNumber )` below).
+    The copied-cell exclusions go by field: a value computed from any
+    repetition of such a field is computed again, so one that read only a
+    readable first repetition follows a later change of it (the
+    conservative side, unmeasured).
     A nonempty copied value of a single-repetition field whose
     auto-entered formula does not replace it was not computed from that
     formula's inputs, so a value computed from the copy is kept [I]. One

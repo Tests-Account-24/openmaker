@@ -2393,11 +2393,13 @@ impl ServerHost {
             // The preview read a copied cell it cannot read as empty: what
             // it computed from one is computed again at the commit, which
             // refuses it (3, `unread_cells`). It also read as empty a
-            // copied cell of a data field that is not among its inputs:
-            // Duplicate Record gives the rules only a field's first
-            // repetition, and no container. What it computed from one is
-            // computed again too, so the commit judges it over its own
-            // inputs.
+            // copied cell of a data field that it was not given, or given
+            // without text: Duplicate Record gives the rules only a field's
+            // first repetition, and no container, and a cell with character
+            // formatting has no text for them
+            // (https://github.com/OpenMaker-Dev/openmaker/issues/1428). What
+            // it computed from one is computed again too, so the commit
+            // judges it over its own inputs.
             let data = |cell: u64| {
                 fields
                     .as_ref()
@@ -2411,7 +2413,9 @@ impl ServerHost {
                 .filter(|cell| cell.segment != [modcount::MOD_COUNT])
                 .filter_map(|cell| om_hbam::slot::be_uint(&cell.segment))
                 .filter(|cell| {
-                    !changes.contains_key(cell) && !record.serials.contains_key(cell) && data(*cell)
+                    !matches!(changes.get(cell), Some(Some(_)))
+                        && !record.serials.contains_key(cell)
+                        && data(*cell)
                 });
             let unread = crate::recalc::unread_cells(&record.node);
             plan.forget_entered_from_cells(&mut record.context, unread.chain(omitted));
