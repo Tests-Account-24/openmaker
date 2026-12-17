@@ -1667,13 +1667,17 @@ const QUICK_FOUND: &str = "Get ( LastError ) & \":\" & Get ( FoundCount ) & \":\
 /// The portal sorts its own rows by Notes::Body, descending (its
 /// `KSortOrder`, key 10 of its attribute catalog, calc-encoding.md 8).
 fn sort_portal(root: &mut OwnedNode) {
+    sort_portal_by(root, NOTES_OCCURRENCE, BODY);
+}
+
+fn sort_portal_by(root: &mut OwnedNode, occurrence: u64, field: u64) {
     let spec = SortSpec {
         keep_sorted: true,
         blanks_last: false,
         fields: vec![SortEntry {
             field: SpecField {
-                occurrence: Some(NOTES_OCCURRENCE),
-                field: BODY,
+                occurrence: Some(occurrence),
+                field,
                 repetition: 1,
             },
             summary: None,
@@ -1954,6 +1958,62 @@ fn portal_rows_move_and_write_their_records() {
             (3, vec!["changed".to_owned()])
         ]
     );
+}
+
+/// The first move is refused by OnRecordCommit. Keep the record open
+/// with both edits, then save them before moving on the second try.
+#[test]
+fn go_to_list_of_records_waits_for_the_edits_to_commit() {
+    let hosted = host_with("list-commit", |root| {
+        add_layout_trigger_script(root, TriggerEvent::RecordCommit, 92, "refuse once");
+        add_script(
+            root,
+            &hidden(fixture::script(
+                92,
+                "Refuse once",
+                vec![
+                    note("$$calls", "$$calls + 1"),
+                    fixture::exit_with("$$calls > 1"),
+                ],
+            )),
+        );
+        let mut list = ScriptStep::new(228);
+        list.set_calculation(7, Some(&calc("2")));
+        let state = r#"Get ( LastError ) & "/" & Get ( RecordID ) & "/" & Get ( FoundCount ) & "/" & $$calls"#;
+        add_script(
+            root,
+            &fixture::script(
+                91,
+                "List after edit",
+                vec![
+                    fixture::on(86, true),
+                    fixture::go_to_layout(PORTALS),
+                    fixture::go_to_record(1),
+                    note("$$calls", "0"),
+                    set_field(OCCURRENCE, STATUS, 0, r#""xyz""#),
+                    set_field(NOTES_OCCURRENCE, BODY, 0, r#""pending""#),
+                    list.clone(),
+                    note("$first", state),
+                    note("$value", "Tasks::Status"),
+                    list,
+                    note("$second", state),
+                    show(r#""moves " & $first & "/" & $value & " then " & $second"#),
+                ],
+            ),
+        );
+    });
+    let mut app = open(&hosted);
+    expect(
+        &mut app,
+        "List after edit",
+        "moves 20/1/2/1/xyz then 0/2/1/2",
+    );
+    let statuses = stored(&hosted, TABLE, &[(STATUS, 1)]);
+    assert_eq!(
+        statuses,
+        [(1, vec!["xyz".to_owned()]), (2, vec![String::new()])]
+    );
+    assert_eq!(left_values(&hosted).1, "pending");
 }
 
 #[test]
@@ -5818,6 +5878,9 @@ fn scripted_field_moves_skip_back_tabs_and_follow_the_portal_rows() {
             go_to_field(OCCURRENCE, NAME),
             ScriptStep::new(4),
             note("$path", "Get ( ActiveFieldName )"),
+            go_to_field(OCCURRENCE, SETTING),
+            ScriptStep::new(5),
+            note("$path", r#"$path & "/" & Get ( ActiveFieldName )"#),
             go_to_field(NOTES_OCCURRENCE, BODY),
         ];
         for step in [5, 4, 4, 4, 4, 5] {
@@ -5832,10 +5895,13 @@ fn scripted_field_moves_skip_back_tabs_and_follow_the_portal_rows() {
     });
     let mut app = open(&hosted);
     expect(&mut app, "Show portals", "on Portals");
+    common::wait_until(&mut app, "Code on the default tab", |app| {
+        app.state().is_settled() && common::find_text_field(app, "Code").is_some()
+    });
     expect(
         &mut app,
         "Follow fields",
-        "path Code/Name0/Body1/Body2/Body3/Setting0/Body3",
+        "path Code/Code/Name0/Body1/Body2/Body3/Setting0/Body3",
     );
     common::wait_until(&mut app, "the creation row editor", |app| {
         app.query_all(
@@ -6201,6 +6267,12 @@ fn a_pause_keeps_typing_in_a_new_portal_row() {
         CancelAndResume,
         Stop,
     }
+    // The `Timer` cases' pause runs in real time from when the worker
+    // begins it, and the edit must reach the editor before it runs out:
+    // keys typed after it go in after the script's commit. On a loaded
+    // machine the frames that type it took over 2 seconds
+    // ([#2185](https://github.com/OpenMaker-Dev/openmaker/issues/2185));
+    // 10 seconds leaves room, and the test's 30-second waits outlast it.
     for (tag, prefill, end) in [
         ("pause-stop", true, End::Stop),
         ("pause-escape", false, End::Stop),
@@ -6213,7 +6285,7 @@ fn a_pause_keeps_typing_in_a_new_portal_row() {
                 add_object_triggers(root, PORTAL_BODY, &[(TriggerEvent::ObjectSave, BODY_LOG)]);
             }
             let mut pause = ScriptStep::new(62);
-            pause.set_calculation(0, Some(&calc("2")));
+            pause.set_calculation(0, Some(&calc("10")));
             let mut commit = ScriptStep::new(75);
             commit.flags |= flag::NO_INTERACT;
             let mut steps = vec![go_to_object(r#""Notes portal""#), go_to_portal_row(2)];
@@ -6258,9 +6330,9 @@ fn a_pause_keeps_typing_in_a_new_portal_row() {
         });
         if matches!(end, End::Timer) {
             common::click(&mut app, "Continue");
-            common::wait_for_label(&mut app, "Script paused for 2 seconds");
+            common::wait_for_label(&mut app, "Script paused for 10 seconds");
         }
-        app.query_all(body()).nth(2).unwrap().focus();
+        app.query_all(body()).nth(2).expect(tag).focus();
         app.run_steps(2);
         app.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
         app.event(egui::Event::Text("edited".into()));
@@ -6268,13 +6340,14 @@ fn a_pause_keeps_typing_in_a_new_portal_row() {
         assert_eq!(
             app.query_all(body())
                 .nth(2)
-                .unwrap()
+                .expect(tag)
                 .accesskit_node()
                 .value()
                 .as_deref(),
-            Some("edited")
+            Some("edited"),
+            "{tag}"
         );
-        assert!(app.state().script_paused());
+        assert!(app.state().script_paused(), "{tag}");
         match end {
             End::Timer => {}
             End::CancelAndResume => common::click(&mut app, "Cancel"),
@@ -6397,7 +6470,9 @@ fn tab_the_portal(root: &mut OwnedNode) {
             .expect("the portal and Code at the top level");
     let mut tab = Vec::new();
     uint(3, 18, &mut tab);
+    // Browse opens on Code even though the file was saved on Notes.
     uint(5, FIRST_TAB, &mut tab);
+    uint(6, NOTES_TAB, &mut tab);
     let mut control = Vec::new();
     uint(1, 11, &mut control);
     uint(2, TABS, &mut control);
@@ -7217,6 +7292,29 @@ fn a_sorted_portals_rows_are_numbered_as_browse_shows_them() {
     assert_eq!(
         stored(&hosted, NOTES, &[(BODY, 1)]),
         [(1, vec!["Hi".to_owned()]), (2, vec!["first".to_owned()])]
+    );
+}
+
+/// With no path to the sort key, Browse filters in relationship order.
+/// Go to Portal Row must reach the first match and Go to Related Record
+/// must keep both matches, skipping the record between them.
+#[test]
+fn a_filtered_portal_ignores_a_disconnected_sort_key_in_browse_and_scripts() {
+    let hosted = host_with("filtered-disconnected", |root| {
+        append_notes(root, &[(4, "third")]);
+        fixture::add_occurrence(root, OTHER_TASKS, "Other tasks", TABLE);
+        shaped_portal(root, PORTAL_FLAGS | 0x8, 3, 1);
+        sort_portal_by(root, OTHER_TASKS, fixture::COUNT);
+        portal_filter(root, "Notes::Body ≠ \"second\"");
+    });
+    let mut app = open(&hosted);
+    expect(&mut app, "Show portals", "on Portals");
+    wait_for_body(&mut app, 0, "first");
+    wait_for_body(&mut app, 1, "third");
+    expect(
+        &mut app,
+        "Filtered",
+        "filtered row 0:1:first, related 0:Notes:2:1:first, first first, last third",
     );
 }
 
@@ -9965,4 +10063,185 @@ fn insert_text_select_commits_to_the_related_occurrence_of_the_same_table() {
         after,
         vec![before[0].clone(), (before[1].0, vec!["Updated".into()])]
     );
+}
+
+/// Insert Text into the field entered on a saved portal row
+/// ([#2150](https://github.com/OpenMaker-Dev/openmaker/issues/2150)). As in
+/// FileMaker Pro 26.1.1 on macOS, the script goes to the related field,
+/// to Portal Row [2] without Select, and to the field again. Insert Text
+/// with no target and Select off then puts `9` at the end of the row's
+/// text: a saved Number `7` becomes `79`, as there, and an ordinary Text
+/// field takes it the same way (unmeasured). Naming that field with
+/// Select on replaces its text. Revert Record drops the insert, which a
+/// second insert and Commit Records then store. Set Field with no target
+/// does not take this path: it fails with 3, which error capture
+/// catches, and writes nothing. Insert Calculated Result must not
+/// replace the saved `7` without its calculation, which gives empty text,
+/// nor with a calculation that has only its context, which gives the
+/// invalid value (`?`).
+#[test]
+fn insert_text_writes_the_field_entered_on_a_saved_portal_row() {
+    const AMOUNT: u64 = 3;
+    // Insert Text (61) or Set Field (76) with `text`, naming `target`
+    // with Select on, or with no target.
+    let insert = |id: u16, target: Option<u64>, text: &str| {
+        let mut step = ScriptStep::new(id);
+        if id == 61 {
+            step.set_text(0, Some(text));
+        } else {
+            step.set_calculation(0, Some(&calc(&format!("\"{text}\""))));
+        }
+        if let Some(field) = target {
+            step.set_field_spec(0, Some(field_spec(NOTES_OCCURRENCE, field, 0)));
+            step.set_flag(flag::SELECT_ALL, true);
+        }
+        step
+    };
+    let read = "Get ( LastError ) & \":\" & Get ( ActivePortalRowNumber ) & \":\" & \
+                Get ( ActiveFieldContents ) & \":\" & Get ( ActiveSelectionStart )";
+    // Script, field entered, the step, its target and text; what each
+    // step reads after it, and what is stored after the commit. Each
+    // case starts from the text the one before stored.
+    let cases = [
+        (
+            140,
+            "Number",
+            AMOUNT,
+            61,
+            None,
+            "9",
+            "0:2:7:2 0:2:79:3",
+            "79",
+        ),
+        (
+            141,
+            "Appended",
+            BODY,
+            61,
+            None,
+            "9",
+            "0:2:second:7 0:2:second9:8",
+            "second9",
+        ),
+        (
+            142,
+            "Replaced",
+            BODY,
+            61,
+            Some(BODY),
+            "new",
+            "0:2:second9:8 0:2:new:4",
+            "new",
+        ),
+        (
+            143,
+            "Unset",
+            BODY,
+            76,
+            None,
+            "x",
+            "0:2:new:4 3:2:new:4",
+            "new",
+        ),
+    ];
+    let enter = |field: u64| {
+        [
+            go_to_field(NOTES_OCCURRENCE, field),
+            go_to_portal_row_number("2"),
+            go_to_field(NOTES_OCCURRENCE, field),
+        ]
+    };
+    let start = || {
+        vec![
+            fixture::on(86, true),
+            fixture::go_to_layout(PORTALS),
+            fixture::go_to_record(1),
+        ]
+    };
+    let hosted = host_with("insert-entered-row", |root| {
+        fixture::add_field(root, NOTES, AMOUNT, "Amount", 1, 2, 0, 0, 0);
+        // Note 3, "second", is the portal's row 2.
+        root.put(
+            &[
+                &uint_segment(NOTES),
+                &[5],
+                &serial::encode(3),
+                &uint_segment(AMOUNT),
+            ],
+            text_node(&[], "7"),
+        );
+        // The portal's second column shows Notes::Amount.
+        root.put(
+            &[&[4], &[5], &uint_segment(PORTALS), &[7]],
+            OwnedNode::leaf(Vec::new(), portal_store_columns(PORTAL_FLAGS, 0, AMOUNT)),
+        );
+        for (id, name, field, step, target, text, ..) in cases {
+            let mut steps = start();
+            steps.extend(enter(field));
+            steps.extend([
+                insert(step, target, text),
+                note("$insert", read),
+                without_dialog(51),
+                note("$revert", "Get ( LastError )"),
+            ]);
+            steps.extend(enter(field));
+            steps.extend([
+                note("$before", read),
+                insert(step, target, text),
+                note("$again", read),
+                without_dialog(75),
+                show(&format!(
+                    "\"{name} \" & $revert & \"/\" & ($insert = $again) & \" \" & $before & \" \" \
+                     & $again & \" \" & Get ( LastError )"
+                )),
+            ]);
+            add_script(root, &fixture::script(id, name, steps));
+        }
+        // Insert Calculated Result [Select; Notes::Amount] with no
+        // calculation, or one with neither formula stream, then Commit
+        // Records.
+        let unreadable = om_scripts::Calculation {
+            context: Some(om_scripts::Calculation::NO_CONTEXT.to_vec()),
+            formatted: None,
+            polish: None,
+        };
+        for (id, name, calculation) in [
+            (144, "Missing", None),
+            (145, "Unreadable", Some(&unreadable)),
+        ] {
+            let mut step = ScriptStep::new(77);
+            step.set_field_spec(0, Some(field_spec(NOTES_OCCURRENCE, AMOUNT, 0)));
+            step.set_flag(flag::SELECT_ALL, true);
+            step.set_calculation(0, calculation);
+            let mut steps = start();
+            steps.extend(enter(AMOUNT));
+            steps.extend([step, without_dialog(75)]);
+            add_script(root, &fixture::script(id, name, steps));
+        }
+    });
+    // Row 2's stored value of `field`.
+    let saved = |field: u64| {
+        let notes = stored(&hosted, NOTES, &[(field, 1)]);
+        let row = notes.iter().find(|(id, _)| *id == 3);
+        row.map(|(_, v)| v[0].clone())
+    };
+    let mut app = open(&hosted);
+    // The step refuses the empty or invalid result and stops the script
+    // before the commit. The Number case after them reads the 7 again.
+    for script in ["Missing", "Unreadable"] {
+        run_script(&mut app, script);
+        common::wait_until(&mut app, "the refused insert", |app| {
+            !app.state().script_running()
+                && app
+                    .state()
+                    .error()
+                    .is_some_and(|e| e.contains("(Insert Calculated Result) is not supported"))
+        });
+        common::click(&mut app, "OK");
+        assert_eq!(saved(AMOUNT).as_deref(), Some("7"), "{script}");
+    }
+    for (_, name, field, _, _, _, reads, text) in cases {
+        expect(&mut app, name, &format!("{name} 0/1 {reads} 0"));
+        assert_eq!(saved(field).as_deref(), Some(text), "{name}");
+    }
 }

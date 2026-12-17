@@ -376,6 +376,11 @@ pub(crate) fn menus(context: &MenuContext<'_>, actions: &mut Vec<Action>, menu: 
             menu("Arrange", &mut |rows| arrange_menu(rows, context, actions));
         }
     }
+    // A disconnected window cannot switch back to Layout mode. Keep
+    // the command named by the close alert available for its draft.
+    if context.mode != Mode::Layout && context.layout_revert {
+        menu("Layouts", &mut |rows| revert_layout(rows, context, actions));
+    }
     menu("Scripts", &mut |rows| scripts_menu(rows, context, actions));
     menu("Tools", &mut |rows| tools_menu(rows));
     menu("Window", &mut |rows| window_menu(rows, context, actions));
@@ -1285,6 +1290,10 @@ fn layouts_menu(rows: &mut dyn MenuRows, context: &MenuContext<'_>, actions: &mu
     ) {
         actions.push(Action::SaveLayout);
     }
+    revert_layout(rows, context, actions);
+}
+
+fn revert_layout(rows: &mut dyn MenuRows, context: &MenuContext<'_>, actions: &mut Vec<Action>) {
     if rows.item("Revert Layout", None, false, context.layout_revert) {
         actions.push(Action::RevertLayout);
     }

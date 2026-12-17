@@ -44,12 +44,17 @@ pub struct RecordValues {
     /// host has none of yet (#892): the host's related sets from it are
     /// not its own ([`CachedSource`] scans them over a draft).
     pub held_new: bool,
-    /// Fields explicitly refused by a local window's pending read.
+    /// Fields a pending read refused, independent of any stored bytes.
     pub unavailable_fields: Option<Arc<BTreeSet<u64>>>,
-    /// Stored cells, by (field, repetition), whose text the host could not
-    /// read (a truncated or malformed value). Calculations read them as
-    /// empty, as a cell not stored; a lookup that would copy one refuses the
-    /// write (3) rather than copy it as empty.
+    /// Stored Text cells the client could not decode. An edit replaces
+    /// just its cell, even when the new value is empty.
+    pub unreadable_cells: Option<Arc<BTreeSet<(u64, u32)>>>,
+    /// Stored cells of any type, by (field, repetition), whose text the host
+    /// could not read (a truncated or malformed value). A lookup that would
+    /// copy one refuses the write (3) rather than copy it as empty. An
+    /// unreadable Text cell on the desktop is also in `unreadable_cells`,
+    /// which fails a calculation that reads it; other calculations read
+    /// these cells as empty, as a cell not stored.
     pub unread: BTreeSet<(u64, u32)>,
 }
 
@@ -58,8 +63,29 @@ impl RecordValues {
         self.values.get(&(field, repetition))
     }
 
+    /// A field stays unavailable until every unreadable repetition
+    /// has been replaced. A refusal by the provider still stands.
+    pub fn unavailable(&self, field: u64) -> bool {
+        self.unavailable_fields
+            .as_ref()
+            .is_some_and(|fields| fields.contains(&field))
+            || self
+                .unreadable_cells
+                .as_ref()
+                .is_some_and(|cells| cells.range((field, 0)..=(field, u32::MAX)).next().is_some())
+    }
+
     pub fn set(&mut self, field: u64, repetition: u32, value: Value) {
         self.unread.remove(&(field, repetition));
+        if let Some(cells) = &mut self.unreadable_cells {
+            let cell = (field, repetition);
+            if cells.contains(&cell) {
+                Arc::make_mut(cells).remove(&cell);
+                if cells.is_empty() {
+                    self.unreadable_cells = None;
+                }
+            }
+        }
         if value.is_empty() {
             self.values.remove(&(field, repetition));
         } else {
@@ -604,10 +630,20 @@ pub trait CalcSource {
 
     /// A calculation read `field` of `record` of `table`, which the
     /// record's values mark unavailable
-    /// ([`RecordValues::unavailable_fields`]), and the read fails with 3.
+    /// ([`RecordValues::unavailable`]), and the read fails with 3.
     /// A source that must tell that failure from any other 3 notes it; by
     /// default nothing is noted.
-    fn unavailable_read(&self, _table: u64, _record: u64, _field: u64) {}
+    fn unavailable_read(&self, _table: u64, _record: u64, _field: u64) {
+        if let Some(read) = self.unavailable_input() {
+            read.set(true);
+        }
+    }
+
+    /// The step's failed-read flag for variables read or assigned by
+    /// calculations inside this source.
+    fn unavailable_input(&self) -> Option<&Cell<bool>> {
+        None
+    }
 
     /// What an earlier scan read of `table`'s `fields` and the source kept
     /// ([`CalcSource::keep_scan_rows`]), so a scan matches against it
@@ -1540,6 +1576,10 @@ impl<'a, S: CalcSource + ?Sized> Recorder<'a, S> {
 }
 
 impl<S: CalcSource + ?Sized> CalcSource for Recorder<'_, S> {
+    fn unavailable_input(&self) -> Option<&Cell<bool>> {
+        self.inner.unavailable_input()
+    }
+
     fn record(&self, table: u64, record: u64) -> Result<Option<Arc<RecordValues>>, CalcError> {
         let r = self.note(self.inner.record(table, record))?;
         self.data
@@ -1741,6 +1781,7 @@ pub type ScannedSets = HashMap<(u64, u64, u64), Arc<[u64]>>;
 /// fetches with its [`Fetch`] if it has one, else reads as error 1224
 /// ("record missing" for the calculation) until it has been fetched.
 pub struct CachedSource<'a> {
+    unavailable_read: Option<&'a Cell<bool>>,
     calculation_session: Option<&'a super::SessionInfo>,
     cache: &'a RefCell<CalcData>,
     fetch: Option<Fetch<'a>>,
@@ -1762,6 +1803,7 @@ pub struct CachedSource<'a> {
 impl<'a> CachedSource<'a> {
     pub fn new(cache: &'a RefCell<CalcData>) -> CachedSource<'a> {
         CachedSource {
+            unavailable_read: None,
             calculation_session: None,
             cache,
             fetch: None,
@@ -1779,6 +1821,13 @@ impl<'a> CachedSource<'a> {
     /// Metadata for source-side calculated relationship keys in a draft.
     pub fn with_calculation_session(mut self, session: &'a super::SessionInfo) -> Self {
         self.calculation_session = Some(session);
+        self
+    }
+
+    /// Remember an unavailable field read even when the calculation
+    /// handles its error and returns an ordinary value.
+    pub fn noting_unavailable(mut self, read: &'a Cell<bool>) -> Self {
+        self.unavailable_read = Some(read);
         self
     }
 
@@ -2062,6 +2111,7 @@ impl<'a> CachedSource<'a> {
     /// This source over the stored data alone: no overlays.
     fn without_overlays(&self) -> CachedSource<'a> {
         CachedSource {
+            unavailable_read: self.unavailable_read,
             calculation_session: self.calculation_session,
             cache: self.cache,
             fetch: self.fetch,
@@ -2125,6 +2175,10 @@ impl<'a> CachedSource<'a> {
 }
 
 impl CalcSource for CachedSource<'_> {
+    fn unavailable_input(&self) -> Option<&Cell<bool>> {
+        self.unavailable_read
+    }
+
     fn record(&self, table: u64, record: u64) -> Result<Option<Arc<RecordValues>>, CalcError> {
         if let Some(values) = self.overlay.get(&(table, record)) {
             return Ok(Some(Arc::clone(values)));

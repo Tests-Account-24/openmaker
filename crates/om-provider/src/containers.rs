@@ -230,13 +230,15 @@ impl NativeProvider {
     }
 
     /// The values the rules give a new record of `plan` from `changes`,
-    /// validation left to its write ([`RecordPlan::preview_entry`] of
-    /// `fields`, [`RecordPlan::preview_fields`]), with the record's own
+    /// validation left to its write ([`RecordPlan::preview_entry_formatted`]
+    /// of `fields`, [`RecordPlan::preview_fields`], with the fields whose
+    /// value had character formatting), with the record's own
     /// container data as [`Self::prepare_record`] reads it, and, with
     /// `others`, its lookups and related records, through the window's
     /// unsaved records `environment` holds. The serial numbers
     /// `environment` lacks are not reserved: their fields are left out
     /// (preview.rs).
+    #[allow(clippy::type_complexity)]
     pub(crate) fn preview_record(
         &mut self,
         plan: &RecordPlan,
@@ -244,14 +246,14 @@ impl NativeProvider {
         changes: &BTreeMap<u64, Option<String>>,
         environment: &RecordEnvironment,
         (fields, unknown): (&BTreeSet<u64>, om_data::rules::UnknownValue<'_>),
-    ) -> Result<BTreeMap<u64, Option<String>>, DataError> {
+    ) -> Result<(BTreeMap<u64, Option<String>>, BTreeSet<u64>), DataError> {
         let existing = BTreeMap::new();
         // Not evaluated: what reads a value `unknown` says its commit may
         // not store, on the records read (`masked_fields`).
         let compute = |plan: &RecordPlan, environment: &RecordEnvironment| {
             let masked = plan.masked_fields(unknown, &environment.lookups);
             let fields = fields.difference(&masked).copied().collect();
-            plan.preview_entry(
+            plan.preview_entry_formatted(
                 WriteMode::Create,
                 &existing,
                 changes,
@@ -379,6 +381,10 @@ impl NativeProvider {
         let mut downloads = 2 * named.len();
         let reader = Arc::new(WriteContainers::default());
         let mut environment = environment.clone();
+        environment
+            .context
+            .stored_formatting
+            .get_or_insert_with(crate::records::formatting::blank);
         environment.containers =
             Some(Arc::clone(&reader) as Arc<dyn ContainerReader + Send + Sync>);
         // A formula following a relationship by a match field the write

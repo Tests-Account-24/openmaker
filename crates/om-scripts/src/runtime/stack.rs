@@ -53,7 +53,7 @@ fn frame_size(frame: &Frame) -> u64 {
                 .iter()
                 .map(|(name, _, value)| VARIABLE + text_size(name) + value_size(value))
                 .sum();
-            SCRIPT_FRAME + parameter.as_deref().map_or(0, value_size) + variables
+            SCRIPT_FRAME + parameter.as_ref().map_or(0, |p| value_size(&p.value)) + variables
         }
         FrameKind::Step { .. } => STEP_FRAME,
     }

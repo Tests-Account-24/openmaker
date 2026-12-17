@@ -2771,9 +2771,27 @@ creating Attachments; its option word is 257.
   [O] With Insert Text and Select on instead, rows 2 then 1 gave 2/2
   then 2/3. Row 3 twice gave 2/1 then 2/2. Both copies ran the
   OnRecordRevert script twice and ended at 0/0.
+  [I] The line the first insert began on row 3 joins the count once
+  its field is left. Selecting row 3 again left the price before the
+  second insert, and only the readings after each insert were taken.
   [U] When an entered new line starts contributing to the count,
-  the trigger sequence for inserts, and counts across windows,
-  transactions and hosted files.
+  whether Set Field on it after its field was left keeps it counted,
+  what an insert into another field of it does, the trigger sequence
+  for inserts, and counts across windows, transactions and hosted
+  files.
+- [O] In FileMaker Pro 26.1.1 on macOS, a local Browse layout had a
+  popover holding two saved rows. Go to Field entered the related
+  Number, Go to Portal Row [2] without Select chose row 2, and Go to
+  Field entered the Number again. The active row read 2 and the field
+  held 7. [Insert Text with no target](https://github.com/OpenMaker-Dev/openmaker/issues/2150),
+  Select off and 9 in text slot 0 returned 0 and left 79 in row 2.
+  Closing the popover then ran validation, save and field exit, and
+  Revert returned 0. [I] With no caret the insert goes at the end of
+  the row's text, as for a field of the layout's own table. [U] A Text
+  field, a caret or selection inside the text, rows being created,
+  hosted files, an empty value (Insert Calculated Result with no
+  calculation), and other steps with no target there, such as Set
+  Field.
 - Delete Portal Row without an active row is 3; with one it deletes the
   row's record (the creation row: nothing) and no row is active
   afterwards; the deletion is the parent's: Revert Record brings it back.
@@ -4090,6 +4108,17 @@ edits through the line, container assignments and scripts running on the server.
   and the layout bar toggle was grey. Restoring permission brought back
   the formatting bar in the copy where it was originally shown and
   left it hidden in the other. [U] Other modes, cards and hosted files.
+- [O] FileMaker Pro 26.1.1 on Windows, local files in Browse, 2026-12-16.
+  Windows reported no digitizer or touch points. After Enable Touch
+  Keyboard (174), a custom dialog showed `Get ( LastError )` and
+  `Get ( TouchKeyboardState )`. On, Toggle, Toggle and Off in separate
+  script runs gave 0/1, 0/0, 0/1 and 0/0. With the step disabled the
+  reopened file reported 0 for the state. After On in that window,
+  a second file opened at 0 and the first window still read 1.
+  Window > New Window inherited 1. Off in the new window gave 0/0.
+  After closing it the first window still read 1. [U] Initial state and
+  keyboard display on a touch screen, and reopening a file last closed
+  with the flag on.
 
 ### 13.26 OnWindowTransaction (s35-wintx)
 
@@ -4726,10 +4755,12 @@ Server engine (11.3, 11.5)
   joins, filters, groups, aggregates or projects (`SqlSource::interrupted`,
   through om-data's `CalcSource::interrupted` from the session; the query
   ends with FQL's engine error 1, "Operation aborted", and the script with
-  the abort's 1), finds that test candidates and sorts every 256
-  records (error 1), and Import and Export Records before every row and
-  record (error 1; the import's rows are dropped, its own transaction or
-  taken out of the script's, and the export writes no file; before, an
+  the abort's 1), finds that test candidates, sorts, and related reads
+  (over their source records, a table they scan and a Text equality's
+  index candidates they compare again) every 256 records (error 1), and
+  Import and Export Records before every row and record (error 1; the
+  import's rows are dropped, its own transaction or taken out of the
+  script's, and the export writes no file; before, an
   import ran on past the limit and committed every row). Before, a three-way join kept a script past its time
   limit and past shutdown's wait for minutes. A calculation asks
   (`CalcHost::interrupted`) every 16 custom function calls, `While`
@@ -4737,9 +4768,22 @@ Server engine (11.3, 11.5)
   `PatternCount` and `Substitute` about every million characters they
   compare or copy: it ends with error 1 and the result `?` (which
   `EvaluationError` does not catch), the step goes on with that value,
-  and the script stops before its next step with the abort's 1. A record
-  rule's calculation (auto-enter, stored calculation, validation) stopped
-  this way refuses the commit, so the record stays uncommitted and is
+  and the script stops before its next step with the abort's 1. A
+  related read that its check stops ends the calculation the same way,
+  also inside a Design function such as `ValueListItems`, inside an
+  unstored calculation that a find, sort, summary or export reads or
+  that a relationship matches on, and where it finds the record of the
+  field with the focus for `Get ( ActiveFieldContents )` and `Get (
+  ActiveSelectionStart )` or of a field object for
+  `GetLayoutObjectAttribute`'s `content` (before, these answered as an
+  empty field):
+  not as that read's error, which `EvaluationError` and `IsValid` would
+  catch, nor as no related record, for which `Lookup` would give its
+  fail value. Go to Portal Row stopped in its related read fails with 1,
+  not 103, and so does Go to Record stopped while it checks that the
+  record it went to has the active portal row, not 101. A record rule's
+  calculation (auto-enter, stored calculation, validation) stopped this
+  way refuses the commit, so the record stays uncommitted and is
   reverted, and Set Next Serial Value refuses (1) once the script is
   aborted. Before, one formula of nested `While`s (50,000 by 50,000
   iterations, about an hour) kept a script past every limit. FileMaker
@@ -4979,11 +5023,24 @@ Server engine (11.3, 11.5)
   `RecordPlan::check_entry`, Set Field's own errors for a field validated
   Always (for a script; a user's entry checks them during data entry
   too), on the value as Set Field gives it (`1/2/26` is not a 4-digit year
-  even once stored as 1/2/2026); a value list of a field's values is
-  checked by the host (`RecordPlan::value_list_field`; the server looks
-  the text's English index key up in the field's value index, else in its
-  stored values, as committed). The commit checks a changed value against
-  them again (an auto-entered one). Existing values are the commit's 505,
+  even once stored as 1/2/2026), then on the spelling the server stores;
+  when they refuse only that one (`13:30:00` past five characters), the
+  value is stored as given if it reads as the same value with the same
+  index keys, and is otherwise refused with that spelling's error (`1/2/26`
+  under a six-character limit is 511: the index keys no two-digit year)
+  (inferred, [#2002](https://github.com/OpenMaker-Dev/openmaker/issues/2002):
+  FileMaker is unmeasured, 13.21); a value list of a field's values is
+  checked by the host at Set Field (`RecordPlan::value_list_field`; the
+  server looks the value up by the source field's own index key: typed
+  for a Date, Time or Timestamp source, and for a Number source in a file
+  whose decimal separator is a point (a Number source holding `5` admits
+  `5.0`); otherwise in the field's supported text index form, where a
+  Text source in an index language OpenMaker does not support is 3. It
+  looks in the field's value index, else in its stored values, as
+  committed: `ServerHost::field_holds`). The commit's planner
+  checks a changed value against the other entry rules again (an
+  auto-entered one); it looks a field-based list up again only for an
+  import. Existing values are the commit's 505,
   checked by the host like unique values (`existing_fields_for`; another
   record must hold the value in some repetition, the session's own changes
   counted), for fields validated during data entry too, unless the write
@@ -5131,7 +5188,23 @@ Server engine (11.3, 11.5)
   each right field's value index (built on demand and then stored, as for
   a client's join; a multi-line value matches each line); other operators,
   and a table the session's transaction or open record changed, are
-  matched by scanning every record of the right table. The related set is
+  matched by scanning every record of the right table. A global match
+  field matches by the session's value of every repetition: the one a
+  step set (empty included), else the file's stored value
+  (file-metadata.md 4.3, inferred). The server reads stored global cells
+  for repetitions 1 to 255 only, whose cell ids are specified; it knows
+  no cell id above
+  ([#2260](https://github.com/OpenMaker-Dev/openmaker/issues/2260)), so a
+  higher repetition matches only by a value a step set. A stored value
+  the server cannot read as text (it does not decode, or has character
+  styles), in a repetition no step has set, makes a hop that compares
+  that global 3 rather than an empty value that relates nothing, though
+  a calculation still reads it as empty
+  ([#2250](https://github.com/OpenMaker-Dev/openmaker/issues/2250)). The
+  hop is refused before any record is compared, whatever its other keys
+  hold, even an empty key that would relate nothing: an over-refusal that
+  is OpenMaker's choice, unverified against FileMaker Server. Once a step
+  sets that repetition, the stored bytes no longer count. The related set is
   in creation order, or in the relationship's sort order when the bit of
   the direction travelled is set (`0x40` from left, `0x80` from right; the
   sort specs follow the occurrence keys in `[3, fb, 5, R, 02]`); over a path
@@ -6401,8 +6474,9 @@ Steps
   message): Undo/Redo,
   Export Field Contents, Set Web Viewer, Perform JavaScript in Web Viewer,
   the account steps, Open File and the other database file steps, Show/Hide
-  Text Ruler, Enable Touch Keyboard, and every step of script-steps.md 7
-  tier 3.
+  Text Ruler and the platform-bound steps in script-steps.md 7 tier 3
+  that lack a desktop handler. Windows handles Enable Touch Keyboard
+  (174, section 13.25). Other desktop platforms return error 3 for it.
 
 Writes (2026-10-29; 13.20-13.22; `scripting/host/writes.rs`, `om-provider`
 `records.rs`)
@@ -6580,10 +6654,12 @@ Transactions (8; write-path.md; docs/record-writes.md)
   another client since the window read it: 306), and the locks stay until
   the transaction ends, so no other user changes the script's records.
   Record pages show the held records (edits applied, new records in the
-  table's record list, deleted ones gone). Finds run on the host and see
-  its committed records only, and calculations other than on the window's
-  current record read committed values (deviation: FileMaker Pro keeps the
-  transaction's records in its own cache).
+  table's record list, deleted ones gone). In the window that opened the
+  transaction, calculations, a page's unstored calculations and summaries
+  among them, read the held edits (13.10 for the field reference; the
+  rest inferred). Finds run on the host and see its committed records
+  only (deviation: FileMaker Pro keeps the transaction's records in its
+  own cache).
 - Go to Record and Commit Records stage the edit without firing
   OnRecordCommit (13.10). Other ways of leaving a modified record,
   including a layout or mode change, still run it by inference.

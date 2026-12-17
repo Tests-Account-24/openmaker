@@ -346,6 +346,36 @@ pages, and Windows.
 
 ## Dialogs
 
+### Windows file dialogs
+
+[O] FileMaker Pro 26.1.1 on Windows, 2026-12-16. In a disposable local
+file, I read the native dialogs' file type lists and selected entries,
+then cancelled each dialog without choosing a file.
+
+- File > Open shows Open File with a Hosts button. FileMaker Files
+  (`.fmp12`, `.fp7`, `.fmpsl`, `.fmaddon`) is selected. The list also
+  offers All Files, tab- and comma-separated values, merge files, two
+  Excel formats, dBase, XML and ODBC.
+- Create New > Blank > Create shows Save As with an empty file name,
+  FileMaker Files (`.fmp12`) selected and All Files as the other choice.
+- In a container field, Insert File offers only All Files. Store only a
+  reference to the file and Compress are both unchecked.
+- Insert Picture selects All Pictures. It also offers All Files and
+  individual JPEG, GIF, PNG, BMP, TIFF, WMF, EMF, EPS, WebP and AVIF
+  filters. Store only a reference to the file is unchecked. There is
+  no Compress checkbox.
+
+[O] In a separate run on the same version, I chose a disposable file
+with automatic login in Open File and pressed Alt+O. Pro opened the
+file without asking for an account. Shift is the documented Windows
+key for requesting an account ([local files](local-files.md), 3.1).
+
+[U] The rule for the starting folder, whether changing the filter
+affects the next dialog, and the file type lists for Insert PDF and
+Insert Audio/Video.
+
+### Other dialogs
+
 - Buttons: compact white rounded rectangles ~22 px tall; the default action is
   a saturated blue/indigo fill with white label. Focus rings are blue-violet.
 - **Hosts** (capture 28, ~828 x 540): left sidebar `#E3E3E4` with Search
@@ -525,9 +555,13 @@ Command-Option-A and Ctrl+Shift+A.
 
 **Unknowns:** The all-object selection rules for portal and slide-control
 contents, the Option-held menu label, and how mixed locked selections edit.
-Also Select All with tools other than Selection and Rectangle, and Select
-Same with several kinds selected, with a group member or a panel selected,
-or with a tool other than Selection active.
+Also Select All with tools other than Selection and Rectangle: with Panel
+Tools, whether it selects the tab and slide controls or their panels; with
+the Chart and Web Viewer tools, whether either also selects the other's
+objects or plug-in objects, all three stored as external objects
+([layout-model.md 5.3](layout-model.md#53-object-type-catalog-wire-layoutobjecttype)).
+And Select Same with several kinds selected, with a group member or a panel
+selected, or with a tool other than Selection active.
 
 ### Marquee
 

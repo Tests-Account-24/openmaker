@@ -79,6 +79,8 @@ fn export_grouped() -> ScriptStep {
             column(RATED, None),
             column(AVERAGE, Some(STATUS)),
             column(AVERAGE, None),
+            column(RUNNING, None),
+            column(SHARE, None),
         ],
         group_by: vec![(at(STATUS), 1)],
         formatting: false,
@@ -203,6 +205,26 @@ fn export_to(name: &str) -> ScriptStep {
     )
 }
 
+/// The desktop's query must see the variables of the running script
+/// when it reads a calculated column and a summary of that column.
+#[test]
+fn a_query_reads_script_variables_in_both_a_field_and_its_summary() {
+    let scripts = [fixture::script(
+        1,
+        "Query rates",
+        vec![
+            set_variable("$$rate", "3"),
+            set_variable("$fee", "2"),
+            show(
+                r#"ExecuteSQLe ( "SELECT Rated, Average FROM Tasks WHERE Name = 'Ship'" ; "|" ; "" )"#,
+            ),
+        ],
+    )];
+    let (mut app, _hosted, _file) = open_tasks("query-rates", &scripts);
+    // One matching record. Its Count is 5, so Rated and its average are 5 * 3 + 2.
+    run(&mut app, "Query rates", "17|17");
+}
+
 /// Sorted by Status and Name, then by Stray::Body, Status and Name, whose
 /// first entry the sort leaves out (#628). The window keeps the order
 /// without that entry, so the second export groups by Status with the
@@ -219,6 +241,8 @@ fn export_to(name: &str) -> ScriptStep {
 #[test]
 fn a_grouped_export_summarizes_each_group() {
     let name = format!("om-gui-grouped-{}.tab", std::process::id());
+    let unsorted = format!("om-gui-unsorted-{}.tab", std::process::id());
+    let other = format!("om-gui-other-sort-{}.tab", std::process::id());
     let left_out = format!("om-gui-left-out-{}.tab", std::process::id());
     let scripts = vec![
         fixture::script(
@@ -226,9 +250,14 @@ fn a_grouped_export_summarizes_each_group() {
             "Export groups",
             vec![
                 fixture::on(86, true),
-                sort(&[STATUS, fixture::NAME]),
                 set_variable("$$rate", "3"),
                 set_variable("$fee", "2"),
+                export_to(&unsorted),
+                export_grouped(),
+                sort(&[fixture::NAME]),
+                export_to(&other),
+                export_grouped(),
+                sort(&[STATUS, fixture::NAME]),
                 export_to(&name),
                 export_grouped(),
                 show("\"exported \" & Get ( LastError )"),
@@ -274,10 +303,29 @@ fn a_grouped_export_summarizes_each_group() {
     ];
     let (mut app, _hosted, _file) = open_tasks("grouped-export", &scripts);
     run(&mut app, "Export groups", "exported 0");
+    let unsorted = take_export(&unsorted);
+    let other = take_export(&other);
+    let sorted = take_export(&name);
+    // x05 gu and gk: no columns by Status unless sorted by Status.
+    // Unsorted, only the first record has grand summaries. With a
+    // different sort each row has its own running total and share.
+    assert_eq!(
+        unsorted,
+        "Open\tWrite tests\t26\t11\t15\t26\t1\rDone\tShip\t\t17\t\t\t\r\
+         Open\tTask 3\t\t11\t\t\t\rDone\tTask 4\t\t14\t\t\t\r\
+         Open\tTask 5\t\t17\t\t\t\rDone\tTask 6\t\t20\t\t\t\r"
+    );
+    assert_eq!(
+        other,
+        "Done\tShip\t26\t17\t15\t5\t\rOpen\tTask 3\t26\t11\t15\t8\t\r\
+         Done\tTask 4\t26\t14\t15\t12\t\rOpen\tTask 5\t26\t17\t15\t17\t\r\
+         Done\tTask 6\t26\t20\t15\t23\t\rOpen\tWrite tests\t26\t11\t15\t26\t\r"
+    );
     // Done: Ship 5, Task 4 4, Task 6 6; Open: Task 3 3, Task 5 5, Write
     // tests 3.
-    let grouped = "Done\tShip\t15\t15\t1\t26\t17\t17\t15\rOpen\tTask 3\t11\t11\t1\t\t11\t13\t\r";
-    assert_eq!(take_export(&name), grouped);
+    let grouped =
+        "Done\tShip\t15\t15\t1\t26\t17\t17\t15\t26\t1\rOpen\tTask 3\t11\t11\t1\t\t11\t13\t\t\t\r";
+    assert_eq!(sorted, grouped);
     run(&mut app, "Export left out", "left out 0 15");
     assert_eq!(take_export(&left_out), grouped);
     run(&mut app, "Left out all", "all 1 [0] / 0 1 1 [0]");

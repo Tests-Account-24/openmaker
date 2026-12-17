@@ -334,7 +334,16 @@ fn parameter_calculation(
     target: CalculationTarget,
 ) -> Option<om_data::Calculation> {
     CalculationTarget::for_option(step, target.parameter, Some(target.slot))?;
-    step.calculation(target.slot)
+    editable_calculation(step, target.slot)
+}
+
+/// Editing the inactive stored name could silently select it again.
+/// Show the same target as the script line in both calculation editors.
+fn editable_calculation(step: &ScriptStep, slot: u16) -> Option<om_data::Calculation> {
+    if step.id() == 249 && slot == 1 && !step.uses_calculated_field_name() {
+        return None;
+    }
+    step.calculation(slot)
 }
 
 impl ScriptWorkspace {
@@ -1534,7 +1543,7 @@ impl ScriptWorkspace {
                         self.set_step_calculation(i, index, target, Some(&calc));
                     }
                 }
-                Some(calculation::CalcOutcome::Cancel) => {}
+                Some(calculation::CalcOutcome::Keep) => {}
                 None => {
                     self.dialog = Some(Dialog::Calculation {
                         id,

@@ -1072,7 +1072,7 @@ impl Session {
     }
 
     /// No page of `plan` can be drawn, whichever it is
-    /// ([`crate::report::objects_refusal`]).
+    /// ([`crate::report::plan_refusal`]).
     pub fn note_preview_refused(
         &self,
         plan: &std::sync::Arc<om_layout::pagination::ReportPlan>,

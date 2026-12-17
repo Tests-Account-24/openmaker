@@ -130,7 +130,10 @@ impl ServerHost {
     /// it references is unless it evaluates always ([`Self::evaluates_always`],
     /// calc-values.md 8.8), a summary over the found set, anything else as
     /// stored. The calculation is read as a reference to the field, which
-    /// the evaluator computes with those rules.
+    /// the evaluator computes with those rules. A calculation that the
+    /// script's abort or time limit stopped (error 1, a related read or a
+    /// loop) is error 1, for the caller to stop with too; with any other
+    /// error it is its value, `?` or what the formula made of the error.
     pub(super) fn read_field(
         &self,
         occurrence: u64,
@@ -155,7 +158,11 @@ impl ServerHost {
             repetition,
             ..Context::record(occurrence, record)
         };
-        Ok(evaluate(&reference, &mut Reader::new(self), &context).value)
+        let evaluation = evaluate(&reference, &mut Reader::new(self), &context);
+        if evaluation.error == Some(CalcError::CANCELED) {
+            return Err(CalcError::CANCELED);
+        }
+        Ok(evaluation.value)
     }
 
     /// Whether unstored calculation `field` is evaluated when every field it
@@ -219,12 +226,13 @@ impl ServerHost {
     /// `GetSummary ( summary ; break )` on the context's record: over the
     /// record's group when the window's found set is sorted by the break
     /// field, over the whole found set when the break field is the summary
-    /// itself, else empty.
+    /// itself, else empty. No break field requests an export's grand
+    /// summary, which also gives a fraction without a sort (x05 gu).
     pub(super) fn get_summary(
         &self,
         context: &Context,
         summary: FieldId,
-        break_field: FieldId,
+        break_field: Option<FieldId>,
     ) -> Result<Value, CalcError> {
         let (table, def) = self
             .schema
@@ -238,6 +246,11 @@ impl ServerHost {
             return Ok(Value::invalid());
         };
         let input = self.summary_input(summary.occurrence, table, &definition, 1)?;
+        let cx = self.cx();
+        let Some(break_field) = break_field else {
+            let value = definition.export_grand(&input.found(), &cx)?;
+            return Ok(value.convert_declared(values::value_type(def.data_type), &cx));
+        };
         let in_table = context
             .occurrence
             .and_then(|o| self.schema.table_of(o))
@@ -261,7 +274,6 @@ impl ServerHost {
                 None => Break::Unsorted,
             }
         };
-        let cx = self.cx();
         let value = definition.group_value(&input.found(), position, by, &cx)?;
         Ok(value.convert_declared(values::value_type(def.data_type), &cx))
     }

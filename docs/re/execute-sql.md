@@ -1300,10 +1300,14 @@ planned (`om_data::rules`). What it settled:
   reference is empty unless `0x20` is set, empty when the calculation
   fails. A query inside a calculation field a query reads may nest 16
   deep; deeper is error 2 [I], which that calculation reads as empty.
-- Summary columns: `om_data::summary` over the cursor's found set, read
-  once per found set and query (`SummaryRun`), the value on each row's
-  record; a summary that fails reads as empty. `om-data/tests/metadata.rs`
-  replays the q19 and q20 rows the cursor models.
+- Summary columns give each row's value over the cursor's found set
+  (`om_data::summary`). A failed summary reads as empty.
+  `om-data/tests/metadata.rs` replays the q19 and q20 rows the cursor models.
+  [I] On the desktop, a script's query reads its local and file variables.
+  A calculated column can assign them. Summary inputs use a copy of
+  the query's variables. `FileSql` reuses a `SummaryRun` only while the
+  found set and both variable revisions stay the same. FileMaker's
+  variable scope and evaluation order here are unmeasured.
 - What a query sees: the desktop script host's queries see the window's
   unsaved edits on the current record [I: Claris documents nothing; the
   host's other calculations see them too]; a server session's queries see

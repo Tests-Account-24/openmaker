@@ -1075,8 +1075,9 @@ fn prepare_text_pair(
     Ok((lines, height.max(value_height), false))
 }
 
-/// [`prepare_text_in`] for `object`'s displayed text, in the colors of its
-/// character runs ([`run_colors`]) and each paragraph's weight.
+/// [`prepare_text_in`] for `object`'s displayed text in `r`, upright (a
+/// turned object's from [`label_and_icon`]), in the colors of its character
+/// runs ([`run_colors`]) and each paragraph's weight.
 fn prepare_object_text(
     layout: &Layout,
     object: &LayoutObject,
@@ -1086,23 +1087,6 @@ fn prepare_object_text(
     overflow: Overflow,
     conditions: &[usize],
 ) -> Result<(Vec<TextLine>, f64, bool), ReportError> {
-    // Lay out the label before turning it. The saved bounds already
-    // enclose the rotated text. Keep their center in page coordinates.
-    let frame;
-    let r = match LabelTurn::read(object) {
-        Some(LabelTurn::Clockwise | LabelTurn::Counterclockwise) => {
-            let inset = (r.width() - r.height()) / 2.0;
-            frame = Rect {
-                left: r.left + inset,
-                right: r.right - inset,
-                top: r.top - inset,
-                bottom: r.bottom + inset,
-                ..Default::default()
-            };
-            &frame
-        }
-        _ => r,
-    };
     let value = &text.value;
     if let Some(pair) = text_pair(object) {
         return prepare_text_pair(layout, object, pair, value, r, style);
@@ -1180,7 +1164,7 @@ fn text_box_style(
             }
         }
     }
-    for (pad, inset) in style.padding.iter_mut().zip(label_inset(object)) {
+    for (pad, inset) in style.padding.iter_mut().zip(label_inset(layout, object)) {
         if inset > 0.0 {
             *pad = Some(pad.unwrap_or(0.0) + inset);
         }
@@ -1192,11 +1176,18 @@ fn text_box_style(
 /// border or margin stored for it (top, right, bottom, left). FileMaker Pro
 /// 26 clips a starter label's text to its frame less 1 point on every side,
 /// and a button's label to its frame less 2 points above and 1 at the left
-/// (layout-model.md 6.5).
-fn label_inset(object: &LayoutObject) -> [f64; 4] {
+/// (layout-model.md 6.5). Most of the starters' label-only buttons store
+/// just that padding on their inner border (component 2), which Browse
+/// reserves. So a button side whose inner border stores padding takes that
+/// instead ([`label_and_icon`]), and none of this inset: inferred.
+fn label_inset(layout: &Layout, object: &LayoutObject) -> [f64; 4] {
     match object.kind() {
         ObjectKind::Text => [1.0; 4],
-        ObjectKind::Button => [2.0, 0.0, 0.0, 1.0],
+        ObjectKind::Button => {
+            let stored = inner_padding(layout, object);
+            let inset = [2.0, 0.0, 0.0, 1.0];
+            std::array::from_fn(|i| if stored[i].is_some() { 0.0 } else { inset[i] })
+        }
         _ => [0.0; 4],
     }
 }
@@ -1658,6 +1649,22 @@ impl TextLine {
             }
         }
         out
+    }
+
+    /// The box the line takes: from its start across its glyphs' advances,
+    /// and from its face's ascent above the baseline to its descent below,
+    /// at the line's size. Preview's accessible label for the line covers it
+    /// [I: what FileMaker Pro's Preview exposes is unmeasured].
+    pub(crate) fn extent(&self) -> Rect {
+        let face = self.face.face();
+        let unit = self.size / f64::from(face.units_per_em());
+        Rect {
+            left: self.x,
+            top: self.baseline - f64::from(face.ascender()) * unit,
+            right: self.x + self.glyphs.iter().map(|g| g.1).sum::<f64>(),
+            bottom: self.baseline - f64::from(face.descender()) * unit,
+            ..Default::default()
+        }
     }
 
     /// The line's parts of one color: its glyphs, their color, and where the
@@ -2185,29 +2192,177 @@ fn rasterize_icon(
     })
 }
 
-/// A button's icon square in `bounds`, ignoring inner padding: its side the
-/// icon size, at most the frame's; alone in the middle of the frame, or,
-/// with a label, centered 6 points plus half its side from the left edge,
-/// the label then starting its side plus 10 points from that edge.
-fn icon_square(object: &LayoutObject, bounds: &Rect, label: &str) -> Option<Rect> {
-    let button = object.button.as_ref().filter(|b| b.library_key != 0)?;
-    let side = f64::from(button.icon_size.max(1))
-        .min(bounds.width())
-        .min(bounds.height())
-        .max(0.0);
-    let x = if label.is_empty() {
-        (bounds.left + bounds.right) / 2.0
-    } else {
-        bounds.left + side / 2.0 + 6.0
+/// `object`'s printed lines for `text` in [`label_and_icon`]'s label box,
+/// none when it gives none or leaves a button's text no room, and a
+/// button's icon square.
+fn label_text_and_icon(
+    layout: &Layout,
+    object: &LayoutObject,
+    text: &ReportText,
+    bounds: &Rect,
+    style: &ResolvedStyle,
+    overflow: Overflow,
+    conditions: &[usize],
+) -> Result<(Vec<TextLine>, Option<Rect>), ReportError> {
+    // A label above or below its icon gets a box as high as its lines,
+    // as in Browse, so it sits at the top of that box whatever its
+    // alignment.
+    let stacked = object
+        .button
+        .as_ref()
+        .is_some_and(|b| b.library_key != 0 && matches!(b.display_type, 2 | 3));
+    let style = match stacked {
+        true => std::borrow::Cow::Owned(ResolvedStyle {
+            vertical_align: Some(0),
+            ..style.clone()
+        }),
+        false => std::borrow::Cow::Borrowed(style),
     };
-    let y = (bounds.top + bounds.bottom) / 2.0;
-    Some(Rect {
-        left: x - side / 2.0,
-        right: x + side / 2.0,
-        top: y - side / 2.0,
-        bottom: y + side / 2.0,
+    // A button's label shows only where its text padding leaves room, as
+    // in Browse (`paint_turned_text`); its print insets count here too.
+    // A label with room is laid out and cut to its box. Padding that is
+    // not a length is left for the layout to refuse.
+    let pad = style.padding.map(|p| p.unwrap_or(0.0));
+    let room = |r: &Rect| {
+        object.button.is_none()
+            || pad.iter().any(|p| !p.is_finite() || *p < 0.0)
+            || (r.width() - pad[1] - pad[3] > 0.0 && r.height() - pad[0] - pad[2] > 0.0)
+    };
+    let height = |inner: &Rect| {
+        // A label without room does not print. Its box takes all the
+        // icon and its gap leave, as Browse's measure of it nearly always
+        // does: its padding fills the box, or at no width it sets a
+        // character a line.
+        if !room(inner) {
+            return Ok(f64::INFINITY);
+        }
+        let (lines, needed, _) = prepare_object_text(
+            layout,
+            object,
+            text,
+            inner,
+            &style,
+            Overflow::Clip,
+            conditions,
+        )?;
+        Ok(lines_height(&lines, needed, inner, &style))
+    };
+    let (label, icon) = label_and_icon(layout, object, bounds, &text.value, height)?;
+    let lines = match label {
+        Some(label) if room(&label) => {
+            prepare_object_text(layout, object, text, &label, &style, overflow, conditions)?.0
+        }
+        _ => Vec::new(),
+    };
+    Ok((lines, icon))
+}
+
+/// The height of a box `lines` fit in without being cut, top-aligned in
+/// `r` with the padding of `style`: `needed`, or more when the first
+/// baseline, rounded to a whole point, carries the last line's descent
+/// lower ([`prepare_styled_text_in`]).
+fn lines_height(lines: &[TextLine], needed: f64, r: &Rect, style: &ResolvedStyle) -> f64 {
+    let Some(last) = lines.last() else {
+        return needed;
+    };
+    let face = last.face.face();
+    let descent = -f64::from(face.descender()) * last.size / f64::from(face.units_per_em());
+    let below = style.padding[2].unwrap_or(0.0);
+    needed.max(last.baseline + descent + below - r.top)
+}
+
+/// The box `object`'s label is laid out in, `None` when no label shows,
+/// and a button's icon square, placed as Browse places them
+/// (`paint_label_icon`), by [`crate::document::button_inner_box`] and
+/// [`crate::document::button_icon_and_label`]: a button with a label
+/// reserves its inner border's padding, and its icon goes on the side its
+/// display type names. A label above or below its icon is as high as
+/// `label_height` measures it in the box the padding leaves. A Text object
+/// takes its whole frame.
+///
+/// A turned Text object or button ([`LabelTurn`]) is laid out upright in
+/// its frame with the width and height exchanged for a quarter turn, as
+/// Browse lays it out. Its label box stays upright: both painters turn the
+/// lines about the frame's center ([`ReportObject::turn`]). Its icon
+/// square is where the turn takes it, and the painters turn the icon in it.
+fn label_and_icon(
+    layout: &Layout,
+    object: &LayoutObject,
+    bounds: &Rect,
+    label: &str,
+    label_height: impl FnOnce(&Rect) -> Result<f64, ReportError>,
+) -> Result<(Option<Rect>, Option<Rect>), ReportError> {
+    let turn = LabelTurn::read(object).unwrap_or_default();
+    let center = (
+        (bounds.left + bounds.right) / 2.0,
+        (bounds.top + bounds.bottom) / 2.0,
+    );
+    let upright = turned_rect(turn, center, bounds);
+    let Some(button) = &object.button else {
+        return Ok((Some(upright), None));
+    };
+    let has_label = !label.is_empty();
+    let padding = match has_label {
+        true => inner_padding(layout, object),
+        false => [None; 4],
+    };
+    let Some(inner) = crate::document::button_inner_box(&upright, padding) else {
+        return Ok((None, None));
+    };
+    if button.library_key == 0 {
+        return Ok((Some(inner), None));
+    }
+    let height = match has_label && matches!(button.display_type, 2 | 3) {
+        true => label_height(&inner)?,
+        false => 0.0,
+    };
+    let (icon, label) = crate::document::button_icon_and_label(
+        &inner,
+        (button.icon_size, button.display_type),
+        has_label,
+        padding,
+        || height,
+    );
+    let label = (label.width() > 0.0 && label.height() > 0.0).then_some(label);
+    Ok((label, Some(turned_rect(turn, center, &icon))))
+}
+
+/// The padding a button's inner border (component 2) stores, top, right,
+/// bottom and left, as Browse reads it (`paint_label_icon`).
+fn inner_padding(layout: &Layout, object: &LayoutObject) -> [Option<f64>; 4] {
+    crate::document::formatted_style(layout, object, &[], 2, 1).padding
+}
+
+/// `r` turned by `turn` about `center`, in page points: the rectangle its
+/// turned corners enclose, as `LabelTurn::rect` turns Browse's.
+fn turned_rect(turn: LabelTurn, center: (f64, f64), r: &Rect) -> Rect {
+    if turn == LabelTurn::Upright {
+        return r.clone();
+    }
+    let point = |x: f64, y: f64| {
+        let (dx, dy) = turn.offset(x - center.0, y - center.1);
+        (center.0 + dx, center.1 + dy)
+    };
+    let (a, b) = (point(r.left, r.top), point(r.right, r.bottom));
+    Rect {
+        left: a.0.min(b.0),
+        right: a.0.max(b.0),
+        top: a.1.min(b.1),
+        bottom: a.1.max(b.1),
         ..Default::default()
-    })
+    }
+}
+
+/// The PDF matrix that turns user space by `turn` about (`x`, `y`), in PDF
+/// coordinates, whose y axis points up: the turn [`turned_rect`] applies
+/// on the page.
+fn pdf_turn(turn: LabelTurn, x: f32, y: f32) -> [f32; 6] {
+    // The page's y axis points down: take each PDF axis there and back.
+    // Adding zero clears the sign of a negated zero.
+    let (a, b) = turn.offset(1.0_f32, 0.0);
+    let (c, d) = turn.offset(0.0_f32, -1.0);
+    let [a, b, c, d] = [a + 0.0, -b + 0.0, c + 0.0, -d + 0.0];
+    [a, b, c, d, x - (a * x + c * y), y - (b * x + d * y)]
 }
 impl Pictures {
     /// Preview's pictures: an SVG picture or icon not drawn yet is drawn in
@@ -2227,7 +2382,9 @@ impl Pictures {
     }
 
     /// The scale pictures are sampled for on a page printed at `scale`
-    /// (Page Setup's): a document's at the size they print at, Preview's
+    /// (Page Setup's): a document's at the size they print at on the
+    /// sheet, Save Records as PDF's too, whose page in layout points
+    /// prints on the sheet at `scale` ([`PdfPage::Layout`]); Preview's
     /// at the layout's own size, as before scales other than 100%. Preview
     /// shows a page no larger than the sheet at 100% zoom and magnifies
     /// above it as zooming in does, so larger samples would only grow its
@@ -3205,6 +3362,9 @@ fn report_object<'a>(
     // 5.5.2).
     let hide = object.flags & 0x4 != 0;
     let options = object.flags & !printed_flags(object.kind()) & !alignment_flags(layout, object);
+    // Text and buttons turn by a quarter or half turn as Browse turns them
+    // ([`label_and_icon`]); popover buttons and button bars do not print.
+    // How a turned object slides or sits in a portal row is unmeasured.
     let unsupported_turn = match LabelTurn::read(object) {
         None if !clockwise_picture(object) => true,
         Some(LabelTurn::Upright) => false,
@@ -3237,19 +3397,20 @@ fn report_object<'a>(
             object.kind()
         )));
     }
-    // A button prints as Browse draws it without an icon: its frame and its
-    // label. An icon, contents, or a field this version does not decode
-    // could change that appearance; so could a group's undecoded field.
+    // A button prints as Browse draws it: its frame, its icon and its
+    // label. Contents, or a field this version does not decode, could
+    // change that appearance; so could a group's undecoded field.
     match object.kind() {
         ObjectKind::Button => match &object.button {
             // Display type 1, "Image only", prints its icon alone and
-            // centered; 4, "Icon at left, text at right", left of the label.
-            // The icon-above, icon-below and icon-right placements are not
-            // drawn (layout-model.md 5.6.1).
-            Some(button) if button.library_key != 0 && !matches!(button.display_type, 1 | 4) => {
+            // centered; 2 to 5 above, below, left or right of the label, as
+            // Browse places them ([`label_and_icon`], layout-model.md 5.6.1).
+            // Browse places any other type's icon at the left; no file has
+            // shown one.
+            Some(button) if button.library_key != 0 && !(1..=5).contains(&button.display_type) => {
                 return Err(ReportError::unsupported(format!(
                     "Report button {} places its icon by display type {}; only display types 1 \
-                     (icon alone) and 4 (icon left of the label) print",
+                     to 5 print",
                     object.id, button.display_type
                 )))
             }
@@ -3519,12 +3680,7 @@ pub(crate) fn sorted_portal_rows(
         if data.no_access {
             continue;
         }
-        if !unrelated
-            && data
-                .unavailable_fields
-                .as_ref()
-                .is_some_and(|fields| fields.contains(&field.id))
-        {
+        if !unrelated && data.unavailable(field.id) {
             return Err(failed());
         }
         visible.push(id);
@@ -3994,7 +4150,7 @@ struct LaidOutObject {
     text: Vec<TextLine>,
     /// The conditional formats that hold for it.
     conditions: Vec<usize>,
-    /// A button's icon square ([`icon_square`]).
+    /// A button's icon square ([`label_and_icon`]).
     icon: Option<Rect>,
     /// A portal row's background or a tab: drawn as a rectangle of this
     /// style, with `text`, instead of the object `index` names.
@@ -4466,6 +4622,25 @@ fn repeated_field(object: &LayoutObject) -> Option<&om_layout::FieldObject> {
         .filter(|field| object.kind() == ObjectKind::Field && field.shows_multiple_repetitions())
 }
 
+/// Bind `binding`, a copy of the object whose repeating field is `field`
+/// ([`repeated_field`]), to the repetition its cell `index` shows: the
+/// field's first displayed repetition plus `index`. [`report_object`]
+/// checked the range before layout.
+fn bind_cell(
+    binding: &mut LayoutObject,
+    field: &om_layout::FieldObject,
+    index: u32,
+) -> Result<(), ReportError> {
+    let first = field.field_spec.as_ref().map_or(1, |s| s.repetition.max(1));
+    let spec = binding
+        .field_obj
+        .as_mut()
+        .and_then(|f| f.field_spec.as_mut())
+        .ok_or_else(|| ReportError::unsupported("A report field has no binding"))?;
+    spec.repetition = first + index as i32;
+    Ok(())
+}
+
 /// A pair of horizontal repeating fields with a shared point of
 /// height (layout-model.md 5.4). The lower row may also be fixed.
 fn stacked_rows(upper: &LayoutObject, a: &Rect, lower: &LayoutObject, b: &Rect) -> bool {
@@ -4593,7 +4768,6 @@ fn layout_part(
                 ));
             }
             let mut binding = object.clone();
-            let first = field.field_spec.as_ref().map_or(1, |s| s.repetition.max(1));
             let rect = &part.rects[i];
             let base = text_box_style(layout, &binding, &[])?;
             // Slide the complete row by the space every cell can give up.
@@ -4602,13 +4776,7 @@ fn layout_part(
             }
             for index in 0..count {
                 let cell = cell_rect(rect, field.num_of_reps < 0, index, count);
-                let spec = binding
-                    .field_obj
-                    .as_mut()
-                    .and_then(|f| f.field_spec.as_mut())
-                    .ok_or_else(|| ReportError::unsupported("A report field has no binding"))?;
-                // report_object checked the range before layout.
-                spec.repetition = first + index as i32;
+                bind_cell(&mut binding, field, index)?;
                 let conditions = active_formats(content, &binding, context, true)?;
                 let style = if conditions.is_empty() {
                     base.clone()
@@ -4772,30 +4940,16 @@ fn layout_part(
         let (lines, conditions, icon) = match value {
             Some((shown, style, conditions)) if text => {
                 let object = part.objects[i].0;
-                let icon = icon_square(object, &bounds, &shown.value);
-                // A label beside an icon starts its side plus 10 points
-                // from the frame's left edge, as in Browse.
-                let label = match &icon {
-                    Some(icon) if !shown.value.is_empty() => Rect {
-                        left: bounds.left + icon.width() + 10.0,
-                        ..bounds.clone()
-                    },
-                    _ => bounds.clone(),
-                };
-                (
-                    prepare_object_text(
-                        layout,
-                        object,
-                        &shown,
-                        &label,
-                        &style,
-                        part.overflow[i],
-                        &conditions,
-                    )?
-                    .0,
-                    conditions,
-                    icon,
-                )
+                let (lines, icon) = label_text_and_icon(
+                    layout,
+                    object,
+                    &shown,
+                    &bounds,
+                    &style,
+                    part.overflow[i],
+                    &conditions,
+                )?;
+                (lines, conditions, icon)
             }
             None if text && checkbox::is_set(part.objects[i].0) => {
                 let (lines, conditions) = checkbox::prepare(
@@ -5012,28 +5166,16 @@ fn portal_rows(
                         true => content.text_with_fields(object, context)?,
                         false => ReportText::default(),
                     };
-                    let icon = icon_square(object, &bounds, &shown.value);
-                    let label = match &icon {
-                        Some(icon) if !shown.value.is_empty() => Rect {
-                            left: bounds.left + icon.width() + 10.0,
-                            ..bounds.clone()
-                        },
-                        _ => bounds.clone(),
-                    };
-                    (
-                        prepare_object_text(
-                            layout,
-                            object,
-                            &shown,
-                            &label,
-                            &style,
-                            part.overflow[j],
-                            &conditions,
-                        )?
-                        .0,
-                        conditions,
-                        icon,
-                    )
+                    let (lines, icon) = label_text_and_icon(
+                        layout,
+                        object,
+                        &shown,
+                        &bounds,
+                        &style,
+                        part.overflow[j],
+                        &conditions,
+                    )?;
+                    (lines, conditions, icon)
                 }
                 _ => (Vec::new(), Vec::new(), None),
             };
@@ -5150,6 +5292,112 @@ pub(crate) fn objects_refusal(
     content: &mut impl ReportContent,
 ) -> Option<ReportError> {
     report_objects(layout, paper, &chosen_panels(layout, content)).err()
+}
+
+/// Why no page of `plan` can be prepared, known before any record is read:
+/// [`objects_refusal`], or an object that every page prints and whose field
+/// bindings [`binding_refusal`] refuses whatever the record. `origin` is the
+/// layout's occurrence, and `schema` the one its content reads fields in.
+/// What some page may leave out is left to the pages that read it: an
+/// object in a part some page does not place, or places only a piece of; in
+/// a portal's rows; or where a hide condition can leave it out.
+pub(crate) fn plan_refusal(
+    layout: &Layout,
+    plan: &ReportPlan,
+    origin: u64,
+    schema: &om_data::host::CalcSchema,
+    content: &mut impl ReportContent,
+) -> Option<ReportError> {
+    let objects = match report_objects(layout, &plan.paper, &chosen_panels(layout, content)) {
+        Ok(objects) => objects,
+        Err(error) => return Some(error),
+    };
+    if plan.pages.is_empty() {
+        return None;
+    }
+    // A body piece prints only the objects it reaches (`prepare_page`).
+    let whole_on_every_page: Vec<bool> = (0..layout.parts.len())
+        .map(|part| {
+            plan.pages.iter().all(|page| {
+                page.iter().any(|p| p.part == part)
+                    && page
+                        .iter()
+                        .all(|p| p.part != part || p.body_offset.is_none())
+            })
+        })
+        .collect();
+    for (object, _, part) in &objects {
+        if !whole_on_every_page[*part] || !read_where_placed(layout, object) {
+            continue;
+        }
+        let refused = part_group(&layout.parts[*part])
+            .and_then(|group| binding_refusal(object, origin, schema, group));
+        if let Err(error) = refused {
+            return Some(error);
+        }
+    }
+    None
+}
+
+/// Whether [`layout_part`] reads printed `object`'s text wherever its part
+/// is placed whole: a text, field or button object that shows its label,
+/// not in a portal's rows, and without a hide condition of its own or a
+/// container's. Containers are followed at most as many levels as the
+/// layout has objects, so a cycle ends.
+fn read_where_placed(layout: &Layout, object: &LayoutObject) -> bool {
+    if !matches!(
+        object.kind(),
+        ObjectKind::Text | ObjectKind::Field | ObjectKind::Button
+    ) || !object.shows_label()
+    {
+        return false;
+    }
+    let mut at = Some(object);
+    for _ in 0..=layout.objects.objects.len() {
+        let Some(object) = at else {
+            return true;
+        };
+        if object.calcs.hide.is_some() || object.kind() == ObjectKind::Portal {
+            return false;
+        }
+        at = object.parent.and_then(|id| layout.objects.get(id));
+    }
+    false
+}
+
+/// Why `object`'s text is refused on every record, whatever its values: the
+/// checks [`object_text`] makes, in each repetition cell of a field showing
+/// several, and for each field it shows the checks a report's content makes
+/// before reading its value: [`field_def`], and in sub-summary part
+/// `group` [`group_summary`].
+fn binding_refusal(
+    object: &LayoutObject,
+    origin: u64,
+    schema: &om_data::host::CalcSchema,
+    group: Option<BreakField>,
+) -> Result<(), ReportError> {
+    let check = |binding: &LayoutObject| {
+        object_text(binding, origin, schema, |piece| {
+            if let Piece::Field(field) = piece {
+                let def = field_def(schema, field, binding)?;
+                // A container prints its data, read apart.
+                if def.value_type != om_data::calc::ValueType::Container {
+                    group_summary(def, field, origin, group)?;
+                }
+            }
+            Ok(String::new())
+        })
+        .map(drop)
+    };
+    let Some(field) = repeated_field(object) else {
+        return check(object);
+    };
+    let mut binding = object.clone();
+    for index in 0..field.num_of_reps.unsigned_abs() {
+        bind_cell(&mut binding, field, index)?;
+        check(&binding)?;
+    }
+    Ok(())
 }
 
 /// Prepare only the selected physical page. The callback receives both the
@@ -5452,6 +5700,12 @@ pub(crate) fn prepare_page(
                     let picture = pictures.icon(layout, object, button.library_key, tint, side)?;
                     Some((picture, square))
                 }
+                // Padding that leaves the icon no room prints none, but a
+                // missing or undecodable icon still refuses the report.
+                (None, Some(button)) if button.library_key != 0 => {
+                    pictures.icon(layout, object, button.library_key, None, 1)?;
+                    None
+                }
                 _ => None,
             };
             let line =
@@ -5465,7 +5719,8 @@ pub(crate) fn prepare_page(
             // previewing (Claris, "Showing field borders and fill for the
             // current record"; FileMaker Pro 26, #263, #536). Its box keeps
             // the borders' inset, and a container keeps its picture.
-            let mut style = style;
+            // A turned button's frame sides turn with it, as in Browse.
+            let mut style = LabelTurn::frame(object, &style).into_owned();
             if object.kind() == ObjectKind::Text {
                 crate::document::omit_unstyled_borders(&mut style);
             } else if object.kind() == ObjectKind::Field && delineates_current_record_only(layout) {
@@ -5961,23 +6216,25 @@ fn encode_page(
                             close(&mut c, opened);
                         }
                     }
+                    // A turned button's icon turns in its square.
                     if let Some((icon, square)) = &object.icon {
+                        let turned = object.turn != LabelTurn::Upright;
+                        if turned {
+                            let x = ((square.left + square.right) / 2.0) as f32;
+                            let y = (h - (square.top + square.bottom) / 2.0) as f32;
+                            c.save_state().transform(pdf_turn(object.turn, x, y));
+                        }
                         draw_picture(&mut c, square, h, images, icon);
+                        if turned {
+                            c.restore_state();
+                        }
                     }
                     // PDF y increases upwards. Turn the entire text layer
                     // about its frame, including clipping and decorations.
                     if object.turn != LabelTurn::Upright {
                         let x = ((r.left + r.right) / 2.0) as f32;
                         let y = (h - (r.top + r.bottom) / 2.0) as f32;
-                        let sign = object.turn.angle().signum();
-                        c.save_state().transform([
-                            0.0,
-                            -sign,
-                            sign,
-                            0.0,
-                            x - sign * y,
-                            y + sign * x,
-                        ]);
+                        c.save_state().transform(pdf_turn(object.turn, x, y));
                     }
                     for line in &object.text {
                         // An empty line (a blank paragraph) draws nothing,
@@ -6088,10 +6345,33 @@ pub fn render_pdf_with(
     breaks: &[BreakGroups],
     content: &mut impl ReportContent,
 ) -> Result<PdfReport, ReportError> {
-    render_pdf_viewed(layout, records, paper, breaks, content, PdfView::default())
+    render_pdf_viewed(
+        layout,
+        records,
+        paper,
+        breaks,
+        content,
+        PdfView::default(),
+        PdfPage::default(),
+    )
 }
 
-/// [`render_pdf_with`], opening on `view`.
+/// What a PDF page is at a Page Setup scale other than 100%. At 100% both
+/// are the sheet, byte for byte.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum PdfPage {
+    /// Save Records as PDF's: the page in layout points, the sheet divided
+    /// by the scale in the page's orientation, with the layout drawn at its
+    /// own size, as FileMaker Pro 26 writes it (file-format.md 3.8, #954).
+    #[default]
+    Layout,
+    /// Print's: the sheet, with the layout drawn on it at the scale, since
+    /// the printer prints the PDF at its actual size. How FileMaker Pro
+    /// prints at a scale is unmeasured.
+    Sheet,
+}
+
+/// [`render_pdf_with`], opening on `view`, its pages `page`.
 pub fn render_pdf_viewed(
     layout: &Layout,
     records: usize,
@@ -6099,6 +6379,7 @@ pub fn render_pdf_viewed(
     breaks: &[BreakGroups],
     content: &mut impl ReportContent,
     view: PdfView,
+    page: PdfPage,
 ) -> Result<PdfReport, ReportError> {
     let plan = plan_report_with(layout, records, paper, breaks, content)?;
     let mut pdf = Pdf::new();
@@ -6124,10 +6405,16 @@ pub fn render_pdf_viewed(
     let mut images = Vec::new();
     let image_ref = |index: usize| Ref::new(20 + (plan.pages.len() + index) as i32 * 2);
     let h = plan.paper.height;
-    // Pages are drawn in layout points; Page Setup's scale maps them onto
-    // the sheet, which is the media box.
-    let (sheet_width, sheet_height) = plan.paper.sheet();
-    let scale = plan.paper.scale as f32;
+    // Pages are drawn in layout points. Save Records as PDF's media box is
+    // the page in layout points; Print's is the sheet, onto which Page
+    // Setup's scale maps the page.
+    let (media_width, media_height, scale) = match page {
+        PdfPage::Layout => (plan.paper.width, plan.paper.height, 1.0),
+        PdfPage::Sheet => {
+            let (width, height) = plan.paper.sheet();
+            (width, height, plan.paper.scale as f32)
+        }
+    };
     // Each page's pictures and opacities; the page dictionaries follow the
     // streams, once every picture (and so the first free object) is known.
     let mut resources = Vec::with_capacity(plan.pages.len());
@@ -6190,8 +6477,8 @@ pub fn render_pdf_viewed(
             .media_box(pdf_writer::Rect::new(
                 0.0,
                 0.0,
-                sheet_width as f32,
-                sheet_height as f32,
+                media_width as f32,
+                media_height as f32,
             ))
             .contents(stream);
         let mut resources = page.resources();

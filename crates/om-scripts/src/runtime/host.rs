@@ -30,7 +30,7 @@
 
 use std::sync::Arc;
 
-use om_calc::eval::{CalcHost, Context, FieldId, FieldInfo, Storage, Variables};
+use om_calc::eval::{CalcHost, Context, FieldId, FieldInfo, HostFunction, Storage, Variables};
 use om_calc::{CalcError, Locale, Value, ValueType};
 use om_hbam::OwnedNode;
 
@@ -760,6 +760,19 @@ pub trait ScriptHost:
         self.summary(context, summary, break_field)
     }
 
+    /// [`CalcHost::call_reporting`] for a script calculation. A host
+    /// evaluating a query's columns can use the same variables as the
+    /// formula that called ExecuteSQL or ExecuteSQLe.
+    fn call_reporting_with_variables(
+        &mut self,
+        function: HostFunction<'_>,
+        args: &[Value],
+        context: &Context,
+        _variables: StepVariables<'_>,
+    ) -> (Value, Option<CalcError>) {
+        self.call_reporting(function, args, context)
+    }
+
     /// The MBS plug-in subset's state (`runtime::plugins`). A host without
     /// it (the default) evaluates the plug-in's commands as without the
     /// plug-in.
@@ -1192,6 +1205,14 @@ pub trait Fields {
             },
             value,
         )
+    }
+    /// Insert Text (61) and Insert Calculated Result (77) with no target,
+    /// or into a named field with Select off. A desktop can write the
+    /// field entered on a portal row for these steps only; other callers
+    /// of [`Self::insert`] (Set Field with no target, step results) keep
+    /// to the field's name.
+    fn insert_entry(&mut self, target: InsertTarget, value: Value) -> HostResult {
+        self.insert(target, value)
     }
     /// Insert from Index (11) and Insert from Last Visited (12).
     fn insert_from(&mut self, _target: InsertTarget, _last_visited: bool) -> HostResult {

@@ -277,6 +277,25 @@ impl<'a> FileCalc<'a> {
         summary: FieldId,
         break_field: FieldId,
     ) -> Result<Value, CalcError> {
+        self.summary_by(context, summary, Some(break_field))
+    }
+
+    /// The grand summary in an export, including a subtotaled fraction
+    /// when the found set is unsorted (script-steps.md, x05 gu).
+    pub fn export_grand_summary(
+        &self,
+        context: &Context,
+        summary: FieldId,
+    ) -> Result<Value, CalcError> {
+        self.summary_by(context, summary, None)
+    }
+
+    fn summary_by(
+        &self,
+        context: &Context,
+        summary: FieldId,
+        break_field: Option<FieldId>,
+    ) -> Result<Value, CalcError> {
         let parent = context.record.ok_or_else(record_missing)?;
         let def = self
             .schema
@@ -310,6 +329,11 @@ impl<'a> FileCalc<'a> {
         let Some(run) = self.cached_summary_run(summary.occurrence, def, 1, related_from)? else {
             return Ok(Value::empty(def.value_type));
         };
+        let cx = self.table_cx(summary.occurrence);
+        let Some(break_field) = break_field else {
+            let value = run.summary.export_grand(&run.found(), &cx)?;
+            return Ok(value.convert_declared(def.value_type, &cx));
+        };
         let table = self.table_id(summary.occurrence)?;
         let same_table = self.table_id(break_field.occurrence).ok() == Some(table);
         let groups;
@@ -331,7 +355,6 @@ impl<'a> FileCalc<'a> {
         } else {
             Break::Unsorted
         };
-        let cx = self.table_cx(summary.occurrence);
         let value = run
             .summary
             .group_value(&run.found(), run.position(record), by, &cx)?;

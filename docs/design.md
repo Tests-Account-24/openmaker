@@ -214,6 +214,12 @@ OpenMaker bundles Inter (regular and semibold) as its interface font, in
 place of Apple's SF Pro, which may not be shipped outside Apple platforms.
 Inter has similar metrics and renders the same on every platform. Emphasis
 uses the semibold face (`theme::semibold()`); there is no bold UI face.
+A character Inter lacks comes from egui's bundled fonts (Ubuntu Light, then
+its icon and emoji fonts; Hack first in monospace text), and last from a
+subset of Noto Sans that holds only U+FFFD, the replacement character shown
+for bytes that are not text, such as a file name that is not UTF-8. In
+monospace text it is scaled to one Hack cell, since the script workspace
+places clicks by counting cells.
 
 Sizes follow macOS's built-in text styles:
 

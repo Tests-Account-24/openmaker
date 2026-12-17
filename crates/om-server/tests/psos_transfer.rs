@@ -17,7 +17,9 @@ use om_scripts::{flag, ScriptStep};
 use om_session::Session;
 use om_transfer::spec::ImportAction;
 use om_transfer::FileType;
-use transfer::{export, import, import_as, with_kinds};
+#[cfg(unix)]
+use transfer::with_kinds;
+use transfer::{export, import, import_as};
 
 fn run(session: &mut Session, script: u64) -> (u16, String) {
     let reply = session.perform_script_on_server(script, "", true).unwrap();
@@ -141,6 +143,7 @@ fn server_scripts_export_and_import_in_their_folders() {
     let _ = std::fs::remove_file(documents.join(&source));
 }
 
+#[cfg(unix)]
 fn run_with(session: &mut Session, script: u64, parameter: &str) -> (u16, String) {
     let reply = session
         .perform_script_on_server(script, parameter, true)
@@ -170,6 +173,7 @@ impl Layout {
         format!("{}/Documents/{name}", self.0.display())
     }
 
+    #[cfg(unix)]
     fn outside(&self, name: &str) -> std::path::PathBuf {
         self.0.join("outside").join(name)
     }
@@ -1492,11 +1496,13 @@ fn imported_rows_keep_unique_values_unique() {
 }
 
 /// A data file step naming `paths` (variables expanded by the runtime).
+#[cfg(unix)]
 fn file_step(id: u16, paths: &[&str]) -> ScriptStep {
     transfer::with_paths(ScriptStep::new(id), paths)
 }
 
 /// A step whose slot 0 is the file id `$id`, and slot 1 `second`.
+#[cfg(unix)]
 fn on_file(id: u16, second: Option<&str>) -> ScriptStep {
     let mut step = ScriptStep::new(id);
     step.set_calculation(0, Some(&fixture::calc("$id")));
@@ -1506,6 +1512,7 @@ fn on_file(id: u16, second: Option<&str>) -> ScriptStep {
     step
 }
 
+#[cfg(unix)]
 fn into(mut step: ScriptStep, variable: &str) -> ScriptStep {
     step.set_variable_target(0, variable);
     step

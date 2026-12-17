@@ -21,7 +21,7 @@
 //! ([`DataError::code`]).
 mod date_self;
 mod formatting;
-pub use formatting::{StoredCell, StoredFormatting, StoredRuns, WrittenRuns};
+pub use formatting::{StoredCell, StoredFormatting, StoredRuns, WrittenRuns, WrittenStyle};
 mod global_evaluate;
 mod global_text_input;
 mod global_text_self;
@@ -660,7 +660,7 @@ impl CreationUtcClock {
         if self.replay_only {
             return Ok(None);
         }
-        let value = match scripted_utc::next() {
+        let value = match scripted::utc() {
             Some(sample) => Value::number(sample),
             None => crate::host::session::utc_milliseconds()?,
         };
@@ -669,30 +669,43 @@ impl CreationUtcClock {
     }
 }
 
-/// Samples a test gives the creation clock's next draws on its thread
-/// (feature `test-clock`), so that two draws decide a formula differently
-/// rather than by chance.
+/// What a test gives the next draws on its thread (feature `test-clock`):
+/// the creation clock's samples and new records' UUIDs, so that two draws
+/// decide a formula differently rather than by chance.
 #[cfg(feature = "test-clock")]
-mod scripted_utc {
+mod scripted {
     use std::cell::RefCell;
     use std::collections::VecDeque;
 
     thread_local! {
         static SAMPLES: RefCell<VecDeque<i64>> = const { RefCell::new(VecDeque::new()) };
+        static UUIDS: RefCell<VecDeque<String>> = const { RefCell::new(VecDeque::new()) };
     }
 
-    pub(super) fn next() -> Option<i64> {
+    pub(super) fn utc() -> Option<i64> {
         SAMPLES.with(|samples| samples.borrow_mut().pop_front())
     }
 
-    pub(super) fn replace(next: Vec<i64>) -> Vec<i64> {
+    pub(super) fn replace_utc(next: Vec<i64>) -> Vec<i64> {
         SAMPLES.with(|samples| samples.replace(next.into()).into())
+    }
+
+    pub(super) fn uuid() -> Option<String> {
+        UUIDS.with(|uuids| uuids.borrow_mut().pop_front())
+    }
+
+    pub(super) fn replace_uuids(next: Vec<String>) -> Vec<String> {
+        UUIDS.with(|uuids| uuids.replace(next.into()).into())
     }
 }
 
 #[cfg(not(feature = "test-clock"))]
-mod scripted_utc {
-    pub(super) fn next() -> Option<i64> {
+mod scripted {
+    pub(super) fn utc() -> Option<i64> {
+        None
+    }
+
+    pub(super) fn uuid() -> Option<String> {
         None
     }
 }
@@ -703,7 +716,29 @@ mod scripted_utc {
 /// the previous call.
 #[cfg(feature = "test-clock")]
 pub fn script_creation_utc_samples(next: impl IntoIterator<Item = i64>) -> Vec<i64> {
-    scripted_utc::replace(next.into_iter().collect())
+    scripted::replace_utc(next.into_iter().collect())
+}
+
+/// The UUID a write's rules read as `Get ( UUID )`
+/// ([`RecordEnvironment::uuid`]): a random version 4 UUID in FileMaker's
+/// upper-case form, `None` without system randomness.
+pub fn record_uuid() -> Option<String> {
+    if let Some(uuid) = scripted::uuid() {
+        return Some(uuid);
+    }
+    let mut bytes = [0u8; 16];
+    getrandom::getrandom(&mut bytes).ok()?;
+    bytes[6] = (bytes[6] & 0x0f) | 0x40;
+    bytes[8] = (bytes[8] & 0x3f) | 0x80;
+    Some(crate::host::layout_objects::uuid_text(&bytes))
+}
+
+/// Test builds only: the next UUIDs [`record_uuid`] gives on this thread
+/// are `next`, in order, before it draws random ones again. Returns the
+/// UUIDs left unused from the previous call.
+#[cfg(feature = "test-clock")]
+pub fn script_record_uuids(next: impl IntoIterator<Item = String>) -> Vec<String> {
+    scripted::replace_uuids(next.into_iter().collect())
 }
 
 /// How much the writer can establish about the order of local edits.
@@ -756,7 +791,23 @@ impl std::fmt::Debug for OtherGlobalValues {
 #[derive(Clone, Default, PartialEq, Eq)]
 pub struct CreationDefaults {
     variables: Arc<BTreeMap<u64, String>>,
+    /// The nonempty values New Record entered in fields whose calculated
+    /// auto-entry does not replace an existing value
+    /// ([`RecordPlan::keep_entered_at_creation`]).
+    entered: Arc<BTreeMap<u64, Entered>>,
     pub history: Option<HistoryAtCreation>,
+}
+
+/// A value New Record entered that a held new record keeps
+/// ([`CreationDefaults::entered`]).
+#[derive(Clone, PartialEq, Eq)]
+struct Entered {
+    text: String,
+    /// Its calculated value had character formatting, its formula's own
+    /// or runs kept from another field's result. The text alone is kept,
+    /// so the record's write refuses it unless the write sets the field
+    /// itself, even a color or size a direct create stores.
+    formatted: bool,
 }
 
 /// A local New Record can carry an empty history through to its first
@@ -1187,6 +1238,11 @@ pub(crate) struct Evaluation {
     /// The stored formatting a write's formulas read
     /// ([`WriteContext::stored_formatting`]).
     marks: Option<formatting::Marks>,
+    /// A creation preview's Text results with character formatting, by
+    /// cell. It reads no stored formatting, but later formulas read these
+    /// with their runs, so a value that keeps them has formatting too
+    /// ([`Computed::formatted`]).
+    styled: BTreeMap<u64, om_calc::Text>,
 }
 
 impl Evaluation {
@@ -1294,6 +1350,7 @@ impl RecordEnvironment {
             unanswered,
             file_context: false,
             marks: None,
+            styled: BTreeMap::new(),
         }
     }
 }
@@ -1308,8 +1365,9 @@ struct RuleSource<'a> {
     /// (`RecordPlan::answers_own`).
     own: u64,
     containers: Option<&'a (dyn ContainerReader + Send + Sync)>,
-    /// Occurrences whose related records were read with keys the write has
-    /// computed since (#1035): following one fails, and it is `followed`.
+    /// Occurrences whose related records cannot be used, for example
+    /// because a key changed or was unreadable. Only a branch that follows
+    /// one fails, and the occurrence is recorded in `followed`.
     blocked: BTreeSet<u64>,
     followed: std::cell::RefCell<BTreeSet<u64>>,
     /// Whether the evaluation read a field `mark_formatting` made
@@ -1427,8 +1485,8 @@ pub struct PreparedRecord {
     /// For each changed history, prepend to the stored character stream
     /// or replace it with the single style supplied by Set Field.
     pub history_styles: BTreeMap<u64, HistoryStyle>,
-    /// The character runs of the changed cells whose calculated text kept
-    /// stored formatting ([`WriteContext::stored_formatting`]). The other
+    /// The character runs of calculated text that kept stored styles
+    /// or acquired new styles ([`WriteContext::stored_formatting`]). The other
     /// changed cells are plain text.
     pub formatting: BTreeMap<u64, WrittenRuns>,
 }
@@ -2588,6 +2646,11 @@ pub type UnknownValue<'a> = &'a dyn Fn(u64, Option<u64>, u64) -> bool;
 struct Computed {
     history_styles: BTreeMap<u64, HistoryStyle>,
     formatting: BTreeMap<u64, WrittenRuns>,
+    /// The fields whose calculated value a preview, which reads no stored
+    /// formatting, gave character formatting: the formula's own, or in a
+    /// creation preview runs kept from another field's result
+    /// ([`Evaluation::styled`]).
+    formatted: BTreeSet<u64>,
     row: BTreeMap<u64, String>,
     dirty: BTreeSet<u64>,
     deferred: BTreeSet<u64>,
@@ -2723,7 +2786,8 @@ pub fn scripted_timestamp(
 /// that is not a date, a date followed by more words (a time), and any
 /// text in a file whose locale is unreadable. The entry checks read the
 /// text as given, since a two-digit year is not a four-digit one (script
-/// oracle s18); a caller keeps it when they refuse the result too.
+/// oracle s18); a caller keeps it when they refuse only the result, if
+/// [`same_typed_value`] holds.
 pub fn scripted_date(schema: &CalcSchema, table: u64, text: &str, today: Date) -> Option<String> {
     let (locale, unreadable) = schema
         .table_context(table)
@@ -2745,6 +2809,51 @@ pub fn scripted_date(schema: &CalcSchema, table: u64, text: &str, today: Date) -
     // not read back as the same day.
     (formatted != text && Date::parse(&formatted, locale, today) == Ok(Some(date)))
         .then_some(formatted)
+}
+
+/// Whether `given` and `stored`, two spellings of a value a script sets
+/// into a field of type `ty`, read as the same date, time or timestamp in
+/// `locale` on `today` (calc-values.md 4.4, 4.6) and have the same
+/// value-index keys (query-program.md 7.3), so that a calculation and a
+/// find see the given one as they would the stored one: `01/02/2026` and
+/// `1/2/2026`, `13:30` and `13:30:00`. The index keys no two-digit or
+/// missing year, so `1/2/26` is not `1/2/2026`. Other types, and text
+/// that is not such a value: false. A host keeps the given spelling
+/// instead of the one it stores only when this holds
+/// ([#2002](https://github.com/OpenMaker-Dev/openmaker/issues/2002),
+/// [#2278](https://github.com/OpenMaker-Dev/openmaker/issues/2278)).
+pub fn same_typed_value(
+    ty: ValueType,
+    given: &str,
+    stored: &str,
+    locale: &Locale,
+    today: Date,
+) -> bool {
+    fn same<T: PartialEq, E>(
+        read: impl Fn(&str) -> Result<Option<T>, E>,
+        a: &str,
+        b: &str,
+    ) -> bool {
+        matches!((read(a), read(b)), (Ok(Some(a)), Ok(Some(b))) if a == b)
+    }
+    let (read, data_type) = match ty {
+        ValueType::Date => (
+            same(|t| Date::parse(t, locale, today), given, stored),
+            DataType::Date,
+        ),
+        ValueType::Time => (
+            same(|t| Time::parse(t, locale, today), given, stored),
+            DataType::Time,
+        ),
+        ValueType::Timestamp => (
+            same(|t| Timestamp::parse(t, locale, today), given, stored),
+            DataType::Timestamp,
+        ),
+        _ => return false,
+    };
+    let keys = |text| om_query::keys::typed_value_keys(data_type, text, locale.date_order);
+    let stored = keys(stored);
+    read && !stored.is_empty() && keys(given) == stored
 }
 
 fn supports_creation_time_text(locale: &Locale) -> bool {
@@ -3329,9 +3438,11 @@ impl RecordPlan {
                     .as_ref()
                     .map(|formula| {
                         global_text_self::classify(
+                            &schema,
+                            table,
                             &def,
                             Some(&options),
-                            &formula.formula.polish,
+                            &formula.formula,
                             local,
                         )
                     })
@@ -5529,8 +5640,72 @@ impl RecordPlan {
         }
         Ok((!defaults.is_empty()).then(|| CreationDefaults {
             variables: Arc::new(defaults),
-            history: None,
+            ..CreationDefaults::default()
         }))
+    }
+
+    /// Keep in `context` the values New Record entered in the fields whose
+    /// calculated auto-entry does not replace an existing value: the
+    /// nonempty ones among `values`, the new record's values as its rules
+    /// computed them, that the write itself did not give (`given`). A held
+    /// new record's later edits, its pending values and its commit compute
+    /// it with this context, and those values stay when a later edit
+    /// changes an input before the first commit, as in FileMaker Pro
+    /// (auto-entry.md, "A changed input before the first commit"). A later
+    /// write of the field itself still sets it. An empty one is computed
+    /// again, which is unmeasured. Those among `formatted` had character
+    /// formatting ([`Self::preview_entry_formatted`]); only their text is
+    /// kept, so the record's write refuses them.
+    pub fn keep_entered_at_creation(
+        &self,
+        context: &mut WriteContext,
+        (values, formatted): (&BTreeMap<u64, Option<String>>, &BTreeSet<u64>),
+        given: &BTreeMap<u64, Option<String>>,
+    ) {
+        let entered: BTreeMap<u64, Entered> = values
+            .iter()
+            .filter(|(id, _)| !given.contains_key(id))
+            .filter(|(id, _)| self.keeps_entered(**id))
+            .filter_map(|(id, value)| {
+                let text = value.clone().filter(|v| !v.is_empty())?;
+                let formatted = formatted.contains(id);
+                Some((*id, Entered { text, formatted }))
+            })
+            .collect();
+        if !entered.is_empty() {
+            context.creation_defaults.get_or_insert_default().entered = Arc::new(entered);
+        }
+    }
+
+    /// Whether field `id` is a calculated auto-entry that keeps the value
+    /// New Record gave it ([`Self::keep_entered_at_creation`]): a
+    /// single-repetition stored field with "Do not replace existing value"
+    /// on, reading neither Self nor a field it names (GetField), and
+    /// neither a commit history, the creation date it is combined with, a
+    /// lookup, a `$$` variable nor the creation clock's measured Case,
+    /// which keep their own rules (auto-entry.md).
+    fn keeps_entered(&self, id: u64) -> bool {
+        let Some(field) = self.fields.get(&id) else {
+            return false;
+        };
+        let Some(expression) = &field.expression else {
+            return false;
+        };
+        field.in_row()
+            && field.options.auto_entry_calculation()
+            && !field.options.calculation_replaces_existing()
+            && field.options.auto_entry_variable().is_none()
+            && field.options.max_repetitions == 1
+            && field.auto_enter_self == AutoEntrySelf::Unused
+            && field.named_auto_entry.is_none()
+            && field.history.is_none()
+            && field.lookup.is_none()
+            && field.serial.is_none()
+            && field.constant.is_none()
+            && !field.creation_date_with_calculation
+            && field.auto_entry_file_variable().is_none()
+            && creation_clock_source(field, &expression.formula, &self.fields, &self.schema)
+                .is_none()
     }
 
     /// Check the creation context before reserving record IDs or serials.
@@ -6220,6 +6395,23 @@ impl RecordPlan {
         entry: Entry,
         fields: &BTreeSet<u64>,
     ) -> Result<BTreeMap<u64, Option<String>>, DataError> {
+        self.preview_entry_formatted(mode, existing, changes, environment, entry, fields)
+            .map(|(values, _)| values)
+    }
+
+    /// [`Self::preview_entry`], and the fields whose calculated value had
+    /// character formatting ([`Computed::formatted`]). The preview shows
+    /// their text alone.
+    #[allow(clippy::type_complexity)]
+    pub fn preview_entry_formatted(
+        &self,
+        mode: WriteMode,
+        existing: &BTreeMap<u64, String>,
+        changes: &BTreeMap<u64, Option<String>>,
+        environment: &RecordEnvironment,
+        entry: Entry,
+        fields: &BTreeSet<u64>,
+    ) -> Result<(BTreeMap<u64, Option<String>>, BTreeSet<u64>), DataError> {
         let mut needed = fields.clone();
         let mut pending: Vec<_> = fields.iter().copied().collect();
         while let Some(id) = pending.pop() {
@@ -6231,13 +6423,16 @@ impl RecordPlan {
                 }
             }
         }
-        let mut values =
-            self.compute_values(mode, existing, changes, environment, entry, Some(&needed))?;
+        let mut computed =
+            self.compute_inner(mode, existing, changes, environment, entry, Some(&needed))?;
+        let mut formatted = std::mem::take(&mut computed.formatted);
+        formatted.retain(|field| fields.contains(field));
+        let mut values = Self::changed_values(computed, existing, |_, _| false);
         values.retain(|cell, _| {
             self.cell_field(*cell)
                 .is_some_and(|(field, _)| fields.contains(&field))
         });
-        Ok(values)
+        Ok((values, formatted))
     }
 
     /// The record's cells once the write's own values are in, and the cells
@@ -6876,6 +7071,7 @@ impl RecordPlan {
             return Ok(Computed {
                 history_styles: BTreeMap::new(),
                 formatting: BTreeMap::new(),
+                formatted: BTreeSet::new(),
                 row,
                 dirty,
                 deferred,
@@ -6967,6 +7163,7 @@ impl RecordPlan {
             session.marks = Some(marks.unwrap_or_default());
         }
         let mut formatting = BTreeMap::new();
+        let mut formatted = BTreeSet::new();
         let mut dates = if preview
             .is_some_and(|needed| !self.date_limits().any(|(id, _)| needed.contains(&id)))
         {
@@ -7217,7 +7414,13 @@ impl RecordPlan {
                             let plain = (&Value::text(value.as_str()), value.as_str());
                             let before = existing.get(id).map_or("", String::as_str);
                             marks
-                                .written(stored_formatting, *id, plain, before)
+                                .written(
+                                    stored_formatting,
+                                    *id,
+                                    plain,
+                                    before,
+                                    field.data_type == DataType::Text,
+                                )
                                 .map_err(|e| {
                                     DataError::with_code(error::UNAVAILABLE, e.message(&field.name))
                                 })?;
@@ -7237,6 +7440,24 @@ impl RecordPlan {
             let keeps = entry.keeps_calculated(changes, *id, uses_self);
             if !field.stored_calculation() && (entry.skip_auto_enter || (keeps && !combined_create))
             {
+                continue;
+            }
+            // A held new record keeps what New Record entered here through
+            // its later edits, unless one sets the field itself. Its write
+            // refuses formatting New Record gave it, whose runs are not
+            // kept, even a color or size a direct create stores.
+            if let Some(kept) = environment
+                .context
+                .creation_defaults
+                .as_ref()
+                .and_then(|defaults| defaults.entered.get(id))
+                .filter(|_| mode == WriteMode::Create && !entry.sets(changes, *id))
+            {
+                if kept.formatted && validate {
+                    let refusal = formatting::Unwritable::Formatted.message(&field.name);
+                    return Err(DataError::with_code(error::UNAVAILABLE, refusal));
+                }
+                assign(&mut row, &mut dirty, *id, kept.text.clone());
                 continue;
             }
             if field.creation_variable().is_some() {
@@ -7434,12 +7655,23 @@ impl RecordPlan {
                     if let Some(marks) = session.marks.as_mut() {
                         let before = existing.get(id).map_or("", String::as_str);
                         let runs = marks
-                            .written(stored_formatting, *id, (&typed, &value), before)
+                            .written(
+                                stored_formatting,
+                                *id,
+                                (&typed, &value),
+                                before,
+                                field.data_type == DataType::Text,
+                            )
                             .map_err(|e| {
                                 DataError::with_code(error::UNAVAILABLE, e.message(&field.name))
                             })?;
                         if let Some(runs) = runs {
                             formatting.insert(*id, runs);
+                        }
+                    } else if let Some(text) = typed.as_text().filter(|text| !text.is_plain()) {
+                        formatted.insert(*id);
+                        if mode == WriteMode::Create {
+                            session.styled.insert(*id, text.clone());
                         }
                     }
                     value
@@ -7577,6 +7809,7 @@ impl RecordPlan {
         Ok(Computed {
             history_styles,
             formatting,
+            formatted,
             row,
             dirty,
             deferred,
@@ -7941,7 +8174,8 @@ impl RecordPlan {
     }
 
     /// Read the Text cells that still hold their stored text with their
-    /// formatting's opaque styles ([`formatting::Marks`]). The fields
+    /// formatting's opaque styles ([`formatting::Marks`]), and a creation
+    /// preview's styled results ([`Evaluation::styled`]). The fields
     /// `unknown`, with a stored cell whose text the host could not read,
     /// are unavailable: a read of one the formula's own fields do not show
     /// fails (error 3).
@@ -7952,9 +8186,6 @@ impl RecordPlan {
         session: &Evaluation,
         unknown: BTreeSet<u64>,
     ) {
-        let Some(marks) = &session.marks else {
-            return;
-        };
         if !unknown.is_empty() {
             let mut unavailable = values
                 .unavailable_fields
@@ -7967,7 +8198,14 @@ impl RecordPlan {
         let Some(defs) = self.schema.table(self.table).map(|t| &t.fields) else {
             return;
         };
-        for (cell, value) in marks.values(row) {
+        let marked = session.marks.iter().flat_map(|marks| marks.values(row));
+        // A preview's own styled results, while the row holds their text.
+        let styled = session
+            .styled
+            .iter()
+            .filter(|(cell, text)| row.get(cell).is_some_and(|t| t == text.as_str()))
+            .map(|(cell, text)| (*cell, Value::Text(text.clone())));
+        for (cell, value) in marked.chain(styled) {
             // As `row_values` reads repetition n of field F, `F ++ [n]`.
             let (field, repetition) = match defs.contains_key(&cell) {
                 true => (cell, 1),
@@ -8073,10 +8311,6 @@ impl RecordPlan {
         let today = session.today();
         let cx = Ctx::new(&self.schema.locale, today);
         let containers = session.containers.as_deref();
-        let mut values = self.row_values(row, &cx, containers);
-        self.mark_formatting(&mut values, row, session, unknown);
-        let mut inner = MemorySource::new();
-        inner.put_record(self.table, 0, values);
         // The first related record of each occurrence the formula reads
         // through from its context, as the write's lookups read it: the
         // scan then finds it as it finds a related record in a host's
@@ -8086,10 +8320,11 @@ impl RecordPlan {
         let occurrences: BTreeSet<u64> = expression.related.iter().map(|(o, _)| *o).collect();
         let reads = self.related_reads();
         let mut records: BTreeMap<(u64, u64), RecordValues> = BTreeMap::new();
-        // Reads whose keys the write has computed since (#1035), and their
-        // occurrences, which the evaluation then may not follow.
+        // Keep the reason for blocking each relationship until we know
+        // which ones the formula actually followed.
         let mut stale = Vec::new();
         let mut unfinished = BTreeSet::new();
+        let mut unreadable = BTreeSet::new();
         let mut blocked = BTreeSet::new();
         // Occurrences related through an index OpenMaker does not key
         // (`unbuilt_index`), by that field.
@@ -8098,6 +8333,13 @@ impl RecordPlan {
             let Some(read) = reads.get(&(context, occurrence)) else {
                 continue;
             };
+            // A validation need not name the match field it uses. Check
+            // it before a missing key below defaults to a blank.
+            if read.matches.iter().any(|key| unknown.contains(key)) {
+                unreadable.insert(occurrence);
+                blocked.insert(occurrence);
+                continue;
+            }
             if read.matches.iter().any(|key| {
                 self.fields.get(key).is_some_and(|f| f.stored_calculation())
                     && !session.settled.contains(key)
@@ -8197,6 +8439,10 @@ impl RecordPlan {
                 }
             }
         }
+        let mut values = self.row_values(row, &cx, containers);
+        self.mark_formatting(&mut values, row, session, unknown);
+        let mut inner = MemorySource::new();
+        inner.put_record(self.table, 0, values);
         for ((table, record), values) in records {
             inner.put_record(table, record, values);
         }
@@ -8361,6 +8607,9 @@ impl RecordPlan {
         })?;
         let followed = source.followed.take();
         if !followed.is_empty() {
+            if !followed.is_disjoint(&unreadable) {
+                return Err(RunError::Unread(self.unknown_text(field)));
+            }
             let name = self.fields.get(&field).map_or("", |f| f.name.as_str());
             if let Some(through) = followed.iter().find_map(|o| unbuilt.get(o)) {
                 return Err(RunError::Unread(DataError::with_code(
@@ -9616,14 +9865,16 @@ fn sort_fields(hop: &crate::host::Hop) -> impl Iterator<Item = u64> + '_ {
 }
 
 /// The text of a formula made of quoted text joined by `&` and nothing
-/// else: a calculated custom message whose text needs no record.
+/// else: a calculated custom message whose text needs no record. A run of
+/// joins too deep for its binary shape decodes as one join of all its
+/// operands (calc-encoding.md 3.2). The decoder's depth, node and size
+/// limits bound the recursion and the text.
 fn literal_text(expr: &Expr) -> Option<String> {
     match expr {
         Expr::Text(text) => Some(text.value.clone()),
-        Expr::Call { op, args } if op.name() == Some("&") => match args.as_slice() {
-            [left, right] => Some(literal_text(left)? + &literal_text(right)?),
-            _ => None,
-        },
+        Expr::Call { op, args } if *op == om_formula::Opcode::CONCAT && args.len() >= 2 => {
+            args.iter().map(literal_text).collect()
+        }
         _ => None,
     }
 }
@@ -13065,6 +13316,74 @@ mod tests {
     }
 
     #[test]
+    fn a_related_validation_distinguishes_an_unreadable_key_from_a_blank_one() {
+        use crate::host::{JoinOp, JoinPredicate, RelationshipDef};
+
+        let mut table = table();
+        table.fields.retain(|f| f.id == 1);
+        let always = VALIDATE_BY_CALCULATION | VALIDATE_CALCULATION_ALWAYS | VALIDATE_ALWAYS;
+        table
+            .fields
+            .push(field(17, FieldKind::Normal, DataType::Text, 0, 0, always));
+        let mut file = CalcSchema::new("Example", Locale::en_us());
+        file.add_occurrence(0xd0_0002, "Example", table.id);
+        file.add_occurrence(0xd0_0003, "Samples", 0x8003);
+        file.add_field(0x8003, FieldDef::data(1, "Code", ValueType::Text));
+        file.add_field(0x8003, FieldDef::data(3, "Price", ValueType::Number));
+        file.add_relationship(RelationshipDef::new(
+            1,
+            0xd0_0002,
+            0xd0_0003,
+            vec![JoinPredicate {
+                op: JoinOp::Equal,
+                left: 1,
+                right: 1,
+            }],
+        ));
+        let mut cx = om_formula::Context::new(file.names());
+        cx.occurrence = Some(0xd0_0002);
+        cx.support_self = true;
+        let formula = r#"If ( Self = "skip" ; 1 ; IsEmpty ( Samples::Price ) )"#;
+        let code = om_formula::polish::encode(&om_formula::compile(formula, &cx).unwrap().expr);
+        let mut tree = KeyTree::default();
+        for (key, value) in [(&[4][..], CONTEXT), (&[6][..], code.as_slice())] {
+            let path = [&[0x80, 2][..], &[3], &[5], &[17], &[0x19], key].map(KeySegment);
+            tree.insert(&path, om_hbam::slot::ChunkKind::Leaf, Some(value))
+                .unwrap();
+        }
+        let plan = RecordPlan::from_desktop_file_schema(&table, &tree, &file, true).unwrap();
+        let mut source = MemorySource::new();
+        let mut sample = RecordValues::default();
+        sample.set(1, 1, Value::text("A"));
+        sample.set(3, 1, Value::number(316));
+        source.put_record(0x8003, 1, sample);
+        let update = |row: &BTreeMap<u64, String>, unknown: bool, text: &str| {
+            let mut env = environment();
+            if unknown {
+                let cells = BTreeMap::from([(1, StoredCell::Unknown)]);
+                env.context.stored_formatting = Some(StoredFormatting::new(cells, 1));
+            }
+            let changes = BTreeMap::from([(17, Some(text.to_owned()))]);
+            env.lookups = plan
+                .read_lookups(WriteMode::Update, row, &changes, Entry::default(), &source)
+                .unwrap();
+            plan.prepare(WriteMode::Update, row, &changes, &env)
+        };
+        let matching = BTreeMap::from([(1, "A".to_owned())]);
+        let blank = BTreeMap::new();
+        assert_eq!(
+            update(&matching, false, "check").err().and_then(|e| e.code),
+            Some(error::VALIDATION_CALCULATION)
+        );
+        assert!(update(&blank, false, "check").is_ok());
+        assert!(update(&blank, true, "skip").is_ok());
+        assert_eq!(
+            update(&blank, true, "check").err().and_then(|e| e.code),
+            Some(error::UNAVAILABLE)
+        );
+    }
+
+    #[test]
     fn unstored_budget_covers_empty_probes_and_rule_body() {
         let mut table = table();
         table.fields.retain(|f| f.id == 1);
@@ -13320,6 +13639,23 @@ mod tests {
         assert_eq!(error.to_string(), "Pick another");
         let typed = plan.check_entry(2, "four", Entry::default()).unwrap_err();
         assert_eq!(typed.to_string(), "Pick another");
+        // 151 `50` bytes, then 152 digits: too deep for binary joins (and
+        // for the source compiler), so the decoder makes one join (#1543).
+        let digits: String = (0..152).map(|i| char::from(b'0' + i % 10)).collect();
+        let mut code = vec![0x50; 151];
+        for digit in digits.chars() {
+            code.extend(polish(&table, &format!("\"{digit}\"")));
+        }
+        let path = |part: u64| {
+            [table.id, 3, 5, 2, 0x20, part]
+                .map(om_hbam::slot::uint_segment)
+                .to_vec()
+        };
+        let stored = vec![(path(4), CONTEXT.to_vec()), (path(6), code)];
+        let others = &formulas[..formulas.len() - 1];
+        let long = plan_with(&table, others, &leaves, stored, true).unwrap();
+        let typed = long.check_entry(2, "four", Entry::default()).unwrap_err();
+        assert_eq!(typed.to_string(), digits);
         // A message reading the record, with no record: OpenMaker's wording.
         assert_eq!(
             plan.refusal(1, error::NOT_UNIQUE).to_string(),
@@ -16981,5 +17317,43 @@ mod tests {
         let mut held = existing();
         held.insert(big, "x".into());
         assert_eq!(write(&held), Ok(()));
+    }
+
+    /// A script's given spelling stands in for the one a host stores only
+    /// as the same value under the same index keys: the index keys no
+    /// two-digit or missing year
+    /// ([#2278](https://github.com/OpenMaker-Dev/openmaker/issues/2278)).
+    #[test]
+    fn a_given_spelling_is_the_same_value_only_under_the_same_keys() {
+        let locale = Locale::en_us();
+        let today = Date::from_ymd(2026, 12, 16).unwrap();
+        for (ty, given, stored, same) in [
+            (ValueType::Date, "01/02/2026", "1/2/2026", true),
+            (ValueType::Date, "1/2/26", "1/2/2026", false),
+            (ValueType::Date, "1/2", "1/2/2026", false),
+            (ValueType::Date, "1/3/2026", "1/2/2026", false),
+            // Read as the same date, but the index keys neither spelling.
+            (ValueType::Date, "02,01,2026", "2,1,2026", false),
+            (ValueType::Time, "13:30", "13:30:00", true),
+            (
+                ValueType::Timestamp,
+                "1/2/2026 13:30",
+                "1/2/2026 1:30:00 PM",
+                true,
+            ),
+            (
+                ValueType::Timestamp,
+                "1/2/26 13:30",
+                "1/2/2026 1:30:00 PM",
+                false,
+            ),
+            (ValueType::Text, "01/02/2026", "1/2/2026", false),
+        ] {
+            assert_eq!(
+                same_typed_value(ty, given, stored, &locale, today),
+                same,
+                "{ty:?} {given} {stored}"
+            );
+        }
     }
 }
