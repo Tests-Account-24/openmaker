@@ -6779,10 +6779,14 @@ commit's error, not 0.
   before each append of each of the folder's sequences in turn, and cut
   at every disk call) found the name empty after such a cut, and after a
   full disk or a write error at the next segment's creation without any
-  cut (round 5, finding 1). An older server refuses to replay the flag
-  (format 5.2): a store folder this server wrote opens there only while
-  no replacement waits in the log after the newest checkpoint, as after a
-  clean stop. An import the
+  cut (round 5, finding 1). A server built before the flag refuses to
+  replay it (format 5.2): a store folder this server wrote opens there
+  only while no replacement waits in the log after the newest checkpoint,
+  as after a clean stop. A server built before state transfer
+  ([#1896](https://github.com/OpenMaker-Dev/openmaker/pull/1896)) opens
+  no folder this one has opened at all, whatever its log holds: `state`
+  is of format version 5 since then, which it does not read, and it
+  refuses the folder before it reads an entry. An import the
   walk or the store refuses (`paged::ImportError`) discards its group at
   once; a discard that fails leaves the group to the next open's `empty`
   entry.
@@ -6858,8 +6862,10 @@ commit's error, not 0.
   replaced the fallback with it, and went on, so that a root page damaged
   before the next clean stop refused the store (finding 2). Now that
   start fails with "the disk has no room to open it" and "make room on
-  that disk and start the server again", nothing written but its `state`
-  and journal, the two kept checkpoints where they were
+  that disk and start the server again", the two kept checkpoints where
+  they were and nothing of a file changed: what such a start writes is
+  its `state` and journal, and at times it leaves, or removes, the log's
+  next segment, made ahead of need, which holds no entry
   (`engine::store::folder::tests::boundaries::a_start_without_room_for_its_entry_keeps_the_fallback`).
   Before an import's own checkpoint, as before the compaction's, the
   pages waiting to die are settled.
@@ -6989,7 +6995,16 @@ commit's error, not 0.
   is full (...): nothing of the file was published; make room on that
   disk and start the server again" (or, when the store stopped for it,
   that no file is held until then), and the source file's own write says
-  "the disk is full" in its error. A full disk at the checkpoint after
+  "the disk is full" in its error. That sentence is said only where it
+  is true: a full disk at the flush of the publication itself leaves it
+  unsettled (`StoreError::PublicationUnsettled`), since the log's batch
+  can be whole on the disk though the store's update after it failed,
+  and an open keeps a whole batch. The hold then says that the disk
+  "filled as the file's import was made durable", that the file is not
+  hosted at this start, and that the next start "serves the file as
+  imported if its publication reached the disk, and imports it again if
+  not"; the test holds every such message against what the next start
+  does. A full disk at the checkpoint after
   the publication, once the file is the store's, fails the hold in words
   of its own (`StoreError::ImportedUncheckpointed`): "the file was
   imported and the store holds it, but the checkpoint after its import
@@ -6998,7 +7013,8 @@ commit's error, not 0.
   file either), and "make room on that disk and start the server again,
   which serves the file as imported, without importing it again", which
   the next start does (review of
-  [#1872](https://github.com/OpenMaker-Dev/openmaker/pull/1872), round 5;
+  [#1872](https://github.com/OpenMaker-Dev/openmaker/pull/1872), round 5,
+  its note and the narrow review after it;
   `a_disk_that_fills_during_an_import_says_so`).
   A file with deferred field work pending is hosted with the work pending,
   logged ([#794](https://github.com/OpenMaker-Dev/openmaker/issues/794)).

@@ -151,6 +151,15 @@ pub enum StoreError {
     /// whether the store stopped for it. The hold fails: the file is not
     /// hosted at this start.
     ImportedUncheckpointed { why: String, stopped: bool },
+    /// The disk filled while the import's publication was flushed: the
+    /// entry was appended, and whether it reached the disk is not known
+    /// here (the log's batch can be whole though the store's update after
+    /// it failed, and an open keeps a whole batch). The hold fails: the
+    /// file is not hosted at this start, and the next start serves it as
+    /// imported when the publication is on disk, or imports it again when
+    /// it is not. Why, as the store says it, and whether the store stopped
+    /// for it.
+    PublicationUnsettled { why: String, stopped: bool },
     /// The source file could not be written: why. Nothing of the file was
     /// served.
     Sources(String),
@@ -379,6 +388,25 @@ impl std::fmt::Display for StoreError {
                 f.write_str(
                     ": make room on that disk and start the server again, which serves the file \
                      as imported, without importing it again",
+                )
+            }
+            StoreError::PublicationUnsettled { why, stopped } => {
+                write!(
+                    f,
+                    "the disk that holds the store folder filled as the file's import was made \
+                     durable ({why}): the file is not hosted at this start"
+                )?;
+                f.write_str(match stopped {
+                    true => {
+                        ", and the store has stopped, so no other file is held at this start \
+                         either"
+                    }
+                    false => "",
+                })?;
+                f.write_str(
+                    ": make room on that disk and start the server again, which serves the file \
+                     as imported if its publication reached the disk, and imports it again if \
+                     not",
                 )
             }
             StoreError::Stopped(why) => write!(
@@ -1644,7 +1672,18 @@ impl Folder {
                     page0: walked.page_zero,
                 }),
             )?;
-            self.flush()
+            // The publication is appended: a full disk at its flush leaves
+            // it unsettled, and is never said as "nothing of the file was
+            // published". The log's batch can be whole on the disk though
+            // the store's update after it failed, and the next open keeps a
+            // whole batch, so the next start then holds the file (review
+            // of #1872, round 5: the narrow review's P2-1).
+            self.flush().map_err(|e| match e {
+                StoreError::DiskFull { why, stopped } => {
+                    StoreError::PublicationUnsettled { why, stopped }
+                }
+                e => e,
+            })
         })();
         if let Err(error) = made {
             if matches!(error, StoreError::SourceChanged) {

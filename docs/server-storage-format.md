@@ -2301,7 +2301,9 @@ whose log holds a replacement after the newest checkpoint does not open
 in such a build (its replay is refused at that entry, and nothing is
 changed); once a checkpoint covers the entry, such a build opens it, but
 falls back to the older kept checkpoint only where none of the log after
-it holds one. A `file` entry *removed* followed by a publication, as
+it holds one. That is a build that reads `state`'s format version 5
+(section 1); an earlier one refuses the folder at `state`, before any
+entry. A `file` entry *removed* followed by a publication, as
 earlier builds wrote a replacement, still applies as before.
 
 Nothing may follow the last field. Decoding checks every length against

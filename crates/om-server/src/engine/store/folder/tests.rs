@@ -1978,15 +1978,23 @@ fn a_disk_that_fills_during_an_import_says_so() {
     };
     // Disks between what the folder takes empty and what it takes with
     // the file: the pages fill at the parts, the last at the source file.
+    // A hold that says "nothing of the file was published" is held to it:
+    // the next start imports the file again (the narrow review of round 5,
+    // P2-1).
     let mut in_parts = 0;
+    let mut said_nothing = 0;
     for k in 0..=24 {
         let sim = Sim::new(71);
         let folder = open(&sim);
         sim.set_capacity(base + (grown - base) * k / 24);
+        let mut nothing = false;
         match folder.hold(NAME, Cursor::new(&source)) {
             Ok(_) => {}
             Err(e @ StoreError::DiskFull { .. }) => {
-                assert!(e.to_string().contains("the disk is full"), "{k}: {e}");
+                let said = e.to_string();
+                assert!(said.contains("the disk is full"), "{k}: {said}");
+                nothing = said.contains("nothing of the file was published");
+                assert!(nothing, "{k}: {said}");
                 in_parts += 1;
             }
             Err(e @ StoreError::Sources(_)) => {
@@ -1998,10 +2006,15 @@ fn a_disk_that_fills_during_an_import_says_so() {
         sim.set_capacity(om_store::sim::DEFAULT_CAPACITY);
         sim.restart();
         let folder = open(&sim);
-        folder.hold(NAME, Cursor::new(&source)).unwrap();
+        let again = folder.hold(NAME, Cursor::new(&source)).unwrap();
+        assert!(
+            !nothing || again.imported,
+            "{k}: the hold said nothing was published, and this start holds the file"
+        );
+        said_nothing += usize::from(nothing);
         assert_eq!(content(&folder, NAME).unwrap().1, whole, "{k}");
     }
-    assert!(in_parts > 0);
+    assert!(in_parts > 0 && said_nothing > 0);
     // A full disk at each call of a smaller import, its checkpoints'
     // writes among them.
     let source = file("store-full-calls", 300);
@@ -2016,8 +2029,18 @@ fn a_disk_that_fills_during_an_import_says_so() {
     // A full disk at the checkpoint after the publication fails the hold
     // with words of its own: the file is the store's, and the next start
     // serves it without importing it again (review of #1872, round 5,
-    // note).
+    // note). One at the publication's own flush says the import is not
+    // settled: its batch can be whole on the disk, and the next start then
+    // holds the file. Whatever the hold says is held against what the next
+    // start does: "nothing of the file was published" only where that
+    // start imports the file again (the narrow review of round 5, P2-1),
+    // and each error's clause on the store's stop against the store
+    // (P2-3).
     let (mut at_checkpoints, mut after_publication) = (0, 0);
+    let (mut unsettled, mut unsettled_held) = (0, 0);
+    let (mut stopped_said, mut going_said) = (0, 0);
+    const STOPPED: &str =
+        "and the store has stopped, so no other file is held at this start either";
     for k in 1..=calls {
         let sim = Sim::new(72);
         let folder = open(&sim);
@@ -2027,6 +2050,8 @@ fn a_disk_that_fills_during_an_import_says_so() {
             continue;
         }
         let mut published = false;
+        let (mut nothing, mut open_outcome) = (false, false);
+        let stopped = folder.lock().store.stopped().is_some();
         match held {
             // A full disk the store went on past: the log's next segment,
             // made ahead of need, is made again at the next call.
@@ -2035,9 +2060,33 @@ fn a_disk_that_fills_during_an_import_says_so() {
                 let said = e.to_string();
                 assert!(said.contains("the disk is full"), "call {k}: {said}");
                 at_checkpoints += usize::from(said.contains("a checkpoint failed"));
+                nothing = said.contains("nothing of the file was published");
+            }
+            Err(e @ StoreError::PublicationUnsettled { .. }) => {
+                let said = e.to_string();
+                for words in [
+                    "filled as the file's import was made durable",
+                    "the disk is full",
+                    "the file is not hosted at this start",
+                    "serves the file as imported if its publication reached the disk",
+                    "and imports it again if not",
+                ] {
+                    assert!(said.contains(words), "call {k}: {said}");
+                }
+                assert!(!said.contains("nothing of the file"), "call {k}: {said}");
+                assert_eq!(said.contains(STOPPED), stopped, "call {k}: {said}");
+                (unsettled, open_outcome) = (unsettled + 1, true);
             }
             Err(e @ StoreError::ImportedUncheckpointed { .. }) => {
                 let said = e.to_string();
+                assert_eq!(said.contains(STOPPED), stopped, "call {k}: {said}");
+                assert_eq!(
+                    said.contains("; the file is not hosted at this start"),
+                    !stopped,
+                    "call {k}: {said}"
+                );
+                stopped_said += usize::from(stopped);
+                going_said += usize::from(!stopped);
                 for words in [
                     "the file was imported and the store holds it",
                     "the checkpoint after its import failed",
@@ -2058,11 +2107,24 @@ fn a_disk_that_fills_during_an_import_says_so() {
         let folder = open(&sim);
         let again = folder.hold(NAME, Cursor::new(&source)).unwrap();
         assert!(!(published && again.imported), "call {k}: imported again");
+        // What the hold said, against what this start found.
+        assert!(
+            !nothing || again.imported,
+            "call {k}: the hold said nothing was published, and this start holds the file"
+        );
+        said_nothing += usize::from(nothing);
+        unsettled_held += usize::from(open_outcome && !again.imported);
         assert_eq!(content(&folder, NAME).unwrap().1, whole, "call {k}");
     }
     eprintln!(
         "a full disk at each of {calls} calls: {at_checkpoints} at a checkpoint, \
-         {after_publication} after the publication"
+         {after_publication} after the publication ({stopped_said} with the store stopped, \
+         {going_said} with it going on); {said_nothing} holds in all said nothing was published, \
+         and the next start imported again each time; {unsettled} at the publication's flush, {unsettled_held} of them \
+         held by the next start without an import"
     );
     assert!(at_checkpoints > 0 && after_publication > 0);
+    // The case the words exist for: a publication whose flush failed and
+    // which the next start holds all the same.
+    assert!(unsettled_held > 0, "no unsettled publication was on disk");
 }
