@@ -1368,8 +1368,8 @@ the rows, stacked at the window's bottom however few the rows. They do
 not scroll sideways with the columns. Their fields show the current
 record, and a web viewer in one of them shows one page that follows the
 current record, as in a List's header and footer. Limits:
-- **Zoom:** the parts zoom with the table. Pro keeps the navigation
-  parts at 100% ([#981](https://github.com/OpenMaker-Dev/openmaker/issues/981)).
+- **Zoom:** the header and footer zoom with the table; the navigation
+  parts stay at 100%, as in Pro ([Zoom](#zoom)).
 - **Tab:** Tab goes through the table's cells as it does without the
   parts; from a part's field that has the keyboard it goes to the first
   cell (Shift-Tab: the last). New Record's first field is the table's.
@@ -1651,6 +1651,43 @@ List view draws its header, records and footer in the same zoomed layer,
 in the layout's coordinates, so its rows scroll and take clicks as at 100%.
 Find mode draws its request as Form view draws a record, so it was already
 drawn at the window's zoom; its commands now change it there too.
+
+The top and bottom navigation parts are not zoomed
+([#981](https://github.com/OpenMaker-Dev/openmaker/issues/981)). In Form,
+List and Table view, and in Find mode's request, they stay at 100% at the
+window's top and bottom, and the rest of the layout zooms and scrolls
+between them; they do not scroll, sideways either. Claris's
+[Layout part types](https://help.claris.com/en/pro-help/content/layout-part-types.html)
+says navigation parts cannot be scrolled or zoomed. FileMaker Pro 26.1.1
+was measured doing so in Table view only
+([layout-model.md](re/layout-model.md) 4.2); Form and List view follow the
+documentation [I]. The parts paint in a layer of their own over the zoomed
+one (`zoom::show_unzoomed`), so a popover one of them opens shows over the
+rest of the layout; only the parts and that popover take the pointer
+there. A popover Form view's rest opens paints over the parts in turn, at
+the zoom and clipped to the document's area rather than to the space
+between the parts, so its controls stay within reach
+(`zoom::show_raised`); the wheel or a trackpad over it scrolls its own
+portals, and, while the pointer is over the popover between the
+navigation parts, the layout by what they leave at their ends, a frame
+later than without navigation parts; over a navigation part the rest is
+dropped.
+The layout scrolls on as far as that popover reaches, and where the zoom
+puts its top above the top parts it moves down by that much; its fields
+scroll with the layout's for Scroll Window [To Selection]. A popover goes
+with its button: one in the body that a navigation part's button opens
+stays at 100% with the part, and in Form view the other way round
+(OpenMaker's choice). List and Table view leave one that lies in a
+navigation part with that part, at 100%, since List view clips a
+record's objects to its row; one in the other navigation part stays with
+that part, which Table view can leave out
+([#2413](https://github.com/OpenMaker-Dev/openmaker/issues/2413)). A
+popover a part opens does not scroll with the rest: it moves into the
+document as far as it fits, and scrolls there where it does not
+(OpenMaker's choice). A navigation part's objects stack in the layout's
+attach order, as Form view's do. Their fields come after the rest's in
+paint order, which decides Tab's order on a layout with no tab order of
+its own.
 
 Table view draws its grid, header and scroll areas in the zoomed layer too,
 whatever the layout (the grid is the found set's), so column widths, rows

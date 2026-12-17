@@ -57,6 +57,96 @@ pub(crate) fn show<R>(
     factor: f32,
     paint: impl FnOnce(&mut Ui) -> R,
 ) -> InnerResponse<R> {
+    let layer = LayerId::new(ui.layer_id().order, ui.scope_id().with("document_zoom"));
+    show_in(ui, layer, logical_size, factor, |local| {
+        local.set_min_size(local.max_rect().size());
+        paint(local)
+    })
+}
+
+/// What the document's zoom leaves at 100%, the layout's navigation parts
+/// (`document::navigation_parts`), in a layer over the zoom layer, so that
+/// a popover one of them opens shows over the zoomed layout. As in
+/// [`show`], the closure sees a zero-origin layout and the layer's scroll
+/// areas take the wheel under the pointer. Unlike [`show`]'s, the layer's
+/// container claims no size: egui hit tests only the top layer whose
+/// widgets cover the pointer, so only what the closure places may cover the
+/// zoomed layout between the parts.
+pub(crate) fn show_unzoomed<R>(
+    ui: &mut Ui,
+    logical_size: Vec2,
+    paint: impl FnOnce(&mut Ui) -> R,
+) -> InnerResponse<R> {
+    let layer = unzoomed_layer(ui);
+    let shown = show_in(ui, layer, logical_size, 1.0, paint);
+    // Both layers are sublayers of the document's, in the order egui first
+    // saw them: a zoom layer made later (another layout's) would be above
+    // this one.
+    ui.ctx().move_to_top(layer);
+    shown
+}
+
+/// The layer [`show_unzoomed`] paints in, placed in `ui`.
+pub(crate) fn unzoomed_layer(ui: &Ui) -> LayerId {
+    LayerId::new(ui.layer_id().order, ui.scope_id().with("document_unzoomed"))
+}
+
+/// An open popover of the zoomed layout, over the navigation parts
+/// (`document::navigation_parts`): in a layer above theirs with the zoom
+/// layer's transform, `to_global`, clipped to `clip`, the document's area
+/// in `ui`, not to the zoomed layout's viewport between the parts. The
+/// closure paints in a child placed at `rect`, the popover's bounds in the
+/// zoom layer, so that the layer's container covers only the popover. The
+/// child stands in for the layout's scroll area, which has finished, so
+/// that the popover's own scroll areas leave what they cannot use for it
+/// (`document::show_form`): egui keeps a trackpad's move past the end of a
+/// scroll area with no scroll area around it, to stretch it.
+pub(crate) fn show_raised<R>(
+    ui: &mut Ui,
+    to_global: TSTransform,
+    clip: Rect,
+    rect: Rect,
+    paint: impl FnOnce(&mut Ui) -> R,
+) -> R {
+    let layer = LayerId::new(ui.layer_id().order, ui.scope_id().with("document_raised"));
+    let parent_to_global = ui
+        .ctx()
+        .layer_transform_to_global(ui.layer_id())
+        .unwrap_or(TSTransform::IDENTITY);
+    let to_parent = parent_to_global.inverse() * to_global;
+    ui.ctx().set_sublayer(ui.layer_id(), layer);
+    ui.ctx().set_transform_layer(layer, to_global);
+    let visible = to_parent.inverse() * clip.intersect(ui.clip_rect());
+    let mut local = ui.new_child(
+        UiBuilder::new()
+            .layer_id(layer)
+            .max_rect(rect)
+            .ui_stack_info(egui::UiStackInfo::new(egui::UiKind::ScrollArea)),
+    );
+    local.set_clip_rect(visible);
+    transform_accessibility(&local, to_parent);
+    let on_document = pointer_on(ui);
+    set_pointer_area(
+        ui.ctx(),
+        layer,
+        on_document.then(|| visible.intersect(rect)),
+    );
+    let inner = paint(&mut local);
+    set_pointer_area(ui.ctx(), layer, None);
+    // Above the navigation parts' layer, which moves to the top as well:
+    // egui keeps the two in the order it first saw them, and this one is
+    // made after that one, in the frame a popover first shows over it.
+    ui.ctx().move_to_top(layer);
+    inner
+}
+
+fn show_in<R>(
+    ui: &mut Ui,
+    layer: LayerId,
+    logical_size: Vec2,
+    factor: f32,
+    paint: impl FnOnce(&mut Ui) -> R,
+) -> InnerResponse<R> {
     // Preview multiplies the zoom (25% to 400%) by Page Setup's scale above
     // 100% (up to 1000%, `om_layout::paper::SCALES`).
     let factor = if factor.is_finite() && factor > 0.0 {
@@ -79,7 +169,6 @@ pub(crate) fn show<R>(
         .ctx()
         .layer_transform_to_global(ui.layer_id())
         .unwrap_or(TSTransform::IDENTITY);
-    let layer = LayerId::new(ui.layer_id().order, ui.scope_id().with("document_zoom"));
     ui.ctx().set_sublayer(ui.layer_id(), layer);
     ui.ctx()
         .set_transform_layer(layer, parent_to_global * to_parent);
@@ -90,22 +179,7 @@ pub(crate) fn show<R>(
     );
     let visible = to_parent.inverse() * outer.intersect(ui.clip_rect());
     local.set_clip_rect(visible);
-    local.set_min_size(logical_size);
-    // Layer transforms cover paint and pointer input, but egui 0.37 leaves
-    // accessibility bounds in widget coordinates. Put the same transform
-    // on this container so assistive technology targets painted positions.
-    local
-        .ctx()
-        .accesskit_node_builder(local.unique_id(), |node| {
-            node.set_transform(egui::accesskit::Affine::new([
-                f64::from(factor),
-                0.0,
-                0.0,
-                f64::from(factor),
-                f64::from(outer.min.x),
-                f64::from(outer.min.y),
-            ]));
-        });
+    transform_accessibility(&local, to_parent);
     // egui gives the wheel only to scroll areas in the layer it finds under
     // the pointer, and it finds a layer by its area. While the layout paints,
     // the document's visible part is this layer's area, so its scroll areas,
@@ -114,10 +188,7 @@ pub(crate) fn show<R>(
     // point yet, so it is not in the way): a menu, popup or window over the
     // document keeps the wheel, also in this layer's first pass, while egui
     // still orders the new layer above every other one.
-    let on_document = ui
-        .ctx()
-        .input(|input| input.pointer.interact_pos())
-        .is_some_and(|pointer| ui.ctx().layer_id_at(pointer) == Some(ui.layer_id()));
+    let on_document = pointer_on(ui);
     set_pointer_area(ui.ctx(), layer, on_document.then_some(visible));
     let inner = paint(&mut local);
     // The document's scroll area takes the wheel after its content, in the
@@ -126,6 +197,34 @@ pub(crate) fn show<R>(
     // layer chain.
     set_pointer_area(ui.ctx(), layer, None);
     InnerResponse { inner, response }
+}
+
+/// Layer transforms cover paint and pointer input, but egui 0.37 leaves
+/// accessibility bounds in widget coordinates. Put the layer's transform
+/// relative to its parent on its container, `local`, so that assistive
+/// technology targets painted positions.
+fn transform_accessibility(local: &Ui, to_parent: TSTransform) {
+    let scale = f64::from(to_parent.scaling);
+    let offset = to_parent.translation;
+    local
+        .ctx()
+        .accesskit_node_builder(local.unique_id(), |node| {
+            node.set_transform(egui::accesskit::Affine::new([
+                scale,
+                0.0,
+                0.0,
+                scale,
+                f64::from(offset.x),
+                f64::from(offset.y),
+            ]));
+        });
+}
+
+/// Whether the pointer is over `ui`'s own layer, with nothing over it.
+fn pointer_on(ui: &Ui) -> bool {
+    ui.ctx()
+        .input(|input| input.pointer.interact_pos())
+        .is_some_and(|pointer| ui.ctx().layer_id_at(pointer) == Some(ui.layer_id()))
 }
 
 /// Where egui finds `layer` under the pointer, in the layer's coordinates, or
@@ -360,6 +459,69 @@ mod tests {
             document_after < document,
             "the portal's end chains to the document"
         );
+    }
+
+    /// A portal in a raised popover leaves what it cannot use, at its top,
+    /// for the layout's scroll area (`document::show_form`), from a wheel
+    /// and from a trackpad, which egui would otherwise keep to stretch it.
+    #[test]
+    fn a_raised_portal_at_its_end_leaves_the_wheel_for_the_layout() {
+        for source in [
+            egui::MouseWheelSource::Wheel,
+            egui::MouseWheelSource::Trackpad,
+        ] {
+            let context = egui::Context::default();
+            let (mut left, mut stretched) = (0.0, 0.0_f32);
+            for frame in 0..20 {
+                let mut input = egui::RawInput {
+                    time: Some(f64::from(frame) * 0.1),
+                    ..Default::default()
+                };
+                // Over the portal, (30, 30)-(180, 150) on screen.
+                input
+                    .events
+                    .push(egui::Event::PointerMoved(pos2(100.0, 100.0)));
+                if frame == 1 {
+                    input.events.push(egui::Event::MouseWheel {
+                        unit: egui::MouseWheelUnit::Point,
+                        delta: vec2(0.0, 10.0),
+                        phase: egui::TouchPhase::Move,
+                        source,
+                        modifiers: egui::Modifiers::NONE,
+                    });
+                }
+                context
+                    .run_ui(input, |ui| {
+                        let document = Rect::from_min_size(Pos2::ZERO, vec2(300.0, 200.0));
+                        let mut parent = ui.new_child(UiBuilder::new().max_rect(document));
+                        let portal = Rect::from_min_size(pos2(20.0, 20.0), vec2(100.0, 80.0));
+                        show_raised(
+                            &mut parent,
+                            TSTransform::from_scaling(1.5),
+                            document,
+                            portal,
+                            |ui| {
+                                let offset = egui::ScrollArea::vertical()
+                                    .id_salt("portal")
+                                    .auto_shrink(false)
+                                    .show(ui, |ui| {
+                                        ui.allocate_space(vec2(100.0, 1000.0));
+                                    })
+                                    .state
+                                    .unclamped_offset()
+                                    .y;
+                                stretched = stretched.min(offset);
+                            },
+                        );
+                        left += ui
+                            .ctx()
+                            .input_mut(|input| std::mem::take(&mut input.smooth_scroll_delta.y));
+                    })
+                    .drop_without_applying_deltas();
+            }
+            assert_eq!(stretched, 0.0, "{source:?}: the portal stays");
+            assert!((left - 10.0).abs() < 0.01, "{source:?}: {left} left");
+        }
     }
 
     #[test]

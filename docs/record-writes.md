@@ -1019,7 +1019,9 @@ support [Date limits from other fields](re/auto-entry.md#ordered-date-limits).
 OpenMaker replays the assignments in order for calculation reads
 before Commit and for the saved row. For example, raising a start
 date can raise an end date. Moving the start back before Commit
-leaves the end at the later date.
+leaves the end at the later date. A save without an order, such as
+Browse typing, supports one of these rules: the
+[measured Case on another Date](re/auto-entry.md#date-self-with-a-same-table-date-dependency).
 
 - A replacing Case sets a blank to today or keeps it empty, according
   to its first branch. Earlier nonempty dates rise to the lower limit.
@@ -1043,10 +1045,31 @@ leaves the end at the later date.
 - An incomplete assignment sequence, an invalid date or exceeding the
   calculation budget stops evaluation with error 3. One local field
   step on an otherwise unchanged record can supply its value alone.
+- Browse typing, Open Transaction, Insert, Paste, Replace Field
+  Contents and dialog input supply no order. A local update without
+  one is evaluated only when it changes a single Date with the
+  measured Case: a blank gives today, an earlier date rises to another
+  Date of the record, and that other Date is plain (option word 0) and
+  unchanged by the update. No other limit may read the changed Date.
+  Its result then needs only its last value and the stored reference,
+  whatever the order of the field exits. Any other such change of
+  these Dates returns error 3: a Date that a limit reads
+  ([#2313](https://github.com/OpenMaker-Dev/openmaker/issues/2313)),
+  more than one of these Dates, a reference with its own auto-entry,
+  and the other rules above. A new record before its first commit is
+  a creation, so typing such a Date into it also returns error 3. The
+  saved result matches FileMaker's measurement for Browse typing. For
   Open Transaction, Insert, Paste, Replace Field Contents and dialog
-  input do not supply the ordered sequence. Browse typing can refuse on
-  save ([#1217](https://github.com/OpenMaker-Dev/openmaker/issues/1217)).
-  Hosted, routed, mobile, related and import writes with auto-entry
+  input it is inferred.
+- On the desktop the editor keeps the typed text until the save,
+  where FileMaker showed the result at Tab. A clear back to a stored
+  blank equals the stored value, so it reaches the save as no change
+  and the field stays blank. FileMaker probably shows today at Tab
+  there (inferred). Both are open
+  ([#2501](https://github.com/OpenMaker-Dev/openmaker/issues/2501)),
+  as is the display of a clear while the other Date is later than
+  today ([#2314](https://github.com/OpenMaker-Dev/openmaker/issues/2314)).
+- Hosted, routed, mobile, related and import writes with auto-entry
   remain outside this support. A table with the indirect GetField
   rule still needs direct Set Field for ordered writes.
 
@@ -1526,11 +1549,37 @@ leaves the stored bytes untouched. The masks follow
 [observed record cells](re/auto-entry.md#a-styled-previous-value).
 FileMaker Pro's handling of these client writes is unmeasured.
 
+Set Field, and the desktop steps that write a calculated value the same
+way, keep such a color or size on the current record's Text field
+([#1990](https://github.com/OpenMaker-Dev/openmaker/issues/1990)). The
+commit stores the value's runs as it stores a calculation's result,
+under the same rules, and the formulas it computes after read the cell
+with them; an auto-entered value that replaces the text, such as a
+modification account name, replaces its runs too, and one that gives
+back the stored text leaves the stored runs, which later formulas read.
+A script's own reads before the commit see the text alone
+([#2391](https://github.com/OpenMaker-Dev/openmaker/issues/2391)). The
+step returns 3 and leaves the field as it was for a style these rules
+refuse, for the stored text in other styles, and for styled text into a
+global, a related field or a non-Text field, a container field among
+them, or inside a script's transaction
+([#2390](https://github.com/OpenMaker-Dev/openmaker/issues/2390)). A
+global's session value is text alone, so a styled global set to itself
+is refused too rather than stripped of its styles. A related field or
+portal row's record is found only when the step writes it, so styled
+text there is refused even when that record already holds it. The commit
+refuses styled text in a record of another file's table. Writing back
+the text and styles the current record's cell stores leaves it as it is.
+Insert Calculated Result still stores its value's text alone
+([#2389](https://github.com/OpenMaker-Dev/openmaker/issues/2389)).
+Claris documents that a field stores formatted text; that Set Field
+stores these runs as the calculations above do is inferred.
+
 These return error 3 and write nothing:
 
 - any other new style, including a font, bold, or a color and size on
   the same run. Non-Text fields and OpenMaker Server's own script
-  writes still refuse all new styles;
+  writes, its Set Field among them, still refuse all new styles;
 - a style of any kind, a color or size included, on a value New Record
   gave a non-replacing auto-entry that a held new record keeps (above),
   whether its formula set it or kept it from another field's result: the
@@ -2830,18 +2879,73 @@ the starting occurrence, must be as FileMaker Pro writes them. It holds:
   with a replacing auto-entered `Get ( UUID )` match key refuses with 3;
 - a stored Text or Number field of one repetition with no other
   auto-entry, copying a single-repetition stored Text, Number or Date
-  value (a data field or a stored calculation), or a stored Date copying
-  a stored Date under the same conditions. They retain the stored text,
-  as FileMaker Server did in battery s43 (auto-entry.md, Lookups). A
-  related date field holding text that is no date refuses the write with
-  error 3 (the desktop reads it as an invalid date, OpenMaker Server's
-  scripts as `?`; FileMaker copies the text). Both hosts also read times
-  and timestamps with their stored text (calc-values.md, "Stored time and
-  timestamp text"), but what a lookup copies from them is unmeasured:
-  lookups of times and timestamps keep the table read-only
-  ([#1975](https://github.com/OpenMaker-Dev/openmaker/issues/1975)), as
-  do lookups of numbers into a date field. Text into Date also keeps it
-  read-only outside the local cases below
+  value (a data field or a stored calculation); under the same
+  conditions, a stored Date copying a stored Date, a Time a Time, a
+  Timestamp a Timestamp, and a Text field a Time or a Timestamp. They
+  retain the stored text, as FileMaker Server did in battery s43
+  (auto-entry.md, Lookups), which copied a Time `13:45:30` and a creation
+  timestamp into their own types. Inferred from that run, which also
+  kept `12.50` and `7 units` in a Number field and a date's stored text
+  in a Text field: a time or timestamp stored in another form keeps that
+  text, and so does a time or timestamp copied into a Text field
+  ([#1965](https://github.com/OpenMaker-Dev/openmaker/issues/1965)).
+  The other forms include `13:30` and `1/2/2026 13:30`, which FileMaker
+  Pro's Browse entry stored for `13:30` and `1/2/26 13:30`
+  (write-path.md 1.4), and forms nobody has seen Browse store, such as
+  `01:02:03.500` with fractional seconds. A time or timestamp kept this
+  way must have a key in the field's value index, or a Find on the field
+  would never see the record: one without (`13`, hours alone; `1/2/26
+  1:30 PM`, a two-digit year) refuses the write with 3. So does a
+  related cell whose stored text the host cannot read (malformed bytes),
+  which is not copied as empty, also when the transaction holds the
+  related record or clears that cell (the commit leaves a cleared
+  unreadable cell as stored; white space typed into a date, time or
+  timestamp field clears it). On OpenMaker Server that includes styled
+  Text, which its scripts cannot read yet
+  ([#1428](https://github.com/OpenMaker-Dev/openmaker/issues/1428)), so
+  a server lookup of a styled Text cell refuses with 3. On the desktop
+  the refusal for a held record covers a lookup in the file the
+  transaction belongs to. A save across files reads the records it
+  holds of another file from rows that can lose the mark of an
+  unreadable cell: a related file's commit reads the opened file's held
+  records that way, and a later file's commit a related file's prepared
+  records. With empty values copied, a lookup there can then clear a
+  populated target
+  ([#2487](https://github.com/OpenMaker-Dev/openmaker/issues/2487)), and
+  nothing refuses that for a lookup between Text, Number and Date
+  fields. A lookup with a time or timestamp on either side refuses
+  a match in another file with 3, in a save or not and even when the
+  source is empty, so no matched value can clear a populated target
+  through it. A miss still applies the configured no-match option,
+  including a blank Text fallback. Such lookups were refused
+  everywhere before
+  [#1975](https://github.com/OpenMaker-Dev/openmaker/issues/1975).
+  A desktop lookup reads a cell the transaction holds as the commit
+  stores it:
+  text typed into a date, time or timestamp field as data entry reads
+  it, checked by the rules the commit checks. With "Skip data entry
+  validation", the transaction's or Commit's, `1/2/26` typed into a
+  field with a four-digit-year rule is copied with its year completed,
+  as the commit stores it. Across files, Commit's skip argument reaches
+  the related file's own validation. When that file reads the opened
+  file's held edit, the computation uses only the transaction's skip
+  option: with `1/2/26` held as above, passing skip only at Commit
+  returns 500
+  ([#2499](https://github.com/OpenMaker-Dev/openmaker/issues/2499)).
+  A related date,
+  time or timestamp field holding text that is not of its type refuses
+  the write with error 3
+  (the desktop reads it as an invalid date or as text, OpenMaker
+  Server's scripts as `?`; FileMaker copies a date field's text). What
+  FileMaker copies between other
+  types where one is a time or timestamp (Text, Number or Date into a
+  Time or Timestamp, a Time into a Timestamp and back, a Time or
+  Timestamp into a Number or Date) is unmeasured. Such a lookup keeps
+  its table writable: a miss behaves as for any lookup, an empty
+  related value as well except across files (where a match refuses, as
+  above), and a write that would copy a value refuses with 3.
+  Lookups of numbers into a date field keep the table read-only, and so
+  does Text into Date outside the local cases below
   ([#1944](https://github.com/OpenMaker-Dev/openmaker/issues/1944));
 - on the local desktop, a Text lookup (`0x00000400`) through one
   unsorted equality from a Number with a non-replacing auto-enter

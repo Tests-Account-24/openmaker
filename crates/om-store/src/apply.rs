@@ -202,6 +202,27 @@ pub struct GroupRow {
     pub kind: GroupKind,
 }
 
+/// The pages open groups hold together (format section 4.8), added with
+/// a check: rows a state gives that hold more than a count holds are
+/// malformed, never a total that overflows or wraps.
+pub fn groups_held(groups: &[(u64, GroupRow)]) -> Result<u64, Error> {
+    groups.iter().try_fold(0u64, |total, (_, g)| {
+        total.checked_add(g.held).ok_or(Error::Malformed(
+            "open groups that hold more pages than a count holds",
+        ))
+    })
+}
+
+#[cfg(test)]
+thread_local! {
+    /// What a group's opening records as the pages it holds, in place of
+    /// what it holds: a test's way to write a state with the group rows a
+    /// sender could forge (the store's tests of a copy's install and of an
+    /// open).
+    pub(crate) static FORGED_HELD: std::cell::Cell<Option<u64>> =
+        const { std::cell::Cell::new(None) };
+}
+
 /// What an entry does to the space its groups hold (format section 4.8),
 /// read from the state and the entry before it is applied: an opening
 /// entry holds pages for the group's end, and a staged group's part for
@@ -796,6 +817,35 @@ impl<'s, S: PageStore + ?Sized> StoreTree<'s, S> {
         Ok(out)
     }
 
+    /// Calls `f` with each file's id, in order, one at a time, without
+    /// reading its row.
+    pub fn each_file_id(&self, mut f: impl FnMut(u64) -> Result<(), Error>) -> Result<(), Error> {
+        self.each_child(&[seg(keys::FILES)], |segment, _| {
+            if segment.len() != 8 {
+                return Err(Error::Malformed("a file's id"));
+            }
+            f(be64(&segment))
+        })
+    }
+
+    /// Calls `f` with each open group's id and row, in order, one at a
+    /// time.
+    pub fn each_group(
+        &self,
+        mut f: impl FnMut(u64, GroupRow) -> Result<(), Error>,
+    ) -> Result<(), Error> {
+        self.each_child(&[seg(keys::GROUPS), seg(keys::GROUP_ROWS)], |segment, _| {
+            if segment.len() != 8 {
+                return Err(Error::Malformed("a group's id"));
+            }
+            let id = be64(&segment);
+            let row = self
+                .group(id)?
+                .ok_or(Error::Malformed("a group's row without what it holds"))?;
+            f(id, row)
+        })
+    }
+
     /// The open groups that declared a path in file `file`, by id.
     pub fn groups_in(&self, file: u64) -> Result<Vec<u64>, Error> {
         let mut out = Vec::new();
@@ -1356,7 +1406,7 @@ pub fn group_space<S: PageStore + ?Sized>(
         Payload::Empty => {
             let groups = state.groups()?;
             GroupSpace {
-                draw: groups.iter().map(|(_, g)| g.held).sum(),
+                draw: groups_held(&groups)?,
                 ends: !groups.is_empty(),
                 ..GroupSpace::default()
             }
@@ -1479,6 +1529,8 @@ fn plan_group<S: PageStore + ?Sized>(
             let files = files_of(paths);
             plan_declared(id, paths, &files, plan);
             let end = end_pages(store, id, &files, GroupKind::Staged)?;
+            #[cfg(test)]
+            let end = FORGED_HELD.with(|f| f.get()).unwrap_or(end);
             (
                 None,
                 GroupRow {

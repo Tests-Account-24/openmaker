@@ -5817,3 +5817,3026 @@ fn a_member_s_leaving_outlasts_a_crash_at_every_step() {
     }
     assert!(seen.iter().all(|n| *n > 0), "{seen:?}");
 }
+
+/// The payloads of a state to copy: a file, then changes to it, some with
+/// values long enough to spill to overflow pages.
+fn copy_payloads(n: u64) -> Vec<(u64, Payload)> {
+    let mut out = vec![(
+        1,
+        Payload::File(FileEvent::Added {
+            name: b"copied".to_vec(),
+            flags: 0,
+            page0: vec![7; 16],
+        }),
+    )];
+    for i in 2..=n {
+        let mut edits = Vec::new();
+        for k in 0..6u64 {
+            let len = if (i + k) % 7 == 0 { 5_000 } else { 300 };
+            let path = vec![b"r".to_vec(), ((i * 6 + k) % 40).to_be_bytes().to_vec()];
+            edits.push(Edit::leaf(path, vec![(i + k) as u8; len]));
+        }
+        let change = Change {
+            edits,
+            ..Change::default()
+        };
+        out.push((1, Payload::Change(change)));
+    }
+    out
+}
+
+/// A member store on its own disk holding `payloads`, committed, published
+/// and checkpointed.
+fn copy_member(seed: u64, payloads: &[(u64, Payload)]) -> (Sim, Arc<dyn Fs>, Store) {
+    let sim = Sim::new(seed);
+    let fs: Arc<dyn Fs> = Arc::new(sim.fs());
+    Store::create_member(fs.clone(), &sim.random(), CONFIG).unwrap();
+    let (mut store, _) = Store::open_member(fs.clone(), CONFIG, Fencing::Kept).unwrap();
+    for (file, payload) in payloads {
+        store.propose(1, *file, payload).unwrap();
+        let durable = store.flush_member(0).unwrap();
+        store.set_committed(durable.index).unwrap();
+        store.publish(durable.index).unwrap();
+    }
+    store.checkpoint_member().unwrap();
+    (sim, fs, store)
+}
+
+/// Every page of every tree of `store`'s newest version reads back,
+/// checked against the hash its parent holds.
+fn trees_whole(store: &Store) -> Result<u64, String> {
+    use crate::page::PageStore;
+    let mut pages = 0;
+    for (name, root) in store.pages.trees() {
+        let mut stack = vec![(root.page, root.hash)];
+        while let Some((n, h)) = stack.pop() {
+            let page = store
+                .pages
+                .read_fresh(n, &h)
+                .map_err(|f| format!("tree {name}, page {n}: {f}"))?;
+            pages += 1;
+            stack.extend(page.references());
+        }
+    }
+    Ok(pages)
+}
+
+/// Runs a copy of `leader`'s state into `member` by hand, each request
+/// answered within `bytes`, and installs it.
+fn copy_state(
+    leader: &mut Store,
+    member: &mut Store,
+    bytes: u64,
+) -> Result<Option<copy::Installed>, WriteError> {
+    let to = member.server();
+    let offered = leader.offer_state(to, 1, 1)?.expect("a checkpoint to pin");
+    assert!(member.begin_state_copy(offered.at, offered.trees, offered.pages, offered.digest)?);
+    for _ in 0..10_000 {
+        let want = member.state_want().unwrap();
+        let give = leader.give_state(to, 1, &want, bytes).unwrap();
+        let Some((_, complete)) = member.take_state(&give)? else {
+            return Ok(None);
+        };
+        if complete {
+            return member.install_state();
+        }
+    }
+    panic!("the copy did not end");
+}
+
+/// A member copies its leader's state (section 7.5, "State, as built"):
+/// with nothing in common, and holding an older state of the same log,
+/// whose unchanged pages it keeps. Either way it ends with the leader's
+/// root hashes, every page whole, its log beginning after the installed
+/// entry, and opens again on the installed state.
+#[test]
+fn a_member_installs_its_leader_s_state_and_opens_on_it() {
+    let payloads = copy_payloads(60);
+    for common in [0usize, 40] {
+        let (_, _, mut leader) = copy_member(61, &payloads);
+        let (_, fs, mut member) = copy_member(62, &payloads[..common]);
+        let before = trees_whole(&member).unwrap();
+        let installed = copy_state(&mut leader, &mut member, 16 << 10)
+            .unwrap()
+            .expect("installed");
+        assert_eq!(installed.at.index, 60);
+        assert!(!installed.kept_log);
+        assert_eq!(member.root_hashes(), leader.root_hashes());
+        let pages = trees_whole(&member).unwrap();
+        assert!(pages > before, "{pages} pages, {before} before");
+        assert_eq!(member.log_base().index, 60);
+        assert_eq!(member.published().index, 60);
+        assert_eq!(member.committed_position(), 60);
+        assert_eq!(
+            member.checkpoints().len(),
+            1,
+            "the older checkpoint retired"
+        );
+        let hashes = member.root_hashes();
+        drop(member);
+        let (member, _) = Store::open_member(fs, CONFIG, Fencing::Kept).unwrap();
+        assert_eq!(member.published().index, 60);
+        assert_eq!(member.root_hashes(), hashes);
+        trees_whole(&member).unwrap();
+    }
+}
+
+/// A member whose log runs past the leader's: `common` entries of
+/// `payloads` committed and published, then `own` entries of its own
+/// (other values than its leader's), flushed and never committed.
+fn member_with_tail(
+    seed: u64,
+    payloads: &[(u64, Payload)],
+    common: usize,
+    own: u64,
+) -> (Sim, Arc<dyn Fs>, Store) {
+    let (sim, fs, mut store) = copy_member(seed, &payloads[..common]);
+    for k in 0..own {
+        let change = Change {
+            edits: vec![Edit::leaf(
+                vec![b"own".to_vec(), k.to_be_bytes().to_vec()],
+                vec![0xee; 200],
+            )],
+            ..Change::default()
+        };
+        store.propose(1, 1, &Payload::Change(change)).unwrap();
+        store.flush_member(common as u64).unwrap();
+    }
+    (sim, fs, store)
+}
+
+/// A member that holds its leader's log through `held`, durable, its
+/// committed and published entry at `common`.
+fn member_holding(
+    seed: u64,
+    payloads: &[(u64, Payload)],
+    common: usize,
+    held: usize,
+) -> (Sim, Arc<dyn Fs>, Store) {
+    let (sim, fs, mut store) = copy_member(seed, &payloads[..common]);
+    for (file, payload) in &payloads[common..held] {
+        store.propose(1, *file, payload).unwrap();
+        store.flush_member(common as u64).unwrap();
+    }
+    (sim, fs, store)
+}
+
+/// A copy and its install outlast a crash at every disk call (format
+/// section 6.8), under every fate of what was not flushed, in each shape of
+/// a member's log: it ends before the installed entry; it runs past it with
+/// the member's own entries, its marker past it; it holds it (kept). The
+/// member opens on its old state or on the installed one, each whole, with
+/// the root hashes of its entry, and both are reached in each shape; an
+/// open after a crash between the install's checkpoint and its last update
+/// of `state` finishes the install by the record `state` holds.
+#[test]
+fn a_copy_and_its_install_outlast_a_crash_at_every_disk_call() {
+    let payloads = copy_payloads(40);
+    // The leader: entries 1 to 40, its newest checkpoint at 30.
+    let leader = || {
+        let (sim, fs, mut l) = copy_member(71, &payloads[..30]);
+        for (file, payload) in &payloads[30..40] {
+            l.propose(1, *file, payload).unwrap();
+            let d = l.flush_member(0).unwrap();
+            l.set_committed(d.index).unwrap();
+            l.publish(d.index).unwrap();
+        }
+        (sim, fs, l)
+    };
+    let new = {
+        let (_, _, l) = copy_member(71, &payloads[..30]);
+        l.root_hashes()
+    };
+    type Build = fn(&[(u64, Payload)]) -> (Sim, Arc<dyn Fs>, Store);
+    let shapes: [(&str, Build, bool); 3] = [
+        (
+            "its log ends before the state",
+            |p| copy_member(72, &p[..12]),
+            false,
+        ),
+        (
+            "its own log runs past the state",
+            |p| member_with_tail(72, p, 12, 28),
+            false,
+        ),
+        (
+            "its log holds the state",
+            |p| member_holding(72, p, 12, 40),
+            true,
+        ),
+    ];
+    for (name, build, kept) in shapes {
+        let (old, steps) = {
+            let (_, _, mut l) = leader();
+            let (sim, _, mut member) = build(&payloads);
+            let old = member.root_hashes();
+            let begin = sim.steps();
+            let installed = copy_state(&mut l, &mut member, 16 << 10).unwrap().unwrap();
+            assert_eq!(installed.kept_log, kept, "{name}");
+            (old, sim.steps() - begin)
+        };
+        let mut seen = [0u64; 2];
+        let mut finished = 0;
+        for step in 1..=steps {
+            for fates in [Fates::KeepAll, Fates::LoseAll, Fates::Drawn] {
+                let (_, _, mut l) = leader();
+                let (sim, fs, mut member) = build(&payloads);
+                sim.set_crash_fates(fates);
+                sim.place(sim.steps() + step, Fault::Crash);
+                let r = copy_state(&mut l, &mut member, 16 << 10);
+                assert!(
+                    !matches!(r, Ok(Some(_))),
+                    "{name}, step {step}: installed through a crash"
+                );
+                drop(member);
+                sim.restart();
+                sim.set_crash_fates(Fates::Drawn);
+                // The record of an install `state` holds before the open.
+                let recorded = crate::state::copies_in(&sim.durable(crate::state::FILE).unwrap())
+                    .iter()
+                    .flatten()
+                    .max_by_key(|(number, _)| *number)
+                    .is_some_and(|(_, v)| v.install.is_some());
+                let (member, _) = Store::open_member(fs, CONFIG, Fencing::Kept)
+                    .unwrap_or_else(|e| panic!("{name}, step {step}, {fates:?}: {e}"));
+                let hashes = member.root_hashes();
+                let at = member.published().index;
+                trees_whole(&member)
+                    .unwrap_or_else(|e| panic!("{name}, step {step}, {fates:?}: {e}"));
+                assert_eq!(
+                    member.log.state().values().install,
+                    None,
+                    "{name}, step {step}"
+                );
+                match at {
+                    12 => assert_eq!(hashes, old, "{name}, step {step}"),
+                    30 => {
+                        assert_eq!(hashes, new, "{name}, step {step}");
+                        if !kept {
+                            assert_eq!(member.log_base().index, 30, "{name}, step {step}");
+                        }
+                        finished += u64::from(recorded);
+                    }
+                    _ => panic!("{name}, step {step}, {fates:?}: opened at {at}"),
+                }
+                seen[usize::from(at == 30)] += 1;
+            }
+        }
+        assert!(seen.iter().all(|n| *n > 0), "{name}: {seen:?}");
+        assert!(
+            finished > 0,
+            "{name}: no open finished an install: {seen:?}"
+        );
+    }
+}
+
+/// An install that fails before its checkpoint leaves no record that an
+/// open would obey (format section 6.8; the second review by experiment's
+/// A7). A read of a new root fails at the install's read-back, and the
+/// install drops the copy. The member then appends the leader's entries 13
+/// to 40 itself, checkpoints at 30 (the state's own entry) and restarts: it
+/// opens at 40 with every entry. So it does with the record left in place
+/// (`consensus::Plant::RecordLeftOnFailure`), and with a restart right
+/// after the failure, since the record names a checkpoint number that no
+/// other checkpoint carries. Planted with that number shared too
+/// (`consensus::Plant::InstallNumberShared`), the member's own checkpoint
+/// at 30 matches the record, and the open finishes an install that never
+/// took effect: it comes up at 30, out of repair, having lost 31 to 40,
+/// which were committed.
+#[test]
+fn a_failed_install_leaves_no_record_a_later_checkpoint_can_match() {
+    let payloads = copy_payloads(40);
+    // A member with its copy complete.
+    let copied = |plant: Option<CopyPlant>| {
+        let (_, _, mut leader) = copy_member(97, &payloads[..30]);
+        let (sim, fs, mut member) = copy_member(98, &payloads[..12]);
+        if let Some(plant) = plant {
+            member.plant_copy(plant);
+        }
+        let to = member.server();
+        let offered = leader.offer_state(to, 1, 1).unwrap().unwrap();
+        assert!(member
+            .begin_state_copy(offered.at, offered.trees, offered.pages, offered.digest)
+            .unwrap());
+        assert!(walk_copy(&leader, &mut member, 1, 16 << 10, &mut |_| ()));
+        (sim, fs, member)
+    };
+    // The install reads its staged state before its record; the first
+    // read after those is a new root's read-back: found by placing the
+    // failure ever later until the staged state reads whole.
+    let after_staged = (1..200)
+        .find(|k| {
+            let (sim, _, mut member) = copied(None);
+            sim.place(sim.steps() + k, Fault::FailRead);
+            assert!(member.install_state().unwrap().is_none());
+            member.copy_refusals().is_empty()
+        })
+        .expect("a read after the staged state's");
+    let run = |plant: Option<CopyPlant>, restart_first: bool| {
+        let (sim, fs, mut member) = copied(plant);
+        sim.place(sim.steps() + after_staged, Fault::FailRead);
+        assert!(
+            member.install_state().unwrap().is_none(),
+            "the install failed"
+        );
+        assert!(member.copy_refusals().is_empty());
+        assert_eq!(sim.fired().get(&Fault::FailRead).copied(), Some(1));
+        let left = member.log.state().values().install.is_some();
+        let mut member = if restart_first {
+            drop(member);
+            sim.restart();
+            Store::open_member(fs.clone(), CONFIG, Fencing::Kept)
+                .unwrap()
+                .0
+        } else {
+            member
+        };
+        // The member catches up by itself, its own checkpoint at 30.
+        for (file, payload) in &payloads[12..40] {
+            member.propose(1, *file, payload).unwrap();
+            let d = member.flush_member(0).unwrap();
+            member.set_committed(d.index).unwrap();
+            member.publish(d.index).unwrap();
+            if d.index == 30 {
+                member.checkpoint_member().unwrap();
+            }
+        }
+        assert_eq!(member.published().index, 40);
+        drop(member);
+        sim.restart();
+        let (member, _) = Store::open_member(fs, CONFIG, Fencing::Kept).unwrap();
+        let after = (
+            member.published().index,
+            member.durable_entry().0,
+            member.repair_record().is_some(),
+            member.log.state().values().install.is_some(),
+        );
+        (left, after)
+    };
+    let whole = (40, 40, false, false);
+    assert_eq!(run(None, false), (false, whole));
+    assert_eq!(run(Some(CopyPlant::RecordLeft), false), (true, whole));
+    assert_eq!(run(Some(CopyPlant::RecordLeft), true), (true, whole));
+    // Planted: the stale record obeyed, 31 to 40 lost out of repair.
+    assert_eq!(
+        run(Some(CopyPlant::NumberShared), false),
+        (true, (30, 30, false, false))
+    );
+}
+
+/// The store opens one way or another after a crash in an install and
+/// damage to its log after it (format section 6.8; the second review by
+/// experiment's finding 1). At every disk call of a copy and install that
+/// leaves its record in `state`, power lost with nothing lost, the log's
+/// last batch is damaged before the next open.
+/// - A record that keeps the log is settled before the log is judged, so
+///   the open that fails on the damage points to the acceptance, the plan
+///   is made, and the acceptance opens the store, on the installed
+///   checkpoint among the cases; the next open opens it again, no record
+///   left.
+/// - A record that discards the log is finished by the plain open, which
+///   never reads that log; a plan or an acceptance of damage to it is
+///   refused, saying so.
+#[test]
+fn a_damaged_log_after_a_crash_in_its_install_still_opens() {
+    let payloads = copy_payloads(40);
+    let leader = || copy_member(75, &payloads[..30]).2;
+    let damage_last_batch = |sim: &Sim| {
+        let (path, at) = sim
+            .image()
+            .into_iter()
+            .filter(|(p, _)| p.starts_with(crate::log::FOLDER))
+            .filter_map(|(p, b)| {
+                let b = b?;
+                let at = b.windows(8).rposition(|w| w == b"OMBATCH\0")?;
+                Some((p, at))
+            })
+            .max()
+            .unwrap();
+        sim.damage(&path, at as u64, 8).unwrap();
+    };
+    let recorded = |sim: &Sim| {
+        crate::state::copies_in(&sim.durable(crate::state::FILE).unwrap())
+            .iter()
+            .flatten()
+            .any(|(_, v)| v.install.is_some())
+    };
+    let calls = |build: &dyn Fn() -> (Sim, Arc<dyn Fs>, Store)| {
+        let mut l = leader();
+        let (sim, _, mut member) = build();
+        let begin = sim.steps();
+        copy_state(&mut l, &mut member, 16 << 10).unwrap().unwrap();
+        sim.steps() - begin
+    };
+    // Each crash point that leaves a record: the disk, the log damaged.
+    let disks = |build: &dyn Fn() -> (Sim, Arc<dyn Fs>, Store)| {
+        let mut out = Vec::new();
+        for step in 1..=calls(build) {
+            let mut l = leader();
+            let (sim, fs, mut member) = build();
+            sim.set_crash_fates(Fates::KeepAll);
+            sim.place(sim.steps() + step, Fault::Crash);
+            let _ = copy_state(&mut l, &mut member, 16 << 10);
+            drop(member);
+            sim.restart();
+            sim.set_crash_fates(Fates::Drawn);
+            if recorded(&sim) {
+                damage_last_batch(&sim);
+                out.push((step, sim, fs));
+            }
+        }
+        out
+    };
+    let new = leader().root_hashes();
+    // Keeps its log: entries 13 to 40 held, 12 committed.
+    let mut plan_of_keep = None;
+    let mut accepted_new = 0;
+    for (step, _sim, fs) in disks(&|| member_holding(76, &payloads, 12, 40)) {
+        if let Err(e) = Store::open_member(fs.clone(), CONFIG, Fencing::Kept) {
+            assert!(
+                matches!(e, OpenError::LogDamaged(_)),
+                "kept, step {step}: {e}"
+            );
+            let plan = Store::plan_damage(fs.clone(), CONFIG)
+                .unwrap_or_else(|e| panic!("kept, step {step}: the plan: {e}"));
+            let (accepted, _) = Store::accept_damage(fs.clone(), CONFIG, &plan)
+                .unwrap_or_else(|e| panic!("kept, step {step}: the acceptance: {e}"));
+            // On the installed checkpoint, at 30, its kept entries after.
+            let newest = accepted.checkpoints().iter().map(|c| c.entry.index).max();
+            accepted_new += u64::from(newest == Some(30));
+            drop(accepted);
+            plan_of_keep.get_or_insert(plan);
+        }
+        let (member, _) = Store::open_member(fs, CONFIG, Fencing::Kept)
+            .unwrap_or_else(|e| panic!("kept, step {step}: {e}"));
+        assert_eq!(
+            member.log.state().values().install,
+            None,
+            "kept, step {step}"
+        );
+        trees_whole(&member).unwrap_or_else(|e| panic!("kept, step {step}: {e}"));
+    }
+    assert!(
+        accepted_new > 0,
+        "no acceptance came up on the installed state"
+    );
+    let plan = plan_of_keep.unwrap();
+    // Discards its log: entries 13 to 20 held past its checkpoint at 12,
+    // short of the state, so that damage to its last batch can be given up.
+    let mut refused = 0;
+    for (step, _sim, fs) in disks(&|| member_holding(76, &payloads, 12, 20)) {
+        match Store::plan_damage(fs.clone(), CONFIG) {
+            Err(OpenError::Refused(why)) => {
+                assert_eq!(why, DISCARDS_UNREAD, "discarded, step {step}");
+                let accepted = Store::accept_damage(fs.clone(), CONFIG, &plan);
+                assert!(
+                    matches!(&accepted, Err(OpenError::Refused(w)) if *w == DISCARDS_UNREAD),
+                    "discarded, step {step}: {:?}",
+                    accepted.as_ref().err()
+                );
+                let (member, _) = Store::open_member(fs, CONFIG, Fencing::Kept)
+                    .unwrap_or_else(|e| panic!("discarded, step {step}: {e}"));
+                assert_eq!(member.root_hashes(), new, "discarded, step {step}");
+                refused += 1;
+            }
+            _ => {
+                // The record named no checkpoint on disk: the open clears it
+                // and judges the old log, the acceptance its damage.
+                if Store::open_member(fs.clone(), CONFIG, Fencing::Kept).is_err() {
+                    let plan = Store::plan_damage(fs.clone(), CONFIG)
+                        .unwrap_or_else(|e| panic!("discarded, step {step}: the plan: {e}"));
+                    drop(
+                        Store::accept_damage(fs.clone(), CONFIG, &plan)
+                            .unwrap_or_else(|e| panic!("discarded, step {step}: {e}")),
+                    );
+                }
+                let (member, _) = Store::open_member(fs, CONFIG, Fencing::Kept)
+                    .unwrap_or_else(|e| panic!("discarded, step {step}: {e}"));
+                assert_eq!(member.log.state().values().install, None);
+            }
+        }
+    }
+    assert!(
+        refused > 0,
+        "no disk with a discard record and its checkpoint"
+    );
+}
+
+/// What the durable page file's superblock slots hold: the newest
+/// checkpoint's number, how many slots hold a copy of it, and how many hold
+/// a copy of an older one.
+fn superblock_slots(sim: &Sim) -> (u64, usize, usize) {
+    let copies = crate::pagefile::superblocks_in(&sim.durable(crate::pagefile::FILE).unwrap());
+    let newest = copies.iter().flatten().map(|sb| sb.number).max().unwrap();
+    let mine = copies.iter().flatten().filter(|sb| sb.number == newest);
+    let older = copies.iter().flatten().filter(|sb| sb.number < newest);
+    (newest, mine.count(), older.count())
+}
+
+/// The checkpoint number of the install the newest valid copy of `state`
+/// on the device records.
+fn install_recorded(sim: &Sim) -> Option<u64> {
+    crate::state::copies_in(&sim.durable(crate::state::FILE).unwrap())
+        .iter()
+        .flatten()
+        .max_by_key(|(number, _)| *number)
+        .and_then(|(_, v)| v.install)
+        .map(|i| i.checkpoint)
+}
+
+/// The shapes of a member's log under an install of a state at 30: it ends
+/// at 12, before the state; it runs past the state with 28 entries of the
+/// member's own; it holds the leader's 13 to 40 (kept).
+type Shape = (
+    &'static str,
+    fn(&[(u64, Payload)]) -> (Sim, Arc<dyn Fs>, Store),
+);
+const INSTALL_SHAPES: [Shape; 3] = [
+    ("its log ends before the state", |p| {
+        copy_member(82, &p[..12])
+    }),
+    ("its own log runs past the state", |p| {
+        member_with_tail(82, p, 12, 28)
+    }),
+    ("its log holds the state", |p| member_holding(82, p, 12, 40)),
+];
+
+/// From an install until the member's next checkpoint of its own, the
+/// install's checkpoint is the member's only one, however the install
+/// ended (format section 6.8; the third review by experiment's finding 1).
+/// The install of a state at 30 is cut at every disk call of its copy and
+/// install: power lost under every fate, or a write or a flush that fails.
+/// Where the next open comes up on the installed state, the member
+/// acknowledges entries after it (31 to 35; the shape that keeps its log
+/// holds them), and then the install's checkpoint is damaged: 4 bytes in
+/// each of its superblock copies, or 16 bytes of its first meta stream
+/// page. Every disk ends as the same damage ends after an install that ran
+/// whole: the open refused, the plan its message names refused, no
+/// approval offered, so that no route gives up an entry. Before the open
+/// did the install's step 4 too, a cut from the install's first superblock
+/// copy to the end of its step 4 left the older checkpoint as a fallback
+/// that the discarded log no longer leads from, and the route the messages
+/// name brought the member up at 13 out of repair, its entries 13 to 35
+/// given up.
+#[test]
+fn damage_to_an_install_s_checkpoint_ends_as_after_a_whole_install_however_it_was_cut() {
+    let payloads = copy_payloads(40);
+    let (_, _, mut leader) = copy_member(81, &payloads[..30]);
+    let acknowledge = |member: &mut Store| {
+        if member.durable_entry().0 < 35 {
+            for (file, payload) in &payloads[30..35] {
+                member.propose(1, *file, payload).unwrap();
+                member.flush_member(30).unwrap();
+            }
+        }
+    };
+    // The newest checkpoint damaged: both copies of its superblock, or the
+    // first page of its meta stream.
+    let damage = |sim: &Sim, superblocks: bool| {
+        let file = crate::pagefile::FILE;
+        let copies = crate::pagefile::superblocks_in(&sim.durable(file).unwrap());
+        let newest = copies.iter().flatten().map(|sb| sb.number).max().unwrap();
+        let slots: Vec<usize> = (0..crate::pagefile::SLOTS)
+            .filter(|&s| copies[s].is_some_and(|sb| sb.number == newest))
+            .collect();
+        if superblocks {
+            for s in &slots {
+                sim.damage(file, (s * crate::pagefile::SLOT + 40) as u64, 4)
+                    .unwrap();
+            }
+        } else {
+            let meta = copies[slots[0]].unwrap().meta.0;
+            sim.damage(file, meta * crate::page::PAGE_SIZE as u64 + 64, 16)
+                .unwrap();
+        }
+    };
+    // What the routes the messages name make of a disk: the open; when it
+    // fails, the plan of damage; a plan made, its acceptance, then the
+    // member's open.
+    let end = |fs: &Arc<dyn Fs>| -> String {
+        let open = match Store::open_member(fs.clone(), CONFIG, Fencing::Kept) {
+            Ok((m, _)) => {
+                return format!(
+                    "opened at {}, durable {}",
+                    m.published().index,
+                    m.durable_entry().0
+                )
+            }
+            Err(e) => e,
+        };
+        let approval = matches!(&open, OpenError::Pages(e) if e.give_up().is_some());
+        let plan = match Store::plan_damage(fs.clone(), CONFIG) {
+            Ok(plan) => plan,
+            Err(e) => {
+                return format!("refused: {open}; the plan refused: {e}; approval: {approval}")
+            }
+        };
+        if let Err(e) = Store::accept_damage(fs.clone(), CONFIG, &plan) {
+            return format!("refused: {open}; planned, the acceptance refused: {e}");
+        }
+        match Store::open_member(fs.clone(), CONFIG, Fencing::Kept) {
+            Ok((m, _)) => format!(
+                "refused: {open}; accepted: up at {}, durable {}, committed {}, repair {:?}",
+                m.published().index,
+                m.durable_entry().0,
+                m.committed_position(),
+                m.repair_record()
+            ),
+            Err(e) => format!("refused: {open}; accepted, then refused: {e}"),
+        }
+    };
+    let ends = |sim: &Sim| -> [String; 2] {
+        [true, false].map(|superblocks| {
+            let fork = sim.fork();
+            damage(&fork, superblocks);
+            end(&(Arc::new(fork.fs()) as Arc<dyn Fs>))
+        })
+    };
+    let cuts = [
+        (Fault::Crash, Fates::KeepAll),
+        (Fault::Crash, Fates::LoseAll),
+        (Fault::Crash, Fates::Drawn),
+        (Fault::FailWrite, Fates::Drawn),
+        (Fault::FailFlush, Fates::Drawn),
+    ];
+    let mut differ = Vec::new();
+    for (name, build) in INSTALL_SHAPES {
+        // The install whole: its calls, and the end of each damage.
+        let (calls, whole) = {
+            let (sim, _, mut member) = build(&payloads);
+            let begin = sim.steps();
+            copy_state(&mut leader, &mut member, 16 << 10)
+                .unwrap()
+                .unwrap();
+            let calls = sim.steps() - begin;
+            acknowledge(&mut member);
+            drop(member);
+            sim.restart();
+            (calls, ends(&sim))
+        };
+        for e in &whole {
+            assert!(
+                e.starts_with("refused") && e.ends_with("approval: false"),
+                "{name}: after a whole install: {e}"
+            );
+        }
+        let mut on_installed = 0;
+        for call in 1..=calls {
+            for (fault, fates) in cuts {
+                let (sim, fs, mut member) = build(&payloads);
+                sim.set_crash_fates(fates);
+                sim.place(sim.steps() + call, fault);
+                let _ = copy_state(&mut leader, &mut member, 16 << 10);
+                sim.unplace(fault);
+                drop(member);
+                sim.restart();
+                sim.set_crash_fates(Fates::Drawn);
+                let (mut member, _) = Store::open_member(fs, CONFIG, Fencing::Kept)
+                    .unwrap_or_else(|e| panic!("{name}, call {call}, {fault:?} {fates:?}: {e}"));
+                if member.published().index != 30 {
+                    continue;
+                }
+                on_installed += 1;
+                acknowledge(&mut member);
+                drop(member);
+                sim.restart();
+                for (got, want) in ends(&sim).iter().zip(&whole) {
+                    if got != want {
+                        differ.push(format!("{name}, call {call}, {fault:?} {fates:?}: {got}"));
+                    }
+                }
+            }
+        }
+        assert!(on_installed > 0, "{name}: no cut install took effect");
+    }
+    assert!(differ.is_empty(), "{}", differ.join("\n"));
+}
+
+/// The open that finishes an install outlasts a crash at every disk call
+/// of its own (format section 6.8), under every fate of what was not
+/// flushed, for an install that discards its log and one that keeps it.
+/// The install is cut after both copies of its checkpoint's superblock,
+/// before its step 4, so that both copies of the older checkpoint are
+/// still on disk; the open that finishes it is cut at each of its calls;
+/// and the next open comes up on the installed state, whole, with no
+/// record left and the install's checkpoint the only one on disk. Cuts
+/// land inside the open's step 4 and between it and the log's step, the
+/// record still in `state`.
+#[test]
+fn the_open_that_finishes_an_install_outlasts_a_crash_at_every_disk_call() {
+    let payloads = copy_payloads(40);
+    let (_, _, mut leader) = copy_member(81, &payloads[..30]);
+    let new = leader.root_hashes();
+    for (name, build) in [INSTALL_SHAPES[0], INSTALL_SHAPES[2]] {
+        let kept = name == INSTALL_SHAPES[2].0;
+        let calls = {
+            let (sim, _, mut member) = build(&payloads);
+            let begin = sim.steps();
+            copy_state(&mut leader, &mut member, 16 << 10)
+                .unwrap()
+                .unwrap();
+            sim.steps() - begin
+        };
+        let disk = (1..=calls)
+            .find_map(|call| {
+                let (sim, _, mut member) = build(&payloads);
+                sim.set_crash_fates(Fates::KeepAll);
+                sim.place(sim.steps() + call, Fault::Crash);
+                let _ = copy_state(&mut leader, &mut member, 16 << 10);
+                drop(member);
+                sim.restart();
+                sim.set_crash_fates(Fates::Drawn);
+                let (newest, mine, older) = superblock_slots(&sim);
+                (install_recorded(&sim) == Some(newest) && mine == 2 && older == 2).then_some(sim)
+            })
+            .unwrap_or_else(|| panic!("{name}: no cut between the checkpoint and step 4"));
+        // The open's calls, whole.
+        let calls = {
+            let fork = disk.fork();
+            let begin = fork.steps();
+            let (member, _) =
+                Store::open_member(Arc::new(fork.fs()), CONFIG, Fencing::Kept).unwrap();
+            assert_eq!(member.published().index, 30, "{name}");
+            drop(member);
+            fork.steps() - begin
+        };
+        let (mut inside, mut between) = (0, 0);
+        for call in 1..=calls {
+            for fates in [Fates::KeepAll, Fates::LoseAll, Fates::Drawn] {
+                let sim = disk.fork();
+                let fs: Arc<dyn Fs> = Arc::new(sim.fs());
+                sim.set_crash_fates(fates);
+                sim.place(sim.steps() + call, Fault::Crash);
+                drop(Store::open_member(fs.clone(), CONFIG, Fencing::Kept));
+                sim.unplace(Fault::Crash);
+                sim.restart();
+                sim.set_crash_fates(Fates::Drawn);
+                let (_, _, older) = superblock_slots(&sim);
+                if install_recorded(&sim).is_some() && fates != Fates::Drawn {
+                    inside += u64::from(older == 1);
+                    between += u64::from(older == 0);
+                }
+                let at = format!("{name}, call {call}, {fates:?}");
+                let (member, _) = Store::open_member(fs, CONFIG, Fencing::Kept)
+                    .unwrap_or_else(|e| panic!("{at}: {e}"));
+                assert_eq!(member.published().index, 30, "{at}");
+                assert_eq!(member.root_hashes(), new, "{at}");
+                trees_whole(&member).unwrap_or_else(|e| panic!("{at}: {e}"));
+                assert_eq!(member.log.state().values().install, None, "{at}");
+                assert_eq!(
+                    member.checkpoints().len(),
+                    1,
+                    "{at}: the older checkpoint kept"
+                );
+                if kept {
+                    assert_eq!(member.durable_entry().0, 40, "{at}");
+                } else {
+                    assert_eq!(member.log_base().index, 30, "{at}");
+                }
+                drop(member);
+                let (_, mine, older) = superblock_slots(&sim);
+                assert_eq!((mine, older), (2, 0), "{at}: the slots after the open");
+            }
+        }
+        assert!(
+            inside > 0 && between > 0,
+            "{name}: {inside} cuts inside the open's step 4, {between} between it and the log's \
+             step"
+        );
+    }
+}
+
+/// An open whose newest checkpoint lies past what the copy of `state` it
+/// reads covers, with no install recorded, is not taken for an install: a
+/// member that wrote entries 19 to 25 in one batch, acknowledged them and
+/// checkpointed at 21, then lost that batch with the newest copy of
+/// `state`, fails to open as before state transfer (coming up in repair
+/// there is #1227's), rather than discarding its log and forgetting what
+/// it acknowledged.
+#[test]
+fn a_checkpoint_past_the_marker_with_no_install_recorded_is_not_finished() {
+    // The disk: entries 1 to 18 one batch each, 19 to 25 in one batch,
+    // acknowledged, a checkpoint at 21; then the newest copy of `state`
+    // (marker 25) damaged, and the batch of 19 to 25 with it: its header is
+    // the last in the log.
+    let disk = || {
+        let payloads = copy_payloads(18);
+        let sim = Sim::new(73);
+        let fs: Arc<dyn Fs> = Arc::new(sim.fs());
+        Store::create_member(fs.clone(), &sim.random(), CONFIG).unwrap();
+        let (mut store, _) = Store::open_member(fs.clone(), CONFIG, Fencing::Kept).unwrap();
+        for (file, payload) in &payloads {
+            store.propose(1, *file, payload).unwrap();
+            let d = store.flush_member(0).unwrap();
+            store.set_committed(d.index).unwrap();
+            store.publish(d.index).unwrap();
+        }
+        // Small, so that the batch fits in the open segment: one marker
+        // advance, to 25 with 21 committed, in one slot of `state`; the
+        // other keeps 18.
+        for i in 19..=25u8 {
+            let change = Change {
+                edits: vec![Edit::leaf(vec![b"s".to_vec(), vec![i]], vec![i; 8])],
+                ..Change::default()
+            };
+            store.propose(1, 1, &Payload::Change(change)).unwrap();
+        }
+        store.flush_member(21).unwrap();
+        store.publish(21).unwrap();
+        store.checkpoint_member().unwrap();
+        assert_eq!(
+            store.checkpoints().iter().map(|c| c.entry.index).max(),
+            Some(21)
+        );
+        drop(store);
+        let markers: Vec<u64> = crate::state::copies_in(&sim.durable(crate::state::FILE).unwrap())
+            .iter()
+            .flatten()
+            .map(|(_, v)| v.marker.index)
+            .collect();
+        assert!(
+            markers.contains(&18) && markers.contains(&25),
+            "{markers:?}"
+        );
+        damage_newest_state(&sim);
+        let (path, at) = sim
+            .image()
+            .into_iter()
+            .filter(|(p, _)| p.starts_with(crate::log::FOLDER))
+            .filter_map(|(p, b)| {
+                let b = b?;
+                let at = b.windows(8).rposition(|w| w == b"OMBATCH\0")?;
+                Some((p, at))
+            })
+            .max()
+            .unwrap();
+        sim.damage(&path, at as u64, 8).unwrap();
+        sim.restart();
+        (sim, fs)
+    };
+    let (_sim, fs) = disk();
+    let opened = Store::open_member(fs, CONFIG, Fencing::Kept);
+    assert!(
+        matches!(
+            &opened,
+            Err(OpenError::LogDamaged(_)) | Err(OpenError::Log(_))
+        ),
+        "{:?}",
+        opened
+            .as_ref()
+            .map(|(s, _)| (s.published().index, s.repair_record()))
+    );
+    // Planted (`consensus::Plant::InstallFinishedByShape`), the rule gives
+    // way: an open that takes the shape for an install comes up out of
+    // repair at 21, having forgotten 22 to 25, which it acknowledged.
+    let (_sim, fs) = disk();
+    let planted = Store::open_member(fs, CONFIG, Fencing::InstallByShape)
+        .map(|(s, _)| (s.published().index, s.repair_record()));
+    assert_eq!(
+        planted.as_ref().ok(),
+        Some(&(21, None)),
+        "the planted open: {:?}",
+        planted.as_ref().err()
+    );
+}
+
+/// The cost of a copy (section 7.5, "State, as built"), between two
+/// simulated disks: a leader's state of `OM_COPY_MB` megabytes (300 by
+/// default), its last 2% of entries changes to values spread over the
+/// whole key range, copied to a member with nothing in common and to one
+/// holding the state before those changes; the pages given and kept, the
+/// bytes and the time; and what the leader's pin keeps while the leader
+/// changes 2% more and checkpoints twice. A measurement:
+/// `cargo test --release -p om-store --lib copy_cost -- --ignored --nocapture`.
+#[test]
+#[ignore = "a measurement: run in release, OM_COPY_MB to size"]
+fn copy_cost() {
+    use std::time::Instant;
+    const BIG: Config = Config {
+        log: log::Config {
+            segment_size: 64 << 20,
+            max_payload: 48 << 10,
+        },
+        pages: pagefile::Config {
+            cache_bytes: 64 << 20,
+            dirty_budget: 4096,
+            reserve: 32,
+            growth: 1024,
+        },
+    };
+    let mb: u64 = std::env::var("OM_COPY_MB")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(300);
+    // Changes of eight values of 3,900 bytes each, keys `k * 8` on: about
+    // 31 KB of tree a change. `salt` changes the values, not the keys.
+    let change = |k: u64, salt: u64| {
+        let edits = (0..8u64)
+            .map(|j| {
+                let n = k * 8 + j;
+                let mut v = vec![0u8; 3_900];
+                for (i, b) in v.iter_mut().enumerate() {
+                    *b = ((n ^ salt).wrapping_mul(2_654_435_761) >> (i % 24)) as u8 ^ i as u8;
+                }
+                Edit::leaf(vec![b"v".to_vec(), n.to_be_bytes().to_vec()], v)
+            })
+            .collect();
+        Payload::Change(Change {
+            edits,
+            ..Change::default()
+        })
+    };
+    let entries = mb * 1024 / 31;
+    let updates = entries * 2 / 100;
+    // Entry `k`: a change of new keys, then, past `entries`, a change of
+    // values over keys spread across the whole range.
+    let nth = |k: u64, salt: u64| {
+        if k < entries {
+            change(k, 0)
+        } else {
+            change((k - entries) * 49 % entries, salt)
+        }
+    };
+    let build = |seed: u64, upto: u64| {
+        let sim = Sim::new(seed);
+        let fs: Arc<dyn Fs> = Arc::new(sim.fs());
+        Store::create_member(fs.clone(), &sim.random(), BIG).unwrap();
+        let (mut s, _) = Store::open_member(fs, BIG, Fencing::Kept).unwrap();
+        s.propose(
+            1,
+            1,
+            &Payload::File(FileEvent::Added {
+                name: b"big".to_vec(),
+                flags: 0,
+                page0: vec![7; 16],
+            }),
+        )
+        .unwrap();
+        let d = s.flush_member(0).unwrap();
+        s.set_committed(d.index).unwrap();
+        s.publish(d.index).unwrap();
+        for k in 0..upto {
+            s.propose(1, 1, &nth(k, 1)).unwrap();
+            if k % 16 == 15 || k + 1 == upto {
+                let d = s.flush_member(0).unwrap();
+                s.set_committed(d.index).unwrap();
+                s.publish(d.index).unwrap();
+            }
+            if k % 512 == 511 {
+                s.checkpoint_member().unwrap();
+            }
+        }
+        s.checkpoint_member().unwrap();
+        (sim, s)
+    };
+    let started = Instant::now();
+    let (_lsim, mut leader) = build(81, entries + updates);
+    let pages = leader.trees_whole().unwrap();
+    eprintln!(
+        "the leader: {entries} entries, {pages} pages of trees ({} MB), built in {:.1} s",
+        pages * 16 / 1024,
+        started.elapsed().as_secs_f64()
+    );
+    for (name, common) in [("nothing in common", 0), ("before the 2% changes", entries)] {
+        let (_msim, mut member) = build(82, common);
+        let to = member.server();
+        let offered = leader.offer_state(to, 1, 1).unwrap().unwrap();
+        assert!(member
+            .begin_state_copy(offered.at, offered.trees, offered.pages, offered.digest)
+            .unwrap());
+        let (mut given, mut bytes, mut answers) = (0u64, 0u64, 0u64);
+        let started = Instant::now();
+        loop {
+            let want = member.state_want().unwrap();
+            let give = leader.give_state(to, 1, &want, 1 << 20).unwrap();
+            answers += 1;
+            given += give.pages.len() as u64;
+            bytes += give.pages.iter().map(|(_, r)| r.len() as u64).sum::<u64>();
+            let (_, complete) = member.take_state(&give).unwrap().unwrap();
+            if complete {
+                break;
+            }
+        }
+        let (received, kept) = member.copying.as_ref().unwrap().counts();
+        let held = member.copying.as_ref().unwrap().memory();
+        let serving = leader.serving[&to].memory();
+        let walked = started.elapsed().as_secs_f64();
+        let started = Instant::now();
+        member.install_state().unwrap().unwrap();
+        let installed = started.elapsed().as_secs_f64();
+        assert_eq!(member.root_hashes(), leader.root_hashes());
+        eprintln!(
+            "{name}: {given} pages given ({} MB of regions) in {answers} answers, {received} \
+             received, {kept} places kept, of {pages}; the walk {walked:.1} s, the install \
+             {installed:.1} s; memory held by the copy before its install {} KB on the member \
+             ({} bytes a page received), {} bytes on the leader; {} pages declared",
+            bytes >> 20,
+            held >> 10,
+            held / received.max(1),
+            serving,
+            offered.pages
+        );
+        leader.unpin(None);
+    }
+    // What a pin keeps: the leader pins its newest checkpoint, changes 2%
+    // more over keys spread across the range, and checkpoints twice.
+    let to = [9u8; 16];
+    leader.offer_state(to, 2, 1).unwrap().unwrap();
+    for k in 0..updates {
+        leader.propose(1, 1, &nth(entries + k, 2)).unwrap();
+        if k % 16 == 15 {
+            let d = leader.flush_member(0).unwrap();
+            leader.set_committed(d.index).unwrap();
+            leader.publish(d.index).unwrap();
+        }
+    }
+    let d = leader.flush_member(0).unwrap();
+    leader.set_committed(d.index).unwrap();
+    leader.publish(d.index).unwrap();
+    leader.checkpoint_member().unwrap();
+    leader.checkpoint_member().unwrap();
+    leader.pages.reclaim(usize::MAX);
+    let pinned = leader.pages.space();
+    leader.unpin(None);
+    leader.checkpoint_member().unwrap();
+    leader.pages.reclaim(usize::MAX);
+    let unpinned = leader.pages.space();
+    eprintln!(
+        "the pin: with it, {} pages dying and {} free of {}; without it, {} dying and {} free \
+         of {}",
+        pinned.dying, pinned.free, pinned.end, unpinned.dying, unpinned.free, unpinned.end
+    );
+}
+
+/// What a leader sends a member that copies its state is input from the
+/// network (section 7.5, "State, as built"; AGENTS.md rule 6): the member
+/// takes no row out of order and no page it did not ask for, none whose
+/// bytes do not hash to what its parent names, of an unknown format, of a
+/// level the store does not allow or other than one below its parent's, or
+/// of the wrong kind for its place, and an empty or short region; none of
+/// it panics, and the copy then completes from honest answers and installs
+/// the leader's state. The leader answers no place its pinned state does
+/// not have: a tree past the table, a step past a page's references, a
+/// path longer than any tree.
+#[test]
+fn a_copy_takes_nothing_hostile_and_answers_no_place_the_pin_does_not_hold() {
+    use crate::copy::{Give, Place, Row, Want, MAX_PATH};
+    let payloads = copy_payloads(40);
+    let (_, _, mut leader) = copy_member(91, &payloads);
+    let (_, _, mut member) = copy_member(92, &payloads[..5]);
+    let to = member.server();
+    let offered = leader.offer_state(to, 1, 1).unwrap().unwrap();
+    // More trees than a page file holds: no copy.
+    assert!(!member
+        .begin_state_copy(
+            offered.at,
+            crate::pagefile::MAX_TREES as u32 + 1,
+            offered.pages,
+            offered.digest
+        )
+        .unwrap());
+    assert!(member
+        .begin_state_copy(offered.at, offered.trees, offered.pages, offered.digest)
+        .unwrap());
+    let honest = |leader: &Store, member: &Store| {
+        leader
+            .give_state(to, 1, &member.state_want().unwrap(), 16 << 10)
+            .unwrap()
+    };
+    // The rows: one ahead of its turn and one past the table are refused;
+    // the first row, after the one ahead of it, is taken.
+    let rows = honest(&leader, &member).rows;
+    assert!(rows.len() >= 2);
+    let mut swapped = rows.clone();
+    swapped.swap(0, 1);
+    let mut taken = member
+        .take_state(&Give {
+            rows: swapped,
+            pages: vec![],
+        })
+        .unwrap()
+        .unwrap()
+        .0;
+    assert_eq!((taken.new, taken.refused), (1, 1));
+    let past = Row {
+        index: offered.trees + 3,
+        ..rows[0].clone()
+    };
+    taken = member
+        .take_state(&Give {
+            rows: vec![past],
+            pages: vec![],
+        })
+        .unwrap()
+        .unwrap()
+        .0;
+    assert_eq!((taken.new, taken.refused), (0, 1));
+    member
+        .take_state(&Give {
+            rows,
+            pages: vec![],
+        })
+        .unwrap();
+    // The roots, then the pages under one, each altered.
+    let give = honest(&leader, &member);
+    let (place, region) = give.pages[0].clone();
+    let altered = |at: usize, xor: u8| {
+        let mut r = region.clone();
+        r[at] ^= xor;
+        r
+    };
+    let not_asked = Place {
+        tree: place.tree,
+        path: vec![0, 0, 0],
+    };
+    let mut hostile: Vec<(Place, Vec<u8>)> = vec![
+        (place.clone(), altered(region.len() - 1, 1)), // another hash
+        (place.clone(), altered(0, 2)),                // format version 3
+        (place.clone(), altered(2, 41)),               // another level
+        (place.clone(), altered(1, 1)),                // another kind
+        (place.clone(), Vec::new()),
+        (place.clone(), region[..20].to_vec()),
+        (not_asked, region.clone()),
+    ];
+    // A page deeper than the store allows: level 41.
+    let mut deep = region.clone();
+    deep[2] = 41;
+    hostile.push((place.clone(), deep));
+    taken = member
+        .take_state(&Give {
+            rows: vec![],
+            pages: hostile.clone(),
+        })
+        .unwrap()
+        .unwrap()
+        .0;
+    assert_eq!((taken.new, taken.refused), (0, hostile.len() as u64));
+    // A page given for a child place whose region is its parent's: the
+    // parent's level, not one below it.
+    member.take_state(&give).unwrap().unwrap();
+    let want = member.state_want().unwrap();
+    {
+        let child = want
+            .places
+            .iter()
+            .find(|p| !p.path.is_empty())
+            .expect("a place below a root to ask");
+        let parent = Place {
+            tree: child.tree,
+            path: child.path[..child.path.len() - 1].to_vec(),
+        };
+        let parent_region = leader
+            .give_state(
+                to,
+                1,
+                &Want {
+                    rows: None,
+                    places: vec![parent],
+                },
+                16 << 10,
+            )
+            .unwrap()
+            .pages
+            .remove(0)
+            .1;
+        let r = member
+            .take_state(&Give {
+                rows: vec![],
+                pages: vec![(child.clone(), parent_region)],
+            })
+            .unwrap()
+            .unwrap()
+            .0;
+        assert_eq!((r.new, r.refused), (0, 1));
+    }
+    // The leader answers no place its pinned state does not have.
+    let none = Want {
+        rows: None,
+        places: vec![
+            Place {
+                tree: offered.trees + 1,
+                path: vec![],
+            },
+            Place {
+                tree: 0,
+                path: vec![u16::MAX],
+            },
+            Place {
+                tree: 0,
+                path: vec![0; MAX_PATH + 1],
+            },
+        ],
+    };
+    assert!(leader
+        .give_state(to, 1, &none, 16 << 10)
+        .unwrap()
+        .pages
+        .is_empty());
+    assert!(
+        leader.give_state(to, 2, &none, 16 << 10).is_none(),
+        "another copy"
+    );
+    // Honest answers complete the copy.
+    for _ in 0..1_000 {
+        let give = honest(&leader, &member);
+        if member.take_state(&give).unwrap().unwrap().1 {
+            break;
+        }
+    }
+    member.install_state().unwrap().unwrap();
+    assert_eq!(member.root_hashes(), leader.root_hashes());
+    trees_whole(&member).unwrap();
+}
+
+/// A member that installed a state holds the room of the groups that state
+/// has open, as an open does (section 6.9): the entry that ends one, applied
+/// after the install, draws what it holds, and what the member's old state
+/// held for its own groups goes back.
+#[test]
+fn an_install_holds_the_room_of_the_groups_its_state_has_open() {
+    let mut payloads = copy_payloads(20);
+    let open = |id: u64, k: u8| {
+        Payload::Change(Change {
+            group: Some(crate::entry::Group {
+                id,
+                step: Step::Open(vec![GroupPath {
+                    file: 1,
+                    path: vec![b"g".to_vec(), vec![k]],
+                }]),
+            }),
+            edits: vec![Edit::leaf(
+                vec![b"g".to_vec(), vec![k], b"x".to_vec()],
+                vec![k; 3_000],
+            )],
+            ..Change::default()
+        })
+    };
+    // The leader's state has group 21 open; the member's has its own group
+    // 3 open, which the state it installs does not hold.
+    payloads.push((1, open(21, 9)));
+    let (_, _, mut leader) = copy_member(95, &payloads);
+    let mut mine = payloads[..2].to_vec();
+    mine.push((1, open(3, 4)));
+    let (_, _, mut member) = copy_member(96, &mine);
+    copy_state(&mut leader, &mut member, 16 << 10)
+        .unwrap()
+        .expect("installed");
+    let held = member.space().groups;
+    // The leader closes group 21; the member takes and applies the close.
+    let close = Payload::Change(Change {
+        group: Some(crate::entry::Group {
+            id: 21,
+            step: Step::Close,
+        }),
+        ..Change::default()
+    });
+    let wire = leader.propose(1, 1, &close).unwrap();
+    let d = leader.flush_member(0).unwrap();
+    leader.set_committed(d.index).unwrap();
+    leader.publish(d.index).unwrap();
+    member.append_wire(&[wire]).unwrap();
+    let d = member.flush_member(0).unwrap();
+    member.set_committed(d.index).unwrap();
+    member.publish(d.index).unwrap();
+    assert_eq!(member.root_hashes(), leader.root_hashes());
+    assert!(held > 0, "the installed state's open group holds no room");
+    assert_eq!(member.space().groups, 0, "held {held} before the close");
+}
+
+/// A copy dropped gives back every page it took (section 7.5, "State, as
+/// built"): 50 copies abandoned after a few answers, each replaced by the
+/// next or dropped, leave the member's page file holding none, promising
+/// what it promised before, and no larger than after the first. Planted
+/// (`consensus::Plant::CopyPagesKept`), the rule gives way: the pages stay
+/// held and the file grows.
+#[test]
+fn abandoned_copies_give_back_every_page_they_took() {
+    let payloads = copy_payloads(30);
+    let run = |plant: Option<CopyPlant>| {
+        let (_, _, mut leader) = copy_member(97, &payloads);
+        let (_, _, mut member) = copy_member(98, &payloads[..3]);
+        if let Some(plant) = plant {
+            member.plant_copy(plant);
+        }
+        let to = member.server();
+        let before = member.space();
+        let mut after_first = None;
+        for n in 1..=50u64 {
+            let offered = leader.offer_state(to, n, 1).unwrap().unwrap();
+            assert!(member
+                .begin_state_copy(offered.at, offered.trees, offered.pages, offered.digest)
+                .unwrap());
+            for _ in 0..1 + n % 3 {
+                let want = member.state_want().unwrap();
+                let give = leader.give_state(to, n, &want, 16 << 10).unwrap();
+                member.take_state(&give).unwrap();
+            }
+            if n % 2 == 0 {
+                member.drop_state_copy();
+            }
+            after_first.get_or_insert(member.space().end);
+        }
+        member.drop_state_copy();
+        (before, after_first.unwrap(), member.space())
+    };
+    let (before, first, after) = run(None);
+    assert_eq!(
+        (after.held, after.promised),
+        (0, before.promised),
+        "{after:?}"
+    );
+    assert_eq!(after.end, first, "{after:?}");
+    let (_, first, after) = run(Some(CopyPlant::PagesKept));
+    assert!(after.held > 0 && after.end > first, "planted: {after:?}");
+}
+
+/// A copy asks for no more pages than its offer declares, and a state that
+/// cannot fit is refused before anything is asked (section 7.5, "State, as
+/// built"). A leader that declares only a page per tree has the copy
+/// dropped as soon as the member would ask for more, every page it took
+/// given back; at the edge, a count of exactly the pages the copy asks
+/// for completes, and one fewer is dropped; one that declares more pages
+/// than the member's disk can hold gets no copy, the page file as it was.
+/// Planted (`consensus::Plant::CopyUncapped`), the copy asks past the
+/// declared count and completes.
+#[test]
+fn a_copy_asks_for_no_more_pages_than_its_offer_declares() {
+    let payloads = copy_payloads(40);
+    // `declared` picks the count from the offer's trees and pages.
+    let run = |plant: Option<CopyPlant>, declared: &dyn Fn(u64, u64) -> u64| {
+        let (_, _, mut leader) = copy_member(95, &payloads);
+        let (_, _, mut member) = copy_member(96, &payloads[..5]);
+        if let Some(plant) = plant {
+            member.plant_copy(plant);
+        }
+        let before = member.space();
+        let to = member.server();
+        let offered = leader.offer_state(to, 1, 1).unwrap().unwrap();
+        assert!(offered.pages > u64::from(offered.trees));
+        let declared = declared(u64::from(offered.trees), offered.pages);
+        assert!(member
+            .begin_state_copy(offered.at, offered.trees, declared, offered.digest)
+            .unwrap());
+        for _ in 0..10_000 {
+            let Some(want) = member.state_want() else {
+                return (false, member.space(), before, 0);
+            };
+            let give = leader.give_state(to, 1, &want, 16 << 10).unwrap();
+            match member.take_state(&give).unwrap() {
+                None => return (false, member.space(), before, 0),
+                Some((_, true)) => {
+                    let received = member.copying.as_ref().unwrap().counts().0;
+                    return (true, member.space(), before, received);
+                }
+                Some(_) => {}
+            }
+        }
+        panic!("the copy neither completed nor was dropped");
+    };
+    // The edge: the pages a whole copy asks for.
+    let (complete, _, _, asked) = run(None, &|_, pages| pages);
+    assert!(complete && asked > 1);
+    assert!(run(None, &|_, _| asked).0, "exactly the pages asked for");
+    let (complete, after, before, _) = run(None, &|_, _| asked - 1);
+    assert!(!complete, "one fewer");
+    assert_eq!((after.held, after.promised), (0, before.promised));
+    let (complete, after, before, _) = run(None, &|trees, _| trees);
+    assert!(!complete);
+    assert_eq!(
+        (after.held, after.promised),
+        (0, before.promised),
+        "{after:?}"
+    );
+    let (complete, _, _, _) = run(Some(CopyPlant::Uncapped), &|trees, _| trees);
+    assert!(complete, "planted: the copy did not complete");
+    // More than the member's disk holds: refused, nothing taken or grown.
+    let (_, _, mut leader) = copy_member(95, &payloads);
+    let (sim, _, mut member) = copy_member(96, &payloads[..5]);
+    let used: u64 = sim
+        .image()
+        .into_iter()
+        .filter_map(|(_, b)| b.map(|b| b.len() as u64))
+        .sum();
+    sim.set_capacity(used + 64 * 16_384);
+    let before = member.space();
+    let to = member.server();
+    let offered = leader.offer_state(to, 1, 1).unwrap().unwrap();
+    assert!(!member
+        .begin_state_copy(
+            offered.at,
+            offered.trees,
+            offered.pages + 10_000,
+            offered.digest
+        )
+        .unwrap());
+    let after = member.space();
+    assert_eq!(
+        (after.end, after.held, after.promised),
+        (before.end, 0, before.promised)
+    );
+    // Within its room, the same offer as declared copies and installs.
+    sim.set_capacity(used + (offered.pages + 4_096) * 16_384);
+    copy_state(&mut leader, &mut member, 16 << 10)
+        .unwrap()
+        .expect("installed");
+    assert_eq!(member.root_hashes(), leader.root_hashes());
+}
+
+/// Every page a copy keeps of the member's own is read from the device and
+/// checked before it is kept (section 7.5): a kept page damaged on the
+/// member's disk before the copy is asked for instead, and the installed
+/// trees read back whole. Planted (`consensus::Plant::KeptUnchecked`), the
+/// rule gives way: the damaged page is kept, and a tree of the installed
+/// state fails to read.
+#[test]
+fn a_kept_page_that_fails_its_check_is_asked_for() {
+    let payloads = copy_payloads(40);
+    // The pages a copy keeps of a member that holds the first 38.
+    let kept = {
+        let (_, _, mut leader) = copy_member(99, &payloads);
+        let (_, _, mut member) = copy_member(100, &payloads[..38]);
+        let to = member.server();
+        let offered = leader.offer_state(to, 1, 1).unwrap().unwrap();
+        assert!(member
+            .begin_state_copy(offered.at, offered.trees, offered.pages, offered.digest)
+            .unwrap());
+        loop {
+            let want = member.state_want().unwrap();
+            let give = leader.give_state(to, 1, &want, 16 << 10).unwrap();
+            if member.take_state(&give).unwrap().unwrap().1 {
+                break;
+            }
+        }
+        member.copy_kept_pages()
+    };
+    assert!(!kept.is_empty());
+    let run = |plant: Option<CopyPlant>| {
+        let (_, _, mut leader) = copy_member(99, &payloads);
+        let (sim, _, mut member) = copy_member(100, &payloads[..38]);
+        if let Some(plant) = plant {
+            member.plant_copy(plant);
+        }
+        let n = kept[kept.len() / 2];
+        sim.damage(pagefile::FILE, n * 16_384 + 64, 4).unwrap();
+        copy_state(&mut leader, &mut member, 16 << 10)
+            .unwrap()
+            .expect("installed");
+        assert_eq!(member.root_hashes(), leader.root_hashes());
+        trees_whole(&member)
+    };
+    run(None).unwrap();
+    let planted = run(Some(CopyPlant::KeptUnchecked));
+    assert!(planted.is_err(), "planted: {planted:?}, kept {kept:?}");
+}
+
+/// The digest of a table `rows` of a state at `at`, as a sender whose
+/// digest is of its own table computes it.
+fn digest_of(at: EntryId, rows: &[crate::copy::Row]) -> Hash {
+    let count = rows.len() as u32;
+    let rows = rows.iter().map(|r| (&r.name, &r.hash));
+    crate::copy::table_digest(at, crate::page::FORMAT_VERSION, count, rows)
+}
+
+/// Walks a copy `member` has begun of `leader`'s state, copy number `copy`,
+/// each answer within `bytes` and passed through `change` first: whether
+/// it completed (the copy dropped otherwise).
+fn walk_copy(
+    leader: &Store,
+    member: &mut Store,
+    copy: u64,
+    bytes: u64,
+    change: &mut dyn FnMut(&mut crate::copy::Give),
+) -> bool {
+    let to = member.server();
+    for _ in 0..10_000 {
+        let want = member.state_want().unwrap();
+        let mut give = leader.give_state(to, copy, &want, bytes).unwrap();
+        change(&mut give);
+        let Some((_, complete)) = member.take_state(&give).unwrap() else {
+            return false;
+        };
+        if complete {
+            return true;
+        }
+    }
+    panic!("the copy did not end");
+}
+
+/// An install whose offer names another entry than its staged state's own
+/// last entry applied is refused before its record (format section 6.8,
+/// "Before step 0"; the fourth review by reading of #1896, finding 1). The
+/// offer's term, its hash or its index is changed within its bounds, every
+/// page honest:
+/// - by the leader, its digest computed over the entry it offers (a sender
+///   whose offer and table agree with each other and not with its state,
+///   which the digest does not hold against: section 7.1, "Trust"). The
+///   walk completes and the install is refused: the copy is dropped, the
+///   member's disk is byte for byte what it was before the install, and
+///   the member goes on: the honest offer then installs. Planted
+///   (`OfferUnchecked`), the member installs the state under the offer's
+///   entry, as `b413de041` did;
+/// - in flight, the offer's digest honest: the digest of the table the
+///   member took, over the entry it was offered, is not the offer's, and
+///   the copy is dropped as the first answer gives the table.
+#[test]
+fn an_install_offered_at_another_entry_than_its_state_s_is_refused_before_its_record() {
+    let payloads = copy_payloads(40);
+    let (_, _, mut leader) = copy_member(63, &payloads);
+    let honest = leader.offer_state([9; 16], 1, 1).unwrap().unwrap().at;
+    assert_eq!(honest.index, 40);
+    leader.unpin(None);
+    type Change = (&'static str, crate::copy::Forge);
+    let changes: [Change; 3] = [
+        ("term", |at, _| at.term += 1),
+        ("hash", |at, _| at.hash.0[7] ^= 0x10),
+        ("index", |at, _| at.index += 1),
+    ];
+    for (what, change) in changes {
+        // In flight: the digest drops the copy.
+        let (_, _, mut member) = copy_member(64, &payloads[..10]);
+        let to = member.server();
+        let mut offered = leader.offer_state(to, 1, 1).unwrap().unwrap();
+        change(&mut offered.at, &mut Vec::new());
+        assert!(member
+            .begin_state_copy(offered.at, offered.trees, offered.pages, offered.digest)
+            .unwrap());
+        assert!(!walk_copy(&leader, &mut member, 1, 16 << 10, &mut |_| ()));
+        let why = member.copy_drops().last().cloned().unwrap_or_default();
+        assert!(why.contains(crate::copy::TABLE_DIFFERS), "{what}: {why}");
+        leader.unpin(Some(to));
+        // The leader's own: the staged state refuses it.
+        for plant in [None, Some(CopyPlant::OfferUnchecked)] {
+            let (sim, _, mut member) = copy_member(64, &payloads[..10]);
+            if let Some(plant) = plant {
+                member.plant_copy(plant);
+            }
+            let to = member.server();
+            leader.forge_pins(Some(change));
+            let offered = leader.offer_state(to, 1, 1).unwrap().unwrap();
+            leader.forge_pins(None);
+            assert_ne!(offered.at, honest, "{what}");
+            assert!(member
+                .begin_state_copy(offered.at, offered.trees, offered.pages, offered.digest)
+                .unwrap());
+            assert!(walk_copy(&leader, &mut member, 1, 16 << 10, &mut |_| ()));
+            let image = sim.image();
+            let before = (member.published(), member.log_base(), member.root_hashes());
+            let installed = member.install_state().unwrap();
+            if plant.is_some() {
+                // `b413de041`'s install: the state under the offer's entry.
+                let installed = installed.expect("planted: installed");
+                assert_eq!(installed.at, offered.at, "{what}");
+                assert_eq!(member.log_base().index, offered.at.index, "{what}");
+                leader.unpin(Some(to));
+                continue;
+            }
+            assert_eq!(installed, None, "{what}");
+            assert!(sim.image() == image, "{what}: the disk changed");
+            assert_eq!(
+                (member.published(), member.log_base(), member.root_hashes()),
+                before,
+                "{what}"
+            );
+            assert!(member.stopped().is_none() && !member.copy_open(), "{what}");
+            assert_eq!(member.space().held, 0, "{what}: the copy's pages held");
+            let why = &member.copy_refusals()[0];
+            assert!(
+                why.contains("the state's own last entry applied"),
+                "{what}: {why}"
+            );
+            // The honest offer of the same state installs.
+            leader.unpin(Some(to));
+            let installed = copy_state(&mut leader, &mut member, 16 << 10)
+                .unwrap()
+                .expect("installed");
+            assert_eq!(installed.at, honest, "{what}");
+            assert_eq!(member.root_hashes(), leader.root_hashes(), "{what}");
+            leader.unpin(Some(to));
+        }
+    }
+}
+
+/// Walks a copy `member` has begun from a sender that gives `rows` as the
+/// table and answers the member's tree `k` with `leader`'s tree `map[k]`,
+/// its pages honest: a sender whose table and pages agree with each other
+/// but not with its store tree. Whether the copy completed.
+fn walk_mapped(leader: &Store, member: &mut Store, rows: &[crate::copy::Row], map: &[u32]) -> bool {
+    use crate::copy::{Give, Place, Want};
+    let to = member.server();
+    for _ in 0..10_000 {
+        let want = member.state_want().unwrap();
+        let mut give = Give::default();
+        if let Some(from) = want.rows {
+            give.rows = rows[from as usize..].to_vec();
+        }
+        for place in &want.places {
+            let theirs = Want {
+                rows: None,
+                places: vec![Place {
+                    tree: map[place.tree as usize],
+                    path: place.path.clone(),
+                }],
+            };
+            let given = leader.give_state(to, 1, &theirs, u64::MAX).unwrap();
+            for (_, region) in given.pages {
+                give.pages.push((place.clone(), region));
+            }
+        }
+        let Some((_, complete)) = member.take_state(&give).unwrap() else {
+            return false;
+        };
+        if complete {
+            return true;
+        }
+    }
+    panic!("the copy did not end");
+}
+
+/// A table of trees that names other trees than its staged state's store
+/// tree accounts for is refused before the install's record (format
+/// section 6.8, "Before step 0"; the fourth review by reading of #1896,
+/// finding 2). The state holds two trees, `file:1` and `store`:
+/// - a row's name changed, `file:1` to `file:3`, still in order, every
+///   page honest (pages are asked for by the table's position, so they all
+///   match). In flight, the digest drops the copy as the table is taken.
+///   By the leader, its digest computed over its own table (which the
+///   digest does not hold against: section 7.1, "Trust"): the walk
+///   completes, and the install is refused, the member's disk byte for
+///   byte as before, and the honest offer then installs. Planted
+///   (`TableUnchecked`), the member installs `file:3` with file 1's pages,
+///   as `b413de041` did, and the next change to file 1 finds no tree;
+/// - a sender whose table and pages agree with each other but not with its
+///   store tree: a row added (`file:7`, file 1's tree again) or left out
+///   (`file:1`): the walk completes and the install is refused the same
+///   way.
+#[test]
+fn a_table_that_names_other_trees_than_its_state_s_is_refused_before_its_record() {
+    use crate::copy::Row;
+    let payloads = copy_payloads(40);
+    let (_, _, mut leader) = copy_member(65, &payloads);
+    let probe = leader.offer_state([9; 16], 1, 1).unwrap().unwrap();
+    assert_eq!(probe.trees, 2);
+    leader.unpin(None);
+    let three = || TreeName::new(b"file:3".to_vec()).unwrap();
+    // In flight.
+    {
+        let (_, _, mut member) = copy_member(66, &payloads[..10]);
+        let to = member.server();
+        let offered = leader.offer_state(to, 1, 1).unwrap().unwrap();
+        assert!(member
+            .begin_state_copy(offered.at, offered.trees, offered.pages, offered.digest)
+            .unwrap());
+        let mut first = true;
+        assert!(!walk_copy(&leader, &mut member, 1, 16 << 10, &mut |give| {
+            if std::mem::take(&mut first) {
+                assert_eq!(give.rows[0].name.as_bytes(), b"file:1");
+                give.rows[0].name = three();
+            }
+        }));
+        let why = member.copy_drops().last().cloned().unwrap_or_default();
+        assert!(why.contains(crate::copy::TABLE_DIFFERS), "{why}");
+        leader.unpin(Some(to));
+    }
+    let rename: crate::copy::Forge = |_, trees| {
+        assert_eq!(trees[0].0.as_bytes(), b"file:1");
+        trees[0].0 = TreeName::new(b"file:3".to_vec()).unwrap();
+    };
+    for plant in [None, Some(CopyPlant::TableUnchecked)] {
+        let (sim, _, mut member) = copy_member(66, &payloads[..10]);
+        if let Some(plant) = plant {
+            member.plant_copy(plant);
+        }
+        let to = member.server();
+        leader.forge_pins(Some(rename));
+        let offered = leader.offer_state(to, 1, 1).unwrap().unwrap();
+        leader.forge_pins(None);
+        assert!(member
+            .begin_state_copy(offered.at, offered.trees, offered.pages, offered.digest)
+            .unwrap());
+        assert!(walk_copy(&leader, &mut member, 1, 16 << 10, &mut |_| ()));
+        let image = sim.image();
+        let installed = member.install_state().unwrap();
+        if plant.is_some() {
+            // `b413de041`'s install: file 1's tree under another name.
+            assert!(installed.is_some());
+            let names: Vec<_> = member.root_hashes().into_iter().map(|(n, _)| n).collect();
+            assert_eq!(names[0], three());
+            let change = copy_payloads(41).pop().unwrap().1;
+            member.propose(1, 1, &change).unwrap();
+            let d = member.flush_member(0).unwrap();
+            member.set_committed(d.index).unwrap();
+            let refused = member.publish(d.index).map(|_| ());
+            assert!(
+                matches!(&refused, Err(e) if e.to_string().contains("no tree")),
+                "{refused:?}"
+            );
+            leader.unpin(Some(to));
+            continue;
+        }
+        assert_eq!(installed, None);
+        assert!(sim.image() == image, "the disk changed");
+        assert!(member.stopped().is_none() && !member.copy_open());
+        let why = &member.copy_refusals()[0];
+        assert!(why.contains("file:1 among them"), "{why}");
+        leader.unpin(Some(to));
+        copy_state(&mut leader, &mut member, 16 << 10)
+            .unwrap()
+            .expect("installed");
+        assert_eq!(member.root_hashes(), leader.root_hashes());
+        leader.unpin(Some(to));
+    }
+    // A sender whose table and pages agree, and its store tree does not.
+    let rows = leader.root_hashes();
+    let row = |index: u32, name: &[u8], from: usize| Row {
+        index,
+        name: TreeName::new(name.to_vec()).unwrap(),
+        hash: rows[from].1,
+    };
+    let cases = [
+        (
+            "added",
+            vec![
+                row(0, b"file:1", 0),
+                row(1, b"file:7", 0),
+                row(2, b"store", 1),
+            ],
+            vec![0, 0, 1],
+        ),
+        ("left out", vec![row(0, b"store", 1)], vec![1]),
+    ];
+    for (what, table, map) in cases {
+        let (sim, _, mut member) = copy_member(67, &payloads[..10]);
+        let to = member.server();
+        let offered = leader.offer_state(to, 1, 1).unwrap().unwrap();
+        assert!(member
+            .begin_state_copy(
+                offered.at,
+                table.len() as u32,
+                offered.pages + 8,
+                digest_of(offered.at, &table)
+            )
+            .unwrap());
+        assert!(walk_mapped(&leader, &mut member, &table, &map), "{what}");
+        let image = sim.image();
+        assert_eq!(member.install_state().unwrap(), None, "{what}");
+        assert!(sim.image() == image, "{what}: the disk changed");
+        let why = &member.copy_refusals()[0];
+        assert!(why.contains("the table names"), "{what}: {why}");
+        leader.unpin(Some(to));
+    }
+}
+
+/// A row's root hash is bound to the state by the digest of the table the
+/// offer carries (section 7.5, "The offer"; the narrow re-check of #1896's
+/// round 4, its first case). On the 40/10 fixture the first answer's first
+/// row, `file:1`, reaches the member with its hash changed in flight:
+/// - to the member's own root of `file:1` at entry 10. The member keeps its
+///   own tree and asks for nothing of it, and the honest store tree of
+///   entry 40 passes both checks of the staged state;
+/// - by a bit, to a hash no page has.
+///
+/// Either way the first answer gives the whole table of two rows, its
+/// digest is not the offer's, and the copy is dropped then: nothing
+/// installed, nothing held, nothing on the disk changed since the copy
+/// began. The leader's next offer begins again from the first row and
+/// installs its state. Planted (`DigestUnchecked`, `d85fb9bcb`'s code),
+/// the first case installs entry 40 with file 1's tree of entry 10.
+#[test]
+fn a_row_s_root_hash_is_bound_to_its_state_by_the_table_s_digest() {
+    let payloads = copy_payloads(40);
+    let file1 = TreeName::new(b"file:1".to_vec()).unwrap();
+    let hash_of = |rows: Vec<(TreeName, Hash)>, name: &TreeName| {
+        rows.into_iter().find(|(n, _)| n == name).unwrap().1
+    };
+    type Change = fn(&mut Hash, Hash);
+    let cases: [(&str, Change); 2] = [
+        ("the member's own root", |h, own| *h = own),
+        ("a bit flipped", |h, _| h.0[0] ^= 1),
+    ];
+    for (k, (what, change)) in cases.into_iter().enumerate() {
+        // A bit flipped never completes planted: no page has that hash.
+        let plants: &[Option<CopyPlant>] = if k == 0 {
+            &[None, Some(CopyPlant::DigestUnchecked)]
+        } else {
+            &[None]
+        };
+        for &plant in plants {
+            let (_, _, mut leader) = copy_member(68, &payloads);
+            let (sim, _, mut member) = copy_member(69, &payloads[..10]);
+            if let Some(plant) = plant {
+                member.plant_copy(plant);
+            }
+            let own = hash_of(member.root_hashes(), &file1);
+            assert_ne!(own, hash_of(leader.root_hashes(), &file1));
+            let to = member.server();
+            let offered = leader.offer_state(to, 1, 1).unwrap().unwrap();
+            assert!(member
+                .begin_state_copy(offered.at, offered.trees, offered.pages, offered.digest)
+                .unwrap());
+            let image = sim.image();
+            let before = (member.published(), member.root_hashes());
+            let mut first = true;
+            let complete = walk_copy(&leader, &mut member, 1, 16 << 10, &mut |give| {
+                if std::mem::take(&mut first) {
+                    assert_eq!(give.rows.len(), 2, "{what}");
+                    assert_eq!(give.rows[0].name, file1, "{what}");
+                    change(&mut give.rows[0].hash, own);
+                }
+            });
+            if plant.is_some() {
+                // `d85fb9bcb`'s code: entry 40 with file 1's tree of 10.
+                assert!(complete, "planted: the copy did not complete");
+                let installed = member.install_state().unwrap().expect("planted: installed");
+                assert_eq!(installed.at, offered.at);
+                assert_eq!(hash_of(member.root_hashes(), &file1), own);
+                let store = TreeName::new(b"store".to_vec()).unwrap();
+                assert_eq!(
+                    hash_of(member.root_hashes(), &store),
+                    hash_of(leader.root_hashes(), &store)
+                );
+                continue;
+            }
+            assert!(!complete, "{what}: the copy completed");
+            let why = member.copy_drops().last().cloned().unwrap_or_default();
+            assert!(why.contains(crate::copy::TABLE_DIFFERS), "{what}: {why}");
+            assert!(!member.copy_open() && member.stopped().is_none(), "{what}");
+            assert_eq!((member.published(), member.root_hashes()), before, "{what}");
+            assert_eq!(member.space().held, 0, "{what}: the copy's pages held");
+            assert!(sim.image() == image, "{what}: the disk changed");
+            // The next offer begins again from the first row and installs.
+            leader.unpin(Some(to));
+            copy_state(&mut leader, &mut member, 16 << 10)
+                .unwrap()
+                .expect("installed");
+            assert_eq!(member.root_hashes(), leader.root_hashes(), "{what}");
+        }
+    }
+}
+
+/// The room an installed state's open groups hold is added with a check,
+/// before the install's record (format section 6.8, "Before step 0"; the
+/// fourth review by reading of #1896, finding 3). A leader's own state has
+/// two open groups whose rows hold `u64::MAX` and 1 pages and more, as a
+/// sender could forge them (`apply::FORGED_HELD`), every page and hash
+/// honest. The member's install is refused before its record, its disk
+/// byte for byte as before, and the member goes on. The leader, a store
+/// that holds such rows, fails to open with an error: `b413de041`'s open
+/// added them unchecked, which panics with overflow checks and wraps to
+/// zero without them.
+#[test]
+fn group_rows_whose_room_overflows_are_refused_at_an_install_and_fail_an_open() {
+    let payloads = copy_payloads(20);
+    let (sim, fs, mut leader) = copy_member(70, &payloads);
+    for (id, held) in [(21u64, u64::MAX), (22, 1)] {
+        let open = Payload::Change(Change {
+            group: Some(crate::entry::Group {
+                id,
+                step: Step::Open(vec![GroupPath {
+                    file: 1,
+                    path: vec![b"g".to_vec(), id.to_be_bytes().to_vec()],
+                }]),
+            }),
+            edits: vec![Edit::leaf(
+                vec![b"g".to_vec(), id.to_be_bytes().to_vec(), b"x".to_vec()],
+                vec![7; 100],
+            )],
+            ..Change::default()
+        });
+        crate::apply::FORGED_HELD.with(|f| f.set(Some(held)));
+        leader.propose(1, 1, &open).unwrap();
+        let d = leader.flush_member(0).unwrap();
+        leader.set_committed(d.index).unwrap();
+        leader.publish(d.index).unwrap();
+        crate::apply::FORGED_HELD.with(|f| f.set(None));
+    }
+    leader.checkpoint_member().unwrap();
+    let (msim, _, mut member) = copy_member(71, &payloads[..5]);
+    let to = member.server();
+    let offered = leader.offer_state(to, 1, 1).unwrap().unwrap();
+    assert_eq!(offered.trees, 4, "file:1, group:21, group:22, store");
+    assert!(member
+        .begin_state_copy(offered.at, offered.trees, offered.pages, offered.digest)
+        .unwrap());
+    assert!(walk_copy(&leader, &mut member, 1, 16 << 10, &mut |_| ()));
+    let image = msim.image();
+    let before = (member.published(), member.space().groups);
+    assert_eq!(member.install_state().unwrap(), None);
+    assert!(msim.image() == image, "the disk changed");
+    assert_eq!((member.published(), member.space().groups), before);
+    assert!(member.stopped().is_none() && !member.copy_open());
+    let why = &member.copy_refusals()[0];
+    assert!(why.contains("more pages than a count holds"), "{why}");
+    // The leader's own store holds the rows: its open fails, saying so.
+    drop(leader);
+    sim.restart();
+    let Err(e) = Store::open_member(fs, CONFIG, Fencing::Kept) else {
+        panic!("the open refused nothing");
+    };
+    let e = e.to_string();
+    assert!(e.contains("more pages than a count holds"), "{e}");
+}
+
+/// A member store whose log's segments are numbered from the second to
+/// last number, holding a file and two small changes, committed and
+/// published: its log has no number left for another segment.
+fn member_at_last_segment(seed: u64) -> (Sim, Arc<dyn Fs>, Store) {
+    let sim = Sim::new(seed);
+    let fs: Arc<dyn Fs> = Arc::new(sim.fs());
+    Store::create_member(fs.clone(), &sim.random(), CONFIG).unwrap();
+    {
+        let mut state = State::open(&*fs, fs.lock().unwrap()).unwrap();
+        assert_eq!(state.values().segments.count, 0);
+        state
+            .update(|v| {
+                v.segments = crate::state::Segments {
+                    first: u64::MAX - 1,
+                    count: 0,
+                }
+            })
+            .unwrap();
+    }
+    let (mut store, _) = Store::open_member(fs.clone(), CONFIG, Fencing::Kept).unwrap();
+    let small = |k: u8| {
+        Payload::Change(Change {
+            edits: vec![Edit::leaf(vec![b"s".to_vec(), vec![k]], vec![k; 50])],
+            ..Change::default()
+        })
+    };
+    let payloads = [
+        (1, copy_payloads(1).remove(0).1),
+        (1, small(1)),
+        (1, small(2)),
+    ];
+    for (file, payload) in &payloads {
+        store.propose(1, *file, payload).unwrap();
+        let d = store.flush_member(0).unwrap();
+        store.set_committed(d.index).unwrap();
+        store.publish(d.index).unwrap();
+    }
+    store.checkpoint_member().unwrap();
+    assert_eq!(store.log.segments().first, u64::MAX - 1);
+    (sim, fs, store)
+}
+
+/// Everything the log's discard needs is checked before the install's
+/// record (format section 6.8, "Before step 0"; the fourth review by
+/// reading of #1896, finding 4), so that no install writes its record,
+/// installs and retires the older checkpoint, and then fails its discard
+/// at every open:
+/// - a state offered at the log's last index (`MAX_INDEX`; the offer's
+///   entry is not compared with the state's, planted `OfferUnchecked`,
+///   since no state reaches that index): refused before the record, the
+///   member's disk byte for byte as before; one below it installs whole,
+///   and the member opens on it again;
+/// - a member whose log's segment numbers are spent: refused the same
+///   way. Planted (`DiscardUnchecked`, `b413de041`'s install), the install
+///   writes its record and checkpoint before its discard is refused, the
+///   store stops, and the open refuses it the same way.
+#[test]
+fn an_install_whose_discard_cannot_be_done_is_refused_before_its_record() {
+    use crate::log::MAX_INDEX;
+    let payloads = copy_payloads(40);
+    let (_, _, mut leader) = copy_member(72, &payloads);
+    let copied = |leader: &mut Store, member: &mut Store, index: Option<u64>| {
+        let to = member.server();
+        leader.unpin(Some(to));
+        let mut offered = leader.offer_state(to, 1, 1).unwrap().unwrap();
+        if let Some(index) = index {
+            // A sender whose digest is computed over the entry it offers.
+            offered.at.index = index;
+            let (_, table) = leader.pinned_table(to).unwrap();
+            let rows = table.iter().map(|(n, h)| (n, h));
+            let format = crate::page::FORMAT_VERSION;
+            offered.digest = crate::copy::table_digest(offered.at, format, offered.trees, rows);
+        }
+        assert!(member
+            .begin_state_copy(offered.at, offered.trees, offered.pages, offered.digest)
+            .unwrap());
+        assert!(walk_copy(leader, member, 1, 16 << 10, &mut |_| ()));
+    };
+    for index in [MAX_INDEX, MAX_INDEX - 1] {
+        let (sim, fs, mut member) = copy_member(73, &payloads[..10]);
+        member.plant_copy(CopyPlant::OfferUnchecked);
+        copied(&mut leader, &mut member, Some(index));
+        let image = sim.image();
+        let installed = member.install_state().unwrap();
+        if index == MAX_INDEX {
+            assert_eq!(installed, None);
+            assert!(sim.image() == image, "the disk changed");
+            assert!(member.stopped().is_none() && !member.copy_open());
+            let why = &member.copy_refusals()[0];
+            assert!(why.contains("the log is at its last index"), "{why}");
+            continue;
+        }
+        assert_eq!(installed.expect("installed").at.index, index);
+        drop(member);
+        sim.restart();
+        let (member, _) = Store::open_member(fs, CONFIG, Fencing::Kept).unwrap();
+        assert_eq!(member.published().index, index);
+    }
+    for plant in [None, Some(CopyPlant::DiscardUnchecked)] {
+        let (sim, fs, mut member) = member_at_last_segment(74);
+        if let Some(plant) = plant {
+            member.plant_copy(plant);
+        }
+        copied(&mut leader, &mut member, None);
+        let image = sim.image();
+        let installed = member.install_state();
+        if plant.is_none() {
+            assert_eq!(installed.unwrap(), None);
+            assert!(sim.image() == image, "the disk changed");
+            assert!(member.stopped().is_none() && !member.copy_open());
+            let why = &member.copy_refusals()[0];
+            assert!(why.contains("the segment numbers are spent"), "{why}");
+            continue;
+        }
+        // `b413de041`'s install: the record and the checkpoint written,
+        // then the discard refused, at the install and at every open.
+        let e = installed.expect_err("the discard refused").to_string();
+        assert!(e.contains("the segment numbers are spent"), "{e}");
+        assert!(member.stopped().is_some());
+        drop(member);
+        sim.restart();
+        let Err(e) = Store::open_member(fs, CONFIG, Fencing::Kept) else {
+            panic!("the open refused nothing");
+        };
+        let e = e.to_string();
+        assert!(e.contains("the segment numbers are spent"), "{e}");
+    }
+}
+
+/// The segment an install's discard begins is made before the install's
+/// record (format section 6.8, "Before step 0"; the fourth review by
+/// reading of #1896, a note): a member whose disk has room for the copy
+/// and less than one segment refuses the install, its `state` and page
+/// file byte for byte as before (the segment's file, made and not
+/// allocated, is left empty, and the log takes it later), and goes on.
+/// Planted (`DiscardUnchecked`, `b413de041`'s install), the install
+/// retires the older checkpoint before the segment's allocation fails,
+/// the store stops, and every open needs that segment again until the
+/// disk has room; with room, the open finishes the install.
+#[test]
+fn an_install_makes_its_log_s_next_segment_before_its_record() {
+    let payloads = copy_payloads(40);
+    let (_, _, mut leader) = copy_member(77, &payloads);
+    for plant in [None, Some(CopyPlant::DiscardUnchecked)] {
+        let (sim, fs, mut member) = copy_member(78, &payloads[..10]);
+        if let Some(plant) = plant {
+            member.plant_copy(plant);
+        }
+        let to = member.server();
+        leader.unpin(Some(to));
+        let offered = leader.offer_state(to, 1, 1).unwrap().unwrap();
+        assert!(member
+            .begin_state_copy(offered.at, offered.trees, offered.pages, offered.digest)
+            .unwrap());
+        assert!(walk_copy(&leader, &mut member, 1, 16 << 10, &mut |_| ()));
+        let image = sim.image();
+        let used: u64 = image
+            .iter()
+            .map(|(_, b)| b.as_ref().map_or(0, |b| b.len() as u64))
+            .sum();
+        sim.set_capacity(used + (16 << 10));
+        let installed = member.install_state();
+        if plant.is_none() {
+            assert_eq!(installed.unwrap(), None);
+            let after = sim.image();
+            for (path, bytes) in &image {
+                let now = after.iter().find(|(p, _)| p == path).map(|(_, b)| b);
+                assert_eq!(now, Some(bytes), "{path} changed");
+            }
+            for (path, bytes) in &after {
+                let new = !image.iter().any(|(p, _)| p == path);
+                assert!(
+                    !new || bytes.as_ref().is_some_and(|b| b.is_empty()),
+                    "{path} made"
+                );
+            }
+            assert!(member.stopped().is_none() && !member.copy_open());
+            let why = &member.copy_refusals()[0];
+            assert!(why.contains("the log's next segment"), "{why}");
+            continue;
+        }
+        // `b413de041`'s install: the older checkpoint retired, then the
+        // segment refused, at the install and at the open.
+        let e = installed.expect_err("the discard refused").to_string();
+        assert!(e.contains("full"), "{e}");
+        assert_eq!(member.checkpoints().len(), 1);
+        drop(member);
+        sim.restart();
+        let Err(e) = Store::open_member(fs.clone(), CONFIG, Fencing::Kept) else {
+            panic!("the open had room");
+        };
+        assert!(e.to_string().contains("full"), "{e}");
+        sim.set_capacity(u64::MAX);
+        let (member, _) = Store::open_member(fs, CONFIG, Fencing::Kept).unwrap();
+        assert_eq!(member.published().index, 40);
+    }
+}
+
+/// A failure the page file latches while a copy begins stops the store, as
+/// any latched failure does (the fourth review by reading of #1896, a
+/// note): the copy's first promise grows the member's page file, and the
+/// growth's allocation fails to write. `b413de041` dropped the copy and
+/// went on with a page file that refuses every later write.
+#[test]
+fn a_latched_failure_of_the_page_file_during_a_copy_stops_the_store() {
+    let payloads = copy_payloads(40);
+    let (_, _, mut leader) = copy_member(75, &payloads);
+    let (sim, _, mut member) = copy_member(76, &payloads[..2]);
+    let to = member.server();
+    let offered = leader.offer_state(to, 1, 1).unwrap().unwrap();
+    // A declared count past the member's file, so that the promise grows it.
+    let declared = offered.pages + 4 * member.space().end;
+    sim.place(sim.steps() + 1, Fault::FailWrite);
+    let begun = member.begin_state_copy(offered.at, offered.trees, declared, offered.digest);
+    assert_eq!(sim.fired().get(&Fault::FailWrite).copied(), Some(1));
+    assert!(begun.is_err(), "{begun:?}");
+    assert!(member
+        .stopped()
+        .is_some_and(|why| why.contains("page file failed")));
+    assert!(member
+        .begin_state_copy(offered.at, offered.trees, declared, offered.digest)
+        .is_err());
+}
+
+/// A failure the page file latches while a copy takes an answer's pages
+/// stops the store at that call (the fourth review by experiment of #1896,
+/// finding 2). The leader's state and the member's own hold values that
+/// spill to overflow pages, none in common, so the copy takes more pages
+/// than it set aside as it began, the rest a chunk at a time; it is walked
+/// one page an answer, and the growth of the member's page file for the
+/// first answer whose chunk needs one fails to write. (A copy's page write
+/// that fails latches nothing: nothing names the page, and the copy is
+/// dropped.) The next open works, on the member's own state. With
+/// `take_state`'s stop left out, the copy was dropped and the member went
+/// on with a page file that refuses every later write.
+#[test]
+fn a_latched_failure_of_the_page_file_as_a_copy_takes_its_pages_stops_the_store() {
+    // A file named `name`, then changes of six values of `byte` that spill
+    // to overflow pages each, through entry `n`.
+    let spilled = |n: u64, name: &[u8], byte: u8| {
+        let mut out = vec![(
+            1,
+            Payload::File(FileEvent::Added {
+                name: name.to_vec(),
+                flags: 0,
+                page0: vec![7; 16],
+            }),
+        )];
+        for i in 2..=n {
+            let edits = (0..6u64)
+                .map(|k| {
+                    let key = (i * 6 + k).to_be_bytes().to_vec();
+                    Edit::leaf(vec![b"v".to_vec(), key], vec![byte; 7_000])
+                })
+                .collect();
+            let change = Change {
+                edits,
+                ..Change::default()
+            };
+            out.push((1, Payload::Change(change)));
+        }
+        out
+    };
+    let payloads = spilled(40, b"copied", 0x11);
+    let mine = spilled(20, b"mine", 0x22);
+    let (_, _, mut leader) = copy_member(75, &payloads);
+    let begin = |leader: &mut Store| {
+        let (sim, fs, mut member) = copy_member(76, &mine);
+        let to = member.server();
+        leader.unpin(Some(to));
+        let offered = leader.offer_state(to, 1, 1).unwrap().unwrap();
+        assert!(member
+            .begin_state_copy(offered.at, offered.trees, offered.pages, offered.digest)
+            .unwrap());
+        (sim, fs, member)
+    };
+    // One page an answer.
+    let answer = |leader: &Store, member: &Store| {
+        let want = member.state_want().unwrap();
+        leader.give_state(member.server(), 1, &want, 1).unwrap()
+    };
+    // The first answer whose pages grow the member's page file.
+    let grows = {
+        let (_, _, mut member) = begin(&mut leader);
+        (0..)
+            .find(|_| {
+                let end = member.space().end;
+                let give = answer(&leader, &member);
+                let (_, complete) = member.take_state(&give).unwrap().unwrap();
+                assert!(!complete, "the copy completed with its page file as it was");
+                member.space().end > end
+            })
+            .unwrap()
+    };
+    let (sim, fs, mut member) = begin(&mut leader);
+    for _ in 0..grows {
+        let give = answer(&leader, &member);
+        member.take_state(&give).unwrap().unwrap();
+    }
+    let give = answer(&leader, &member);
+    sim.place(sim.steps() + 1, Fault::FailWrite);
+    let taken = member.take_state(&give);
+    assert_eq!(sim.fired().get(&Fault::FailWrite).copied(), Some(1));
+    assert!(taken.is_err(), "{taken:?}");
+    assert!(
+        member
+            .stopped()
+            .is_some_and(|why| why.contains("a copy's page file failed")),
+        "{:?}",
+        member.stopped()
+    );
+    assert!(member.take_state(&give).is_err());
+    drop(member);
+    sim.restart();
+    let (again, _) = Store::open_member(fs, CONFIG, Fencing::Kept).unwrap();
+    assert_eq!(again.published().index, 20);
+}
+
+/// A failure the page file latches during an install's checks stops the
+/// store there (the fourth review by experiment of #1896, finding 2). The
+/// leader's state has a group open whose row holds four times the pages of
+/// the member's file, and the member's own row of that group none, so
+/// `PageFile::hold_install` grows the member's page file before the
+/// install's record, and the growth fails to write. The member's log holds
+/// the state's entry and is kept, so the install makes no segment before
+/// its room. The refusal (`copy_refused`) stops the store with no record
+/// written, and the next open works, on the member's own state. With that
+/// stop left out, the copy was refused and the member went on with a page
+/// file that refuses every later write.
+#[test]
+fn a_latched_failure_of_the_page_file_during_an_install_s_checks_stops_the_store() {
+    let payloads = kept_log_payloads();
+    let (sim, fs, mut member) = kept_log_store(85, &payloads, 0, (12, 60, 12));
+    let held = 4 * member.space().end;
+    let (_, _, mut leader) = kept_log_store(84, &payloads, held, (40, 40, 40));
+    let to = member.server();
+    let offered = leader.offer_state(to, 1, 1).unwrap().unwrap();
+    assert!(member
+        .begin_state_copy(offered.at, offered.trees, offered.pages, offered.digest)
+        .unwrap());
+    assert!(walk_copy(&leader, &mut member, 1, 1 << 20, &mut |_| ()));
+    sim.place(sim.steps() + 1, Fault::FailWrite);
+    let installed = member.install_state();
+    assert_eq!(sim.fired().get(&Fault::FailWrite).copied(), Some(1));
+    assert!(installed.is_err(), "{installed:?}");
+    assert!(
+        member.stopped().is_some_and(|why| why
+            .contains("a copy's install: the room the installed state and its next open need")),
+        "{:?}",
+        member.stopped()
+    );
+    assert!(member.install_state().is_err());
+    assert_eq!(install_recorded(&sim), None);
+    drop(member);
+    sim.restart();
+    let (again, _) = Store::open_member(fs, CONFIG, Fencing::Kept).unwrap();
+    assert_eq!(again.published().index, 12);
+}
+
+/// A leader for the tests of an install's room: `files` small files (ids
+/// 1 to `files`), or the few large trees of `copy_payloads(60)` when
+/// `files` is 0; with `held`, an open group on file 1 whose opening
+/// records that it holds `held` pages (`apply::FORGED_HELD`). Committed,
+/// published and checkpointed.
+fn room_leader(seed: u64, files: u64, held: Option<u64>) -> Store {
+    let mut payloads: Vec<(u64, Payload)> = if files == 0 {
+        copy_payloads(60)
+    } else {
+        (1..=files)
+            .map(|i| {
+                let added = FileEvent::Added {
+                    name: format!("f{i}").into_bytes(),
+                    flags: 0,
+                    page0: vec![7; 16],
+                };
+                (i, Payload::File(added))
+            })
+            .collect()
+    };
+    if held.is_some() {
+        let id = payloads.len() as u64 + 1;
+        payloads.push((
+            1,
+            Payload::Change(Change {
+                group: Some(crate::entry::Group {
+                    id,
+                    step: Step::Open(vec![GroupPath {
+                        file: 1,
+                        path: vec![b"g".to_vec()],
+                    }]),
+                }),
+                edits: vec![Edit::leaf(vec![b"g".to_vec(), b"x".to_vec()], vec![9; 100])],
+                ..Change::default()
+            }),
+        ));
+    }
+    let sim = Sim::new(seed);
+    let fs: Arc<dyn Fs> = Arc::new(sim.fs());
+    Store::create_member(fs.clone(), &sim.random(), CONFIG).unwrap();
+    let (mut store, _) = Store::open_member(fs, CONFIG, Fencing::Kept).unwrap();
+    let last = payloads.len() - 1;
+    for (k, (file, payload)) in payloads.iter().enumerate() {
+        let forged = (k == last).then_some(held).flatten();
+        crate::apply::FORGED_HELD.with(|f| f.set(forged));
+        store.propose(1, *file, payload).unwrap();
+        let durable = store.flush_member(0).unwrap();
+        store.set_committed(durable.index).unwrap();
+        store.publish(durable.index).unwrap();
+        crate::apply::FORGED_HELD.with(|f| f.set(None));
+        if k % 16 == 15 {
+            store.checkpoint_member().unwrap();
+        }
+    }
+    store.checkpoint_member().unwrap();
+    store
+}
+
+/// One install of an install's room tests: a member started from `mine`
+/// walks `leader`'s copy, its disk then given `room` bytes past what its
+/// files take, and installs. Then, whatever the install did, it opens
+/// again on the same disk and takes a checkpoint of its own. Whether it
+/// installed; an error for what must not happen: an install that fails
+/// once it wrote its record, an open that fails, a refusal that changed
+/// the disk (but for the log's next segment, which the log makes ahead of
+/// need in its own course) or grew the page file, or a checkpoint that
+/// fails after the open.
+fn room_step(
+    leader: &mut Store,
+    mine: &[(u64, Payload)],
+    plant: Option<CopyPlant>,
+    room: u64,
+    declared: Option<u64>,
+) -> Result<bool, String> {
+    let (sim, fs, mut member) = copy_member(82, mine);
+    if let Some(plant) = plant {
+        member.plant_copy(plant);
+    }
+    let to = member.server();
+    leader.unpin(Some(to));
+    let offered = leader.offer_state(to, 1, 1).unwrap().unwrap();
+    let pages = declared.unwrap_or(offered.pages);
+    assert!(member
+        .begin_state_copy(offered.at, offered.trees, pages, offered.digest)
+        .unwrap());
+    assert!(walk_copy(leader, &mut member, 1, 1 << 20, &mut |_| ()));
+    sim.set_capacity(sim.used() + room);
+    let image = sim.image();
+    // The page file's growth is not on the device until a flush: its end.
+    let end = member.space().end;
+    let before = (member.published(), member.root_hashes());
+    let installed = member
+        .install_state()
+        .map_err(|e| format!("the install failed: {e}"))?;
+    let hashes = member.root_hashes();
+    if installed.is_none() {
+        let why = member.copy_refusals().last().cloned().unwrap_or_default();
+        if !why.contains("the room the installed state and its next open need")
+            && !why.contains("the log's next segment")
+            && !why.contains("more pages than a page file can have")
+        {
+            return Err(format!("refused for another reason: {why}"));
+        }
+        let after = sim.image();
+        let changed: Vec<&String> = after
+            .iter()
+            .filter(|(path, bytes)| {
+                let was = image.iter().find(|(p, _)| p == path).map(|(_, b)| b);
+                was != Some(bytes) && !(was.is_none() && path.starts_with(crate::log::FOLDER))
+            })
+            .map(|(p, _)| p)
+            .collect();
+        let gone = image
+            .iter()
+            .any(|(p, _)| !after.iter().any(|(q, _)| q == p));
+        if !changed.is_empty() || gone {
+            return Err(format!("refused, and the disk changed: {changed:?}"));
+        }
+        if member.space().end != end {
+            return Err(format!(
+                "refused, and the page file grew from {end} to {} pages",
+                member.space().end
+            ));
+        }
+    }
+    drop(member);
+    sim.restart();
+    let what = if installed.is_some() {
+        "installed"
+    } else {
+        "refused"
+    };
+    let (mut again, _) = Store::open_member(fs, CONFIG, Fencing::Kept)
+        .map_err(|e| format!("{what}, and the open failed: {e}"))?;
+    let now = (again.published(), again.root_hashes());
+    match installed {
+        Some(i)
+            if (now.0.index, now.0.term, now.0.hash, &now.1)
+                != (i.at.index, i.at.term, i.at.hash, &hashes) =>
+        {
+            return Err("installed, and the open came up on another state".into());
+        }
+        None if now != before => {
+            return Err("refused, and the open came up on another state".into());
+        }
+        _ => {}
+    }
+    again
+        .checkpoint_member()
+        .map_err(|e| format!("{what}, opened, and its own checkpoint failed: {e}"))?;
+    Ok(installed.is_some())
+}
+
+/// The re-check's case (the narrow re-check of #1896's round 4, its third
+/// finding): an empty member copies 1,024 small files, `group:1025` and
+/// `store`, the group's held count set to the member's free pages less
+/// the floor its own table gives (two meta streams), on a disk with room
+/// for the log's next segment and nothing more. Round 4's install
+/// (`RoomOfOldTable`, `d85fb9bcb`'s code) holds the group's room against
+/// that floor, installs, and the open after it returns `NoSpace`: the new
+/// checkpoint took meta pages and the new table's floor is larger, and the
+/// older checkpoint is retired. Now the install budgets the installed
+/// table's floor and its checkpoint's pages too, and is refused before its
+/// record: the member opens again on its old state and checkpoints.
+#[test]
+fn an_install_that_leaves_no_room_for_its_next_open_is_refused_before_its_record() {
+    // The group's row holds the count forged and what its own part holds.
+    // The member's free pages once it has walked the copy depend on the
+    // pages the offer declares, which the leader's file gives: the probe's
+    // count, and 1,024 more so that the member's file has room for what
+    // the part holds, is declared for every copy, so that they do not
+    // depend on the count forged.
+    let (free, floor, part, declared) = {
+        let mut leader = room_leader(81, 1_024, Some(0));
+        let rows = crate::apply::StoreTree::of(&*leader.pages)
+            .and_then(|state| state.groups())
+            .unwrap();
+        let part: u64 = rows.iter().map(|(_, row)| row.held).sum();
+        let (_, _, mut member) = copy_member(82, &[]);
+        let to = member.server();
+        let offered = leader.offer_state(to, 1, 1).unwrap().unwrap();
+        assert_eq!(offered.trees, 1_026);
+        let declared = offered.pages + 1_024;
+        assert!(member
+            .begin_state_copy(offered.at, offered.trees, declared, offered.digest)
+            .unwrap());
+        assert!(walk_copy(&leader, &mut member, 1, 1 << 20, &mut |_| ()));
+        let space = member.space();
+        let floor = space.floor - CONFIG.pages.reserve;
+        (space.free, floor, part, declared)
+    };
+    let mut leader = room_leader(81, 1_024, Some(free - floor - part));
+    let declared = Some(declared);
+    let segment = CONFIG.log.segment_size;
+    let planted = room_step(
+        &mut leader,
+        &[],
+        Some(CopyPlant::RoomOfOldTable),
+        segment,
+        declared,
+    );
+    assert!(
+        matches!(&planted, Err(e) if e.contains("installed, and the open failed")
+            && e.contains("free space")),
+        "planted: {planted:?}"
+    );
+    assert_eq!(
+        room_step(&mut leader, &[], None, segment, declared),
+        Ok(false)
+    );
+}
+
+/// The room an install and the open after it need, page by page (format
+/// section 6.8, "Before step 0"): for the same copy, the member's disk is
+/// given room past what its files take: none, then more in steps found by
+/// halving, then page by page across the first room that installs, 24
+/// pages either side, then plenty. Every step is refused before the
+/// record, the disk as it was but for the log's next segment, or installs;
+/// and either way the member opens again on the same disk and takes a
+/// checkpoint of its own ([`room_step`]). No step installs and then fails
+/// to open. For a table of few large trees and one of 1,024 small trees,
+/// with a group open and without; the groups' room large enough that the
+/// member's page file must grow for it. With a group open, round 4's
+/// checks planted away are looked for across the same steps by page: the
+/// groups' room held only after the record (`RoomAfterRecord`,
+/// `b413de041`), and held against the table now (`RoomOfOldTable`,
+/// `d85fb9bcb`).
+#[test]
+fn every_install_on_a_full_disk_is_refused_or_opens_again() {
+    let few = copy_payloads(60);
+    // What, the leader's files (0: few large trees), the group's count
+    // forged, and what the member holds.
+    type Case<'a> = (&'a str, u64, Option<u64>, &'a [(u64, Payload)]);
+    let cases: [Case; 4] = [
+        ("few large trees", 0, None, &few[..10]),
+        ("few large trees, a group open", 0, Some(40), &few[..10]),
+        ("many small trees", 1_024, None, &[]),
+        ("many small trees, a group open", 1_024, Some(400), &[]),
+    ];
+    let page = 16_384;
+    for (what, files, held, mine) in cases {
+        let mut leader = room_leader(83, files, held);
+        let mut step =
+            |k: u64, plant: Option<CopyPlant>| room_step(&mut leader, mine, plant, k * page, None);
+        let fixed = |k: u64, r: Result<bool, String>| {
+            r.unwrap_or_else(|e| panic!("{what}, {k} pages of room: {e}"))
+        };
+        assert!(!fixed(0, step(0, None)), "{what}: installed with no room");
+        // The first room that installs, by halving.
+        let (mut low, mut high) = (0u64, 1u64);
+        while !fixed(high, step(high, None)) {
+            (low, high) = (high, high * 2);
+        }
+        while high - low > 1 {
+            let mid = (low + high) / 2;
+            if fixed(mid, step(mid, None)) {
+                high = mid;
+            } else {
+                low = mid;
+            }
+        }
+        let first = high;
+        // Page by page across it.
+        for k in first.saturating_sub(24)..first + 24 {
+            let installed = fixed(k, step(k, None));
+            assert_eq!(installed, k >= first, "{what}, {k} pages of room");
+        }
+        assert!(fixed(1 << 16, step(1 << 16, None)), "{what}: plenty");
+        eprintln!("{what}: the first install at {first} pages of room");
+        if held.is_none() {
+            continue;
+        }
+        for plant in [CopyPlant::RoomAfterRecord, CopyPlant::RoomOfOldTable] {
+            // What each step of the window fails with, planted.
+            let failed: Vec<(u64, String)> = (first.saturating_sub(24)..first + 24)
+                .filter_map(|k| step(k, Some(plant)).err().map(|e| (k, e)))
+                .collect();
+            eprintln!("{what}, planted {plant:?}: {failed:?}");
+            // Round 4's budget fails only where the installed table's floor
+            // outgrows the member's: many trees. Its growth by the deficit
+            // and again also leaves a refused step's page file grown.
+            if plant == CopyPlant::RoomOfOldTable && files == 0 {
+                continue;
+            }
+            let expected = match plant {
+                CopyPlant::RoomAfterRecord => "the install failed",
+                _ => "installed, and the open failed",
+            };
+            assert!(
+                failed.iter().any(|(_, e)| e.contains(expected)),
+                "{what}, {plant:?}: none failed with {expected}: {failed:?}"
+            );
+        }
+    }
+}
+
+/// The re-check of #1896's round 6, finding 2, at the store: the leader's
+/// state has one group open, on one file, whose row holds `held` pages,
+/// forged (`apply::FORGED_HELD`): `u64::MAX` (the re-check's case), one
+/// more than the most pages a page file can have, the most, and one fewer.
+/// An empty member copies it and installs: refused before its record, by
+/// the staged state's own checks past what a page file can have, otherwise
+/// by the page file's projection of its growth, as a full disk refuses it;
+/// and on a disk with room for the log's next segment alone
+/// ([`room_step`]), the disk byte for byte as before, the page file not
+/// grown, and the member opens again on its own state and checkpoints.
+/// `40c5315df`'s install panicked at `u64::MAX` with overflow checks, in
+/// that projection. Then an offer that declares as many pages: the copy is
+/// not begun, and the disk is as before. Two groups whose rows add up past
+/// a count: [`group_rows_whose_room_overflows_are_refused_at_an_install_and_fail_an_open`].
+#[test]
+fn an_install_whose_groups_hold_more_than_a_page_file_can_is_refused_before_its_record() {
+    let max = crate::pagefile::MAX_FILE_PAGES;
+    let segment = CONFIG.log.segment_size;
+    let held_of = |leader: &Store| -> u64 {
+        let rows = crate::apply::StoreTree::of(&*leader.pages)
+            .and_then(|state| state.groups())
+            .unwrap();
+        rows.iter().map(|(_, row)| row.held).sum()
+    };
+    // What the group's own part holds, past the count forged.
+    let part = held_of(&room_leader(81, 1, Some(0)));
+    for held in [u64::MAX, max + 1, max, max - 1] {
+        let mut leader = room_leader(81, 1, Some(held - part));
+        assert_eq!(held_of(&leader), held);
+        let (_, _, mut member) = copy_member(82, &[]);
+        let to = member.server();
+        leader.unpin(Some(to));
+        let offered = leader.offer_state(to, 1, 1).unwrap().unwrap();
+        assert!(member
+            .begin_state_copy(offered.at, offered.trees, offered.pages, offered.digest)
+            .unwrap());
+        assert!(walk_copy(&leader, &mut member, 1, 1 << 20, &mut |_| ()));
+        assert_eq!(member.install_state().unwrap(), None, "{held}");
+        assert!(member.stopped().is_none() && !member.copy_open(), "{held}");
+        let why = member.copy_refusals().last().cloned().unwrap_or_default();
+        let by = if held > max {
+            "more pages than a page file can have"
+        } else {
+            "the room the installed state and its next open need"
+        };
+        assert!(why.contains(by), "{held}: {why}");
+        assert_eq!(
+            room_step(&mut leader, &[], None, segment, None),
+            Ok(false),
+            "{held}"
+        );
+    }
+    let mut leader = room_leader(81, 1, None);
+    for declared in [u64::MAX, max + 1, max, max - 1] {
+        let (sim, _, mut member) = copy_member(82, &[]);
+        let to = member.server();
+        leader.unpin(Some(to));
+        let offered = leader.offer_state(to, 1, 1).unwrap().unwrap();
+        let (image, space) = (sim.image(), member.space());
+        assert!(!member
+            .begin_state_copy(offered.at, offered.trees, declared, offered.digest)
+            .unwrap());
+        assert!(sim.image() == image, "{declared}: the disk changed");
+        assert_eq!(member.space(), space, "{declared}");
+        assert!(
+            member.stopped().is_none() && !member.copy_open(),
+            "{declared}"
+        );
+    }
+}
+
+/// The payloads of [`kept_log_arm`]: `copy_payloads(60)`, its entry 2 the
+/// opening of group 2 on file 1.
+fn kept_log_payloads() -> Vec<(u64, Payload)> {
+    let mut payloads = copy_payloads(60);
+    payloads[1] = (
+        1,
+        Payload::Change(Change {
+            group: Some(Group {
+                id: 2,
+                step: Step::Open(vec![GroupPath {
+                    file: 1,
+                    path: vec![b"g".to_vec()],
+                }]),
+            }),
+            edits: vec![Edit::leaf(vec![b"g".to_vec(), b"x".to_vec()], vec![9; 100])],
+            ..Change::default()
+        }),
+    );
+    payloads
+}
+
+/// A member store on its own disk holding `payloads`: through `published`
+/// committed, published and checkpointed, a group entry 2 opens recording
+/// that it holds `held` pages (`apply::FORGED_HELD`); then through
+/// `durable` flushed, its committed position recorded at `committed` and
+/// nothing more published.
+fn kept_log_store(
+    seed: u64,
+    payloads: &[(u64, Payload)],
+    held: u64,
+    (published, durable, committed): (usize, usize, u64),
+) -> (Sim, Arc<dyn Fs>, Store) {
+    let sim = Sim::new(seed);
+    let fs: Arc<dyn Fs> = Arc::new(sim.fs());
+    Store::create_member(fs.clone(), &sim.random(), CONFIG).unwrap();
+    let (mut store, _) = Store::open_member(fs.clone(), CONFIG, Fencing::Kept).unwrap();
+    for (k, (file, payload)) in payloads[..published].iter().enumerate() {
+        crate::apply::FORGED_HELD.with(|f| f.set((k == 1).then_some(held)));
+        store.propose(1, *file, payload).unwrap();
+        let durable = store.flush_member(0).unwrap();
+        store.set_committed(durable.index).unwrap();
+        store.publish(durable.index).unwrap();
+        crate::apply::FORGED_HELD.with(|f| f.set(None));
+    }
+    store.checkpoint_member().unwrap();
+    for (file, payload) in &payloads[published..durable] {
+        store.propose(1, *file, payload).unwrap();
+        store.flush_member(published as u64).unwrap();
+    }
+    store.set_committed(committed).unwrap();
+    (sim, fs, store)
+}
+
+/// What the install of a [`kept_log_arm`] did.
+#[derive(Debug)]
+enum KeptLogInstall {
+    /// None was asked: the member restarted once it had walked the copy.
+    None,
+    Installed {
+        kept: bool,
+    },
+    Refused(String),
+}
+
+/// One arm of the sweep of a kept log's room (the fourth review by
+/// experiment of #1896, finding 1): the leader holds the log of
+/// [`kept_log_payloads`] through 40, published and checkpointed there; the
+/// member holds the same log through 60, published and checkpointed at 12,
+/// its committed position at `committed`; on both, entry 2's group holds
+/// `held` pages, so that their states agree. The member walks the copy of
+/// the leader's state at 40, and with `full` its disk is then given no
+/// room past what its files take. With `install` it installs (a refusal
+/// must leave the disk as it was and the member going on); either way it
+/// restarts, opens and takes a checkpoint of its own. What the install
+/// did, and the entry the open came up on, or what failed.
+fn kept_log_arm(
+    held: u64,
+    committed: u64,
+    full: bool,
+    install: bool,
+) -> (KeptLogInstall, Result<u64, String>) {
+    let payloads = kept_log_payloads();
+    let (_, _, mut leader) = kept_log_store(84, &payloads, held, (40, 40, 40));
+    let (sim, fs, mut member) = kept_log_store(85, &payloads, held, (12, 60, committed));
+    let to = member.server();
+    let offered = leader.offer_state(to, 1, 1).unwrap().unwrap();
+    assert!(member
+        .begin_state_copy(offered.at, offered.trees, offered.pages, offered.digest)
+        .unwrap());
+    assert!(walk_copy(&leader, &mut member, 1, 1 << 20, &mut |_| ()));
+    if full {
+        sim.set_capacity(sim.used());
+    }
+    let image = sim.image();
+    let what = if install {
+        match member.install_state() {
+            Ok(Some(i)) => KeptLogInstall::Installed { kept: i.kept_log },
+            Ok(None) => {
+                assert!(
+                    sim.image() == image,
+                    "held {held}: refused, and the disk changed"
+                );
+                assert!(
+                    member.stopped().is_none(),
+                    "held {held}: refused, and stopped"
+                );
+                let why = member.copy_refusals().last().cloned().unwrap_or_default();
+                KeptLogInstall::Refused(why)
+            }
+            Err(e) => panic!("held {held}: the install failed: {e}"),
+        }
+    } else {
+        KeptLogInstall::None
+    };
+    drop(member);
+    sim.restart();
+    let opened = Store::open_member(fs, CONFIG, Fencing::Kept)
+        .map_err(|e| format!("the open: {e}"))
+        .and_then(|(mut again, _)| {
+            again
+                .checkpoint_member()
+                .map_err(|e| format!("its own checkpoint: {e}"))?;
+            Ok(again.published().index)
+        });
+    (what, opened)
+}
+
+/// An install over a member that has committed past the state is refused
+/// before its record (format section 6.8, "Before step 0"; the fourth
+/// review by experiment of #1896, finding 1, its sweep). The member's log
+/// holds the state's entry, so it would keep its log, and its committed
+/// position, 58, lies past the state at 40: it reaches that state by its
+/// own log. `5b280f03c` installed it, retiring the older checkpoint, and
+/// every open after it then replayed 41 to 58 past the installed
+/// checkpoint, with no room the install had set aside for them. The core
+/// never asks for such an install (section 7.5, "State, as built": a member
+/// publishes through its committed position in the step that records it,
+/// and the core takes an offer only past its published entry), so the
+/// store refuses it rather than budget for it.
+///
+/// Swept page by page across the room of the member's group, from 16 pages
+/// below the last count at which the member opens without the install to 4
+/// above it, its disk full: at no count does the member open without the
+/// install, install, and then fail to open. With its committed position at
+/// 58, every install is refused, nothing written, and the open after it
+/// does what the open without it did. With it at its published entry, 12,
+/// the shape the core asks for, the member keeps its log and installs, and
+/// opens on the installed state, or is refused for the room and opens as it
+/// would have. With it at the state, on a disk with room, it installs,
+/// keeps its log and opens on the installed state.
+#[test]
+fn an_install_over_a_member_that_has_committed_past_its_state_is_refused() {
+    let opens = |held| kept_log_arm(held, 58, true, false).1.is_ok();
+    // The last count of the group's pages at which the member opens
+    // without the install, by halving.
+    assert!(opens(0), "the member opens with no group room");
+    let (mut low, mut high) = (0u64, 64u64);
+    while opens(high) {
+        (low, high) = (high, high * 2);
+    }
+    while high - low > 1 {
+        let mid = (low + high) / 2;
+        if opens(mid) {
+            low = mid;
+        } else {
+            high = mid;
+        }
+    }
+    let last = low;
+    assert!(
+        last >= 16,
+        "the member opens only with {last} pages of group"
+    );
+    let mut rows = Vec::new();
+    for held in last - 16..=last + 4 {
+        for committed in [58, 12] {
+            let (_, before) = kept_log_arm(held, committed, true, false);
+            let (install, after) = kept_log_arm(held, committed, true, true);
+            rows.push((held, committed, before, install, after));
+        }
+    }
+    let lost: Vec<_> = rows
+        .iter()
+        .filter(|(_, _, before, install, after)| {
+            before.is_ok() && matches!(install, KeptLogInstall::Installed { .. }) && after.is_err()
+        })
+        .collect();
+    assert!(
+        lost.is_empty(),
+        "opened without the install, installed, and failed to open after it: {lost:?}"
+    );
+    let mut installed = 0;
+    for (held, committed, before, install, after) in &rows {
+        let what =
+            format!("held {held}, committed {committed}: {before:?}, {install:?}, {after:?}");
+        match install {
+            KeptLogInstall::Refused(why) if *committed == 58 => {
+                assert!(why.contains("has committed through entry 58"), "{what}");
+                assert_eq!(after, before, "{what}");
+            }
+            KeptLogInstall::Refused(why) if *committed == 12 => {
+                assert!(
+                    why.contains("the room the installed state and its next open need"),
+                    "{what}"
+                );
+                assert_eq!(after, before, "{what}");
+            }
+            KeptLogInstall::Installed { kept: true } if *committed == 12 => {
+                assert_eq!(*after, Ok(40), "{what}");
+                installed += 1;
+            }
+            _ => panic!("{what}"),
+        }
+    }
+    assert!(installed > 0, "no install at its published entry: {rows:?}");
+    let (install, opened) = kept_log_arm(last, 40, false, true);
+    assert!(
+        matches!(install, KeptLogInstall::Installed { kept: true }),
+        "{install:?}"
+    );
+    assert_eq!(opened, Ok(40));
+}
+
+/// A copy takes no page that a read of the installed tree would refuse
+/// (the fourth review by reading of #1896, a note): the copy checks each
+/// page against what its parent says with the read's own checks
+/// (`tree::Below`). A sender gives file 1's tree as pages whose hashes all
+/// match, built so that a read refuses them:
+/// - an empty leaf below a level-1 index;
+/// - an overflow page one byte short of its item's stream;
+/// - an overflow page stamped later than the leaf that owns it.
+///
+/// The member never takes the page, so the copy never completes and
+/// nothing is installed. `b413de041` took each, and installed a tree that
+/// fails to read.
+#[test]
+fn a_copy_takes_no_page_a_read_of_its_tree_would_refuse() {
+    use crate::copy::{Give, Place, Row};
+    use crate::page::{Builder, PageKind, KIND_VALUE, OVERFLOW_DATA, SPILL_INLINE};
+    let payloads = copy_payloads(40);
+    let (_, _, mut leader) = copy_member(79, &payloads);
+    let at = leader.offer_state([9; 16], 1, 1).unwrap().unwrap().at.index;
+    leader.unpin(None);
+    // File 1's forged tree: its root's region, and the regions under it by
+    // path.
+    let empty_below_index = || {
+        let leaf = Builder::new(PageKind::Leaf, 0, at).finish(1).unwrap();
+        let mut root = Builder::new(PageKind::Index, 1, at);
+        root.child(1, &leaf.hash(), at, None);
+        let root = root.finish(2).unwrap();
+        (root, vec![(vec![0u16], leaf)])
+    };
+    let spilled = |short: bool, later: bool| {
+        let key = crate::tree::key::encode(&[b"r".to_vec(), vec![1]]);
+        let value = vec![5u8; SPILL_INLINE + OVERFLOW_DATA + 100];
+        let total = key.len() + value.len();
+        let stream: Vec<u8> = key.iter().chain(&value).copied().collect();
+        let rest = &stream[SPILL_INLINE..];
+        let mut overflow = Vec::new();
+        for (i, chunk) in rest.chunks(OVERFLOW_DATA).enumerate() {
+            let last = i == rest.len().div_ceil(OVERFLOW_DATA) - 1;
+            let mut page = Builder::new(
+                PageKind::Overflow,
+                0,
+                if later && last { at } else { at - 1 },
+            );
+            page.data(if short && last {
+                &chunk[..chunk.len() - 1]
+            } else {
+                chunk
+            });
+            overflow.push(page.finish(10 + i as u64).unwrap());
+        }
+        let refs: Vec<_> = overflow.iter().map(|p| (p.number(), p.hash())).collect();
+        let mut leaf = Builder::new(PageKind::Leaf, 0, at - 1);
+        leaf.item(
+            KIND_VALUE,
+            key.len(),
+            value.len(),
+            &stream[..SPILL_INLINE],
+            &refs,
+        );
+        assert_eq!(total, key.len() + value.len());
+        let leaf = leaf.finish(3).unwrap();
+        let below = overflow
+            .into_iter()
+            .enumerate()
+            .map(|(i, p)| (vec![i as u16], p))
+            .collect();
+        (leaf, below)
+    };
+    let cases = [
+        ("an empty leaf below an index", empty_below_index()),
+        ("an overflow page one byte short", spilled(true, false)),
+        (
+            "an overflow page stamped after its owner",
+            spilled(false, true),
+        ),
+    ];
+    let store_hash = leader
+        .root_hashes()
+        .into_iter()
+        .find(|(n, _)| n.as_bytes() == b"store")
+        .unwrap()
+        .1;
+    for (what, (root, below)) in cases {
+        let (_, _, mut member) = copy_member(80, &payloads[..10]);
+        let to = member.server();
+        leader.unpin(Some(to));
+        let offered = leader.offer_state(to, 1, 1).unwrap().unwrap();
+        let rows = [
+            Row {
+                index: 0,
+                name: TreeName::new(b"file:1".to_vec()).unwrap(),
+                hash: root.hash(),
+            },
+            Row {
+                index: 1,
+                name: TreeName::new(b"store".to_vec()).unwrap(),
+                hash: store_hash,
+            },
+        ];
+        // A sender whose digest is of its own table.
+        assert!(member
+            .begin_state_copy(
+                offered.at,
+                2,
+                offered.pages + 8,
+                digest_of(offered.at, &rows)
+            )
+            .unwrap());
+        let mut refused = 0;
+        for _ in 0..40 {
+            let want = member.state_want().unwrap();
+            let mut give = Give::default();
+            if let Some(from) = want.rows {
+                give.rows = rows[from as usize..].to_vec();
+            }
+            for place in &want.places {
+                let region = if place.tree == 1 {
+                    let given = leader
+                        .give_state(
+                            to,
+                            1,
+                            &crate::copy::Want {
+                                rows: None,
+                                places: vec![place.clone()],
+                            },
+                            u64::MAX,
+                        )
+                        .unwrap();
+                    given.pages.into_iter().next().map(|(_, r)| r)
+                } else if place.path.is_empty() {
+                    Some(root.region().to_vec())
+                } else {
+                    below
+                        .iter()
+                        .find(|(p, _)| *p == place.path)
+                        .map(|(_, page)| page.region().to_vec())
+                };
+                if let Some(region) = region {
+                    give.pages.push((
+                        Place {
+                            tree: place.tree,
+                            path: place.path.clone(),
+                        },
+                        region,
+                    ));
+                }
+            }
+            let (taken, complete) = member.take_state(&give).unwrap().expect("going on");
+            assert!(!complete, "{what}: the copy completed");
+            refused += taken.refused;
+        }
+        assert!(refused > 0, "{what}: nothing refused");
+        assert_eq!(member.published().index, 10, "{what}");
+    }
+}

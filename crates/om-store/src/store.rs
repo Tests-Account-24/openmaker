@@ -100,7 +100,9 @@ use crate::state::{Repair, SlotFault, State, StateError};
 use crate::sys::{self, ErrorKind, Fs, Random};
 use crate::tree::{self, Root, Tree};
 
+pub(crate) mod copy;
 mod member;
+pub use copy::{Installed, Offered};
 pub(crate) use member::Fencing;
 pub use member::Recovered;
 
@@ -120,6 +122,12 @@ const FIRST_RESERVATION: u64 = 8;
 /// The most dying pages a checkpoint goes on to examine
 /// ([`PageFile::reclaim`]).
 const RECLAIM_AFTER_CHECKPOINT: usize = 4096;
+
+/// Why a plan or an acceptance of damage to the log is refused while an
+/// install under way discards that log (format section 6.8).
+const DISCARDS_UNREAD: &str =
+    "an install under way discards this log without reading it: open the \
+     store as usual, which finishes the install, with nothing of that log to accept";
 
 /// A version of the state the store has published or will publish: the
 /// entry, and the pin that keeps its pages.
@@ -818,6 +826,85 @@ pub struct Store {
     /// ([`Store::take_applied`]).
     #[cfg(test)]
     applied: Vec<member::Applied>,
+    /// A leader's copies of its state, one per member at most, each with
+    /// the checkpoint it pins (section 7.5, "State, as built").
+    serving: std::collections::BTreeMap<ServerId, crate::copy::Serving>,
+    /// A member's copy of its leader's state, being walked.
+    copying: Option<crate::copy::Receiving>,
+    /// The simulator's planted defect of a copy or an install
+    /// (`consensus::Plant`), if any.
+    #[cfg(test)]
+    copy_plant: Option<CopyPlant>,
+    /// Why each complete copy was refused before its install wrote
+    /// anything, for the tests.
+    #[cfg(test)]
+    copy_refusals: Vec<String>,
+    /// Why each copy was dropped part way, by a fault of what it was given
+    /// or the member's room, for the tests.
+    #[cfg(test)]
+    copy_drops: Vec<String>,
+    /// A test's leader whose offers and tables are wrong
+    /// ([`crate::copy::Serving::forge`]).
+    #[cfg(test)]
+    forge_pins: Option<crate::copy::Forge>,
+    /// Whether each entry applied records its state's root hashes
+    /// ([`Store::record_roots`]).
+    #[cfg(test)]
+    record_roots: bool,
+}
+
+/// The planted defects of a copy that act in the store (section 12), each
+/// the breach of one rule of section 7.5, "State, as built".
+#[cfg(test)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum CopyPlant {
+    /// A page taken without its hash compared with its parent's.
+    HashUnchecked,
+    /// Installed once the table is taken, whatever pages are missing.
+    PartWay,
+    /// The log kept across an install it does not connect to.
+    LogKept,
+    /// The marker left where it was by an install that discards the log.
+    MarkerKept,
+    /// No record of the install in `state` before its checkpoint.
+    Unrecorded,
+    /// The log kept whenever it reaches the state's index.
+    KeptByIndex,
+    /// A copy dropped keeps the pages it took held.
+    PagesKept,
+    /// A kept page taken without reading and checking it.
+    KeptUnchecked,
+    /// The record left in `state` when an install fails before its
+    /// checkpoint.
+    RecordLeft,
+    /// The install's checkpoint number not reserved, so that the member's
+    /// own next checkpoint may carry it, and the record left on a failed
+    /// install.
+    NumberShared,
+    /// A copy takes pages past the count its offer declared.
+    Uncapped,
+    /// A copy installed without comparing its state's own last entry
+    /// applied with the offer's.
+    OfferUnchecked,
+    /// A copy installed without comparing its table of trees with the
+    /// trees its store tree accounts for.
+    TableUnchecked,
+    /// A copy installed without asking first whether the log's discard can
+    /// be done, or making its segment.
+    DiscardUnchecked,
+    /// A copy whose table is taken without comparing its digest with the
+    /// offer's.
+    DigestUnchecked,
+    /// A copy going on under a new offer of the same state asks for the
+    /// rows it took again, from the first (round 4's rule).
+    RowsAgain,
+    /// The install sets aside its groups' room against the floor of the
+    /// member's table now, not what the installed table and its open need
+    /// (round 4's rule).
+    RoomOfOldTable,
+    /// The install holds its groups' room only after its record and its
+    /// checkpoint (`b413de041`).
+    RoomAfterRecord,
 }
 
 /// The bytes the log keeps at the end of its segment while `groups` groups
@@ -1092,6 +1179,21 @@ fn start_of(checkpoint: &pagefile::Opened) -> log::Position {
     }
 }
 
+/// Whether the install `state` records took effect (format section 6.8):
+/// the newest checkpoint is the one the record names, by number, and at
+/// its entry (index, term and hash). The open finishes such an install,
+/// and a plan or an acceptance of damage is refused under one that
+/// discards the log; any other record is of an install that never took
+/// effect, which the open clears. The one test of both, so that they never
+/// judge a record differently.
+fn took_effect(install: &crate::state::Install, pages: &PageFile) -> bool {
+    let (number, entry) = pages.checkpoint_entry();
+    install.checkpoint == number
+        && install.index == entry.index
+        && install.term == entry.term
+        && install.hash == entry.hash.0
+}
+
 /// The open's error for the log's.
 fn log_error(e: LogError) -> OpenError {
     match e {
@@ -1284,6 +1386,16 @@ impl Store {
         let planned = (|| {
             let first = Store::first_steps(&fs, config, None, &mut recorded)?;
             let start = start_of(&first.checkpoint);
+            // An install under way that discards the log: the plain open
+            // finishes it without reading that log.
+            if first
+                .state
+                .values()
+                .install
+                .is_some_and(|i| !i.keep_log && took_effect(&i, &first.pages))
+            {
+                return Err(OpenError::Refused(DISCARDS_UNREAD));
+            }
             Log::plan_damage(
                 &*fs,
                 &first.state,
@@ -1459,13 +1571,88 @@ impl Store {
             _ => None,
         };
         let FirstSteps {
-            state,
+            mut state,
             mut journal,
             pages,
-            checkpoint,
+            mut checkpoint,
             passed_over_state,
         } = Store::first_steps(&fs, config, approval, recorded)?;
         let start = start_of(&checkpoint);
+        // An install `state` records as under way (format section 6.8). It
+        // names its checkpoint by a number its process reserved, which no
+        // other checkpoint of that process took. With the newest checkpoint
+        // of that number (and at the recorded entry), the install's
+        // checkpoint took effect, and the open does every step the install
+        // had left, in its order: step 4, the older checkpoint retired,
+        // then step 5, the log as the record says. With any other
+        // checkpoint the newest, the install never took effect: the record
+        // is cleared, in both slots, before the open touches the log or
+        // takes a checkpoint, and a clearing that fails fails the open.
+        // That clearing is what keeps a checkpoint of this process from
+        // taking the number of a record an open can read: `State::open` has
+        // already written over the copy it did not read, and the newest
+        // checkpoint's number is never given again. The open never takes an
+        // install from the shape of the disk alone.
+        let install = state.values().install;
+        let finish = install.filter(|i| took_effect(i, &pages));
+        if install.is_some() && finish.is_none() {
+            state
+                .update(|v| v.install = None)
+                .map_err(OpenError::State)?;
+        }
+        let discard = finish.filter(|i| !i.keep_log).is_some();
+        if discard && matches!(how, How::AcceptDamage(_)) {
+            return Err(OpenError::Refused(DISCARDS_UNREAD));
+        }
+        // Step 4, as the install does it: the other pair cleared, whatever
+        // the page file's open wrote there. That open wrote the older
+        // checkpoint back into both slots while one still showed it (a cut
+        // before or inside the install's own step 4); left there, it would
+        // be a fallback the log no longer leads from (with the log
+        // discarded), or one of the state the install replaced (section
+        // 7.5). Before the log's step, so that no disk keeps the log's step
+        // done and the older checkpoint on it.
+        if finish.is_some() {
+            pages
+                .retire_older()
+                .map_err(|e| OpenError::Pages(e.into()))?;
+            checkpoint.predecessor = None;
+            checkpoint.restore_points = pages
+                .restore_points()
+                .into_iter()
+                .map(|(rp, _)| (rp.name, rp.checkpoint))
+                .collect();
+        }
+        // Step 5 for a record that keeps the log: the committed position
+        // raised to the entry and the record cleared, in one update of both
+        // slots. It needs nothing of the log past the entry, which the
+        // install found durable with its hash. What lets a log damaged
+        // after the crash be planned and accepted as any log is, is that
+        // neither `Store::plan_damage` nor the acceptance refuses a record
+        // that keeps the log. Settling it here, before the log is judged,
+        // is a choice of order, not a guard (settled after the log, the
+        // same disks open the same way): every route then judges the log
+        // with no record left, by the code it runs without an install, and
+        // the open does the install's steps together, in the install's
+        // order. A record that discards the log is finished by the plain
+        // open, which never reads that log: there is no damage of it to
+        // accept.
+        if let Some(i) = finish.filter(|i| i.keep_log) {
+            state
+                .update(|v| {
+                    v.marker.committed = v.marker.committed.max(i.index);
+                    v.install = None;
+                })
+                .map_err(OpenError::State)?;
+        }
+        // Planted (`consensus::Plant::InstallFinishedByShape`): a newest
+        // checkpoint past the marker with no record taken for an install.
+        #[cfg(test)]
+        let discard = discard
+            || (member
+                && fencing == Fencing::InstallByShape
+                && install.is_none()
+                && start.index > state.values().marker.index);
         // 3. The log from that checkpoint, checked against the marker, and
         // what an explicit call gives up, each recorded before it is. From
         // the moment `state` records a decision, every error says what it
@@ -1539,6 +1726,11 @@ impl Store {
                         });
                     }
                 }
+            }
+            How::Normal | How::GiveUp(_) | How::GiveUpPages(_) if discard => {
+                let (log, opened) = Log::open_discarding(fs.clone(), state, config.log, start)
+                    .map_err(|f| failed(f.error))?;
+                (log, opened, None)
             }
             How::Normal | How::GiveUp(_) | How::GiveUpPages(_) => {
                 let (log, opened) = match Log::open(fs.clone(), state, config.log, start) {
@@ -1743,12 +1935,9 @@ impl Store {
         });
         // The groups the checkpoint's state has open hold the room for their
         // later application again, as their parts held it (section 6.9).
-        let held: u64 = StoreTree::of(&*pages)
-            .and_then(|state| state.groups())
-            .map_err(|e| state_unread(start.index, e))?
-            .iter()
-            .map(|(_, g)| g.held)
-            .sum();
+        let held = StoreTree::of(&*pages)
+            .and_then(|state| apply::groups_held(&state.groups()?))
+            .map_err(|e| state_unread(start.index, e))?;
         match pages.hold(start.index + 1, held, Purpose::Recovery) {
             Ok(()) => {}
             Err(e @ SpaceError::Full { .. }) => return Err(OpenError::NoSpace(e)),
@@ -1869,6 +2058,18 @@ impl Store {
             fence_unrecorded,
             #[cfg(test)]
             applied: replay_applied,
+            serving: std::collections::BTreeMap::new(),
+            copying: None,
+            #[cfg(test)]
+            copy_plant: None,
+            #[cfg(test)]
+            copy_refusals: Vec::new(),
+            #[cfg(test)]
+            copy_drops: Vec::new(),
+            #[cfg(test)]
+            forge_pins: None,
+            #[cfg(test)]
+            record_roots: true,
         };
         if member {
             // A member writes no entry of its own: its leader appends (section
@@ -2481,8 +2682,12 @@ impl Store {
             .restore_points()
             .into_iter()
             .map(|(rp, _)| rp.entry.index);
+        // A copy a leader serves: the entries after its state are there
+        // when the member has installed it (section 7.5).
+        let copies = self.serving.values().filter_map(|s| s.entry());
         checkpoints
             .chain(points)
+            .chain(copies)
             .min()
             .unwrap_or(self.published.position.index)
             .saturating_add(1)

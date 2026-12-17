@@ -2967,6 +2967,41 @@ fn related_totals_read_the_first_draft_then_the_saved_amount_until_commit() {
         revert.clone(),
         prices,
     ];
+    // Set Field then Insert Calculated Result with Select on the same
+    // saved price, which FileMaker Pro 26.1.1 accepted (13.24,
+    // [#1869](https://github.com/OpenMaker-Dev/openmaker/issues/1869)).
+    let [insert_over_assignment, insert_stored_over_assignment] = ["5", "6"].map(|value| {
+        let mut over_assigned = insert.clone();
+        over_assigned.set_calculation(0, Some(&fixture::calc(value)));
+        vec![
+            // Revert starts the readings over after the previous script's.
+            revert.clone(),
+            second.clone(),
+            fixture::set_field_in(NOTES_OCCURRENCE, AMOUNT, "12"),
+            reading(r#""assigned " & Sum ( Notes::Amount )"#),
+            over_assigned,
+            reading(
+                r#""inserted " & Get ( LastError ) & "|" & Sum ( Notes::Amount ) & "|"
+                   & Min ( Notes::Amount ) & "|" & Substitute ( List ( Notes::Amount ) ; Char ( 13 ) ; "/" )
+                   & "|" & Notes::Amount"#,
+            ),
+            first.clone(),
+            reading(
+                r#""moved " & Get ( ActivePortalRowNumber ) & "|" & Sum ( Notes::Amount ) & "|"
+                   & Min ( Notes::Amount ) & "|" & Substitute ( List ( Notes::Amount ) ; Char ( 13 ) ; "/" )"#,
+            ),
+        ]
+    });
+    // Script 24 up to its insert, a pause for the window to show it,
+    // then a second insert into the price it left entered.
+    let mut reinsert = insert.clone();
+    reinsert.set_calculation(0, Some(&fixture::calc("14")));
+    let mut insert_again_over_assignment = insert_over_assignment[..5].to_vec();
+    insert_again_over_assignment.extend([
+        ScriptStep::new(62),
+        reinsert,
+        reading(r#""again " & Get ( LastError ) & "|" & Notes::Amount"#),
+    ]);
     let mut replace = insert.clone();
     replace.set_calculation(0, Some(&fixture::calc("9")));
     let mut units = insert.clone();
@@ -3377,6 +3412,17 @@ fn related_totals_read_the_first_draft_then_the_saved_amount_until_commit() {
         fixture::script(21, "Reprice begun line", reprice_line),
         fixture::script(22, "Insert into entered units", insert_units),
         fixture::script(23, "Unreadable insert", invalid_insert),
+        fixture::script(24, "Insert over assigned price", insert_over_assignment),
+        fixture::script(
+            25,
+            "Insert stored price over assignment",
+            insert_stored_over_assignment,
+        ),
+        fixture::script(
+            26,
+            "Insert again over assigned price",
+            insert_again_over_assignment,
+        ),
     ]);
     fixture::add_field(
         &mut root,
@@ -4141,6 +4187,93 @@ fn related_totals_read_the_first_draft_then_the_saved_amount_until_commit() {
             Some(expected)
         );
     }
+
+    // Saved prices 20, 6, 8 and 11. FileMaker Pro 26.1.1 changed 7 to
+    // 11, read Sum 44, inserted 17 and kept Sum 44 with Min 17 and List
+    // 33 and 17, before and after moving to row 1 (13.24,
+    // [#1869](https://github.com/OpenMaker-Dev/openmaker/issues/1869)). Here
+    // 6 becomes 12, Sum 51, then the stored 6 again, which is still an
+    // entry over the 12, or 5. Revert keeps the stored prices and a commit
+    // stores the inserted price, never the assignment.
+    let before = amounts();
+    let stored = before.iter().position(|a| a.as_deref() == Some("6"));
+    for (script, price) in [
+        ("Insert stored price over assignment", "6"),
+        ("Insert over assigned price", "5"),
+    ] {
+        for commit in [false, true] {
+            common::open_menu(&mut app, "Scripts");
+            common::click(&mut app, script);
+            for label in [
+                "assigned 51".to_owned(),
+                format!("inserted 0|51|{price}|20/{price}/8/11|{price}"),
+                "Saving in state 2".to_owned(),
+                format!("moved 1|51|{price}|20/{price}/8/11"),
+            ] {
+                common::wait_for_label(&mut app, &label);
+                common::click(&mut app, "OK");
+            }
+            // The window keeps the insert, not the assignment it replaced.
+            let shown = format!("${price}.00");
+            common::wait_until(&mut app, "the inserted price on row 2", |app| {
+                !app.state().script_running() && shows_price(app, &shown)
+            });
+            assert!(!shows_price(&app, "$12.00"));
+            assert_eq!(app.state().error(), None);
+            assert!(common::unsaved(&app));
+            if commit {
+                common::save_record(&mut app);
+            } else {
+                common::revert_record(&mut app);
+            }
+            common::wait_until(&mut app, "the closed record", |app| {
+                app.state().is_settled() && !app.state().script_running() && !common::unsaved(app)
+            });
+            let mut expected = before.clone();
+            if commit {
+                expected[stored.unwrap()] = Some(price.into());
+            }
+            assert_eq!(amounts(), expected);
+        }
+    }
+
+    // A second insert into the price, without selecting the row again,
+    // replaces the assignment as the editor's baseline. Typing the
+    // assigned 12 over it is still the user's change, and a commit
+    // stores it (inferred).
+    let shown = |app: &App, price: &str| {
+        shows_price(app, price) || shows_price(app, &format!("${price}.00"))
+    };
+    let mut expected = amounts();
+    expected[stored.unwrap()] = Some("12".into());
+    common::open_menu(&mut app, "Scripts");
+    common::click(&mut app, "Insert again over assigned price");
+    common::wait_for_label(&mut app, "assigned 51");
+    common::click(&mut app, "OK");
+    common::wait_for_label(&mut app, "Script paused");
+    common::wait_until(&mut app, "the first insert", |app| shown(app, "5"));
+    common::click(&mut app, "Continue");
+    common::wait_for_label(&mut app, "again 0|14");
+    common::click(&mut app, "OK");
+    common::wait_until(&mut app, "the second insert", |app| {
+        !app.state().script_running() && shown(app, "14")
+    });
+    app.query_all_by_role_and_label(egui::Role::TextInput, "Notes::Amount")
+        .find(|n| matches!(n.accesskit_node().value().as_deref(), Some("14" | "$14.00")))
+        .unwrap()
+        .focus();
+    app.run_steps(3);
+    type_value(&mut app, "12");
+    app.run_steps(3);
+    assert!(shows_price(&app, "12"));
+    assert!(common::unsaved(&app));
+    common::save_record(&mut app);
+    common::wait_for_label(&mut app, "Saving in state 2");
+    common::click(&mut app, "OK");
+    common::wait_until(&mut app, "the saved price", |app| {
+        app.state().is_settled() && !app.state().script_running() && !common::unsaved(app)
+    });
+    assert_eq!(amounts(), expected);
 }
 
 /// An insert on the selected portal row commits as the user's entry for
@@ -4888,4 +5021,162 @@ fn field_steps_rewrite_dates_and_stamps_and_duplicate_keeps_a_time_only_stamp() 
     assert_eq!(stored(DUE), ["1/2/2026"]);
     assert!(stored(SHORT).is_empty());
     assert_eq!(stored(CODE), ["01/02/2026"]);
+}
+
+/// Set Field keeps a color or a size it gives a Text field's new text,
+/// stored as a calculation's are (record-writes.md), and refuses a face,
+/// a style on a Number field and the stored text in a new style alone
+/// with 3, leaving the field as it was
+/// ([#1990](https://github.com/OpenMaker-Dev/openmaker/issues/1990)).
+/// Plain text stays an unformatted cell, and so does an auto-entered
+/// account name that replaces styled text of its length. A styled global
+/// is refused too, even set to itself, keeping its stored color, and so is
+/// a related field, even with the value another note holds.
+#[test]
+fn set_field_saves_a_color_or_size_and_refuses_other_styles() {
+    use fixture::{BODY, COUNT, NAME, NOTES, NOTES_OCCURRENCE, SETTING, TABLE, TASK};
+    use om_hbam::slot::uint_segment;
+    use om_hbam::{serial, OwnedNode, RidList};
+
+    const NOTE: u64 = 40;
+    const BIG: u64 = 41;
+    const LOUD: u64 = 42;
+    const WHO: u64 = 43;
+    let folder = Folder::new("styled-set-field");
+    let mut commit = om_scripts::ScriptStep::new(75);
+    commit.flags |= om_scripts::flag::NO_INTERACT;
+    let error = |name: &str| fixture::set_variable(name, "Get ( LastError )");
+    let script = fixture::script(
+        1,
+        "Style",
+        vec![
+            fixture::on(86, true),
+            // Twice: the second sets the value the draft already holds.
+            fixture::set_field(NOTE, r#"TextColor ( "Overdue" ; RGB ( 255 ; 0 ; 0 ) )"#),
+            fixture::set_field(NOTE, r#"TextColor ( "Overdue" ; RGB ( 255 ; 0 ; 0 ) )"#),
+            error("$red"),
+            fixture::set_field(BIG, r#"TextSize ( "Big" ; 24 )"#),
+            error("$big"),
+            fixture::set_field(LOUD, r#"TextStyleAdd ( "Loud" ; Bold )"#),
+            error("$bold"),
+            fixture::set_field(COUNT, "TextColor ( 5 ; RGB ( 255 ; 0 ; 0 ) )"),
+            error("$number"),
+            // Task 1's note is note 2; note 1 already holds this value.
+            fixture::set_field_in(
+                NOTES_OCCURRENCE,
+                BODY,
+                r#"TextColor ( "Red" ; RGB ( 255 ; 0 ; 0 ) )"#,
+            ),
+            error("$related"),
+            // The stored text in a new style alone.
+            fixture::set_field(NAME, "TextColor ( Tasks::Name ; RGB ( 255 ; 0 ; 0 ) )"),
+            error("$restyled"),
+            fixture::set_field(NAME, r#""Plain""#),
+            // Replaced by the account name, "Admin", on commit.
+            fixture::set_field(WHO, r#"TextColor ( "Hello" ; RGB ( 255 ; 0 ; 0 ) )"#),
+            fixture::set_field(SETTING, "Tasks::Setting"),
+            error("$global"),
+            commit.clone(),
+            error("$saved"),
+            // A new record is held in the window's record session.
+            om_scripts::ScriptStep::new(7), // New Record/Request
+            fixture::set_field(NOTE, r#"TextColor ( "New" ; RGB ( 255 ; 0 ; 0 ) )"#),
+            commit,
+            show(
+                r#"$red & "|" & $big & "|" & $bold & "|" & $number & "|" & $related & "|" & $restyled & "|" & $global & "|" & PatternCount ( GetAsCSS ( Tasks::Setting ) ; "FF0000" ) & "|" & $saved & "|" & Get ( LastError )"#,
+            ),
+        ],
+    );
+    let mut root = fixture::tree(&[script], true);
+    fixture::add_local_accounts(&mut root);
+    add_name_field(&mut root);
+    for (id, name) in [(NOTE, "Note"), (BIG, "Big"), (LOUD, "Loud")] {
+        fixture::add_field(&mut root, TABLE, id, name, 1, 1, 0, 0, 0);
+    }
+    // Modification account name (variable 9).
+    fixture::add_field(&mut root, TABLE, WHO, "Who", 1, 1, 9, 0x1, 0);
+    let red = vec![0, 4, 0, 0, 0, 0, 0, 12, 255, 0, 0, 255, 0];
+    // "Red" stored in red: the text's byte and character counts, its
+    // SCSU bytes and one run of the style.
+    let red_text = || {
+        let mut runs = Vec::new();
+        for word in [1u32, 0, 0, 1, 1, red.len() as u32] {
+            runs.extend(word.to_be_bytes());
+        }
+        runs.extend(&red);
+        let mut cell = OwnedNode::default();
+        let header = [3u32.to_be_bytes(), 3u32.to_be_bytes()].concat();
+        cell.put(&[&[0]], OwnedNode::leaf(Vec::new(), header));
+        cell.put(&[&[1]], om_scripts::text_node(&[], "Red"));
+        cell.put(&[&[0xff], &[1]], OwnedNode::leaf(Vec::new(), runs));
+        cell
+    };
+    root.put(
+        &[&uint_segment(TABLE), &[8], &uint_segment(SETTING)],
+        red_text(),
+    );
+    // Tasks::Name = Notes::Task (relationship 1): task 1's note is note 2,
+    // "w". Note 1, task 2's, holds "Red" in red.
+    fixture::add_field(&mut root, NOTES, TASK, "Task", 1, 1, 0, 0, 0);
+    fixture::add_relationship(
+        &mut root,
+        1,
+        (fixture::OCCURRENCE, NAME),
+        0,
+        (NOTES_OCCURRENCE, TASK),
+    );
+    let notes = uint_segment(NOTES);
+    for (record, field, cell) in [
+        (1, TASK, om_scripts::text_node(&[], "Ship")),
+        (1, BODY, red_text()),
+        (2, TASK, om_scripts::text_node(&[], "Write tests")),
+        (2, BODY, om_scripts::text_node(&[], "w")),
+    ] {
+        let path = [
+            &notes[..],
+            &[5],
+            &serial::encode(record),
+            &uint_segment(field),
+        ];
+        root.put(&path, cell);
+    }
+    let ids: RidList = (1..=2).collect();
+    root.put(&[&notes, &[0x0d]], ids.to_node(Vec::new()));
+    root.put(&[&notes, &[0]], OwnedNode::leaf(Vec::new(), vec![1, 2]));
+    fixture::write_tree(&folder.file(), &root);
+    let mut app = app();
+    common::open_menu(&mut app, "File");
+    common::click(&mut app, "Open...");
+    choose(&mut app, &folder.file());
+    sign_in(&mut app, fixture::PASSWORD);
+    wait_open(&mut app);
+    common::open_menu(&mut app, "Scripts");
+    common::click(&mut app, "Style");
+    common::wait_for_label(&mut app, "0|0|3|3|3|3|3|1|0|0");
+    common::click(&mut app, "OK");
+    let file = om_hbam::HbamFile::open(folder.file()).unwrap();
+    let rows = file.records(TABLE).unwrap();
+    let notes = file.records(NOTES).unwrap();
+    // The text and each character run's 13-byte style.
+    let styled = |row: usize, field| {
+        let text = om_layout::StyledText::from_cell(&rows[row].cells[&field]).unwrap();
+        let runs: Vec<_> = text
+            .character_runs
+            .iter()
+            .map(|run| (run.range.clone(), run.style.raw.clone()))
+            .collect();
+        (text.text, runs)
+    };
+    let size = vec![0, 2, 0, 0, 0, 0, 0, 24, 0, 0, 0, 255, 0];
+    assert_eq!(
+        styled(0, NOTE),
+        ("Overdue".into(), vec![(0..7, red.clone())])
+    );
+    assert_eq!(styled(0, BIG), ("Big".into(), vec![(0..3, size)]));
+    assert_eq!(styled(0, NAME), ("Plain".into(), Vec::new()));
+    assert_eq!(styled(0, WHO), (fixture::ACCOUNT.into(), Vec::new()));
+    assert_eq!(styled(2, NOTE), ("New".into(), vec![(0..3, red)]));
+    assert_eq!(notes[1].text(BODY).unwrap().unwrap(), "w");
+    assert!(!rows[0].cells.contains_key(&LOUD));
+    assert_eq!(rows[0].text(COUNT).unwrap().unwrap(), "3");
 }

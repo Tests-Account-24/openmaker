@@ -4707,6 +4707,19 @@ the term is the envelope's, the sender's own):
   is of no later term than the leader's. Checked. That it answers a
   request of the member's start is what the start it repeats says;
   matching it to the member's own start is the member's (section 7.5).
+- State offer (section 7.5, "State, as built"): its entry is past entry
+  0, before the log's largest index (a member that installs it begins its
+  log after it) and of no later term than the leader's, and the pages it
+  declares are at least its trees. Checked as it arrives. Its digest
+  relates to the table of trees the answers give, with its entry, format
+  and count: checked as soon as the member holds every row, and a copy
+  that breaks it is dropped then. Its entry relates to the state it
+  offers too, whose store tree records its own last entry applied, and
+  the table relates to the trees that store tree accounts for. The member
+  holds that state only once its copy is complete, so it checks both
+  relations then, before its install writes anything, and a copy that
+  breaks one is dropped and changes nothing. State answer: rows of the
+  table in order of position and of name. Checked.
 - Left to members that follow the protocol, because no field of the
   message can show it: that a reply answers the very append it names
   (below), that a hint is where the follower's log really diverges, and
@@ -4945,7 +4958,7 @@ way into repair that section names:
   of its marker, and section 6.12 says a member's log is never cut there.
   Coming up would need a member's own giving up of what does not check,
   which that rule would have to allow, or, with no checkpoint, a state
-  copied from the leader (state transfer, below). Both are left open
+  copied from the leader (section 7.5, "State, as built"). Both are left open
   ([#1227](https://github.com/OpenMaker-Dev/openmaker/issues/1227)).
 - No space to apply a committed entry: the member stops, and an open
   that cannot replay as far as its recorded committed position fails and
@@ -5097,7 +5110,11 @@ term, an entry at or after `E` (the log takes an entry from a leader only
 if the hash it computes over its own previous entry and the entry's
 content is the hash the leader sent, which covers every entry before
 it), or a check point of that leader's answer at or after `E` compared
-equal. A higher term discards that evidence (section 7.5); a restart does
+equal, or a state that leader offered in that term, at or past `E`,
+installed (section 7.5, "State, as built": the install sets the log's
+base at the state's entry, a discarded log takes appends, and a copy is
+dropped at a higher term, so a state of an earlier term's leader never
+counts). A higher term discards that evidence (section 7.5); a restart does
 too, since it is kept in memory only, and the member asks again. It then
 clears the record (`Action::Leave`: `state` without the repair, both slots
 flushed; the store refuses it unless its durable log reaches the recorded
@@ -5105,8 +5122,10 @@ required end), before its first vote or acknowledgement, which its
 actions after the clearing carry: the append that completed its log is
 answered with an acknowledgement. From then it answers as any follower,
 and the leader's report ends at its first acknowledgement. A member whose
-log no longer reaches the leader's base needs state transfer (below):
-the leader reports it behind, and it stays in repair.
+log no longer reaches the leader's base copies the leader's state once
+its required end is recorded, and leaves on the install when the state
+is at or past that end; the clearing then comes right after the install,
+before anything else the member does.
 
 **A restart that loses a flushed, acknowledged entry.** The leader keeps
 counting a follower's acknowledgements across its restart until it hears
@@ -5141,10 +5160,7 @@ Not built yet, and what stands in for it:
   log does not hold every entry through its marker, or that has no usable
   checkpoint, does not come up in repair: its open fails (Repair, as
   built, above;
-  [#1227](https://github.com/OpenMaker-Dev/openmaker/issues/1227)). A
-  member in repair whose log no longer reaches its leader's base stays in
-  repair until state transfer is built (below): "a state installed from
-  that leader counts" (section 7.5) is not built.
+  [#1227](https://github.com/OpenMaker-Dev/openmaker/issues/1227)).
 - Members (section 7.6). The members are a fixed set given when the
   cluster is made (`consensus::Config::members`); `Core::members` is
   where the latest `members` entry will take their place for elections,
@@ -5152,15 +5168,21 @@ Not built yet, and what stands in for it:
   `Member::open` opens it as one, and `Store::open` on a member's folder
   would apply entries that are not committed
   ([#850](https://github.com/OpenMaker-Dev/openmaker/issues/850)).
-- State transfer (section 7.5, "State"). A follower whose next entry the
-  leader's log no longer holds stays behind, and the leader reports it
-  (`Core::behind`). A leader retires its log for its own checkpoints
-  only, not for what its followers still need. A majority that includes
-  such a follower makes no progress while the others are down: the
-  leader cannot count it. The follower answers the leader's empty
-  heartbeats, so the leader hears from a majority and stays in office
-  without committing; a leader elected after it is in the same place
-  ([#849](https://github.com/OpenMaker-Dev/openmaker/issues/849)).
+- Blobs in a copy of the leader's state (section 7.5, "State, as
+  built"): `om-store` holds no blobs yet (section 8's container data is
+  not in the store engine), so a state names none and a copy fetches
+  none.
+- Resuming a copy of the leader's state across a restart of the member
+  (section 7.5, "State, as built"): the copy starts over
+  ([#1901](https://github.com/OpenMaker-Dev/openmaker/issues/1901)).
+- Keeping what a copy took when the leader's next offer is of a later
+  state (section 7.5, "The pin"): the copy begins again, so under a
+  leader that checkpoints at least once every 64 election timeouts a copy
+  must complete within one pin, and a state larger than that allows is
+  never copied
+  ([#1913](https://github.com/OpenMaker-Dev/openmaker/issues/1913)).
+- Dropping client connections when a member installs a state (section
+  7.5): a duty of whatever runs the member, which nothing does yet.
 - The transport between servers and sessions in the log (sections 7.3,
   7.4). The transport must keep at most one unanswered append per
   follower queued, a newer one replacing an older repetition, because the
@@ -5296,10 +5318,12 @@ of the current term.
 - The copy is installed like a checkpoint: its pages and blobs are
   flushed and checked, then its superblock is written. Until that
   superblock, the receiver's old checkpoints stand.
-- That superblock retires the receiver's older checkpoints, because the
-  receiver's log no longer leads from them to the installed entry. The
+- That superblock retires the receiver's older checkpoints. They hold
+  the state the install replaces, and unless the receiver keeps its log,
+  its log no longer leads from them to the installed entry. The
   receiver keeps its own later entries only when its log holds the
-  installed entry with the same term; otherwise it discards its log.
+  installed entry with the same term and hash; otherwise it discards its
+  log.
   Entries after the installed one follow from the leader.
 - A server that is not in repair never installs a state older than the
   one it has published. After an install its marker is the installed
@@ -5307,6 +5331,499 @@ of the current term.
 - A server that installs a state has skipped the entries before it, and
   their notices. It drops its client connections before it serves from
   the installed state; clients that reconnect ask what changed (op89).
+
+**State, as built** (`om_store::consensus`, `om_store::copy`,
+`PageFile::install`). Replication is OpenMaker's own design, so nothing
+here is compared with FileMaker. Each choice the rules above leave open
+is marked as OpenMaker's decision, with its reason.
+
+- **Who needs a state.** A member needs one when the leader's log no
+  longer holds the entry after its last one. The leader learns this as
+  before: the member refuses its probe at the leader's log base (section
+  7.1), and the leader reports it in `Core::behind`. Two kinds of member
+  get there:
+  - a follower;
+  - a member in repair that stores the leader's entries. Its `Fenced`
+    finding says the same thing. A member in repair whose required end
+    is not yet recorded stores nothing, so it copies nothing either: it
+    asks for its end first (OpenMaker's decision: an install counts
+    toward leaving repair only against a recorded end).
+
+  A new member is section 7.6's, not this.
+- **Who asks.** The member cannot see for itself that the leader's log no
+  longer reaches it, so the leader offers and the member asks (OpenMaker's
+  decision). At each heartbeat to a member it reports behind, the leader
+  sends `Body::StateOffer`, after that heartbeat's append. The offer
+  gives:
+  - the entry the state is at: its index, term and hash;
+  - the tree format version and the number of trees;
+  - the most pages the state can have: the pages in use in the leader's
+    file when it pinned the state, whatever versions hold them, and at
+    least one per tree (OpenMaker's decision: counting the pinned trees'
+    own pages would read nearly every page of them, while the file's
+    count costs nothing and never falls short);
+  - the member's start count as the leader last heard it;
+  - a copy number;
+  - the digest of the state's table (OpenMaker's decision): SHA-256 over
+    the state's entry (its index, term and hash), the tree format, the
+    number of trees, and each row in order, its name's length, its name
+    and its root's hash, which the leader computes from its pin. The
+    member checks it as soon as it holds the whole table (below, "The
+    walk").
+
+  The member takes an offer only when all of these hold:
+  - it comes from the leader the member follows in its current term;
+  - it names the member's own start;
+  - it is in a tree format the member reads;
+  - its state is past the member's published entry;
+  - its state lies at or before the highest committed position that
+    leader has sent the member in its appends of this term (OpenMaker's
+    decision: a check that the offer agrees with the offering leader's
+    own appends. A leader offers only its checkpoint, an entry it has
+    committed, and its heartbeat's append carries its committed position
+    before the offer, so an honest offer always lies within it. The
+    check catches a leader's own mistake, and an offer weighed against
+    what another leader, or the same one in another term, has said. It
+    does not stop a leader of the term that lies in its appends and its
+    offer alike: an append that the member refuses but that claims a
+    committed position of 10^12, then an offer at 10^12, is taken.
+    Replication trusts the leader a majority elected, as Raft does
+    (section 7.1, "Trust"));
+  - in repair, the member has recorded its required end.
+
+  As for `End`, any other offer changes nothing. So does a page answer
+  that does not name the member's copy, its term, the leader's start and
+  the copy number (OpenMaker's decision: a copy is named by all four, so
+  that an answer of an earlier or a crossed copy changes nothing). A new offer that the member takes replaces its copy.
+- **The pin.** For an offer, the leader pins its newest checkpoint
+  (section 6.7; OpenMaker's decision: its log holds the entries after
+  it, so the member catches up by entries once it has installed). While the pin holds:
+  - the checkpoint's pages are neither reused nor retired, wherever the
+    leader's own checkpoints go meanwhile; those go on as before;
+  - the leader's log is retired no further than the pinned entry, so the
+    entries after it are there once the copy is installed.
+
+  A pin ends at the first of these:
+  - the member's probe succeeds: the copy is installed, or the member
+    reached the leader's log some other way;
+  - the member's start count rises;
+  - the leader leaves office, by a higher term or by stepping down;
+  - the leader restarts, since pins live in memory;
+  - no request for the copy arrives within two election timeouts;
+  - the copy has been open for 64 election timeouts.
+
+  The leader holds at most one pin per member, so no member, slow or
+  hostile, holds the leader's space or log for more than 64 election
+  timeouts at a time (OpenMaker's bounds). Once a pin has ended, the
+  leader's next heartbeat to a member that is still behind offers a new
+  copy, of its newest checkpoint then. When that is the state the member
+  is copying (the same entry, hash, number of trees and digest), from the same
+  leader and leader start, the member goes on with every row and page it
+  took, under the new copy's number, and asks for nothing again
+  (OpenMaker's decision: the same digest names the same table, so what it
+  took is that state's, and a re-pin of the leader's newest checkpoint
+  holds nothing a pin of an older one would not). An offer of the same
+  entry with another digest is another state. Otherwise the member begins
+  again from its own published state, and gives back what the copy took.
+  Round 4 of #1896's review had a continued copy ask for its rows again
+  from the first; a table that takes longer than a pin to give then never
+  got past the rows its first pin took (the narrow re-check of round 4: at
+  40,960 trees and a five-tick round trip, 160 answers of rows against a
+  pin of 128). A row damaged on the way holds no later copy back: a row
+  that breaks the order of the rows taken drops the copy, and so does the
+  digest once the table is whole (below, "The walk"); the next offer
+  begins again from the first row.
+
+  What a copy needs, and the limit left. The member keeps one request
+  outstanding. Its table of `T` trees takes `T / 256` answers; the pages
+  go with the rows, at most `min(64, batch_bytes / 16 KiB)` an answer (at
+  least one), and each level of a tree costs a round trip at least. So a
+  copy of `P` pages takes about `max(T / 256, P / pages per answer)` round
+  trips, plus one for each level. A copy of a checkpoint that does not
+  move completes across any number of pins, each going on with all the
+  last took. A leader that checkpoints at least once every 64 election
+  timeouts, as one under writes does, offers another state after each
+  pin, so there a copy must complete within one pin: a state that differs
+  from the member's by more than about `64 × election timeout / round trip
+  × pages per answer` pages, or whose table passes `64 × election timeout
+  / round trip × 256` trees, is never copied from such a leader, and the
+  member stays behind: about 82,000 pages (1.3 GB) with a 1 s election
+  timeout, a 50 ms round trip and 1 MiB answers, and more trees than a
+  page file holds
+  ([#1913](https://github.com/OpenMaker-Dev/openmaker/issues/1913)). A
+  change of leader, or of its term or start, drops the copy and the new
+  leader's offer begins another, even of the same state, so a cluster
+  whose leader changes more often than a copy takes never completes one
+  ([#2303](https://github.com/OpenMaker-Dev/openmaker/issues/2303)); and a
+  member's restart begins it again
+  ([#1901](https://github.com/OpenMaker-Dev/openmaker/issues/1901)).
+- **The walk.** The member asks for what it lacks (`Body::StateWant`):
+  - the table of the state's trees, each tree's name with its root's
+    hash;
+  - pages by **place**. A place is a tree and the path from its root.
+    Each step of the path is the page's position among its parent's
+    references (`Page::references`): an index page's children, then its
+    separators' overflow pages; a leaf's items' overflow pages. A path
+    has at most 41 steps: 40 levels and an overflow page.
+
+  The leader answers with `Body::StateGive`. It gives each page's region
+  (server-storage-format.md 2.2), the bytes its hash covers, read from
+  the pinned version by walking down from the root. Each page on the way
+  is checked against the hash its parent holds. A place the pinned
+  version does not have is not answered.
+
+  The member compares each page the state names with its own page at the
+  same place in its published state, which it pins for the copy
+  (OpenMaker's decision: by place, it needs no index of its pages by
+  hash; a page that moved is sent again, below):
+  - **Same hash:** it keeps its page and the whole subtree under it. It
+    reads every page of that subtree from the device and checks each
+    against the hash its parent holds, and the page it keeps against what
+    the state's parent says of it, as a received page is (OpenMaker's
+    decision: a page on its disk may have been damaged since it was
+    written; each is read once, before it is kept). A page that fails is asked for instead, and the pages
+    under it are compared again.
+  - **Another hash, or no page of its own there:** it asks for the page.
+
+  For each page it receives, the member:
+  - rebuilds the page with page numbers of its own, in the pointer array,
+    which the hash does not cover;
+  - checks the region as a read checks a page, with the read's own checks
+    (`tree::Below`): format version, kind, counts and the order of its
+    keys; a child one level below its parent, written by the entry its
+    parent names, and never an empty leaf; an overflow page of the length
+    its owner's stream gives, written no later than its owner;
+  - checks its hash against the one its parent names;
+  - writes it to a free page of its page file, held for the copy.
+
+  The table is bound to the state by the offer's digest (OpenMaker's
+  decision). A page is bound to its row's root hash by its parents'
+  hashes, but a row's root hash that equals a root the member holds under
+  that name is bound by nothing: the member keeps its own tree and asks
+  for nothing of it, and the store tree accounts for trees by name, not
+  by hash. Without the digest a row changed in flight to the member's own
+  root of its name, or an answer of an earlier copy of another state
+  taken under the copy's number, installed the member's own stale tree in
+  the new state, past both checks of the install (the narrow re-check of
+  #1896's round 4). So as soon as it holds every row, the member computes
+  the digest over the offer's entry, format and count and the rows it
+  took, and a digest other than the offer's drops the copy, what it took
+  given back; the leader's next offer begins again from the first row.
+  Before that, a row given for the position the member asks for next
+  whose name does not sort after the rows it took drops the copy the same
+  way: those rows, or that row, are not the offer's table. Passed over,
+  the member asked for that position for ever, and never held the whole
+  table to compare: a row's name changed on the way, still in order within
+  its answer and past the next answer's first row, held a continued copy
+  back across every pin (the re-check of #1896's round 6). The digest
+  holds against a row or an answer changed, delayed, replayed or mixed
+  from another copy on the way, from an honest leader. It does
+  not hold against a leader that computes it over a wrong table or entry
+  (section 7.1, "Trust"): the install's checks of the staged state do
+  (below).
+
+  The bounds on each message:
+  - a request names at most 64 places;
+  - an answer carries at most 64 pages, within the append's byte bound
+    (`batch_bytes`, at least one page);
+  - an answer carries at most 256 rows of the table.
+
+  The member asks again for whatever is not answered within two
+  heartbeats, so a lost message or a delay costs a repetition, not the
+  copy. A page it has already received is not asked for again.
+
+  What a copy may take on the member is bounded by the offer's page
+  count (OpenMaker's decision: a leader's answers are input from the
+  network):
+  - Before it asks anything, the member sets aside the pages the copy
+    needs even if it keeps every page it holds: the declared count less
+    the pages in use in its own file, its page file grown for them if
+    need be. A state that cannot fit is refused there, the page file as
+    it was, and the leader's next offer is refused the same way. A
+    growth whose allocation fails otherwise than for room, here or as the
+    copy takes more pages, latches the page file's failure, and the store
+    stops, as for any latched failure; it is not taken as a copy that
+    could not go on, which would leave the member answering with a page
+    file that refuses every write.
+  - It asks for no more pages than the declared count. An index page
+    that would take it past that ends the copy, which gives back
+    everything it took.
+  - Until the install, the copy holds in memory an entry for every page
+    it asks for (its place and path, the hash its parent names, its
+    number) and the page file's sets of the numbers it took and wrote:
+    about 160 bytes a page by count, so the declared count bounds it too
+    (measured below, under "What it costs"). On the leader a copy holds
+    its pin, which keeps pages on disk, and the table of the state's
+    trees.
+
+  What this leaves: the count is the leader's word. A leader that lies
+  can declare as many pages as the member's disk can just hold, and send
+  index pages that name that many children, so that the member grows its
+  page file that far before the copy ends; the file keeps its size, the
+  pages free in it. A member trusts its leader with the entries it
+  commits all the same.
+
+  A restart of the member ends the copy and it starts over (OpenMaker's
+  decision: resuming would need what the copy wrote to be recorded on
+  disk). The copy's pages were never part of a version, and the map on
+  disk counts them free.
+- **The install** (`Store::install`) is like a checkpoint, in this order.
+  Before step 0 the complete copy's staged state is read, from the table
+  of trees the copy took and the pages it kept or wrote, and the install
+  is refused, with nothing written, when:
+  - the member has committed past the state's entry (OpenMaker's
+    decision): it reaches that state by its own log. Installed, it kept
+    its log, and every open after it replayed the committed entries past
+    the state from the install's checkpoint, the older one retired, with
+    no room the install had set aside for them: on a full disk the member
+    opened before the install and never after it (the fourth review by
+    experiment of #1896). The core never asks for such an install, so the
+    store refuses it rather than budget for it: the core takes an offer
+    only past its published entry, and a member publishes through its
+    committed position in the step that records it (a publish that cannot
+    apply an entry stops the member, and an open replays through that
+    position or fails), so when the core installs, the committed position
+    is at most the published entry, before the state's;
+  - its store tree's own last entry applied (index, term and hash) is not
+    the entry the offer named, or a state past entry 0 has no store tree
+    (OpenMaker's decision: the offer's entry and the state's are fields
+    the protocol relates, section 7.1, "Trust", and the install records
+    the offer's as its log's base and the member's last entry. Unchecked,
+    an offer whose entry's term was raised within its bounds, every page
+    honest, made the member record a base of a later term than the
+    state's, and a member that lacked a committed entry could then win a
+    vote over one that held it: the fourth review by reading of #1896);
+  - the table does not name exactly the trees its store tree accounts
+    for: the store tree itself, a file's tree (`file:` and its id) for
+    each file of its catalog, and a group's tree (`group:` and its id) for
+    each open group (server-storage-format.md 5.3; OpenMaker's decision:
+    pages are asked for by a tree's position in the table, so a row whose
+    name was changed, its hash and every page honest, would install a
+    tree under another name, and the store tree would name a file with no
+    tree. The offer's digest holds against a table changed on the way;
+    this check holds against a sender whose own table is wrong too, which
+    its digest, computed over that table, agrees with);
+  - its open groups' rows do not read, or the pages they hold together
+    pass a 64-bit count (OpenMaker's decision: a count a state gives is
+    not room the member has; added unchecked, two rows of `2^64 - 1` and 1
+    pages overflowed after the older checkpoint was retired, and at every
+    open after it. An open adds them with the same check, and a state on
+    disk that holds such rows fails to open with an error);
+  - the page file's own rules of the install do not hold: every page the
+    copy took written, the table in order with roots the copy wrote or the
+    member's own unchanged, the releases of pages the newest version holds
+    once each (a refusal here is the store's own defect, and stops it, as
+    it did after the record before);
+  - the log is to be discarded and cannot be: the state is at the log's
+    largest index, after which no segment can begin, or no number is left
+    for that segment, or the disk has no room for it: the segment the
+    discard begins is made here, its room allocated and flushed
+    (OpenMaker's decision: unchecked, an offer at the largest index was
+    installed, retired the older checkpoint, and then had its discard
+    refused at the install and at every open; and a disk with room for
+    the copy and less than one segment ran out after the older checkpoint
+    was retired, and every open needed that segment again until the disk
+    had room);
+  - the page file cannot set aside the room those groups hold past what
+    the member's own open groups hold now (the copy's pages set aside and
+    not taken given back first), and keep free besides what the installed
+    state and the open after it need: the install's checkpoint's meta
+    stream for the new table, and the floor an open computes from the new
+    table (OpenMaker's decision: measured against the table now, the
+    install held its groups' room, succeeded, and left every open after it
+    short of the new table's floor once its checkpoint had taken its own
+    pages, the older checkpoint retired: the narrow re-check of #1896's
+    round 4). A full disk refuses the install there, the page file as it
+    was, and from the record on the groups' room only goes back. The
+    leader's next offer is walked whole again and refused again while the
+    disk stays full
+    ([#2302](https://github.com/OpenMaker-Dev/openmaker/issues/2302)).
+
+  A refused copy is dropped, what it took given back, and the member goes
+  on as it was; the leader's next offer begins another. The checks run in
+  this order: the member's committed position, then the staged state's
+  entry, its table and its groups' rows, read before anything is written,
+  so that those refusals leave the member's disk byte for byte as it was; then, the published state
+  checkpointed first if pages of it wait in memory (as any checkpoint of
+  it), the page file's rules, the log's discard and its segment, and the
+  room, which may make the log's next segment (the log makes one ahead of
+  need in its own course) and grows the page file only when it then holds
+  all it needs. A member with that room on its disk installs, opens
+  again on the installed state, replaying nothing past it (step 5 leaves
+  its committed position at the installed entry), and takes a checkpoint
+  of its own; one with less is refused and opens again on its old state
+  (`store::tests::every_install_on_a_full_disk_is_refused_or_opens_again`,
+  page by page across that room, for few large trees and 1,024 small
+  ones, with a group open and without; and
+  `store::tests::an_install_over_a_member_that_has_committed_past_its_state_is_refused`,
+  page by page across a group's room, for a member that keeps its log,
+  its committed position at its published entry or past the state). From
+  the record on, nothing the install does can fail for a reason known
+  before it: what remains is the device's (a write or flush that fails, a power
+  loss, a new root that does not read back), and the open finishes the
+  install by its record or clears it (below).
+  0. The install takes the number of the checkpoint it will write, one
+     no other checkpoint of its process is given, and is recorded in
+     `state`, both slots flushed: that number, the state's entry, and
+     whether the log is kept. It is kept when it holds the state's entry
+     durable with the same term and hash, and discarded otherwise
+     (OpenMaker's decision: the open after a crash must know that an
+     install was under way, and what it decided, from a record, since
+     the shape of the disk alone can be the same as a loss's; and the
+     record must name what only the install writes, since a checkpoint
+     the member takes itself at the same entry has the same index, term
+     and hash).
+  1. Every page of the copy is written and the file flushed. Each tree's
+     new root is read back and checked.
+  2. One unit at the state's entry gives the trees their new roots. Trees
+     the state does not hold are dropped and new ones added. What the
+     unit releases of the old trees, everything not kept, is freed as any
+     release is.
+  3. A checkpoint of that version, at the entry and under the number
+     step 0 took, writes its meta stream and its superblock into the pair
+     the newest checkpoint does not hold.
+  4. The other pair is cleared. This retires the older checkpoint,
+     whether the log is kept or discarded (OpenMaker's decision: an open
+     must never come up on it):
+     - with the log discarded, the log no longer leads from it to the
+       installed entry. An open that fell back on it, the install's
+       checkpoint damaged, would find a gap after it, and the only route
+       left, accepting the gap as damage, would give up every entry from
+       the older checkpoint on, committed ones among them;
+     - with the log kept, the log does lead from it, and a fallback would
+       replay to the same entry. It goes all the same: it holds the
+       member's own state, which the install replaces. A member that
+       copies because its own state is the one in doubt (below,
+       "Comparison") holds the same entries as its leader, so it keeps its
+       log, and a fallback on its older checkpoint would bring back the
+       state found wrong. One rule for both also lets the open that
+       finishes an install repeat the step without asking which it is.
+
+     A write of this step that the device drops after reporting it done
+     brings the older checkpoint back at the open after the next power
+     loss, and nothing retires it then
+     ([#2069](https://github.com/OpenMaker-Dev/openmaker/issues/2069)).
+
+     The groups the installed state has open then hold the room for their
+     later application, as at an open (section 6.9): what they hold past
+     the old state's groups was set aside before step 0, and what the old
+     state's held past theirs goes back now.
+  5. The log, as the record says. Kept, it keeps what follows, and an
+     update of `state` clears the record. Discarded:
+     - the segment made before step 0 is begun after the installed entry;
+     - one update of `state`, written to both slots, lists that segment
+       alone, with the marker and the committed position at the installed
+       entry, and clears the record;
+     - then the old segment files are removed.
+  6. The published entry becomes the installed one.
+
+  Until the superblock of step 3, the old checkpoints stand and the
+  copy's pages are free pages.
+
+  The install is refused, before anything is written, while a batch of
+  the log is open; while pages of the published version wait in memory
+  unwritten, the store checkpoints the published state first
+  (OpenMaker's decision: the log discards no batch it has not flushed,
+  and the install's checkpoint writes only what its new trees reach).
+
+  The open acts on the record, never on the shape of the disk
+  (server-storage-format.md 6.8). With the newest checkpoint of the
+  recorded number, the install took effect, and the open does every step
+  the install had left, in its order. Step 4: the other pair cleared by
+  the install's own code, whatever the page file's open wrote there (it
+  writes the older checkpoint back into both slots while one still shows
+  it, as a cut from step 3's first superblock copy to the end of step 4
+  leaves them). Then step 5, as the record says. The record stays until
+  step 5's update of `state`, and each try writes the same, so a crash at
+  any call of that open leaves a disk the next open finishes the same way.
+  With any other checkpoint the newest, the install never took effect:
+  the open clears the record, in both slots, before it touches the log or
+  takes any checkpoint, and comes up on the old state. A record is
+  cleared when an install fails before its checkpoint, but one left in
+  place would still never be obeyed: no checkpoint but the install's
+  carries the number of a record that a copy of `state` an open can still
+  read holds. No other checkpoint of the same process carries it; after
+  a restart, the open clears a record it reads before any checkpoint, and
+  has written over a copy it did not read before that (`State::open`),
+  after which the member's own next checkpoint may carry the number,
+  which nothing names any more. A record that keeps the
+  log raises the committed position to the entry and is cleared before
+  the open judges the log; neither a plan nor an acceptance of damage
+  refuses it, which is what lets a log damaged after the crash be planned
+  and accepted as any log is. Settling it first is a choice of order
+  (OpenMaker's decision; settled after the log, the same disks open the
+  same way): every route then judges the log with no record left, as it
+  does without an install. A record that discards the log is finished by
+  the plain open, which never reads that log, and a plan or acceptance of
+  damage to it is refused, saying so.
+  The discard settles a mark of a passed-over copy with no repair
+  recorded: a log the record discards did not hold the state's entry with
+  its hash, so nothing it held past that entry was ever committed, and
+  the state holds everything committed through it. A newest checkpoint
+  whose entry the log does not hold with no record is damage, as before
+  state transfer: the open fails, and coming up in repair there is
+  [#1227](https://github.com/OpenMaker-Dev/openmaker/issues/1227)'s.
+- **One checkpoint after an install.** From an install until the
+  member's next checkpoint of its own, the member holds one checkpoint,
+  the install's, however the install ended: step 4 retired the older
+  one, at the install or at the open that finished it. Damage to that
+  checkpoint then leaves no route: the open fails with no checkpoint to
+  fall back on, a plan of damage has none to plan from, and nothing is
+  offered to give up. A store that never installed falls back on its
+  older checkpoint and replays its log; this one cannot. A second
+  checkpoint at the installed entry would not help: it would name the
+  same pages. The member's next checkpoint of its own makes the
+  install's its predecessor, and from then on it has a fallback again.
+  The administrator removes such a member from its cluster and adds it
+  again as a new server, which has acknowledged nothing (section 7.6; not
+  built yet:
+  [#850](https://github.com/OpenMaker-Dev/openmaker/issues/850)). A
+  member with no usable checkpoint coming back by itself, in repair, by a
+  copy of its leader's state, is
+  [#1227](https://github.com/OpenMaker-Dev/openmaker/issues/1227)'s.
+- **Never at or before the published entry.** A member never installs a
+  state at or before its published entry, in repair too (OpenMaker's
+  decision). A member whose next entry is at or before the leader's base
+  has published less than that base, and the page file's versions only
+  move on. After an install, the member's marker is the installed entry,
+  or a later entry of its own that it kept. A copy is dropped the moment
+  the member publishes anything past the entry it had published when the
+  copy began: the copy is compared with that version, and the store
+  installs it only over it, so from that publish on it can never be
+  installed (OpenMaker's decision: drop it at once rather than refuse
+  the install, which would stop the member). A member whose leader's
+  probe succeeds after all, as after the open that finishes an install
+  cut short, catches up by entries while a later offer's copy is still
+  open, whether or not they reach the copy's state.
+- **Blobs.** `om-store` holds no blobs yet: section 8's container data is
+  not in the store engine. A state names no blobs, and a copy fetches
+  none.
+- **After an install.** Before it serves from an installed state, a
+  server drops its client connections, and clients that reconnect ask
+  what changed (op89). That is a duty of whatever runs the member
+  (`consensus::Member`). It is not built here, since `om-server` does not
+  use the member yet.
+- **What it costs.** Measured between two simulated disks held in memory,
+  so without a device's latency (`store::tests::copy_cost` with
+  `OM_COPY_MB=310`, release build). The leader's state is 20,566 pages
+  of trees, 321 MB; its offer declares 21,068 pages.
+  - To a member with nothing in common: 20,566 pages, 308 MB of
+    regions, in 324 answers of up to 1 MB. The walk took 4.0 s and the
+    install 0.6 s. Before the install the copy held about 3.3 MB of
+    memory on the member by count (163 bytes a page received).
+  - To a member that holds the state from before its last 2% of entries
+    (198 changes of eight values each, spread over the whole key range):
+    492 pages, 7 MB, in 11 answers, with 19,645 places kept. The walk
+    took 1.0 s, reading and checking every kept page included, and the
+    install 0.2 s. The copy held about 1.5 MB, most of it the places
+    kept.
+  - On the leader a copy held 267 bytes of memory, and its pin: while
+    the leader changes 2% more of the state the same way and checkpoints
+    twice, the pin keeps 499 pages, 7.8 MB, that the changes released.
+    Without the pin they are free.
+- **A page that moved.** The walk compares by place, so a page that a
+  change moved to another place, under a split or a join, is sent again
+  though the member holds it.
 
 **In repair.** A server that cannot produce what it confirmed - its log
 does not hold every entry through its marker, neither checkpoint on disk
@@ -6810,33 +7327,312 @@ its leader is cut off and the answer arrives once the member took a
 higher term (an answer of an earlier term), and else it arrives up to two
 election timeouts late. A fenced member leaves repair only with a leader
 in office, so a schedule can still end with a majority fenced. Of 240
-seeds, 82 draw the faults that lead to repair: 99 copies damaged and 63
-unreadable at a start, 24 tails after them (7 damaged, 7 cut short, 10
-emptied) and 71 places at a log's end that fail reads (none is drawn on a
+seeds, 82 draw the faults that lead to repair: 108 copies damaged and 64
+unreadable at a start, 23 tails after them (7 damaged, 8 cut short, 8
+emptied) and 74 places at a log's end that fail reads (none is drawn on a
 disk whose cache shows other bytes than the device, after a stop with a
-write pending, since the open reads the cache); 159 opens found a
-passed-over copy with no whole batch after the marker and 109 an
+write pending, since the open reads the cache); 161 opens found a
+passed-over copy with no whole batch after the marker and 117 an
 unreadable end (the first count includes signs the crashes made on their
-own, in every kind of schedule), and 673 opens came up fenced. Members in
-repair sent 2,356 requests for their required end (one at most per
+own, in every kind of schedule), and 693 opens came up fenced. Members in
+repair sent 2,137 requests for their required end (one at most per
 append taken: a member asks again after an answer it cannot compare) and
-leaders 1,932 answers; 101 required ends were recorded and 5 lowered by
-a later answer whose leader's log ended before them, 3 check points
+leaders 1,748 answers; 98 required ends were recorded and 5 lowered by
+a later answer whose leader's log ended before them, 6 check points
 compared equal, 16 unreadable ends were given up by a leader's cut, and
-82 members left repair, 50 of them in a steady phase. The faults drawn where those rules
-are at stake: 147 power losses of a member in repair, 104 members cut
-off with their leader after asking, 122 leaders cut off after an answer
-(76 of them while the end they gave, or the entry stored toward it, lay
-past what every other member held), and 197 answers held back; 91
-answers of an earlier start and 23 of an earlier term reached a member in
-repair, each changing nothing. 27 runs ended with a majority fenced,
+83 members left repair, 55 of them in a steady phase and 2 on an install
+of their leader's state. The faults drawn where those rules
+are at stake: 135 power losses of a member in repair, 90 members cut
+off with their leader after asking, 91 leaders cut off after an answer
+(53 of them while the end they gave, or the entry stored toward it, lay
+past what every other member held), and 180 answers held back; 82
+answers of an earlier start and 18 of an earlier term reached a member in
+repair, each changing nothing. 30 runs ended with a majority fenced,
 skipping the steady phase's election and the minority phase, all of them
-schedules that draw the faults; in 3 more (seeds 71, 74 and 169) members
-stayed in repair because their logs no longer reach their leader's base
-(state transfer is not built). Of the 158 schedules that draw none
+schedules that draw the faults; before state transfer, in 3 more (seeds
+71, 74 and 169) members stayed in repair because their logs no longer
+reached their leader's base. Of the 158 schedules that draw none
 of the faults, none ends with a member in repair: a member the crashes
 alone fenced recovers. No run ends with a leader that cannot commit. Of
-the minority phases judged, 211 took the leader down and 2 kept it.
+the minority phases judged, all 210 took the leader down.
+
+**State copies** (section 7.5, "State, as built"). A member that is down
+or cut off while its leader's checkpoints retire the log comes back
+behind the leader's base, and copies the leader's state; so does a
+member in repair there, once its required end is recorded. Besides what
+every schedule draws (power losses, restarts, splits, messages held back,
+repeated and out of order, leader changes), the schedules draw where a
+copy is at stake:
+- a power loss of the member that copies, right before it takes an answer
+  (one in thirty) and right before it installs (one in four), and of the
+  leader right before it gives an answer (one in thirty);
+- a power loss at one of an install's own disk calls (one install in two
+  of those that go ahead), drawn among the first 64 calls after it begins
+  or, half the time, the first 256 (most installs of these states take
+  fewer than 64, one that discards a long log of its own up to 216 seen),
+  so that the next open finds the install at any of its steps;
+- a deposed leader with a tail of its own (one schedule in three, from a
+  step drawn in the first three quarters of the run): a serving leader is
+  cut off alone and the client writes to it, while it still leads, as
+  many as 16 to 63 entries past where it was cut off; the rest elect a
+  leader, which checkpoints as it publishes until its log begins past
+  that place; then the split heals, and the deposed leader comes back
+  behind, its own log often past the state it is offered.
+- a page of an answer damaged in flight (one answer in twenty);
+- in one schedule in two, drawn from a stream of its own, the copy's
+  messages damaged in flight, after the simulator has checked what their
+  sender sent. Half the answers that carry rows of the table have a row's
+  root hash replaced by the receiving member's own root of that name,
+  where it holds one: the value that passes every check of pages, since
+  the member keeps its own tree and asks for nothing of it. One other
+  message in three has one field changed, drawn among all of them: an
+  offer's member start, copy number, entry (its index, term or hash),
+  tree format, number of trees, declared pages or digest; a request's
+  copy number, rows or places; an answer's copy number, a row's position,
+  name or hash, a row left out, or a page's place; or the envelope's term
+  raised or lowered by one, or its start lowered (a start raised makes the
+  receiver pass over its sender until the sender's next start passes it,
+  a rule of every message that the transport's authentication guards,
+  section 7.1, and is not drawn). An answer may instead be sent again
+  from an earlier copy to the same member, of any pin, under the current
+  copy's number; have its rows replaced by an earlier answer's of another
+  copy at the same positions; or be doubled. A member must never install
+  a state other than the one its leader pinned, nor elect on one;
+- a request held back for three election timeouts, longer than a pin
+  lasts unasked (one in forty), so that the pin ends and the leader
+  offers a new copy.
+
+What the simulator checks of a copy and an install:
+- **Only a copy the rule allows** (copy check, after every step). A
+  member holds a copy only of the leader it follows in its term, of a
+  state past its published entry.
+- **The disk after an install** (install check). The installed entry is
+  the committed entry at its index, with its term and hash. Every page of
+  the installed trees reads back and checks against the hash its parent
+  holds. Both copies of `state` have the marker at or after the installed
+  entry. The log begins after the installed entry, or holds it with its
+  hash.
+- **A committed state.** An install is an applied entry for the record:
+  it must be committed (check 4), and its root hashes must be every other
+  member's at that entry (check 3).
+- **The leader's state** (install check, after every install and again
+  at the end of every schedule). A member that installed the state at an
+  entry holds, tree by tree, the name and root hash of the checkpoint its
+  leader pinned there, as the leader's disk holds it; two leaders' pinned
+  checkpoints at one entry are the same state. At the end, every member's
+  state at its published entry has the root hashes a member held right
+  after applying that entry.
+- **Leaving repair by an install** (leave check). A member in repair
+  leaves on an install only at or past its required end.
+- **Nothing between the install and the clearing** (fenced answer check,
+  by both copies). The member votes and acknowledges nothing until its
+  clearing is durable.
+- **Pins** (pin check). A leader holds a pin only while its core holds
+  the copy, for a member it reports behind, asked within the bound, and
+  no longer than 64 election timeouts after the copy began. It gives
+  pages only from a state it pins and its log still reaches.
+- **Pages held** (held check, after every step). A member's page file
+  holds pages for a copy only while the member takes one: a copy dropped
+  or replaced has given back every page it took.
+- **Progress.** The progress check excuses no member behind, and neither
+  does the end of a run or the minority phase: a member behind copies the
+  leader's state and catches up within its deadline. That deadline adds
+  four ticks for every page of the leader's state, and eight election
+  timeouts for a copy that has to begin again.
+
+Before the drawn damage of offers and rows (at `fc12ef4d0`, round 3 of
+#1896's review), of the 240 seeds, the members made 123 copies from 614
+offers. Leaders
+gave 584 pages, and 57 copies were installed, 2 of them by members that
+left repair on the install. Along the way, 45 power losses hit either
+side part way, 13 of them inside an install (in 12 seeds), 6 pages were
+damaged in flight, 9 requests were held past a pin's bound, and 31 pins
+ended while their member was still behind. Two copies were pinned at
+once at most. 22 seeds left a deposed leader behind with a tail of its
+own, and in 8 a member began a copy with its own durable log at or past
+the offered entry. The longest install took 168 disk calls. With it (at
+`a5722d261`), the 240 seeds changed 34 offers and 7 rows of a table in
+flight, and 2 complete copies were refused before their install wrote
+anything; every member that was behind still caught up.
+
+On `main` before this, 32 runs of the 240 ended with a member behind, 3
+(seeds 71, 74 and 169) with a member in repair and behind, and 28
+minority phases were passed only because a barrier excused them. Now
+none: every member behind recovers, and all 210 minority phases commit.
+
+Over 3,000 seeds not run before (11000000 to 11002999, at `8d43d6472`,
+before the drawn damage of offers and rows) the counts were:
+- 6,541 offers, 1,334 copies, 6,373 pages given and 672 installs, 23 of
+  them leaving repair;
+- 28 pages damaged in flight, 390 power losses part way (114 of them
+  inside an install, in 103 seeds), 63 requests held past a pin's bound
+  and 208 pins ended early;
+- 288 deposed leaders left behind with a tail of their own, and copies
+  over the member's own log in 98 seeds; the longest install took 213
+  disk calls;
+- no run ended with a member behind, and all 2,622 minority phases
+  committed.
+
+A fixed schedule plays the copies by hand (`copy_behind`), and fails with
+none planted if any of its nine cases goes wrong. Of three members, A
+leads, M stops while A and B commit 30 entries and checkpoint twice, and
+M comes back behind. The cases:
+- a page below a root damaged in flight, which M must not take;
+- M in repair, A checkpointing at M's required end, so that M leaves on
+  the install;
+- M in repair, A's state before M's required end, so that M leaves by
+  A's entries after the install;
+- B elected in term 2 with M's vote while M copies A's state of term 1,
+  so that M drops that copy and copies B's;
+- every answer of a copy lost for 70 election timeouts, M asking all the
+  while, so that A ends its pin at 64 election timeouts and offers a new
+  copy of the same state; then the answers flow and M catches up;
+- every answer of a copy delivered 25 election timeouts late, so that the
+  copy outlasts its pin: A offers the same state again, M goes on with
+  what it took under the new copy's number, and installs with one copy
+  begun;
+- A giving its table with its first row's name changed by a bit and its
+  digest computed over it, every page honest (a leader's own mistake,
+  which the digest does not hold against): M refuses the install before
+  its record; A then gives its honest table, and M catches up;
+- the first answer that carries the table's rows reaching M with the
+  file's row given M's own root of that name (the narrow re-check of
+  round 4, its first case): M drops the copy as it takes the table, its
+  digest not the offer's, copies again from the first row and catches up;
+- half way through the pages, every request M sends lost for two
+  election timeouts, so that A's pin ends unasked and A offers a new copy
+  of the same state: M goes on with every row and page it took, asks for
+  no row again, and catches up.
+
+Two more play the re-check's other cases. `rows_of_an_earlier_copy`: 256
+files, so that the table's first answer carries the files' rows alone,
+all M's own; that answer is held back, A changes a file and checkpoints,
+and the answer reaches M under copy 3, one bit of its copy number
+flipped: M drops the copy by its digest and catches up.
+`table_past_a_pin`: 4,095 files (4,096 trees, the most a page file of the
+crate's tests holds), an election timeout of 10 ticks, a round trip of
+four or five, and a pin scaled from 64 election timeouts to 6, so that
+the table takes 16 answers of rows where a pin allows at most 15 (at the
+production limit, 160 against 128): under round 4's rule, which asked
+for the rows again from the first under each new pin, the copy never
+completes in 40 pins; fixed, it completes across several.
+
+Another (`offer_against_its_state`, the fourth review by reading's first
+finding) plays an offer whose entry contradicts its state: of three, L
+leads term 1; M stops while L and A commit through 36 and checkpoint at
+36; L and A make 37 durable and L commits it, A never hearing the
+commit; L starts again and wins term 2 with A's vote, its appends to A
+lost from then on; M comes back behind, and L offers its checkpoint with
+its entry's term raised to 2, a bit of its hash flipped, or its index
+raised to 37 (three cases), its table's digest computed over that entry
+(a leader's own mistake: changed in flight, the digest drops the copy),
+every page honest. M refuses each install before its record; then L is
+cut off, and the leader A and M elect holds 37. Planted
+(`OfferUnchecked`), M installs: with the term raised, A grants M its
+vote, since (term 2, 36) outranks (1, 37), and M leads without committed
+entry 37.
+
+A second fixed schedule (`copy_over_own_tail`, the review by
+experiment's) copies over a member's own log past the state: M leads
+term 1 and, cut off, appends 60 entries of its own; A leads term 2 with
+B, commits 30 and both checkpoint twice; M comes back behind, and its
+install discards its log while its marker lies past the state. Whole,
+and with M's power lost at each of the last 60 disk calls of its copy
+and install, M starts again and catches up.
+
+A third (`copy_overtaken`, the second review by experiment's) has the
+member's own publishing pass a copy part way: of three, A leads term 1,
+entries through 27 are committed everywhere, M is cut off while A and B
+go on through 40 and A checkpoints at 37. By hand, an append of A's that
+M refuses shows committed 40; A's offer of its checkpoint reaches M,
+which begins the copy and takes A's first answer; A's next answer is
+held while A's entries 28 to 30, 35, 36, 37 or 40 reach M first. At
+each, M drops the copy at its first publish past 27, takes the held
+answers as answers of no copy, asks its store to install nothing, and
+then catches up by A's entries.
+
+The store's own tests cover ten more things:
+- **A crash at every disk call** of a copy's pages and of an install,
+  under every fate of what was not flushed, for three members: one whose
+  log ends before the installed entry, one whose own log runs past it
+  (its marker past it until the install's last step), and one whose log
+  holds it and is kept. After each, the member opens on its old state or
+  on the installed one, each whole, with the root hashes of its entry and
+  no record left. Without the record, a crash after the install's
+  checkpoint leaves a member that cannot open.
+- **A crash at every disk call of the open that finishes an install**,
+  under every fate, for a record that discards the log (61 calls) and one
+  that keeps it (154). The install is cut after its checkpoint, before its
+  step 4, both copies of the older checkpoint still on disk. After each,
+  the next open comes up on the installed state, whole, with no record
+  left and only the install's checkpoint on disk. Cuts land inside the
+  open's step 4, and between it and the log's step with the record still
+  in `state`. Without the open's step 4, the older checkpoint stays.
+- **Damage after a cut install ends as after a whole one.** The install
+  is cut at every disk call, by a power loss under every fate or a failed
+  write or flush, in the three members' shapes. Where the next open comes
+  up on the installed state, the member acknowledges entries after it,
+  then the install's checkpoint is damaged: both copies of its
+  superblock, or its first meta stream page. Each of the 588 ends equals
+  the same damage's after an install that ran whole: the open and the
+  plan refused, nothing offered to give up. Without the open's step 4, a
+  cut from the install's first superblock copy to the end of its step 4
+  left the older checkpoint: the plan and acceptance the messages name
+  brought a member whose log the install discarded up at 13, out of
+  repair, its entries 13 to 35 given up (112 ends), and a member that
+  kept its log fell back and replayed it (56).
+- **No record, no install.** A member that loses, with the newest copy
+  of `state`, the batch after the surviving marker, its newest
+  checkpoint past that marker, fails to open as before state transfer,
+  rather than discarding its log and forgetting what it acknowledged.
+  With the open's finishing planted to go by that shape, the same disk
+  comes up out of repair at the checkpoint, having forgotten 22 to 25.
+- **A failed install's record is never obeyed.** An install whose read
+  of a new root fails drops its copy; the member then appends the
+  leader's entries 13 to 40 itself, checkpoints at 30, the state's own
+  entry, and restarts, and opens at 40 with every entry. So it does with
+  the record left in place, and with a restart right after the failure:
+  no checkpoint of the install's process takes the number the record
+  names, and the open after a restart clears the record before any
+  checkpoint can.
+  Planted with that number shared too, the member's own checkpoint
+  matches the record, and the open comes up at 30 out of repair, having
+  lost 31 to 40, which were committed.
+- **A damaged log after a crash in its install still opens.** At every
+  disk call of a copy and install that leaves its record, the log's last
+  batch damaged after the crash: under a record that keeps the log, the
+  open that fails points to the acceptance, and the acceptance opens the
+  store (on the installed checkpoint at the crash points after it), then
+  the next open; under a record that discards it, the plain open
+  finishes the install, and a plan or acceptance of damage to that log is
+  refused, saying so.
+- **Abandoned copies give back their pages.** Copies dropped after each
+  of their first answers leave the page file's end, held and promised
+  pages where they were; planted, the pages stay held and the file grows.
+- **Kept pages are read.** A page the copy would keep of the member's
+  own, damaged on its disk before the copy, is asked for, and the
+  installed trees read back whole from the device; planted to keep it
+  unread, a tree of the installed state fails to read.
+- **Hostile answers.** The member refuses each of them:
+  - a page that does not hash to what its parent names;
+  - an unknown format version;
+  - a level past 40, or not one below its parent's;
+  - a page of the wrong kind for its place;
+  - an empty or short region;
+  - a row out of its turn, or a page not asked for.
+
+  The copy then completes from honest answers.
+- **Places the pin does not hold.** The leader answers no place its
+  pinned state does not have.
+
+A core-level test holds the rule for taking an offer: its bound by the
+committed position the offering leader has sent in its own term (not
+another leader's), a new copy of the same state going on with what was
+taken while one of another state begins again, and a copy dropped at
+the member's first publish past the version it began on. A store test
+holds a copy's declared pages at their edge: exactly the pages the copy
+asks for complete it, one fewer drops it. Another core test holds the
+messages' bounds.
 
 What is committed is the simulator's own record, taken from the disks
 and not from any member's core. Each term has one chain: every entry of
@@ -6900,18 +7696,21 @@ every step it checks:
   the watch began (its target), by a deadline fixed then, which later
   writes do not move, and a follower in repair must also have left it
   by then (its `state` records no repair). A follower the leader reports
-  behind or blocked is exempt only once the disks confirm it: their logs
-  agree nowhere at or after the leader's base (what it lacks is retired
-  there), or the entry it refused is in the leader's log and larger than
-  its own largest. Being in repair exempts nothing: a member in repair
-  recovers from the leader in office (section 7.5). The deadline is six
+  blocked is exempt only once the disks confirm it: the entry it refused
+  is in the leader's log and larger than its own largest. Being behind or
+  in repair exempts nothing: a member behind copies the leader's state,
+  and a member in repair recovers from the leader in office (section
+  7.5). The deadline is six
   election timeouts and ten ticks, plus a round trip of the slowest
   healthy network (four ticks) for each entry of the follower's log past
   where the two logs meet on the disks, which a probe may have to step
   back over one at a time, and for each batch it lacks from there, and
   for a follower in repair a heartbeat and one more round trip, its
-  request for its required end; the watch arms a new target from each
-  target reached, so it holds while writes go on (the progress check);
+  request for its required end, and for a follower whose log meets the
+  leader's nowhere the leader still holds, four ticks for each page of the
+  leader's state and eight election timeouts for a copy that begins
+  again; the watch arms a new target from each target reached, so it
+  holds while writes go on (the progress check);
 - that in the steady phase below a leader is in office within an
   election's bound (the election check);
 - that every server starts (check 11);
@@ -6973,7 +7772,11 @@ every step it checks:
   crash cut short may land or not, and either is accepted at the next
   start. A member counts as fenced for the first two checks from the
   start at which it came up so until the clearing has run, whatever its
-  core says.
+  core says;
+- that a member holds a copy of its leader's state only as the rule
+  allows, that an install leaves the disk as server-storage-format.md 6.8
+  says, and that a leader pins and gives a state only as section 7.5 says
+  (the copy, install and pin checks, "State copies" above).
 
 The progress check needs writes while the network is healthy: in a calm
 phase the client writes only now and then, and the settle phase below
@@ -7067,12 +7870,12 @@ a dozen entries of a dozen terms (leaders churning): each refusal could
 step back one entry, slower than that bound but not stuck.
 
 At the end the faults stop: one leader must serve, and every member must
-leave repair, hold and publish everything committed, or be one the leader
-reports as behind, which the disks confirm (state transfer, which a
-member behind and in repair would need too, is not built); with a
+leave repair and hold and publish everything committed. A member behind
+the leader's base copies the leader's state on the way; a member behind
+and in repair leaves repair by the copy. With a
 majority fenced no leader is asked for, and the run passes on the checks
 every step made, the fenced counted. Where the leader in office and the
-members neither fenced nor behind are fewer than a majority, the leader
+members not fenced are fewer than a majority, the leader
 cannot commit its last entries, its `empty` perhaps among them, so that
 it may not serve: each of those members must hold its log and what it
 committed, and no more is asked. Then a minority goes down for
@@ -7082,33 +7885,28 @@ others; the rest must elect a leader that serves, or keep the one in
 office, and commit a new entry. With as many fenced as may go down (one
 of three, two of five) the leader stays up, and the run checks that the
 cluster goes on committing without the fenced, but not an election after
-the leader's loss; the runs of each kind are counted. A run where
-they cannot is passed only where the disks show a barrier: some survivor's
-log agrees nowhere at or after the base of the log that would have to
-send it what it lacks, so what it lacks is retired there (state transfer
-is not built). That log is the leader's in office, which a behind follower
-keeps in office by answering its empty heartbeats; with none in office,
-it is each survivor's that could be elected (the most up to date: every
-survivor's vote is needed). The leader's own report does not decide it.
+the leader's loss; the runs of each kind are counted. A survivor behind
+the base of the log that would have to send it what it lacks copies that
+leader's state, so no run is passed on such a barrier any more.
 Only where more members are fenced than may go down, as their disks
 record, is the phase skipped, counted: whoever goes down, what is left
 cannot elect.
 
-Forty planted defects (`consensus::Plant`) each name the checks they
-must break, and each must be found by one of them: thirty-three by a seed
-of the default run, and seven of leaving repair by a case of a fixed
-schedule (below). A leader counting a success of an earlier term needs
+Fifty-seven planted defects (`consensus::Plant`) each name the checks they
+must break, and each must be found by one of them: thirty-eight by a seed
+of the default run, and nineteen by a case of a fixed schedule (below):
+seven of leaving repair and twelve of copies. A leader counting a success of an earlier term needs
 the returning-leader history and then an acknowledgement past the new
 `empty`; since the count check bounds a leader's count by the
 acknowledgements of its own term and start, it sees the wrong count
-itself, and 21 seeds of 240 find it (the first 5), where 5 did (the first
+itself, and 20 seeds of 240 find it (the first 5), where 5 did (the first
 15) when only a commit before the disks showed it. Its guard is still the
 fixed returning-leader test, which plays that history by hand and fails
 with the plant in. Seven plants of leaving repair need a history the
 seeded runs draw too rarely to rest on, though the faults drawn where
 their rules are at stake make it likelier: an answer of an earlier term
-taken (3 seeds of 240), and one of an earlier start (9, a single one
-among the first 60), a required end left as it was when the leader's
+taken (3 seeds of 240), and one of an earlier start (11, the first
+21), a required end left as it was when the leader's
 log ends before it (5), leaving with nothing checked against the leader
 (9), what was checked against an earlier term's leader kept after a
 higher term (none: it needs a later leader on another branch of the log,
@@ -7162,7 +7960,50 @@ and leave, and planted it stays in repair, which the progress check finds
 (the leader in office on a healthy network, M short of leaving by its
 deadline). The seeded runs draw each step of that history but hardly
 their order: an answer held past the member's own checkpoint, with no
-entry written after it. The plants:
+entry written after it. Nine plants of copies are required of a case of
+the copy schedule (`copy_behind`, "State copies" above), each found by
+the case of its own, and by few seeds of 240 or none:
+- a copy kept across a higher term (22 seeds, the first 16, case 3);
+- an install of what is taken before the copy is complete (1, case 0);
+- a page taken without its hash compared (none: the seeds damage a page in
+  flight 6 times in 240 runs; case 0);
+- leaving repair on a state before the required end (2, case 2);
+- leaving on a state of an earlier term's leader (22, case 3: the copy
+  kept across the term is the copy check's finding before any leaving);
+- the acknowledgement that follows the install before the clearing (2,
+  case 1);
+- a copy dropped that keeps the pages it took (12, the first 16, case 3,
+  once M's copy has taken pages);
+- a pin with no bound on its age (none, case 4);
+- a copy of the same state begun again from nothing after its pin ended
+  (none, case 5: M never catches up).
+
+Two more are required of `copy_over_own_tail`: an install that writes
+no record before its checkpoint (by the start check at 17 of its 61
+crash points: M does not open; and by 4 seeds of 240, the first 32, now
+that the seeds cut installs short and leave deposed leaders behind), and
+a log kept across an install because it reaches the state's index,
+though it holds another entry there (the install check; 6 seeds of 240,
+the first 32, five by the install check and one by the start check).
+Round 5 of #1896's review added four plants of copies. A copy whose
+table is taken without its digest compared (`DigestUnchecked`) is
+required of the seeds, through their drawn damage of copies, and of
+`copy_behind`'s case 7 and `rows_of_an_earlier_copy`, both of which find
+it by the leader's-state check: the member installs its own stale tree.
+A copy continued under a new pin that asks for its rows again from the
+first (`RowsComparedAgain`, round 4's rule) is required of
+`copy_behind`'s case 8, and `table_past_a_pin` shows it never completing
+its copy. The install's room measured against the member's table now
+(`RoomOfOldTable`) and held only after the record (`RoomAfterRecord`)
+are held by the store's tests of an install's room, which find both.
+One more is required of `copy_overtaken`: a copy kept while the member
+publishes short of its state, dropped only once publishing reaches it,
+whose install its store then refuses and the member stops (by the store
+check at 3 of its 5 orders: the member publishing through 30, 35 and 36
+before the copy's last answers; none of the seeds).
+
+The other five plants of copies are found by 41 to 50 seeds of 240, the
+first 10, and are required of the seeds. The plants:
 - a vote answered before it is recorded; the term recorded with a vote
   but not the vote; a follower answering an append without recording the
   leader's term; an acknowledgement sent before its flush (what a member
@@ -7200,7 +8041,7 @@ entry written after it. The plants:
 - a passed-over copy with no whole batch after the marker whose mark is
   removed with no record and no fence (the sign check);
 - a repair recorded only after the start's first answer has gone out
-  (the record check, at that answer: 75 seeds of 240; in 6 more the
+  (the record check, at that answer: 73 seeds of 240; in 6 more the
   member starts again before answering anyone, the late record never
   comes, and only the fence kept check sees it, which counts as not found
   by the plant's own check);
@@ -7229,9 +8070,49 @@ entry written after it. The plants:
   acknowledgement (the count check, or a commit before the disks show
   it: what a member in repair holds is not counted there);
 - a term recorded alone in one slot of `state`, as a marker advance is
-  (the term check).
+  (the term check);
+- of copies (section 7.5, "State, as built"):
+  - a copy taken of a state not past the published entry, and one kept
+    across a higher term (the copy check);
+  - an install of what is taken before the copy is complete (the install
+    check, or the page file's refusal of a tree whose root was never
+    received);
+  - a page taken without its hash compared with its parent's, a log kept
+    across an install it does not connect to, and an install that leaves
+    the marker where it was (the install check; a log kept that does not
+    connect fails the member's next start in 9 seeds of 240 too, which
+    counts as not found by its own check);
+  - a pin released as soon as the copy is offered, pins never released,
+    and a pin with no bound on its age (the pin check);
+  - a copy dropped that keeps the pages it took (the held check);
+  - a copy of the same state begun again after its pin ended (the
+    schedule's own check: the member never catches up);
+  - an install that writes no record before its checkpoint (the start
+    check, after a power loss part way), and a log kept across an
+    install by the state's index alone, not its term and hash (the
+    install check);
+  - leaving repair on a state before the required end (the leave check),
+    or on a state of an earlier term's leader (the copy check, the copy
+    being kept across the term);
+  - the acknowledgement that follows the install sent before the clearing
+    has run (the fenced answer check).
 
-Five are measured but not required, and a fixed test holds each: a
+Eleven are measured but not required, and a fixed test holds each: an
+open that finishes an install by the shape of the disk with no record
+of one, and a page a copy keeps of the member's own without reading it,
+which no seed reaches (none loses a batch past a checkpoint with the
+only copy of `state` that records it, or damages a member's own page
+before a copy keeps it) and a store test holds (above); an offer taken
+past the committed position its leader has sent, and a copy past the
+pages its offer declared, which only a lying leader makes, held by the
+core test of taking an offer and the store test of a copy's declared
+pages; an install's record
+left on a failed install, alone and with its checkpoint number shared,
+which needs a read that fails at a new root's read-back and the member
+catching up by itself, and the store test of that history holds (the
+first alone loses nothing: no checkpoint of the install's process takes
+the number the record names, and the next open clears the record before
+any checkpoint can); a
 leader counting a success past what it sent (only a member that lies
 claims more than it was sent), and a leader taking a size refusal of an
 entry the follower acknowledged (a follower that follows the protocol
@@ -7243,7 +8124,7 @@ taken away whole (the member's open records the possible loss as a single
 server does and goes on, as before part 2), run with the fence's own
 checks off so that the checks of consensus must find what it costs, which
 needs a double fault followed by the right election and is found by 5
-seeds of 240, the first 58, by the completeness check (its guard is the
+seeds of 240, the first 75, by the completeness check (its guard is the
 fixed schedule below); and a leader that counts a fenced
 member's answer as hearing from it, which costs nothing on a network
 split in two sides, the only kind the simulator draws, and which the

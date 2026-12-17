@@ -555,6 +555,17 @@ impl CalcHost for Reader<'_> {
         CalcHost::related_records(self.host, occurrence, record, related)
     }
 
+    fn unordered_records(
+        &mut self,
+        occurrence: u64,
+        record: u64,
+        related: u64,
+        field: u64,
+        _variables: Option<(&Variables, &Variables)>,
+    ) -> Result<Vec<u64>, CalcError> {
+        self.host.unordered_set(occurrence, record, related, field)
+    }
+
     fn found_record(&self, occurrence: u64, index: usize) -> Result<Option<u64>, CalcError> {
         CalcHost::found_record(self.host, occurrence, index)
     }

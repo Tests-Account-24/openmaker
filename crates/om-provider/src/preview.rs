@@ -806,7 +806,7 @@ impl NativeProvider {
         let mut cells = record.cells.clone();
         for cell in &record.typed {
             if let Some(Some(text)) = cells.get_mut(cell) {
-                match plan.typed_text(*cell, text) {
+                match plan.typed_text(*cell, text, Entry::default()) {
                     Ok(stored) => *text = stored,
                     Err(_) => return Ok(None),
                 }
@@ -823,6 +823,7 @@ impl NativeProvider {
                 single_field_step: is_own && operation.single_field_step,
                 assigned_history: is_own.then(|| operation.assigned_history.clone()).flatten(),
                 assignments: is_own.then(|| operation.assignments.clone()).flatten(),
+                styled: BTreeMap::new(),
             };
             provider.origin_context(&plan, origin)
         };
@@ -995,7 +996,7 @@ impl NativeProvider {
         let mut cells = write.cells.clone();
         for cell in &write.typed {
             if let Some(Some(text)) = cells.get_mut(cell) {
-                match plan.typed_text(*cell, text) {
+                match plan.typed_text(*cell, text, Entry::default()) {
                     Ok(stored) => *text = stored,
                     Err(_) => return Ok(None),
                 }
@@ -1013,6 +1014,7 @@ impl NativeProvider {
             single_field_step: false,
             assignments: None,
             assigned_history: None,
+            styled: BTreeMap::new(),
         };
         let mut context = self.origin_context(&plan, origin)?;
         // Again, it draws into a copy of the record's clock samples, which

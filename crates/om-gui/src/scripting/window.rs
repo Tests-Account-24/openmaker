@@ -199,7 +199,10 @@ pub(crate) struct PreparedDraft {
 /// ([`RelatedDraft::inserted`]).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct InsertedEntry {
-    /// The field's stored text: the editor's original.
+    /// The field's stored text: the editor's original. A Set Field
+    /// assignment the insert replaced stays the editor's baseline in
+    /// [`RelatedDraft::assigned_inputs`]
+    /// ([#1869](https://github.com/OpenMaker-Dev/openmaker/issues/1869)).
     pub original: String,
     /// This entry's own key. The window shows each entry once, so a
     /// repeated update cannot overwrite what the user typed since, and a
@@ -418,6 +421,9 @@ pub(crate) struct Uncommitted {
     pub assignments: Option<om_data::ScriptAssignments>,
     /// Set Field's calculated history, including its style.
     pub assigned_history: Option<om_data::rules::HistoryAssignment>,
+    /// Cells a script step set to text with character styles, with that
+    /// text (#1990): the commit writes their runs while the cell holds it.
+    pub styled: BTreeMap<u64, om_data::calc::Text>,
     /// Functions read since Delete Portal Row, by occurrence and field.
     /// Only saved Numbers restart. New lines still use early_line_totals.
     pub refreshed_totals: BTreeMap<u64, BTreeMap<u64, Vec<NumericAggregate>>>,
@@ -1151,6 +1157,7 @@ impl Window {
         {
             open.assigned_history = None;
         }
+        open.styled.remove(&cell);
         open.cells.insert(cell, value);
         if let Some(name) = name {
             open.named_cells.insert(name.to_owned(), cell);
@@ -1503,6 +1510,16 @@ impl Window {
                 .and_then(|draft| draft.version.map(|version| (draft.table, version)))
                 .filter(|(table, version)| provider.retain_related_record(*table, id, *version));
             let single_field_step = open.single_script_field(&cells, &typed);
+            // A step's styles, while the cell holds its text untyped over.
+            let styled = open
+                .styled
+                .iter()
+                .filter(|(cell, text)| {
+                    !typed.contains(cell)
+                        && cells.get(cell).and_then(Option::as_deref) == Some(text.as_str())
+                })
+                .map(|(cell, text)| (*cell, text.clone()))
+                .collect();
             let result = provider.write_record_in_scope(
                 &ScriptWrite {
                     layout,
@@ -1521,6 +1538,7 @@ impl Window {
                     single_field_step,
                     assignments: open.assignments.clone(),
                     assigned_history: open.assigned_history.clone(),
+                    styled,
                 },
                 RecordCreation::Other,
                 // A new record's first edit can write history at Commit.
@@ -1603,6 +1621,7 @@ impl Window {
                 single_field_step: false,
                 assignments: None,
                 assigned_history: None,
+                styled: Default::default(),
             };
             let mut written = provider.write_record(&write);
             if write.prepared.is_some()
@@ -2160,6 +2179,7 @@ impl Window {
             single_field_step: false,
             assignments: None,
             assigned_history: None,
+            styled: Default::default(),
         };
         let (record, saved) = match provider.write_record_in_scope(&write, creation, locals) {
             Ok(record) => (record, !session && !provider.transaction_open()),

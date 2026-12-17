@@ -10,10 +10,12 @@
 //! - **A marker advance** (only the marker changes, and neither its index
 //!   nor its committed position goes down) writes the next number into the
 //!   slot that does not hold the current copy, in place, and flushes: one
-//!   write of the copy's 195 bytes and one flush, since the marker moves
-//!   once per commit batch.
+//!   write of the copy's 252 bytes (version 5: a 24-byte header, a 196-byte
+//!   body and the 32-byte hash) and one flush, since the marker moves once
+//!   per commit batch.
 //! - **Every other update** (the term, the vote, the segments, the cut
-//!   count, the repair record, a marker that goes back) and the start count
+//!   count, the repair record, the install record, a marker that goes
+//!   back) and the start count
 //!   raised by an
 //!   open are written twice before they count: as the next number into the
 //!   other slot, flushed, then as the number after into the first slot,
@@ -73,15 +75,16 @@ pub const NEW_FILE: &str = "state.new";
 /// The format version this code writes, and the newest it reads. Version
 /// 1, without the cut count, is read as a cut count of 0; versions 1 and 2,
 /// without the mark, as no mark; versions 1 to 3 have no repair whose
-/// required end is not yet known (format section 1.2).
-pub const VERSION: u16 = 4;
+/// required end is not yet known; versions 1 to 4, without the install
+/// record, as no install under way (format section 1.2).
+pub const VERSION: u16 = 5;
 
 /// The size of each copy's slot. A copy never exceeds it.
 pub const SLOT: usize = 4096;
 
 /// The bytes of a copy this code writes that its hash covers, with the
 /// hash: the rest of the slot is padding.
-pub const COPY: usize = HEADER + BODY_V4 + HASH;
+pub const COPY: usize = HEADER + BODY_V5 + HASH;
 
 const MAGIC: [u8; 8] = *b"OMSTATE\0";
 const HEADER: usize = 24;
@@ -95,6 +98,8 @@ const BODY_V3: usize = BODY_V2 + 9;
 /// The body of a version 4 copy: version 3's, its repair flag taking 2 as
 /// well (a required end not yet known).
 const BODY_V4: usize = BODY_V3;
+/// The body of a version 5 copy: version 4's, then the install record.
+const BODY_V5: usize = BODY_V4 + 57;
 
 /// A server's id: 16 random bytes drawn when its store is created.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -133,6 +138,27 @@ pub struct Repair {
     pub required_end: Option<u64>,
 }
 
+/// An install of a copied state under way (server-storage.md 7.5, "State,
+/// as built"; format sections 1.2 and 6.8): recorded before the install's
+/// checkpoint, cleared by its last update of `state`. It names that
+/// checkpoint by its number, which the page file gives no other checkpoint.
+/// An open that finds it with the newest checkpoint of that number
+/// finishes the install as the record says; with any other checkpoint the
+/// newest, the install never took effect, and the open clears it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Install {
+    /// The number of the checkpoint the install writes, reserved for it
+    /// before the record (`PageFile::reserve_checkpoint_number`).
+    pub checkpoint: u64,
+    /// The state's entry: its index, term and hash.
+    pub index: u64,
+    pub term: u64,
+    pub hash: [u8; 32],
+    /// The log holds that entry, durable, with that hash, and is kept;
+    /// otherwise it is discarded.
+    pub keep_log: bool,
+}
+
 /// The mark an open leaves when it passed over a copy (module docs): the
 /// marker's index in the copy it read, which may be one advance behind what
 /// the server confirmed.
@@ -164,6 +190,8 @@ pub struct Values {
     /// Present from an open that passed over a copy until the update that
     /// settles it (module docs).
     pub mark: Option<Mark>,
+    /// Present while an install of a copied state is under way.
+    pub install: Option<Install>,
 }
 
 impl Values {
@@ -405,6 +433,7 @@ impl State {
             cut_count: 0,
             repair: None,
             mark: None,
+            install: None,
         };
         let mut bytes = encode(1, &values);
         bytes.resize(SLOT, 0);
@@ -651,7 +680,7 @@ fn read_slot(file: &dyn File, slot: usize) -> Result<SlotRead, StateError> {
         }
     };
     Ok(match decode(&bytes[..n]) {
-        Ok(Decoded::Valid(number, values, len)) => Ok((number, values, bytes[..len].to_vec())),
+        Ok(Decoded::Valid(number, values, len)) => Ok((number, *values, bytes[..len].to_vec())),
         Ok(Decoded::Newer(version)) => Err(Err(version)),
         Err(invalid) => Err(Ok(SlotFault::Invalid(invalid))),
     })
@@ -705,8 +734,9 @@ fn check(before: &Values, after: &Values) -> Result<(), StateError> {
 #[derive(Debug)]
 enum Decoded {
     /// The copy's number, its values, and how many bytes it takes with its
-    /// hash.
-    Valid(u64, Values, usize),
+    /// hash. The values are boxed: with the install record they are far
+    /// larger than the other variant.
+    Valid(u64, Box<Values>, usize),
     Newer(u16),
 }
 
@@ -718,7 +748,7 @@ fn encode(number: u64, values: &Values) -> Vec<u8> {
     out.extend_from_slice(&MAGIC);
     out.extend_from_slice(&VERSION.to_le_bytes());
     out.extend_from_slice(&0u16.to_le_bytes());
-    out.extend_from_slice(&(BODY_V4 as u32).to_le_bytes());
+    out.extend_from_slice(&(BODY_V5 as u32).to_le_bytes());
     out.extend_from_slice(&number.to_le_bytes());
     out.extend_from_slice(&values.server_id.0);
     out.extend_from_slice(&values.start_count.to_le_bytes());
@@ -742,7 +772,19 @@ fn encode(number: u64, values: &Values) -> Vec<u8> {
     out.extend_from_slice(&values.cut_count.to_le_bytes());
     out.push(u8::from(values.mark.is_some()));
     out.extend_from_slice(&values.mark.map_or(0, |m| m.marker).to_le_bytes());
-    debug_assert_eq!(out.len(), HEADER + BODY_V4);
+    let (flag, install) = match values.install {
+        None => (0u8, (0, 0, 0, [0u8; 32])),
+        Some(i) => (
+            if i.keep_log { 1 } else { 2 },
+            (i.checkpoint, i.index, i.term, i.hash),
+        ),
+    };
+    out.push(flag);
+    out.extend_from_slice(&install.0.to_le_bytes());
+    out.extend_from_slice(&install.1.to_le_bytes());
+    out.extend_from_slice(&install.2.to_le_bytes());
+    out.extend_from_slice(&install.3);
+    debug_assert_eq!(out.len(), HEADER + BODY_V5);
     let hash = digest::digest(&digest::SHA256, &out);
     out.extend_from_slice(hash.as_ref());
     out
@@ -784,6 +826,7 @@ fn decode(slot: &[u8]) -> Result<Decoded, Invalid> {
         2 => BODY_V2,
         3 => BODY_V3,
         4 => BODY_V4,
+        5 => BODY_V5,
         _ => return Err(Invalid::Malformed),
     };
     if slot[10..12] != [0, 0] || length != body_len {
@@ -803,7 +846,7 @@ fn decode(slot: &[u8]) -> Result<Decoded, Invalid> {
         1 => Some(Repair {
             required_end: Some(u64_at(114)),
         }),
-        // Not yet known: version 4 only (format section 1.2).
+        // Not yet known: versions 4 and 5 only (format section 1.2).
         2 if version >= 4 && u64_at(114) == 0 => Some(Repair { required_end: None }),
         _ => return Err(Invalid::Malformed),
     };
@@ -813,6 +856,28 @@ fn decode(slot: &[u8]) -> Result<Decoded, Invalid> {
             0 if u64_at(131) == 0 => None,
             1 => Some(Mark {
                 marker: u64_at(131),
+            }),
+            _ => return Err(Invalid::Malformed),
+        },
+    };
+    // The install record: version 5 only; 1 keeping the log, 2 discarding
+    // it; zeros with no record.
+    let install = match version {
+        1..=4 => None,
+        _ => match body[139] {
+            0 if u64_at(140) == 0
+                && u64_at(148) == 0
+                && u64_at(156) == 0
+                && body[164..196] == [0; 32] =>
+            {
+                None
+            }
+            flag @ (1 | 2) => Some(Install {
+                checkpoint: u64_at(140),
+                index: u64_at(148),
+                term: u64_at(156),
+                hash: body[164..196].try_into().expect("32 bytes"),
+                keep_log: flag == 1,
             }),
             _ => return Err(Invalid::Malformed),
         },
@@ -834,6 +899,7 @@ fn decode(slot: &[u8]) -> Result<Decoded, Invalid> {
         cut_count: if version >= 2 { u64_at(122) } else { 0 },
         repair,
         mark,
+        install,
     };
     if values
         .segments
@@ -843,7 +909,7 @@ fn decode(slot: &[u8]) -> Result<Decoded, Invalid> {
     {
         return Err(Invalid::Malformed);
     }
-    Ok(Decoded::Valid(number, values, end + HASH))
+    Ok(Decoded::Valid(number, Box::new(values), end + HASH))
 }
 
 /// What each slot of a `state` file's bytes holds: its copy's number and
@@ -855,7 +921,7 @@ pub(crate) fn copies_in(bytes: &[u8]) -> [Option<(u64, Values)>; 2] {
         let from = (i * SLOT).min(bytes.len());
         let to = ((i + 1) * SLOT).min(bytes.len());
         match decode(&bytes[from..to]) {
-            Ok(Decoded::Valid(number, values, _)) => Some((number, values)),
+            Ok(Decoded::Valid(number, values, _)) => Some((number, *values)),
             _ => None,
         }
     };

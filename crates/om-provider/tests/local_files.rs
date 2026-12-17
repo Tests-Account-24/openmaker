@@ -543,6 +543,366 @@ fn a_change_of_a_field_with_furigana_is_refused_rather_than_left_without_its_rea
     provider.close();
 }
 
+/// Lookups of a time and a timestamp in a file on this computer
+/// ([#1975](https://github.com/OpenMaker-Dev/openmaker/issues/1975)): the
+/// table stays writable, and naming task 2 for note 1 copies its time,
+/// `13:45:30`, into a Time and a Text field and its timestamp into a
+/// Timestamp field, each as its stored text (auto-entry.md, Lookups,
+/// battery s43; the copy into a Text field is inferred).
+#[test]
+fn time_and_timestamp_lookups_copy_their_stored_text_in_a_local_file() {
+    use fixture::{BODY, NAME, NOTES, NOTES_OCCURRENCE, OCCURRENCE};
+    use om_data::field_options::{Lookup, NoMatch};
+    const WHEN: u64 = 3;
+    const MADE: u64 = 4;
+    let folder = Folder::new("time-lookups");
+    let path = folder.file(FILE, PASSWORD, |root| {
+        fixture::add_field(root, NOTES, WHEN, "When", 1, 4, 0, 0, 0);
+        fixture::add_field(root, NOTES, MADE, "Made", 1, 5, 0, 0, 0);
+        let note = [
+            &om_hbam::slot::uint_segment(NOTES)[..],
+            &[5],
+            &om_hbam::serial::encode(1),
+        ];
+        for (field, text) in [(WHEN, "13:45:30"), (MADE, "11/14/2026 14:45:53")] {
+            let field = om_hbam::slot::uint_segment(field);
+            root.put(
+                &[note[0], note[1], note[2], &field],
+                om_scripts::text_node(&[], text),
+            );
+        }
+        fixture::add_relationship(root, 9, (OCCURRENCE, NAME), 0, (NOTES_OCCURRENCE, BODY));
+        for (id, name, data_type, copied) in [
+            (30, "NoteAt", 4, WHEN),
+            (31, "NoteAtText", 1, WHEN),
+            (32, "NoteMade", 5, MADE),
+        ] {
+            fixture::add_field(root, TABLE, id, name, 1, data_type, 0, 0x400, 0);
+            let lookup = Lookup {
+                from: OCCURRENCE,
+                to: NOTES_OCCURRENCE,
+                copied,
+                copy_empty: false,
+                no_match: NoMatch::DoNotCopy,
+            };
+            let table = om_hbam::slot::uint_segment(TABLE);
+            let field = om_hbam::slot::uint_segment(id);
+            root.put(
+                &[&table, &[3], &[5], &field, &[8]],
+                om_hbam::OwnedNode::leaf(Vec::new(), lookup.encode().unwrap()),
+            );
+        }
+    });
+    let mut provider = opened(&path);
+    let tasks = layout(&mut provider, "Tasks");
+    assert!(provider.record_capabilities(tasks).unwrap().update);
+    provider.update_record(tasks, 2, name("Hi")).unwrap();
+    let page = provider.records(tasks, 0, 10).unwrap();
+    assert_eq!(
+        ["NoteAt", "NoteAtText", "NoteMade"].map(|field| text(&page, 2, field)),
+        [
+            Some("13:45:30"),
+            Some("13:45:30"),
+            Some("11/14/2026 14:45:53")
+        ]
+    );
+    provider.close();
+}
+
+/// A time or timestamp lookup that cannot copy its related value as
+/// FileMaker would refuses the write (3), and the record keeps what it
+/// held, also after the file is reopened (#1975): a related cell whose text
+/// cannot be read (one byte of truncated SCSU) is not copied as empty,
+/// which "copy empty" would store over the field, and a time its index
+/// cannot key (`13`) is not stored where a Find would miss it. The index is
+/// built on demand by a Find before the write; a time and a timestamp the
+/// index keys (`13:30`, `1/2/2026 13:30`) are copied and found after
+/// reopening. In the `held` cases one transaction renames both the note
+/// and the task, and the lookup reads the note as the commit prepared it
+/// (`held-note-first`; `held-note-unchanged`, its name set to what it was)
+/// or as the transaction holds it (`held-task-first`). In `held-task-clear`
+/// and `held-task-empty` the task is renamed first and the unreadable cell
+/// is then cleared, which the commit drops as unchanged: the held note
+/// still reads it as unread. So does white space typed into it
+/// (`held-task-space`, `held-task-blank`: a tab, a space and an ideographic
+/// space), which data entry reads as empty in a timestamp field. In each
+/// the commit refuses with 3, neither record changes, and the note still
+/// stores the unreadable byte. In `held-task-typed` a readable note's
+/// timestamp is typed with a two-digit year, which the lookup copies as the
+/// note stores it, with its four-digit year. The `skipped` cases do the
+/// same with a four-digit-year rule on the note's timestamp and "Skip data
+/// entry validation", in the transaction's options or Commit's: the commit
+/// completes the year instead of refusing it, and so does the lookup, in
+/// either order. A Text field also copies the timestamp, and after a copy
+/// it holds what the note stores.
+#[test]
+fn time_lookups_refuse_what_they_cannot_copy_in_a_local_file() {
+    use fixture::{BODY, NAME, NOTES, NOTES_OCCURRENCE, OCCURRENCE};
+    use om_data::field_options::{Lookup, NoMatch};
+    use om_data::found::{FindKind, FindRequest, FoundSetChange};
+    use om_hbam::OwnedNode;
+    const WHEN: u64 = 3;
+    const MADE: u64 = 4;
+    let folder = Folder::new("time-lookups-refused");
+    let text_cell = |text: &str| om_scripts::text_node(&[], text);
+    let find = |provider: &mut NativeProvider, tasks: u32, field: &str, value: &str| {
+        let request = FindRequest {
+            omit: false,
+            criteria: vec![(field.into(), value.into())],
+        };
+        let change = FoundSetChange::Find {
+            requests: vec![request],
+            kind: FindKind::Replace,
+        };
+        provider
+            .change_found_set(tasks, change)
+            .map_err(|e| e.code)?;
+        let page = provider.records(tasks, 0, 10).unwrap();
+        Ok::<_, Option<i32>>(page.records.iter().map(|r| r.id).collect::<Vec<_>>())
+    };
+    let unread = || OwnedNode::leaf(Vec::new(), vec![0x54]);
+    // Where the transaction skips data entry validation; when it does,
+    // Notes::Made has a four-digit-year rule.
+    #[derive(Clone, Copy, PartialEq)]
+    enum Skip {
+        No,
+        Transaction,
+        Commit,
+    }
+    for (tag, when, made, copied, held, skip) in [
+        (
+            "unread",
+            text_cell("13:45:30"),
+            unread(),
+            None,
+            &[][..],
+            Skip::No,
+        ),
+        (
+            "held-note-first",
+            text_cell("13:45:30"),
+            unread(),
+            None,
+            &[("Body", Some("Hello")), ("Name", Some("Hello"))],
+            Skip::No,
+        ),
+        (
+            "held-note-unchanged",
+            text_cell("13:45:30"),
+            unread(),
+            None,
+            &[("Body", Some("Hi")), ("Name", Some("Hi"))],
+            Skip::No,
+        ),
+        (
+            "held-task-first",
+            text_cell("13:45:30"),
+            unread(),
+            None,
+            &[("Name", Some("Hello")), ("Body", Some("Hello"))],
+            Skip::No,
+        ),
+        (
+            "held-task-clear",
+            text_cell("13:45:30"),
+            unread(),
+            None,
+            &[("Name", Some("Hi")), ("Made", None)],
+            Skip::No,
+        ),
+        (
+            "held-task-empty",
+            text_cell("13:45:30"),
+            unread(),
+            None,
+            &[("Name", Some("Hi")), ("Made", Some(""))],
+            Skip::No,
+        ),
+        (
+            "held-task-space",
+            text_cell("13:45:30"),
+            unread(),
+            None,
+            &[("Name", Some("Hi")), ("Made", Some(" "))],
+            Skip::No,
+        ),
+        (
+            "held-task-blank",
+            text_cell("13:45:30"),
+            unread(),
+            None,
+            &[("Name", Some("Hi")), ("Made", Some("\t \u{3000}"))],
+            Skip::No,
+        ),
+        (
+            "held-task-typed",
+            text_cell("13:30"),
+            text_cell("1/1/2020 12:00:00"),
+            Some(("13:30", "1/2/2026 1:30 PM")),
+            &[("Name", Some("Hi")), ("Made", Some("1/2/26 13:30:00"))],
+            Skip::No,
+        ),
+        (
+            "unkeyed",
+            text_cell("13"),
+            text_cell("1/2/2026 13:30"),
+            None,
+            &[],
+            Skip::No,
+        ),
+        (
+            "kept",
+            text_cell("13:30"),
+            text_cell("1/2/2026 13:30"),
+            Some(("13:30", "1/2/2026 13:30")),
+            &[],
+            Skip::No,
+        ),
+        (
+            "skipped-task-first",
+            text_cell("13:30"),
+            text_cell("1/1/2020 12:00:00"),
+            Some(("13:30", "1/2/2026 1:30 PM")),
+            &[("Name", Some("Hi")), ("Made", Some("1/2/26 13:30:00"))],
+            Skip::Transaction,
+        ),
+        (
+            "skipped-note-first",
+            text_cell("13:30"),
+            text_cell("1/1/2020 12:00:00"),
+            Some(("13:30", "1/2/2026 1:30 PM")),
+            &[("Made", Some("1/2/26 13:30:00")), ("Name", Some("Hi"))],
+            Skip::Transaction,
+        ),
+        (
+            "skipped-at-commit",
+            text_cell("13:30"),
+            text_cell("1/1/2020 12:00:00"),
+            Some(("13:30", "1/2/2026 1:30 PM")),
+            &[("Name", Some("Hi")), ("Made", Some("1/2/26 13:30:00"))],
+            Skip::Commit,
+        ),
+        (
+            "skipped-at-commit-note-first",
+            text_cell("13:30"),
+            text_cell("1/1/2020 12:00:00"),
+            Some(("13:30", "1/2/2026 1:30 PM")),
+            &[("Made", Some("1/2/26 13:30:00")), ("Name", Some("Hi"))],
+            Skip::Commit,
+        ),
+    ] {
+        let unread_source = made == unread();
+        let path = folder.file(&format!("{tag}.fmp12"), PASSWORD, |root| {
+            fixture::add_field(root, NOTES, WHEN, "When", 1, 4, 0, 0, 0);
+            let year_rule = if skip == Skip::No { 0 } else { 0x2000 };
+            fixture::add_field(root, NOTES, MADE, "Made", 1, 5, 0, 0, year_rule);
+            let notes = om_hbam::slot::uint_segment(NOTES);
+            let note = om_hbam::serial::encode(1);
+            for (field, cell) in [(WHEN, when), (MADE, made)] {
+                let field = om_hbam::slot::uint_segment(field);
+                root.put(&[&notes, &[5], &note, &field], cell);
+            }
+            fixture::add_relationship(root, 9, (OCCURRENCE, NAME), 0, (NOTES_OCCURRENCE, BODY));
+            let table = om_hbam::slot::uint_segment(TABLE);
+            let task = om_hbam::serial::encode(2);
+            for (id, name, data_type, copied, held) in [
+                (30, "NoteAt", 4, WHEN, "9:30:00"),
+                (32, "NoteMade", 5, MADE, "1/1/2020 12:00:00"),
+                (33, "NoteMadeText", 1, MADE, "1/1/2020 12:00:00"),
+            ] {
+                fixture::add_field(root, TABLE, id, name, 1, data_type, 0, 0x400, 0);
+                let lookup = Lookup {
+                    from: OCCURRENCE,
+                    to: NOTES_OCCURRENCE,
+                    copied,
+                    copy_empty: true,
+                    no_match: NoMatch::DoNotCopy,
+                };
+                let field = om_hbam::slot::uint_segment(id);
+                root.put(
+                    &[&table, &[3], &[5], &field, &[8]],
+                    OwnedNode::leaf(Vec::new(), lookup.encode().unwrap()),
+                );
+                root.put(&[&table, &[5], &task, &field], text_cell(held));
+            }
+        });
+        let mut provider = opened(&path);
+        let tasks = layout(&mut provider, "Tasks");
+        assert_eq!(
+            find(&mut provider, tasks, "NoteAt", "9:30"),
+            Ok(vec![2]),
+            "{tag}"
+        );
+        let notes = layout(&mut provider, "Notes");
+        let written = if held.is_empty() {
+            provider.update_record(tasks, 2, name("Hi")).map(drop)
+        } else {
+            let options = TransactionOptions {
+                skip_validation: skip == Skip::Transaction,
+                ..TransactionOptions::default()
+            };
+            provider.begin_transaction(options).unwrap();
+            for &(field, value) in held {
+                let (layout, record) = match field {
+                    "Name" => (tasks, 2),
+                    _ => (notes, 1),
+                };
+                let change = FieldChanges::from([(field.to_owned(), value.map(str::to_owned))]);
+                provider.update_record(layout, record, change).unwrap();
+            }
+            provider.commit_transaction(skip == Skip::Commit)
+        };
+        match copied {
+            None => assert_eq!(written.map_err(|e| e.code), Err(Some(3)), "{tag}"),
+            Some(_) => assert!(written.is_ok(), "{tag}: {written:?}"),
+        }
+        provider.close();
+        let mut provider = opened(&path);
+        let (tasks, notes) = (
+            layout(&mut provider, "Tasks"),
+            layout(&mut provider, "Notes"),
+        );
+        let page = provider.records(tasks, 0, 10).unwrap();
+        let (named, at, made) = match copied {
+            Some((at, made)) => ("Hi", at, made),
+            None => ("Ship", "9:30:00", "1/1/2020 12:00:00"),
+        };
+        assert_eq!(
+            ["Name", "NoteAt", "NoteMade", "NoteMadeText"].map(|field| text(&page, 2, field)),
+            [Some(named), Some(at), Some(made), Some(made)],
+            "{tag}"
+        );
+        let page = provider.records(notes, 0, 10).unwrap();
+        assert_eq!(text(&page, 1, "Body"), Some("Hi"), "{tag}");
+        if copied.is_some() {
+            assert_eq!(text(&page, 1, "Made"), Some(made), "{tag}");
+        }
+        let at = if copied.is_some() { "13:30" } else { "9:30" };
+        assert_eq!(
+            find(&mut provider, tasks, "NoteAt", at),
+            Ok(vec![2]),
+            "{tag}"
+        );
+        if copied.is_some() {
+            let found = find(&mut provider, tasks, "NoteMade", "1/2/2026");
+            assert_eq!(found, Ok(vec![2]), "{tag}");
+        }
+        provider.close();
+        if unread_source {
+            let file = om_hbam::HbamFile::open(&path).unwrap();
+            let tree = file.key_tree().unwrap();
+            let (notes, made) = (
+                om_hbam::slot::uint_segment(NOTES),
+                om_hbam::slot::uint_segment(MADE),
+            );
+            let note = om_hbam::serial::encode(1);
+            let cell = tree.node(&[&notes, &[5], &note, &made]);
+            let bytes = cell.and_then(|n| n.assembled()).map(|v| v.to_vec());
+            assert_eq!(bytes, Some(vec![0x54]), "{tag}");
+        }
+    }
+}
+
 /// Options for Field sets furigana as FileMaker Pro 26.0.3 saved it
 /// (#1301): Tasks::Name with Code (field 7) and Full-Width Katakana writes
 /// bit `0x40` and member `07`'s second part. A translation Pro was not seen
@@ -5662,6 +6022,91 @@ fn new_record_and_script_assignment_default_a_global_date() {
         .unwrap();
     assert!(data.globals[&TABLE].get(40, 1).is_none());
     assert!(data.globals[&TABLE].get(41, 1).is_none());
+}
+
+/// The measured Date Case on Self and another Date of the record
+/// (auto-entry.md, "Date Self with a same-table Date dependency"): New
+/// Record, Set Field of the reference, and a Browse save of the event.
+#[test]
+fn a_date_limited_by_another_date_takes_new_record_set_field_and_browse_saves() {
+    use fixture::{LAYOUT, OCCURRENCE};
+    use om_data::calc::Date;
+    use om_data::host::session::today;
+    use om_data::rules::RecordNumber;
+    use om_data::{RecordCreation, ScriptWrite};
+
+    const REFERENCE: u64 = 40;
+    let folder = Folder::new("date-limit");
+    let path = folder.file(FILE, PASSWORD, |root| {
+        let mut names = fixture::names();
+        for (field, name, options) in [(REFERENCE, "ReferenceDate", 0), (41, "EventDate", 0x88)] {
+            fixture::add_field(root, TABLE, field, name, 1, 3, 0, options, 0);
+            names.add_field(TABLE, field, name);
+        }
+        let formula = "Case ( IsEmpty ( Self ) ; Get ( CurrentDate ) ; \
+                       Self < ReferenceDate ; ReferenceDate ; 1 ; Self )";
+        fixture::add_formula(root, &names, (TABLE, OCCURRENCE), 41, 5, formula);
+    });
+    let mut provider = opened(&path);
+    let layout = LAYOUT as u32;
+    let new = ScriptWrite {
+        layout,
+        record_number: Some(RecordNumber::LocalNewRecord(1)),
+        ..Default::default()
+    };
+    let format = |date: Date| {
+        let (y, m, d) = date.ymd();
+        format!("{m}/{d}/{y}")
+    };
+    let days = || format(today(om_provider::local_utc_offset()));
+    // Dates from the creation day on: the reference stays later than the
+    // New Record default.
+    let start = today(om_provider::local_utc_offset());
+    let after = |offset| format(Date::from_day(start.day_number() + offset).unwrap());
+    let before = days();
+    let id = provider
+        .write_record_with_creation(&new, RecordCreation::NewRecord)
+        .unwrap()
+        .id;
+    let shown = |provider: &mut NativeProvider, field| {
+        let page = provider.record_by_id(layout, id).unwrap();
+        text(&page, id, field).map(str::to_owned)
+    };
+    let created = shown(&mut provider, "EventDate").unwrap();
+    assert!([before, days()].contains(&created), "{created}");
+    let set_reference = |provider: &mut NativeProvider, value: Option<&str>| {
+        provider.write_record(&ScriptWrite {
+            record: Some(id),
+            cells: [(REFERENCE, value.map(str::to_owned))].into(),
+            single_field_step: true,
+            ..new.clone()
+        })
+    };
+    let reference = after(30);
+    set_reference(&mut provider, Some(&reference)).unwrap();
+    assert_eq!(shown(&mut provider, "EventDate"), Some(reference.clone()));
+    // A Browse save carries no order. Only the event can be saved so.
+    let browse = |provider: &mut NativeProvider, field: &str, value: &str| {
+        let value = (!value.is_empty()).then(|| value.to_owned());
+        provider.update_record(layout, id, FieldChanges::from([(field.to_owned(), value)]))
+    };
+    let later = after(32);
+    for (typed, saved) in [(after(25), &reference), (later.clone(), &later)] {
+        browse(&mut provider, "EventDate", &typed).unwrap();
+        assert_eq!(shown(&mut provider, "EventDate").as_ref(), Some(saved));
+    }
+    let before = days();
+    browse(&mut provider, "EventDate", "").unwrap();
+    let cleared = shown(&mut provider, "EventDate").unwrap();
+    assert!([before, days()].contains(&cleared), "{cleared}");
+    let refused = browse(&mut provider, "ReferenceDate", &after(40)).unwrap_err();
+    assert_eq!(refused.code, Some(3), "{refused:?}");
+    assert_eq!(shown(&mut provider, "ReferenceDate"), Some(reference));
+    // Clearing the reference keeps the event.
+    browse(&mut provider, "EventDate", &later).unwrap();
+    set_reference(&mut provider, None).unwrap();
+    assert_eq!(shown(&mut provider, "ReferenceDate"), None);
+    assert_eq!(shown(&mut provider, "EventDate"), Some(later));
 }
 
 #[test]

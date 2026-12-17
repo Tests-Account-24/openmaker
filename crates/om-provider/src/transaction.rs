@@ -62,15 +62,15 @@
 //! commit yet: related_owner.rs keeps each commit to one file.
 
 use super::records::{
-    apply_values, entered, expected_values, mod_count_value, stored_record, text_values,
+    apply_values, entered, expected_values, held_row, mod_count_value, stored_record, text_values,
     CurrentSet, Origin, MOD_COUNT, RECORD_MISSING, STALE_RECORD,
 };
 use super::*;
 use crate::preview::Stamp;
 use om_data::found::code;
 use om_data::rules::{
-    error, Entry, HeldRecords, HistoryAtCreation, RecordEnvironment, WriteContext, WriteMode,
-    Written,
+    error, Entry, HeldRecords, HeldRow, HistoryAtCreation, RecordEnvironment, WriteContext,
+    WriteMode, Written,
 };
 use om_data::runtime::TransactionOptions;
 use om_data::FieldChanges;
@@ -369,6 +369,26 @@ impl Held {
         }
     }
 
+    /// The cells of [`Self::shown`] its commit reads as a user's typing
+    /// ([`om_data::rules::RecordPlan::typed_text`]): those its edits set, not a
+    /// new record's values computed when it was held, which are stored text
+    /// already. None when a script changed it: its commit stores a script's
+    /// text as it is ([`Entry::script`]).
+    fn typed_cells(&self) -> BTreeSet<u64> {
+        let computed = self.created.as_ref().map(|created| &created.proposed_self);
+        match &self.change {
+            _ if self.script => BTreeSet::new(),
+            Change::New(cells)
+            | Change::Edit { values: cells, .. }
+            | Change::Imported { later: cells, .. } => cells
+                .keys()
+                .filter(|cell| computed.is_none_or(|computed| !computed.contains(cell)))
+                .copied()
+                .collect(),
+            Change::Deleted => BTreeSet::new(),
+        }
+    }
+
     /// Cells a calculation can read without a stored record. An import
     /// keeps the encoded cells it will write, then any edits made since.
     fn new_cells(&self) -> Option<Cells> {
@@ -408,6 +428,7 @@ impl Held {
         let mut context = if self.preview.is_some() {
             WriteContext {
                 record_number: context.record_number.or(self.context.record_number),
+                styled: context.styled,
                 ..self.context.clone()
             }
         } else if matches!(self.change, Change::New(_)) {
@@ -509,6 +530,10 @@ struct Draws {
 /// Held values by cell: a field's id for its first repetition, `F * 256 +
 /// n` for repetition n; stored text, `None` empty.
 type Cells = BTreeMap<u64, Option<String>>;
+
+/// A held record as a write's reads see it ([`Held::shown`]), with the
+/// cells its commit reads as a user's typing ([`Held::typed_cells`]).
+type HeldChange = ((u64, u64), Change, BTreeSet<u64>);
 
 /// Changes to a table's record list in the transactions this window sees.
 /// An edit to an existing record leaves both sets unchanged.
@@ -1348,12 +1373,12 @@ impl NativeProvider {
 
     /// The changes `transaction` holds of records of `tables`, for
     /// [`Self::held_records`].
-    fn held_of(transaction: &Transaction, tables: &BTreeSet<u64>) -> Vec<((u64, u64), Change)> {
+    fn held_of(transaction: &Transaction, tables: &BTreeSet<u64>) -> Vec<HeldChange> {
         transaction
             .held
             .iter()
             .filter(|((table, _), _)| tables.contains(table))
-            .map(|(key, held)| (*key, held.shown()))
+            .map(|(key, held)| (*key, held.shown(), held.typed_cells()))
             .collect()
     }
 
@@ -1379,7 +1404,7 @@ impl NativeProvider {
             (Some(transaction), None) => transaction
                 .held
                 .iter()
-                .map(|(key, held)| (*key, held.shown()))
+                .map(|(key, held)| (*key, held.shown(), held.typed_cells()))
                 .collect(),
             (None, _) => Vec::new(),
         };
@@ -1482,20 +1507,27 @@ impl NativeProvider {
     /// see them (`HeldRecords`, #187): a new record's held cells (the
     /// serial numbers New Record took among them), an edited or imported
     /// one's stored record with what is held over it, a deleted one
-    /// deleted. Nothing is committed; `None` when there are none.
+    /// deleted. Typed cells are read by the rules known before Commit
+    /// (`held_entry`); the commit reads them again with its own. Nothing
+    /// is committed; `None` when there are none.
     fn held_records(
         &mut self,
-        changes: Vec<((u64, u64), Change)>,
+        changes: Vec<HeldChange>,
     ) -> Result<Option<std::sync::Arc<HeldRecords>>, DataError> {
-        self.held_records_over(None, changes)
+        self.held_records_over(None, changes, self.held_entry())
     }
 
     /// [`Self::held_records`] over `base`, records of other tables held
-    /// elsewhere (another participant's in the same save, #1167).
+    /// elsewhere (another participant's in the same save, #1167), with
+    /// typed cells read by the rules `entry` checks. At Commit they are the
+    /// commit's own: its "Skip data entry validation" decides whether a
+    /// four-digit-year rule refuses `1/2/26` or the year is completed, so
+    /// the row holds what the commit stores.
     fn held_records_over(
         &mut self,
         base: Option<&HeldRecords>,
-        changes: Vec<((u64, u64), Change)>,
+        changes: Vec<HeldChange>,
+        entry: Entry,
     ) -> Result<Option<std::sync::Arc<HeldRecords>>, DataError> {
         if changes.is_empty() {
             return Ok(base
@@ -1503,7 +1535,9 @@ impl NativeProvider {
                 .map(|base| std::sync::Arc::new(base.clone())));
         }
         let mut held = base.cloned().unwrap_or_default();
-        for ((table, record), change) in changes {
+        // The rules of the tables with typed cells, planned once each.
+        let mut plans = BTreeMap::new();
+        for ((table, record), change, typed) in changes {
             let (node, over) = match change {
                 Change::Deleted => {
                     held.delete(table, record);
@@ -1539,14 +1573,43 @@ impl NativeProvider {
                     (node, later)
                 }
             };
-            let mut row = text_values(&stored_record(record, &node));
+            let mut row = held_row(&stored_record(record, &node));
             for (cell, value) in over {
+                // The row holds what the commit stores: a user's typing as
+                // data entry reads it, so white space alone is empty in a
+                // date, time or timestamp field and `1/2/26` has its year.
+                let value = match value {
+                    Some(text) if typed.contains(&cell) => {
+                        let plan = match plans.entry(table) {
+                            std::collections::btree_map::Entry::Occupied(plan) => plan.into_mut(),
+                            std::collections::btree_map::Entry::Vacant(slot) => {
+                                slot.insert(self.table_plan(table)?.1)
+                            }
+                        };
+                        match plan.typed_text(cell, &text, entry) {
+                            Ok(stored) => Some(stored),
+                            // Text the commit refuses (500, 501) replaces
+                            // nothing.
+                            Err(_) if row.unread.contains(&cell) => continue,
+                            Err(_) => Some(text),
+                        }
+                    }
+                    value => value,
+                };
+                // The commit compares a held value with the stored text it
+                // read, which has none for an unread cell, and drops an empty
+                // one as unchanged (`changed_values`): the cell keeps its
+                // stored bytes. Only a value that is not empty replaces it.
+                if row.unread.contains(&cell) && value.as_deref().is_none_or(str::is_empty) {
+                    continue;
+                }
+                row.unread.remove(&cell);
                 match value {
-                    Some(text) => row.insert(cell, text),
-                    None => row.remove(&cell),
+                    Some(text) => row.cells.insert(cell, text),
+                    None => row.cells.remove(&cell),
                 };
             }
-            held.hold(table, record, row);
+            held.hold_row(table, record, row);
         }
         Ok(Some(std::sync::Arc::new(held)))
     }
@@ -1557,7 +1620,7 @@ impl NativeProvider {
     fn prepared_row(
         read_tables: Option<&BTreeSet<u64>>,
         prepared: Option<&Prepared>,
-    ) -> Option<(u64, u64, BTreeMap<u64, String>)> {
+    ) -> Option<(u64, u64, HeldRow)> {
         let prepared = prepared?;
         let node = prepared.node.as_ref()?;
         read_tables
@@ -1566,7 +1629,7 @@ impl NativeProvider {
                 (
                     prepared.table.id,
                     prepared.record,
-                    text_values(&stored_record(prepared.record, node)),
+                    held_row(&stored_record(prepared.record, node)),
                 )
             })
     }
@@ -4507,7 +4570,7 @@ impl NativeProvider {
         // Over the other participants' records, final once prepared: their
         // tables are related files', never this file's own (#1167).
         let mut overlay =
-            self.held_records_over(others, Self::held_of(transaction, &read_tables))?;
+            self.held_records_over(others, Self::held_of(transaction, &read_tables), entry)?;
         // Literal held cells are already visible. Only values the rules
         // may still compute are unknown until their immutable row is ready.
         let mut inputs = BTreeMap::new();
@@ -4573,7 +4636,7 @@ impl NativeProvider {
         // The last prepared record's row, put into the overlay when the next
         // record begins: its environment, which shares the overlay, is gone
         // then, so the overlay changes in place instead of being copied.
-        let mut pending: Option<(u64, u64, BTreeMap<u64, String>)> = None;
+        let mut pending: Option<(u64, u64, HeldRow)> = None;
         // Every record computed so far, as the commit writes it, the other
         // participants' among them: what a related-values list reads of
         // them (related_lists.rs), kept when a table checks one.
@@ -4587,7 +4650,7 @@ impl NativeProvider {
         while done.len() < transaction.order.len() {
             if let Some((table, record, row)) = pending.take() {
                 std::sync::Arc::make_mut(overlay.get_or_insert_with(Default::default))
-                    .hold(table, record, row);
+                    .hold_row(table, record, row);
             }
             let mut next = None;
             for key in transaction.order.iter().filter(|key| !done.contains(key)) {
@@ -4711,7 +4774,7 @@ impl NativeProvider {
                 prepared.push(ready);
                 pending = Self::prepared_row(Some(&read_tables), prepared.last());
                 if let Some((table, record, row)) = Self::prepared_row(kept, prepared.last()) {
-                    computed.hold(table, record, row);
+                    computed.hold_row(table, record, row);
                 }
                 continue;
             }
@@ -4802,12 +4865,14 @@ impl NativeProvider {
                 None => (OwnedNode::leaf(record_key, vec![write::COMMIT_NEW]), 0),
                 Some(mod_count) => {
                     if ready.changed_fields.is_empty() {
-                        // Even an unchanged dependency has a final row.
+                        // Even an unchanged dependency has a final row: its
+                        // stored one, the cells it cannot read among them.
+                        let row = held_row(&stored_record(record, &node));
                         if read_tables.contains(&table) {
-                            pending = Some((table, record, existing.clone()));
+                            pending = Some((table, record, row.clone()));
                         }
                         if lists {
-                            computed.hold(table, record, existing.clone());
+                            computed.hold_row(table, record, row);
                         }
                         continue;
                     }
@@ -4853,7 +4918,7 @@ impl NativeProvider {
             });
             pending = Self::prepared_row(Some(&read_tables), prepared.last());
             if let Some((table, record, row)) = Self::prepared_row(kept, prepared.last()) {
-                computed.hold(table, record, row);
+                computed.hold_row(table, record, row);
             }
         }
         Ok(prepared)

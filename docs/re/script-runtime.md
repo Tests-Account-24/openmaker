@@ -5119,6 +5119,50 @@ Server engine (11.3, 11.5)
   before, empty), as a FileMaker Server session does; no other session
   sees them. Set Field into a calculation or summary field is 201; into a
   field of another occurrence (a related record) 3.
+- A stored cell whose text the server cannot read (bytes that are not
+  masked SCSU, or a header that does not match its chunks; not a cell with
+  character formatting,
+  [#1428](https://github.com/OpenMaker-Dev/openmaker/issues/1428)) reads
+  as empty in a calculation. A step whose calculations read one through a
+  field reference, of the record, a related record or a stored global, in
+  the repetition read, writes no field afterwards: Set Field, Set Field by
+  Name, Insert Calculated Result, Insert Text without Select (which reads
+  the text it appends to), Replace Field Contents and Set Next Serial
+  Value fail with 3, and the cell (or the next serial value) is kept
+  ([#2235](https://github.com/OpenMaker-Dev/openmaker/issues/2235)).
+  Replace Field Contents stops at the record whose calculation read one,
+  the records before it replaced. A step that reads no such cell, Insert
+  Text with Select among them, writes as usual. In Find mode an Insert
+  without Select appends to what a calculation reads there, so no
+  record's cell is read: the current request's criterion, except for an
+  unstored calculation or a repetition above 1
+  ([#2485](https://github.com/OpenMaker-Dev/openmaker/issues/2485)). A
+  sort key read counts where the order picks what a calculation uses, as
+  a relationship's order does for a direct reference to the first of two
+  or more related records, the active portal row's record,
+  `GetNthRecord`, `List`, `Last`, and `Max` and `Min` (which keep the
+  first of values that compare equal). It does not for a set of one
+  record, or for `Average`, `Count`, `StDev`, `StDevP`, `Sum`, `Variance`
+  and `VarianceP` over a related stored or global field, whose result is
+  the same in any order; the cells they aggregate still count. Over an
+  unstored calculation it does: each related record's value is evaluated
+  in the set's order and can see the variables the evaluation before it
+  set, so the order can change even a `Count`. So it does for a
+  calculation the schema marks unstored or global whose formula does not
+  decode (a damaged compiled formula, or one nested past the decoder's
+  limit), which is read as stored, and for a field whose definition the
+  server cannot read: only a definition known to hold its value, a data
+  field (global or not) or a stored calculation, lifts the order. Nor
+  does counting the rows of the active portal, which Replace Field
+  Contents does again on each record: no step's value comes from it.
+  FileMaker reads these cells; the refusal is OpenMaker's (AGENTS.md
+  rule 5), and what FileMaker Server does with such a cell is
+  unmeasured. So is which
+  related record comes first when a relationship sorts by such a cell,
+  read as empty here. Not covered: a value read in an earlier step and
+  carried in a variable, a script parameter or a script result, and a
+  relationship's match field or ExecuteSQL, which still read the cell as
+  empty ([#2275](https://github.com/OpenMaker-Dev/openmaker/issues/2275)).
 - Containers (2026-10-29; containers.md "Implementation notes"): a
   calculation reads a container field as the data of the library member
   its stored reference names: the member's file name (`FNAM`) as the text

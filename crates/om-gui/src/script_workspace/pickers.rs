@@ -233,6 +233,9 @@ pub(super) fn push_button(
     };
     painter.rect(rect, radius, fill, stroke, StrokeKind::Inside);
     painter.text(rect.center(), Align2::CENTER_CENTER, text, body(), color);
+    if response.has_focus() {
+        widgets::focus_ring(painter, rect, theme::CONTROL_RADIUS);
+    }
     response.widget_info(|| WidgetInfo::labeled(Role::Button, enabled, accessible));
     response
 }
@@ -311,7 +314,8 @@ pub(super) fn text_field(
     response
 }
 
-/// macOS's focus ring around a control.
+/// macOS's focus ring around a text field; push buttons take the push
+/// button's ring ([`widgets::focus_ring`], `docs/design.md`).
 pub(super) fn focus_ring(ui: &Ui, rect: Rect, radius: u8) {
     ui.painter().rect_stroke(
         rect.expand(0.5),

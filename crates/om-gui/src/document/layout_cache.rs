@@ -7,7 +7,7 @@
 //! Snapshots are never told apart by address, which an allocator can reuse
 //! once a layout is dropped. A layout with another id starts over as well.
 //! Record data, scrolling and zoom need no clear: conditional styles are
-//! kept per list of formats that hold, bounds for the window growth they
+//! kept per list of formats that hold, bounds for the window growths they
 //! were resized by.
 
 use std::{
@@ -42,6 +42,13 @@ type StyleKey = (Styled, Style, i32);
 /// A style by the conditional formats that hold, in stored order.
 type Variants = Vec<(Box<[usize]>, ResolvedStyle)>;
 
+/// The window growths bounds are kept for: a zoomed layout's and its
+/// navigation parts', which stay at 100% (`document::navigation_parts`).
+const GROWTHS: usize = 2;
+
+/// Resized bounds by object, for one growth (its bits).
+type Bounds = ([u32; 2], HashMap<u64, Option<Rect>>);
+
 #[derive(Default)]
 struct Snapshot {
     layout: Option<u64>,
@@ -49,8 +56,8 @@ struct Snapshot {
     on_layout: HashMap<u64, bool>,
     styles: HashMap<StyleKey, Variants>,
     properties: HashMap<(u64, i32, i32, i32), bool>,
-    growth: Option<[u32; 2]>,
-    bounds: HashMap<u64, Option<Rect>>,
+    /// The latest growth last.
+    bounds: Vec<Bounds>,
     images: HashMap<(u64, Option<Color32>), Option<ImageSource<'static>>>,
 }
 
@@ -280,19 +287,25 @@ impl LayoutCache {
         }
     }
 
-    /// [`super::resized_bounds`], kept while the window's growth is the
-    /// same: scrolling reuses them, a resize or zoom resizes them again.
+    /// [`super::resized_bounds`], kept for the window's last growths:
+    /// scrolling reuses them, a resize or zoom resizes them again.
     pub fn bounds(&self, layout: &Layout, id: u64, growth: Vec2) -> Option<Rect> {
         let Some(mut snapshot) = self.prepared(layout) else {
             return super::resized_bounds(layout, id, growth);
         };
         let key = [growth.x.to_bits(), growth.y.to_bits()];
-        if snapshot.growth != Some(key) {
-            snapshot.growth = Some(key);
-            snapshot.bounds.clear();
-        }
-        *snapshot
-            .bounds
+        let index = match snapshot.bounds.iter().position(|(kept, _)| *kept == key) {
+            Some(index) => index,
+            None => {
+                if snapshot.bounds.len() == GROWTHS {
+                    snapshot.bounds.remove(0);
+                }
+                snapshot.bounds.push((key, HashMap::new()));
+                snapshot.bounds.len() - 1
+            }
+        };
+        *snapshot.bounds[index]
+            .1
             .entry(id)
             .or_insert_with(|| super::resized_bounds(layout, id, growth))
     }
@@ -518,7 +531,11 @@ mod tests {
         for value in snapshot.properties.values_mut() {
             *value = !*value;
         }
-        for bounds in snapshot.bounds.values_mut() {
+        for bounds in snapshot
+            .bounds
+            .iter_mut()
+            .flat_map(|(_, kept)| kept.values_mut())
+        {
             *bounds = Some(egui::Rect::ZERO);
         }
         for image in snapshot.images.values_mut() {
@@ -669,10 +686,13 @@ mod tests {
         // Scrolling moves the origin painting adds, never the growth.
         poison(&cache);
         assert_eq!(cache.bounds(&layout, 1, narrow), Some(egui::Rect::ZERO));
-        // A resize or zoom changes the growth.
+        // A resize or zoom changes the growth. The last two are kept: a
+        // zoomed layout's and its navigation parts'.
         let resized = cache.bounds(&layout, 1, wide);
         assert_eq!(resized, super::super::resized_bounds(&layout, 1, wide));
         assert_ne!(resized, super::super::resized_bounds(&layout, 1, narrow));
+        assert_eq!(cache.bounds(&layout, 1, narrow), Some(egui::Rect::ZERO));
+        cache.bounds(&layout, 1, vec2(40.0, 0.0));
         assert_eq!(
             cache.bounds(&layout, 1, narrow),
             super::super::resized_bounds(&layout, 1, narrow)
