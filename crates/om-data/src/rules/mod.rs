@@ -559,9 +559,23 @@ pub fn related_number_self(field: &FieldDef) -> Option<RelatedNumberSelf> {
 /// calls in their field's evaluation order.
 #[derive(Clone, Debug, Default)]
 pub struct CreationUtcClock {
-    samples: Arc<Mutex<BTreeMap<u64, Vec<Value>>>>,
+    samples: Arc<Mutex<ClockLog>>,
     /// Replays the samples drawn and draws none ([`Self::replay_only`]).
     replay_only: bool,
+}
+
+/// A [`CreationUtcClock`]'s samples, by field in call order.
+#[derive(Clone, Debug, Default)]
+struct ClockLog {
+    /// The record's: what its writes and previews replay.
+    drawn: BTreeMap<u64, Vec<Value>>,
+    /// What the record's last preview computed again drew
+    /// ([`CreationUtcClock::show`], #2162), by field, until the field is
+    /// evaluated again ([`CreationUtcClock::evaluated`]). A draw of a call
+    /// with no sample in `drawn` takes the one shown for it, if any,
+    /// rather than a new one. A replaying view never reads these, so a
+    /// pending read or a kept stamp sees only `drawn`.
+    shown: BTreeMap<u64, Vec<Value>>,
 }
 
 impl PartialEq for CreationUtcClock {
@@ -586,13 +600,10 @@ impl CreationUtcClock {
 
     /// A log of its own that starts with the samples drawn so far: what a
     /// write draws, its check included, stays with the write until
-    /// [`Self::adopt`] gives it to the record (#2032).
+    /// [`Self::adopt`] gives it to the record (#2032), and what a preview
+    /// computed again draws stays with the preview ([`Self::show`]).
     pub fn private_copy(&self) -> Self {
-        let samples = self
-            .samples
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .clone();
+        let samples = self.log().clone();
         Self {
             samples: Arc::new(Mutex::new(samples)),
             replay_only: self.replay_only,
@@ -602,19 +613,41 @@ impl CreationUtcClock {
     /// Takes the samples of `copy`, a [`Self::private_copy`] of this log
     /// that a write drew into, once the write succeeded. Nothing draws into
     /// this log meanwhile, so `copy` holds its samples and the new ones.
+    /// What a preview showed stays only for the fields the write did not
+    /// evaluate, as one reading a related record that its commit computes
+    /// (#2162): their commit takes it for the same call.
     pub fn adopt(&self, copy: &Self) {
         if Arc::ptr_eq(&self.samples, &copy.samples) {
             return;
         }
-        let samples = copy
-            .samples
+        let samples = copy.log().clone();
+        *self.log() = samples;
+    }
+
+    /// Keeps what `preview`, a [`Self::private_copy`] of this log that a
+    /// new record's preview computed again drew into, showed (#2162). The
+    /// record's samples stay as they were, so a sample drawn only for a
+    /// previewed change is never saved. A later draw of the same call, by
+    /// a write, its commit or the next preview, takes the sample shown, so
+    /// a change written as the window showed it stores the value shown.
+    pub fn show(&self, preview: &Self) {
+        let shown = preview.log().drawn.clone();
+        self.log().shown = shown;
+    }
+
+    /// Field `field` was evaluated with this log drawing: what it took of
+    /// the samples shown for it is among the record's now, and a call it
+    /// did not make keeps none (#2162). A replaying view changes nothing.
+    fn evaluated(&self, field: u64) {
+        if !self.replay_only {
+            self.log().shown.remove(&field);
+        }
+    }
+
+    fn log(&self) -> std::sync::MutexGuard<'_, ClockLog> {
+        self.samples
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .clone();
-        *self
-            .samples
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = samples;
     }
 
     /// The single-pair Case draws once when its condition holds.
@@ -628,7 +661,7 @@ impl CreationUtcClock {
         let samples = self.samples.lock().map_err(|_| {
             DataError::with_code(error::UNAVAILABLE, "Cannot read the creation clock.")
         })?;
-        let Some(sample) = samples.get(&field).and_then(|values| values.first()) else {
+        let Some(sample) = samples.drawn.get(&field).and_then(|values| values.first()) else {
             return Ok(None);
         };
         if let (DataType::Text | DataType::Number, Value::Number(n)) = (ty, sample) {
@@ -650,21 +683,26 @@ impl CreationUtcClock {
         if call >= MAX_CLOCK_CALLS {
             return Err(om_calc::CalcError::NOT_SUPPORTED);
         }
-        let mut by_field = self
+        let mut log = self
             .samples
             .lock()
             .map_err(|_| om_calc::CalcError::NOT_SUPPORTED)?;
-        if let Some(value) = by_field.get(&field).and_then(|samples| samples.get(call)) {
+        if let Some(value) = log.drawn.get(&field).and_then(|samples| samples.get(call)) {
             return Ok(Some(value.clone()));
         }
         if self.replay_only {
             return Ok(None);
         }
-        let value = match scripted::utc() {
-            Some(sample) => Value::number(sample),
-            None => crate::host::session::utc_milliseconds()?,
+        // The sample the last preview showed for this call, if it drew one
+        // (#2162).
+        let value = match log.shown.get(&field).and_then(|samples| samples.get(call)) {
+            Some(shown) => shown.clone(),
+            None => match scripted::utc() {
+                Some(sample) => Value::number(sample),
+                None => crate::host::session::utc_milliseconds()?,
+            },
         };
-        by_field.entry(field).or_default().push(value.clone());
+        log.drawn.entry(field).or_default().push(value.clone());
         Ok(Some(value))
     }
 }
@@ -8695,6 +8733,9 @@ impl RecordPlan {
             )));
         }
         let text = display(&result.value, &host);
+        if let Some(clock) = &session.creation_utc_clock {
+            clock.evaluated(field);
+        }
         Ok((result.value, text))
     }
 
@@ -10827,11 +10868,13 @@ mod tests {
                 .samples
                 .lock()
                 .unwrap()
+                .drawn
                 .insert(2, vec![Value::number(sample)]);
             clock
                 .samples
                 .lock()
                 .unwrap()
+                .drawn
                 .insert(5, vec![Value::number(sample + 1)]);
             env.context.creation_utc_clock = Some(clock);
             let stored = plan

@@ -4502,14 +4502,22 @@ fn local_new_record_keeps_utc_clock_samples_through_commit() {
 
     // A sample a pending read or a refused check would draw is not the
     // held record's (#2031's review), and a check that passes judges the
-    // samples its write holds (#2166's review). SourceTime, a creation
-    // Timestamp, is cleared at New Record, so Stamp, `Case ( SourceTime ;
-    // clock )`, has no sample. Code is blank for an empty or even Stamp and
-    // "Ship" for an odd one, and is checked always against a value list of
-    // a related file's field, which refuses any value (error 3). The test
-    // gives the clock its samples, so a second draw decides otherwise.
+    // samples its write holds (#2166's review). A sample a preview computed
+    // again drew is saved only by a write that makes the same call (#2162).
+    // SourceTime, a creation Timestamp, is cleared at New Record, so Stamp,
+    // `Case ( SourceTime ; clock )`, has no sample. Code is blank for an
+    // empty or even Stamp and "Ship" for an odd one or a Name of "No", and
+    // is checked always against a value list of a related file's field,
+    // which refuses any value (error 3). NoteStamp, `Case ( Notes::Body = "Hi" ; clock )`
+    // through Topic = Notes::Body, reads a related record, so only a preview
+    // over the window's records and the commit compute it. NameStamp is
+    // `Case ( Name = "Hi" ; clock )`, replacing. The test gives the clock
+    // its samples, so a second draw decides otherwise.
     const SOURCE: u64 = 42;
     const STAMP: u64 = 43;
+    const TOPIC: u64 = 44;
+    const NOTE_STAMP: u64 = 45;
+    const NAME_STAMP: u64 = 46;
     const EVEN: i64 = 63_933_015_796_508;
     const ODD: i64 = EVEN + 1;
     const SET: &str = "12/16/2026 10:00:00 AM";
@@ -4518,25 +4526,49 @@ fn local_new_record_keeps_utc_clock_samples_through_commit() {
         let mut names = fixture::names();
         names.add_field(TABLE, SOURCE, "SourceTime");
         names.add_field(TABLE, STAMP, "Stamp");
+        names.add_field(TABLE, TOPIC, "Topic");
+        names.add_field(TABLE, NOTE_STAMP, "NoteStamp");
+        names.add_field(TABLE, NAME_STAMP, "NameStamp");
         fixture::add_field(root, TABLE, SOURCE, "SourceTime", 1, 5, 2, 1, 0);
         fixture::add_field(root, TABLE, STAMP, "Stamp", 1, 2, 0, 8, 0);
+        fixture::add_field(root, TABLE, TOPIC, "Topic", 1, 1, 0, 0, 0);
+        fixture::add_field(root, TABLE, NOTE_STAMP, "NoteStamp", 1, 2, 0, 0x88, 0);
+        fixture::add_field(root, TABLE, NAME_STAMP, "NameStamp", 1, 2, 0, 0x88, 0);
         let clock = "Case ( SourceTime ; Get ( CurrentTimeUTCMilliseconds ) )";
         fixture::add_formula(root, &names, (TABLE, OCCURRENCE), STAMP, 5, clock);
+        let notes = (fixture::NOTES_OCCURRENCE, fixture::BODY);
+        fixture::add_relationship(root, 1, (OCCURRENCE, TOPIC), 0, notes);
+        let noted = "Case ( Notes::Body = \"Hi\" ; Get ( CurrentTimeUTCMilliseconds ) )";
+        fixture::add_formula(root, &names, (TABLE, OCCURRENCE), NOTE_STAMP, 5, noted);
+        let named = "Case ( Name = \"Hi\" ; Get ( CurrentTimeUTCMilliseconds ) )";
+        fixture::add_formula(root, &names, (TABLE, OCCURRENCE), NAME_STAMP, 5, named);
         fixture::code_in_list_of(root, NAME);
         let list = [&[0x21][..], &[5], &[5], &[2]];
         let mut definition = root.at(&list).unwrap().value.clone().unwrap();
         definition[5..8].copy_from_slice(&[0xd0, 0, 0x40]);
         root.put(&list, OwnedNode::leaf(Vec::new(), definition));
         fixture::set_field_options(root, TABLE, fixture::CODE, 0x88);
-        let code = "If ( IsEmpty ( Stamp ) or Mod ( Stamp ; 2 ) = 0 ; \"\" ; \"Ship\" )";
+        let code = "If ( Name <> \"No\" and ( IsEmpty ( Stamp ) or Mod ( Stamp ; 2 ) = 0 ) ; \
+                    \"\" ; \"Ship\" )";
         fixture::add_formula(root, &names, (TABLE, OCCURRENCE), fixture::CODE, 5, code);
     });
     folder.file("Peer.fmp12", PASSWORD, |_| {});
     let mut provider = opened(&path);
+    let body = FieldChanges::from([("Body".to_owned(), Some("Hi".to_owned()))]);
+    provider
+        .create_record(fixture::NOTES_LAYOUT as u32, body)
+        .unwrap();
     let write = |record: Option<i64>, field: u64, value: &str| ScriptWrite {
         record,
         cells: [(field, (!value.is_empty()).then(|| value.to_owned()))].into(),
         typed: [field].into(),
+        ..request.clone()
+    };
+    // Topic set to the note's Body, SourceTime cleared.
+    let noted = |prepared| ScriptWrite {
+        prepared,
+        cells: [(SOURCE, None), (TOPIC, Some("Hi".to_owned()))].into(),
+        typed: [SOURCE, TOPIC].into(),
         ..request.clone()
     };
     #[derive(Clone, Copy, Debug, PartialEq)]
@@ -4548,25 +4580,63 @@ fn local_new_record_keeps_utc_clock_samples_through_commit() {
         /// A write sets SourceTime: its check draws an even Stamp, and the
         /// next sample is odd.
         Passed,
+        /// The preview, computed again, sets SourceTime and shows an even
+        /// Stamp; the write clears SourceTime, and the next sample is odd.
+        Discarded,
+        /// The preview, computed again, sets SourceTime and shows an even
+        /// Stamp; the write sets it as shown, and the next sample is odd.
+        Shown,
+        /// The preview, computed again over the window's records, sets
+        /// Topic to the note's Body and shows an even NoteStamp, which the
+        /// write leaves to the commit; the write sets Topic as shown, and
+        /// the next sample is odd.
+        Related,
     }
     let mut saved = Vec::new();
     for previewed in [false, true] {
-        for case in [Case::Pending, Case::Refused, Case::Passed] {
+        let again = [Case::Discarded, Case::Shown, Case::Related]
+            .into_iter()
+            .filter(|_| previewed);
+        for case in [Case::Pending, Case::Refused, Case::Passed]
+            .into_iter()
+            .chain(again)
+        {
             provider.begin_record_commit().unwrap();
             let prepared = previewed.then(|| {
                 let cleared = write(None, SOURCE, "");
-                provider.preview_new_record(&cleared).unwrap().unwrap().id
+                let id = provider.preview_new_record(&cleared).unwrap().unwrap().id;
+                if matches!(case, Case::Discarded | Case::Shown | Case::Related) {
+                    om_data::rules::script_creation_utc_samples([EVEN]);
+                    let related = case == Case::Related;
+                    let again = match related {
+                        true => noted(Some(id)),
+                        false => ScriptWrite {
+                            prepared: Some(id),
+                            ..write(None, SOURCE, SET)
+                        },
+                    };
+                    let (shown, field) = match related {
+                        true => (provider.preview_new_record_over(&again, &[]), NOTE_STAMP),
+                        false => (provider.preview_new_record(&again), STAMP),
+                    };
+                    let shown = shown.unwrap().unwrap();
+                    assert_eq!(shown.values[&field], Some(EVEN.to_string()), "{case:?}");
+                }
+                id
             });
             // A preview's first write sets SourceTime itself; else an edit
             // of the held record does.
-            let creates_set = previewed && case == Case::Passed;
-            let create = ScriptWrite {
-                prepared,
-                ..write(None, SOURCE, if creates_set { SET } else { "" })
+            let creates_set = previewed && matches!(case, Case::Passed | Case::Shown);
+            let create = match case {
+                Case::Related => noted(prepared),
+                _ => ScriptWrite {
+                    prepared,
+                    ..write(None, SOURCE, if creates_set { SET } else { "" })
+                },
             };
             om_data::rules::script_creation_utc_samples(match case {
                 Case::Pending => vec![],
-                Case::Refused => vec![ODD],
+                Case::Refused | Case::Discarded | Case::Shown | Case::Related => vec![ODD],
                 Case::Passed => vec![EVEN, ODD],
             });
             let held = provider.write_record(&create).unwrap().id;
@@ -4585,20 +4655,20 @@ fn local_new_record_keeps_utc_clock_samples_through_commit() {
                 Case::Passed if !creates_set => {
                     provider.write_record(&set).unwrap();
                 }
-                Case::Passed => {}
+                Case::Passed | Case::Discarded | Case::Shown | Case::Related => {}
             }
-            // The check drew the sample its write holds, and the write
-            // drew no other.
-            let unused = om_data::rules::script_creation_utc_samples([]);
-            let expected = match case {
-                Case::Passed => vec![ODD],
-                Case::Pending | Case::Refused => vec![],
-            };
-            assert_eq!(unused, expected, "previewed {previewed}, {case:?}");
             provider
                 .write_record(&write(Some(held), NAME, "Unrelated"))
                 .unwrap_or_else(|e| panic!("previewed {previewed}, {case:?}: {e:?}"));
             provider.commit_record_session(false).unwrap();
+            // The check drew the sample its write holds, and neither the
+            // writes nor the commit drew another.
+            let unused = om_data::rules::script_creation_utc_samples([]);
+            let expected = match case {
+                Case::Passed | Case::Discarded | Case::Shown | Case::Related => vec![ODD],
+                Case::Pending | Case::Refused => vec![],
+            };
+            assert_eq!(unused, expected, "previewed {previewed}, {case:?}");
             saved.push((held, case));
         }
     }
@@ -4618,10 +4688,44 @@ fn local_new_record_keeps_utc_clock_samples_through_commit() {
     assert_eq!(refused.code, Some(3), "{refused:?}");
     let retry = provider.write_record(&ScriptWrite {
         prepared: Some(prepared),
-        ..cleared
+        ..cleared.clone()
     });
     assert_eq!(om_data::rules::script_creation_utc_samples([]), [EVEN]);
     let retried = retry.unwrap().id;
+
+    // A preview computed again with Name "Hi" shows an even NameStamp. An
+    // attempt that computes NameStamp with no clock call leaves it for the
+    // next: one refused outside a transaction (Name "No" makes Code
+    // "Ship"), and one held with Name "Other", then reverted. The request
+    // shown, written again, saves the NameStamp shown and draws nothing
+    // (#2162's review).
+    let named = |prepared, name: &str| ScriptWrite {
+        prepared,
+        cells: [(SOURCE, None), (NAME, Some(name.to_owned()))].into(),
+        typed: [SOURCE, NAME].into(),
+        ..request.clone()
+    };
+    let mut retried_shown = Vec::new();
+    for held in [false, true] {
+        let id = provider.preview_new_record(&cleared).unwrap().unwrap().id;
+        om_data::rules::script_creation_utc_samples([EVEN]);
+        let again = named(Some(id), "Hi");
+        let shown = provider.preview_new_record(&again).unwrap().unwrap();
+        assert_eq!(shown.values[&NAME_STAMP], Some(EVEN.to_string()));
+        om_data::rules::script_creation_utc_samples([ODD]);
+        if held {
+            provider.begin_record_commit().unwrap();
+            provider.write_record(&named(Some(id), "Other")).unwrap();
+            provider.revert_record_session().unwrap();
+        } else {
+            let refused = provider.write_record(&named(Some(id), "No")).unwrap_err();
+            assert_eq!(refused.code, Some(3), "{refused:?}");
+        }
+        let record = provider.write_record(&again).unwrap().id;
+        let unused = om_data::rules::script_creation_utc_samples([]);
+        assert_eq!(unused, [ODD], "held {held}");
+        retried_shown.push(record);
+    }
     provider.close();
     let file = om_hbam::HbamFile::open(&path).unwrap();
     let records = file.records(TABLE).unwrap();
@@ -4629,13 +4733,21 @@ fn local_new_record_keeps_utc_clock_samples_through_commit() {
     for field in [SOURCE, STAMP, fixture::CODE] {
         assert_eq!(stored.text(field).transpose().unwrap(), None, "{field}");
     }
+    for record in retried_shown {
+        let stored = records.iter().find(|r| r.id == record as u64).unwrap();
+        let text = |field| stored.text(field).transpose().unwrap();
+        assert_eq!(text(NAME_STAMP), Some(EVEN.to_string()), "{record}");
+    }
     for (held, case) in saved {
         let stored = records.iter().find(|r| r.id == held as u64).unwrap();
         let text = |field| stored.text(field).transpose().unwrap();
         assert_eq!(text(NAME).as_deref(), Some("Unrelated"));
-        assert_eq!(text(SOURCE).is_some(), case == Case::Passed, "{held}");
-        let stamp = (case == Case::Passed).then(|| EVEN.to_string());
-        assert_eq!(text(STAMP), stamp, "{held}");
+        let set = matches!(case, Case::Passed | Case::Shown);
+        assert_eq!(text(SOURCE).is_some(), set, "{held}, {case:?}");
+        let stamp = set.then(|| EVEN.to_string());
+        assert_eq!(text(STAMP), stamp, "{held}, {case:?}");
+        let noted = (case == Case::Related).then(|| EVEN.to_string());
+        assert_eq!(text(NOTE_STAMP), noted, "{held}, {case:?}");
         assert_eq!(text(fixture::CODE), None, "{held}");
     }
 }
