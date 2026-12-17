@@ -790,9 +790,14 @@ fn table_grid(
         .with("__scroll_area");
     let stride = row_height + ui.spacing().item_spacing.y;
     let selected = session.current as f32 * stride;
-    let frame = document
-        .scroll
-        .begin(ui, salt, Some(selected..=selected + row_height));
+    // Tab chooses among the cells drawn this frame. A scrolled-away
+    // row normally draws only its active editor.
+    let frame = document.scroll.begin_with_selection(
+        ui,
+        salt,
+        Some(selected..=selected + row_height),
+        document.tab_in_progress(),
+    );
     // The widths of the columns before the last, which takes the rest: the
     // table's own, so that a divider dragged in the zoom layer measures
     // in the table's points (egui_extras' resizing reads the pointer in
@@ -800,17 +805,17 @@ fn table_grid(
     let widths_id = ui
         .scope_id()
         .with(("table column widths", page.key.layout_id));
-    // By field, so that a column keeps its width wherever its field goes.
-    let mut stored: Vec<(String, f32)> =
-        ui.data(|data| data.get_temp(widths_id)).unwrap_or_default();
+    // A width follows its field across reordering, including a turn in
+    // the last column, whose width the table chooses for itself.
+    let mut stored: egui::IdMap<f32> = ui
+        .data_mut(|data| data.remove_temp(widths_id))
+        .unwrap_or_default();
     let resizable = fields.len().saturating_sub(1);
-    let mut widths: Vec<f32> = fields[..resizable]
+    let mut widths: Vec<_> = fields
         .iter()
         .map(|field| {
-            stored
-                .iter()
-                .find(|(name, _)| *name == field.name)
-                .map_or(TABLE_COLUMN_WIDTH, |(_, width)| *width)
+            let id = widths_id.with(&field.name);
+            (id, stored.get(&id).copied().unwrap_or(TABLE_COLUMN_WIDTH))
         })
         .collect();
     let drag_scroll = table_drag_scroll(ui);
@@ -823,7 +828,7 @@ fn table_grid(
         .cell_layout(Layout::left_to_right(Align::Center))
         .column(Column::exact(36.0))
         .min_scrolled_height(0.0);
-    for width in &widths {
+    for (_, width) in &widths[..resizable] {
         table = table.column(Column::exact(*width).clip(true));
     }
     if !fields.is_empty() {
@@ -982,17 +987,18 @@ fn table_grid(
         });
     document.scroll.finish(frame, &output);
     // Over the header, after it: a cell clips what reaches past its edge.
-    for (column, (cell, width)) in header_cells.iter().zip(&mut widths).enumerate() {
-        column_divider(ui, widths_id.with(column), *cell, width);
+    for (cell, (id, width)) in header_cells.iter().zip(&mut widths[..resizable]) {
+        column_divider(ui, *id, *cell, width);
     }
-    for (field, width) in fields.iter().zip(&widths) {
-        match stored.iter_mut().find(|(name, _)| *name == field.name) {
-            Some(entry) => entry.1 = *width,
-            None => stored.push((field.name.clone(), *width)),
-        }
-    }
-    ui.data_mut(|data| data.insert_temp(widths_id, stored));
+    // Forget removed fields and retain only widths the user changed.
+    stored.clear();
+    stored.extend(
+        widths
+            .into_iter()
+            .filter(|(_, width)| *width != TABLE_COLUMN_WIDTH),
+    );
     ui.data_mut(|data| {
+        data.insert_temp(widths_id, stored);
         if let Some(id) = waiting {
             data.insert_temp(waiting_id, id);
         } else {
@@ -1040,6 +1046,19 @@ fn table_header_cell(ui: &mut Ui, text: &str) {
 /// A Table view column's width before it is dragged.
 const TABLE_COLUMN_WIDTH: f32 = 170.0;
 
+#[derive(Clone, Copy)]
+struct ColumnDrag {
+    button: egui::PointerButton,
+    origin: f32,
+    width: f32,
+}
+
+impl ColumnDrag {
+    fn width_at(self, x: f32) -> f32 {
+        (self.width + (x - self.origin)).clamp(40.0, 4000.0)
+    }
+}
+
 /// Dragging a Table view column's width wider or narrower, at the divider
 /// after its header `cell`. The drag is in the table's points, the zoom
 /// layer's when zoomed: egui gives the pointer in window points.
@@ -1049,39 +1068,100 @@ fn column_divider(ui: &mut Ui, id: egui::Id, cell: Rect, width: &mut f32) {
     let header = cell.expand2(vec2(0.0, 2.0)).y_range();
     let handle = Rect::from_x_y_ranges(x - grab..=x + grab, header);
     let response = ui.interact(handle, id, Sense::drag());
-    // The width follows the pointer from where it was pressed, so that
-    // movement that came with the press or with the release counts.
-    let from_global = ui
-        .ctx()
-        .layer_transform_from_global(ui.layer_id())
-        .unwrap_or(egui::emath::TSTransform::IDENTITY);
-    let start = id.with("drag start");
-    if response.drag_started() {
-        if let Some(origin) = ui.input(|input| input.pointer.press_origin()) {
-            let origin = (from_global * origin).x;
-            ui.data_mut(|data| data.insert_temp(start, (origin, *width)));
-        }
-    }
-    if response.dragged() || response.drag_stopped() {
-        let pointer = ui.input(|input| input.pointer.latest_pos());
-        if let (Some((origin, from)), Some(pointer)) =
-            (ui.data(|data| data.get_temp::<(f32, f32)>(start)), pointer)
-        {
-            *width = (from + (from_global * pointer).x - origin).clamp(40.0, 4000.0);
-        }
-    }
-    if response.drag_stopped() {
-        ui.data_mut(|data| data.remove::<(f32, f32)>(start));
-    }
-    if response.hovered() || response.dragged() {
+    let dragging = response.enabled() && drag_column(ui, &response, handle, width);
+    if response.hovered() || dragging {
         ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeColumn);
-        let stroke = if response.dragged() {
+        let stroke = if dragging {
             ui.visuals().widgets.active.bg_stroke
         } else {
             ui.visuals().widgets.hovered.bg_stroke
         };
         ui.painter().vline(x - 0.5, header, stroke);
     }
+}
+
+fn drag_column(ui: &Ui, response: &egui::Response, handle: Rect, width: &mut f32) -> bool {
+    let id = response.id;
+    // A release clears Response::dragged even when a second press has
+    // already grabbed the divider. The context names the final owner.
+    let owner = ui.ctx().dragged_id();
+    let mut dragging = owner == Some(id);
+    let can_grab = owner.is_none() && ui.input(|input| input.pointer.any_pressed());
+    if !dragging && !response.drag_stopped() && !can_grab {
+        return false;
+    }
+    let transform = ui
+        .ctx()
+        .layer_transform_from_global(ui.layer_id())
+        .unwrap_or_default();
+    if !dragging && !response.drag_stopped() {
+        let press = ui.input(|input| input.pointer.press_origin());
+        if !press.is_some_and(|pos| handle.contains(transform * pos)) {
+            return false;
+        }
+    }
+    let start = id.with("drag start");
+    let mut drag = if !response.drag_started() && (dragging || response.drag_stopped()) {
+        ui.data(|data| data.get_temp::<ColumnDrag>(start))
+    } else {
+        None
+    };
+    let before = *width;
+    let (press, pointer) = ui.input(|input| {
+        // Finish the old drag first, even when a move or PointerGone
+        // has changed or erased the pointer's final position.
+        let mut press = None;
+        for event in &input.events {
+            let egui::Event::PointerButton {
+                pos,
+                button,
+                pressed,
+                ..
+            } = *event
+            else {
+                continue;
+            };
+            if pressed {
+                press = Some((pos, button));
+            } else {
+                press = None;
+                if let Some(previous) = drag.take_if(|d| d.button == button) {
+                    *width = previous.width_at((transform * pos).x);
+                }
+            }
+        }
+        (press, input.pointer.latest_pos())
+    });
+    if let (None, Some((pos, button))) = (drag, press) {
+        let local = transform * pos;
+        // egui hit-tests the last pointer position. A fast drag can
+        // already be past the handle. Check the press at the divider's
+        // new position, without taking a drag from another widget.
+        let moved = handle.translate(vec2(*width - before, 0.0));
+        if can_grab
+            && moved.intersect(ui.clip_rect()).contains(local)
+            && ui.ctx().layer_id_at(pos) == Some(ui.layer_id())
+        {
+            ui.ctx().set_dragged_id(id);
+            dragging = true;
+        }
+        if dragging {
+            drag = Some(ColumnDrag {
+                button,
+                origin: local.x,
+                width: *width,
+            });
+        }
+    }
+    if let Some(drag) = drag.filter(|_| dragging) {
+        if let Some(pos) = pointer {
+            *width = drag.width_at((transform * pos).x);
+        }
+        ui.data_mut(|data| data.insert_temp(start, drag));
+    } else {
+        ui.data_mut(|data| data.remove::<ColumnDrag>(start));
+    }
+    dragging
 }
 
 /// Table view's scroll areas follow a touch drag at 100% only: zoomed, egui
@@ -1273,6 +1353,9 @@ pub(crate) struct LayoutWorkspace {
     web_viewer_setup: Option<crate::web_viewer_setup::WebViewerSetupDialog>,
     /// Save Layout's placement is with the host.
     pub saving: bool,
+    /// Page request revision of the geometry read after a layout change.
+    /// Earlier reads of the same layout cannot release this hold.
+    pub(crate) geometry_refresh: Option<u64>,
     /// Double-click locking applies only to the Field tool.
     pub field_tool_locked: bool,
     /// A change of the layout's parts sent from this window, held until the
@@ -1316,12 +1399,18 @@ impl PartsHold {
 }
 
 impl LayoutWorkspace {
+    /// Save Layout may still have more writes to send using the revision
+    /// the host just returned. New edits need the geometry at that revision.
+    pub(crate) fn edits_held(&self) -> bool {
+        self.saving || self.geometry_refresh.is_some()
+    }
+
     pub(crate) fn clear_history(&mut self) {
         self.canvas.clear_history();
     }
 
     pub(crate) fn draft_edits(&self, session: &Session) -> (bool, bool) {
-        if self.saving || self.setting_up_button() {
+        if self.edits_held() || self.setting_up_button() {
             return (false, false);
         }
         self.canvas.draft_edits(session)
@@ -1333,7 +1422,7 @@ impl LayoutWorkspace {
         session: &Session,
         edit: crate::layout_canvas::DraftEdit,
     ) -> bool {
-        if self.saving || self.setting_up_button() {
+        if self.edits_held() || self.setting_up_button() {
             return false;
         }
         self.canvas.edit_draft(ctx, session, edit)
@@ -1375,7 +1464,7 @@ impl LayoutWorkspace {
     }
 
     pub(crate) fn clear_selection(&mut self) {
-        if self.saving {
+        if self.edits_held() {
             self.dismiss_deselected_popovers();
         } else {
             self.canvas.clear_selection();
@@ -1464,7 +1553,8 @@ impl LayoutWorkspace {
     /// Whether a read found unsaved changes to objects the layout no longer
     /// has, since the last call; the changes stay until Revert Layout.
     pub(crate) fn take_orphaned_drafts(&mut self) -> bool {
-        self.canvas.take_orphaned_drafts()
+        // A pending control's refusal would replace the deletion alert.
+        !self.saving && self.canvas.take_orphaned_drafts()
     }
 
     /// Where the Part tool was used on the layout since the last call: the
@@ -1500,7 +1590,10 @@ impl LayoutWorkspace {
         own: Option<u64>,
     ) {
         use crate::web_viewer_setup::{WebViewerSetupAnswer, WebViewerSetupDialog};
-        if self.canvas.take_web_viewer_setup() && !self.saving && self.web_viewer_setup.is_none() {
+        if self.canvas.take_web_viewer_setup()
+            && !self.edits_held()
+            && self.web_viewer_setup.is_none()
+        {
             if let Some(viewer) = self.canvas.new_web_viewer() {
                 self.web_viewer_setup = Some(WebViewerSetupDialog::new(
                     viewer.setup.as_ref(),
@@ -1567,7 +1660,7 @@ impl LayoutWorkspace {
         own: Option<u64>,
     ) {
         use crate::portal_setup::{related_occurrences, PortalSetup, PortalSetupAnswer};
-        if self.canvas.take_portal_setup() && !self.saving && self.portal_setup.is_none() {
+        if self.canvas.take_portal_setup() && !self.edits_held() && self.portal_setup.is_none() {
             if let Some(portal) = self.canvas.new_portal() {
                 let occurrences = match (&schema, own) {
                     (Some(schema), Some(own)) => related_occurrences(schema, own),
@@ -1615,7 +1708,7 @@ impl LayoutWorkspace {
         names: Option<std::sync::Arc<om_data::host::CalcSchema>>,
     ) {
         use crate::script_workspace::button_setup::{ButtonSetup, SetupOutcome};
-        if self.canvas.take_button_setup() && !self.saving && self.button_setup.is_none() {
+        if self.canvas.take_button_setup() && !self.edits_held() && self.button_setup.is_none() {
             if let Some(button) = self.canvas.new_button() {
                 self.button_setup =
                     Some(ButtonSetup::new(&button.label, button.step.as_ref(), names));
@@ -1667,6 +1760,9 @@ impl LayoutWorkspace {
         old: &crate::session::Geometry,
         new: Option<&om_data::LayoutGeometry>,
     ) {
+        if let Some(geometry) = new {
+            self.canvas.check_placed_control(geometry);
+        }
         // An addition has no stored object to overwrite. A later Save
         // checks its frame and setup against the refreshed layout. Leave
         // edits to existing objects and field bindings on their own revisions.
@@ -1768,8 +1864,7 @@ impl LayoutWorkspace {
         control: (u32, Option<u64>),
         revision: om_data::layout_placement::Revision,
     ) {
-        self.canvas
-            .set_control(key, control, (0, 0), Some(revision));
+        self.canvas.set_placed_control(key, control, revision);
     }
 
     /// The host applied a change of the layout at revision `from` and left
@@ -1836,7 +1931,8 @@ impl LayoutWorkspace {
 
     /// No answer or read will come for a held change (the connection or
     /// the worker is gone): the hold ends.
-    pub(crate) fn abandon_parts(&mut self) {
+    pub(crate) fn abandon_layout_reads(&mut self) {
+        self.geometry_refresh = None;
         if self.parts_hold.take().is_some() {
             self.saving = false;
         }
@@ -1863,7 +1959,7 @@ impl LayoutWorkspace {
     /// Delete the entire supported selection as an unsaved change. Validation
     /// precedes mutation, so a mixed unsupported set cannot lose only a subset.
     pub(crate) fn delete_selected(&mut self, session: &Session) -> bool {
-        if self.saving {
+        if self.edits_held() {
             return false;
         }
         let before = self.canvas.checkpoint();
@@ -1928,7 +2024,7 @@ fn control_view<'a>(
     let known = om_data::layout_objects::FIELD_CONTROLS
         .iter()
         .any(|(display, ..)| *display == field.display_type);
-    let fixed = if state.saving {
+    let fixed = if state.edits_held() {
         Some("Save Layout is with the host.")
     } else if revision.is_none() {
         Some("The window does not know which version of the layout is shown.")
@@ -1990,7 +2086,7 @@ pub(crate) fn layout(
         ui.style_mut().visuals.disabled_alpha = 1.0;
         ui.disable();
     }
-    let draft_held = state.saving || closing;
+    let draft_held = state.edits_held() || closing;
     state.canvas.synchronize(session);
     let before = if draft_held {
         None
@@ -2130,6 +2226,51 @@ mod tests {
     const TABLE: u64 = 0x8001;
     const OCCURRENCE: u64 = 0xd00001;
 
+    #[test]
+    fn a_column_drag_ends_at_its_release_even_with_more_events_in_the_frame() {
+        use egui::Event::{PointerButton, PointerGone, PointerMoved};
+
+        let at = |x| pos2(x, 20.0);
+        let button = |x, pressed| PointerButton {
+            pos: at(x),
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let drag = |tail: Vec<egui::Event>| {
+            let ctx = egui::Context::default();
+            let mut width = TABLE_COLUMN_WIDTH;
+            let mut release = vec![button(112.0, false)];
+            release.extend(tail);
+            for events in [
+                vec![PointerMoved(at(100.0))],
+                vec![button(100.0, true)],
+                vec![PointerMoved(at(110.0))],
+                vec![],
+                release,
+                vec![],
+            ] {
+                let input = egui::RawInput {
+                    events,
+                    ..Default::default()
+                };
+                ctx.run_ui(input, |ui| {
+                    let x = 100.0 + width - TABLE_COLUMN_WIDTH;
+                    let right = x - ui.spacing().item_spacing.x / 2.0;
+                    let cell = Rect::from_min_max(pos2(10.0, 10.0), pos2(right, 30.0));
+                    column_divider(ui, ui.make_persistent_id("divider"), cell, &mut width);
+                })
+                .drop_without_applying_deltas();
+            }
+            width - TABLE_COLUMN_WIDTH
+        };
+        let moved = drag(vec![PointerMoved(at(132.0))]);
+        let lifted = drag(vec![PointerGone]);
+        let grabbed = drag(vec![button(115.0, true), PointerMoved(at(118.0))]);
+        let fast = drag(vec![button(114.0, true), PointerMoved(at(134.0))]);
+        assert_eq!([moved, lifted, grabbed, fast], [12.0, 12.0, 15.0, 32.0]);
+    }
+
     fn session_and_calculations() -> (Session, Calculations) {
         let mut schema = CalcSchema::new("Jobs", Locale::en_us());
         schema.add_table(TABLE, "Jobs");
@@ -2223,6 +2364,26 @@ mod tests {
             }
             _ => {}
         }
+    }
+
+    #[test]
+    fn a_field_placed_and_deleted_between_reads_leaves_its_control_unsaved() {
+        let mut workspace = LayoutWorkspace::default();
+        let old = Geometry::Loaded(LayoutGeometry::default());
+        workspace.set_placed_control(7, (2, Some(3)), [1; 32]);
+        workspace.objects_read(1, &old, None);
+        assert!(!workspace.take_orphaned_drafts());
+
+        // The layout can look exactly as it did before the placement.
+        let next = LayoutGeometry::default();
+        workspace.saving = true;
+        workspace.objects_read(1, &old, Some(&next));
+        assert!(!workspace.take_orphaned_drafts());
+        workspace.saving = false;
+        assert!(workspace.take_orphaned_drafts());
+        assert_eq!(workspace.controls().objects.get(&7), Some(&(2, Some(3))));
+        workspace.objects_read(1, &old, Some(&next));
+        assert!(!workspace.take_orphaned_drafts());
     }
 
     /// While Save Layout's placement is with the host, the new field is

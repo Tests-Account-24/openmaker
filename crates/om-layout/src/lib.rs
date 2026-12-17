@@ -171,7 +171,6 @@ impl Layout {
                 .collect(),
         };
         let mut layout = Self::decode(&raw)?;
-        layout.library_images = library::decode_images(tree, &layout.objects);
         // Modern files keep the effective view flags in the layout's catalog
         // member key 0xf1, not in `LayoutDef.flags` (layout-model.md 4.1,
         // 4.2); the protobuf's usual zero would lose the default and allowed
@@ -258,14 +257,18 @@ impl Layout {
                     object.font_height = format.as_deref().and_then(DataFormat::font_height);
                     object.data_format = format.as_deref().and_then(DataFormat::decode);
                     object.graphic_format = format.as_deref().and_then(GraphicFormat::decode);
-                    let rich_text = attr.get(1).and_then(StyledText::decode).map(|mut text| {
-                        text.resolve_fonts(&layout.font_families);
-                        text
-                    });
+                    let label = attr.at(&[2, 6]).or_else(|| attr.at(&[2, 5]));
+                    let rich_text = attr
+                        .get(1)
+                        .filter(|_| label.is_none() || !object.uses_calculated_label())
+                        .and_then(StyledText::decode)
+                        .map(|mut text| {
+                            text.resolve_fonts(&layout.font_families);
+                            text
+                        });
                     object.calcs = calcs::decode(attr, object.flags, rich_text.is_some());
                     object.text = rich_text.as_ref().map(|t| t.text.clone()).or_else(|| {
-                        attr.at(&[2, 6])
-                            .or_else(|| attr.at(&[2, 5]))
+                        label
                             .and_then(|n| n.assembled())
                             .and_then(|b| literal_text(&b))
                     });
@@ -353,6 +356,9 @@ impl Layout {
                 }
             }
         }
+        // After the theme and the objects' conditional formats: their
+        // styles can show library images too.
+        layout.library_images = library::decode_images(tree, &layout);
         Ok(Some(layout))
     }
 
@@ -378,26 +384,11 @@ impl Layout {
         Some(bounds)
     }
 
-    /// How far a portal's rows sit inside `portal`: its left and top border
-    /// widths, where its style draws those borders (`border-style` neither
-    /// none nor hidden). FileMaker Server's `FieldBounds` places a portal's
-    /// fields there (layout-model.md 5.4), and FileMaker Pro's object index
-    /// keys them there (10.5).
+    /// Left and top offsets for a portal's first row and the layout's
+    /// field index (layout-model.md 5.4 and 10.17).
     pub fn portal_row_inset(&self, portal: &LayoutObject) -> (f64, f64) {
-        const BORDER_NONE: i32 = 1;
-        const BORDER_HIDDEN: i32 = 2;
-        let style = self.object_style(portal, 1, 1);
-        let drawn = |side: usize| {
-            let shown =
-                style.border_style[side].is_some_and(|s| s != BORDER_NONE && s != BORDER_HIDDEN);
-            if shown {
-                style.border_width[side].unwrap_or(0.0)
-            } else {
-                0.0
-            }
-        };
-        // Sides in CSS order: top, right, bottom, left.
-        (drawn(3), drawn(0))
+        let [top, _, _, left] = self.object_style(portal, 1, 1).portal_row_insets();
+        (left, top)
     }
 
     pub fn object_style(&self, object: &LayoutObject, component: i32, state: i32) -> ResolvedStyle {
@@ -464,8 +455,10 @@ impl Layout {
         if !enabled(0x02) {
             resolved.color = None;
         }
+        // Inferred: an image fill belongs to the fill option.
         if !enabled(0x04) {
             resolved.background = None;
+            resolved.background_images = None;
         }
         if !enabled(0x10) {
             resolved.font_size = None;
@@ -1055,6 +1048,39 @@ mod tests {
         assert!(literal_text(&bytes).is_none());
         assert!(literal_text(&[0x13, 100, 0]).is_none());
     }
+    #[test]
+    fn the_button_label_flag_selects_the_formula_over_stored_text() {
+        use om_hbam::{slot::ChunkKind, KeySegment, KeyTree};
+
+        // Two buttons with the same label formula. Only the first has
+        // buttonObj.flags 2, as on the segments with a lone LF (5.3.4).
+        let store = [
+            0x12, 9, 8, 10, 16, 1, 0x82, 1, 2, 8, 2, 0x12, 9, 8, 10, 16, 2, 0x82, 1, 2, 8, 0,
+        ];
+        let mut label = vec![0x13, 4];
+        label.extend(om_scsu::encode_scsu("List"));
+        label.push(0);
+        let entries = [
+            (vec![4, 5, 1, 5, 1, 1], om_scsu::encode_scsu("\n")),
+            (vec![4, 5, 1, 5, 1, 2, 6], label.clone()),
+            (vec![4, 5, 1, 5, 2, 1], om_scsu::encode_scsu("Open")),
+            (vec![4, 5, 1, 5, 2, 2, 6], label),
+            (vec![4, 5, 1, 7], store.to_vec()),
+        ];
+        let mut tree = KeyTree::default();
+        for (path, value) in &entries {
+            let keys: Vec<_> = path.chunks(1).map(KeySegment).collect();
+            tree.insert(&keys, ChunkKind::Leaf, Some(value)).unwrap();
+        }
+        let layout = Layout::decode_from_tree(&tree, 1).unwrap().unwrap();
+        let calculated = layout.objects.get(1).unwrap();
+        assert_eq!(calculated.text.as_deref(), Some("List"));
+        assert!(calculated.calcs.label.is_some());
+        let stored = layout.objects.get(2).unwrap();
+        assert_eq!(stored.text.as_deref(), Some("Open"));
+        assert!(stored.calcs.label.is_none());
+    }
+
     #[test]
     fn tooltip_and_placeholder_are_separate_catalog_calculations() {
         use om_hbam::{KeySegment, KeyTree, Node};

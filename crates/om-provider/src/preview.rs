@@ -200,6 +200,9 @@ impl Stamp {
 pub(crate) struct Created {
     pub(crate) stamp: Stamp,
     pub(crate) values: BTreeMap<u64, Option<String>>,
+    /// Computed fields whose value had character formatting, which the
+    /// record shows as text alone and its write refuses.
+    pub(crate) formatted: BTreeSet<u64>,
     /// Computed cells whose proposal may differ from what the record shows.
     pub(crate) proposed_self: BTreeSet<u64>,
 }
@@ -1062,7 +1065,7 @@ impl NativeProvider {
         let fields = plan.preview_fields(others);
         let unknown = |t, r, f| is_unknown(plan.schema(), &unknown, (t, r, f));
         let run = (entry, others);
-        let mut values =
+        let (mut values, _) =
             self.preview_record(&plan, run, &cells, &environment, (&fields, &unknown))?;
         if let Some((kept, copy)) = clock {
             kept.show(&copy);
@@ -1220,7 +1223,8 @@ impl NativeProvider {
         let fields = plan.preview_creation_fields(&given);
         let none = |_, _, _| false;
         let reads = (&fields, &none as om_data::rules::UnknownValue<'_>);
-        let values = self.preview_record(plan, (entry, false), &given, &environment, reads)?;
+        let (values, formatted) =
+            self.preview_record(plan, (entry, false), &given, &environment, reads)?;
         let proposed_self = values
             .keys()
             .copied()
@@ -1231,6 +1235,7 @@ impl NativeProvider {
         Ok(Created {
             stamp: Stamp::of(&environment),
             values,
+            formatted,
             proposed_self,
         })
     }

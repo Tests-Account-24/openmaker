@@ -844,6 +844,23 @@ fn an_interrupted_evaluation_ends_promptly() {
             let took = started.elapsed();
             assert!(took < Duration::from_secs(10), "{formula}: {took:?}");
         }
+        // A related read the host stopped ends the evaluation the same way,
+        // not as the field's error nor as no related record; so does a
+        // built-in function's (on OpenMaker Server, the records of a value
+        // list restricted to related records, for ValueListItems).
+        h.deadline = Some(Instant::now());
+        h.add_function("ValueListItems", |_, _| Err(om_calc::CalcError::CANCELED));
+        for formula in [
+            "EvaluationError ( Count ( Rel::x ) )",
+            "EvaluationError ( Rel::x )",
+            "IsValid ( GetNthRecord ( Rel::x ; 2 ) )",
+            "Lookup ( Rel::x ; 0 )",
+            "EvaluationError ( ValueListItems ( \"T\" ; \"Choices\" ) )",
+            "IsValid ( ValueListItems ( \"T\" ; \"Choices\" ) )",
+        ] {
+            let result = run(&mut h, formula, &on_record());
+            assert_eq!(result, ("?".into(), 1), "{formula}");
+        }
     });
 }
 

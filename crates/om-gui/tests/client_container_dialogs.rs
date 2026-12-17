@@ -416,6 +416,38 @@ fn the_menus_insert_and_export_the_selected_container_field() {
     assert_eq!(count(&hosted, 1), Some(1));
 }
 
+/// This library has no identity for attachment recovery. Inserting a
+/// file as the first edit must still lock the record until Revert.
+#[test]
+fn inserting_a_file_locks_the_record_without_attachment_recovery() {
+    let temporary = tempfile::tempdir().unwrap();
+    let source = temporary.path().join("blob.bin");
+    std::fs::write(&source, blob()).unwrap();
+    let hosted = host("container-lock", &tree(&[], |_| {}));
+    let mut app = open(&hosted);
+    select_photo(&mut app);
+    choose(&mut app, "Insert", "File...");
+    common::wait_for_label(&mut app, "Insert File");
+    common::fill(&mut app, "File:", source.to_str().unwrap());
+    press(&mut app, "Insert");
+    settle(&mut app);
+    assert!(app.state().error().is_none(), "{:?}", app.state().error());
+    assert_eq!(count(&hosted, 2), Some(1));
+
+    let mut other = hosted.opened();
+    let layout = fixture::LAYOUT as u32;
+    let change = || [("Name".into(), Some("Theirs".into()))].into();
+    other.records(layout, 0, 10).unwrap();
+    let refused = other.update_record(layout, 1, change()).unwrap_err();
+    assert_eq!(refused.code, Some(301), "{refused}");
+
+    common::revert_record(&mut app);
+    assert_eq!((count(&hosted, 1), count(&hosted, 2)), (Some(1), None));
+    other.update_record(layout, 1, change()).unwrap();
+    other.close();
+    assert_eq!(stored(&hosted)[0], (Some("Theirs".into()), reference(1)));
+}
+
 /// The Insert commands for interactive containers reject the wrong file
 /// type before starting an edit, while Cancel leaves the attachment intact.
 #[test]

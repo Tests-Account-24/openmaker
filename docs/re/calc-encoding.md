@@ -373,9 +373,31 @@ token [O]:
   names that need it are quoted as `${name}` (`QuoteName` `0xe32970`) [I for
   when].
 - numbers: `FixPt::GetFormattedText(format, 0, locale)` with the stored
-  format word.
+  format word. Unmeasured: how it shows a literal that calc-values.md 2.7's
+  number text would not compile back to with its stored precision (2.2),
+  such as one written with more than 16 fractional digits ending in zeros
+  (`0.0000000000000000000`, precision 19, which 2.7 writes `0`) or `1E-16`
+  (2.7's `1.0E-16` counts 17 fractional digits) (10, item 9).
+  `om-formula`'s printer, OpenMaker's choice, writes text that compiles
+  back to the same token: it keeps the trailing zeros the precision counts
+  (`.0000000000000000000`), leaves out a `.0` that would add a digit
+  (`1E-16`, `1E-400`) and shows a scientific zero as `0.0E+0`, or as
+  `0.0E-(p-1)` for a precision p above 16 (`0E-20`, precision 20, shows
+  `0.0E-19`); any other literal shows as 2.7 writes it. A token no literal
+  compiles to (a stored precision above 800, or one the reader takes as
+  negative, 2.2; a magnitude outside the literal limits) shows at the
+  precision the reader takes: the plain form pads to at most 800 fraction
+  digits, and the scientific form pads its precision only for a magnitude
+  within the literal limits, so its text stays as long as its digits plus
+  at most 1,599 zeros. That text compiles to another token, or fails to
+  compile (1218) for a magnitude past the limits (a stored 10^800 at
+  precision 800 prints a point and 800 zeros, or `1.0E+800`).
 - text literals: `Text::MakeLiteral`: wrapped in `"`, with `"` and `\`
   escaped by `\` [O for the escape characters, I for the full rule, 6.1].
+  The scanner classifies U+FF3C (full-width backslash) as a backslash
+  (6.1). How Specify Calculation displays it is unmeasured. OpenMaker
+  prefixes it with an ASCII backslash to preserve its width when read
+  back, and doubles an ASCII backslash immediately before it.
 - whitespace and comments: verbatim; a separator `03` prints as `;` (it has
   its own case in `UnTokenizeToFunctor`; a locale-dependent form is not
   ruled out) [I].
@@ -494,7 +516,11 @@ r = ... ] ; result )`: `curl` = slot 3, `r` = 4, the repeated `r`s and
 - A symbol that is not a local variable or parameter resolves to a field of
   the context table occurrence by name (`On` in fmSyntaxColorizer field 4
   compiles to `16 00 04 03d00019 02 0106 0001`).
-- Number literals compile to `10` FixPt with precision 16.
+- Number literals compile to `10` FixPt with precision 16, or the number of
+  fractional digits written when that is more (2.2). OpenMaker refuses
+  (1218) a literal with more than 800 fractional digits, the zeros an
+  exponent moves in included (`0E-801`): no FixPt holds that precision
+  (2.2). What FileMaker's scanner does with one is unmeasured (10, item 9).
 
 ## 6. Source grammar
 
@@ -869,6 +895,14 @@ Status after the engine runs of 10.1 (settled items keep their number):
    two rule corrections (`Lookup`/`LookupNext` field references, 5.3;
    `Evaluate` trigger lists, 3.1). Still never produced: `0b` in Polish
    code and the data opcodes `11` (boolean) and `12` (date/time).
+9. Open: how FileMaker displays a number literal whose stored precision its
+   2.7 text would not compile back to (4.2), whether its own round trip
+   changes such a literal's precision, and what it does with a literal of
+   more than 800 fractional digits (5.6). Every corpus literal has
+   precision 16 (2.2), which alone does not make 2.7's text read back
+   (`1E-16`); FileMaker's own display, compiled again, gave back the
+   formatted stream of each of the 5,785 formulas section 11 round-trips,
+   a subset of the corpus.
 
 ### 10.1 Engine answers (compile mode)
 

@@ -109,8 +109,7 @@ impl NativeProvider {
     /// since, and every record of the table.
     pub(crate) fn found_ids(&mut self, table: u64) -> Result<(Vec<u64>, RidList), DataError> {
         let all = self.with_read_table(table, record_ids)?;
-        let all = self.with_held(table, all);
-        let all = self.with_routed_held(table, all);
+        let all = self.held_ids(table).apply(all);
         let found = match self.found.get(&table).and_then(|f| f.ids.as_ref()) {
             Some(ids) => ids.iter().copied().filter(|id| all.contains(*id)).collect(),
             None => all.iter().collect(),
@@ -741,7 +740,7 @@ impl NativeProvider {
                         let (related_occurrence, related_table) =
                             (*related_occurrence, related_table.clone());
                         let records = record_ids(self.session_mut()?, related_table.id)?;
-                        let records = self.with_held(related_table.id, records);
+                        let records = self.local_held_ids(related_table.id).apply(records);
                         let found = self.find_in(
                             &related_table,
                             related_occurrence,

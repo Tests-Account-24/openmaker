@@ -671,13 +671,30 @@ fn a_refused_duplicate_releases_the_references_it_took() {
 }
 
 #[test]
-fn setting_a_container_to_its_stored_value_leaves_no_extra_reference() {
-    let script = guard_script(1, "Keep photo", set_photo("Tasks::Photo"));
+fn setting_a_container_to_its_stored_value_leaves_no_extra_reference_or_lock() {
+    // No Commit Records to release a lock the assignment left behind.
+    let script = fixture::script(
+        1,
+        "Keep photo",
+        vec![
+            fixture::on(86, true),
+            fixture::go_to_record(1),
+            set_photo("Tasks::Photo"),
+            show("\"guard \" & Get ( LastError )"),
+        ],
+    );
     let hosted = container_host("container-self-assignment", &[script]);
     let mut app = open_container_host(&hosted);
     expect(&mut app, "Keep photo", "guard 0");
     assert_eq!(count(&hosted, 1), Some(1));
     assert_eq!(photos(&hosted).iter().filter(|v| v.is_some()).count(), 1);
+    let mut other = hosted.opened();
+    let layout = fixture::LAYOUT as u32;
+    other.records(layout, 0, 10).unwrap();
+    other
+        .update_record(layout, 1, [("Name".into(), Some("Theirs".into()))].into())
+        .unwrap();
+    other.close();
 }
 
 #[test]

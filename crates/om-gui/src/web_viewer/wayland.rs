@@ -219,21 +219,79 @@ fn names_a_socket(value: &std::ffi::OsStr) -> bool {
     else {
         return false;
     };
-    std::fs::read_to_string("/proc/net/unix").is_ok_and(|table| connected_stream(&table, inode))
+    std::fs::File::open("/proc/net/unix")
+        .is_ok_and(|table| lists_connected_stream(BufReader::new(table), inode))
 }
 
-/// Whether `/proc/net/unix`'s `table` lists socket `inode` as a connected
+/// The longest row of `/proc/net/unix` looked at. The kernel's rows are
+/// under 200 bytes: the numeric columns, then a path of at most 108 bytes
+/// (`sun_path`).
+const MAX_SOCKET_ROW: u64 = 1024;
+/// The most of `/proc/net/unix` read looking for one socket: hundreds of
+/// thousands of rows.
+const MAX_SOCKET_TABLE: u64 = 64 * 1024 * 1024;
+
+/// Whether the `/proc/net/unix` read from `table` lists socket `inode` as a
+/// connected stream socket that is not listening. The table is read a row
+/// at a time, never whole: a row longer than any the kernel writes is
+/// passed over, and a table longer than [`MAX_SOCKET_TABLE`] is read only
+/// that far: a socket listed within it is still found, and one listed only
+/// past it counts as not found. A path is a socket's
+/// name in whatever bytes it was bound with, so one that is not UTF-8, in
+/// any row, leaves the other rows readable. The header row has no number
+/// in its `Inode` column, so it is never taken for a socket's.
+fn lists_connected_stream(table: impl std::io::BufRead, inode: u64) -> bool {
+    let mut table = table.take(MAX_SOCKET_TABLE);
+    let mut row = Vec::new();
+    loop {
+        row.clear();
+        match (&mut table)
+            .take(MAX_SOCKET_ROW + 1)
+            .read_until(b'\n', &mut row)
+        {
+            Ok(0) | Err(_) => return false,
+            Ok(_) => {}
+        }
+        if row.last() != Some(&b'\n') {
+            if row.len() as u64 > MAX_SOCKET_ROW {
+                // Too long to be a row: the rest of it is read past, not kept.
+                if table.skip_until(b'\n').is_err() {
+                    return false;
+                }
+                continue;
+            }
+            // A row cut off by the table's cap could end in another inode's
+            // digits; only the table's own last row may end unterminated.
+            if table.limit() == 0 {
+                return false;
+            }
+        }
+        if connected_stream(&row, inode) {
+            return true;
+        }
+    }
+}
+
+/// Whether `row`, of `/proc/net/unix`, is socket `inode`'s as a connected
 /// stream socket that is not listening (`Flags`, `Type` and `St` in hex:
-/// `__SO_ACCEPTCON` 0x10000, `SOCK_STREAM` 1, `SS_CONNECTED` 3).
-fn connected_stream(table: &str, inode: u64) -> bool {
-    table.lines().skip(1).any(|line| {
-        let fields: Vec<&str> = line.split_whitespace().collect();
-        let hex = |i: usize| fields.get(i).and_then(|f| u32::from_str_radix(f, 16).ok());
-        fields.get(6).and_then(|f| f.parse::<u64>().ok()) == Some(inode)
-            && hex(3).is_some_and(|flags| flags & 0x1_0000 == 0)
-            && hex(4) == Some(1)
-            && hex(5) == Some(3)
-    })
+/// `__SO_ACCEPTCON` 0x10000, `SOCK_STREAM` 1, `SS_CONNECTED` 3). Only the
+/// numeric columns before the path are read.
+fn connected_stream(row: &[u8], inode: u64) -> bool {
+    // `Num`, `RefCount`, `Protocol`, `Flags`, `Type`, `St`, `Inode`.
+    let mut fields = [""; 7];
+    let mut columns = row.split(u8::is_ascii_whitespace).filter(|c| !c.is_empty());
+    for field in &mut fields {
+        match columns.next().map(std::str::from_utf8) {
+            Some(Ok(column)) => *field = column,
+            _ => return false,
+        }
+    }
+    let [_, _, _, flags, kind, state, number] = fields;
+    let hex = |field: &str| u32::from_str_radix(field, 16).ok();
+    number.parse::<u64>().ok() == Some(inode)
+        && hex(flags).is_some_and(|flags| flags & 0x1_0000 == 0)
+        && hex(kind) == Some(1)
+        && hex(state) == Some(3)
 }
 
 /// The host program to run, if there is one: a file that may be executed,
@@ -846,6 +904,29 @@ mod tests {
         assert!(!named(file.as_raw_fd()));
         assert!(!super::names_a_socket(std::ffi::OsStr::new("invalid")));
         assert!(!super::names_a_socket(std::ffi::OsStr::new("999999")));
+    }
+
+    /// The socket table is read as bytes, a row at a time: a path that is
+    /// not UTF-8 in another socket's row, and a row longer than the
+    /// kernel's (passed over, not believed), leave the rows after them
+    /// readable.
+    #[test]
+    fn the_socket_table_is_read_past_rows_it_cannot_use() {
+        let mut table = b"Num       RefCount Protocol Flags    Type St Inode Path\n".to_vec();
+        table.extend_from_slice(
+            b"0000000000000000: 00000002 00000000 00010000 0001 01 4100 /tmp/\xff\xfe\n",
+        );
+        let path = "x".repeat(2 * super::MAX_SOCKET_ROW as usize);
+        table.extend_from_slice(
+            format!("0000000000000000: 00000003 00000000 00000000 0001 03 4200 /{path}\n")
+                .as_bytes(),
+        );
+        table.extend_from_slice(b"0000000000000000: 00000003 00000000 00000000 0001 03 4300\n");
+        let found = |inode| super::lists_connected_stream(&table[..], inode);
+        assert!(found(4300));
+        assert!(!found(4100), "a listening socket is not a connection");
+        assert!(!found(4200), "a row longer than the kernel's is not one");
+        assert!(!found(4400));
     }
 
     /// A command whose line would pass the cap is refused while it is

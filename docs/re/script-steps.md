@@ -485,7 +485,7 @@ and also fail with error 4, so they can wait.
 |---|---|
 | 1: control flow, variables, errors, navigation, records, fields | 1 Perform Script, 68-73 and 125 control, 72, 85, 86, 89, 90, 103, 141, 200, 205-207, 223, 6 Go to Layout, 16, 17, 99, 145, 4, 5, 22 Enter Find Mode, 55, 7-10, 51, 75, 104, 133, 182, 76, 147, 77, 13, 14, 60, 61, 91, 116, 130, 11, 12, 40, 50, 46-49 (clipboard through the host), 45, 80, 79, 167, 180, 208 |
 | 2: finds, sorts, found sets, windows, dialogs, files, data files, import/export, URL | 21, 23-28, 39, 126-128, 150, 154, 155, 228, 29-31, 81, 92, 97, 119-124, 166, 169, 87 Show Custom Dialog, 62 Pause/Resume, 83 Change Password, 134-138 accounts, 33, 34, 37, 3, 35, 36, 139, 143, 144, 152, 225, 56, 131, 132, 158, 159, 188-199, 160 Insert from URL, 224 Execute URL, 111 Open URL, 146, 175, 237 web viewer, 117 Execute SQL, 203 Data API, 164, 210 PSOS, 148 OnTimer, 238 persistent data, 142 menu sets, 115 formatting bar, 168, 63 Send Mail, 84, 94, 102, 44, 211 |
-| 3: platform-bound | printing and PDF (41 Preview, 42, 43, 242-247), spelling (18-20, 106-109, 209), mobile/iOS (161, 174, 176, 185, 187, 201), AV (59, 177-179), OS integration (57 Send Event, 64 DDE, 67 AppleScript, 65 Dial Phone, 66 Speak, 93 Beep, 181 Get Folder Path, 157 Install Plug-In, 186 plug-in steps), AI (202, 212-222, 226, 227, 239-241), Open Menu Item dialogs (32, 38, 88, 105, 112-114, 118, 129, 140, 149, 151, 156, 165, 172, 183), 82, 95, 96, 139 conversions |
+| 3: platform-bound | printing and PDF (41 Preview, 42, 43, 242-247), spelling (18-20, 106-109, 209), mobile/iOS (161, 176, 185, 187, 201), Enable Touch Keyboard (174, Windows and iOS), AV (59, 177-179), OS integration (57 Send Event, 64 DDE, 67 AppleScript, 65 Dial Phone, 66 Speak, 93 Beep, 181 Get Folder Path, 157 Install Plug-In, 186 plug-in steps), AI (202, 212-222, 226, 227, 239-241), Open Menu Item dialogs (32, 38, 88, 105, 112-114, 118, 129, 140, 149, 151, 156, 165, 172, 183), 82, 95, 96, 139 conversions |
 
 ### 7.1 Steps that need a host capability
 
@@ -1712,6 +1712,24 @@ Calculation > `Calculation` > the calculation (slot 0), 2 Text, its
 character data as text `[00 7, 01]`; `Options` `Wait` `[00 2, 03]`, `Copy`
 `[00 4, 03]`, `Foreground` `[00 5, 03]`.
 
+[O] In FileMaker Pro 26.1.1 on Windows, a script set Error Capture on,
+ran Send Event and immediately showed `Get ( LastError )` in a custom
+dialog. The Text source held an absolute Windows path. Open document/application
+and Print document both gave 100 for a missing text file. For an existing
+text file with a space in its name, Open gave 100 without quotes. Enclosing
+the whole path in double quotes opened it in the associated text editor and
+gave 0. The saved Open step had `aevt`, `odoc`, source 2, Wait and Copy 0,
+Foreground 1, no target signature and the quotes still in slot 7. Saving
+Print document with the foreground box cleared gave `aevt`, `pdoc`,
+source 2, Wait, Copy and Foreground 0 and no target signature.
+
+[O] [Claris Help](https://help.claris.com/en/pro-help/content/send-event.html)
+lists File, Calculation and Text sources on Windows. The event opens a
+document in its associated application, opens an application or asks another
+application to print a document. [U] The Windows trials did not measure
+application arguments, an unregistered file type, a successful print, the
+effect of the foreground setting or the File and Calculation sources.
+
 **Speak (66)** [O; `SpeakOptions` 0x4a14bc/0x4a11bc]: the text is the
 calculation in slot 0; `Voice value` `[00 1, 03]` and `Voice id`
 `[00 2, 03]` (u32); `Wait` `[00 0, 03]` (u8). The 26.0.3 writer does not
@@ -2335,12 +2353,11 @@ data file steps' included, as follows:
   specific match wins. `..` before the folder is not resolved (such a path
   is refused).
 - The rest is walked beneath the folder's open handle a name at a time
-  with `openat` and `O_NOFOLLOW`. A symbolic link anywhere below the
+  with `openat` and `O_NOFOLLOW` on Unix. A symbolic link anywhere below the
   folder is refused, dangling or not, so the walk never leaves the
   folder; `..` returns to a folder already walked and is refused at the
-  folder itself. What is opened is what was checked: no path text is
-  looked up again. `openat2`'s `RESOLVE_BENEATH` gives the same on Linux
-  only; one walk serves Linux and macOS (through `rustix`).
+  folder itself. Reads check the handle they use. Linux and macOS
+  share the same walk through `rustix`.
 - An import opens a regular file with a single link (`O_NONBLOCK`, so a
   pipe never blocks the session). A file with another link is refused
   like one outside (error 100): whoever can write in Documents could link
@@ -2352,11 +2369,25 @@ data file steps' included, as follows:
   contents and the destination is never half written. It is not synced
   (as the earlier `std::fs::write` was not): a sync took about a second
   per file on the development machine.
-- The temporary folder (`OpenMaker-S<session>` in the system's temporary
+- On Windows, the equivalent walk opens each child relative to the held
+  folder and refuses reparse points. The same drive path can be written
+  `file:/C:/...` or `filewin:/C:/...`. A native drive path also works
+  with or without the scheme, with either slash direction. The two Get
+  functions use a leading slash and forward slashes, even when Windows
+  gave the host a verbatim drive path. Only the trusted roots lose that
+  prefix. A script cannot supply it. A relative path is temporary. Stream
+  names, UNC paths and device paths are refused. Renames keep the resolved
+  ancestors open against moves and verify the parent by volume and file
+  index. These are OpenMaker choices. Path spellings follow the desktop
+  convention, unverified against FileMaker Server on Windows.
+- On Unix the temporary folder (`OpenMaker-S<session>` in the system's temporary
   directory, one per script session with a random id) is made 0700 and
   used only when it is a directory of the server's user, never through a
   link; at the session's end it is removed only on the same condition.
   Files and folders a step writes in it are made 0600 and 0700.
+  On Windows a session exclusively creates its folder with a protected,
+  inheritable owner-only access list. It keeps the folder handle and
+  removes only that folder at session end. An existing name is refused.
 - The data file steps (188-199) find their files the same way, the first
   usable line winning. FileMaker Server runs them (catalogs
   `script-step-compat.csv`); what it answers for a path outside its

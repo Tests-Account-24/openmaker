@@ -71,9 +71,9 @@ needs no open file.
   Blank, the only choice OpenMaker offers, and its description; Create
   shows the **save panel**, proposing "Untitled.fmp12" in the user's
   Documents folder: the system's own, limited to FileMaker files
-  (`NSSavePanel` on macOS, the desktop's chooser through xdg-desktop-portal
-  on Linux; [desktop-client.md](desktop-client.md#opening-files)), or
-  where there is none, OpenMaker's (Save As and Where). Save makes the
+  (`NSSavePanel` on macOS, Save As on Windows, the desktop's chooser
+  through xdg-desktop-portal on Linux, see [Opening files](desktop-client.md#opening-files)).
+  When unavailable, OpenMaker shows its own Save As and Where. Save makes the
   file, which opens in the window as Admin with no password, without the
   sign-in dialog; **Manage Database** then opens on its Fields tab, as in
   Pro, and closing it leaves the window in Browse on the file's record. A
@@ -160,8 +160,10 @@ needs no open file.
   identity fence cannot hold (over 1004 UTF-8 bytes, `/` or a line break),
   makes no file; whether Pro accepts such names for a new file is
   unmeasured.
-- A name already taken is refused in the save panel, not offered to
-  replace as Pro's panel does.
+- On Windows, [Pro's Save As](re/client-ui.md#windows-file-dialogs)
+  starts with an empty file name. OpenMaker proposes "Untitled.fmp12".
+  Even if the user confirms replacement in the system dialog, OpenMaker
+  refuses an existing name and leaves the file unchanged.
 - Only the 11 locales OpenMaker has records of (`Locale::for_tag`) are
   taken from the system; any other gets English (United States).
 - FileMaker Pro's Create an App sheet also offers Convert and the starter

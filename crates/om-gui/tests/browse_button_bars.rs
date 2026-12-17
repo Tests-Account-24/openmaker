@@ -578,6 +578,52 @@ fn segments_run_their_actions_and_show_the_active_segment_of_each_layout() {
 }
 
 #[test]
+fn a_browse_button_acts_on_release_after_a_hold_or_motion_inside_it() {
+    let (mut app, _) = open_with_segment(false, EntrySegment::Popover);
+    let center = |app: &common::App, label| {
+        app.get_by_role_and_label(Role::Button, label)
+            .rect()
+            .center()
+    };
+    let expanded = |app: &common::App| {
+        app.get_by_role_and_label(Role::Button, "ENTRY TAB")
+            .accesskit_node()
+            .data()
+            .is_expanded()
+    };
+    let button = |pos, pressed| egui::Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    };
+    let entry = center(&app, "ENTRY TAB");
+    let details = center(&app, "DETAILS TAB");
+    app.event(egui::Event::PointerMoved(entry));
+    app.event(button(entry, true));
+    app.run_steps(4); // Each harness step advances the clock by 250 ms.
+    assert_eq!(expanded(&app), Some(false));
+    app.event(button(entry, false));
+    app.run_steps(2);
+    assert_eq!(expanded(&app), Some(true));
+    press(&mut app, "ENTRY TAB");
+
+    // Releasing over a different segment must run neither one.
+    app.event(button(entry, true));
+    app.event(egui::Event::PointerMoved(details));
+    app.event(button(details, false));
+    app.run_steps(2);
+    assert_eq!(expanded(&app), Some(false));
+    assert_eq!(active(&app, "DETAILS TAB"), Some(false));
+
+    let inside = details + egui::vec2(12.0, 0.0);
+    app.event(button(details, true));
+    app.event(egui::Event::PointerMoved(inside));
+    app.event(button(inside, false));
+    common::wait_for_label(&mut app, "BAR DETAILS");
+}
+
+#[test]
 fn an_actionless_segment_exposes_selection_without_a_click_action() {
     let (mut app, state) = open_with_segment(false, EntrySegment::Actionless);
     common::wait_until(&mut app, "the actionless selected segment", |app| {
