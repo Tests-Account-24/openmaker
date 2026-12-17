@@ -81,6 +81,8 @@ mod value_lists;
 mod web_viewer;
 mod web_viewer_setup;
 mod widgets;
+#[cfg(target_os = "linux")]
+mod windowing;
 mod worker;
 
 pub use app::mobile::{ChromeCommand, ChromeMenu, ChromeState, MenuRow, MenuRowKind};
@@ -120,12 +122,39 @@ pub fn provider_from_env() -> Result<Box<dyn DataProvider>, String> {
     }
 }
 
-/// Native window options for the OpenMaker window. With the `web-viewer`
-/// feature on Linux they choose winit's X11 backend whenever an X server
-/// answers, also on a Wayland session (through XWayland), since the web
-/// viewers are X11 child windows.
+/// Native window options for the OpenMaker window. On Linux they choose
+/// winit's X11 backend when an X server answers and the windows do not
+/// belong on Wayland: when the session's Wayland display does not answer,
+/// or, with the `web-viewer` feature, whenever web viewers are X11 child
+/// windows, also on a Wayland session (through XWayland). Otherwise winit
+/// chooses (`windowing`).
+///
+/// An error where winit must not be left to try: a `WAYLAND_SOCKET` naming
+/// a descriptor that is not open, with no X server to use. The caller must
+/// not build an event loop then, as [`run`] does not: an X check that timed
+/// out may still connect, and its connection could get the number
+/// `WAYLAND_SOCKET` names, which winit would take for its Wayland
+/// connection.
 #[cfg(not(any(target_os = "ios", target_os = "android")))]
-pub fn native_options() -> eframe::NativeOptions {
+pub fn native_options() -> eframe::Result<eframe::NativeOptions> {
+    #[cfg(target_os = "linux")]
+    {
+        let event_loop_builder = windowing::event_loop_hook()
+            .map_err(|reason| eframe::Error::AppCreation(reason.into()))?;
+        Ok(eframe::NativeOptions {
+            event_loop_builder,
+            ..window_options()
+        })
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        Ok(window_options())
+    }
+}
+
+/// [`native_options`] without the choice of windowing system.
+#[cfg(not(any(target_os = "ios", target_os = "android")))]
+fn window_options() -> eframe::NativeOptions {
     let mut viewport = egui::ViewportBuilder::default()
         .with_title(APP_TITLE)
         .with_app_id("openmaker")
@@ -136,7 +165,6 @@ pub fn native_options() -> eframe::NativeOptions {
     viewport.icon = app_icon();
     eframe::NativeOptions {
         viewport,
-        event_loop_builder: web_viewer::event_loop_hook(),
         ..Default::default()
     }
 }
@@ -224,11 +252,14 @@ pub fn run(provider: Box<dyn DataProvider>) -> eframe::Result {
             eprintln!("openmaker: {err}");
         }
     }
+    // A display that cannot be used is reported here, before winit is left
+    // to try it (`windowing`).
+    let options = native_options()?;
     // On an event loop of the app's own, which tells the keypad's Enter
     // from Return (`keypad`).
     keypad::run(
         APP_TITLE,
-        native_options(),
+        options,
         Box::new(|cc| {
             install_theme(&cc.egui_ctx);
             Ok(Box::new(OpenMakerApp::new(provider).with_desktop_startup()))

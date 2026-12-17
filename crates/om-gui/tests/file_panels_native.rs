@@ -292,7 +292,7 @@ mod macos {
             viewport: egui::ViewportBuilder::default()
                 .with_title("OpenMaker file panels test")
                 .with_inner_size([900.0, 600.0]),
-            ..om_gui::native_options()
+            ..om_gui::native_options().expect("a display to open the windows on")
         };
         let result = eframe::run_native(
             "OpenMaker file panels test",
