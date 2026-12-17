@@ -360,6 +360,9 @@ pub(crate) struct DocumentState {
     /// Scripts run, a prompt shows or the record page loads: a waiting
     /// portal click or option set change neither goes on nor goes yet.
     pub clicks_held: bool,
+    /// A mouse press survives only while its button keeps painting.
+    previous_button: Option<egui::Id>,
+    pressed_button: Option<egui::Id>,
     /// The button bar whose segments are painting, and its active segment.
     segment_bar: Option<(u64, ActiveSegment)>,
     /// The menu of the drop-down list whose editor has the focus, when
@@ -2118,6 +2121,7 @@ impl DocumentState {
 
     /// A frame starts: focus and edits are seen again.
     pub fn begin_frame(&mut self) {
+        self.previous_button = self.pressed_button.take();
         self.row_clicked = false;
         self.left_portal = false;
         self.background_click = false;
@@ -3885,8 +3889,9 @@ fn show_document(
                     let top = part.top as f32 + if below_body { growth.y } else { 0.0 };
                     let rect =
                         Rect::from_min_size(origin + vec2(0.0, top), vec2(area.width(), height));
-                    paint_box(
+                    paint_styled_box(
                         ui,
+                        (&state.layout_cache, layout),
                         rect,
                         &state.layout_cache.part_style(layout, part, 1, 1),
                         ObjectKind::Rectangle,
@@ -4572,8 +4577,9 @@ fn paint_part(
 ) {
     let layout = &document.layout;
     let current = part.kind() == om_layout::PartKind::Body && record_index == session.current;
-    paint_box(
+    paint_styled_box(
         ui,
+        (&state.layout_cache, layout),
         rect,
         &state
             .layout_cache
@@ -4993,7 +4999,13 @@ fn paint_new_row(
     let style = state
         .layout_cache
         .formatted_style(layout, object, &[], 1, style_state);
-    paint_box(ui, rect, &style, object.kind());
+    paint_styled_box(
+        ui,
+        (&state.layout_cache, layout),
+        rect,
+        &style,
+        object.kind(),
+    );
     // A begun record a step created holds what the step set: the editor
     // starts from it.
     let mut target = target;
@@ -5105,6 +5117,70 @@ fn paint_new_row(
     {
         state.pending_cursor = Some(field_click_cursor(&value, shown, cursor));
     }
+}
+
+/// egui forgets a click after a short time or a few points of movement.
+/// Remember the primary mouse press while the same button is drawn. Its
+/// response id includes the layout, object, row index and portal row. A
+/// different record can take the same index while the mouse is down.
+fn button_activated(
+    ui: &Ui,
+    state: &mut DocumentState,
+    response: &egui::Response,
+    record: Option<u64>,
+) -> bool {
+    // Keep ordinary clicks, including keyboard and accessibility actions.
+    if response.clicked() {
+        return true;
+    }
+    if !response.enabled()
+        || state.find.is_some()
+        || state.keys_held
+        || state.clicks_held
+        || !response.interact_rect.is_positive()
+    {
+        return false;
+    }
+    let id = response.id.with((record, state.painting_unsaved));
+    let mut down = state.previous_button == Some(id);
+    if !down && !response.contains_pointer() {
+        return false;
+    }
+    // Use egui's hit order, including covering popovers. Response::hovered
+    // alone goes false during a long press, even over the button.
+    let hit = ui
+        .ctx()
+        .interaction_snapshot(|s| s.hovered.contains(&response.id));
+    let rect = to_window(ui, response.interact_rect);
+    ui.input(|input| {
+        if !input.focused || input.any_touches() {
+            return false;
+        }
+        for event in &input.events {
+            match event {
+                egui::Event::PointerButton {
+                    button: egui::PointerButton::Primary,
+                    pos,
+                    pressed,
+                    ..
+                } => {
+                    let inside = hit && rect.contains(*pos);
+                    if !pressed {
+                        return down && inside;
+                    }
+                    down = inside;
+                }
+                egui::Event::WindowFocused(false)
+                | egui::Event::PointerGone
+                | egui::Event::Touch { .. } => return false,
+                _ => {}
+            }
+        }
+        if down && input.pointer.primary_down() {
+            state.pressed_button = Some(id);
+        }
+        false
+    })
 }
 
 /// What a click on action button `object` does: `Some(None)` outside a
@@ -5599,7 +5675,13 @@ fn paint_object_repetition(
         {
             paint_outer_box_shadow(ui, rect, &style);
         }
-        paint_box(ui, rect, &LabelTurn::frame(object, &style), object.kind());
+        paint_styled_box(
+            ui,
+            (&state.layout_cache, layout),
+            rect,
+            &LabelTurn::frame(object, &style),
+            object.kind(),
+        );
     }
     if object.kind() == ObjectKind::Popover {
         let id = ui
@@ -5674,7 +5756,7 @@ fn paint_object_repetition(
         };
         // The button toggles its popover. In List view a row's button makes
         // its record current, where the popover then shows.
-        if response.clicked() {
+        if button_activated(ui, state, &response, record) {
             if open {
                 let opener = layout
                     .objects
@@ -5742,7 +5824,9 @@ fn paint_object_repetition(
                 record_index,
                 portal: Some(click),
             });
-        } else if response.clicked() && (!state.painting_stale || click.is_some()) {
+        } else if button_activated(ui, state, &response, record)
+            && (!state.painting_stale || click.is_some())
+        {
             // A row shown while its portal's records are read again may
             // show a record that has left the portal, at a number another
             // record has now: its click waits to find its record's row
@@ -9580,20 +9664,11 @@ fn paint_label_icon(
         Some(source)
     };
     // Without a stored inset, leave the usual six points at the icon
-    // edge. An explicit zero allows the icon to reach that edge.
+    // edge, less in a frame too narrow for both (`button_icon_inset`). An
+    // explicit zero allows the icon to reach that edge.
     let edge = if direction == 5 { 1 } else { 3 };
     let icon_inset = if padding[edge].is_none() { 6.0 } else { 0.0 };
     let size = (size.max(1) as f32).min(rect.width()).min(rect.height());
-    // A turned button's upright width after padding (its saved height for
-    // a quarter turn, its width for a half turn) bounds the inset: keep it
-    // from pushing the icon past that, where the turn would take the icon
-    // outside the saved frame. An upright button keeps its placement
-    // ([#2372](https://github.com/OpenMaker-Dev/openmaker/issues/2372)).
-    let icon_inset = if turn == LabelTurn::Upright {
-        icon_inset
-    } else {
-        f32::min(icon_inset, rect.width() - size)
-    };
     let (at, label) = button_icon_and_label(rect, size, direction, has_label, icon_inset, || {
         let [top, right, bottom, left] = text_style.padding.map(|p| p.unwrap_or(0.0) as f32);
         ui.fonts_mut(|fonts| {
@@ -9632,8 +9707,22 @@ fn turned_image(image: egui::Image<'_>, turn: LabelTurn) -> egui::Image<'_> {
     }
 }
 
+/// The space between a button's icon and the frame edge it sits against
+/// when the icon is at the left or right of the label: `inset`, but no
+/// more than the frame's `width` leaves beside the icon's `side`, so the
+/// icon stays inside a frame too narrow for both. Browse and the Layout
+/// canvas, for upright and turned buttons (in their upright layout), and
+/// reports place the icon by this rule. OpenMaker's choice: how FileMaker
+/// Pro places the icon in such a frame is unmeasured
+/// ([#2372](https://github.com/OpenMaker-Dev/openmaker/issues/2372)).
+pub(crate) fn button_icon_inset(inset: f64, width: f64, side: f64) -> f64 {
+    inset.min(width - side).max(0.0)
+}
+
 /// The icon and label's bounds. For vertical choices the
-/// label uses the whole width and the pair is centered together.
+/// label uses the whole width and the pair is centered together. Beside
+/// the label, the icon sits `icon_inset` in from its edge, at most what
+/// [`button_icon_inset`] allows.
 fn button_icon_and_label(
     rect: Rect,
     size: f32,
@@ -9642,6 +9731,13 @@ fn button_icon_and_label(
     icon_inset: f32,
     label_height: impl FnOnce() -> f32,
 ) -> (Rect, Rect) {
+    // An inset that fits (6, or 0 for stored padding) comes back exactly,
+    // so a frame wide enough for icon and inset places them as before.
+    let icon_inset = button_icon_inset(
+        f64::from(icon_inset),
+        f64::from(rect.width()),
+        f64::from(size),
+    ) as f32;
     let mut label = rect;
     let center = if !has_label {
         rect.center()
@@ -10696,6 +10792,45 @@ fn paint_outer_box_shadow(ui: &Ui, rect: Rect, style: &ResolvedStyle) {
 }
 
 fn paint_box(ui: &Ui, rect: Rect, style: &ResolvedStyle, kind: ObjectKind) {
+    paint_box_with(ui, rect, style, kind, None);
+}
+
+/// [`paint_box`] with the style's image layers
+/// ([`ResolvedStyle::background_images`]) from `layout`'s library between
+/// the fill and the border, as CSS paints `background-image`.
+fn paint_styled_box(
+    ui: &Ui,
+    (cache, layout): (&layout_cache::LayoutCache, &Layout),
+    rect: Rect,
+    style: &ResolvedStyle,
+    kind: ObjectKind,
+) {
+    paint_box_with(ui, rect, style, kind, Some((cache, layout)));
+}
+
+/// The image layers of `style` that [`paint_styled_box`] draws on a `kind`
+/// frame, the first on top: those whose library item `layout` loaded. An
+/// oval draws none, as egui has no textured ellipse.
+fn background_images<'a>(
+    layout: &'a Layout,
+    style: &'a ResolvedStyle,
+    kind: ObjectKind,
+) -> impl DoubleEndedIterator<Item = u64> + 'a {
+    style
+        .background_images
+        .iter()
+        .flatten()
+        .copied()
+        .filter(move |key| kind != ObjectKind::Oval && layout.library_images.contains_key(key))
+}
+
+fn paint_box_with(
+    ui: &Ui,
+    rect: Rect,
+    style: &ResolvedStyle,
+    kind: ObjectKind,
+    library: Option<(&layout_cache::LayoutCache, &Layout)>,
+) {
     let painter = ui.painter();
     if kind == ObjectKind::Line {
         line::paint(painter, rect, 0, style);
@@ -10711,6 +10846,24 @@ fn paint_box(ui: &Ui, rect: Rect, style: &ResolvedStyle, kind: ObjectKind) {
             ));
         } else {
             painter.rect_filled(rect, CornerRadius::same(radius), fill);
+        }
+    }
+    // Each layer is stretched over the frame, as a graphic's library image
+    // is: OpenMaker's choice, as background-size, -position and -repeat
+    // (properties 2 to 4) are not decoded. The last layer is painted first
+    // so that the first lies on top. Rounded corners clip the layers. An
+    // offscreen frame loads no texture: `paint_at` requests it before
+    // clipping.
+    if let Some((cache, layout)) = library {
+        if rect.is_positive() && ui.is_rect_visible(rect) {
+            for key in background_images(layout, style, kind).rev() {
+                if let Some(image) = cache.library_image(layout, key, None) {
+                    egui::Image::new(image)
+                        .show_loading_spinner(false)
+                        .corner_radius(CornerRadius::same(radius))
+                        .paint_at(ui, rect);
+                }
+            }
         }
     }
     let border = |side| {
@@ -10825,12 +10978,21 @@ impl LabelTurn {
     }
 
     pub(crate) fn point(self, center: egui::Pos2, point: egui::Pos2) -> egui::Pos2 {
-        let d = point - center;
+        if self == Self::Upright {
+            return point;
+        }
+        let (x, y) = self.offset(point.x - center.x, point.y - center.y);
+        center + vec2(x, y)
+    }
+
+    /// Where the turn takes the offset (`dx`, `dy`) from its center, the y
+    /// axis pointing down. Reports turn their page geometry by it too.
+    pub(crate) fn offset<T: std::ops::Neg<Output = T>>(self, dx: T, dy: T) -> (T, T) {
         match self {
-            Self::Upright => point,
-            Self::Clockwise => center + vec2(-d.y, d.x),
-            Self::Counterclockwise => center + vec2(d.y, -d.x),
-            Self::Half => center - d,
+            Self::Upright => (dx, dy),
+            Self::Clockwise => (-dy, dx),
+            Self::Counterclockwise => (dy, -dx),
+            Self::Half => (-dx, -dy),
         }
     }
 
@@ -11254,20 +11416,34 @@ mod tests {
             let turned = LabelTurn::frame(&object, &upright);
             assert_eq!(turned.border_width[border], Some(2.0), "{turn}");
         }
-        // Too narrow for a label beside its 16 point icon, inset and gap,
-        // the button shows none, as it does upright. Turning the inverted
-        // label would place it beside the frame.
-        for (turn, size) in [
-            (900, vec2(40.0, 22.0)),
-            (2700, vec2(40.0, 22.0)),
-            (1800, vec2(22.0, 40.0)),
+        // Too narrow for a label beside its icon, inset and gap, the button
+        // shows none, as it does upright. Turning the inverted label would
+        // place it beside the frame. The inset shrinks so that the icon
+        // stays inside the frame, upright too: a 20 by 40 button's 20 point
+        // icon fills its width
+        // ([#2372](https://github.com/OpenMaker-Dev/openmaker/issues/2372)).
+        for (turn, size, icon) in [
+            (900, vec2(40.0, 22.0), 16),
+            (2700, vec2(40.0, 22.0), 16),
+            (1800, vec2(22.0, 40.0), 16),
+            (0, vec2(20.0, 40.0), 20),
         ] {
             let frame = Rect::from_min_size(pos2(100.0, 100.0), size);
             assert_eq!(
-                layout_button_icon(frame, button(16), true, Some(turned(turn))),
+                layout_button_icon(frame, button(icon), true, Some(turned(turn))),
                 (None, true),
                 "{turn}"
             );
+            let object = LayoutObject {
+                object_type: 10,
+                style: Some(turned(turn)),
+                ..Default::default()
+            };
+            let upright = LabelTurn::read(&object)
+                .unwrap()
+                .rect(frame.center(), frame);
+            let (at, _) = button_icon_and_label(upright, icon as f32, 4, true, 6.0, || 0.0);
+            assert!(upright.contains_rect(at), "{turn}: {at:?}");
         }
     }
 

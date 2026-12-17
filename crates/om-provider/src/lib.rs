@@ -309,7 +309,8 @@ pub struct NativeProvider {
     host_version: String,
     /// The modification count of each record as last read, by (table,
     /// record), to refuse saving over another client's change.
-    mod_counts: BTreeMap<(u64, u64), u64>,
+    /// An entry with no count marks a record read with malformed metadata.
+    mod_counts: BTreeMap<(u64, u64), Option<u64>>,
     /// The checked version of a retained draft, by window, table and record.
     /// `None` means the draft has no accepted version: refuse its save
     /// until a successful explicit readback establishes one.
@@ -2169,10 +2170,22 @@ impl NativeProvider {
     }
 
     fn saw_version(&mut self, key: (u64, u64), version: u64) {
-        self.mod_counts.insert(key, version);
+        self.mod_counts.insert(key, Some(version));
+    }
+
+    fn last_version(&self, key: (u64, u64)) -> Result<Option<u64>, DataError> {
+        match self.mod_counts.get(&key) {
+            Some(Some(version)) => Ok(Some(*version)),
+            Some(None) => Err(DataError::with_code(
+                306,
+                "This record's modification count is unreadable. The record cannot be changed.",
+            )),
+            None => Ok(None),
+        }
     }
 
     pub(crate) fn observed_version(&self, key: (u64, u64)) -> Result<Option<u64>, DataError> {
+        let last = self.last_version(key)?;
         match self.pinned.get(&(self.window, key.0, key.1)) {
             Some(Some(version)) => Ok(Some(*version)),
             Some(None) => Err(DataError::with_code(
@@ -2180,7 +2193,7 @@ impl NativeProvider {
                 "The version of the record shown when editing began is unavailable. \
                  Check the record before saving.",
             )),
-            None => Ok(self.mod_counts.get(&key).copied()),
+            None => Ok(last),
         }
     }
 
@@ -2192,7 +2205,7 @@ impl NativeProvider {
         let own = (self.window, key.0, key.1);
         match version {
             Some(version) => {
-                self.mod_counts.insert(key, version);
+                self.saw_version(key, version);
             }
             None => {
                 self.mod_counts.remove(&key);
@@ -2711,17 +2724,13 @@ impl NativeProvider {
             self.invalidate_calc_data();
         }
         self.invalidate_calc_notifications();
+        let mut page = record_page(rows.clone(), &table, found.len() as u64)?;
         let mut changed = false;
-        for row in &rows {
-            let key = (table.id, row.id);
-            let version = records::mod_count(row)?;
-            // A record changed since this client last saw it, whether or
-            // not a notification said so: what was read from it is stale.
-            changed |= self
-                .mod_counts
-                .get(&key)
-                .is_some_and(|seen| *seen != version);
-            self.saw_version(key, version);
+        for row in &page.records {
+            let version = page.versions.get(&row.id).copied();
+            let previous = self.mod_counts.insert((table.id, row.id as u64), version);
+            // Without a readable count we cannot reuse earlier calculations.
+            changed |= version.is_none() || previous.is_some_and(|seen| seen != version);
         }
         if changed {
             self.invalidate_calc_data();
@@ -2732,13 +2741,16 @@ impl NativeProvider {
             om_data::host::CalcData::default()
         };
         let all: Vec<u64> = all.iter().collect();
-        let mut page = record_page(rows.clone(), &table, found.len() as u64)?;
         let occurrence = layout_occurrence(&layout)?;
         let sets = calc::PageSets {
             all: &all,
             found: &found,
             kept,
         };
+        // Include the new rows before filling their unstored fields.
+        // Only the downloaded rows seed the provider's cache.
+        self.overlay_page(&table, &page_ids, &mut page);
+        self.overlay_routed(&table, &page_ids, &mut page);
         self.calc.page = self.calculate_page(
             occurrence,
             &table,
@@ -2747,8 +2759,6 @@ impl NativeProvider {
             &mut page,
             calculated_fields,
         )?;
-        self.overlay_page(&table, &page_ids, &mut page);
-        self.overlay_routed(&table, &page_ids, &mut page);
         Ok((page, summary))
     }
 }
@@ -7107,7 +7117,11 @@ fn record_page(
         .map(|row| {
             let id = i64::try_from(row.id)
                 .map_err(|_| DataError::new("A server record id exceeds the supported range."))?;
-            versions.insert(id, records::mod_count(&row)?);
+            // An absent count is a valid zero. Only omit a malformed one,
+            // so the record stays readable without a save baseline.
+            if let Ok(version) = records::mod_count(&row) {
+                versions.insert(id, version);
+            }
             Ok(Record {
                 id,
                 values: page_values(&row, table),

@@ -1209,6 +1209,43 @@ fn the_insert_menu_puts_its_text_at_the_insertion_point() {
     assert!(app.state().error().is_none(), "{:?}", app.state().error());
 }
 
+/// The step reads the caret after the first edit and leaves it after
+/// the date for the second edit, all within the original word.
+#[test]
+fn current_date_keeps_its_place_between_edits_in_one_frame() {
+    let mut provider = DocumentProvider::new(false);
+    provider.writable = true;
+    provider.capabilities = Some(RecordCapabilities {
+        update: true,
+        prepare_edit: true,
+        ..Default::default()
+    });
+    let mut app = open_provider(provider);
+    common::text_field(&app, "Family").focus();
+    app.run_steps(2);
+    app.key_press(egui::Key::End);
+    app.key_press(egui::Key::ArrowLeft);
+    app.run_steps(2);
+    app.input_mut().events.extend([
+        egui::Event::Text("x".into()),
+        egui::Event::Key {
+            key: egui::Key::Minus,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::COMMAND,
+        },
+        egui::Event::Text("y".into()),
+    ]);
+    let family = |app: &common::App| common::text_field(app, "Family").value().unwrap();
+    common::wait_until(&mut app, "the date and both edits", |app| {
+        let text = family(app);
+        text.contains('y') && text.chars().any(|c| c.is_ascii_digit()) && app.state().is_settled()
+    });
+    let text = family(&app);
+    assert!(text.starts_with("Masox") && text.ends_with("yn"), "{text}");
+}
+
 /// An Insert shortcut that shares a frame with Tab leaves both fields
 /// alone. Command-minus still belongs to Insert in that frame.
 #[test]

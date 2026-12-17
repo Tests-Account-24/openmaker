@@ -136,6 +136,12 @@ pub(crate) enum PortalTarget {
 #[derive(Clone, Debug)]
 pub(crate) enum Act {
     Layout(u32),
+    // Keep the destination and the ids together while an exit or commit
+    // trigger holds the move. The trigger can itself change layouts.
+    RecordList {
+        layout: u32,
+        ids: Vec<i64>,
+    },
     Record(u64),
     /// Go to Portal Row in a found-set portal. A different record
     /// needs a commit, but selecting the current row leaves it open.
@@ -298,6 +304,8 @@ pub(crate) struct WorkerHost<'a> {
     /// host performs a step itself ([`Self::lend`]): the rows of the report
     /// it prints read them (#596).
     lent: Option<(Variables, Variables)>,
+    /// A calculation of this step read a field the provider refused.
+    unavailable_read: std::cell::Cell<bool>,
     /// The step which may create or commit a record in this window.
     commit_scope: Option<RecordScope>,
     /// Reuse a snapshot while a script runs steps without assigning locals.
@@ -329,6 +337,7 @@ impl<'a> WorkerHost<'a> {
             report_session: None,
             report_object: None,
             lent: None,
+            unavailable_read: std::cell::Cell::new(false),
             commit_scope: None,
             last_locals: None,
             refused_move: None,
@@ -1505,12 +1514,14 @@ impl<'a> WorkerHost<'a> {
         };
         let mut stages = Vec::new();
         match act {
-            Act::Layout(_) => {
+            Act::Layout(id) | Act::RecordList { layout: id, .. } => {
                 leaving_object(&mut stages, true);
                 if modified {
                     stages.push((TriggerEvent::RecordCommit, None));
                 }
-                stages.push((TriggerEvent::LayoutExit, None));
+                if matches!(act, Act::Layout(_)) || self.s.file.window.state.layout != Some(*id) {
+                    stages.push((TriggerEvent::LayoutExit, None));
+                }
             }
             Act::FoundRow { from, row, .. } => {
                 leaving_object(&mut stages, true);
@@ -1656,6 +1667,14 @@ impl<'a> WorkerHost<'a> {
                 self.commit_window()?;
                 self.show_layout(id);
                 self.after_layout_entered();
+            }
+            Act::RecordList { layout, ids } => {
+                self.commit_window()?;
+                if self.s.file.window.state.layout != Some(layout) {
+                    self.show_layout(layout);
+                    self.after_layout_entered();
+                }
+                self.change(FoundSetChange::Records(ids))?;
             }
             Act::Record(index) => {
                 self.commit_window()?;
@@ -2694,6 +2713,16 @@ impl<'a> WorkerHost<'a> {
 
     // ----- calculations -------------------------------------------------------
 
+    /// A step can turn a failed field read into text ("?" in a
+    /// concatenation) or catch it with IsValid. Neither result is safe
+    /// to write over stored data.
+    fn check_step_input(&self) -> HostResult {
+        if self.unavailable_read.get() {
+            return Err(ErrorCode::UNAVAILABLE.into());
+        }
+        Ok(())
+    }
+
     /// Run `f` on the file's data through the provider's calculation
     /// schema, with the window's drafts on the current record. `None`
     /// without a schema.
@@ -2726,7 +2755,9 @@ impl<'a> WorkerHost<'a> {
         let schema = Arc::clone(schema);
         let provider = &self.provider;
         let fetch = |needs: &[CalcNeed]| provider.borrow_mut().calc_data(needs).ok();
-        let mut source = CachedSource::new(&self.s.file.cache).with_fetch(&fetch);
+        let mut source = CachedSource::new(&self.s.file.cache)
+            .with_fetch(&fetch)
+            .noting_unavailable(&self.unavailable_read);
         for (table, record, values) in self.overlays(&schema) {
             source = source.with_overlay(table, record, values);
         }
@@ -2863,7 +2894,10 @@ impl<'a> WorkerHost<'a> {
                 let pending = self.pending_own(table, record);
                 if let Some(pending) = &pending {
                     if !pending.unavailable.is_empty() {
-                        values.unavailable_fields = Some(Arc::new(pending.unavailable.clone()));
+                        let unavailable = values
+                            .unavailable_fields
+                            .get_or_insert_with(Default::default);
+                        Arc::make_mut(unavailable).extend(&pending.unavailable);
                     }
                     let known: super::Cells = pending
                         .values
@@ -3120,9 +3154,13 @@ impl<'a> WorkerHost<'a> {
     /// focused field (`om_data::host::layout_objects`), in screen points
     /// from the desktop area as the window was last drawn
     /// (calc-functions.md 6.3 O5).
-    fn layout_object_attribute(&mut self, args: &[Value], context: &Context) -> Value {
+    fn layout_object_attribute(
+        &mut self,
+        args: &[Value],
+        context: &Context,
+    ) -> Result<Value, CalcError> {
         let Some(schema) = self.schema().cloned() else {
-            return Value::empty_text();
+            return Ok(Value::empty_text());
         };
         let info = self.session_info();
         om_data::host::layout_objects::answer(self, &schema, &info, args, context)
@@ -4812,7 +4850,9 @@ impl CalcHost for WorkerHost<'_> {
         // Read through the same provider cache without the window's
         // pending edits. List and direct reads keep using the overlays.
         let fetch = |needs: &[CalcNeed]| self.provider.borrow_mut().calc_data(needs).ok();
-        let source = CachedSource::new(&self.s.file.cache).with_fetch(&fetch);
+        let source = CachedSource::new(&self.s.file.cache)
+            .with_fetch(&fetch)
+            .noting_unavailable(&self.unavailable_read);
         let file = FileCalc::new(self.schema()?, &source, self.today);
         Some(file.field_value(field.occurrence, record, field.field, 1))
     }
@@ -5124,6 +5164,10 @@ impl CalcHost for WorkerHost<'_> {
         })
     }
 
+    fn unavailable_input(&self) -> Option<&std::cell::Cell<bool>> {
+        Some(&self.unavailable_read)
+    }
+
     /// The script's variables ([`Self::lend`]) while a report row is
     /// evaluated (`report_record`). Everything else the step evaluates, a
     /// Browse portal filter in Print's checks before the report say, keeps
@@ -5162,7 +5206,7 @@ impl CalcHost for WorkerHost<'_> {
         }
         if let HostFunction::Named(name) = function {
             if name.eq_ignore_ascii_case("GetLayoutObjectAttribute") {
-                return Ok(self.layout_object_attribute(args, context));
+                return self.layout_object_attribute(args, context);
             }
             // A script's calculation is no layout object's (error 10); a
             // report's layout calculation is its object's.
@@ -5218,7 +5262,9 @@ impl WorkerHost<'_> {
             let overlays = self.overlays(&schema);
             let provider = &self.provider;
             let fetch = |needs: &[CalcNeed]| provider.borrow_mut().calc_data(needs).ok();
-            let mut source = CachedSource::new(&self.s.file.cache).with_fetch(&fetch);
+            let mut source = CachedSource::new(&self.s.file.cache)
+                .with_fetch(&fetch)
+                .noting_unavailable(&self.unavailable_read);
             for (table, record, values) in overlays {
                 source = source.with_overlay(table, record, values);
             }
@@ -5498,6 +5544,7 @@ impl ScriptHost for WorkerHost<'_> {
     }
 
     fn before_step(&mut self) {
+        self.unavailable_read.set(false);
         // Words belong to the step that gave them (#818).
         begin_step();
     }
@@ -5705,8 +5752,8 @@ impl ScriptHost for WorkerHost<'_> {
     }
 }
 
-impl Navigation for WorkerHost<'_> {
-    fn go_to_layout(&mut self, layout: &LayoutTarget, _animation: Option<u32>) -> HostResult {
+impl WorkerHost<'_> {
+    fn resolve_layout(&mut self, layout: &LayoutTarget) -> HostResult<u32> {
         let layouts = self.layouts();
         let id = match layout {
             LayoutTarget::Key(id) => layouts
@@ -5725,13 +5772,22 @@ impl Navigation for WorkerHost<'_> {
             LayoutTarget::Original => self.s.file.window.original_layout,
         }
         .ok_or(HostError::Error(ErrorCode::LAYOUT_MISSING))?;
+        // Explicitly targeting the current layout stops naming it if
+        // Go to Related Record revealed a hidden layout (#696).
+        if Some(id) == self.s.file.window.state.layout {
+            self.s.file.window.state.hidden_named = false;
+        }
+        Ok(id)
+    }
+}
+
+impl Navigation for WorkerHost<'_> {
+    fn go_to_layout(&mut self, layout: &LayoutTarget, _animation: Option<u32>) -> HostResult {
+        let id = self.resolve_layout(layout)?;
         // A layout the account may not see is entered, as FileMaker Pro
         // enters it, and shows `<No Access>`: the provider reads nothing
         // through it (#137's reading).
         if Some(id) == self.s.file.window.state.layout {
-            // Going there names it no more, as any way to a layout but Go
-            // to Related Record (#696).
-            self.s.file.window.state.hidden_named = false;
             return Ok(());
         }
         self.run_act(Act::Layout(id), 0)
@@ -5941,15 +5997,17 @@ impl Navigation for WorkerHost<'_> {
             // give theirs.
             self.move_resize_window(&WindowTarget::Current, window.bounds, false)?;
         }
-        if let Some(layout) = &request.layout {
-            self.go_to_layout(layout, request.animation)?;
-        }
-        let ids: Vec<i64> = request
+        let current = self.s.file.window.state.layout;
+        let layout = match &request.layout {
+            Some(target) => self.resolve_layout(target)?,
+            None => current.ok_or(ErrorCode::RECORD_MISSING)?,
+        };
+        let ids = request
             .ids
             .split(['\r', '\n'])
             .filter_map(|line| line.trim().parse().ok())
             .collect();
-        self.change(FoundSetChange::Records(ids))
+        self.run_act(Act::RecordList { layout, ids }, 0)
     }
 
     fn enter_mode(&mut self, mode: Mode, _pause: bool, requests: Option<&OwnedNode>) -> HostResult {
@@ -6450,6 +6508,7 @@ impl Fields for WorkerHost<'_> {
     }
 
     fn set_field(&mut self, field: FieldRef, value: Value) -> HostResult {
+        self.check_step_input()?;
         self.assign_script_field(field, &value, writes::Assignment::SetField)
     }
 
@@ -6458,6 +6517,7 @@ impl Fields for WorkerHost<'_> {
     }
 
     fn set_field_by_name(&mut self, name: &str, value: Value) -> HostResult {
+        self.check_step_input()?;
         if self.schema().is_none() {
             let field = name.rsplit_once("::").map_or(name, |(_, f)| f).to_owned();
             let text = self.text(&value);
@@ -6578,6 +6638,7 @@ impl Fields for WorkerHost<'_> {
     }
 
     fn insert_calculated(&mut self, field: FieldRef, value: Value) -> HostResult {
+        self.check_step_input()?;
         self.insert_selecting(field, value)
     }
 
@@ -6591,6 +6652,7 @@ impl Fields for WorkerHost<'_> {
     /// any name is asked for
     /// ([#2150](https://github.com/OpenMaker-Dev/openmaker/issues/2150)).
     fn insert_entry(&mut self, target: InsertTarget, value: Value) -> HostResult {
+        self.check_step_input()?;
         if let Some((field, record)) = self.entered_insert_target(target) {
             return self.insert_entered(field, record, target.select_all, &value);
         }
@@ -6601,6 +6663,7 @@ impl Fields for WorkerHost<'_> {
     /// text replaces its selection, as typing does, and the insertion
     /// point follows it; the field is being typed into until it is left.
     fn insert(&mut self, target: InsertTarget, value: Value) -> HostResult {
+        self.check_step_input()?;
         let name = self.target_name(target.field)?;
         if let Some(field) = target.field.filter(|&field| self.related_insert(field)) {
             // An entire text replacement needs no selection or text read
@@ -6885,6 +6948,7 @@ impl Fields for WorkerHost<'_> {
                     .ok_or(HostError::Error(ErrorCode::UNAVAILABLE))?,
                 Replacement::Calculation(evaluate) => {
                     let value = evaluate(self);
+                    self.check_step_input()?;
                     self.written_text(field, &name, &value)
                 }
             };

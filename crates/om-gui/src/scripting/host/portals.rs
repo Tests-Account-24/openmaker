@@ -69,6 +69,16 @@ use super::{data_error, note_failure, Act, PortalTarget, WorkerHost, BEGUN_RECOR
 use crate::scripting::PortalIdentity as Row;
 use crate::worker::{LineParent, LinePreview};
 
+/// Whether the account's set (a related file's own, for its table)
+/// limits which records of base table `table` it may view.
+pub(super) fn limits_viewing(schema: &CalcSchema, table: u64) -> bool {
+    let (access, id) = match schema.table_context(table) {
+        None => (schema.authenticated_account.set_access.as_ref(), table),
+        Some(file) => (file.account_info.set_access.as_ref(), file.file_id(table)),
+    };
+    access.is_some_and(|access| !access.views_every_record_id(id))
+}
+
 // The measured price has a lookup. Only auto-enter calculations take
 // the separate default path here (script-runtime.md 13.24).
 pub(super) fn plain_number(schema: &CalcSchema, related: u64, field: u64) -> bool {
@@ -732,17 +742,9 @@ impl WorkerHost<'_> {
         ))
     }
 
-    /// Whether the account's set (a related file's own, for its table)
-    /// limits which records of base table `table` it may view.
     fn limits_viewing(&self, table: u64) -> bool {
-        let Some(schema) = self.schema() else {
-            return false;
-        };
-        let (access, id) = match schema.table_context(table) {
-            None => (schema.authenticated_account.set_access.as_ref(), table),
-            Some(file) => (file.account_info.set_access.as_ref(), file.file_id(table)),
-        };
-        access.is_some_and(|access| !access.views_every_record_id(id))
+        self.schema()
+            .is_some_and(|schema| limits_viewing(schema, table))
     }
 
     /// A click on a button in row `clicked` of a portal (the window's row,
@@ -2689,12 +2691,7 @@ impl WorkerHost<'_> {
                 return None;
             }
             let stored = self.stored_values(parent, record)?;
-            if stored.no_access
-                || stored
-                    .unavailable_fields
-                    .as_ref()
-                    .is_some_and(|fields| fields.contains(&source.id))
-            {
+            if stored.no_access || stored.unavailable(source.id) {
                 return None;
             }
             stored.get(source.id, 1)?.clone()

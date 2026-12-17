@@ -107,6 +107,7 @@ const DESCRIPTORS_PER_RECORDING: usize = 2;
 /// work, with two more per hosted file: a save's new copy and its folder,
 /// container files, a script's files. At most a quarter of the open-file
 /// limit, so that a small limit still leaves room for some connections.
+#[cfg(unix)]
 const DESCRIPTORS_FOR_WORK: usize = 64;
 
 /// A bound OpenMaker server: hosting loaded, TLS ready, listening.

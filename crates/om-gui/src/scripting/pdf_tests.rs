@@ -549,7 +549,7 @@ fn static_pictures_embed_once_in_pdf_and_fake_print_and_bad_images_refuse_atomic
     assert_eq!(text.matches("/SMask").count(), 1);
     // The header PNG's unit square, top row first, covers its whole frame
     // (layout 320, 16 to 480, 64, inside the printer's margins).
-    let margins = om_layout::paper::printer_margins();
+    let margins = om_layout::paper::PaperSettings::default().printer_margins();
     assert!(text.contains(&format!(
         "160 0 0 48 {} {} cm",
         margins.left + 320.0,
@@ -1261,13 +1261,7 @@ pub(super) fn sliding_lift(id: i64) -> f64 {
 /// Where each line showing `expected` starts, (x, y) in PDF user space, by
 /// page: every page's content stream precedes the fonts and images.
 pub(super) fn text_origins(pdf: &str, pages: usize, expected: &str) -> Vec<(usize, f64, f64)> {
-    let font =
-        ttf_parser::Face::parse(include_bytes!("../../assets/fonts/Inter-Regular.ttf"), 0).unwrap();
-    let glyphs: String = expected
-        .chars()
-        .map(|ch| format!("{:04X}", font.glyph_index(ch).unwrap().0))
-        .collect();
-    let needle = format!("<{glyphs}> Tj");
+    let needle = shown_text(expected);
     let mut origins = Vec::new();
     for (page, content) in pdf.split("endstream").take(pages).enumerate() {
         for (at, _) in content.match_indices(&needle) {
@@ -1281,6 +1275,33 @@ pub(super) fn text_origins(pdf: &str, pages: usize, expected: &str) -> Vec<(usiz
         }
     }
     origins
+}
+
+/// The operator showing `expected` in Inter.
+fn shown_text(expected: &str) -> String {
+    let font =
+        ttf_parser::Face::parse(include_bytes!("../../assets/fonts/Inter-Regular.ttf"), 0).unwrap();
+    let glyphs: String = expected
+        .chars()
+        .map(|ch| format!("{:04X}", font.glyph_index(ch).unwrap().0))
+        .collect();
+    format!("<{glyphs}> Tj")
+}
+
+/// The matrix of the last `cm` before the first line showing `expected`:
+/// a turned object's text layer turn.
+fn text_turn(pdf: &str, expected: &str) -> [f64; 6] {
+    let at = pdf.find(&shown_text(expected)).unwrap();
+    let matrix = pdf[..at]
+        .lines()
+        .rev()
+        .find(|line| line.ends_with(" cm"))
+        .unwrap();
+    let numbers: Vec<f64> = matrix
+        .split_whitespace()
+        .filter_map(|n| n.parse().ok())
+        .collect();
+    numbers.try_into().unwrap()
 }
 
 #[test]
@@ -1607,8 +1628,8 @@ fn sliding_address_blocks_close_up_and_resize_parts_in_pdf_print_and_preview_pag
     )
     .unwrap();
     assert_eq!(fixed.pages.len(), 3);
-    // The printer's margins (`printer_margins`), a 40-point header and footer.
-    let margins = om_layout::paper::printer_margins();
+    // US Letter's printer margins, a 40-point header and footer.
+    let margins = om_layout::paper::PaperSettings::default().printer_margins();
     let (first, footer) = (margins.top + 40.0, 792.0 - margins.bottom - 40.0);
     let mut tops = Vec::new();
     let mut top = first;
@@ -3164,6 +3185,39 @@ fn buttons_and_groups_print_and_other_containers_stay_refused() {
         }
     }
     assert!(dark > 20 && matched * 10 >= dark * 9, "{matched}/{dark}");
+    // Local property 613, the turn Browse also draws.
+    let turn = |o: &mut LayoutObject, value: i32| {
+        let style = o.style.as_mut().unwrap().local_styles.as_mut().unwrap();
+        style.components[0].properties.push(Property {
+            id: 613,
+            int: Some(value),
+            ..Default::default()
+        });
+    };
+    // A half turn (1800) shows the same text upside down in its frame.
+    let mut upside_down = horizontal.clone();
+    turn(
+        upside_down
+            .objects
+            .objects
+            .iter_mut()
+            .find(|o| o.id == 31)
+            .unwrap(),
+        1800,
+    );
+    let turned = raster(&render(&upside_down).unwrap().bytes, 0);
+    let (left, top) = (margins.left as u32, margins.top as u32);
+    let mut matched = 0;
+    for y in 0..16 {
+        for x in 0..56 {
+            if reference.get_pixel(left + 462 + x, top + 140 + y)[0] < 100
+                && turned.get_pixel(left + 517 - x, top + 155 - y)[0] < 160
+            {
+                matched += 1;
+            }
+        }
+    }
+    assert!(matched * 10 >= dark * 9, "{matched}/{dark}");
 
     let refuse = |layout: &Layout| render(layout).unwrap_err().message;
     let edited = |id: u64, change: &dyn Fn(&mut LayoutObject)| {
@@ -3180,10 +3234,6 @@ fn buttons_and_groups_print_and_other_containers_stay_refused() {
     };
     let sliding = edited(31, &|o| o.flags |= om_layout::sliding::UP);
     assert!(refuse(&sliding).contains("rotation"));
-    let turned_button = edited(30, &|o| {
-        o.style = layout.objects.get(31).unwrap().style.clone();
-    });
-    assert!(refuse(&turned_button).contains("rotation"));
     // An icon with display type 4, Button Setup's "Icon at left, text at
     // right" (Add Assignee's button in the Tasks starter), prints left of the
     // label as Browse paints it: 16 points square, centered 6 + 8 points from
@@ -3252,6 +3302,93 @@ fn buttons_and_groups_print_and_other_containers_stay_refused() {
         "{:?}",
         pixel(314.0, 136.0)
     );
+    // A turned button prints as Browse draws it (#2365): laid out upright
+    // with its frame's width and height exchanged for a quarter turn, then
+    // its label and icon turned about the frame's center, 900
+    // counterclockwise and 2700 clockwise. Its icon fills its left half.
+    let turned = |value: i32, bounds: &om_layout::Rect| {
+        let mut layout = edited(30, &|o| {
+            icon(7, 4)(o);
+            o.bounds = Some(bounds.clone());
+            turn(o, value);
+        });
+        layout.library_images.insert(
+            7,
+            om_layout::LibraryImage {
+                format: om_layout::LibraryImageFormat::Svg,
+                data: br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><rect class="fm_fill" width="8" height="16"/></svg>"#.to_vec(),
+            },
+        );
+        layout
+    };
+    let (left, top) = (margins.left, 792.0 - margins.top);
+    // A 32 by 130 frame at (360, 84) is laid out 130 by 32 about its center
+    // (376, 149): the label's text starts at 338 with its baseline at 147,
+    // and the icon's square is centered at (325, 149), which the turn takes
+    // to the bottom (900) or the top (2700) of the frame. Its filled half
+    // goes below or above.
+    for (value, at, filled, plain) in [(900, 200.0, 205.0, 195.0), (2700, 98.0, 93.0, 103.0)] {
+        let report = render(&turned(value, &rect(360.0, 84.0, 32.0, 130.0))).unwrap();
+        let pdf = String::from_utf8_lossy(&report.bytes).into_owned();
+        let [(_, x, y)] = text_origins(&pdf, 1, "Print button")[..] else {
+            panic!("the turned label prints once");
+        };
+        assert!((x - left - 338.0).abs() < 0.01 && (y - top + 147.0).abs() < 0.01);
+        let (cx, cy, s) = (
+            left + 376.0,
+            top - 149.0,
+            if value == 900 { 1.0 } else { -1.0 },
+        );
+        let expected = [0.0, s, -s, 0.0, cx + s * cy, cy - s * cx];
+        let matrix = text_turn(&pdf, "Print button");
+        assert!(
+            (0..6).all(|i| (matrix[i] - expected[i]).abs() < 0.01),
+            "{matrix:?}"
+        );
+        let page = raster(&report.bytes, 0);
+        let pixel =
+            |x: f64, y: f64| *page.get_pixel((margins.left + x) as u32, (margins.top + y) as u32);
+        for (x, y, rgb) in [
+            (376.0, filled, [0.2, 0.3, 0.6]),
+            (376.0, plain, [0.8, 0.85, 0.95]),
+            (376.0, at + 10.0, [0.8, 0.85, 0.95]),
+            (376.0, at - 10.0, [0.8, 0.85, 0.95]),
+        ] {
+            assert!(near(pixel(x, y), rgb), "{value} at {y}: {:?}", pixel(x, y));
+        }
+    }
+    // A half turn keeps the frame: the label prints upside down about the
+    // center (380, 136), and the icon's filled half is on its right.
+    let report = render(&turned(1800, &rect(300.0, 120.0, 160.0, 32.0))).unwrap();
+    let pdf = String::from_utf8_lossy(&report.bytes).into_owned();
+    let [(_, x, y)] = text_origins(&pdf, 1, "Print button")[..] else {
+        panic!("the turned label prints once");
+    };
+    assert!((x - label_x).abs() < 0.01 && (y - label_y).abs() < 0.01);
+    let (cx, cy) = (left + 380.0, top - 136.0);
+    let expected = [-1.0, 0.0, 0.0, -1.0, 2.0 * cx, 2.0 * cy];
+    let matrix = text_turn(&pdf, "Print button");
+    assert!(
+        (0..6).all(|i| (matrix[i] - expected[i]).abs() < 0.01),
+        "{matrix:?}"
+    );
+    let page = raster(&report.bytes, 0);
+    let pixel =
+        |x: f64, y: f64| *page.get_pixel((margins.left + x) as u32, (margins.top + y) as u32);
+    assert!(near(pixel(450.0, 136.0), [0.2, 0.3, 0.6]));
+    assert!(near(pixel(442.0, 136.0), [0.8, 0.85, 0.95]));
+    // Other angles, a turned group and a turned button that slides refuse.
+    assert!(refuse(&edited(30, &|o| turn(o, 450))).contains("rotation"));
+    assert!(refuse(&edited(20, &|o| {
+        o.style = Some(style(12.0, false, None));
+        turn(o, 900);
+    }))
+    .contains("rotation"));
+    assert!(refuse(&edited(30, &|o| {
+        turn(o, 900);
+        o.flags |= om_layout::sliding::UP;
+    }))
+    .contains("rotation"));
     // Other icon placements, and a missing icon, refuse.
     let mut placed = edited(30, &icon(7, 2));
     placed.library_images = iconic.library_images.clone();
@@ -3787,6 +3924,94 @@ fn checkbox_sets_print_the_list_and_mark_each_records_choices() {
         .unwrap()
         .value_list_key = 0;
     assert_eq!(render(&layout, &mut rows).unwrap_err().code, 3);
+}
+
+/// The relationship returns both offices, but the host withholds the first.
+/// The one printable row belongs to the second office, numbered 1.
+#[test]
+fn a_withheld_office_takes_no_space_in_a_printed_portal() {
+    use om_data::host::{privilege_set::Allow, security::SetAccess};
+
+    let temporary = tempfile::tempdir().unwrap();
+    let path = temporary.path().join("offices.pdf");
+    let mut print = ScriptStep::new(43);
+    print.flags = flag::NO_INTERACT;
+    let mut c = client(vec![
+        pdf(&crate::scripting::files::file_line(&path), false),
+        var("$pdf", "Get ( LastError )"),
+        print,
+        exit("$pdf & \"|\" & Get ( LastError )"),
+    ]);
+    let fake = Arc::new(crate::printing::tests::Fake::default());
+    c.session.set_print_dispatcher(fake.clone());
+    let portal = LayoutObject {
+        id: 40,
+        object_type: 9,
+        bounds: Some(rect(12.0, 90.0, 300.0, 40.0)),
+        portal: Some(om_layout::PortalObject {
+            table_alias_key: 7,
+            num_rows: 1.0,
+            initial_row: 1,
+            ..Default::default()
+        }),
+        children: vec![41, 42],
+        ..Default::default()
+    };
+    let mut district = field(41, 10, rect(4.0, 4.0, 140.0, 24.0));
+    district.parent = Some(40);
+    district
+        .field_obj
+        .as_mut()
+        .unwrap()
+        .field_spec
+        .as_mut()
+        .unwrap()
+        .table_key = 7;
+    let mut number = label(
+        42,
+        "Office {{RecordNumber}}",
+        rect(150.0, 4.0, 140.0, 24.0),
+        12.0,
+        false,
+    );
+    number.parent = Some(40);
+    let mut layout = document();
+    layout.layout.objects = ObjectStore {
+        root: vec![40],
+        objects: vec![portal, district, number],
+        ..Default::default()
+    };
+    {
+        let mut server = c.server.lock().unwrap();
+        let SetAccess::Custom(mut rules) = print_tests::no_print_no_export() else {
+            unreachable!()
+        };
+        rules.prints = true;
+        rules.exports = true;
+        let mut offices = rules.default.clone();
+        offices.actions.view = Allow::Limited(vec![1]);
+        rules.tables.insert(vec![7], offices);
+        server.set_access = Some(SetAccess::Custom(rules));
+        server.pdf_rows = vec![7];
+        server.report_groups = true;
+        server.refresh_render = Some(layout);
+    }
+    c.run_in(WindowState {
+        layout: Some(1),
+        record: Some(7),
+        ..Default::default()
+    });
+    assert_eq!(
+        c.result(),
+        "0|0",
+        "{:?}",
+        crate::scripting::host::last_failure()
+    );
+    let bytes = std::fs::read(path).unwrap();
+    assert_eq!(fake.jobs.lock().unwrap()[0].bytes, bytes);
+    let text = String::from_utf8_lossy(&bytes);
+    assert_eq!(text_origins(&text, 1, "Office 1").len(), 1);
+    assert_eq!(text_origins(&text, 1, "East").len(), 1);
 }
 
 /// A portal prints the rows it shows without scrolling (#263), as Browse

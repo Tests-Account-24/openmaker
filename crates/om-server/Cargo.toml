@@ -70,6 +70,14 @@ signal-hook = "0.4"
 winapi-util = "0.1.11"
 # Query the access granted to an open export file (Apache-2.0 WITH LLVM-exception).
 winx = "0.36.5"
+# Handle-relative backup operations and deletion (Apache-2.0).
+fs_at = "0.2.1"
+# Publish without replacing an existing backup and check marker writers.
+winsafe = { version = "0.0.29", features = ["kernel"] }
+
+[target.'cfg(windows)'.dev-dependencies]
+# Directory links for backup tests without developer mode or elevation (MIT).
+junction = { version = "2.1", default-features = false }
 
 [dev-dependencies]
 # Trees written page by page, out of order across their pages, for the

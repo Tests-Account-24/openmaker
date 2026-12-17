@@ -88,15 +88,20 @@ pub(crate) fn same_file(file: &File, path: &Path) -> io::Result<bool> {
         .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
         .open(path)?;
     let named = information(&entry)?;
-    let open = information(file)?;
     if named.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
         return Ok(false);
     }
+    Ok(identity(file)? == (named.volume_serial_number(), named.file_index()))
+}
+
+/// A backup also compares open handles, including those on directories.
+#[cfg(windows)]
+pub(crate) fn identity(file: &File) -> io::Result<(u64, u64)> {
+    let open = winapi_util::file::information(file)?;
     if open.file_index() == 0 || open.volume_serial_number() == 0 {
         return Err(io::ErrorKind::Unsupported.into());
     }
-    Ok(open.volume_serial_number() == named.volume_serial_number()
-        && open.file_index() == named.file_index())
+    Ok((open.volume_serial_number(), open.file_index()))
 }
 
 #[cfg(windows)]

@@ -667,10 +667,10 @@ impl NativeProvider {
             owner.invalidate_calc_data();
             owner.mod_counts.remove(&(wire, id));
             if let Some(seen) = seen {
-                owner.mod_counts.insert((wire, id), seen);
+                owner.saw_version((wire, id), seen);
             }
             let value = operation(owner, wire)?;
-            Ok((value, owner.mod_counts.get(&(wire, id)).copied()))
+            Ok((value, owner.last_version((wire, id))?))
         });
         let (value, version) = result?;
         // Confirmed deletion drops the client's version too. A refused or
@@ -699,7 +699,7 @@ impl NativeProvider {
             owner.invalidate_calc_data();
             let record = create(owner, wire)?;
             let id = u64::try_from(record.id).map_err(|_| DataError::new("Invalid record ID."))?;
-            Ok((record, id, owner.mod_counts.get(&(wire, id)).copied()))
+            Ok((record, id, owner.last_version((wire, id))?))
         })?;
         if let Some(version) = version {
             // The creating window has seen what it wrote.
@@ -1176,6 +1176,9 @@ impl NativeProvider {
         record: u64,
         txn: u32,
     ) -> Result<Option<u64>, DataError> {
+        // A lock can report zero for a malformed stored count. Refuse
+        // even a delete before taking that lock.
+        self.last_version((table, record))?;
         let record_key = serial::encode(record);
         let path: [&[u8]; 3] = [&key_bytes(table), &[RECORDS], &record_key];
         let reply = self
@@ -2213,6 +2216,13 @@ impl NativeProvider {
             let reuse = self.preview_reuse(id, table.id, &on_creation)?;
             environment.serials = reuse.serials;
             reuse.stamp.apply(&mut environment);
+            // A refusal before op71 leaves the preview for another attempt.
+            // Replay its samples, keeping new draws private to this write.
+            // At op71 create_with consumes the preview, so no copy needs
+            // to be adopted by a held record.
+            if let Some(clock) = &mut environment.context.creation_utc_clock {
+                *clock = clock.private_copy();
+            }
         }
         let txn = self.new_transaction();
         let result = (|| match record {

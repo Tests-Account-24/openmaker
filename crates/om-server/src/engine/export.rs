@@ -118,6 +118,12 @@ pub struct OnDisk {
 /// A folder an export is written into, by its descriptor
 /// (`crate::staged`): a backup's folder, or a hosted file's kind of folder.
 pub trait Folder {
+    /// Only a backup has a Windows directory handle for relative creation.
+    #[cfg(windows)]
+    fn create_backup(&self, _name: &OsStr) -> io::Result<crate::staged::Staged> {
+        Err(crate::staged::Staged::unsupported())
+    }
+
     #[cfg(unix)]
     fn descriptor(&self) -> std::os::fd::BorrowedFd<'_>;
 
@@ -594,20 +600,31 @@ pub struct Prepared {
 /// made under its name stays as written, as copies always did.
 pub type Filled = (Prepared, Result<(), ExportError>);
 
+#[cfg(unix)]
+fn stage(to: &Destination<'_>) -> io::Result<crate::staged::Staged> {
+    crate::staged::Staged::new(to.folder.descriptor(), to.name)
+}
+
+#[cfg(windows)]
+fn stage(to: &Destination<'_>) -> io::Result<crate::staged::Staged> {
+    to.folder.create_backup(to.name)
+}
+
+#[cfg(not(any(unix, windows)))]
+fn stage(_to: &Destination<'_>) -> io::Result<crate::staged::Staged> {
+    Err(crate::staged::Staged::unsupported())
+}
+
 /// Make the file for `to`'s name in its folder: unnamed where the system
 /// can, else under the name, only where nothing is.
 fn prepare(to: &Destination<'_>) -> Result<Prepared, ExportError> {
-    #[cfg(unix)]
-    let mut staged = crate::staged::Staged::new(to.folder.descriptor(), to.name).map_err(|e| {
+    let mut staged = stage(to).map_err(|e| {
         if e.kind() == io::ErrorKind::AlreadyExists {
             ExportError::Exists(to.name.to_owned())
         } else {
             ExportError::Io(e)
         }
     })?;
-    #[cfg(not(unix))]
-    let mut staged: crate::staged::Staged =
-        return Err(ExportError::Io(crate::staged::Staged::unsupported()));
     if !to.folder.links() {
         staged.refuse_links();
     }
@@ -655,6 +672,11 @@ impl Prepared {
             }
         })?;
         let exported = exported(&file)?;
+        #[cfg(windows)]
+        let exported = Exported {
+            id: Some(crate::filelock::identity(&file).map_err(ExportError::Io)?),
+            ..exported
+        };
         match named {
             crate::staged::Named::Flushed => Ok(exported),
             crate::staged::Named::NotFlushed(error) => {

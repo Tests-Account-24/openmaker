@@ -520,9 +520,20 @@ and OnWindowTransaction, as FileMaker Server's engine answered them
   (script-runtime.md 8.5; inferred). That holds for a change the other
   window itself made, which [joins the transaction](https://github.com/OpenMaker-Dev/openmaker/issues/282).
   Record pages differ: every window's Browse display shows
-  [the staged values](https://github.com/OpenMaker-Dev/openmaker/issues/2014),
-  but a page computes its [unstored calculations and summaries](https://github.com/OpenMaker-Dev/openmaker/issues/2015)
-  from the saved ones. Until Commit Transaction, a staged record's
+  [the staged values](https://github.com/OpenMaker-Dev/openmaker/issues/2014).
+  For existing records, a page computes [unstored calculations and summaries](https://github.com/OpenMaker-Dev/openmaker/issues/2015)
+  over staged values in the window that opened the transaction and
+  saved values in another window, as that window's script calculations
+  do. A page reads records [created in the transaction](https://github.com/OpenMaker-Dev/openmaker/issues/2376)
+  from the transaction, including new imports. In any window whose
+  found set includes them, they show their unstored calculations and
+  count toward summaries even when offscreen. This Browse behavior
+  is inferred and has not been measured in FileMaker Pro.
+  For an existing record edited in that transaction, a script's
+  [indexed `ExecuteSQL` query](https://github.com/OpenMaker-Dev/openmaker/issues/2382)
+  checks the staged value in the window that opened the transaction,
+  just as a scan does. This is unmeasured in FileMaker Pro.
+  Until Commit Transaction, a staged record's
   [stored calculations](https://github.com/OpenMaker-Dev/openmaker/issues/2007)
   keep their stored values, and its related sets follow its stored match
   fields.
@@ -645,8 +656,13 @@ and OnWindowTransaction, as FileMaker Server's engine answered them
   the first two characters where Pro placed the caret at 3
   ([#1695](https://github.com/OpenMaker-Dev/openmaker/issues/1695)).
   In Browse, Go to Next Field and Go to Previous Field follow the
-  layout's stored field order on the front tabs. A parent field can
-  sit between two columns of a portal. Moving past the portal's last
+  layout's stored field order on the visible panels. For tab and slide
+  controls, both steps use the window's selection. Without a valid
+  selection they use the default panel, then the saved current panel,
+  then the first panel in child order, as Browse does. This
+  [initial choice](https://github.com/OpenMaker-Dev/openmaker/issues/2348)
+  is inferred.
+  A parent field can sit between two columns of a portal. Moving past the portal's last
   column goes to its first column on the next row, including the
   creation row. Previous reverses the route. At the end of the rows,
   the step resumes the layout's order. These moves leave the selected
@@ -675,6 +691,36 @@ and OnWindowTransaction, as FileMaker Server's engine answered them
   OpenMaker skips both formulas and applies the same refusal if an inline
   field is present. These two details are unverified. Editing the target
   formula sets or clears the flag. Editing only the value leaves it alone.
+- In a desktop script calculation, a direct reference to a record's
+  stored Text field fails with error 3 if OpenMaker cannot decode its
+  text. An absent cell is still empty. Once the window replaces every
+  unreadable repetition of a field, the next step can read the new
+  value before Commit Records. Revert restores the stored bytes and
+  the refusal. A separate refusal from a pending calculation still
+  applies.
+  Set Field, Set Field By Name and Insert Calculated Result refuse to
+  write a field from such a read, even if the formula handles the error.
+  Replace Field Contents by calculation stops at that record. Earlier
+  replacements stay committed. The refusal covers all repetitions of the
+  field. If Set Variable, Let or an insert assigns a variable after
+  such a read in the same step, OpenMaker remembers the failure for
+  that variable repetition, even for an empty result. A later step
+  that reads it, directly or through a copy, gets the same protection.
+  A fresh assignment without a failed read clears it for that repetition
+  alone ([#2332](https://github.com/OpenMaker-Dev/openmaker/issues/2332)).
+  A desktop script also remembers the failure with a calculated
+  parameter or an Exit Script result. The protection applies when a
+  step reads Get ( ScriptParameter ) or Get ( ScriptResult ). If the
+  script exits without a result, the caller keeps its previous result
+  and any failure that went with it. A new result replaces both
+  ([#2342](https://github.com/OpenMaker-Dev/openmaker/issues/2342)).
+  Perform Script on Server, with or without a callback, refuses a
+  parameter from a failed read with error 3 before sending it. The
+  client cannot tell whether a result received from the server came
+  from a failed read there.
+  This is OpenMaker's safeguard
+  ([#2291](https://github.com/OpenMaker-Dev/openmaker/issues/2291)).
+  FileMaker Pro's behavior on these bytes is unmeasured.
 - New Window opens an OS window with its own layout, found set, mode and
   record; Select Window and Close Window work by name.
 - If a script leaves an edit before the desktop loads the record's page,
@@ -698,6 +744,14 @@ and OnWindowTransaction, as FileMaker Server's engine answered them
   a script busy when the layout arrives cancels the waiting command.
   The wait is an OpenMaker safeguard, unmeasured in FileMaker Pro
   ([#207](https://github.com/OpenMaker-Dev/openmaker/issues/207)).
+- If OpenMaker's data worker stops during a script, the desktop cancels
+  the script, queued jobs and any close in progress. It keeps edits
+  already shown in each window. After dismissing the alert, the user
+  can [quit with clean records](https://github.com/OpenMaker-Dev/openmaker/issues/2307)
+  without running close triggers. If a record needs saving, the window
+  stays open and the alert returns. The desktop cannot tell whether a
+  save in progress reached storage. Keep a copy of the changes before
+  restarting OpenMaker and checking the record.
 - While a connected window still holds a script edit for a different
   record, the user's Close Window, File > Close and Quit commands stop.
   This includes a close waiting for the layout or for a close or commit
@@ -857,9 +911,17 @@ globals"). The owning file
 is reached through its data source's paths, on its own host
 (desktop-files.md); native FileMaker acceptance is unmeasured.
 
-Go to List of Records finds its record ids in calculation slot 7, and
-Show in new window (`0x20000`) opens a window with the step's name, bounds
-and style first, as Go to Related Record's does (script-steps.md 12.2).
+Go to List of Records reads record IDs from calculation slot 7
+(script-steps.md 12.2). On the desktop, a move in the same window waits
+for field and record triggers and commits pending edits before replacing
+the found set, even on the current layout. If a trigger vetoes the move
+or validation fails, the step returns the error and leaves the edits
+available for correction
+([#2305](https://github.com/OpenMaker-Dev/openmaker/issues/2305)).
+FileMaker Pro's handling of pending edits here is unmeasured. Show in
+new window (`0x20000`) opens a window with the step's name, bounds and
+style first, as Go to Related Record does.
+
 OpenMaker Server uses the step's name and opens the window once its
 layout and records have been resolved. When no listed IDs match, Go to
 List of Records returns 101. In the same window it applies the destination
@@ -2756,12 +2818,14 @@ are the record the window painted there: a stored record, a record begun in
 the creation row, or the creation row itself. The triggers of the field the
 user is in read it (#1027). Rows a script moves to (Go to Portal Row, Go to
 Record) are numbered as Browse shows them, by the portal's sort and filter,
-and keep their record from then on (#192). In an unfiltered portal with
-a [disconnected Date or Number sort key](portable-pdf.md#portals), Browse
-and script row navigation keep relationship order. This is inferred from
-FileMaker Pro PDF exports. In Browse and script row navigation, a portal
-or relationship sort skips a key that explicitly names a missing table
-occurrence. The remaining keys still apply. A key with no occurrence
+and keep their record from then on (#192). Browse and scripts skip a
+portal sort key on another table when no relationship reaches its
+occurrence. If no keys remain, both apply the [portal filter](https://github.com/OpenMaker-Dev/openmaker/issues/1421)
+in relationship order. FileMaker Pro PDF exports showed that order for
+an [unfiltered portal with a disconnected Date or Number key](portable-pdf.md#portals).
+Filtered portals and script navigation are unmeasured in FileMaker Pro.
+A portal or relationship sort also skips a key that explicitly names a
+missing table occurrence. The remaining keys still apply. A key with no occurrence
 uses the table being sorted, and a pending catalog delays the sort.
 FileMaker Pro's handling of a missing occurrence is unmeasured
 ([#1420](https://github.com/OpenMaker-Dev/openmaker/issues/1420)).

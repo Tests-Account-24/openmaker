@@ -1867,7 +1867,7 @@ mod tests {
         edited
             .drafts
             .insert("First Name".into(), Some("Edited".into()));
-        let answer = Answer::Resume(Box::new(edited));
+        let answer = Answer::Resume(Box::new(edited), Vec::new());
         worker
             .send(&ctx, 1, 1, Request::Answer { prompt: 0, answer })
             .unwrap();
@@ -2004,7 +2004,7 @@ mod tests {
         typed
             .drafts
             .insert("First Name".into(), Some("typed".into()));
-        let answer = Answer::Resume(Box::new(typed));
+        let answer = Answer::Resume(Box::new(typed), Vec::new());
         worker
             .send(&ctx, 1, 1, Request::Answer { prompt: 0, answer })
             .unwrap();
@@ -2086,7 +2086,7 @@ mod tests {
         typed
             .drafts
             .insert("First Name".into(), Some("typed".into()));
-        let answer = Answer::Resume(Box::new(typed));
+        let answer = Answer::Resume(Box::new(typed), Vec::new());
         worker
             .send(&ctx, 1, 1, Request::Answer { prompt: 0, answer })
             .unwrap();
