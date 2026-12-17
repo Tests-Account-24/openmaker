@@ -21,7 +21,7 @@ use crate::store::ReadOnlyCause;
 pub enum Engine {
     /// Each file one `.fmp12`, loaded whole and saved whole.
     File(FileEngine),
-    /// Each file a tree in the store folder's page file, read-only.
+    /// Each file a file of the store folder's store, read-only.
     Store(StoreEngine),
 }
 
@@ -58,6 +58,15 @@ impl Engine {
         match self {
             Engine::File(engine) => EngineRef::File(engine),
             Engine::Store(engine) => EngineRef::Store(engine),
+        }
+    }
+
+    /// At a clean stop, once no connection is left: the store engine's
+    /// checkpoint of what was published since its last
+    /// (`StoreFolder::close`). The file engine has nothing to do.
+    pub fn close(&self) {
+        if let Engine::Store(engine) = self {
+            engine.folder().close();
         }
     }
 
@@ -120,6 +129,24 @@ impl Engine {
     pub(crate) fn check_reads(&self) {
         if let Engine::File(engine) = self {
             engine.check_reads();
+        }
+    }
+
+    /// Restart every store copy of the test view to replay its log
+    /// (`Server::replaying_store_copies`): the file engine's alone.
+    #[cfg(debug_assertions)]
+    pub(crate) fn replay_store_copies(&self) {
+        if let Engine::File(engine) = self {
+            engine.replay_store_copies();
+        }
+    }
+
+    /// Keep every store copy of the test view as its import left it
+    /// (`Server::keeping_store_copies`): the file engine's alone.
+    #[cfg(debug_assertions)]
+    pub(crate) fn keep_store_copies(&self) {
+        if let Engine::File(engine) = self {
+            engine.keep_store_copies();
         }
     }
 

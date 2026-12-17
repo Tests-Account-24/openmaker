@@ -97,7 +97,7 @@ mod tests;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 pub use copy::{Copy, CopyError};
@@ -2109,6 +2109,8 @@ impl PageFile {
             remaining: AtomicU64::new(pages),
             taken: AtomicU64::new(0),
             from_groups: AtomicU64::new(0),
+            grow: AtomicU64::new(0),
+            grown: AtomicU32::new(0),
         })
     }
 
@@ -2289,6 +2291,8 @@ impl PageFile {
             remaining: AtomicU64::new(take),
             taken: AtomicU64::new(0),
             from_groups: AtomicU64::new(take),
+            grow: AtomicU64::new(0),
+            grown: AtomicU32::new(0),
         })
     }
 
@@ -3318,6 +3322,11 @@ pub struct Reservation<'f> {
     taken: AtomicU64,
     /// What it drew from the open groups' holds ([`PageFile::reserve_held`]).
     from_groups: AtomicU64,
+    /// The pages its unit sets aside more when it runs out, doubled each
+    /// time: 0, the unit fails as full instead ([`Reservation::grow_in_place`]).
+    grow: AtomicU64,
+    /// How many times its units set more aside so.
+    grown: AtomicU32,
 }
 
 impl fmt::Debug for Reservation<'_> {
@@ -3358,6 +3367,22 @@ impl Reservation<'_> {
             .set_aside(self.entry, pages, self.purpose, false)?;
         self.remaining.fetch_add(pages, Ordering::Relaxed);
         Ok(())
+    }
+
+    /// From now on a unit of the reservation that runs out sets `first`
+    /// pages more aside for the same entry, as [`Reservation::extend`]
+    /// would, and goes on, doubling the next time, rather than failing as
+    /// full to be begun again ([#1614](https://github.com/OpenMaker-Dev/openmaker/issues/1614)):
+    /// an entry is applied once, however
+    /// far its first reservation was short. Only a set-aside the page file
+    /// refuses (the disk full, no room to grow) fails the unit as full.
+    pub fn grow_in_place(&self, first: u64) {
+        self.grow.store(first.max(1), Ordering::Relaxed);
+    }
+
+    /// How many times its units set more pages aside, in place.
+    pub fn grown(&self) -> u32 {
+        self.grown.load(Ordering::Relaxed)
     }
 
     /// The page file.
@@ -3450,6 +3475,9 @@ impl<'f> PageStore for Reservation<'f> {
             file: self.file,
             remaining: &self.remaining,
             taken: &self.taken,
+            grow: &self.grow,
+            grown: &self.grown,
+            purpose: self.purpose,
             entry: self.entry,
             allocated: BTreeSet::new(),
             pages: BTreeMap::new(),
@@ -3468,6 +3496,10 @@ pub struct Unit<'a> {
     file: &'a PageFile,
     remaining: &'a AtomicU64,
     taken: &'a AtomicU64,
+    /// Its reservation's growth in place ([`Reservation::grow_in_place`]).
+    grow: &'a AtomicU64,
+    grown: &'a AtomicU32,
+    purpose: Purpose,
     entry: u64,
     allocated: BTreeSet<PageNo>,
     pages: BTreeMap<PageNo, Arc<Page>>,
@@ -3644,6 +3676,21 @@ fn store_failed(why: impl Into<String>) -> StoreError {
 
 impl EntryPages for Unit<'_> {
     fn allocate(&mut self) -> Result<PageNo, StoreError> {
+        // Out of pages: set more aside for the entry and go on, when the
+        // reservation grows in place. Taken before the page file's lock,
+        // which the set-aside takes itself.
+        let more = self.grow.load(Ordering::Relaxed);
+        if self.remaining.load(Ordering::Relaxed) == 0
+            && more > 0
+            && self
+                .file
+                .set_aside(self.entry, more, self.purpose, false)
+                .is_ok()
+        {
+            self.remaining.fetch_add(more, Ordering::Relaxed);
+            self.grow.store(more.saturating_mul(2), Ordering::Relaxed);
+            self.grown.fetch_add(1, Ordering::Relaxed);
+        }
         let mut inner = self.file.lock();
         if inner.failed {
             return Err(store_failed(FAILED));

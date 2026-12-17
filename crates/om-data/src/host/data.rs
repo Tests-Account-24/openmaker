@@ -56,11 +56,26 @@ pub struct RecordValues {
     /// `unreadable_cells`, which fails a calculation that reads it; other
     /// calculations read these cells as empty, as a cell not stored.
     pub unread: BTreeSet<(u64, u32)>,
+    /// Stored Text cells whose character formatting their values do not
+    /// carry exactly: a style with an attribute calculations do not read
+    /// (a color's alpha other than 255), or formatting the record writer
+    /// does not read. Text written back from their values would be
+    /// restyled, so a step that keeps any of it refuses
+    /// ([#2389](https://github.com/OpenMaker-Dev/openmaker/issues/2389)).
+    pub inexact_styles: Option<Arc<BTreeSet<(u64, u32)>>>,
 }
 
 impl RecordValues {
     pub fn get(&self, field: u64, repetition: u32) -> Option<&Value> {
         self.values.get(&(field, repetition))
+    }
+
+    /// Whether the cell's value does not carry its stored formatting
+    /// exactly ([`Self::inexact_styles`]).
+    pub fn inexact_styles(&self, field: u64, repetition: u32) -> bool {
+        self.inexact_styles
+            .as_ref()
+            .is_some_and(|cells| cells.contains(&(field, repetition)))
     }
 
     /// A field stays unavailable until every unreadable repetition
@@ -77,12 +92,14 @@ impl RecordValues {
 
     pub fn set(&mut self, field: u64, repetition: u32, value: Value) {
         self.unread.remove(&(field, repetition));
-        if let Some(cells) = &mut self.unreadable_cells {
-            let cell = (field, repetition);
-            if cells.contains(&cell) {
-                Arc::make_mut(cells).remove(&cell);
-                if cells.is_empty() {
-                    self.unreadable_cells = None;
+        for set in [&mut self.unreadable_cells, &mut self.inexact_styles] {
+            if let Some(cells) = set {
+                let cell = (field, repetition);
+                if cells.contains(&cell) {
+                    Arc::make_mut(cells).remove(&cell);
+                    if cells.is_empty() {
+                        *set = None;
+                    }
                 }
             }
         }

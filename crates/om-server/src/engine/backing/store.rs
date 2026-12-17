@@ -123,7 +123,6 @@ use om_store::page::{
 use om_store::tree::{self, Edit, Node};
 
 use super::super::paged::{apply_unit, PagedView};
-use super::super::store::StoreFolder;
 use super::super::transaction::WriteError;
 use super::super::view::{
     owned_path, Child, Direction, Head, ReadError, Step, Version, View, NO_LIMIT,
@@ -162,16 +161,20 @@ impl Beneath {
         Beneath(store)
     }
 
-    /// The page file of the store engine's folder `folder`.
+    /// The pages of the store engine's store, read through its view
+    /// `view`, which keeps its version's pages from reuse.
     #[cfg_attr(not(test), allow(dead_code))]
-    pub(crate) fn folder(folder: Arc<StoreFolder>) -> Beneath {
-        Beneath(folder)
+    pub(crate) fn view(view: om_store::store::View) -> Beneath {
+        Beneath(Arc::new(ViewPages(view)))
     }
 }
 
-impl ReadPages for StoreFolder {
+/// The pages of a store's view ([`Beneath::view`]).
+struct ViewPages(om_store::store::View);
+
+impl ReadPages for ViewPages {
     fn read_page(&self, number: PageNo, hash: &Hash) -> Result<Arc<Page>, Fault> {
-        self.pages().read(number, hash)
+        self.0.read_page(number, hash)
     }
 }
 

@@ -7,8 +7,8 @@
 //! OnRecordCommit), data files, Insert from Index, Set Next Serial
 //! Value, a sort by value list and wildcard finds, the order of
 //! OnLayoutEnter and OnRecordLoad, summary fields over the window's found
-//! set, and the menu and toolbar commands that save records as PDF and
-//! Excel.
+//! set, a styled insert into a record that cannot be read, and the menu
+//! and toolbar commands that save records as PDF and Excel.
 mod common;
 
 use std::collections::BTreeMap;
@@ -75,6 +75,10 @@ struct State {
     /// So many of the next reads of unsettled saves panic (each script's
     /// end reads them).
     panics_on_unsettled: u32,
+    /// The next read of one record for calculations
+    /// (`[CalcNeed::Record { .. }]`) fails, as a provider's failed read
+    /// would.
+    fail_record_read: bool,
 }
 
 impl State {
@@ -306,6 +310,11 @@ impl DataProvider for Provider {
         Ok(Some(Arc::new(schema)))
     }
     fn calc_data(&mut self, needs: &[CalcNeed]) -> Result<CalcData, DataError> {
+        if let [CalcNeed::Record { .. }] = needs {
+            if std::mem::take(&mut self.0.lock().unwrap().fail_record_read) {
+                return Err(DataError::new("The record could not be read (test)."));
+            }
+        }
         let schema = self.calc_schema()?.expect("a calculation schema");
         let locale = Locale::en_us();
         let cx = Ctx::new(&locale, Date::from_ymd(2026, 10, 29).unwrap());
@@ -1767,6 +1776,71 @@ fn replace_with_an_inactive_name_writes_only_the_focused_field() {
         record.values[0] = Some(format!("Person {}", i + 1));
     }
     assert_eq!(state.lock().unwrap().rows, expected);
+}
+
+/// Insert Calculated Result of styled text into a saved record's field
+/// reads the record's stored runs to keep them
+/// ([#2389](https://github.com/OpenMaker-Dev/openmaker/issues/2389)).
+/// When that read fails, the step is 3 before the draft changes, and the
+/// record keeps its text. Text with no styles is appended without the
+/// read.
+#[test]
+fn a_styled_insert_is_3_when_its_record_cannot_be_read() {
+    // Insert Calculated Result [Contacts::Name; value], at the field's end.
+    let insert = |value: &str| {
+        let mut s = step(77);
+        s.set_field_spec(0, Some(field("Name")));
+        s.set_calculation(0, Some(&calc(value)));
+        s
+    };
+    let mut revert = step(51);
+    revert.flags |= flag::NO_INTERACT;
+    let report = r#"Get ( LastError ) & "|" & Contacts::Name"#;
+    let blue = vec![
+        capture_errors(),
+        insert(r#"TextColor ( "blue" ; RGB ( 0 ; 0 ; 255 ) )"#),
+        set_variable("$report", report),
+        // A styled draft would not commit on this provider: drop any, so
+        // the note reports what the insert did.
+        revert,
+        set_field("Note", "$report"),
+        step(75),
+    ];
+    // The read is set to fail here too, but a plain insert does not make
+    // it. The note reports the error alone: a calculation reading Name
+    // would make the read, and with it failing reads the stored Name, not
+    // the draft's.
+    let plain = vec![
+        capture_errors(),
+        insert(r#""blue""#),
+        set_field("Note", "Get ( LastError )"),
+        step(75),
+    ];
+    let (mut app, state) = open_with(State {
+        calc_schema: true,
+        scripts: ScriptCatalog {
+            scripts: vec![
+                script(152, "Blue append", blue),
+                script(153, "Plain append", plain),
+            ],
+            ..Default::default()
+        },
+        ..Default::default()
+    });
+    let name = |state: &Arc<Mutex<State>>| state.lock().unwrap().rows[0].values[0].clone();
+    for (script, expected, saved) in [
+        ("Blue append", "3|Ada", "Ada"),
+        ("Plain append", "0", "Adablue"),
+    ] {
+        state.lock().unwrap().fail_record_read = true;
+        run(&mut app, script);
+        wait_idle(&mut app);
+        assert_eq!(
+            (note(&state).as_deref(), name(&state).as_deref()),
+            (Some(expected), Some(saved)),
+            "{script}"
+        );
+    }
 }
 
 #[test]

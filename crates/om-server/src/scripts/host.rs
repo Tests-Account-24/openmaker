@@ -5740,11 +5740,34 @@ impl FieldSteps for ServerHost {
         let value = if target.select_all || into_container {
             value
         } else {
-            let old = self.value_of(field).unwrap_or_else(|_| Value::empty_text());
             let cx = self.cx();
-            let mut text = old.to_text(&cx).into_string();
-            text.push_str(value.to_text(&cx).as_str());
-            Value::text(text)
+            let inserted = value.to_text(&cx);
+            if inserted.is_plain() {
+                let old = self.value_of(field).unwrap_or_else(|_| Value::empty_text());
+                let mut text = old.to_text(&cx).into_string();
+                text.push_str(inserted.as_str());
+                Value::text(text)
+            } else {
+                // Text with character styles keeps them after the field's
+                // own styled text: a record's field refuses it (3,
+                // [`Self::store_value`]) rather than store the text alone,
+                // and a global keeps it (#2389). A global has its value
+                // without a current record too, read as a calculation
+                // reads it; a failed read is the step's error, before
+                // anything is stored.
+                let old = match self.value_of(field) {
+                    Err(HostError::Error(ErrorCode::RECORD_MISSING)) => self
+                        .read_field(field.occurrence, NO_RECORD, field.field, field.repetition)
+                        .map_err(|e| HostError::Error(ErrorCode(e.code())))?,
+                    old => old?,
+                };
+                // A file read that failed reads as empty: 802 before a
+                // global keeps the inserted text alone.
+                self.refuse_after_failed_read()?;
+                let mut text = old.to_text(&cx);
+                text.push(&inserted);
+                Value::Text(text)
+            }
         };
         self.store_value(field, value)?;
         // Into the focused field this is typing (s33); a refused insert

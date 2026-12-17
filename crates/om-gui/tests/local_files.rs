@@ -5040,6 +5040,10 @@ fn field_steps_rewrite_dates_and_stamps_and_duplicate_keeps_a_time_only_stamp() 
 /// does styled text an auto-entered value replaces at Commit, a replacing
 /// formula's (even of the same text) or the account name: a Set Field
 /// reading it returns 3 and leaves its field empty.
+/// Insert Calculated Result joins its styled text to the field's text,
+/// plain or styled, in the draft or stored, and a face is 3, leaving the
+/// draft, as is stored text in a color whose alpha it would not keep
+/// ([#2389](https://github.com/OpenMaker-Dev/openmaker/issues/2389)).
 #[test]
 fn set_field_saves_a_color_or_size_and_refuses_other_styles() {
     use fixture::{BODY, COUNT, NAME, NOTES, NOTES_OCCURRENCE, SETTING, TABLE, TASK};
@@ -5054,10 +5058,23 @@ fn set_field_saves_a_color_or_size_and_refuses_other_styles() {
     const COPY: u64 = 45;
     const AUTO: u64 = 46;
     const TARGET: u64 = 47;
+    const LINE: u64 = 48;
+    const MORE: u64 = 49;
+    const FAINT: u64 = 50;
+    const ZERO: u64 = 51;
     let folder = Folder::new("styled-set-field");
     let mut commit = om_scripts::ScriptStep::new(75);
     commit.flags |= om_scripts::flag::NO_INTERACT;
     let error = |name: &str| fixture::set_variable(name, "Get ( LastError )");
+    // Insert Calculated Result [Tasks::field; text], at the field's end.
+    let insert = |field, text: &str| {
+        let set = fixture::set_field(field, text);
+        let mut step = om_scripts::ScriptStep::new(77);
+        step.set_field_spec(0, set.field_spec());
+        step.set_calculation(0, set.calculation(0).as_ref());
+        step
+    };
+    let blue = r#"TextColor ( "blue" ; RGB ( 0 ; 0 ; 255 ) )"#;
     let script = fixture::script(
         1,
         "Style",
@@ -5106,6 +5123,19 @@ fn set_field_saves_a_color_or_size_and_refuses_other_styles() {
             error("$who"),
             fixture::set_field(SETTING, "Tasks::Setting"),
             error("$global"),
+            // Into plain text, then into the styled text it left.
+            fixture::set_field(LINE, r#""Plain ""#),
+            insert(LINE, blue),
+            insert(LINE, r#"TextSize ( "!" ; 24 )"#),
+            // Into the stored "Red" in red.
+            insert(MORE, blue),
+            error("$inserted"),
+            insert(MORE, r#"TextStyleAdd ( "x" ; Bold )"#),
+            error("$face"),
+            insert(FAINT, blue),
+            error("$faint"),
+            insert(ZERO, blue),
+            error("$zero"),
             commit.clone(),
             error("$saved"),
             // The saved color, read while another field's change is held.
@@ -5121,7 +5151,7 @@ fn set_field_saves_a_color_or_size_and_refuses_other_styles() {
             fixture::set_field(NOTE, r#"TextColor ( "New" ; RGB ( 255 ; 0 ; 0 ) )"#),
             commit,
             show(
-                r#"$red & "|" & $css & "|" & $again & "|" & $copy & "|" & $auto & "|" & $stored & "|" & $big & "|" & $bold & "|" & $number & "|" & $related & "|" & $restyled & "|" & $who & "|" & $global & "|" & PatternCount ( GetAsCSS ( Tasks::Setting ) ; "FF0000" ) & "|" & $saved & "|" & Get ( LastError )"#,
+                r#"$red & "|" & $css & "|" & $again & "|" & $copy & "|" & $auto & "|" & $stored & "|" & $big & "|" & $bold & "|" & $number & "|" & $related & "|" & $restyled & "|" & $who & "|" & $global & "|" & PatternCount ( GetAsCSS ( Tasks::Setting ) ; "FF0000" ) & "|" & $inserted & "|" & $face & "|" & $faint & "|" & $zero & "|" & $saved & "|" & Get ( LastError )"#,
             ),
         ],
     );
@@ -5134,6 +5164,10 @@ fn set_field_saves_a_color_or_size_and_refuses_other_styles() {
         (LOUD, "Loud"),
         (OTHER, "Other"),
         (TARGET, "Target"),
+        (LINE, "Line"),
+        (MORE, "More"),
+        (FAINT, "Faint"),
+        (ZERO, "Zero"),
     ] {
         fixture::add_field(&mut root, TABLE, id, name, 1, 1, 0, 0, 0);
     }
@@ -5175,6 +5209,48 @@ fn set_field_saves_a_color_or_size_and_refuses_other_styles() {
         &[&uint_segment(TABLE), &[8], &uint_segment(SETTING)],
         red_text(),
     );
+    // Record 1's More holds it too, under the header the record writer
+    // reads its runs with (the byte and character counts, then 5).
+    let mut more = red_text();
+    let header = [3u32, 3, 5].map(u32::to_be_bytes).concat();
+    more.put(&[&[0]], OwnedNode::leaf(Vec::new(), header.clone()));
+    root.put(
+        &[
+            &uint_segment(TABLE),
+            &[5],
+            &serial::encode(1),
+            &uint_segment(MORE),
+        ],
+        more,
+    );
+    // Its Faint holds "Red" in red at alpha 128, which a calculation reads
+    // as red alone, and Zero in an explicit size of 0 points, which a
+    // calculation reads as no size; each then a terminal run of the
+    // default style.
+    let faint = vec![0, 4, 0, 0, 0, 0, 0, 12, 255, 0, 0, 128, 0];
+    let zero = vec![0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 255, 0];
+    let plain = vec![0, 0, 0, 0, 0, 0, 0, 12, 0, 0, 0, 255, 0];
+    for (field, style) in [(FAINT, &faint), (ZERO, &zero)] {
+        let mut runs = Vec::new();
+        for word in [2u32, 0, 1, 3, 0, 2, 1, 13] {
+            runs.extend(word.to_be_bytes());
+        }
+        runs.extend(&plain);
+        runs.extend([1u32, 13].map(u32::to_be_bytes).concat());
+        runs.extend(style);
+        let mut cell = red_text();
+        cell.put(&[&[0]], OwnedNode::leaf(Vec::new(), header.clone()));
+        cell.put(&[&[0xff], &[1]], OwnedNode::leaf(Vec::new(), runs));
+        root.put(
+            &[
+                &uint_segment(TABLE),
+                &[5],
+                &serial::encode(1),
+                &uint_segment(field),
+            ],
+            cell,
+        );
+    }
     // Tasks::Name = Notes::Task (relationship 1): task 1's note is note 2,
     // "w". Note 1, task 2's, holds "Red" in red.
     fixture::add_field(&mut root, NOTES, TASK, "Task", 1, 1, 0, 0, 0);
@@ -5212,7 +5288,7 @@ fn set_field_saves_a_color_or_size_and_refuses_other_styles() {
     wait_open(&mut app);
     common::open_menu(&mut app, "Scripts");
     common::click(&mut app, "Style");
-    common::wait_for_label(&mut app, "0|1|0|3|3|1|0|3|3|3|3|3|3|1|0|0");
+    common::wait_for_label(&mut app, "0|1|0|3|3|1|0|3|3|3|3|3|3|1|0|3|3|3|0|0");
     common::click(&mut app, "OK");
     let file = om_hbam::HbamFile::open(folder.file()).unwrap();
     let rows = file.records(TABLE).unwrap();
@@ -5232,15 +5308,33 @@ fn set_field_saves_a_color_or_size_and_refuses_other_styles() {
     let plain = vec![0, 0, 0, 0, 0, 0, 0, 12, 0, 0, 0, 255, 0];
     assert_eq!(
         styled(0, NOTE),
-        ("Overdue!?".into(), vec![(0..7, red.clone()), (7..9, plain)])
+        (
+            "Overdue!?".into(),
+            vec![(0..7, red.clone()), (7..9, plain.clone())]
+        )
     );
     // The commit computed Copy and Auto with Note's styles.
     assert_eq!(styled(0, COPY), styled(0, NOTE));
     assert_eq!(styled(0, AUTO), styled(0, NOTE));
     assert!(!rows[0].cells.contains_key(&TARGET));
-    assert_eq!(styled(0, BIG), ("Big".into(), vec![(0..3, size)]));
+    assert_eq!(styled(0, BIG), ("Big".into(), vec![(0..3, size.clone())]));
     assert_eq!(styled(0, NAME), ("Plain".into(), Vec::new()));
     assert_eq!(styled(0, WHO), (fixture::ACCOUNT.into(), Vec::new()));
+    let blue = vec![0, 4, 0, 0, 0, 0, 0, 12, 0, 0, 255, 255, 0];
+    // Unformatted text in a formatted cell takes its default style.
+    assert_eq!(
+        styled(0, LINE),
+        (
+            "Plain blue!".into(),
+            vec![(0..6, plain.clone()), (6..10, blue.clone()), (10..11, size)]
+        )
+    );
+    assert_eq!(
+        styled(0, MORE),
+        ("Redblue".into(), vec![(0..3, red.clone()), (3..7, blue)])
+    );
+    assert_eq!(styled(0, FAINT), ("Red".into(), vec![(0..3, faint)]));
+    assert_eq!(styled(0, ZERO), ("Red".into(), vec![(0..3, zero)]));
     assert_eq!(styled(2, NOTE), ("New".into(), vec![(0..3, red)]));
     assert_eq!(notes[1].text(BODY).unwrap().unwrap(), "w");
     assert!(!rows[0].cells.contains_key(&LOUD));
