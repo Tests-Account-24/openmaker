@@ -14,6 +14,8 @@
 //! Claris documents `@$variable` as the variable's contents; whether
 //! FileMaker takes a repetition or a name with spaces there is unmeasured.
 
+use std::borrow::Cow;
+
 use om_calc::eval::Repetition;
 use om_calc::{Ctx, Date, Locale, Value};
 
@@ -179,18 +181,29 @@ pub fn key(reference: &str) -> Option<(String, Repetition)> {
 /// number, date or time is unmeasured. A container is `None`: what
 /// FileMaker sends for one is unmeasured too, so OpenMaker sends neither
 /// its name nor its data but refuses the request (3).
-pub fn data_text(value: &Value, locale: &Locale) -> Option<String> {
+///
+/// Stored text is borrowed, so a value is measured before any of it is
+/// copied; only a number, date, time or timestamp is formatted.
+pub fn data_text<'a>(value: &'a Value, locale: &Locale) -> Option<Cow<'a, str>> {
     // A value's text form does not depend on the day.
     let today = Date::from_day(1).expect("day 1 is a date");
     match value {
         Value::Container(_) => None,
-        other => Some(other.to_text(&Ctx::new(locale, today)).into_string()),
+        Value::Text(text)
+        | Value::InvalidDate(text)
+        | Value::NumberText(_, text)
+        | Value::DateText(_, text)
+        | Value::TimeText(_, text)
+        | Value::TimestampText(_, text) => Some(Cow::Borrowed(text.as_str())),
+        other => Some(Cow::Owned(
+            other.to_text(&Ctx::new(locale, today)).into_string(),
+        )),
     }
 }
 
 /// The bytes a reference to `value` adds to the data: (as `-d` sends it,
 /// as `--data-urlencode` sends it percent-encoded), its text
-/// ([`data_text`]) formatted once for both. A container, which is not sent,
+/// ([`data_text`]) read once for both. A container, which is not sent,
 /// counts its data, so step 160 does not copy a large one.
 pub fn data_sizes(value: &Value, locale: &Locale) -> (usize, usize) {
     if let Value::Container(container) = value {

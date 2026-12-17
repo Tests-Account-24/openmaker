@@ -32,6 +32,7 @@
 //!
 //! Shared by the desktop client and OpenMaker Server.
 
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU8, AtomicUsize, Ordering};
 use std::sync::{mpsc, Arc};
@@ -624,9 +625,10 @@ fn read_options(
     // The text `@$name` stands for, percent-encoded for `--data-urlencode`
     // (`encoded`). The runtime reads every reference that names a variable,
     // empty when it is not set; one it has no value for, or a file, cannot
-    // be sent. Each variable's text is formatted once, and each use is
-    // charged what it adds before it is copied.
-    let mut texts: HashMap<&(String, Repetition), Option<String>> = HashMap::new();
+    // be sent. Each variable's text is borrowed where it is stored or
+    // formatted once, and each use is charged what it adds before it is
+    // copied.
+    let mut texts: HashMap<&(String, Repetition), Option<Cow<str>>> = HashMap::new();
     let mut size = 0usize;
     let mut content = |source: &str, encoded: bool, out: &mut Options| {
         let Some((&key, &value)) = curl::key(source).and_then(|key| values.get_key_value(&key))
