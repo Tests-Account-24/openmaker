@@ -901,9 +901,18 @@ applies with its fill option, as in Browse.
   budget: an SVG is rasterized for the frame's printed size, and a raster
   image is decoded once and embedded once per document, whichever frames
   and pages show it.
-- A layer whose library image is missing or does not decode refuses the
-  report (error 3), as a static picture's does, where Browse leaves the
-  layer out. A frame with no area draws no image.
+- A layer whose library image is missing or does not decode refuses
+  every page that draws it, as a static picture's does. Save Records as
+  PDF and Print then refuse the whole job (error 3). Preview refuses only
+  those pages, so when the fill is on a part or object only some pages
+  print, or comes from a conditional format only some records meet, the
+  other pages still show ([page by page](preview.md)). Browse treats the
+  two cases differently. It leaves out a layer whose image is missing: no
+  library item has the key, or the item has no stream with a known
+  signature. A layer whose image has a known signature but does not
+  decode (a truncated PNG, for example) reaches egui's image painter,
+  which paints its error mark in the frame, as it does for a graphic's
+  picture that does not decode. A frame with no area draws no image.
 
 This drawing is inferred: it follows OpenMaker's Browse, whose drawing is
 itself OpenMaker's choice. FileMaker Pro's printing of image fills is

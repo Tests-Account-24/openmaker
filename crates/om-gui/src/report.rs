@@ -2446,8 +2446,12 @@ impl Pictures {
     /// read as a static picture of that frame's size ([`Pictures::get`]),
     /// from the same cache, so a raster image decodes once whatever frames
     /// show it. A layer whose image is missing or does not decode refuses
-    /// the report, as such a picture does, where Browse leaves it out; a
-    /// frame with no area draws none. `what` names the frame in a refusal.
+    /// the page, as such a picture does: PDF and Print refuse the job, and
+    /// Preview shows the pages that do not draw the layer. Browse leaves out
+    /// a missing image, but one with a known signature that does not decode
+    /// reaches `egui::Image::paint_at`, which paints egui's error mark
+    /// (`document.rs`'s `paint_box_with`). A frame with no area draws none.
+    /// `what` names the frame in a refusal.
     fn fill_images(
         &self,
         layout: &Layout,
