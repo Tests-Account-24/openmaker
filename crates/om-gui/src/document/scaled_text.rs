@@ -86,22 +86,29 @@ struct Atlas {
     /// being full, so that the same frame does not fill this one too.
     limit: f32,
     /// The glyph outlines zoomed in it, as far as known: the positions of
-    /// one outline's rasters at one zoom, 100% and zoomed, map to its index
-    /// in `rasters`, which lists the zoomed ones.
-    outlines: HashMap<(u32, [u16; 2]), usize>,
+    /// one outline's 100% rasters (`sources`) and zoomed rasters
+    /// (`targets`), at one zoom, map to its index in `rasters`, which lists
+    /// the zoomed ones. They are kept apart: a glyph zoomed is the same
+    /// glyph's raster at a larger size, which may be another text's 100%
+    /// raster and not zoomed itself.
+    sources: HashMap<(u32, [u16; 2]), usize>,
+    targets: HashMap<(u32, [u16; 2]), usize>,
     rasters: Vec<Vec<[u16; 2]>>,
 }
 
 impl Atlas {
-    /// The rasters at `a` and `b` (atlas positions, with the zoom's bits)
-    /// are of one outline, and `b` is a zoomed one if `zoomed`. epaint keys
-    /// a raster by font face, glyph, size, pixel density and subpixel
-    /// offset, so a raster's position stands for one glyph: two 100%
-    /// rasters zoomed to one raster are one outline at two offsets.
+    /// The 100% raster at `a` and the raster at `b` (atlas positions, with
+    /// the zoom's bits), zoomed if `zoomed` and else another 100% one, are
+    /// of one outline. epaint keys a raster by font face, glyph, size, pixel
+    /// density and subpixel offset, so a raster's position stands for one
+    /// glyph: two 100% rasters zoomed to one raster are one outline at two
+    /// offsets.
     fn join(&mut self, a: (u32, [u16; 2]), b: (u32, [u16; 2]), zoomed: bool) {
-        let index = match (self.outlines.get(&a), self.outlines.get(&b)) {
+        let known = (if zoomed { &self.targets } else { &self.sources }).get(&b);
+        let index = match (self.sources.get(&a), known) {
             (Some(&index), Some(&other)) if index != other => {
-                for at in self.outlines.values_mut().filter(|at| **at == other) {
+                let all = self.sources.values_mut().chain(self.targets.values_mut());
+                for at in all.filter(|at| **at == other) {
                     *at = index;
                 }
                 let moved = std::mem::take(&mut self.rasters[other]);
@@ -114,8 +121,13 @@ impl Atlas {
                 self.rasters.len() - 1
             }
         };
-        self.outlines.insert(a, index);
-        if self.outlines.insert(b, index).is_none() && zoomed {
+        self.sources.insert(a, index);
+        let known = if zoomed {
+            &mut self.targets
+        } else {
+            &mut self.sources
+        };
+        if known.insert(b, index).is_none() && zoomed {
             self.rasters[index].push(b.1);
         }
     }
@@ -179,7 +191,6 @@ pub(super) fn layout_galley(fonts: &mut FontsView<'_>, job: LayoutJob, scale: f3
         return original;
     };
     let edges = edges(&original);
-    let alike = alike(fonts, &logical_job, &original, &edges);
     // epaint drops this marker with the atlas: it names the atlas.
     let marker = fonts.layout_job(LayoutJob {
         wrap: TextWrapping {
@@ -191,16 +202,24 @@ pub(super) fn layout_galley(fonts: &mut FontsView<'_>, job: LayoutJob, scale: f3
     let data = fonts.definitions().font_data.values().next();
     let data = data.map(Arc::downgrade);
     let side = fonts.font_image_size()[0] as f32;
-    let before = fonts.font_atlas_fill_ratio();
+    let mut before = fonts.font_atlas_fill_ratio();
     let Some(atlas) = CACHE.with(|cache| {
         admit(&mut cache.borrow_mut(), &marker, data, before, |atlas| {
+            let fits = |atlas: &Atlas, used: f32| {
+                let needed = demand(&original, &edges, scale, side, atlas) / side;
+                needed == 0.0 || used + needed <= atlas.limit
+            };
+            if fits(atlas, before) {
+                return true;
+            }
             let zoom = scale.to_bits();
-            for rasters in &alike {
+            for rasters in alike(fonts, &logical_job, &original, &edges, atlas.limit) {
                 for pair in rasters.windows(2) {
                     atlas.join((zoom, pair[0]), (zoom, pair[1]), false);
                 }
             }
-            demand(&original, &edges, scale, side, atlas) / side
+            before = fonts.font_atlas_fill_ratio();
+            fits(atlas, before)
         })
     }) else {
         return original;
@@ -304,14 +323,14 @@ pub(super) fn layout_galley(fonts: &mut FontsView<'_>, job: LayoutJob, scale: f3
     logical
 }
 
-/// The atlas `marker` names, when it has room for zoomed rasters
-/// `needed` (given those in it) of its side, `used` of which is in use.
+/// The atlas `marker` names, `used` of whose side is in use, when zoomed
+/// rasters `fit` in it, given those in it and its limit.
 fn admit(
     cache: &mut Cache,
     marker: &Arc<Galley>,
     fonts: Option<Weak<FontData>>,
     used: f32,
-    needed: impl FnOnce(&mut Atlas) -> f32,
+    fit: impl FnOnce(&mut Atlas) -> bool,
 ) -> Option<u64> {
     let marker = Arc::downgrade(marker);
     let same = |atlas: &Atlas| match (&atlas.fonts, &fonts) {
@@ -354,7 +373,8 @@ fn admit(
             seen: used,
             zoomed: 0.0,
             limit: (ZOOMED_LIMIT - other).max(0.0),
-            outlines: HashMap::new(),
+            sources: HashMap::new(),
+            targets: HashMap::new(),
             rasters: Vec::new(),
         });
         cache.atlases.len() - 1
@@ -365,20 +385,25 @@ fn admit(
     if used >= 1.0 {
         return None;
     }
-    let needed = needed(atlas);
-    (needed == 0.0 || used + needed <= atlas.limit).then_some(atlas.id)
+    fit(atlas).then_some(atlas.id)
 }
 
 /// Sets of `original`'s 100% rasters (glyphs not next to a wrap, `edges`)
 /// that are one glyph at different subpixel offsets: a character's own
 /// glyph, which laying the character out alone at each offset finds. It is
 /// looked for where it saves most, for characters drawn more often than
-/// there are offsets, from more than one 100% raster.
+/// there are offsets, from more than one 100% raster, most drawn first.
+///
+/// A character laid out alone may be rasterized anew, so each is laid out
+/// only while a raster of the largest size epaint keeps still fits in the
+/// atlas below `limit` of its side: these never overflow it, and a job that
+/// is not zoomed after all keeps its 100% rasters intact.
 fn alike(
     fonts: &mut FontsView<'_>,
     job: &LayoutJob,
     original: &Galley,
     edges: &[bool],
+    limit: f32,
 ) -> Vec<Vec<[u16; 2]>> {
     let mut seen: HashMap<_, (usize, Vec<_>)> = HashMap::new();
     let (mut byte, mut section) = (0, 0);
@@ -401,22 +426,38 @@ fn alike(
         }
         byte += usize::from(row.ends_with_newline);
     }
-    let offset = (SUBPIXEL_BINS as f32 * original.pixels_per_point).recip();
-    (seen.into_iter())
+    let mut wanted: Vec<_> = (seen.into_iter())
         .filter(|(_, (count, rasters))| *count > SUBPIXEL_BINS && rasters.len() > 1)
-        .map(|((section, chr), _)| {
-            let format = &job.sections[section].format;
-            (0..SUBPIXEL_BINS)
-                .filter_map(|bin| {
-                    let mut alone = LayoutJob::default();
-                    alone.append(&chr.to_string(), bin as f32 * offset, format.clone());
-                    let galley = fonts.layout_job(alone);
-                    let glyph = galley.rows.first()?.glyphs.first()?;
-                    (glyph.chr == chr && !glyph.uv_rect.is_nothing()).then_some(glyph.uv_rect.min)
-                })
-                .collect()
-        })
-        .collect()
+        .map(|(key, (count, _))| (count, key))
+        .collect();
+    wanted.sort_unstable_by(|a, b| b.cmp(a));
+    let offset = (SUBPIXEL_BINS as f32 * original.pixels_per_point).recip();
+    // A new raster opens at most a row as tall as epaint keeps, past a
+    // texel's gap (`texture_atlas.rs`).
+    let largest = (MAX_GLYPH_SIZE + 1) as f32 / fonts.font_image_size()[0] as f32;
+    let mut found = Vec::new();
+    for (_, (section, chr)) in wanted {
+        let format = &job.sections[section].format;
+        let mut rasters = Vec::new();
+        for bin in 0..SUBPIXEL_BINS {
+            if fonts.font_atlas_fill_ratio() + largest > limit {
+                return found;
+            }
+            let mut alone = LayoutJob::default();
+            alone.append(&chr.to_string(), bin as f32 * offset, format.clone());
+            let galley = fonts.layout_job(alone);
+            // The text has the character as one glyph (`force_logical_rows`);
+            // alone, a font might shape it to more, each a raster.
+            let [glyph] = galley.rows.first().map_or(&[][..], |row| &row.glyphs[..]) else {
+                return found;
+            };
+            if glyph.chr == chr && !glyph.uv_rect.is_nothing() {
+                rasters.push(glyph.uv_rect.min);
+            }
+        }
+        found.push(rasters);
+    }
+    found
 }
 
 /// Whether each of `galley`'s glyphs, in order, is next to a line break the
@@ -475,7 +516,7 @@ fn demand(original: &Galley, edges: &[bool], scale: f32, side: f32, atlas: &Atla
             alone.push(size);
             continue;
         }
-        let key = atlas.outlines.get(&(scale.to_bits(), uv.min)).copied();
+        let key = atlas.sources.get(&(scale.to_bits(), uv.min)).copied();
         let group = groups.entry(key.ok_or(uv.min)).or_insert((0, size));
         group.0 += 1;
         group.1 = [0, 1].map(|axis| group.1[axis].max(size[axis]));
@@ -948,6 +989,41 @@ mod tests {
         );
         let mut fonts = atlas(2048);
         pass(&mut fonts.with_pixels_per_point(2.5), &[], &labels, 4.0);
+
+        // A 20-point letter zoomed 4× is the 80-point letter's 100% raster,
+        // which says nothing of what the 80-point letter takes zoomed.
+        let runs = |size| jobs(('A'..='H').map(|chr| chr.to_string().repeat(16)), size);
+        let mixed = [runs(20.0), runs(80.0)].concat();
+        let mut fonts = atlas(2048);
+        pass(&mut fonts.with_pixels_per_point(2.0), &mixed, &mixed, 4.0);
+
+        // Characters each drawn five times at two offsets, in an atlas half
+        // full of them: laying each out alone would rasterize more than
+        // fits, so the job keeps its 100% rasters, untouched.
+        let staggered = (letters().take(120))
+            .map(|chr| format!("{chr}\n {chr}\n{chr}\n {chr}\n{chr}\n"))
+            .collect();
+        let staggered = jobs([staggered], 72.0);
+        let mut fonts = atlas(2048);
+        let plain = (fonts.with_pixels_per_point(2.0)).layout_job(staggered[0].clone());
+        let (fill, before) = (fonts.font_atlas_fill_ratio(), texels(&fonts, &plain));
+        let drawn = pass(&mut fonts.with_pixels_per_point(2.0), &[], &staggered, 4.0);
+        assert!(!zoomed(&drawn[0], 4.0));
+        assert_eq!(fonts.font_atlas_fill_ratio(), fill);
+        assert!(texels(&fonts, &plain) == before, "glyphs were written over");
+    }
+
+    /// The texels of `galley`'s rasters in `fonts`' atlas.
+    fn texels(fonts: &Fonts, galley: &Galley) -> Vec<Color32> {
+        let image = fonts.texture_atlas().image();
+        (galley.rows.iter().flat_map(|row| &row.glyphs))
+            .flat_map(|glyph| {
+                let ([left, top], [right, bottom]) = (glyph.uv_rect.min, glyph.uv_rect.max);
+                (top..bottom).flat_map(move |y| {
+                    (left..right).map(move |x| image[(usize::from(x), usize::from(y))])
+                })
+            })
+            .collect()
     }
 
     /// Windows (egui viewports) have galley caches of their own but share
