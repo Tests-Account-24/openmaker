@@ -23,7 +23,9 @@
 //! that may not create records) or the window settles on a record it did
 //! not make, the layout and the Tab row stop there; so do they where the
 //! window leaves the new record later (a script trigger that commits it or
-//! goes to another record), before the next input.
+//! goes to another record), at the next refusal, input or commit once the
+//! triggers of what was entered have run, and where the commit's own
+//! triggers leave the record saved, before it is read back.
 //!
 //! The user moves between objects by clicking. Then Ctrl+Enter commits
 //! the record (the window has no Save Record button, #871), and the
@@ -782,7 +784,8 @@ fn first_item(appeared: &[(String, Rect)]) -> Option<(String, Rect)> {
 
 /// Fill `target`, drawn at `rect`, on `made`, the new record; what the
 /// user did. Input after the click that enters `target` (whose triggers
-/// run) waits for the window to be on `made` still ([`on_new`]).
+/// run) waits for the window to be on `made` still ([`on_new`]), and it
+/// returns once the input's own triggers have run.
 fn enter(
     app: &mut App,
     made: i64,
@@ -930,6 +933,9 @@ fn enter(
             app.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
             app.event(egui::Event::Text(value.clone()));
             app.run_steps(3);
+            // Its OnObjectModify may still run: what comes next (a
+            // refusal, the commit) waits for it.
+            settle(app, notes)?;
             Ok(format!("typed “{value}”"))
         }
     }
@@ -1020,22 +1026,28 @@ fn on_new(app: &App, made: i64) -> Result<(), String> {
 
 const LEFT: &str =
     "the window left the new record (a script trigger committed it or went to another record)";
+const MOVED: &str =
+    "the commit left the record it saved (a script trigger went to another record or layout)";
 
 /// Entry fills the record New Record makes, and only while the window
 /// shows it, so that a saved record's refusals are never taken for the new
 /// record's. Where the set may not create records the button is disabled:
 /// [`new_record`] says so. Where a field's trigger commits the new record
 /// and goes to a saved one, Entry stops before the next input
-/// ([`on_new`]).
+/// ([`on_new`]), once the trigger has run; where the commit's trigger goes
+/// to one, [`save`] fails.
 #[test]
 fn entry_stays_on_the_record_new_record_makes() {
     use om_data::{mock::MockProvider, DataError, DataProvider, RecordCapabilities};
     /// The mock under a set that may view record 1 but not edit it, and
-    /// create records where `create`. Last Name's OnObjectEnter on Contact
-    /// Card runs Commit Records/Requests and Go to Record [First].
+    /// create records where `create`. Last Name's trigger for `event` on
+    /// Contact Card runs Commit Records/Requests and Go to Record [First];
+    /// a save of a record takes `delay`.
     struct Set {
         mock: MockProvider,
         create: bool,
+        event: u16,
+        delay: Duration,
     }
     impl DataProvider for Set {
         fn list_files(
@@ -1061,7 +1073,7 @@ fn entry_stays_on_the_record_new_record_makes() {
                 .flat_map(|r| &mut r.layout.objects.objects);
             if let Some(last_name) = objects.into_iter().find(|o| o.id == 6) {
                 last_name.triggers.push(om_layout::ScriptTrigger {
-                    event: 1,
+                    event: self.event,
                     script: Some(1),
                     file_reference: None,
                     external: false,
@@ -1137,15 +1149,21 @@ fn entry_stays_on_the_record_new_record_makes() {
             record: i64,
             values: om_data::FieldChanges,
         ) -> Result<om_data::Record, DataError> {
+            std::thread::sleep(self.delay);
             self.mock.update_record(layout, record, values)
         }
         fn close(&mut self) {
             self.mock.close();
         }
     }
-    let open = |create: bool| {
+    let open = |create: bool, event: u16, delay: Duration| {
         let mock = MockProvider::new();
-        let provider = Box::new(Set { mock, create });
+        let provider = Box::new(Set {
+            mock,
+            create,
+            event,
+            delay,
+        });
         let mut app = Harness::builder()
             .with_size(egui::vec2(1060.0, 760.0))
             .build_eframe(move |_| OpenMakerApp::with_license_store(provider, Box::new(NoLicense)));
@@ -1164,10 +1182,13 @@ fn entry_stays_on_the_record_new_record_makes() {
         settle(&mut app, &mut Vec::new()).unwrap();
         app
     };
-    let mut app = open(true);
+    let made_on = |app: &mut App, notes: &mut Vec<String>| {
+        go_to_layout(app, "Contact Card", notes).unwrap();
+        new_record(app, notes).expect("a new record")
+    };
+    let mut app = open(true, 1, Duration::ZERO);
     let mut notes = Vec::new();
-    go_to_layout(&mut app, "Contact Card", &mut notes).unwrap();
-    let made = new_record(&mut app, &mut notes).expect("a new record");
+    let made = made_on(&mut app, &mut notes);
     let field = |label: &str| Target {
         object: 0,
         label: label.into(),
@@ -1187,7 +1208,32 @@ fn entry_stays_on_the_record_new_record_makes() {
     assert_eq!(app.state().current_new_record(), None);
     assert!(app.state().typing_refusal("First Name").is_some());
     assert_eq!(refused(&app, made, &first), Err(LEFT.into()));
-    let mut app = open(false);
+    // Saves take 150 ms. A commit no trigger moves stays on its record.
+    let mut app = open(true, 3, Duration::from_millis(150));
+    let made = made_on(&mut app, &mut notes);
+    let rect = find(&mut app, &first, 0).expect("First Name");
+    let entered = enter(&mut app, made, &first, rect, Path::new(""), &mut notes);
+    assert_eq!(entered, Ok("typed “Typed First Name”".into()));
+    assert_eq!(save(&mut app, &mut notes), Ok(()));
+    assert_eq!(app.state().current_record().map(|(_, id)| id), Some(made));
+    // Last Name's OnObjectModify, whose commit takes those 150 ms: typing
+    // returns while it runs. Entry waits for it before the next refusal or
+    // the commit, and then sees the window on record 1.
+    let made = made_on(&mut app, &mut notes);
+    let rect = find(&mut app, &last, 0).expect("Last Name");
+    let entered = enter(&mut app, made, &last, rect, Path::new(""), &mut notes);
+    assert_eq!(entered, Ok("typed “Typed Last Name”".into()));
+    assert_eq!(on_new(&app, made), Err(LEFT.into()));
+    // OnObjectExit runs on the commit itself: the save stops, since what
+    // the window then shows is record 1's.
+    let mut app = open(true, 2, Duration::ZERO);
+    let made = made_on(&mut app, &mut notes);
+    let rect = find(&mut app, &last, 0).expect("Last Name");
+    let entered = enter(&mut app, made, &last, rect, Path::new(""), &mut notes);
+    assert_eq!(entered, Ok("typed “Typed Last Name”".into()));
+    assert_eq!(on_new(&app, made), Ok(()));
+    assert_eq!(save(&mut app, &mut notes), Err(MOVED.into()));
+    let mut app = open(false, 1, Duration::ZERO);
     assert_eq!(
         new_record(&mut app, &mut Vec::new()),
         Err("New Record is unavailable: its button is disabled".into())
@@ -1214,8 +1260,11 @@ fn refused(app: &App, made: i64, target: &Target) -> Result<Option<String>, Stri
 
 /// Save the record as a user does without leaving it: Ctrl+Enter (the
 /// window shows no bar for unsaved changes, as FileMaker Pro shows none,
-/// #871).
+/// #871). A commit whose triggers leave the record (OnObjectExit, Go to
+/// Record ...) is an error: what the window then shows is not the record
+/// saved.
 fn save(app: &mut App, notes: &mut Vec<String>) -> Result<(), String> {
+    let saving = app.state().current_record();
     if app.state().record_edit_state().is_some() {
         app.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Enter);
         app.run_steps(3);
@@ -1224,10 +1273,13 @@ fn save(app: &mut App, notes: &mut Vec<String>) -> Result<(), String> {
         })?;
     }
     settle(app, notes)?;
-    match app.state().error() {
-        Some(error) => Err(format!("Commit: {error}")),
-        None => Ok(()),
+    if let Some(error) = app.state().error() {
+        return Err(format!("Commit: {error}"));
     }
+    if app.state().current_record() != saving {
+        return Err(MOVED.into());
+    }
+    Ok(())
 }
 
 /// Each target's place among the objects of its name, to find its node
@@ -1311,6 +1363,7 @@ fn tab_row(copy: &Path, plan: &Plan, (a, b): (usize, usize), find_mode: bool) ->
         app.event(egui::Event::Text("Lee".into()));
         app.run_steps(3);
         sent = true;
+        settle(&mut app, &mut notes)?;
         if made.is_some() {
             on_made(&app)?;
             save(&mut app, &mut notes)?;

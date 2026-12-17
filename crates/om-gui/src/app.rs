@@ -1454,6 +1454,13 @@ impl OpenMakerApp {
             .then_some(record)
     }
 
+    /// The window's layout and current record ids, whether the record is
+    /// new or saved. For tests and agents.
+    pub fn current_record(&self) -> Option<(u32, i64)> {
+        let session = self.w.session.as_ref()?;
+        Some((session.layout?, session.current_record()?.1.id))
+    }
+
     /// Whether the window has settled: a file is open, its layout and
     /// records have loaded, the data its calculations, portals and their
     /// rows' records read is in (`Calculations::awaiting_data`), no portal
