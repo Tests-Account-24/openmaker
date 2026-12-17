@@ -1510,8 +1510,10 @@ there. A popover Form view's rest opens paints over the parts in turn, at
 the zoom and clipped to the document's area rather than to the space
 between the parts, so its controls stay within reach
 (`zoom::show_raised`); the wheel or a trackpad over it scrolls its own
-portals, and the layout by what they leave at their ends, a frame later
-than without navigation parts.
+portals, and, while the pointer is over the popover between the
+navigation parts, the layout by what they leave at their ends, a frame
+later than without navigation parts; over a navigation part the rest is
+dropped.
 The layout scrolls on as far as that popover reaches, and where the zoom
 puts its top above the top parts it moves down by that much; its fields
 scroll with the layout's for Scroll Window [To Selection]. A popover goes
