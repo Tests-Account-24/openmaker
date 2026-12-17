@@ -1480,9 +1480,12 @@ pub struct RecordPlan {
     /// Directed reads over the same pair of keys that ordinary reads
     /// compare both of, unmeasured
     /// ([#1444](https://github.com/OpenMaker-Dev/openmaker/issues/1444)),
-    /// and why. They are not read ahead; a formula reading one is refused
-    /// (3) when it is evaluated ([`Self::unmeasured_read`]).
-    unmeasured_reads: BTreeMap<(u64, u64), String>,
+    /// with this table's second key and why. They are not read ahead; a
+    /// formula reading one is refused (3) when it is evaluated
+    /// ([`Self::unmeasured_read`]). The second key is not one of its
+    /// dependencies: a change of it is checked once the row has settled
+    /// (`compute_inner`).
+    unmeasured_reads: BTreeMap<(u64, u64), (u64, String)>,
     /// Plain fields whose text would be evaluated by global auto-entry.
     /// This plan supports only creation where these fields start empty.
     blank_evaluate_inputs: BTreeSet<u64>,
@@ -3709,8 +3712,8 @@ impl RecordPlan {
                     if hop.first_key_only {
                         first_key_only.insert((context, *occurrence));
                     }
-                    if let Some(reason) = hop.unmeasured {
-                        unmeasured_reads.insert((context, *occurrence), reason);
+                    if let Some(unmeasured) = hop.unmeasured {
+                        unmeasured_reads.insert((context, *occurrence), unmeasured);
                     }
                     if let Some((group, key, mode)) = hop.grouped_keys {
                         grouped_self_joins.insert((id, group, key, mode));
@@ -4481,15 +4484,25 @@ impl RecordPlan {
                 .any(|id| validators.contains(id)))
     }
 
+    /// The second key and the reason of each read of `expression` through
+    /// [`Self::unmeasured_reads`].
+    fn unmeasured_reads_of<'a>(
+        &'a self,
+        expression: &'a Expression,
+    ) -> impl Iterator<Item = &'a (u64, String)> + 'a {
+        let context = expression.formula.occurrence();
+        expression
+            .related
+            .iter()
+            .filter_map(move |(occurrence, _)| self.unmeasured_reads.get(&(context?, *occurrence)))
+    }
+
     /// Why evaluating `expression` is refused: it reads through one of
     /// [`Self::unmeasured_reads`].
-    fn unmeasured_read(&self, expression: &Expression) -> Option<&str> {
-        let context = expression.formula.occurrence()?;
-        expression.related.iter().find_map(|(occurrence, _)| {
-            self.unmeasured_reads
-                .get(&(context, *occurrence))
-                .map(String::as_str)
-        })
+    fn unmeasured_read<'a>(&'a self, expression: &'a Expression) -> Option<&'a str> {
+        self.unmeasured_reads_of(expression)
+            .next()
+            .map(|(_, reason)| reason.as_str())
     }
 
     /// Use the same predicates for dependencies, prefetch, index narrowing
@@ -7447,6 +7460,48 @@ impl RecordPlan {
                 session.settled.insert(previous);
             }
         }
+        // An auto-entry reading through one of `unmeasured_reads` is
+        // evaluated, and so refused, on a change of either key: on an empty
+        // field, with a key filled. The second key is not a dependency, so
+        // the field's turn above saw neither its change nor its value
+        // ([#1444](https://github.com/OpenMaker-Dev/openmaker/issues/1444)).
+        for (id, field) in &self.fields {
+            let Some(expression) = field.expression.as_ref() else {
+                continue;
+            };
+            let Some(reason) = self.unmeasured_read(expression) else {
+                continue;
+            };
+            let uses_self = field.auto_enter_self != AutoEntrySelf::Unused;
+            if entry.skip_auto_enter
+                || entry.keeps_calculated(changes, *id, uses_self)
+                || evaluated.contains(id)
+                || deferred.contains(id)
+                || preview.is_some_and(|needed| !needed.contains(id))
+                || row.get(id).is_some_and(|value| !value.is_empty())
+            {
+                continue;
+            }
+            let keys: BTreeSet<u64> = self
+                .unmeasured_reads_of(expression)
+                .map(|(key, _)| *key)
+                .chain(expression.dependencies.iter().copied())
+                .collect();
+            let filled = |key: &u64| row.get(key).is_some_and(|value| !value.is_empty());
+            let changed = mode == WriteMode::Create || keys.iter().any(|key| dirty.contains(key));
+            let unknown = keys.iter().any(|key| deferred.contains(key));
+            if !unknown && !(changed && keys.iter().any(filled)) {
+                continue;
+            }
+            if !validate {
+                deferred.insert(*id);
+                continue;
+            }
+            return Err(DataError::with_code(
+                error::UNAVAILABLE,
+                format!("Field {}: {reason}", field.name),
+            ));
+        }
         // Validation (script oracle s17 against FileMaker Server's engine;
         // Claris: "In a repeating field, FileMaker Pro validates each
         // repetition individually"): not empty holds when any repetition
@@ -10029,9 +10084,10 @@ fn compile_stored_evaluate_text(
 
 struct RelatedWriteHop {
     first_key_only: bool,
-    /// Why the formula cannot be evaluated, where the write would select
-    /// by the first key but reads compare both.
-    unmeasured: Option<String>,
+    /// This table's second key and why the formula cannot be evaluated,
+    /// where the write would select by the first key but reads compare
+    /// both. The key is not among [`Self::match_fields`].
+    unmeasured: Option<(u64, String)>,
     match_fields: Vec<u64>,
     /// The equality and inequality keys of the measured self-join.
     grouped_keys: Option<(u64, u64, GroupedAutoEntry)>,
@@ -10143,15 +10199,21 @@ fn related_hop(
     // The write selected by the first key in the rest of the trial's
     // shape too, the relationship stored in reverse or a first key with
     // other options, where reads compare both keys. Until FileMaker is
-    // measured the table stays writable, with both keys as dependencies,
-    // and the auto-entry is refused (3) only when it is evaluated.
+    // measured the table stays writable, and the auto-entry is refused (3)
+    // only when a change of either key evaluates it. The second key does
+    // not join its dependencies, which order the evaluation: it may be
+    // computed from the field itself, which never gets a value here.
     let unmeasured =
         if by_first_key && !first_key_only && schema.has_global_second_key(context, occurrence) {
             let name = |id| to_table.fields.get(&id).map_or("?", |f| f.name.as_str());
             let (to, read, gate) = (&to.name, name(field), name(hop.predicates[1].right));
-            Some(format!(
-                "auto-entry of {to}::{read} through the related global match field {to}::{gate} \
-                 is unsupported for this relationship until FileMaker is measured."
+            Some((
+                hop.predicates[1].left,
+                format!(
+                    "auto-entry of {to}::{read} through the related global match field \
+                     {to}::{gate} is unsupported for this relationship until FileMaker is \
+                     measured."
+                ),
             ))
         } else {
             None
@@ -10192,9 +10254,6 @@ fn related_hop(
             return Err("auto-entry through an unequal self-join needs stored text match fields.");
         }
         matches.push(predicate.left);
-    }
-    if unmeasured.is_some() {
-        matches.push(hop.predicates[1].left);
     }
     Ok(RelatedWriteHop {
         first_key_only,
@@ -14605,30 +14664,55 @@ mod tests {
             .push(field(5, FieldKind::Normal, DataType::Text, 0, 0, 0));
         let mut replacing = noted.clone();
         replacing.fields[0] = field(1, FieldKind::Normal, DataType::Text, 0, 0x80, 0);
-        for (table, file) in [(&noted, &reversed), (&replacing, &file)] {
-            let plan = RecordPlan::from_desktop_file_schema(table, &tree, file, true).unwrap();
+        // Field3 computed from Field2, or from Field4 itself: the second key
+        // orders nothing, since the auto-entry never gets a value.
+        let mut cyclic = KeyTree::default();
+        let number = reference(4);
+        for (id, code) in [(&[3][..], &number), (&[4][..], &price)] {
+            for (key, value) in [(&[4][..], CONTEXT), (&[6][..], code.as_slice())] {
+                let path = [&[0x80, 2][..], &[3], &[5], id, &[5], key].map(KeySegment);
+                cyclic
+                    .insert(&path, om_hbam::slot::ChunkKind::Leaf, Some(value))
+                    .unwrap();
+            }
+        }
+        // (Field4 saved, the edit, saved or refused). A change of either
+        // key evaluates the auto-entry while a key is filled; the Number
+        // keeps its value.
+        let rows = [
+            ("316", (5, "Note"), true),
+            ("", (5, "Note"), true),
+            ("316", (1, "K2"), true),
+            ("", (1, "K2"), false),
+            ("", (2, "Other"), false),
+            ("", (1, ""), false),
+        ];
+        let cyclic_rows = [
+            ("316", (5, "Note"), true),
+            ("", (1, "K2"), false),
+            ("", (1, ""), true),
+        ];
+        for (table, file, (tree, from_number), rows) in [
+            (&noted, &reversed, (&tree, false), &rows[..]),
+            (&replacing, &file, (&tree, false), &rows[..]),
+            (&noted, &reversed, (&cyclic, true), &cyclic_rows[..]),
+        ] {
+            let plan = RecordPlan::from_desktop_file_schema(table, tree, file, true).unwrap();
             let saved = |price: &str| {
+                let second = if from_number { price } else { "Match" };
                 BTreeMap::from([
                     (1, "K1".to_owned()),
                     (2, "Match".to_owned()),
-                    (3, "Match".to_owned()),
+                    (3, second.to_owned()),
                     (4, price.to_owned()),
                 ])
             };
-            // (Field4 saved, the edit, saved or refused). A change of
-            // either key is a dependency; the Number keeps its value.
-            for (price, change, saves) in [
-                ("316", (5, "Note"), true),
-                ("", (5, "Note"), true),
-                ("316", (1, "K2"), true),
-                ("", (1, "K2"), false),
-                ("", (2, "Other"), false),
-            ] {
+            for &(price, change, saves) in rows {
                 let changes = BTreeMap::from([(change.0, Some(change.1.to_owned()))]);
                 let written = write_in(&plan, WriteMode::Update, &saved(price), &changes);
                 if saves {
                     let written = written.unwrap();
-                    assert_eq!(decoded(&written, change.0).as_deref(), Some(change.1));
+                    assert_eq!(decoded(&written, change.0).unwrap_or_default(), change.1);
                     assert!(!written.values.contains_key(&4));
                     continue;
                 }
