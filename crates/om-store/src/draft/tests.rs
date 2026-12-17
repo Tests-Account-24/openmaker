@@ -2047,6 +2047,7 @@ fn review_versions() -> Vec<ReviewVersion> {
     let outside = "a key outside its separators";
     let beyond = "a separator outside its page's range";
     let del = |p: &str| Edit::delete(path_of(p));
+    let put = |p: &str| Edit::leaf(path_of(p), vec![1]);
     // (a): the root [A | B] under `q`; A's second leaf, `q
     // q/m`, lies outside the range the root gives A; B holds the same
     // keys in its range, and `q/x`. The delete of `q` empties B, A takes
@@ -2162,6 +2163,123 @@ fn review_versions() -> Vec<ReviewVersion> {
             vec![del("c")],
             "ok: a n",
             (vec![1], beyond),
+            false,
+        ),
+        // A join takes in a leaf below its separator (S1).
+        (
+            "2, S1: a join takes in a leaf below its separator",
+            index_of(vec![leaf_of(&["~a"]), leaf_of(&["~c", "~e"])], &["~d"]),
+            vec![del("~a")],
+            "ok: cx4201 ex4201",
+            (vec![1], outside),
+            false,
+        ),
+        // The backward search steps back into a leaf below its separator,
+        // which the delete then drops whole unread (S3).
+        (
+            "2, S3: the backward search steps into a leaf below its separator",
+            index_of(
+                vec![leaf_of(&["a", "k"]), leaf_of(&["k/b"]), leaf_of(&["z"])],
+                &["k/c", "k/d"],
+            ),
+            vec![del("k")],
+            "ok: a z",
+            (vec![1], outside),
+            false,
+        ),
+        // Spilled separators out of order around a leaf the draft
+        // shares: both leaves lie in their ranges, and the second begins
+        // before the first ends (S5, S12).
+        (
+            "2, S5: spilled separators out of order around a shared leaf",
+            index_of(
+                vec![leaf_of(&["~c"]), leaf_of(&["~m"]), leaf_of(&["~ba"])],
+                &["~y", "~b"],
+            ),
+            vec![put("a"), put("~bz")],
+            "ok, and the new version does not read: ",
+            (vec![2], NOT_FOLLOWING_TEXT),
+            true,
+        ),
+        // A later edit's search steps from a leaf the entry copied into
+        // one it has not, below the root it copied, which lies below its
+        // separator: held to the range the version gave it there.
+        (
+            "2: a later edit's search below the copied root",
+            index_of(vec![leaf_of(&["a", "l"]), leaf_of(&["c"])], &["m"]),
+            vec![put("b"), put("lz")],
+            "ok, and the new version does not read: ",
+            (vec![1], outside),
+            false,
+        ),
+        // The edge a join widens, through an index page an earlier put of
+        // the entry copied.
+        (
+            "2: 1(b) a level down the edge, which a put copied",
+            index_of(
+                vec![
+                    index_of(
+                        vec![
+                            above(leaf_of(&["a"])),
+                            index_of(vec![leaf_of(&["p", "pz"]), leaf_of(&["q/m"])], &["q/m"]),
+                        ],
+                        &["p"],
+                    ),
+                    above(above(leaf_of(&["q"]))),
+                ],
+                &["q"],
+            ),
+            vec![put("pm"), del("q")],
+            "ok: a p pm pz q/m",
+            (vec![0, 1], beyond),
+            false,
+        ),
+        // The edge two levels down, through pages the entry has not copied.
+        (
+            "2: 1(b) two levels down the edge",
+            index_of(
+                vec![
+                    index_of(
+                        vec![
+                            above(above(leaf_of(&["a"]))),
+                            index_of(
+                                vec![
+                                    above(leaf_of(&["p"])),
+                                    index_of(vec![leaf_of(&["pp"]), leaf_of(&["q/m"])], &["q/m"]),
+                                ],
+                                &["pp"],
+                            ),
+                        ],
+                        &["p"],
+                    ),
+                    above(above(above(leaf_of(&["q"])))),
+                ],
+                &["q"],
+            ),
+            vec![del("q")],
+            "ok: a p pp q/m",
+            (vec![0, 1, 1], beyond),
+            false,
+        ),
+        // Every separator down the edge, not only the last: spilled
+        // separators out of order, the first past the separator the join
+        // removes, the last below it; the first leaf holds `~n`, which
+        // the version held past the root's `~m`.
+        (
+            "2: 1(b) a separator past the fence before the last",
+            index_of(
+                vec![
+                    index_of(
+                        vec![leaf_of(&["a", "~n"]), leaf_of(&["~x"]), leaf_of(&["~c"])],
+                        &["~y", "~b"],
+                    ),
+                    above(leaf_of(&["~q"])),
+                ],
+                &["~m"],
+            ),
+            vec![del("~q")],
+            "ok, and the new version does not read: ",
+            (vec![0], beyond),
             false,
         ),
     ]
