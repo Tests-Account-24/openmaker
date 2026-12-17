@@ -19,7 +19,9 @@
 //! A field of the layout's own record that Browse refuses typing in on the
 //! new record (a record the set may view but not edit, or not view) is not
 //! filled, and not counted as failing: that FileMaker Pro refuses it too is
-//! inferred (session-identity.md 2.5).
+//! inferred (session-identity.md 2.5). Where New Record is disabled (a set
+//! that may not create records) or the window settles on a record it did
+//! not make, the layout and the Tab row stop there.
 //!
 //! The user moves between objects by clicking. Then Ctrl+Enter commits
 //! the record (the window has no Save Record button, #871), and the
@@ -960,28 +962,120 @@ fn measure(copy: &Path, plan: &Plan, png: &Path) -> (Vec<Row>, Option<String>) {
     (rows, error)
 }
 
-/// The toolbar's New Record, until the new record is shown.
+/// The toolbar's New Record, until the new record is shown. A disabled
+/// button (the set may not create records), and a window that settles on
+/// a record New Record did not make, are errors: the layout's and the Tab
+/// row's, not the objects' refusals, which are the new record's only.
 fn new_record(app: &mut App, notes: &mut Vec<String>) -> Result<(), String> {
     let new = app
         .query_all(By::new().role(Role::Button).label("New Record"))
         .min_by(|a, b| a.rect().min.y.total_cmp(&b.rect().min.y))
         .ok_or("no New Record button")?;
+    if new.accesskit_node().is_disabled() {
+        return Err("New Record is unavailable: its button is disabled".into());
+    }
     new.click();
     app.run_steps(3);
     // The record is created on the host first; then it is shown.
     wait(app, "the new record", |app| {
         app.state().error().is_some()
-            || (app.state().record_edit_state() != Some(true)
+            || (app.state().current_record_is_new()
+                && app.state().record_edit_state() != Some(true)
                 && app
                     .query_by_role_and_label(Role::TextInput, "Record Number")
                     .and_then(|n| n.value())
                     .is_some_and(|n| !n.is_empty()))
     })?;
     settle(app, notes)?;
-    match app.state().error() {
-        Some(error) => Err(format!("New Record: {error}")),
-        None => Ok(()),
+    if let Some(error) = app.state().error() {
+        return Err(format!("New Record: {error}"));
     }
+    if !app.state().current_record_is_new() {
+        return Err("New Record: the window settled on a record it did not make".into());
+    }
+    Ok(())
+}
+
+/// Entry fills the record New Record makes. Where the set may not create
+/// records the button is disabled: [`new_record`] says so, rather than
+/// leave the window on a saved record whose refusals Entry would take for
+/// the new record's.
+#[test]
+fn new_record_makes_a_record_or_fails() {
+    use om_data::{mock::MockProvider, DataError, DataProvider, RecordCapabilities};
+    /// The mock, under a set that may edit and delete records but not
+    /// create them.
+    struct NoCreate(MockProvider);
+    impl DataProvider for NoCreate {
+        fn list_files(
+            &mut self,
+            host: &str,
+            port: u16,
+        ) -> Result<Vec<om_data::HostedFile>, DataError> {
+            self.0.list_files(host, port)
+        }
+        fn open(&mut self, connection: &om_data::Connection) -> Result<(), DataError> {
+            self.0.open(connection)
+        }
+        fn layouts(&mut self) -> Result<Vec<om_data::LayoutInfo>, DataError> {
+            self.0.layouts()
+        }
+        fn layout_geometry(
+            &mut self,
+            layout: u32,
+        ) -> Result<Option<om_data::LayoutGeometry>, DataError> {
+            self.0.layout_geometry(layout)
+        }
+        fn records(
+            &mut self,
+            layout: u32,
+            offset: u64,
+            limit: u32,
+        ) -> Result<om_data::RecordPage, DataError> {
+            self.0.records(layout, offset, limit)
+        }
+        fn can_write_records(&self) -> bool {
+            true
+        }
+        fn record_capabilities(&mut self, _: u32) -> Result<RecordCapabilities, DataError> {
+            Ok(RecordCapabilities {
+                update: true,
+                delete: true,
+                ..Default::default()
+            })
+        }
+        fn close(&mut self) {
+            self.0.close();
+        }
+    }
+    let open = |provider: Box<dyn DataProvider>| {
+        let mut app = Harness::builder()
+            .with_size(egui::vec2(1060.0, 760.0))
+            .build_eframe(move |_| OpenMakerApp::with_license_store(provider, Box::new(NoLicense)));
+        wait(&mut app, "Open Network File", |app| {
+            app.query_by_role_and_label(Role::TextInput, "Path")
+                .is_some()
+        })
+        .unwrap();
+        replace(&mut app, "Path", "fmnet:/fms.example.com/Contacts.fmp12");
+        replace(&mut app, "Account Name", "admin");
+        app.get_by_label("Password").focus();
+        app.step();
+        app.event(egui::Event::Text("secret".into()));
+        app.get_by_label("Open").click();
+        wait(&mut app, "the file", |app| app.state().is_open()).unwrap();
+        settle(&mut app, &mut Vec::new()).unwrap();
+        app
+    };
+    let mut app = open(Box::new(MockProvider::new()));
+    new_record(&mut app, &mut Vec::new()).expect("a new record");
+    assert!(app.state().current_record_is_new());
+    let mut app = open(Box::new(NoCreate(MockProvider::new())));
+    assert_eq!(
+        new_record(&mut app, &mut Vec::new()),
+        Err("New Record is unavailable: its button is disabled".into())
+    );
+    assert!(!app.state().current_record_is_new());
 }
 
 /// Why Browse refuses typing in `target` on the window's current record, a

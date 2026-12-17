@@ -800,7 +800,7 @@ fn field_card(
     // only so (#562, #571). The list's items are not read (there are no
     // records here): a list that is empty or cannot be read, which both
     // refusals also refuse, is not caught, in saved rows or the creation
-    // row.
+    // row, except by `list_pick` below.
     let choice = || {
         if related_kept {
             om_data::choice::related_availability(object, true)
@@ -808,6 +808,26 @@ fn field_card(
             om_data::choice::availability(object, alias, portal, may_change)
         }
         .map_err(|e| e.message())
+    };
+    // Whether drop-down list `object` offers an item to pick, as Browse
+    // reads its list (`Calculations::option_values`, `items_refusal`): one
+    // this file defines and the set shows (`choice::value_list`), that
+    // OpenMaker reads, with items. Custom values are read here as Browse
+    // reads them. A field's values need records, which there are not
+    // here: a pick from such a list is unverified, and not counted.
+    let list_pick = || -> Result<(), String> {
+        let list = om_data::choice::value_list(schema, object).map_err(|e| e.message())?;
+        if matches!(list.source, om_data::meta::ValueSource::Field { .. }) {
+            return Err(
+                "Its items are a field's values, which the scorecard does not read.".into(),
+            );
+        }
+        let source = om_data::host::MemorySource::default();
+        let today = om_data::host::session::today(0);
+        let file = om_data::host::FileCalc::new(schema, &source, today);
+        let context = om_data::calc::eval::Context::new();
+        let items = om_data::choice::choices(&file, list, &context).map(Arc::new);
+        crate::document::items_refusal(&items).map_or(Ok(()), Err)
     };
     // A container of the portal's occurrence in a portal row, saved or the
     // creation row (#584, `select_related_container`): a click selects it
@@ -845,10 +865,21 @@ fn field_card(
         // not read the record's access, and `apply_option_wait` writes the
         // pick. On a record the set may only view the save is then refused
         // with 200 ([#2428](https://github.com/OpenMaker-Dev/openmaker/issues/2428)).
-        if (list_control || date_calendar) && choice().is_ok() {
-            Ok(())
+        // A list must offer an item; a calendar offers days.
+        let pick = if list_control {
+            choice().and_then(|()| list_pick())
+        } else if date_calendar {
+            choice()
         } else {
-            Err(refusal.message().to_owned())
+            Err(String::new())
+        };
+        match pick {
+            Ok(()) => Ok(()),
+            Err(why) if why.is_empty() => Err(refusal.message().to_owned()),
+            Err(why) => Err(format!(
+                "{} A pick is not counted. {why}",
+                refusal.message()
+            )),
         }
     } else if (!portal && may_change) || related_edits {
         Ok(())
@@ -1204,14 +1235,16 @@ fn later_repetitions_score_as_browse_edits_them() {
 /// ([#2405](https://github.com/OpenMaker-Dev/openmaker/issues/2405)),
 /// through a layout whose records it makes view only, and in a field it
 /// gives view-only access. The scorecard refuses the field there as "view
-/// only", but Browse lets the user pick in a drop-down list or a Date
-/// field's calendar the set lets them change. Entry, which adds a record,
-/// plans the field without the first record's own access.
+/// only", but Browse lets the user pick in a drop-down list whose list
+/// offers an item, or a Date field's calendar, the set lets them change.
+/// Entry, which adds a record, plans the field without the first record's
+/// own access.
 #[test]
 fn fields_the_page_withholds_or_makes_view_only_score_refused() {
     use om_data::host::privilege_set::{
         AccessLevel, Actions, Allow, CustomRules, ItemAccess, MenuCommands, Quad, TableRules,
     };
+    use om_data::meta::ValueSource;
     use om_data::{EditRefusal, NoAccess};
     const TASKS: u64 = 0x8001;
     const NOTES: u64 = 0x8002;
@@ -1287,6 +1320,29 @@ fn fields_the_page_withholds_or_makes_view_only_score_refused() {
         update: true,
         related: [(notes, [TEXT].into())].into(),
         ..Default::default()
+    };
+    // A custom set giving every table and field full access, and these
+    // layouts and value lists.
+    let custom = |layouts: ItemAccess, value_lists: ItemAccess| {
+        om_data::host::security::SetAccess::Custom(Box::new(CustomRules {
+            default: TableRules {
+                actions: Actions {
+                    create: Allow::Yes,
+                    view: Allow::Yes,
+                    edit: Allow::Yes,
+                    delete: Allow::Yes,
+                },
+                fields: AccessLevel::Modifiable,
+                field_levels: Default::default(),
+            },
+            tables: Default::default(),
+            layouts,
+            scripts: ItemAccess::default(),
+            value_lists,
+            prints: true,
+            exports: true,
+            menus: MenuCommands::All,
+        }))
     };
     let field_with = |object: &LayoutObject,
                       schema: &CalcSchema,
@@ -1392,25 +1448,68 @@ fn fields_the_page_withholds_or_makes_view_only_score_refused() {
     );
     // A drop-down list, and a Date field's drop-down calendar, take a pick
     // on the view-only record past the refusal of typing (`apply_option_wait`
-    // writes it; the save is refused, #2428). A calendar of a Text field
-    // does not open, and through a view-only layout the list is refused
-    // too: both input paths refuse.
-    let shown_as = |display_type: u32| {
+    // writes it; the save is refused, #2428), where the list offers an
+    // item, as list 1 does. A list without items (2), a field's values (3,
+    // not read here), no list (0) and a list the set hides offer none. A
+    // calendar of a Text field does not open, and through a view-only
+    // layout the list is refused too: both input paths refuse.
+    let shown_as = |display_type: u32, value_list_key: u64| {
         let mut object = name.clone();
         if let Some(field) = object.field_obj.as_mut() {
             field.display_type = display_type;
+            field.value_list_key = value_list_key;
         }
         object
     };
-    let (list, calendar) = (shown_as(1), shown_as(6));
+    let value_list = |id: u64, source: ValueSource| om_data::meta::ValueList {
+        id,
+        name: format!("List {id}"),
+        source,
+        options: 0,
+        sort_locale: 0,
+        separator: " ".into(),
+    };
+    let mut listed = schema.clone();
+    listed.add_value_list(value_list(1, ValueSource::Custom(vec!["Open".into()])));
+    listed.add_value_list(value_list(2, ValueSource::Custom(Vec::new())));
+    let names = om_data::specs::SpecField {
+        occurrence: Some(tasks),
+        field: NAME,
+        repetition: 1,
+    };
+    listed.add_value_list(value_list(
+        3,
+        ValueSource::Field {
+            primary: names,
+            secondary: None,
+            start: None,
+        },
+    ));
+    let mut hidden = listed.clone();
+    let every_layout = ItemAccess {
+        default: Some(Quad(0xff)),
+        items: Default::default(),
+    };
+    hidden.authenticated_account.set_access = Some(custom(every_layout, ItemAccess::default()));
+    let (list, calendar) = (shown_as(1, 1), shown_as(6, 0));
     let mut dated = schema.clone();
     dated.add_field(TASKS, def(NAME, "Name", ValueType::Date));
     let picked = (true, Some("view only"), None);
-    assert_eq!(card(&list, &schema, view_only.clone()), picked);
+    assert_eq!(card(&list, &listed, view_only.clone()), picked);
     assert_eq!(card(&calendar, &dated, view_only.clone()), picked);
+    for (key, schema) in [(2, &listed), (3, &listed), (0, &listed), (1, &hidden)] {
+        let offers_none = card(&shown_as(1, key), schema, view_only.clone());
+        assert_eq!(offers_none, refused, "list {key}");
+    }
+    let detail = |key: u64, schema: &CalcSchema| {
+        let card = field_with(&shown_as(1, key), schema, view_only.clone(), &capabilities);
+        card.detail.unwrap_or_default()
+    };
+    assert!(detail(3, &listed).ends_with("which the scorecard does not read."));
+    assert!(detail(1, &hidden).ends_with("(error 9)."));
     assert_eq!(card(&calendar, &schema, view_only.clone()), refused);
     assert_eq!(
-        card_with(&list, &schema, view_only.clone(), &through_view_only),
+        card_with(&list, &listed, view_only.clone(), &through_view_only),
         refused
     );
     // Entry plans a new record: the first record's own access is left out,
@@ -1426,30 +1525,11 @@ fn fields_the_page_withholds_or_makes_view_only_score_refused() {
     // The set shows layout 1 but gives its records no access (the quad of
     // `calc::tests::a_layout_whose_records_have_no_access_is_masked`), and
     // every table and field full access.
-    schema.authenticated_account.set_access = Some(om_data::host::security::SetAccess::Custom(
-        Box::new(CustomRules {
-            default: TableRules {
-                actions: Actions {
-                    create: Allow::Yes,
-                    view: Allow::Yes,
-                    edit: Allow::Yes,
-                    delete: Allow::Yes,
-                },
-                fields: AccessLevel::Modifiable,
-                field_levels: Default::default(),
-            },
-            tables: Default::default(),
-            layouts: ItemAccess {
-                default: None,
-                items: [(vec![1], Quad(0xd7))].into(),
-            },
-            scripts: ItemAccess::default(),
-            value_lists: ItemAccess::default(),
-            prints: true,
-            exports: true,
-            menus: MenuCommands::All,
-        }),
-    ));
+    let layout_1 = ItemAccess {
+        default: None,
+        items: [(vec![1], Quad(0xd7))].into(),
+    };
+    schema.authenticated_account.set_access = Some(custom(layout_1, ItemAccess::default()));
     assert_eq!(
         card(&name, &schema, NoAccess::default()),
         (false, Some("no access"), None)

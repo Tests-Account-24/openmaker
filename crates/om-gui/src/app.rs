@@ -1444,6 +1444,12 @@ impl OpenMakerApp {
         )
     }
 
+    /// Whether the current record is one New Record made that no commit
+    /// has saved yet (`Get ( RecordOpenState )` 1). For tests and agents.
+    pub fn current_record_is_new(&self) -> bool {
+        self.uncommitted().is_some_and(|open| open.new)
+    }
+
     /// Whether the window has settled: a file is open, its layout and
     /// records have loaded, the data its calculations, portals and their
     /// rows' records read is in (`Calculations::awaiting_data`), no portal
