@@ -328,17 +328,26 @@ fn executes_sql_against_the_hosted_file() {
     // must both count the staged rename, and leave the old name out.
     let query = |text| sql(&RefCell::new(CalcData::default()), text);
     let count = "SELECT COUNT(*) FROM Tasks WHERE Name = 'Ship'";
-    assert_eq!(query(count), "2");
-    assert_eq!(
-        query("SELECT COUNT(*) FROM Tasks WHERE Name LIKE 'Ship'"),
-        "2"
-    );
+    let scan = "SELECT COUNT(*) FROM Tasks WHERE Name LIKE 'Ship'";
+    let counts = || [query(count), query(scan)];
+    assert_eq!(counts(), ["2", "2"]);
     assert_eq!(
         query("SELECT COUNT(*) FROM Tasks WHERE Name = 'Write tests'"),
         "0"
     );
+    // The index and the host's record list both lack this new record.
+    // Reading the page between queries must not change either answer.
+    let fields = [("Name".to_owned(), Some("Ship".to_owned()))].into();
+    provider.borrow_mut().create_record(layout, fields).unwrap();
+    let before = counts();
+    // An unavailable index would fall back to a scan and hide the bug.
+    let indexed = provider.borrow_mut().calc_data(&[ship]).unwrap();
+    let candidates = indexed.lookups.values().next().unwrap().as_ref().unwrap();
+    assert_eq!(candidates.len(), 3);
+    page(&mut provider.borrow_mut());
+    assert_eq!([before, counts()], [["3", "3"], ["3", "3"]]);
     provider.borrow_mut().revert_transaction().unwrap();
-    assert_eq!(query(count), "1");
+    assert_eq!(counts(), ["1", "1"]);
     assert_eq!(
         page(&mut provider.borrow_mut()),
         [["Write tests", "3"], ["Ship", "5"]]

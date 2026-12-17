@@ -61,10 +61,30 @@ pub(super) fn apply(
     }
 }
 
+/// A page and a script both see the new records the window can read,
+/// including imports and records held by a related file.
+pub(super) fn new_ids(provider: &NativeProvider, table: u64) -> RidList {
+    let created = provider.with_held(table, RidList::new());
+    provider.with_routed_held(table, created)
+}
+
+/// Keep the id order of the host's record and index lists. Reuse a
+/// page's shared list when it already includes all the new records.
+pub(super) fn include_ids(found: &mut Arc<[u64]>, extra: impl Iterator<Item = u64>) {
+    let mut ids: Vec<_> = extra
+        .filter(|id| found.binary_search(id).is_err())
+        .collect();
+    if !ids.is_empty() {
+        ids.extend(found.iter().copied());
+        ids.sort_unstable();
+        ids.dedup();
+        *found = ids.into();
+    }
+}
+
 /// The index lists records under their saved values. Include records
-/// edited in this field and any new records the page supplies so SQL
-/// can recheck the candidates against their staged values. A missing index
-/// still calls for a scan, even when the transaction has edits.
+/// edited in this field and new records so SQL can recheck their staged
+/// values. A missing index still calls for a scan.
 pub(super) fn include_edited(
     held: &HeldEdits<'_>,
     schema: &CalcSchema,
@@ -81,16 +101,11 @@ pub(super) fn include_edited(
         .and_then(|def| def.fields.get(&field))
         .map_or(1, |def| def.repetitions);
     let cells: Vec<u64> = (1..=reps).filter_map(|rep| cell_key(field, rep)).collect();
-    let mut ids: Vec<u64> = held
-        .editing(table, &cells)
-        .chain(created.into_iter().flat_map(RidList::iter))
-        .collect();
-    if !ids.is_empty() {
-        ids.extend(found.iter().copied());
-        ids.sort_unstable();
-        ids.dedup();
-        *found = ids.into();
-    }
+    let edits = held.editing(table, &cells);
+    include_ids(
+        found,
+        edits.chain(created.into_iter().flat_map(RidList::iter)),
+    );
 }
 
 /// A record page reads edits over saved values ([`apply`]) and new
@@ -122,8 +137,7 @@ impl<'a> HeldSource<'a> {
         let held = provider.held_edits();
         // The same additions as found_ids, even when the new records
         // are outside this page. Read their values only on demand.
-        let created = provider.with_held(table, RidList::new());
-        let created = provider.with_routed_held(table, created);
+        let created = new_ids(provider, table);
         if held.is_empty() && created.is_empty() {
             return None;
         }

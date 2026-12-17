@@ -16,13 +16,10 @@
 //!   calculations read) has the held new records in every window
 //!   (calc.rs, `overlay_held_new`) and the held edits only in the window
 //!   the transaction was opened in (`overlay_held_edits`); another window
-//!   reads the saved values. A page's unstored calculations and summaries
-//!   read the held edits as calculation data does (calc/held.rs), but not
-//!   the held new records
-//!   ([#2376](https://github.com/OpenMaker-Dev/openmaker/issues/2376)).
-//!   A page's index reads add the records whose field is held edited;
-//!   calculation data's do not yet
-//!   ([#2382](https://github.com/OpenMaker-Dev/openmaker/issues/2382)).
+//!   reads the saved values of existing records. A page's unstored
+//!   calculations and summaries and a script's ExecuteSQL read the same
+//!   held values. Scans include the new records, and index lookups also
+//!   include records whose indexed field has a held edit (calc/held.rs).
 //!   Finds run on the host and see its committed records only, and so do
 //!   the related sets of an edited record; its stored calculations keep
 //!   their stored values until Commit Transaction computes them.
