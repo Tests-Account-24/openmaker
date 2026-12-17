@@ -10630,11 +10630,18 @@ fn resized_bounds(layout: &Layout, id: u64, mut growth: egui::Vec2) -> Option<Re
     let mut rect = Rect::NOTHING;
     for object in chain.into_iter().rev() {
         let bounds = object.bounds.as_ref()?;
-        // The body gets the extra height. Parts below it move as a unit,
-        // so their objects have no extra height to anchor against.
-        if object.parent.is_none() && growth.y > 0.0 && layout.below_body(bounds.top) {
-            origin.y = growth.y;
-            growth.y = 0.0;
+        // Fixed parts keep their height. Only those below the body move.
+        if object.parent.is_none() && growth.y > 0.0 {
+            let top = layout.form_part_top(object)?;
+            if layout.below_body(top) {
+                origin.y = growth.y;
+                growth.y = 0.0;
+            } else if layout
+                .part_at(top)
+                .is_some_and(|p| p.kind() != om_layout::PartKind::Body)
+            {
+                growth.y = 0.0;
+            }
         }
         let mut local = Rect::from_min_max(
             pos2(bounds.left as f32, bounds.top as f32),

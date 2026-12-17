@@ -679,10 +679,11 @@ button bars, conditional formatting and hide conditions, and field values
 from the current record page. Stored anchors resize objects within their
 containers. In a taller window the body takes the extra height. The
 [parts below the body](https://github.com/OpenMaker-Dev/openmaker/issues/2395)
-move down with their objects. A bottom anchor in a footer keeps the
-object at the same distance from the footer's bottom. This also applies
-to the bounds reported by `GetLayoutObjectAttribute`. FileMaker Pro's
-placement in this case is unmeasured.
+move down with their objects. A bottom anchor in a header or footer keeps
+the object at the same distance from that part's bottom. A footer button's
+popover moves with it even when the popover opens upward over the body.
+`GetLayoutObjectAttribute` reports bounds with the same placement.
+FileMaker Pro's placement in these cases is unmeasured.
 
 Record changes keep the user's selected panels. Clicking a
 visible navigation dot in Browse selects its slide panel. The dots use

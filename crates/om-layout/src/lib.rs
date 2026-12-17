@@ -604,6 +604,32 @@ impl Layout {
         self.parts.iter().map(Part::bottom).fold(0.0, f64::max)
     }
 
+    /// The top edge that selects an object's part in Form view. A root
+    /// popover can extend into another part, but moves with its button's
+    /// container. The popover's own coordinates still place it on screen.
+    pub fn form_part_top<'a>(&'a self, mut object: &'a LayoutObject) -> Option<f64> {
+        let opener = |object: &LayoutObject| {
+            let button = self.objects.get(object.popover.as_ref()?.button_key)?;
+            (button.popover_button.as_ref()?.popover_key == object.id).then_some(button)
+        };
+        // Bound both parent chains and popover links in malformed layouts.
+        for _ in 0..=64 {
+            if let Some(parent) = object.parent {
+                object = self.objects.get(parent)?;
+            } else if let Some(button) = opener(object) {
+                object = button;
+            } else {
+                return Some(object.bounds.as_ref()?.top);
+            }
+        }
+        None
+    }
+
+    /// The part containing a vertical position in saved layout coordinates.
+    pub fn part_at(&self, top: f64) -> Option<&Part> {
+        self.parts.iter().find(|p| top >= p.top && top < p.bottom())
+    }
+
     /// Whether a part or root object starts below the body in layout points.
     /// In Form view these parts move down by the height the body gains.
     pub fn below_body(&self, top: f64) -> bool {

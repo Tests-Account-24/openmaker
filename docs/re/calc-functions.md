@@ -3294,10 +3294,11 @@ Implementation decisions (OpenMaker):
   stretches anchored objects: anchored to both edges stretches, to the
   far edge alone moves, to the near edge stays, to neither keeps the
   middle [I]; a contained object moves with its container, and a portal's
-  rows do not stretch. In Form view the body grows by the room left
-  below. We infer that parts below the body move with its bottom edge
-  without growing, so their objects keep their vertical offsets even
-  with a bottom anchor [I, unmeasured in FileMaker Pro]. Coordinates
+  rows do not stretch. In Form view only the body gains the extra
+  height. Parts below it move with its bottom edge. Objects in a header
+  or footer keep their vertical offsets within the part even with a
+  bottom anchor. A root popover moves with its button's part even when
+  it opens over another part [I, unmeasured in FileMaker Pro]. Coordinates
   are rounded half away from zero. In a list the body
   objects are at the current record's row and have no portal-row bounds;
   Table view and Preview have no bounds. All four O5 states and the two
