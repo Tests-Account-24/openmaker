@@ -364,16 +364,18 @@ fn rounded_rect(c: &mut Content, r: &Rect, height: f64, radius: f64) {
         .close_path();
 }
 
-/// An object's or part's fill and borders. `radius` is the corners'
-/// (`corner_radius`): a rounded frame's fill takes the rounded shape, and
-/// its border, which must be the same on every side, follows it inside the
-/// bounds.
+/// An object's or part's fill, its image fill (`layers`) and its borders.
+/// `radius` is the corners' (`corner_radius`): a rounded frame's fill
+/// takes the rounded shape, and its border, which must be the same on every
+/// side, follows it inside the bounds. `images` collects the pictures the
+/// page draws ([`image_index`]).
 fn box_style(
     c: &mut Content,
     r: &Rect,
     height: f64,
-    style: &ResolvedStyle,
+    (style, layers): (&ResolvedStyle, &[(Arc<Picture>, Rect)]),
     radius: f64,
+    images: &mut Vec<Arc<Picture>>,
     alphas: &mut BTreeSet<u8>,
 ) -> Result<(), ReportError> {
     let radius = fitted_radius(r, radius);
@@ -385,6 +387,21 @@ fn box_style(
         }
         c.fill_nonzero();
         close(c, opened);
+    }
+    // Between the fill and the border, as Browse paints them: the last
+    // layer first, so that the first lies on top, each stretched over its
+    // frame and clipped to the rounded one. A square frame needs no clip:
+    // an object's layers fill its bounds, and a part's are clipped to it.
+    if !layers.is_empty() {
+        c.save_state();
+        if radius > 0.0 {
+            rounded_rect(c, r, height, radius);
+            c.clip_nonzero().end_path();
+        }
+        for (picture, frame) in layers.iter().rev() {
+            draw_picture(c, frame, height, images, picture);
+        }
+        c.restore_state();
     }
     if radius > 0.0 {
         return rounded_border(c, r, height, style, radius, alphas);
@@ -1717,6 +1734,8 @@ pub(crate) struct ReportObject {
     /// A line's start and end points in layout points ([`line_endpoints`]);
     /// `None` for other objects.
     pub line: Option<[(f64, f64); 2]>,
+    /// Its style's image fill ([`Pictures::fill_images`]).
+    pub images: Vec<(Arc<Picture>, Rect)>,
 }
 
 /// A line's endpoints within `r`: it starts at the left edge with
@@ -2503,20 +2522,73 @@ impl Pictures {
         print_scale: f64,
     ) -> Result<Arc<Picture>, ReportError> {
         let key = object.graphic.as_ref().map_or(0, |g| g.library_key);
-        let image = layout.library_images.get(&key).ok_or_else(|| {
-            ReportError::unsupported(format!(
+        let size = object.bounds.as_ref().map(|b| (b.width(), b.height()));
+        self.library(layout, key, size, print_scale, || {
+            format!(
                 "The picture of report object {} (library image {key}) is missing",
                 object.id
-            ))
-        })?;
+            )
+        })
+    }
+
+    /// The image fill of `style` (its `background-image` layers,
+    /// [`ResolvedStyle::background_images`]) on `frame`, the first on top,
+    /// each stretched over the frame as Browse draws them. Each image is
+    /// read as a static picture of that frame's size ([`Pictures::get`]),
+    /// from the same cache, so a raster image decodes once whatever frames
+    /// show it. A layer whose image is missing or does not decode refuses
+    /// the page, as such a picture does: PDF and Print refuse the job, and
+    /// Preview shows the pages that do not draw the layer. Browse leaves out
+    /// a missing image, but one with a known signature that does not decode
+    /// reaches `egui::Image::paint_at`, which paints egui's error mark
+    /// (`document.rs`'s `paint_box_with`). A frame with no area draws none.
+    /// `what` names the frame in a refusal.
+    fn fill_images(
+        &self,
+        layout: &Layout,
+        style: &ResolvedStyle,
+        frame: &Rect,
+        print_scale: f64,
+        what: impl Fn() -> String,
+    ) -> Result<Vec<(Arc<Picture>, Rect)>, ReportError> {
+        let keys = style.background_images.as_deref().unwrap_or_default();
+        let side = |points: f64| points.is_finite() && points > 0.0;
+        if keys.is_empty() || !side(frame.width()) || !side(frame.height()) {
+            return Ok(Vec::new());
+        }
+        let size = Some((frame.width(), frame.height()));
+        keys.iter()
+            .map(|&key| {
+                let picture = self.library(layout, key, size, print_scale, || {
+                    format!(
+                        "The image fill of {} (library image {key}) is missing",
+                        what()
+                    )
+                })?;
+                Ok((picture, frame.clone()))
+            })
+            .collect()
+    }
+
+    /// Library image `key` of `layout` as a static picture for a frame of
+    /// `size` points, an SVG rasterized for `print_scale` times it. A key
+    /// the library does not hold refuses with `missing`.
+    fn library(
+        &self,
+        layout: &Layout,
+        key: u64,
+        size: Option<(f64, f64)>,
+        print_scale: f64,
+        missing: impl FnOnce() -> String,
+    ) -> Result<Arc<Picture>, ReportError> {
+        let image =
+            (layout.library_images.get(&key)).ok_or_else(|| ReportError::unsupported(missing()))?;
         let size = if image.format == LibraryImageFormat::Svg {
-            let bounds = object
-                .bounds
-                .as_ref()
-                .ok_or_else(|| ReportError::unsupported("A report SVG picture has no bounds"))?;
+            let (width, height) =
+                size.ok_or_else(|| ReportError::unsupported("A report SVG picture has no bounds"))?;
             Some(static_picture::raster_size(
-                bounds.width() * print_scale,
-                bounds.height() * print_scale,
+                width * print_scale,
+                height * print_scale,
             )?)
         } else {
             None
@@ -2576,10 +2648,32 @@ pub(crate) struct ReportPart {
     pub bounds: Rect,
     pub style: ResolvedStyle,
     pub objects: Vec<ReportObject>,
+    /// Its style's image fill ([`Pictures::fill_images`]). A piece of a
+    /// body split across pages stretches it over the whole body, of which
+    /// `bounds` shows a piece.
+    pub images: Vec<(Arc<Picture>, Rect)>,
 }
 #[derive(Clone, Debug)]
 pub(crate) struct ReportPage {
     pub parts: Vec<ReportPart>,
+}
+
+impl ReportPage {
+    /// Every picture the page draws: image fills, static and container
+    /// pictures and button icons.
+    pub(crate) fn pictures(&self) -> impl Iterator<Item = &Arc<Picture>> {
+        self.parts.iter().flat_map(|part| {
+            let objects = part.objects.iter().flat_map(|object| {
+                let icon = object.icon.iter().map(|(icon, _)| icon);
+                let fill = object.images.iter().map(|(picture, _)| picture);
+                object.picture.iter().chain(icon).chain(fill)
+            });
+            part.images
+                .iter()
+                .map(|(picture, _)| picture)
+                .chain(objects)
+        })
+    }
 }
 
 type SourceObject<'a> = (&'a LayoutObject, Rect, usize);
@@ -3781,6 +3875,7 @@ fn web_viewer_caption(
         radius: 2.0,
         icon: None,
         line: None,
+        images: Vec::new(),
     })
 }
 
@@ -5457,7 +5552,11 @@ pub(crate) fn prepare_page(
     // background (style object type 20), then draws the parts over it
     // (layout-model.md 4.3, measured in its PDFs).
     let mut parts = Vec::new();
-    parts.extend(fill_part(area.clone(), layout.background_style(1, 1)));
+    parts.extend(fill_part(
+        area.clone(),
+        layout.background_style(1, 1),
+        Vec::new(),
+    ));
     // Each part's slide geometry once per page, not per placement.
     let mut part_cache: BTreeMap<usize, PartObjects<'_, '_>> = BTreeMap::new();
     // Where the fills of the parts that header captions reach go, and
@@ -5516,7 +5615,20 @@ pub(crate) fn prepare_page(
             },
             style: placement_style(layout, part, placement.record)?,
             objects: Vec::new(),
+            images: Vec::new(),
         };
+        // The part's image fill spans the whole part, of which a body piece
+        // shows a piece.
+        let mut whole = prepared.bounds.clone();
+        if let Some(offset) = placement.body_offset {
+            whole.top -= offset;
+            whole.bottom = whole.top + part.height;
+        }
+        let sampling = pictures.sampling(plan.paper.scale);
+        prepared.images =
+            pictures.fill_images(layout, &prepared.style, &whole, sampling, || {
+                "a report part".into()
+            })?;
         if let Some(offset) = placement.body_offset {
             // A page break is not a border of the body. The plan puts each
             // later piece on the next page.
@@ -5538,7 +5650,10 @@ pub(crate) fn prepare_page(
         // part the captions reach behind the first of them.
         if let Some((index, lowest)) = &mut captions {
             if placement.top < *lowest - SLIDE_EPSILON {
-                if let Some(fill) = fill_part(prepared.bounds.clone(), prepared.style.clone()) {
+                let images = std::mem::take(&mut prepared.images);
+                if let Some(fill) =
+                    fill_part(prepared.bounds.clone(), prepared.style.clone(), images)
+                {
                     parts.insert(*index, fill);
                     *index += 1;
                     prepared.style.background = None;
@@ -5579,6 +5694,7 @@ pub(crate) fn prepare_page(
                     radius,
                     icon: None,
                     line: None,
+                    images: Vec::new(),
                 });
                 continue;
             }
@@ -5720,7 +5836,15 @@ pub(crate) fn prepare_page(
             } else if object.kind() == ObjectKind::Field && delineates_current_record_only(layout) {
                 style.border_width = [None; 4];
                 style.background = None;
+                style.background_images = None;
             }
+            // Browse draws no image fill on a line or an oval.
+            let images = match object.kind() {
+                ObjectKind::Line | ObjectKind::Oval => Vec::new(),
+                _ => pictures.fill_images(layout, &style, &bounds, sampling, || {
+                    format!("report object {}", object.id)
+                })?,
+            };
             let item = ReportObject {
                 kind: object.kind(),
                 turn: LabelTurn::read(object).unwrap_or_default(),
@@ -5735,6 +5859,7 @@ pub(crate) fn prepare_page(
                 radius,
                 icon,
                 line,
+                images,
             };
             // Pro left the ink of header labels below the header, under the
             // first body row's fields (layout-model.md 4.3). Every other part
@@ -5766,11 +5891,13 @@ pub(crate) fn prepare_page(
                     },
                     style: ResolvedStyle::default(),
                     objects: std::iter::once(item).chain(caption).collect(),
+                    images: Vec::new(),
                 });
                 prepared = ReportPart {
                     bounds,
                     style: ResolvedStyle::default(),
                     objects: Vec::new(),
+                    images: Vec::new(),
                 };
             } else {
                 prepared.objects.push(item);
@@ -5804,6 +5931,7 @@ pub(crate) fn prepare_page(
                     ..area.clone()
                 },
                 layout.part_style(body, 1, 1),
+                Vec::new(),
             );
             // Like a part's fill, behind header captions that reach it.
             match captions {
@@ -5894,17 +6022,24 @@ fn placement_style(
     Ok(style)
 }
 
-/// A part with no objects that only fills `bounds` with `style`'s fill,
-/// without its borders; `None` when the style has no fill.
-fn fill_part(bounds: Rect, style: ResolvedStyle) -> Option<ReportPart> {
-    let background = style.background?;
+/// A part with no objects that only fills `bounds` with `style`'s fill
+/// and `images`, without its borders; `None` when it has neither.
+fn fill_part(
+    bounds: Rect,
+    style: ResolvedStyle,
+    images: Vec<(Arc<Picture>, Rect)>,
+) -> Option<ReportPart> {
+    if style.background.is_none() && images.is_empty() {
+        return None;
+    }
     Some(ReportPart {
         bounds,
         style: ResolvedStyle {
-            background: Some(background),
+            background: style.background,
             ..Default::default()
         },
         objects: Vec::new(),
+        images,
     })
 }
 
@@ -6081,7 +6216,8 @@ fn encode_page(
         c.save_state();
         pdf_rect(&mut c, &part.bounds, h);
         c.clip_nonzero().end_path();
-        box_style(&mut c, &part.bounds, h, &part.style, 0.0, alphas)?;
+        let painted = (&part.style, part.images.as_slice());
+        box_style(&mut c, &part.bounds, h, painted, 0.0, images, alphas)?;
         for object in &part.objects {
             if let Some(clip) = &object.row_clip {
                 c.save_state();
@@ -6152,14 +6288,16 @@ fn encode_page(
                     }
                 }
                 ObjectKind::Graphic => {
-                    box_style(&mut c, r, h, style, object.radius, alphas)?;
+                    let painted = (style, object.images.as_slice());
+                    box_style(&mut c, r, h, painted, object.radius, images, alphas)?;
                     let picture = object.picture.as_ref().ok_or_else(|| {
                         ReportError::unsupported("A report picture was not prepared")
                     })?;
                     draw_picture(&mut c, r, h, images, picture);
                 }
                 _ => {
-                    box_style(&mut c, r, h, style, object.radius, alphas)?;
+                    let painted = (style, object.images.as_slice());
+                    box_style(&mut c, r, h, painted, object.radius, images, alphas)?;
                     if let (Some(picture), Some([clip, image])) = (&object.picture, &object.placed)
                     {
                         let name = image_name(image_index(images, picture));
@@ -6427,13 +6565,7 @@ pub fn render_pdf_viewed(
         }
         bytes.extend(encode_page(&scene, h, &mut maps, &mut images, &mut alphas)?);
         pdf.stream(stream, &bytes);
-        let used: BTreeSet<usize> = scene
-            .parts
-            .iter()
-            .flat_map(|part| &part.objects)
-            .flat_map(|object| {
-                (object.picture.iter()).chain(object.icon.iter().map(|(icon, _)| icon))
-            })
+        let used: BTreeSet<usize> = (scene.pictures())
             .map(|picture| image_index(&mut images, picture))
             .collect();
         resources.push((used, alphas));
@@ -7048,6 +7180,62 @@ pub(crate) mod tests {
             ..Default::default()
         })
     }
+    /// A frame rounded to 10 points with a 2-point orange border, whose
+    /// style alone fills it with library image `key` (a `background-image`
+    /// layer, style properties 1, 32-35, 28-31, 20-23 and 24-27).
+    pub(crate) fn image_filled(key: u8) -> Option<ObjectStyle> {
+        let mut properties = vec![Property {
+            id: 1,
+            other: vec![om_layout::RawField {
+                number: 18,
+                value: om_layout::RawValue::Bytes(vec![0x18, key]),
+            }],
+            ..Default::default()
+        }];
+        let points = |value| {
+            Some(om_layout::Length {
+                value,
+                unit: 6,
+                ..Default::default()
+            })
+        };
+        for side in 0..4 {
+            properties.extend([
+                Property {
+                    id: 32 + side,
+                    length: points(10.0),
+                    ..Default::default()
+                },
+                Property {
+                    id: 28 + side,
+                    length: points(2.0),
+                    ..Default::default()
+                },
+                Property {
+                    id: 20 + side,
+                    color: Some(ORANGE),
+                    ..Default::default()
+                },
+                Property {
+                    id: 24 + side,
+                    int: Some(5),
+                    ..Default::default()
+                },
+            ]);
+        }
+        Some(ObjectStyle {
+            local_styles: Some(StyleSet {
+                components: vec![om_layout::style::ComponentStyle {
+                    component: 1,
+                    state: 1,
+                    properties,
+                    ..Default::default()
+                }],
+                ..Default::default()
+            }),
+            ..Default::default()
+        })
+    }
     fn at(left: f64, top: f64, width: f64, height: f64) -> Option<Rect> {
         Some(Rect {
             left,
@@ -7075,7 +7263,8 @@ pub(crate) mod tests {
     /// Add pictures to a layout with the PDF fixture's header (0-80), body
     /// (80-220) and footer (220-260). The header stacks a green frame, the
     /// PNG, a label and an orange patch; storage order is the reverse of that
-    /// root order. Each body repeats the JPEG; the footer repeats the PNG.
+    /// root order. Each body repeats the JPEG, and beside it a rounded frame
+    /// whose style alone fills it with the JPEG; the footer repeats the PNG.
     pub(crate) fn add_pictures(layout: &mut Layout) {
         let label = LayoutObject {
             id: 42,
@@ -7102,6 +7291,13 @@ pub(crate) mod tests {
                 ..Default::default()
             },
             picture(44, JPEG_KEY, at(360.0, 172.0, 120.0, 36.0)),
+            LayoutObject {
+                id: 46,
+                object_type: 5,
+                bounds: at(488.0, 172.0, 44.0, 36.0),
+                style: image_filled(JPEG_KEY as u8),
+                ..Default::default()
+            },
             picture(45, PNG_KEY, at(320.0, 228.0, 72.0, 18.0)),
         ];
         for (index, (key, format, data)) in extra_pictures().into_iter().enumerate() {
@@ -7155,6 +7351,16 @@ pub(crate) mod tests {
                 ("JPEG bottom left", 390.9, 120.1, [30, 30, 220], 40),
                 ("JPEG top right", 450.9, 102.1, [230, 210, 40], 40),
                 ("JPEG bottom right", 450.9, 120.1, [20, 20, 20], 40),
+                ("image fill top left", 498.0, 100.0, [220, 30, 30], 40),
+                ("image fill bottom right", 524.0, 120.0, [20, 20, 20], 40),
+                (
+                    "border over the image fill",
+                    489.0,
+                    114.0,
+                    [255, 127, 0],
+                    14,
+                ),
+                ("image fill clipped at a corner", 489.5, 93.5, [255; 3], 14),
             ],
             PartKind::Footer => &[
                 ("footer transparent PNG", 329.0, 12.5, [255, 255, 255], 14),
