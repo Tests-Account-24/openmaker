@@ -10704,6 +10704,102 @@ fn a_save_across_files_refuses_rules_reading_each_others_changes() {
     provider.close();
 }
 
+/// A lookup of a timestamp from another file (#1975) refuses with 3 rather
+/// than clear its field. Related's Copied, a Timestamp or a Text field with
+/// "copy empty" on, looks up Root's Made through Back Tasks on Name. Root's
+/// record 1, named as the lookup matches, holds in Made one byte that does
+/// not read as text. One transaction sets Root's record 1's Count and
+/// renames Related's record 2 to match it, in either order. Related's
+/// commit reads record 1 as Root's commit will write it, and that row does
+/// not say that Made could not be read (#2487), so the lookup saw it empty
+/// and cleared Copied. Commit now refuses with 3 and nothing is stored.
+#[test]
+fn a_timestamp_lookup_across_files_refuses_rather_than_clear_its_field() {
+    use om_data::field_options::{Lookup, NoMatch};
+    const MADE: u64 = 21;
+    const COPIED: u64 = 22;
+    const STAMP: &str = "1/1/2020 12:00:00";
+    for (tag, data_type, root_first) in [
+        ("timestamp-root-first", 5, true),
+        ("timestamp-related-first", 5, false),
+        ("text-root-first", 1, true),
+        ("text-related-first", 1, false),
+    ] {
+        let mut files = portal_files_with(|related| {
+            reference(related, (BACK, "Back Tasks"), 0x8081, ROOT);
+            fixture::add_relationship(related, 9, (OCCURRENCE, NAME), 0, (BACK, NAME));
+            fixture::add_field(related, TABLE, COPIED, "Copied", 1, data_type, 0, 0x400, 0);
+            let lookup = Lookup {
+                from: OCCURRENCE,
+                to: BACK,
+                copied: MADE,
+                copy_empty: true,
+                no_match: NoMatch::DoNotCopy,
+            };
+            related.put(
+                &[
+                    &uint_segment(TABLE),
+                    &[3],
+                    &[5],
+                    &uint_segment(COPIED),
+                    &[8],
+                ],
+                OwnedNode::leaf([], lookup.encode().unwrap()),
+            );
+            put(related, 2, COPIED, STAMP);
+        });
+        {
+            let root = &mut files[0].1;
+            fixture::add_field(root, TABLE, MADE, "Made", 1, 5, 0, 0, 0);
+            put(root, 1, NAME, "match");
+            root.put(
+                &[
+                    &uint_segment(TABLE),
+                    &[5],
+                    &serial::encode(1),
+                    &uint_segment(MADE),
+                ],
+                OwnedNode::leaf(Vec::new(), vec![0x54]),
+            );
+        }
+        let host = Host::new(&format!("time-lookup-across-files-{tag}"), files);
+        let mut provider = host.open(ROOT);
+        let schema = provider.calc_schema().unwrap().unwrap();
+        let remote = schema.table_of(REMOTE).unwrap().id;
+        let layout = fixture::LAYOUT as u32;
+        let count = om_data::FieldChanges::from([("Count".to_owned(), Some("49".to_owned()))]);
+        let rename = related_write(Some(remote), Some(2), &[(NAME, "match")]);
+        provider.begin_transaction(Default::default()).unwrap();
+        if root_first {
+            provider.update_record(layout, 1, count).unwrap();
+            provider.write_record(&rename).unwrap();
+        } else {
+            provider.write_record(&rename).unwrap();
+            provider.update_record(layout, 1, count).unwrap();
+        }
+        let committed = provider.commit_transaction(false);
+        assert_eq!(committed.map_err(|e| e.code), Err(Some(3)), "{tag}");
+        provider.close();
+        let mut related = host.open(RELATED);
+        let page = related.records(layout, 0, 100).unwrap();
+        let at = |name: &str| page.fields.iter().position(|f| f.name == name).unwrap();
+        let record = page.records.iter().find(|r| r.id == 2).unwrap();
+        assert_eq!(
+            [&record.values[at("Name")], &record.values[at("Copied")]],
+            [&Some("Ship".to_owned()), &Some(STAMP.to_owned())],
+            "{tag}"
+        );
+        related.close();
+        let root = rows_of(&host, ROOT);
+        let first = root.iter().find(|row| row.0 == 1).unwrap();
+        assert_eq!(
+            (first.1.as_str(), first.2.as_str()),
+            ("match", "3"),
+            "{tag}"
+        );
+    }
+}
+
 /// The first find must carry table demand through alternative-path resolution,
 /// before Browse or a prior occurrence read can repair a missing field catalog.
 #[test]

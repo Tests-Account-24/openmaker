@@ -2856,19 +2856,30 @@ the starting occurrence, must be as FileMaker Pro writes them. It holds:
   ([#1428](https://github.com/OpenMaker-Dev/openmaker/issues/1428)), so
   a server lookup of a styled Text cell refuses with 3. On the desktop
   the refusal for a held record covers a lookup in the file the
-  transaction belongs to; a lookup in a related file that the same save
-  commits still reads such a held cell as empty, as before, and can
-  clear its target
-  ([#2487](https://github.com/OpenMaker-Dev/openmaker/issues/2487)).
+  transaction belongs to. A save across files reads the records it
+  holds of another file from rows that can lose the mark of an
+  unreadable cell: a related file's commit reads the opened file's held
+  records that way, and a later file's commit a related file's prepared
+  records. With empty values copied, a lookup there can then clear a
+  populated target
+  ([#2487](https://github.com/OpenMaker-Dev/openmaker/issues/2487)), and
+  nothing refuses that for a lookup between Text, Number and Date
+  fields. A lookup with a time or timestamp on either side refuses
+  with 3 whenever it finds a record of another file, in a save or not,
+  so no populated target can be cleared through it; such lookups were
+  refused everywhere before
+  [#1975](https://github.com/OpenMaker-Dev/openmaker/issues/1975).
   A desktop lookup reads a cell the transaction holds as the commit
   stores it:
   text typed into a date, time or timestamp field as data entry reads
   it, checked by the rules the commit checks. With "Skip data entry
   validation", the transaction's or Commit's, `1/2/26` typed into a
   field with a four-digit-year rule is copied with its year completed,
-  as the commit stores it. Across files only the transaction's option
-  reaches the related file's commit: with Commit's own, that save fails
-  with 500
+  as the commit stores it. Across files, Commit's skip argument reaches
+  the related file's own validation. When that file reads the opened
+  file's held edit, the computation uses only the transaction's skip
+  option: with `1/2/26` held as above, passing skip only at Commit
+  returns 500
   ([#2499](https://github.com/OpenMaker-Dev/openmaker/issues/2499)).
   A related date,
   time or timestamp field holding text that is not of its type refuses

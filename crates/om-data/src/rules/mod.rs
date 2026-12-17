@@ -1698,6 +1698,16 @@ struct Lookup {
     /// field's type and this field's ([`TypedCopy::Unmeasured`]): a write
     /// that would copy a value is refused.
     unmeasured: bool,
+    /// A time or timestamp on either side, copied from another file's
+    /// record: a write that finds one is refused (3). A save across files
+    /// reads such a record from rows that do not say which of its cells
+    /// could not be read
+    /// ([#2487](https://github.com/OpenMaker-Dev/openmaker/issues/2487)),
+    /// so the copy would read one as empty and could clear the field.
+    /// These lookups were refused before
+    /// [#1975](https://github.com/OpenMaker-Dev/openmaker/issues/1975)
+    /// enabled them.
+    across_files: bool,
 }
 
 /// A lookup definition `08` (schema-path.md 5.5): byte 0 `00` ("do not
@@ -1751,6 +1761,7 @@ fn exact_lookup(bytes: &[u8], fallback: Option<String>) -> Option<Lookup> {
         matches: Vec::new(),
         text_to_date: false,
         unmeasured: false,
+        across_files: false,
     })
 }
 
@@ -1857,9 +1868,10 @@ fn number_lookup_key(schema: &CalcSchema, key: &PlannedField) -> bool {
 }
 
 /// The match fields of `lookup` of `table`, once its relationship is one
-/// the rules can follow, whether it is a local Text-to-Date lookup, and
-/// whether its copy is unmeasured ([`Lookup::unmeasured`]); otherwise why
-/// not.
+/// the rules can follow, whether it is a local Text-to-Date lookup,
+/// whether its copy is unmeasured ([`Lookup::unmeasured`]), and whether it
+/// copies a time or timestamp from another file ([`Lookup::across_files`]);
+/// otherwise why not.
 fn lookup_matches(
     schema: &CalcSchema,
     table: u64,
@@ -1867,7 +1879,7 @@ fn lookup_matches(
     lookup: &Lookup,
     field: &PlannedField,
     local: bool,
-) -> Result<(Vec<u64>, bool, bool), &'static str> {
+) -> Result<(Vec<u64>, bool, bool, bool), &'static str> {
     use crate::host::{FieldClass, FieldDef};
     use crate::meta::JoinOp;
     // A stored value of one repetition, as the related record holds it.
@@ -1921,6 +1933,11 @@ fn lookup_matches(
         );
     }
     let unmeasured = copy == Some(TypedCopy::Unmeasured);
+    let across_files = schema.table_context(to.table).is_some()
+        && (matches!(field.data_type, DataType::Time | DataType::Timestamp)
+            || copied.is_some_and(|def| {
+                matches!(def.value_type, ValueType::Time | ValueType::Timestamp)
+            }));
     let path = schema
         .path(lookup.from, lookup.to)
         .ok_or("its occurrences are not related.")?;
@@ -1961,7 +1978,7 @@ fn lookup_matches(
             && right.class == FieldClass::Data
             && right.options & !(INDEX_OPTIONS | BOOKKEEPING_OPTIONS) == 0;
         if plain_text {
-            return Ok((vec![key.left], true, false));
+            return Ok((vec![key.left], true, false, false));
         }
         // auto-entry.md, Text-to-Date lookup over stored Number calculations.
         // Only the literal pair has been measured. We infer the same copy
@@ -1983,7 +2000,7 @@ fn lookup_matches(
         if !constant_numbers {
             return Err("unsupported match fields or index options for a Text-to-Date lookup.");
         }
-        return Ok((vec![key.left], true, false));
+        return Ok((vec![key.left], true, false, false));
     }
     // Pro distinguished 05, 5 and 5.0 against an indexed Text calculation
     // (auto-entry.md, Lookups). The scan already compares NumberText by
@@ -2010,7 +2027,7 @@ fn lookup_matches(
                     && key.validation_options == 0
             })
         {
-            return Ok((vec![predicate.left], false, false));
+            return Ok((vec![predicate.left], false, false, false));
         }
     }
     let mut matches = Vec::new();
@@ -2045,7 +2062,7 @@ fn lookup_matches(
         }
         matches.push(predicate.left);
     }
-    Ok((matches, false, unmeasured))
+    Ok((matches, false, unmeasured, across_files))
 }
 
 /// The record a write's lookup reads its related records from: the
@@ -3802,7 +3819,7 @@ impl RecordPlan {
         for id in looked_up {
             let field = &fields[&id];
             let lookup = field.lookup.as_ref().expect("a lookup");
-            let (matches, text_to_date, unmeasured) =
+            let (matches, text_to_date, unmeasured, across_files) =
                 lookup_matches(&schema, table.id, &fields, lookup, field, local)
                     .map_err(|reason| DataError::new(format!("Field {}: {reason}", field.name)))?;
             // Creation skips mode-0 lookups when it generates a replacing UUID.
@@ -3825,6 +3842,7 @@ impl RecordPlan {
                 lookup.matches = matches;
                 lookup.text_to_date = text_to_date;
                 lookup.unmeasured = unmeasured;
+                lookup.across_files = across_files;
             }
         }
         // A formula over related fields reads one relationship from its
@@ -4969,6 +4987,17 @@ impl RecordPlan {
                 )
             })?;
             if let Some((record, value)) = &found {
+                if lookup.across_files {
+                    return Err(DataError::with_code(
+                        error::UNAVAILABLE,
+                        format!(
+                            "Field {}: a lookup to or from a time or timestamp field does not \
+                             copy from another file's record yet, because a save across files \
+                             could read a value it cannot read as empty. No values were changed.",
+                            field.name
+                        ),
+                    ));
+                }
                 if lookup.unmeasured && !value.is_empty() {
                     return Err(DataError::with_code(
                         error::UNAVAILABLE,
